@@ -22,6 +22,7 @@ case "$name" in
   cito_plugin_pi-*) dest="$root/plugins/pi/bin/cito-plugin-pi" ;;
   cito_plugin_codex-*) dest="$root/plugins/codex/bin/cito-plugin-codex" ;;
   cito_plugin_claude-*) dest="$root/plugins/claude/bin/cito-plugin-claude" ;;
+  cito_plugin_antigravity-*) dest="$root/plugins/antigravity/bin/cito-plugin-antigravity" ;;
   cito_claude_hook-*) dest="$root/plugins/claude/bin/cito-claude-hook" ;;
   cito_plugin_telegram-*) dest="$root/plugins/telegram/bin/cito-plugin-telegram" ;;
   *) exit 0 ;;

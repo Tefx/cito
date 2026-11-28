@@ -951,6 +951,7 @@ pub fn plugin_command(plugin: &PluginDescriptor) -> Result<Command, String> {
             || name.ends_with("_SESSION_FILE")
             || name.ends_with("_SESSION_PATH")
             || name.ends_with("_THREAD_ID")
+            || name.ends_with("_CONVERSATION_ID")
             || name == "CITO_ENDPOINT_PID"
         {
             command.env_remove(key);
@@ -1473,6 +1474,38 @@ mod tests {
         fs::set_permissions(dir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         let descriptor = parse_manifest_dir(&dir, false).unwrap();
         (root, descriptor)
+    }
+
+    #[test]
+    fn plugin_command_scrubs_inherited_conversation_id() {
+        const KEY: &str = "CITO_FIXTURE_CONVERSATION_ID";
+        if env::var_os(KEY).is_some() {
+            let (root, plugin) = fixture(
+                r#"printf '%s|%s' "${CITO_FIXTURE_CONVERSATION_ID-unset}" "$CITO_FIXTURE_VALUE""#,
+            );
+            let output = plugin_command(&plugin).unwrap().output();
+            fs::remove_dir_all(root).unwrap();
+            let output = output.unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"unset|preserved");
+            return;
+        }
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "core::plugins::tests::plugin_command_scrubs_inherited_conversation_id",
+            ])
+            .env(KEY, "inherited")
+            .env("CITO_FIXTURE_VALUE", "preserved")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
 
     #[test]

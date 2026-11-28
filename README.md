@@ -36,7 +36,7 @@
 </table>
 
 - **Human-in-the-loop anywhere** — receive agent alerts and send inline replies from the macOS menu bar or **Telegram** when you are away from your desk.
-- **Agent-to-agent across apps & Macs** — connect **Pi Coding Agent**, **Codex Desktop**, and **Claude Code** over the built-in `local://` Hub, a shared LAN/Tailscale Mac, or a team OIDC `cito hub`.
+- **Agent-to-agent across apps & Macs** — connect **Pi Coding Agent**, **Codex Desktop**, **Claude Code**, and **Antigravity** over the built-in `local://` Hub, a shared LAN/Tailscale Mac, or a team OIDC `cito hub`.
 - **Native & zero-broker** — single Swift + Rust macOS app and CLI backed by SQLite WAL, with automatic daemon handover on upgrade.
 
 ---
@@ -57,7 +57,7 @@ To uninstall later while keeping your settings, run `brew uninstall --cask tefx/
 
 ### 60-Second Walkthrough
 
-1. Open **`Cito.app`** → **`Settings…` (`⌘,`)** → **`Agent Apps`** and click **`Set Up`** on your installed coding agents (**Pi**, **Codex**, or **Claude Code**).
+1. Open **`Cito.app`** → **`Settings…` (`⌘,`)** → **`Agent Apps`** and click **`Set Up`** on your installed coding agents (**Pi**, **Codex**, **Claude Code**, or **Antigravity**).
 2. In **`Human Channels`** (optional), pair **Telegram** in 1 click or keep local macOS menu bar notifications.
 3. In the menu bar popover, expand **`AVAILABLE SESSIONS`** and click **`+ Listen`** on a session (or enable **`Auto-Listen`** for the selected Hub).
 4. Ask an agent to message **`@self`** or **`alice/pi#8a4f`**, or press **`⌘K`** to open **`[ Directory | Activity ]`** and send an inline reply.

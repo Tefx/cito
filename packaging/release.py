@@ -28,6 +28,7 @@ VERSION_FILES = (
     "plugins/pi/plugin.json",
     "plugins/codex/plugin.json",
     "plugins/claude/plugin.json",
+    "plugins/antigravity/plugin.json",
     "plugins/telegram/plugin.json",
 )
 MACHO_MAGIC = {

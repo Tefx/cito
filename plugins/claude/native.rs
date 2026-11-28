@@ -589,6 +589,15 @@ fn resolve_session(
         }
         return Ok(s.to_owned());
     }
+    let transport = pid(req);
+    let cli = req["cli_cmd"].is_string();
+    let command = transport
+        .filter(|_| cli)
+        .and_then(|p| process_command(p).ok());
+    let own_transport = command.as_deref().is_some_and(matches_process);
+    if !own_transport && command.as_deref().is_some_and(is_agent_harness) {
+        return Err("Transport belongs to another harness".into());
+    }
     let mut transcripts = vec![];
     if let Ok(entries) = fs::read_dir(transcript_dir(req, cwd)) {
         for e in entries.flatten() {
@@ -601,11 +610,8 @@ fn resolve_session(
         }
     }
     if transcripts.len() == 1
-        && (pid(req).is_none() || req["cli_cmd"].is_string())
-        && !workspace_ambiguous(
-            cwd,
-            pid(req).filter(|p| process_command(*p).is_ok_and(|cmd| matches_process(&cmd))),
-        )?
+        && (transport.is_none() || cli)
+        && !workspace_ambiguous(cwd, transport.filter(|_| own_transport))?
     {
         Ok(transcripts.remove(0))
     } else {
@@ -653,6 +659,41 @@ fn title(req: &Value, sid: &str, cwd: &str) -> Option<String> {
     .ok()?;
     value.as_str().map(str::to_owned)
 }
+#[cfg(test)]
+#[test]
+fn cli_transcript_fallback_rejects_another_harness_transport() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let root = std::env::temp_dir().join(format!("cito-claude-transport-{}", random_hex(12)));
+    let mut req = json!({"op":"resolve_caller","http_transport":true,"cli_cmd":"send",
+        "cwd":root,"state_dir":root,"env":{"CITO_CLAUDE_HOME":root}});
+    let project = transcript_dir(&req, root.to_str().unwrap());
+    let session = "01234567-89ab-4def-8123-456789abcdef";
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(format!("{session}.jsonl")), "").unwrap();
+
+    let mut transport = Command::new("/bin/cat")
+        .arg0("codex")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let command = process_command(transport.id());
+    req["http_client_pid"] = json!(transport.id());
+    let foreign = handle(&req);
+    drop(transport.stdin.take());
+    assert!(transport.wait().unwrap().success());
+    req["http_client_pid"] = json!(std::process::id());
+    let neutral = handle(&req);
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(agent_harness(&command.unwrap()), Some("codex"));
+    let foreign = foreign.unwrap();
+    assert_eq!(foreign["error_code"], "BINDING_REQUIRED", "{foreign}");
+    assert_eq!(foreign["message"], "Transport belongs to another harness");
+    assert_eq!(neutral.unwrap()["caller"]["session_id"], session);
+}
+
 #[cfg(test)]
 #[test]
 fn transcript_tail_only_projects_complete_records() {

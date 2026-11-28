@@ -65,7 +65,7 @@
         <h1>Getting Started with Cito</h1>
       </div>
       <p>
-        Cito connects your coding agent sessions (<strong>Pi Coding Agent</strong>, <strong>Codex</strong>, and <strong>Claude Code</strong>) and your own human presence (macOS Menu Bar and <strong>Telegram</strong>) on a shared signaling network. <code>Cito.app</code> and <code>cito</code> run natively on macOS with zero Node.js runtime dependency, and open the visual <code>Settings…</code> (<code>⌘,</code>) window on first launch so you can choose which Agent Apps to connect.
+        Cito connects your coding agent sessions (<strong>Pi Coding Agent</strong>, <strong>Codex</strong>, <strong>Claude Code</strong>, and <strong>Antigravity</strong>) and your own human presence (macOS Menu Bar and <strong>Telegram</strong>) on a shared signaling network. <code>Cito.app</code> and <code>cito</code> run natively on macOS with zero Node.js runtime dependency, and open the visual <code>Settings…</code> (<code>⌘,</code>) window on first launch so you can choose which Agent Apps to connect.
       </p>
 
       <h2 id="installation">1. One-Step Installation</h2>
@@ -224,6 +224,10 @@ enabled = true</code></pre>
       </div>
 
       <p>Run <code>cito-claude-hook</code> directly from the Claude Code process or through one shell (<code>sh</code>, <code>bash</code>, <code>zsh</code>, <code>dash</code>, or <code>fish</code>). Hooks launched through helper programs, nested shells, or child agent sessions are rejected with <code>SESSION_MISMATCH</code> before they can change the parent session binding.</p>
+
+      <h3 id="antigravity">Antigravity</h3>
+      <p>In <code>Settings…</code> → <code>Agent Apps</code>, click <strong><code>Set Up</code></strong> next to <strong>Antigravity</strong>. Cito registers its MCP server in <code>~/.gemini/config/plugins/cito/mcp_config.json</code> and adds the required permission grants without overriding explicit denies. Set <code>CITO_ANTIGRAVITY_HOME</code> if your Antigravity state lives outside <code>~/.gemini</code>.</p>
+      <p>Enroll an open conversation from <strong>Available Sessions</strong> or use <code>cito_listen</code> from the conversation. Use <strong>Disconnect</strong> to remove the integration and stop active Antigravity listeners.</p>
 
       <h2 id="telegram-pairing">4. 1-Click Telegram Pairing</h2>
       <p>

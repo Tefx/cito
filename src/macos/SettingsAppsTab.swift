@@ -20,15 +20,15 @@ extension Companion {
         let intro = textLabel("Connect your coding apps, then choose sessions to listen.",NSRect(x:16,y:316,width:cardWidth,height:16),size:11,color:CitoPalette.secondaryText)
         intro.autoresizingMask = [.width]
         appsView.addSubview(intro)
+        let cardHeight: CGFloat = 68
         var appTop: CGFloat = 304
         for app in resolvedSettingsApps {
-            let cardHeight: CGFloat = 70
             appTop -= cardHeight
             let card = roundedView(NSRect(x:16,y:appTop,width:cardWidth,height:cardHeight),radius:10,
                 color:.labelColor.withAppearanceAlpha(0.045),border:.labelColor.withAppearanceAlpha(0.08))
             card.autoresizingMask = [.width]
             card.identifier = NSUserInterfaceItemIdentifier("settings_app:\(app.id)")
-            let barY: CGFloat = 36
+            let barY: CGFloat = cardHeight - 34
             card.addSubview(makeHarnessBadge(NSRect(x:12,y:barY-2,width:28,height:28),radius:7,iconInset:6,harness:app.id,harnesses:map))
             let titleW = min(app.isConfigured ? 184 : 180, measureTextWidth(app.display_name,font:.systemFont(ofSize:13,weight:.semibold)) + 2)
             let title = textLabel(app.display_name,NSRect(x:50,y:barY+3.5,width:titleW,height:17),size:13,weight:.semibold)
@@ -79,7 +79,7 @@ extension Companion {
             let tierWidth = tier.map { $0.frame.width + barSpacing } ?? 0
             title.frame.size.width = max(0,min(titleW,right - title.frame.minX - tierWidth))
             if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
-            appsView.addSubview(card); appTop -= 8
+            appsView.addSubview(card); appTop -= CitoMetrics.gap
         }
         mountSettingsCards(appsView, on: scroll)
 

@@ -5132,6 +5132,70 @@ fn session_and_activity_projections_do_not_expose_ownership_secrets() -> Result<
 }
 
 #[test]
+fn implicit_send_enrollment_requires_an_open_caller() -> Result<(), String> {
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-send-caller-{}", random_uuid_v4())));
+    let config = profile_config(&dir, json!({}));
+    let script = dir.join("fixture.py");
+    fs::write(&script, r#"
+import json, pathlib, sys
+
+request = json.loads(sys.stdin.readline())
+result = dict(ok=True)
+if request['op'] == 'resolve_caller':
+    if request['require_open'] and pathlib.Path(__file__).with_suffix('.closed').exists():
+        result = dict(ok=False, error_code='SESSION_NOT_OPEN', message='Fixture session is closed')
+    else:
+        result['caller'] = dict(harness='fixture', session_id='sender', title='Fixture sender', cwd='')
+print(json.dumps(result))
+"#).map_err(|e| e.to_string())?;
+    let mut service = TestService::open(
+        &config,
+        &test_plugins(vec![crate::plugins::PluginDescriptor {
+            kind: "agent-harness".into(),
+            ..script_plugin(&dir, &script)
+        }]),
+    )?;
+    let marker = script.with_extension("closed");
+    let args = json!({"to":"@self","message":"Hello"});
+    let meta = json!({"expected_harness":"fixture"});
+    let sender = |service: &TestService| {
+        crate::core::registration::local_node(
+            &service.state,
+            service.slot("local")?,
+            "fixture",
+            "sender",
+        )
+    };
+
+    fs::write(&marker, "").map_err(|e| e.to_string())?;
+    assert_eq!(
+        service
+            .caller(&meta, false)?
+            .ok_or("Missing permissive caller")?["session_id"],
+        "sender"
+    );
+    let result = service.tool("cito_send", &args, &meta);
+    assert!(
+        matches!(&result, Err(error) if error.starts_with("SESSION_NOT_OPEN:")),
+        "{result:?}"
+    );
+    assert!(sender(&service)?.is_none());
+
+    fs::remove_file(&marker).map_err(|e| e.to_string())?;
+    assert_eq!(service.tool("cito_send", &args, &meta)?["ok"], true);
+    assert_eq!(
+        sender(&service)?.ok_or("Missing enrolled sender")?["status"],
+        "ACTIVE"
+    );
+
+    // A caller with an existing binding does not need another open check.
+    fs::write(&marker, "").map_err(|e| e.to_string())?;
+    assert_eq!(service.tool("cito_send", &args, &meta)?["ok"], true);
+    Ok(())
+}
+
+#[test]
 fn send_receipt_survives_wake_maintenance_failure() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     service.state.db.execute("DROP TABLE wake_retries", &[])?;

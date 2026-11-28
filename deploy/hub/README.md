@@ -243,6 +243,7 @@ These are production environment controls read by the native runtime, macOS UI, 
 | `CITO_PI_HOME` | `~/.pi/agent`; Pi configuration and session root. |
 | `CITO_CODEX_HOME` | `~/.codex`; Codex configuration and thread database root. |
 | `CITO_CLAUDE_HOME` | `~/.claude`; Claude configuration and transcript root. |
+| `CITO_ANTIGRAVITY_HOME` | `~/.gemini`; Antigravity configuration and conversation state root. |
 | `CITO_CODEX_BIN` | Overrides Codex executable discovery for wake delivery. |
 | `CITO_OPEN_BIN` | Overrides `/usr/bin/open` for the Codex macOS open action. |
 | `CITO_CLAUDE_CHANNEL` | Set `1` in Claude's MCP environment to enable its streaming wake sidecar; setup writes this automatically. |

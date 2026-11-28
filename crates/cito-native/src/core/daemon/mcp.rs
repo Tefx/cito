@@ -134,6 +134,12 @@ pub(super) enum ToolCall {
         args: Value,
         caller: Option<Value>,
     },
+    McpSend {
+        hub: String,
+        args: Value,
+        caller: Option<Value>,
+        meta: Value,
+    },
     HubControl {
         hub: String,
         action: Value,
@@ -201,6 +207,12 @@ impl ToolCall {
             } => snapshot.find_listeners(args, Some((harness.as_deref(), *mine))),
             Self::Listen { hub, args, caller } => snapshot.listen(hub, args, caller),
             Self::Send { hub, args, caller } => snapshot.send_from(hub, args, caller.clone()),
+            Self::McpSend {
+                hub,
+                args,
+                caller,
+                meta,
+            } => snapshot.send_from_mcp(hub, args, caller.as_ref(), meta),
             Self::Rename { caller, title } => snapshot.rename_session(
                 string(caller, "harness"),
                 string(caller, "session_id"),
@@ -233,7 +245,7 @@ impl ToolCall {
                 if !matches!(self, Self::Find { .. } | Self::McpFind(_) | Self::Ready(_)) =>
             {
                 value["committed"] = json!(true);
-                let warning = if matches!(self, Self::Send { .. }) {
+                let warning = if matches!(self, Self::Send { .. } | Self::McpSend { .. }) {
                     "maintenance_warning"
                 } else {
                     "warning"
@@ -276,7 +288,10 @@ impl ToolCall {
             }
             Self::Listen { hub, .. } | Self::HubControl { hub, .. } => hub == name,
             Self::Rename { .. } => true,
-            Self::Send { hub, args, caller } => {
+            Self::Send { hub, args, caller }
+            | Self::McpSend {
+                hub, args, caller, ..
+            } => {
                 if name == "local" && implicit_send(args, caller.as_ref()) {
                     return true;
                 }
@@ -463,7 +478,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             |e: &str| e.starts_with("UNAUTHORIZED:") || e.starts_with("AUTHORIZATION_VIOLATION:");
         if !retried
             && match (work, &result) {
-                (ToolCall::Send { .. }, Err(e)) => unauthorized(e),
+                (ToolCall::Send { .. } | ToolCall::McpSend { .. }, Err(e)) => unauthorized(e),
                 (ToolCall::Find { .. } | ToolCall::McpFind(_), Ok(value)) => {
                     value["warnings"].as_array().is_some_and(|ws| {
                         ws.iter().any(|w| {
@@ -487,7 +502,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             continue;
         }
         let mut value = result?;
-        if matches!(work, ToolCall::Send { .. }) {
+        if matches!(work, ToolCall::Send { .. } | ToolCall::McpSend { .. }) {
             if let Err(error) = s.poll() {
                 add_warning(&mut value, "maintenance_warning", &error);
             }
@@ -1495,10 +1510,11 @@ impl DaemonService {
                 })
             }
             "cito_find" => Ok(ToolCall::McpFind(args.clone())),
-            "cito_send" => Ok(ToolCall::Send {
+            "cito_send" => Ok(ToolCall::McpSend {
                 hub,
                 args: args.clone(),
                 caller,
+                meta: meta.clone(),
             }),
             "cito_inbox" => self
                 .inbox(
@@ -1514,9 +1530,16 @@ impl DaemonService {
     #[cfg(test)]
     pub(super) fn send(&self, default: &str, args: &Value, meta: &Value) -> Result<Value, String> {
         let caller = self.caller(meta, false)?;
-        self.send_from(default, args, caller)
+        self.send_from_mcp(default, args, caller.as_ref(), meta)
     }
 }
+
+#[derive(Clone, Copy)]
+struct SendCaller<'a> {
+    identity: &'a Value,
+    mcp_meta: Option<&'a Value>,
+}
+
 fn implicit_send(args: &Value, caller: Option<&Value>) -> bool {
     args["hub"].is_null()
         && !string(args, "to").contains(':')
@@ -1565,7 +1588,7 @@ impl HubAccess {
         hub: &str,
         to: &str,
         reply_hub: Option<&str>,
-        caller: Option<&Value>,
+        sender: Option<SendCaller<'_>>,
         fallback: Option<&str>,
         reservation: Option<&Value>,
     ) -> Result<(Value, Option<String>), String> {
@@ -1771,6 +1794,7 @@ impl HubAccess {
             return Ok((target, None));
         }
         let canonical = string(&target, "listener_id");
+        let caller = sender.map(|sender| sender.identity);
         if let Some(caller) = caller.filter(|c| {
             !string(c, "harness").is_empty()
                 && c["harness"] != "human"
@@ -1784,7 +1808,18 @@ impl HubAccess {
             )?
             .is_none()
             {
-                let mut caller = caller.clone();
+                // A permissive lookup can identify a closed session, but only a live
+                // resolution of the same sender can authorize implicit enrollment.
+                let meta = sender
+                    .and_then(|sender| sender.mcp_meta)
+                    .ok_or("BINDING_REQUIRED: Open caller resolution is required for enrollment")?;
+                let mut caller = self
+                    .caller(meta, true)?
+                    .filter(|open| {
+                        open["harness"] == caller["harness"]
+                            && open["session_id"] == caller["session_id"]
+                    })
+                    .ok_or("BINDING_REQUIRED: Caller session changed before enrollment")?;
                 let title = string(&caller, "title")
                     .trim()
                     .chars()
@@ -1827,6 +1862,40 @@ impl HubAccess {
         args: &Value,
         caller: Option<Value>,
     ) -> Result<Value, String> {
+        self.send_with_caller(
+            default,
+            args,
+            caller.as_ref().map(|identity| SendCaller {
+                identity,
+                mcp_meta: None,
+            }),
+        )
+    }
+
+    fn send_from_mcp(
+        &self,
+        default: &str,
+        args: &Value,
+        caller: Option<&Value>,
+        meta: &Value,
+    ) -> Result<Value, String> {
+        self.send_with_caller(
+            default,
+            args,
+            caller.map(|identity| SendCaller {
+                identity,
+                mcp_meta: Some(meta),
+            }),
+        )
+    }
+
+    fn send_with_caller(
+        &self,
+        default: &str,
+        args: &Value,
+        sender: Option<SendCaller<'_>>,
+    ) -> Result<Value, String> {
+        let caller = sender.map(|sender| sender.identity);
         let message = sanitize_message(
             args["message"]
                 .as_str()
@@ -1850,10 +1919,8 @@ impl HubAccess {
             .map(str::to_owned)
             .unwrap_or_else(random_uuid_v4);
         let host = self.host_id.as_str();
-        let harness = caller.as_ref().map_or("unbound", |c| string(c, "harness"));
-        let session = caller
-            .as_ref()
-            .map_or("default", |c| string(c, "session_id"));
+        let harness = caller.map_or("unbound", |c| string(c, "harness"));
+        let session = caller.map_or("default", |c| string(c, "session_id"));
         let scoped_key = |principal: &str, url: &str, canonical: &str| {
             hash(&json!([principal, host, harness, session, url, canonical, key]).to_string())
         };
@@ -1894,9 +1961,8 @@ impl HubAccess {
                 Ok(())
             }
         };
-        let implicit_default = hub != "local"
-            && hub == self.config.default_hub
-            && implicit_send(args, caller.as_ref());
+        let implicit_default =
+            hub != "local" && hub == self.config.default_hub && implicit_send(args, caller);
         let local_slot = self.slots.get("local").filter(|slot| {
             implicit_default
                 && slot.local.is_some()
@@ -1987,7 +2053,7 @@ impl HubAccess {
         let fallback_dedup =
             |route: &str, physical: String| hash(&json!([route, physical]).to_string());
         let prepare = |hub: &str, error: Option<&str>, reservation: Option<&Value>| {
-            self.prepare_send(hub, to, reply_hub, caller.as_ref(), error, reservation)
+            self.prepare_send(hub, to, reply_hub, sender, error, reservation)
         };
         let local = if fallback_key.is_some() {
             self.state.db.read(|db| local_reservation(db, now_ms()))?
@@ -2091,7 +2157,7 @@ impl HubAccess {
         let mut seq = reservation["seq"].as_u64().unwrap_or(0);
         let mut maintenance_warning = None;
         if reservation["status"] == "PENDING_PUBLISH" {
-            let human = caller.as_ref().is_some_and(|c| c["harness"] == "human");
+            let human = caller.is_some_and(|c| c["harness"] == "human");
             let published = if human {
                 // The Hub owns reply publication and source acknowledgment in one
                 // transaction. Human sends without a source use the same publication path.
@@ -2101,7 +2167,7 @@ impl HubAccess {
                     Some(id) => self.state.listener(hub, id)?,
                     None => None,
                 };
-                let authoritative_title = if let Some(caller) = &caller {
+                let authoritative_title = if let Some(caller) = caller {
                     self.state
                         .custom_title(string(caller, "harness"), string(caller, "session_id"))?
                         .or_else(|| {

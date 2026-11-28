@@ -1058,6 +1058,49 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     );
 }
 #[test]
+fn settings_four_agent_apps_fit_without_scrolling() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut payload = settings();
+    let apps = payload["apps"].as_array_mut().unwrap();
+    apps.push(json!({"id":"workbench","display_name":"Workbench","tier":"experimental","configured":true,"status":"configured","detail":"Connected","paths":[]}));
+    f.send(p, state_with_settings(payload));
+    f.send(p, json!({"op":"test_settings_key","key":"command-comma"}));
+
+    for style in ["legacy", "overlay"] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        // Try to scroll away from the resting position; there should be no range.
+        f.send(p, json!({"op":"test_settings_scroll","offset":100}));
+        let snapshot = inspect(&f, p);
+        let scroll = snapshot.settings("settings_apps_tab");
+        assert_eq!(scroll["hidden"], false);
+        assert_eq!(scroll["content_height"], 368);
+        assert_eq!(scroll["document_height"], 368);
+        assert_eq!(scroll["content_y"], 0);
+        assert_eq!(scroll["scroll_required"], false);
+        for (id, y) in [
+            ("pi", 236),
+            ("codex", 162),
+            ("cursor", 88),
+            ("workbench", 14),
+        ] {
+            let card = snapshot.settings(&format!("settings_app:{id}"));
+            assert_eq!(card["height"], 68);
+            assert_eq!(card["y"], y);
+        }
+        assert_eq!(
+            snapshot.settings("setup_app:workbench")["text"],
+            "Check & Repair"
+        );
+        assert_eq!(
+            snapshot.settings("remove_app:workbench")["text"],
+            "Disconnect"
+        );
+        assert!(!snapshot.settings("settings_app_tier:workbench").is_null());
+    }
+}
+
+#[test]
 fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_overlay() {
     let _lock = serial();
     let (f, p) = ui_fixture();

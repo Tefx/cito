@@ -534,7 +534,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         .is_some_and(|text| !text.is_empty()));
     f.eof(helper);
     wait(|| f.exited(helper));
-    for id in ["codex", "pi", "claude", "telegram"] {
+    for id in ["codex", "pi", "claude", "antigravity", "telegram"] {
         let source = fs::read(root().join("plugins").join(id).join("icon.png")).unwrap();
         assert_eq!(
             fs::read(
@@ -549,6 +549,25 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
             fs::read(f.state.join("runtime/plugins").join(id).join("icon.png")).unwrap(),
             source
         );
+    }
+    let plugin = "plugins/antigravity";
+    let manifest = format!("{plugin}/plugin.json");
+    let command = format!("{plugin}/bin/cito-plugin-antigravity");
+    for destination in [app.join("Contents/Resources"), f.state.join("runtime")] {
+        assert_eq!(
+            fs::read(destination.join(&manifest)).unwrap(),
+            fs::read(root().join(&manifest)).unwrap()
+        );
+        let (ok, out, err) = f.command(
+            "/usr/bin/codesign",
+            &[
+                "--verify",
+                "--strict",
+                destination.join(&command).to_str().unwrap(),
+            ],
+            "",
+        );
+        assert!(ok, "{out} {err}");
     }
     // Cargo tests use debug executables. Release archive size is checked after release staging.
     assert!(v["bytes"].as_u64().unwrap() > 100_000);

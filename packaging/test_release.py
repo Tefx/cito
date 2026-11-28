@@ -238,7 +238,10 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(release.check_metadata(self.root), "1.2.3")
 
     def test_lock_plugin_marketplace_and_website_drift_are_rejected(self):
-        for relative in ("Cargo.lock", release.VERSION_FILES[2], release.VERSION_FILES[0], "site/index.html"):
+        for relative in (
+            "Cargo.lock", release.VERSION_FILES[2], release.VERSION_FILES[0],
+            "plugins/antigravity/plugin.json", "site/index.html",
+        ):
             with self.subTest(path=relative):
                 path = self.root / relative
                 original = path.read_text()

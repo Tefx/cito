@@ -42,7 +42,7 @@ func resolveHarnessVisual(_ harness: String, harnesses: [String: HarnessMeta]) -
         symbol: "bolt.horizontal.fill",
         tint: CitoPalette.badgeFill("blue"),
         tier: "custom",
-        order: 3
+        order: Int.max
     )
 }
 

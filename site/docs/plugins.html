@@ -73,7 +73,7 @@
       </p>
       <ol>
         <li><code>CITO_PLUGIN_PATH</code>: colon-separated plugin-root directories, searched left-to-right.</li>
-        <li><code>${CITO_STATE_DIR}/plugins/&lt;id&gt;/</code> (default <code>~/.cito/plugins/&lt;id&gt;/</code>): reserved exclusively for user-authored plugins and same-ID overrides of built-in <code>pi</code>, <code>codex</code>, <code>claude</code>, or <code>telegram</code> plugins. Deleting an override falls back to the built-in plugin automatically.</li>
+        <li><code>${CITO_STATE_DIR}/plugins/&lt;id&gt;/</code> (default <code>~/.cito/plugins/&lt;id&gt;/</code>): reserved exclusively for user-authored plugins and same-ID overrides of built-in <code>pi</code>, <code>codex</code>, <code>claude</code>, <code>antigravity</code>, or <code>telegram</code> plugins. Deleting an override falls back to the built-in plugin automatically.</li>
         <li>Bundled defaults in <code>Cito.app/Contents/Resources/plugins/&lt;id&gt;/</code>, with internal CLI staging isolated under <code>~/.cito/runtime/plugins/&lt;id&gt;/</code>. Runtime staging never overwrites the user-plugin directory. During upgrade, Cito recognizes an old staged copy by comparing its manifest with the bundled manifest, ignoring only the version field. A different command, field, or other customization in the manifest preserves the override.</li>
       </ol>
       <p>

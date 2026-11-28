@@ -311,6 +311,31 @@ fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
     });
 }
 #[test]
+fn menu_orders_unknown_harness_after_all_lower_explicit_orders() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    let mut late = frame["harnesses"][0].clone();
+    late["id"] = json!("workbench");
+    late["display_name"] = json!("Workbench");
+    late["order"] = json!(i64::MAX - 1);
+    frame["harnesses"][0]["order"] = json!(3);
+    frame["harnesses"].as_array_mut().unwrap().push(late);
+    frame["available"] = json!(["custom", "workbench", "fixture"]
+        .map(|harness| json!({"harness":harness,"session_id":harness,"title":"Project Notes","cwd":"/tmp"})));
+    f.send(p, frame);
+    control(&f, p, "toggle_available");
+    let snapshot = inspect(&f, p);
+    let views = nodes(&snapshot["items"]);
+    let groups: Vec<_> = views
+        .iter()
+        .filter_map(|view| view["id"].as_str()?.strip_prefix("toggle_group:"))
+        .collect();
+    // "custom" sorts first on a tie, so only Int.max puts it after Workbench.
+    assert_eq!(groups, ["fixture", "workbench", "custom"]);
+}
+
+#[test]
 fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
     let _lock = serial();
     let (f, p) = ui_fixture();

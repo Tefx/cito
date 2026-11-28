@@ -567,7 +567,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
 
         let apps = [(id: "all", display_name: "All Apps")] + signature.map { app in
-            (id: app.id, display_name: signature.count <= 3 ? app.display_name.replacingOccurrences(of: " (Experimental)", with: "") : app.id)
+            (id: app.id, display_name: app.display_name.replacingOccurrences(of: " (Experimental)", with: ""))
         }
         let pills = apps.map { app in
             directoryFacetPill(app.display_name, id: "dir_harness:\(app.id)") { [weak self] in

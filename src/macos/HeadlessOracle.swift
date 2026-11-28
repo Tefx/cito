@@ -907,7 +907,7 @@ extension Companion {
             if visible, let scroll = view as? NSScrollView {
                 let defaultLayout: Bool
                 switch name(scroll) {
-                case "settings_apps_tab": defaultLayout = (settings?.apps.count ?? 0) <= 3
+                case "settings_apps_tab": defaultLayout = resolvedSettingsApps.count <= 4
                 case "settings_channels_tab":
                     let mounted = scroll.documentView as? ChannelsSettingsView
                     let hub = mounted?.hub ?? effectiveChannelHub

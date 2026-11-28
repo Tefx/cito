@@ -359,6 +359,151 @@ fn cached_generic_session_fences_allow_all_providers_to_continue() {
 }
 
 #[test]
+fn antigravity_metadata_keeps_concurrent_sessions_distinct_and_fences_implicit_send() {
+    use crate::plugins::{
+        antigravity_db, antigravity_insert, AntigravityMock, ConnectReply, ANTIGRAVITY,
+    };
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let target_meta = f.provider("delivered_unconfirmed");
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_apply"}))["ok"],
+        true
+    );
+    let db = antigravity_db(&f);
+    // Keep these sessions outside the auto-enrollment window; MCP owns admission here.
+    for sid in ["alpha", "beta", "closed", "implicit"] {
+        antigravity_insert(&db, sid, json!([]), 1_600_000_000_000);
+    }
+    db.execute(
+        "UPDATE conversation_summaries SET killed=1 WHERE conversation_id='closed'",
+        &[],
+    )
+    .unwrap();
+    let config = read_json(f.home.join(".gemini/config/config.json"));
+    let mock = AntigravityMock::new(&f, move |method, req| match method {
+        "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":config})),
+        "ListConversations" => ConnectReply::Json(200, json!({"conversations":[]})),
+        "GetConversation" => ConnectReply::Json(
+            200,
+            json!({"conversationId":req["conversationId"],"state":{"summary":"Open conversation"}}),
+        ),
+        _ => panic!("Unexpected RPC {method}"),
+    });
+    let foreign = [
+        fence_endpoint(&f, "codex"),
+        fence_endpoint(&f, "claude"),
+        fence_endpoint(&f, "pi"),
+    ];
+    let neutral = fence_endpoint(&f, "neutral");
+    let helper = f.spawn("/bin/bash", &["-c", "exec -a '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper' /bin/cat"], &[]);
+    wait(|| {
+        cito_native::support::process_command(f.pid(helper))
+            .is_ok_and(|cmd| cmd.contains("Antigravity Helper"))
+    });
+    for (pid, rejected) in foreign
+        .map(|process| (Some(f.pid(process)), true))
+        .into_iter()
+        .chain([
+            (Some(f.pid(mock.process)), false),
+            (Some(f.pid(neutral)), false),
+            (Some(f.pid(helper)), false),
+            (None, false),
+        ])
+    {
+        for op in ["resolve_caller", "verify"] {
+            let mut req = json!({"op":op,"http_transport":true,"_meta":{"antigravity.google/conversation_id":"alpha"}});
+            if let Some(pid) = pid {
+                req["http_client_pid"] = json!(pid);
+            }
+            let result = f.plugin(ANTIGRAVITY, req);
+            if rejected {
+                assert_eq!(
+                    result["error_code"], "BINDING_REQUIRED",
+                    "{op}/{pid:?}: {result}"
+                );
+                assert_eq!(result["message"], "Transport belongs to another harness");
+            } else {
+                assert_eq!(
+                    result["caller"]["session_id"], "alpha",
+                    "{op}/{pid:?}: {result}"
+                );
+            }
+        }
+    }
+    for process in foreign.into_iter().chain([neutral, helper]) {
+        f.stop(process);
+    }
+    f.daemon(&[]);
+    let target = enroll(&f, target_meta);
+    let port = f.port;
+    let call = |name: &str, sid: &str, args: Value| {
+        let (status, body) = http(
+            port,
+            "/mcp",
+            Some(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"arguments":args,"_meta":{"antigravity.google/conversation_id":sid}}})),
+        );
+        assert_eq!(status, 200, "{body}");
+        let result = &body["result"];
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        (result["isError"] == true, payload)
+    };
+    let args = json!({"to":target["canonical_listener_id"],"message":"Same content","idempotency_key":"same-key"});
+    let sent = std::thread::scope(|s| {
+        let workers = ["alpha", "beta"].map(|sid| {
+            let args = args.clone();
+            s.spawn(move || {
+                let (error, listener) = call("cito_listen", sid, json!({"about":sid}));
+                assert!(!error, "{listener}");
+                let (error, send) = call("cito_send", sid, args);
+                assert!(!error, "{send}");
+                (
+                    listener["canonical_listener_id"].clone(),
+                    send["signal_id"].clone(),
+                )
+            })
+        });
+        workers.map(|worker| worker.join().unwrap())
+    });
+    assert!(
+        sent.iter()
+            .all(|(listener, signal)| listener.is_string() && signal.is_string()),
+        "{sent:?}"
+    );
+    assert_ne!(sent[0].0, sent[1].0);
+    assert_ne!(sent[0].1, sent[1].1);
+    let (error, closed) = call("cito_send", "closed", args.clone());
+    assert!(error, "{closed}");
+    let addressed = f.tool_result(
+        "cito_send",
+        args.clone(),
+        json!({"expected_harness":"antigravity","antigravity.google/conversation_id":"closed"}),
+    );
+    assert_eq!(addressed["isError"], true, "{addressed}");
+    let addressed: Value =
+        serde_json::from_str(addressed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        addressed["error"]["code"], "SESSION_NOT_OPEN",
+        "{addressed}"
+    );
+    let (error, open) = call("cito_send", "implicit", args);
+    assert!(!error, "{open}");
+    let rows = f.rows(
+        "SELECT session_id FROM local_listeners WHERE harness='antigravity' ORDER BY session_id",
+    );
+    assert_eq!(
+        rows,
+        vec![
+            json!({"session_id":"alpha"}),
+            json!({"session_id":"beta"}),
+            json!({"session_id":"implicit"})
+        ]
+    );
+}
+
+#[test]
 fn provider_session_metadata_has_envelope_parity() {
     let _lock = serial();
     let f = Fixture::new(json!({}));

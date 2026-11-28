@@ -261,28 +261,8 @@ fn abandon_effect(req: &Value, sid: &str, text: &str) -> Result<()> {
     }
     atomic_write(&path, ledger.to_string().as_bytes())
 }
-fn idle_wake_guard(path: &Path) -> Result<Option<std::fs::File>> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|_| "Cannot inspect in-flight wake")?;
-    // SAFETY: the descriptor stays owned by file. Closing it releases this shared
-    // lock, including on process exit. Wake uses an exclusive lock on the same path.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
-        return Ok(Some(file));
-    }
-    let error = std::io::Error::last_os_error();
-    if error.kind() == std::io::ErrorKind::WouldBlock {
-        Ok(None)
-    } else {
-        Err("Cannot inspect in-flight wake".into())
-    }
+fn idle_wake_guard(path: &Path) -> Result<Option<FileLock>> {
+    FileLock::try_acquire_shared(path).map_err(|_| "Cannot inspect in-flight wake".into())
 }
 fn source_activity(req: &Value, row: &Value) -> Result<Value> {
     use sha2::{Digest, Sha256};

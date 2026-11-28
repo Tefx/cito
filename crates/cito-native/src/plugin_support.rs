@@ -281,22 +281,40 @@ pub fn one_shot(handler: fn(&Value) -> Result<Value>) {
 pub struct FileLock {
     _file: File,
 }
+
+enum LockMode<'a> {
+    Exclusive(Option<&'a mut dyn FnMut() -> Result<()>>),
+    Shared,
+}
+
 impl FileLock {
     pub fn acquire(path: &Path) -> Result<Self> {
-        Self::acquire_inner(path, None)
+        Self::acquire_exclusive(path, None)
     }
 
     pub(crate) fn acquire_interruptible(
         path: &Path,
         wait: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Self> {
-        Self::acquire_inner(path, Some(wait))
+        Self::acquire_exclusive(path, Some(wait))
     }
 
-    fn acquire_inner(
-        path: &Path,
-        mut wait: Option<&mut dyn FnMut() -> Result<()>>,
-    ) -> Result<Self> {
+    /// Acquire a shared lock without waiting for an exclusive holder.
+    pub fn try_acquire_shared(path: &Path) -> Result<Option<Self>> {
+        Self::acquire_inner(path, LockMode::Shared)
+    }
+
+    fn acquire_exclusive(path: &Path, wait: Option<&mut dyn FnMut() -> Result<()>>) -> Result<Self> {
+        Self::acquire_inner(path, LockMode::Exclusive(wait))?.ok_or_else(|| "Lock is busy".into())
+    }
+
+    fn acquire_inner(path: &Path, mut mode: LockMode<'_>) -> Result<Option<Self>> {
+        use std::io::ErrorKind::{Interrupted, NotFound, WouldBlock};
+        let flags = match &mode {
+            LockMode::Exclusive(None) => libc::LOCK_EX,
+            LockMode::Exclusive(Some(_)) => libc::LOCK_EX | libc::LOCK_NB,
+            LockMode::Shared => libc::LOCK_SH | libc::LOCK_NB,
+        };
         if let Some(p) = path.parent() {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
@@ -314,32 +332,27 @@ impl FileLock {
             if !held.is_file() {
                 return Err("Lock is not a regular file".into());
             }
-            let flags = libc::LOCK_EX | if wait.is_some() { libc::LOCK_NB } else { 0 };
             // SAFETY: flock borrows this live descriptor; closing it releases the lock.
             if unsafe { libc::flock(f.as_raw_fd(), flags) } != 0 {
                 let error = std::io::Error::last_os_error();
-                match (error.kind(), wait.as_deref_mut()) {
-                    (std::io::ErrorKind::Interrupted, None) => continue,
-                    (
-                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock,
-                        Some(wait),
-                    ) => {
-                        wait()?;
-                        continue;
-                    }
+                match (&mut mode, error.kind()) {
+                    (LockMode::Exclusive(Some(wait)), Interrupted | WouldBlock) => wait()?,
+                    (LockMode::Shared, WouldBlock) => return Ok(None),
+                    (_, Interrupted) => {}
                     _ => return Err(error.to_string()),
                 }
+                continue;
             }
             match fs::symlink_metadata(path) {
                 Ok(m) if m.is_file() && m.dev() == held.dev() && m.ino() == held.ino() => {
-                    return Ok(Self { _file: f });
+                    return Ok(Some(Self { _file: f }));
                 }
                 Ok(m) if m.file_type().is_symlink() => return Err("Lock path is a symlink".into()),
                 Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == NotFound => {}
                 Err(e) => return Err(e.to_string()),
             }
-            if let Some(wait) = wait.as_deref_mut() {
+            if let LockMode::Exclusive(Some(wait)) = &mut mode {
                 wait()?;
             }
         }
@@ -1173,6 +1186,12 @@ pub fn agent_harness(command: &str) -> Option<&'static str> {
         (true, "cli.js" | "cli.mjs") if entry.contains("/pi-coding-agent/") => Some("pi"),
         (true, "cli.js" | "cli.mjs") if entry.contains("/claude-code/") => Some("claude"),
         (false, _) if desktop_command(entry) => Some("codex"),
+        (_, "agy") => Some("antigravity"),
+        // Covers both --app_data_dir antigravity and /.gemini/antigravity paths.
+        // IDE and helper processes are not harness boundaries for integrated terminals.
+        (_, name) if name.starts_with("language_server") && command.contains("antigravity") => {
+            Some("antigravity")
+        }
         _ => None,
     }
 }
@@ -2489,6 +2508,61 @@ mod tests {
         assert!(!root.join("settings.cito.lock").exists());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn shared_file_locks_coexist_and_exclude_writers_until_both_drop() {
+        let root = std::env::temp_dir().join(format!("cito-shared-lock-{}", random_uuid_v4()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("wake.lock");
+        let first = FileLock::try_acquire_shared(&path).unwrap().unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let second = FileLock::try_acquire_shared(&path).unwrap().unwrap();
+        let try_exclusive = || {
+            FileLock::acquire_interruptible(&path, &mut || Err("Exclusive lock contended".into()))
+        };
+        assert!(matches!(try_exclusive(), Err(error) if error == "Exclusive lock contended"));
+        drop(first);
+        assert!(matches!(try_exclusive(), Err(error) if error == "Exclusive lock contended"));
+        drop(second);
+
+        let exclusive = try_exclusive().unwrap();
+        assert!(FileLock::try_acquire_shared(&path).unwrap().is_none());
+        drop(exclusive);
+        assert!(FileLock::try_acquire_shared(&path).unwrap().is_some());
+
+        let link = root.join("link.lock");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(FileLock::try_acquire_shared(&link).is_err());
+        assert!(FileLock::try_acquire_shared(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn antigravity_harness_excludes_ide_and_terminal_ancestors() {
+        for command in [
+            "agy",
+            "/usr/local/bin/agy --help",
+            "language_server --app_data_dir antigravity",
+            "language_server_macos_arm\0--log-dir\0/Users/alice/.gemini/antigravity/logs\0",
+        ] {
+            assert_eq!(agent_harness(command), Some("antigravity"), "{command:?}");
+        }
+        for command in [
+            "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+            "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper\0--type=utility\0",
+            "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Plugin).app/Contents/MacOS/Antigravity Helper (Plugin)\0--type=utility\0--utility-sub-type=node.mojom.NodeService\0--logsPath=/Users/alice/.gemini/antigravity/logs\0",
+            "/Applications/Antigravity.app/Contents/Resources/app/node_modules/node-pty/build/Release/spawn-helper\0/Users/alice/.gemini/antigravity\0",
+            "language_server --app_data_dir other",
+            "sh -c agy",
+            "agy-wrapper --app_data_dir antigravity",
+        ] {
+            assert_eq!(agent_harness(command), None, "{command:?}");
+            assert!(!is_agent_harness(command), "{command:?}");
+        }
+    }
+
     #[test]
     fn interpreter_entrypoint_ignores_loader_values_and_rejects_eval() {
         assert_eq!(process_entrypoint("/Applications/Runtime Tools/node\0--require\0/tmp/preload with spaces.js\0/Users/alice/Agent Tools/pi.mjs\0--session\0other\0"), Some(("/Applications/Runtime Tools/node", Some("/Users/alice/Agent Tools/pi.mjs"))));

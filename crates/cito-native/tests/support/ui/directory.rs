@@ -1404,6 +1404,53 @@ fn directory_facets_distinguish_display_names_containing_separators() {
 }
 
 #[test]
+fn directory_keeps_display_names_in_an_overflowing_four_app_strip() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    let apps = [
+        ("review", "Review Studio", "Review Studio"),
+        ("build", "Build Workbench", "Build Workbench"),
+        ("write", "Writer Workspace", "Writer Workspace"),
+        (
+            "design",
+            "Design Workshop (Experimental)",
+            "Design Workshop",
+        ),
+    ];
+    frame["harnesses"] = json!(apps
+        .iter()
+        .enumerate()
+        .map(|(order, (id, display_name, _))| json!({"id":id,"display_name":display_name,"sf_symbol":"terminal","tint":"blue","tier":"stable","order":order}))
+        .collect::<Vec<_>>());
+    f.send(p, frame);
+    control(&f, p, "open_directory");
+    let initial = inspect(&f, p);
+    for (id, _, display_name) in apps {
+        let pill = initial.directory(&format!("dir_harness:{id}"));
+        assert_eq!(pill["text"], display_name);
+        assert_eq!(pill["accessibility_label"], display_name);
+    }
+    const TRACK: &str = "directory_harness_scroll";
+    const LAST: &str = "dir_harness:design";
+    assert_eq!(initial.directory(TRACK)["content_x"], 0);
+    control(&f, p, LAST);
+    let selected = inspect(&f, p);
+    let track = selected.directory(TRACK);
+    let pill = selected.directory(LAST);
+    assert_eq!(track["selected_id"], LAST);
+    let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
+    let offset = number(&track, "content_x");
+    let width = number(&track, "content_width");
+    let x = number(&pill, "x");
+    assert!(offset > 0.0 && x >= offset && x + number(&pill, "width") <= offset + width);
+    assert_eq!(
+        f.frames_for(p, "query_directory").next_back().unwrap()["harness"],
+        "design"
+    );
+}
+
+#[test]
 fn directory_app_pill_fits_or_truncates_and_reveals_its_full_frame() {
     let _lock = serial();
     let (f, p) = ui_fixture();

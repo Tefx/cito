@@ -1282,7 +1282,7 @@ fn legacy_staged_plugins_migrate_without_discarding_custom_overrides() {
         use cito_native::{core::hub_plugins, plugins};
         let state = std::path::PathBuf::from(std::env::var("CITO_STATE_DIR").unwrap());
         let user_root = state.join("plugins");
-        let ids = ["pi", "codex", "claude", "telegram", "human"];
+        let ids = ["pi", "codex", "claude", "antigravity", "telegram", "human"];
         if mode == "native" {
             let config_path = std::path::PathBuf::from(std::env::var("CITO_CONFIG_PATH").unwrap());
             let original_config = fs::read(&config_path).unwrap();
@@ -1411,7 +1411,7 @@ fn legacy_staged_plugins_migrate_without_discarding_custom_overrides() {
     let _lock = serial();
     for mode in ["native", "hub"] {
         let mut f = Fixture::new(json!({}));
-        for id in ["pi", "codex", "claude", "telegram"] {
+        for id in ["pi", "codex", "claude", "antigravity", "telegram"] {
             let dir = f.state.join("plugins").join(id);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("plugin.json"), legacy_manifest(id)).unwrap();
@@ -1794,8 +1794,9 @@ fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
 #[test]
 fn cli_validation_dry_run_and_selective_harness_configuration() {
     let _lock = serial();
+    let ids = ["pi", "codex", "claude", "antigravity"];
     let plugins = cito_native::plugins::LoadedPlugins {
-        plugins: ["pi", "codex", "claude"]
+        plugins: ids
             .into_iter()
             .map(|id| {
                 cito_native::plugins::parse_manifest_dir(&root().join("plugins").join(id), true)
@@ -1804,7 +1805,7 @@ fn cli_validation_dry_run_and_selective_harness_configuration() {
             .collect(),
         rejected_ids: Default::default(),
     };
-    for id in ["pi", "codex", "claude"] {
+    for id in ids {
         for flag in [format!("--{id}"), format!("--{id}=session-1")] {
             let (input, meta) = cito_native::core::cli::parse_cli(
                 "rename",

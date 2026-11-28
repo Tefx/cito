@@ -2756,6 +2756,52 @@ fn address_validation_and_activity_titles_use_projected_data() {
 }
 
 #[test]
+fn directory_builtin_display_names_fit_without_scrolling_on_one_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["hubs"] = json!([frame["hubs"][0].clone()]);
+    let apps = [
+        ("pi", "Pi"),
+        ("codex", "Codex"),
+        ("claude", "Claude Code"),
+        ("antigravity", "Antigravity"),
+    ];
+    frame["harnesses"] = json!(apps.map(|(id, title)| {
+        let manifest: Value = read_json(root().join("plugins").join(id).join("plugin.json"));
+        json!({"id":manifest["id"],"display_name":title,"kind":manifest["kind"],
+            "order":manifest["order"],"sf_symbol":manifest["sfSymbol"],"tint":manifest["tint"],"tier":manifest["tier"]})
+    }));
+    f.send(p, frame);
+    control(&f, p, "open_directory");
+    for appearance in ["light", "dark"] {
+        let snapshot = inspect_as(&f, p, Some(appearance));
+        let track = snapshot.directory("directory_harness_scroll");
+        assert_eq!(track["document_width"], track["content_width"]);
+        assert_eq!(track["content_x"], 0);
+        let mut right = 0.0;
+        for (id, title) in [("all", "All Apps")].into_iter().chain(apps) {
+            let pill = snapshot.directory(&format!("dir_harness:{id}"));
+            assert_eq!(pill["text"], title);
+            assert_eq!(pill["accessibility_label"], title);
+            let x = pill["x"].as_f64().unwrap();
+            assert!(x >= right, "{appearance} {pill}");
+            right = x + pill["width"].as_f64().unwrap();
+            assert!(
+                right <= track["content_width"].as_f64().unwrap(),
+                "{appearance} {pill}"
+            );
+            let label = &pill["children"][0];
+            assert!(
+                label["label_measured_width"].as_f64().unwrap()
+                    <= label["label_width"].as_f64().unwrap()
+            );
+        }
+        assert_eq!(snapshot["clipped_views"], json!([]));
+    }
+}
+
+#[test]
 fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -2860,6 +2906,10 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     cfg["apps"][2]["display_name"] = json!("Claude Code");
     cfg["apps"][2]["installed"] = json!(true);
     cfg["apps"][0]["display_name"] = json!("Pi Coding Agent");
+    cfg["apps"].as_array_mut().unwrap().push(json!({
+        "id":"antigravity","display_name":"Antigravity","tier":"stable","installed":true,
+        "configured":false,"status":"not_configured","detail":"Click Set Up to connect","paths":[]
+    }));
     cfg["channels"][0]["id"] = json!("telegram");
     cfg["channels"][0]["display_name"] = json!("Telegram");
     cfg["channels"][0]["pairing_manual_disclosure"] = json!(true);
@@ -2889,7 +2939,8 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     frame["harnesses"] = json!([
         {"id":"pi","display_name":"Pi","kind":"agent","sf_symbol":"terminal","tint":"purple","tier":"stable","order":0},
         {"id":"codex","display_name":"Codex","kind":"agent","sf_symbol":"terminal","tint":"blue","tier":"stable","order":1},
-        {"id":"claude","display_name":"Claude Code","kind":"agent","sf_symbol":"terminal","tint":"orange","tier":"experimental","order":2}
+        {"id":"claude","display_name":"Claude Code","kind":"agent","sf_symbol":"terminal","tint":"orange","tier":"experimental","order":2},
+        {"id":"antigravity","display_name":"Antigravity","kind":"agent","sf_symbol":"sparkles","tint":"indigo","tier":"stable","order":3}
     ]);
     let mut agent = listener();
     agent["hub"] = json!("local");
@@ -3113,7 +3164,15 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         let s = inspect(&f, p);
         assert_eq!(s["settings_tab"], tab);
         if tab == "apps" {
-            for id in ["pi", "codex", "claude"] {
+            let scroll = s.settings("settings_apps_tab");
+            assert_eq!(scroll["document_height"], 368);
+            assert_eq!(scroll["content_height"], scroll["document_height"]);
+            assert_eq!(scroll["content_y"], 0);
+            assert_eq!(s["clipped_views"], json!([]));
+            for id in ["pi", "codex", "claude", "antigravity"] {
+                let card = s.settings(&format!("settings_app:{id}"));
+                let y = card["y"].as_f64().unwrap();
+                assert!(y >= 0.0 && y + card["height"].as_f64().unwrap() <= 368.0);
                 let icon = s.settings(&format!("plugin_icon:{id}"));
                 assert_eq!(icon["tint"], json!([]));
                 assert_eq!(icon["x"], 0);

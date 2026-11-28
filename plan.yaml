@@ -36452,3 +36452,866 @@ phases:
       hub.sqlite byte-identical to 7f72ff1). Verified: cargo fmt --check exit 0, offline
       clippy -D warnings pass, 489/489 lib, 10/10 telegram bin, 373/373 native suite
       (185 UI + 8 distribution). Worktree removed cleanly.'
+- id: v78
+  name: 'Built-in Antigravity Agent-Harness Support [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: All 6 steps complete; V78-S01..S03, plugins/antigravity/*, hermetic Connect+SQLite
+    tests, docs/site parity, 8 clean arm64 binaries (0-0-0-0-0, strict codesign, no
+    __DWARF), hub.sqlite parity with 7f72ff1, cito v0.23.0 & tag v0.23.0 (61ce9b98)
+    untouched, /Users/tefx/.pi/** untouched, and independent FULL gate.report.v2 PASS.
+  depends_on:
+  - v77
+  steps:
+  - id: v78.w1_substrate_flock_harness
+    name: 'Wave 1 Substrate: Shared FileLock::try_acquire_shared & Narrow Antigravity
+      agent_harness (V78-S01)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V78-S01a] `crates/cito-native/src/plugin_support.rs`: extract Codex''s non-blocking
+      shared flock helper (`LOCK_SH | LOCK_NB` with `0o600` open, regular-file & inode
+      validation matching `FileLock::acquire`) into `FileLock::try_acquire_shared(path:
+      &Path) -> Result<Option<FileLock>>` (returns `Ok(None)` on `WouldBlock`).
+
+      - [V78-S01b] `crates/cito-native/src/plugin_support.rs`: narrowly extend `plugin_support::agent_harness(command:
+      &str)` to return `Some("antigravity")` ONLY for `agy` (`name == "agy"`) and
+      Antigravity''s language server (`name.starts_with("language_server")` when `command`
+      contains `"antigravity"` or `"/.gemini/antigravity"`). CRITICAL: NEVER match
+      `/Antigravity.app/Contents/` broadly, because matching Electron/Helper/PTY-host
+      binaries hides `pi`/`codex`/`claude` sessions launched inside Antigravity''s
+      integrated terminal.
+
+      - [V78-S01c] `plugins/codex/native.rs`: redirect `idle_wake_guard` to `FileLock::try_acquire_shared`
+      (`Pi_down`); keep Codex''s rollout effect ledger local (`KEEP_SEPARATE`).
+
+      - [V78-S01d] Unit tests: add positive (`agy`, Antigravity `language_server`
+      with `"antigravity"` / `"/.gemini/antigravity"`) and negative (Antigravity Electron/Helper/PTY-host
+      binaries under `/Antigravity.app/Contents/`, unrelated `language_server`) tests
+      for `agent_harness`, plus `FileLock::try_acquire_shared` contention/non-blocking
+      tests.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Preserve existing `FileLock::acquire` / `acquire_interruptible` exclusive-lock
+      semantics and `O_NOFOLLOW | O_NONBLOCK` safety; `try_acquire_shared` should
+      handle `EINTR` retry and return `Ok(None)` on `WouldBlock` without blocking.
+
+      - Cut-set seam for `v78.w2_antigravity_plugin`: `pub fn try_acquire_shared(path:
+      &Path) -> Result<Option<Self>>` on `plugin_support::FileLock` and `agent_harness(cmd)
+      == Some("antigravity")`.
+
+
+      Boundary:
+
+      - owner: software-engineer; material_effects: repo source/unit tests only; rollback:
+      git revert.
+
+      - scope.allowed_paths: `crates/cito-native/src/plugin_support.rs`, `plugins/codex/native.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `Cargo.lock`,
+      `bin/**`, `/Users/tefx/.pi/**`.
+
+      - Non-negotiable guardrails: English-only, vendor-neutral examples; keep `cito`
+      version `0.23.0` & tag `v0.23.0` (`61ce9b98`) untouched; keep `hub.sqlite` schema
+      & init SQL identical to `7f72ff1`.
+
+
+      Admit:
+
+      - Targeted unit tests for `plugin_support` and `cito-plugin-codex` pass cleanly
+      with zero compiler warnings.
+
+
+      Recovery:
+
+      - Keep changes scoped to allowed paths; stop and report if any `FileLock` caller
+      contract conflicts.'
+    verification: cargo test -p cito-native --lib plugin_support -- --nocapture &&
+      cargo test -p cito-native --bin cito-plugin-codex -- --nocapture
+    evidence_template: Files changed, FileLock::try_acquire_shared signature & agent_harness
+      positive/negative test receipts, and targeted cargo test outputs.
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - plugins/codex/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T18:04:53.258394Z'
+    done_at: '2026-11-28T18:11:51.475563+00:00'
+    evidence: 'Integrated 05c5dffe01d8ba8ad563879bd221ec2312f7bef3 (crates/cito-native/src/plugin_support.rs
+      + plugins/codex/native.rs). Extracted FileLock::try_acquire_shared(path: &Path)
+      -> Result<Option<Self>> (LOCK_SH | LOCK_NB, regular-file/inode validation, EINTR
+      retry, Ok(None) on WouldBlock) and redirected Codex idle_wake_guard (keeping
+      Codex rollout ledger local); narrowly extended agent_harness(command) to match
+      agy and Antigravity language_server only (strictly excluding /Antigravity.app/Contents/
+      Electron/Helper/PTY-host binaries). Checks passed: offline clippy -D warnings,
+      15/15 support::tests:: lib tests, cito-plugin-codex bin, 13/13 codex_ native
+      integration tests, 1/1 desktop harness boundary test. Worktree removed cleanly.'
+  - id: v78.w1_peer_isolation
+    name: 'Wave 1 Peer Isolation: Env Scrubbing, Closed-Caller Send Guard & Claude
+      Cross-Harness Guard (V78-S02)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V78-S02a] `crates/cito-native/src/core/plugins.rs` (`plugin_command` env
+      scrubber): strip env vars ending with `"_CONVERSATION_ID"` alongside `"_SESSION_ID"`
+      and `"_THREAD_ID"`.
+
+      - [V78-S02b] `crates/cito-native/src/core/daemon/mcp.rs` (`HubAccess::prepare_send`
+      / `send_from` implicit sender enrollment): when `local_node(...)` is `None`
+      and `send_from` would implicitly call `self.listen(...)` for an un-enrolled
+      agent caller, verify/re-resolve the caller with `required = true` (`require_open:
+      true`) first so an archived/killed/closed session resolved under `require_open:
+      false` can NEVER be implicitly enrolled as `ACTIVE` by `cito_send`. Zero harness-specific
+      branches in `core/`.
+
+      - [V78-S02c] `plugins/claude/native.rs` (`resolve_session`): when `explicit.is_none()`,
+      before falling back to `transcripts.len() == 1` on `req["cli_cmd"].is_string()`,
+      check `pid(req)` and reject with `BINDING_REQUIRED` (`"Transport belongs to
+      another harness"`) if `process_command(p)` satisfies `is_agent_harness(&cmd)
+      && !matches_process(&cmd)`.
+
+      - [V78-S02d] Discriminating tests: add unit/integration regression tests across
+      `crates/cito-native/src/core/plugins.rs`, `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`
+      and/or `crates/cito-native/src/core/daemon/tests.rs`, and `plugins/claude/native.rs`
+      proving each isolation invariant fails without the guard.
+
+
+      Implementation Notes (Non-Binding):
+
+      - In `mcp.rs`, trace `HubAccess::send` -> `send_from` -> `prepare_send` so caller
+      metadata needed for `self.caller(meta, true)` (or equivalent open-session re-verification)
+      is preserved without breaking human-originated `send_from` or already-enrolled
+      agent senders.
+
+      - Keep `core/` strictly plugin-agnostic (no harness ID literals).
+
+
+      Boundary:
+
+      - owner: software-engineer; material_effects: repo source/tests only; rollback:
+      git revert.
+
+      - scope.allowed_paths: `crates/cito-native/src/core/plugins.rs`, `crates/cito-native/src/core/daemon/mcp.rs`,
+      `plugins/claude/native.rs`, `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`,
+      `crates/cito-native/src/core/daemon/tests.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `Cargo.lock`,
+      `bin/**`, `/Users/tefx/.pi/**`.
+
+      - Non-negotiable guardrails: English-only, vendor-neutral examples; keep `cito`
+      version `0.23.0` & tag `v0.23.0` (`61ce9b98`) untouched; keep `hub.sqlite` schema
+      & init SQL identical to `7f72ff1`.
+
+
+      Admit:
+
+      - Discriminating tests for `_CONVERSATION_ID` scrubbing, closed-caller implicit
+      `cito_send` enrollment rejection, and cross-harness Claude `resolve_session`
+      rejection pass cleanly.
+
+
+      Recovery:
+
+      - Keep edits scoped to allowed paths; stop and report if any MCP tool signature
+      would change incompatibly.'
+    verification: cargo test -p cito-native --lib plugins -- --nocapture && cargo
+      test -p cito-native --bin cito-plugin-claude -- --nocapture && cargo test -p
+      cito-native --test native mcp_and_inbox -- --test-threads=1
+    evidence_template: Files changed, verification of zero harness branches in core/,
+      and targeted cargo test receipts across plugins.rs, mcp_and_inbox/daemon tests,
+      and cito-plugin-claude.
+    refs:
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - plugins/claude/native.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T18:04:53.258585Z'
+    done_at: '2026-11-28T18:16:18.487504+00:00'
+    evidence: 'Integrated v78.w1_peer_isolation (rebased onto f5d793b9, fast-forwarded
+      main). Implemented V78-S02: stripped *_CONVERSATION_ID env vars alongside *_SESSION_ID/*_THREAD_ID
+      in core/plugins.rs plugin_command; guarded implicit cito_send self.listen enrollment
+      in core/daemon/mcp.rs with require_open: true re-resolution (zero harness-specific
+      branches in core/); added cross-harness transport PID rejection (BINDING_REQUIRED)
+      in plugins/claude/native.rs resolve_session before single-transcript CLI fallback.
+      Checks passed: offline clippy -D warnings, 125/125 plugins::/daemon:: lib tests
+      (1 ignored), 2/2 cito-plugin-claude bin tests, 40/40 mcp_and_inbox native tests.
+      Worktree removed cleanly.'
+  - id: v78.w1_swift_four_apps_ui
+    name: 'Wave 1 macOS UI: 4-App Settings Geometry, Full-Name Directory Pills & Unknown
+      Harness Order (V78-S03)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V78-S03a] `src/macos/SettingsAppsTab.swift`: tighten vertical card geometry
+      from `cardHeight: 70` + `8pt` gap to `cardHeight: 68` + `6pt` gap (`appTop =
+      304` -> 4th card `minY = 14 >= 8`, `extra = 0`, `doc.height == 368pt` inside
+      `368pt` scroll viewport, zero resting scrollbar with 4 built-in apps); keep
+      inner row alignment (`barY`, badge, title, status dot/detail, buttons) visually
+      balanced inside `68pt`.
+
+      - [V78-S03b] `src/macos/HeadlessOracle.swift`: update `case "settings_apps_tab"`
+      default no-scroll check from `(settings?.apps.count ?? 0) <= 3` to `<= 4`.
+
+      - [V78-S03c] `src/macos/DirectorySurface.swift` (`rebuildDirectoryFacetBar`):
+      remove the `signature.count <= 3 ? ... : app.id` raw-ID degradation (`Pi_down`)
+      so Directory filter pills always render `app.display_name.replacingOccurrences(of:
+      " (Experimental)", with: "")`, relying on `SegmentedPillStrip`''s horizontal
+      scroll + `reveal(selected)`.
+
+      - [V78-S03d] `src/macos/Models.swift` (`resolveHarnessVisual`): change unknown-harness
+      fallback `order` from `3` to `Int.max` (matching Rust `core/plugins.rs` `i64::MAX`)
+      so custom harnesses never collide with `antigravity`''s `order: 3`.
+
+      - [V78-S03e] UI tests (`crates/cito-native/tests/support/ui/*.rs`): update affected
+      UI oracle/directory tests so existing 3-app tests stay green before `antigravity`
+      plugin lands, and add 4-app geometry/no-scroll + display-name facet-pill checks.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify `SettingsAppsTab.swift` subview vertical coordinates inside the `68pt`
+      card so neither the top title/buttons nor the bottom status dot/text clip or
+      overlap.
+
+      - Cut-set seam for `v78.w3_stage_docs_verify`: `HeadlessOracle` `settings_apps_tab`
+      passes with 4 apps at `doc.height == 368pt` (`extra == 0`) and Directory pills
+      show full display names for 4+ apps.
+
+
+      Boundary:
+
+      - owner: frontend-engineer; material_effects: Swift sources & Rust UI support
+      tests only (do not stage release `bin/cito-ui-darwin-arm64` in this wave); rollback:
+      git revert.
+
+      - scope.allowed_paths: `src/macos/SettingsAppsTab.swift`, `src/macos/DirectorySurface.swift`,
+      `src/macos/Models.swift`, `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/*.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `Cargo.lock`,
+      `bin/**`, `/Users/tefx/.pi/**`.
+
+      - Non-negotiable guardrails: English-only UI text, zero harness-specific branches
+      in `src/macos/*.swift`; keep `cito` version `0.23.0` & tag `v0.23.0` (`61ce9b98`)
+      untouched.
+
+
+      Admit:
+
+      - `swiftc` builds `src/macos/*.swift` cleanly with `-warnings-as-errors`, and
+      targeted Rust UI tests pass (both 3-app baseline and 4-app geometry/pill assertions).
+
+
+      Recovery:
+
+      - Keep changes scoped to allowed paths; stop and report if any shared layout
+      metric outside `SettingsAppsTab.swift` conflicts.'
+    verification: 'cargo test -p cito-native --test native ui:: -- --test-threads=1'
+    evidence_template: Files changed, 4-app card geometry math/oracle check receipts,
+      swiftc warnings-as-errors build check, and targeted UI test outputs.
+    refs:
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/Models.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-28T18:04:53.258748Z'
+    done_at: '2026-11-28T18:13:36.937069+00:00'
+    evidence: 'Integrated v78.w1_swift_four_apps_ui (rebased onto main, fast-forwarded).
+      Implemented V78-S03: tightened SettingsAppsTab cards to 68pt + 6pt gap (4th
+      card minY=14pt, extra=0, doc.height==368pt, zero scroll in legacy/overlay modes),
+      updated HeadlessOracle settings_apps_tab threshold to <= 4, removed signature.count
+      <= 3 raw-ID fallback in DirectorySurface rebuildDirectoryFacetBar so pills show
+      display names with SegmentedPillStrip scrolling/reveal, and updated unknown-harness
+      fallback order in Models.swift resolveHarnessVisual to Int.max. Verified: direct
+      swiftc -O -warnings-as-errors 0 warnings, 188/188 native UI tests passed (0
+      failed), no release binaries staged. Worktree removed cleanly.'
+  - id: v78.w2_antigravity_plugin
+    name: 'Wave 2 Plugin: Built-in Antigravity Agent-Harness Plugin & Hermetic Connect/SQLite
+      Tests'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V78-P01] `plugins/antigravity/plugin.json` & `plugins/antigravity/icon.png`:
+      create manifest (`id: "antigravity"`, `order: 3`, `kind: "agent-harness"`, `displayName:
+      "Antigravity"`, `tier: "stable"`, `scope: "hub"`, `sfSymbol: "sparkles"`, `tint:
+      "indigo"`, `cliFlag: true`, `autoListen: {"mode":"activity","recentWindowMs":900000,"idleTimeoutMs":3600000}`,
+      `pidBound: false`, `command: ["./bin/cito-plugin-antigravity"]`, `version: "0.23.0"`,
+      `postSetupHint: "Connected · Active and new Antigravity conversations can listen
+      immediately"`, `postDisconnectHint: "Disconnected · Active Antigravity listeners
+      stopped"`). Copy `/tmp/cito-antigravity-icon.png` (`128x128` RGBA) into `plugins/antigravity/icon.png`
+      (keep `/tmp/cito-antigravity-icon.png` untouched).
+
+      - [V78-P02] `bin/cito-linker` & `crates/cito-native/src/bin/cito-plugin-antigravity.rs`:
+      add staging rule `cito_plugin_antigravity-*) dest="$root/plugins/antigravity/bin/cito-plugin-antigravity"
+      ;;` and thin Cargo-auto-discovered bin shim `#[path = "../../../../plugins/antigravity/native.rs"]
+      mod native; fn main() { native::main(); }` (do NOT edit `Cargo.toml` or `Cargo.lock`).
+
+      - [V78-P03] `plugins/antigravity/native.rs` (single binary, zero `hooks.json`,
+      zero child subprocesses): implement all 7 Antigravity `2.36.0` contracts — (1)
+      Connect HTTP/1.1 via `ureq` (`JetboxSubscribeToState` 5-byte connect+json frame,
+      `JetboxWriteState`, `RefreshMcpServers`, `ListConversations`, `GetConversation`,
+      `SendAgentMessage`); (2) setup/deny/conflict & offline `config.json.lock` (`0o600`);
+      (3) `conversation_summaries.db` `ReadOnlySqlite` (`500ms` busy timeout), exclusion
+      rules, `cwd` (`file://` URI -> `home_dir`), title precedence; (4) monotonic
+      `activity` + `FileLock::try_acquire_shared` `cito_effect` vs `user_turn`; (5)
+      `probe`; (6) `resolve_caller`/`verify`; (7) `wake` batch-scoped crash-idempotency
+      (`batches` cap `128`). Support `CITO_ANTIGRAVITY_HOME` override for hermetic
+      testing & custom installs.
+
+      - [V78-P04] Hermetic integration tests (`plugins/antigravity/native.rs` unit
+      tests + `crates/cito-native/tests/support/plugins.rs` / `crates/cito-native/tests/support/daemon/*.rs`):
+      mock `127.0.0.1:0` Connect server + temp `conversation_summaries.db` verifying
+      setup/disconnect, offline lock, discovery/title/cwd, `cito_effect` vs `user_turn`
+      attribution, `probe`, `resolve_caller`/`verify`, and `wake` batch idempotency/cap.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Reuse `crates/cito-native/src/plugin_support.rs` (`FileLock`, `FileLock::try_acquire_shared`,
+      `ReadOnlySqlite`, atomic writes, JSON-RPC dispatch) rather than duplicating
+      primitives (`Pi_down`).
+
+      - Do not modify hardcoded 3-plugin assertions in `distribution.rs` or `oracle_e2e.rs`
+      here (`v78.w3_stage_docs_verify` owns those after UI + plugin merge).
+
+
+      Boundary:
+
+      - owner: software-engineer; material_effects: new Antigravity plugin files,
+      linker rule, bin entrypoint, and hermetic tests; rollback: git revert.
+
+      - scope.allowed_paths: `plugins/antigravity/**`, `crates/cito-native/src/bin/cito-plugin-antigravity.rs`,
+      `bin/cito-linker`, `crates/cito-native/tests/support/plugins.rs`, `crates/cito-native/tests/support/daemon/*.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `Cargo.lock`,
+      `/Users/tefx/.pi/**`.
+
+      - Non-negotiable guardrails: English-only, vendor-neutral examples; keep `cito`
+      version `0.23.0` & tag `v0.23.0` (`61ce9b98`) untouched; keep `hub.sqlite` schema
+      & init SQL identical to `7f72ff1`; leave `/tmp/cito-antigravity-icon.png` intact.
+
+
+      Admit:
+
+      - `cito-plugin-antigravity` compiles with zero warnings, all 7 contracts pass
+      hermetic unit + mock Connect/SQLite integration tests, and existing plugin/daemon
+      tests pass.
+
+
+      Recovery:
+
+      - Keep edits scoped to allowed paths; stop and report if any Connect framing
+      or SQLite schema assumption contradicts repo contracts.'
+    verification: cargo test -p cito-native --bin cito-plugin-antigravity -- --nocapture
+      && cargo test -p cito-native --test native plugins -- --test-threads=1
+    evidence_template: Files created/updated, verification of all 7 Antigravity contracts
+      (single binary, zero hooks.json, zero child subprocesses), and hermetic test
+      outputs.
+    refs:
+    - bin/cito-linker
+    - plugins/codex/plugin.json
+    - plugins/codex/native.rs
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/tests/support/plugins.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v78.w1_substrate_flock_harness
+    - v78.w1_peer_isolation
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T18:16:26.145104Z'
+    done_at: '2026-11-28T18:43:09.445140+00:00'
+    evidence: 'Integrated 39e09e3a57853b41abe4d477232d0b3cbe3c3aa2. Implemented built-in
+      Antigravity agent-harness plugin: plugins/antigravity/plugin.json (order=3,
+      id=antigravity, mode=activity, pidBound=false, v0.23.0), plugins/antigravity/icon.png
+      (128x128 RGBA from /tmp/cito-antigravity-icon.png), bin/cito-linker staging
+      rule, crates/cito-native/src/bin/cito-plugin-antigravity.rs Cargo bin shim (Cargo.toml/Cargo.lock
+      untouched), and single-binary plugins/antigravity/native.rs (zero hooks.json,
+      zero child subprocesses) covering all 7 verified Antigravity 2.36.0 contracts
+      + hermetic loopback Connect HTTP & ReadOnlySqlite tests + concurrent MCP session
+      isolation. Checks passed: offline clippy -D warnings, 4/4 Antigravity unit tests,
+      127/127 plugins:: & mcp_and_inbox native integration tests, linker staging verified;
+      changed Rust files pass rustfmt (3 pre-existing unchanged files from Wave 1
+      flagged by repo fmt --check to format in v78.w3_stage_docs_verify). Worktree
+      removed cleanly.'
+  - id: v78.w3_stage_docs_verify
+    name: 'Wave 3 Consolidation: Release Packaging, Docs/Site Parity, 8 Clean arm64
+      Binaries & Full Verification'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V78-C01] Release metadata (`packaging/release.py`, `packaging/test_release.py`,
+      `.agents/plugins/marketplace.json`): add `"plugins/antigravity/plugin.json"`
+      to `VERSION_FILES` (update `test_release.py` if needed) and document/register
+      Antigravity metadata at version `"0.23.0"` cleanly without changing `Cargo.toml`/`Cargo.lock`.
+
+      - [V78-C02] Docs & website parity (`README.md`, `docs/DESIGN.md`, `deploy/hub/README.md`,
+      `site/index.html`, `site/docs/guide.html`, `site/docs/plugins.html`, `site/docs/hosting.html`):
+      document Antigravity alongside Pi, Codex, and Claude Code (English-only, vendor-neutral),
+      and add `CITO_ANTIGRAVITY_HOME` identically in BOTH `deploy/hub/README.md` and
+      `site/docs/hosting.html` `Agent & Channel Plugins` table.
+
+      - [V78-C03] Built-in plugin list & 4-app UI E2E closure (`crates/cito-native/tests/support/distribution.rs`,
+      `crates/cito-native/tests/support/ui/oracle_e2e.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`):
+      extend hardcoded built-in plugin lists to include `"antigravity"` and verify
+      4-app `HeadlessOracle` `SettingsAppsTab` & `DirectorySurface` zero-overflow
+      invariants.
+
+      - [V78-C04] Clean release binary staging (8 Darwin `arm64` binaries): rebuild
+      locked release with `RUSTFLAGS` path remapping + `swiftc -O -warnings-as-errors`,
+      `strip -S` + `codesign --force --sign -` all 8 binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`),
+      verifying `0-0-0-0-0` path-leak checks, strict `codesign --verify --strict`,
+      zero `__DWARF` sections, `cito --version` == `0.23.0` (`tag v0.23.0` at `61ce9b98`
+      untouched), and `hub.sqlite` schema/init SQL identical to `7f72ff1`.
+
+      - [V78-C05] Full sequential verification barrier: pass `cargo fmt --all -- --check`,
+      `cargo clippy --workspace --all-targets --locked -- -D warnings`, `swiftc -O
+      -warnings-as-errors`, full Rust (`--lib`, all bin targets, `--test native --
+      --test-threads=1`), `node crates/cito-native/tests/support/site-clipboard.mjs`,
+      `TMPDIR=/tmp node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs`,
+      `python3 packaging/release.py check`, and `python3 -m unittest discover -s packaging`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep any cross-step `[DEFER_TO_CONSOLIDATE]` shared-helper cleanup closed
+      here without introducing new abstractions.
+
+      - Confirm every `site/**/*.html` keeps `<meta name="application-version" content="0.23.0">`.
+
+
+      Boundary:
+
+      - owner: software-engineer; material_effects: docs/site, packaging metadata,
+      test lists, and 8 staged Darwin arm64 release binaries; rollback: git revert.
+
+      - scope.allowed_paths: `packaging/release.py`, `packaging/test_release.py`,
+      `.agents/plugins/marketplace.json`, `README.md`, `docs/DESIGN.md`, `deploy/hub/README.md`,
+      `site/index.html`, `site/docs/guide.html`, `site/docs/plugins.html`, `site/docs/hosting.html`,
+      `crates/cito-native/tests/support/distribution.rs`, `crates/cito-native/tests/support/ui/oracle_e2e.rs`,
+      `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`, `bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/*/bin/*`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `Cargo.lock`,
+      `/Users/tefx/.pi/**`.
+
+      - Non-negotiable guardrails: English-only, vendor-neutral examples; keep `cito`
+      version `0.23.0` & tag `v0.23.0` (`61ce9b98`) untouched; keep `hub.sqlite` schema
+      & init SQL identical to `7f72ff1`.
+
+
+      Admit:
+
+      - All 8 binaries pass `0-0-0-0-0`, strict `codesign`, and zero `__DWARF`; all
+      sequential verification commands exit 0.
+
+
+      Recovery:
+
+      - Fix any failing test/lint/packaging check within scope; if a Wave 1/2 plugin/UI
+      regression surfaces outside allowed paths, report it cleanly for parent triage.'
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked --lib && cargo test
+      --workspace --locked --bins && cargo test -p cito-native --locked --test native
+      -- --test-threads=1 && node crates/cito-native/tests/support/site-clipboard.mjs
+      && TMPDIR=/tmp node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+    evidence_template: Docs/site/packaging diff summary, 8-binary strip/codesign/0-0-0-0-0/no-DWARF
+      audit table, hub.sqlite 7f72ff1 parity receipt, version/tag check, and full
+      sequential test suite outputs.
+    refs:
+    - packaging/release.py
+    - packaging/test_release.py
+    - .agents/plugins/marketplace.json
+    - README.md
+    - docs/DESIGN.md
+    - deploy/hub/README.md
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/plugins.html
+    - site/docs/hosting.html
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v78.w1_swift_four_apps_ui
+    - v78.w2_antigravity_plugin
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T18:43:17.033813Z'
+    done_at: '2026-11-28T19:06:03.731365+00:00'
+    evidence: 'Integrated ef69089d12c3ffe52a8ee95f110a482722e05d14. Completed Wave
+      3 consolidation: formatted 3 pre-existing Wave 1 files (cargo fmt --all -- --check
+      exit 0), added plugins/antigravity/plugin.json to packaging/release.py VERSION_FILES,
+      synced Antigravity documentation & identical CITO_ANTIGRAVITY_HOME rows across
+      README.md, docs/DESIGN.md, deploy/hub/README.md, site/index.html, site/docs/{guide,plugins,hosting}.html
+      (keeping 0.23.0 meta tags), extended hardcoded built-in plugin lists & 4-app
+      SettingsAppsTab (368pt doc height, 0 extra, 0 scroll) + DirectorySurface SegmentedPillStrip
+      scroll/reveal tests in distribution.rs, oracle_e2e.rs, and discovery_and_setup.rs.
+      Rebuilt, stripped (strip -S), and strictly ad-hoc signed all 8 Darwin arm64
+      binaries (0-0-0-0-0 strings & raw bytes, zero __DWARF, cito v0.23.0, tag v0.23.0
+      untouched at 61ce9b98, hub.sqlite byte parity with 7f72ff1). Full sequential
+      verification passed: clippy -D warnings, swiftc -O -warnings-as-errors, 493/493
+      lib (4 ignored), 25/25 across all 7 bin targets, 385/385 full native suite (1
+      ignored), site-clipboard.mjs & pi-bridge.mjs 1/1 each, release.py check (0.23.0),
+      35/35 Python packaging tests. Worktree removed cleanly.'
+  - id: v78.gate_final
+    name: 'Phase v78 Terminal Gate: Full Independent Verification (gate.report.v2)'
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Produce an independent `FULL` `gate.report.v2` auditing all Phase `v78` obligations\
+      \ against source, tests, staged binaries, and git state:\n  1. `V78-S01`: `FileLock::try_acquire_shared`\
+      \ extraction, Codex `idle_wake_guard` redirect (`KEEP_SEPARATE` rollout ledger),\
+      \ narrow `agent_harness` Antigravity match (strictly excluding `/Antigravity.app/Contents/`\
+      \ Electron/Helper/PTY-host binaries).\n  2. `V78-S02`: `_CONVERSATION_ID` env\
+      \ scrubbing in `core/plugins.rs`, closed-caller `require_open: true` guard before\
+      \ implicit `self.listen(...)` in `core/daemon/mcp.rs` (zero harness-specific\
+      \ branches in `core/`), and Claude `resolve_session` cross-harness `BINDING_REQUIRED`\
+      \ guard.\n  3. `V78-S03`: `SettingsAppsTab.swift` (`68pt` card + `6pt` gap,\
+      \ 4th card `minY >= 8`, `extra == 0`, `368pt` doc height), `HeadlessOracle.swift`\
+      \ (`<= 4`), `DirectorySurface.swift` full display-name pills (`Pi_down`), `Models.swift`\
+      \ unknown-harness `order = Int.max`.\n  4. `plugins/antigravity/*`: manifest\
+      \ fields, `128x128` RGBA `icon.png`, `bin/cito-linker` rule, Cargo bin shim\
+      \ (without `Cargo.toml`/`Cargo.lock` edits), single-binary `native.rs` (zero\
+      \ `hooks.json`, zero child subprocesses) satisfying all 7 Antigravity `2.36.0`\
+      \ contracts + hermetic Connect/SQLite tests.\n  5. Consolidation & guardrails:\
+      \ `packaging/release.py` `VERSION_FILES`, docs/site parity (including identical\
+      \ `CITO_ANTIGRAVITY_HOME` in `deploy/hub/README.md` & `site/docs/hosting.html`),\
+      \ 8 clean `arm64` binaries (`0-0-0-0-0`, strict `codesign`, zero `__DWARF`),\
+      \ `hub.sqlite` parity with `7f72ff1`, `cito` version `0.23.0` & tag `v0.23.0`\
+      \ (`61ce9b98`) untouched, `/Users/tefx/.pi/**` untouched, English-only & vendor-neutral\
+      \ examples.\n\nBoundary:\n- owner: gate-reviewer; kind: gate; effect_class:\
+      \ no_repo_change; read-only verification only.\n- scope.blocked_paths: `plan.yaml`,\
+      \ all repo source/doc/binary files, `/Users/tefx/.pi/**`.\n\nAdmit:\n- Independent\
+      \ `FULL` `gate.report.v2` verdict is `PASS` with concrete file/symbol/command\
+      \ receipts for every obligation and zero blocking defects.\n\nRecovery:\n- On\
+      \ `FAIL`, report exact failing obligations, file:symbol evidence, and minimal\
+      \ remediation scope without editing files."
+    verification: Read-only FULL gate.report.v2 audit over git diff, tests, staged
+      binaries, and non-negotiable guardrails.
+    evidence_template: FULL gate.report.v2 with PASS/FAIL verdict, obligation-by-obligation
+      verification matrix, 8-binary & guardrail receipts, and any blocking findings.
+    refs:
+    - packaging/release.py
+    - bin/cito-linker
+    - docs/DESIGN.md
+    - deploy/hub/README.md
+    - site/docs/hosting.html
+    depends_on:
+    - v78.w3_stage_docs_verify
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-11-28T19:06:10.396102Z'
+    done_at: '2026-11-28T20:53:37.081902+00:00'
+    evidence: 'Validated gate.report.v2 verdict PASS (Round 4 DELTA on git:b9f69280ba485da163b2485b5d6ca7e9cc85b390,
+      review_report_validator.py --kind gate --binding exit 0, evidence_disposition=POSITIVE_GATE_EVIDENCE,
+      errors=[]). All 12/12 Phase v78 obligations (V78-S01..S03, V78-P01..P04, V78-C01..C05)
+      independently PROVEN with 0 blocking defects: shared FileLock::try_acquire_shared
+      & narrow Antigravity agent_harness (excluding IDE/Helper/PTY-host); _CONVERSATION_ID
+      env scrubbing, open-caller send guard, Claude cross-harness CLI fallback rejection;
+      4-app SettingsAppsTab 68pt+6pt zero-scroll geometry, full-name Directory pills
+      with horizontal scroll/reveal, Int.max unknown-harness order; built-in single-binary
+      plugins/antigravity/native.rs + manifest + 128x128 RGBA icon + bin/cito-linker
+      + Cargo bin shim covering all 7 Antigravity 2.36.0 contracts (live inspect/probe
+      single-snapshot & PID-coherence + stale-404 guard, HTTP/stdio foreign-harness
+      rejection, monotonic Ledger::last_user_ms across SQLite gaps); release metadata,
+      docs/site parity, 8 clean Darwin arm64 binaries (0-0-0-0-0, strip -S, strict
+      codesign, zero __DWARF, cito v0.23.0, tag v0.23.0 untouched at 61ce9b98/d4da4dff),
+      hub.sqlite byte parity with 7f72ff1, and exact-target sequential verification
+      (cargo fmt --check, clippy -D warnings, swiftc -warnings-as-errors, 493/493
+      lib, 29/29 across 7 binary targets, 386/386 native integration including 8/8
+      distribution with Python 3.14.10, Node site-clipboard.mjs & pi-bridge.mjs 1/1
+      each, release.py check 0.23.0, 35/35 Python). Temporary /tmp/cito-v78-gate-*
+      and /tmp/cito-antigravity-icon.png cleaned.'
+  - id: v78.gate_fix_1
+    name: 'Phase v78 Gate R1 Repair: Live Setup/Probe Truthfulness, HTTP Foreign-Harness
+      Guard, Wake Activity Fence & Crossed Tests (V78-G1..G3, V78-P04)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V78-G1] `plugins/antigravity/native.rs` (`setup`/`setup_inspect`, `probe`):
+      in `setup_inspect`, read `userConfig` via `find_hub(req)` -> `hub.user_config()`
+      when a live Antigravity `language_server` Hub exists; return `Err` instead of
+      falling back to stale `config.json` (`configured: false`) if `hub.user_config()`
+      fails or `language_server_running()?` is true without a usable Hub record; read
+      `config.json` only when neither Hub nor `language_server` is running. In `probe`,
+      return `"transient_error"` (never `"closed_definitive"`) when `setup_inspect`
+      returns `Err(...)` while `antigravity_running(...)` is true; after `current.closed()`,
+      `!antigravity_running(...)`, and `current.transient` checks, require `current.conversation.eligible()`
+      before returning `"alive"`, else return `"closed_definitive"` with `"Antigravity
+      conversation is not open"` (matching `resolve`/`verify` `SESSION_NOT_OPEN`).
+
+      - [V78-G2] `plugins/antigravity/native.rs` (`resolve`, shared by `resolve_caller`
+      and `verify`): replace `explicit_pid(req)?` in the foreign-harness guard with
+      `pid(req)` (keeping `caller_supplied_pid(req)?` rejecting caller-supplied `endpoint_pid`),
+      so positively identified foreign harnesses (`codex`, `claude`, `pi`) via both
+      HTTP (`http_client_pid`) and stdio (`_stdio.pid`) are rejected with `BINDING_REQUIRED`
+      (`"Transport belongs to another harness"`), while Antigravity, neutral, Antigravity
+      IDE/Helper ancestors, and absent-attribution calls remain admitted.
+
+      - [V78-G3] `plugins/antigravity/native.rs` (`Ledger::activity`): when a wake
+      fence is active (`self.fence = Some(fence)`), if `user > fence.user`, clear
+      `self.fence = None` and return `"user_turn"`; else if `fence.user > 0 || user
+      > 0` (SQLite user-input timestamp clock present), return `"cito_effect"` even
+      when `at > fence.at` (delayed agent-side wake revisions without new user input
+      never qualify for `autoListen` or extend idle activity, while `ledger.revision`
+      still updates monotonically); fall back to `at > fence.at` only when `fence.user
+      == 0 && user == 0` after initial `pending` settle. Keep `fence.user` anchored
+      to pre-wake `user_ms()` across `Ok(_)` settle.
+
+      - [V78-P04] `plugins/antigravity/native.rs`, `crates/cito-native/tests/support/plugins.rs`,
+      `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `docs/DESIGN.md`:
+      add discriminating crossed tests covering (a) online `setup_apply` (disk untouched)
+      -> `setup_inspect` (`configured: true`) -> `probe` (`alive`) -> `setup_remove`
+      -> `setup_inspect` (`configured: false`), transient live-config RPC error ->
+      `probe` `transient_error`, and `agy`-only with no Hub/DB -> `probe` `closed_definitive`
+      matching `verify`; (b) foreign HTTP `http_client_pid` (`codex`/`claude`) rejected
+      with `BINDING_REQUIRED` on `resolve_caller`/`verify`, while neutral/Antigravity/unattributed
+      pass; (c) delayed wake revision advancing `at_ms` after HTTP `200` + immediate
+      readback with unchanged `last_user_input_time` -> `"cito_effect"`, followed
+      by advancing `last_user_input_time` -> `"user_turn"` + monotonic revision. Update
+      `docs/DESIGN.md` §4.2 Built-ins list to include `plugins/antigravity` alongside
+      Pi, Codex, and Claude Code.
+
+      - [V78-STAGE] Rebuild locked release with `RUSTFLAGS` path remapping, `strip
+      -S` + `codesign --force --sign -` all 8 Darwin `arm64` binaries (`0-0-0-0-0`,
+      no `__DWARF`, `cito v0.23.0`, `tag v0.23.0` untouched, `hub.sqlite` byte parity
+      with `7f72ff1`, `/tmp/cito-antigravity-icon.png` untouched), and pass full sequential
+      verification.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep `setup_inspect`, `probe`, `resolve`, and `Ledger::activity` clean and
+      direct without adding redundant fallback flags or duplicate helpers (`contract-and-simplicity`).
+
+      - Preserve existing `v78.w3_stage_docs_verify` binary cleanliness invariants
+      and `PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH"` for `--test native
+      -- --test-threads=1`.
+
+
+      Boundary:
+
+      - owner: software-engineer; material_effects: `plugins/antigravity/native.rs`,
+      test suites, `docs/DESIGN.md`, and 8 staged Darwin `arm64` binaries; rollback:
+      git revert.
+
+      - scope.allowed_paths: `plugins/antigravity/native.rs`, `crates/cito-native/tests/support/plugins.rs`,
+      `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `docs/DESIGN.md`,
+      `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`, `plugins/*/bin/*`.
+
+      - scope.blocked_paths: `plan.yaml`, `/Users/tefx/.pi/**`, `Cargo.toml`, `Cargo.lock`,
+      `src/macos/**`.
+
+      - Protected state: `cito` version `0.23.0` & tag `v0.23.0` (`61ce9b98`) untouched;
+      `hub.sqlite` byte parity with `7f72ff1`; `/tmp/cito-antigravity-icon.png` untouched;
+      English-only, vendor-neutral text.
+
+
+      Admit:
+
+      - All 3 gate defects (`V78-G1`, `V78-G2`, `V78-G3`), crossed tests (`V78-P04`),
+      `docs/DESIGN.md` §4.2 Built-ins update, 8 clean signed `arm64` binaries, and
+      full sequential verification commands pass with exit 0; consumed by `v78.gate_final`
+      Delta re-verification.
+
+
+      Recovery:
+
+      - Fix failing tests, lints, or binary checks within allowed paths; if a required
+      fix falls outside allowed paths, stop and report the exact blocker without mutating
+      blocked files.'
+    verification: cargo fmt --all -- --check && cargo clippy --offline --workspace
+      --all-targets --locked -- -D warnings && cargo test --offline --workspace --locked
+      --lib && cargo test --offline --workspace --locked --bins && PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH"
+      cargo test --offline -p cito-native --locked --test native -- --test-threads=1
+      && node crates/cito-native/tests/support/site-clipboard.mjs && TMPDIR=/tmp node
+      --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+    evidence_template: Summary of V78-G1/G2/G3/P04 fixes + docs/DESIGN.md §4.2 update;
+      exact crossed test names & pass counts; 8 arm64 binary receipts (0-0-0-0-0,
+      codesign --verify --strict, zero __DWARF, cito v0.23.0, tag v0.23.0 untouched,
+      hub.sqlite parity with 7f72ff1, /tmp/cito-antigravity-icon.png untouched); full
+      sequential verification outputs (fmt, clippy, lib, 7 bins, native --test-threads=1,
+      node, python).
+    refs:
+    - plugins/antigravity/native.rs
+    - crates/cito-native/tests/support/plugins.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v78.w3_stage_docs_verify
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T19:22:54.035684Z'
+    done_at: '2026-11-28T19:42:20.205905+00:00'
+    evidence: 'Integrated cab98a2f855388a3f723049b28eff80d2c821018. Closed V78-G1
+      (setup_inspect reads live Connect userConfig when hub exists and errors if language_server
+      runs without usable hub; probe returns transient_error when setup_inspect errs
+      while Antigravity is running, and checks current.conversation.eligible() before
+      returning alive), V78-G2 (resolve checks pid(req) covering both HTTP http_client_pid
+      and stdio _stdio.pid against foreign harnesses), V78-G3 (Ledger::activity keeps
+      fence.user anchored to SQLite last_user_input_time so delayed wake revisions
+      with unchanged last_user_input_time emit cito_effect instead of user_turn),
+      and docs/DESIGN.md §4.2 Built-ins list parity. Added crossed unit & integration
+      tests across plugins/antigravity/native.rs, tests/support/plugins.rs, and tests/support/daemon/mcp_and_inbox.rs.
+      Rebuilt, stripped, and strictly ad-hoc signed all 8 Darwin arm64 binaries (0-0-0-0-0,
+      zero __DWARF, cito v0.23.0, tag v0.23.0 untouched at 61ce9b98, hub.sqlite byte
+      parity with 7f72ff1). Sequential verification passed with Python 3.14.10: cargo
+      fmt --check, offline clippy -D warnings, 493/493 lib (4 ignored), 26/26 binary
+      tests, 386/386 full native integration suite (1 ignored, 8/8 distribution).
+      Worktree removed cleanly.'
+  - id: v78.gate_fix_2
+    name: 'Phase v78 Gate R2 Repair (PIVOT_PI_DOWN): Single Hub Snapshot, Process-Exact
+      Guards, Monotonic Ledger last_user & Crossed Tests (V78-G1-R2, V78-G3-R2)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [V78-G1-R2] `plugins/antigravity/native.rs`\
+      \ (`inspect_setup`, `setup`, `probe`, `antigravity_running`, `language_server_running`,\
+      \ `lookup`, `setup_apply`, `setup_remove`, `discover`):\n  - Extract `inspect_setup(req:\
+      \ &Value, hub: Option<&Hub>) -> Result<Value>`; `setup` (`op == \"setup_inspect\"\
+      `) calls `find_hub(req)` once and delegates; `probe` calls `find_hub(req)` once\
+      \ at entry and passes `hub.as_ref()` to both `inspect_setup(req, hub.as_ref())`\
+      \ and `lookup(req, hub.as_ref(), &sid)` (eliminating split `find_hub` snapshots).\n\
+      \  - Update `antigravity_running(hub)` to check `hub.is_some_and(|h| own_process(h.pid))\
+      \ || user_processes()?.into_iter().any(own_process)` (removing redundant `.filter(|hub|\
+      \ own_process(hub.pid))` in `probe`); update `language_server_running()` to\
+      \ inspect `script.unwrap_or(program)` from `process_entrypoint(&cmd)` matching\
+      \ `agent_harness`.\n  - In `probe`, when `inspect_setup` returns `Err(reason)`:\
+      \ return `transient_error` if `antigravity_running(hub.as_ref())?` is true,\
+      \ or `closed_definitive` (`\"Antigravity is no longer running\"`) if `hub.is_some()`\
+      \ and `!antigravity_running(None)?`.\n  - In `lookup`: when `!result.conversation.closed()`,\
+      \ for `Some(hub)` accept `Ok(row)` / `Err(RpcFailure::NotFound)` ONLY when `own_process(hub.pid)`\
+      \ (else `result.transient = true`); for `None`, set `result.transient = true`\
+      \ when `!result.conversation.eligible() && language_server_running().unwrap_or(true)`.\n\
+      \  - Sibling gaps: (a) in `setup_apply`/`setup_remove`, check `if hub.is_none()\
+      \ && language_server_running()?` BEFORE offline `read_json` (including `dry_run\
+      \ == true`) and BEFORE creating `config.json.lock`; (b) in `discover`, when\
+      \ `require_complete == true && hub.is_none() && language_server_running()?`,\
+      \ return `Err(\"Antigravity conversation listing is unavailable\")`.\n- [V78-G3-R2]\
+      \ `plugins/antigravity/native.rs` (`Ledger`, `Ledger::read`, `Ledger::activity`,\
+      \ `wake`):\n  - Add monotonic `last_user: u64` (`\"last_user_ms\"` in JSON,\
+      \ preserving missing/null as `0`, rejecting non-`u64`, normalizing `last_user\
+      \ = last_user.max(fence.map_or(0, |f| f.user))` on `Ledger::read`).\n  - In\
+      \ `Ledger::activity`, compute `let changed = at > self.revision || user > self.last_user;`,\
+      \ then `self.revision = self.revision.max(at);` and `self.last_user = self.last_user.max(user);`\
+      \ while keeping `fence` attribution logic intact.\n  - In `wake`, compute `let\
+      \ user = current.conversation.user_ms().max(ledger.last_user).max(ledger.fence.map_or(0,\
+      \ |f| f.user));`, store `ledger.last_user = user` and `fence.user = user` pre-POST\
+      \ (do not overwrite `fence.user` in post-POST `settle`), and on `Rejected |\
+      \ NotFound` rollback merge both `before.revision` and `before.last_user` with\
+      \ `latest`.\n- [V78-R2-TESTS] `plugins/antigravity/native.rs`, `crates/cito-native/tests/support/plugins.rs`:\n\
+      \  - Update `AntigravityMock::new` (`crates/cito-native/tests/support/plugins.rs:23`)\
+      \ to spawn `exec -a /opt/antigravity/language_server_macos_arm64 /bin/cat`.\n\
+      \  - Extend `antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_failure`\
+      \ with mid-probe record loss, sustained Hub-gap `transient_error`/`BINDING_REQUIRED`/`dry_run`\
+      \ failure, and mid-probe record replacement.\n  - Extend `antigravity_real_driver_discovers_binds_probes_and_replays_wakes`\
+      \ with active-fence repeat wake across SQLite gap, cleared-fence repeat wake\
+      \ across SQLite gap, and genuinely clockless `\"rpc-clockless\"` coverage.\n\
+      \  - Add `Ledger` unit tests for `\"last_user_ms\"` round-trip, legacy absent\
+      \ load, equal-`at` `user > last_user` persistence, and `Rejected` wake rollback\
+      \ preserving `last_user`.\n- [V78-STAGE] Rebuild locked release with `RUSTFLAGS`\
+      \ path remapping, `strip -S` + `codesign --force --sign -` all 8 Darwin `arm64`\
+      \ binaries (`0-0-0-0-0`, zero `__DWARF`, `cito v0.23.0`, `tag v0.23.0` untouched\
+      \ at `61ce9b98`, `hub.sqlite` parity with `7f72ff1`, `/tmp/cito-antigravity-icon.png`\
+      \ untouched), and pass full sequential verification.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Apply downward projection (`PIVOT_PI_DOWN` / `contract-and-simplicity`):\
+      \ unify the `find_hub` snapshot once at entry and reuse `own_process`/`process_entrypoint`\
+      \ without adding extra fallback flags or shadow state.\n- Preserve `PATH=\"\
+      /opt/homebrew/opt/python@3.14/libexec/bin:$PATH\"` for `--test native -- --test-threads=1`\
+      \ and verify all 8 staged Darwin `arm64` binaries cleanly.\n\nBoundary:\n- owner:\
+      \ software-engineer; material_effects: `plugins/antigravity/native.rs`, `crates/cito-native/tests/support/plugins.rs`,\
+      \ and 8 staged Darwin `arm64` binaries; rollback: git revert.\n- scope.allowed_paths:\
+      \ `plugins/antigravity/native.rs`, `crates/cito-native/tests/support/plugins.rs`,\
+      \ `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`, `plugins/*/bin/*`.\n\
+      - scope.blocked_paths: `plan.yaml`, `/Users/tefx/.pi/**`, `Cargo.toml`, `Cargo.lock`,\
+      \ `src/macos/**`.\n- Protected state: `cito` version `0.23.0` & tag `v0.23.0`\
+      \ (`61ce9b98`) untouched; `hub.sqlite` parity with `7f72ff1`; `/tmp/cito-antigravity-icon.png`\
+      \ untouched; English-only, vendor-neutral text.\n\nAdmit:\n- `[V78-G1-R2]`,\
+      \ `[V78-G3-R2]`, both pre-R3 sibling gaps (`setup_apply`/`setup_remove`, `discover`),\
+      \ crossed tests, 8 clean signed `arm64` binaries, and all sequential verification\
+      \ commands pass with exit 0; consumed by `v78.gate_final` R3 DELTA re-verification.\n\
+      \nRecovery:\n- Fix failing tests, lints, or binary checks within allowed paths;\
+      \ if a required fix falls outside allowed paths, stop and report the exact blocker\
+      \ without mutating blocked files."
+    verification: cargo fmt --all -- --check && cargo clippy --offline --workspace
+      --all-targets --locked -- -D warnings && cargo test --offline --workspace --locked
+      --lib && cargo test --offline --workspace --locked --bins && PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH"
+      cargo test --offline -p cito-native --locked --test native -- --test-threads=1
+    refs:
+    - plugins/antigravity/native.rs
+    - crates/cito-native/tests/support/plugins.rs
+    depends_on:
+    - v78.gate_fix_1
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T20:03:13.443295Z'
+    done_at: '2026-11-28T20:22:26.550933+00:00'
+    evidence: 'Integrated 3c3acbd859af14bd2b6d2276f0f3df3d1bc86bb3 per software-architect
+      PIVOT_PI_DOWN arbitration. Closed V78-G1-R2 (extracted inspect_setup(req, hub)
+      for single find_hub snapshot in probe, checked own_process(hub.pid) in antigravity_running
+      & lookup, used process_entrypoint in language_server_running, guarded hub==None
+      & !eligible() & language_server_running() -> transient_error in lookup, plus
+      setup_apply/setup_remove dry_run/lock & discover(require_complete) language_server_running
+      guards), V78-G3-R2 (added monotonic Ledger::last_user serialized as last_user_ms,
+      preserved across repeat wakes across SQLite gaps and Rejected/NotFound rollbacks),
+      and added crossed unit & AntigravityMock tests (Hub record loss/replacement,
+      active & cleared wake fences across SQLite gaps, clockless RPC wake). Rebuilt,
+      stripped, and strictly ad-hoc signed all 8 Darwin arm64 binaries (0-0-0-0-0,
+      zero __DWARF, cito v0.23.0, tag v0.23.0 untouched at 61ce9b98, hub.sqlite parity
+      with 7f72ff1, /tmp/cito-antigravity-icon.png untouched). Sequential verification
+      passed: fmt, clippy -D warnings, 493/493 lib (4 ignored), 29/29 across 7 bin
+      targets, 386/386 full native integration suite (1 ignored, 8/8 distribution).
+      Worktree removed cleanly.'
