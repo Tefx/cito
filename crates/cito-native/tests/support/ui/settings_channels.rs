@@ -71,6 +71,8 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     let mut cfg = settings();
     cfg["hubs"][0]["human_state_status"] = json!("current");
     cfg["hubs"][1]["human_state_status"] = json!("current");
+    cfg["hubs"][0]["auth_mode"] = json!("oidc");
+    cfg["hubs"][0]["principal_id"] = json!("oidc:https://id.example.com|subject-one");
     let channel = cfg["channels"][0].clone();
     cfg["channels"] = json!([channel.clone(), channel.clone(), channel]);
     cfg["channels"][1]["id"] = json!("alerts");
@@ -136,7 +138,10 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     scroll_from_top(40.0);
     assert_eq!(offset(&inspect(&f, p)), 40.0);
     control(&f, p, "channel_hub_selector:work");
-    f.send(p, json!({"op":"settings","hub":"work","settings":cfg}));
+    f.send(
+        p,
+        json!({"op":"settings","hub":"work","settings":cfg.clone()}),
+    );
     let work = inspect(&f, p);
     assert_eq!(work["settings_channel_hub"], "work");
     assert_eq!(offset(&work), 0.0);
@@ -151,6 +156,35 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     let work = inspect(&f, p);
     assert_eq!(offset(&work), 70.0);
     assert_pinned(&work);
+
+    // A same-login OIDC switch on a non-mounted Hub must discard its saved anchor.
+    cfg["hubs"][0]["principal_id"] = json!("oidc:https://id.example.com|subject-two");
+    f.send(
+        p,
+        json!({"op":"settings","hub":"work","settings":cfg.clone()}),
+    );
+    assert_eq!(offset(&inspect(&f, p)), 70.0);
+    control(&f, p, "channel_hub_selector:personal");
+    f.send(
+        p,
+        json!({"op":"settings","hub":"personal","settings":cfg.clone()}),
+    );
+    let personal = inspect(&f, p);
+    assert_eq!(offset(&personal), 0.0);
+    assert_eq!(
+        personal.settings("inbox_control_title")["text"],
+        "Inbox · @alice"
+    );
+    assert_eq!(personal.settings("inbox_control_bar")["height"], 50);
+    assert_pinned(&personal);
+
+    // The old mounted document must not reintroduce the previous account's offset.
+    scroll_from_top(40.0);
+    cfg["hubs"][0]["principal_id"] = json!("oidc:https://id.example.com|subject-three");
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    assert_eq!(offset(&inspect(&f, p)), 0.0);
+    control(&f, p, "channel_hub_selector:work");
+    assert_eq!(offset(&inspect(&f, p)), 70.0);
 
     scroll_from_top(0.0);
     let pill = "channel_hub_selector:work";
@@ -383,9 +417,15 @@ fn same_name_channel_authority_change_discards_edits_pairing_and_test_receipts()
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
+    cfg["hubs"][0]["auth_mode"] = json!("oidc");
+    cfg["hubs"][0]["principal_id"] = json!("oidc:https://id.example.com|subject-one");
     open_settings(&f, p, &cfg, "channels");
     let field = "channel_field:channel:account";
-    for (key, next) in [("url", "https://hub.example.com"), ("user", "bob")] {
+    for (key, next) in [
+        ("url", "https://hub.example.com"),
+        ("principal_id", "oidc:https://id.example.com|subject-two"),
+        ("user", "bob"),
+    ] {
         input(&f, p, field, "previous account");
         control(&f, p, "pair_channel:channel");
         let pair = latest(&f, p, "channel_pair");
@@ -657,6 +697,42 @@ fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
     frame["request_id"] = action["request_id"].clone();
     f.send(p, frame);
     assert_eq!(inspect(&f, p).settings("toggle_inbox")["enabled"], true);
+}
+
+#[test]
+fn service_action_titles_follow_the_inventory_with_neutral_fallbacks() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    open_settings(&f, p, &cfg, "channels");
+    for (custom, change, clear, save) in [
+        (false, "Change Service…", "Clear Service", "Save Service"),
+        (true, "Change Endpoint…", "Clear Endpoint", "Save Endpoint"),
+    ] {
+        if custom {
+            cfg["channels"][0]["service_change_label"] = json!(change);
+            cfg["channels"][0]["service_clear_label"] = json!(clear);
+            cfg["channels"][0]["service_save_label"] = json!(save);
+            f.send(p, json!({"op":"settings","settings":cfg.clone()}));
+        }
+        let ready = inspect(&f, p);
+        assert_eq!(ready.settings("edit_hub_service:channel")["text"], change);
+        assert_eq!(
+            ready.settings("clear_channel_service:channel")["text"],
+            clear
+        );
+        control(&f, p, "edit_hub_service:channel");
+        let editing = inspect(&f, p);
+        assert_eq!(editing.settings("save_hub_service:channel")["text"], save);
+        input(&f, p, "channel_field:channel:secret", "updated-service");
+        let live = inspect(&f, p);
+        assert_eq!(live.settings("save_hub_service:channel")["text"], save);
+        assert_eq!(
+            live.settings("save_hub_service:channel")["accessibility_label"],
+            save
+        );
+        control(&f, p, "cancel_edit_hub_service:channel");
+    }
 }
 
 #[test]

@@ -45,7 +45,33 @@ pub(super) fn configured_hub_url(cfg: &Value) -> &str {
         .unwrap_or("local://")
 }
 
+fn is_embedded_url(profile: &Value) -> bool {
+    matches!(configured_hub_url(profile).trim(), "local" | "local://")
+}
+
 fn complete_hub_profiles(hubs: &mut Map<String, Value>, requested: Option<&str>) -> String {
+    // One embedded engine has one profile. Prefer the enabled requested alias,
+    // then the conventional name, without reviving a disabled duplicate.
+    let embedded = hubs
+        .iter()
+        .filter(|(_, profile)| profile.is_object() && is_embedded_url(profile))
+        .min_by_key(|(name, profile)| {
+            (
+                !hub_enabled(profile),
+                Some(name.as_str()) != requested,
+                *name != "local",
+                *name,
+            )
+        })
+        .map(|(name, _)| name.clone());
+    if let Some(embedded) = &embedded {
+        hubs.retain(|name, profile| {
+            !is_embedded_url(profile) || name == embedded || !profile.is_object()
+        });
+        let profile = hubs.get_mut(embedded).expect("Retained embedded Hub");
+        profile["url"] = json!("local://");
+        profile["authMode"] = json!("none");
+    }
     let default = requested
         .filter(|name| hubs.get(*name).is_some_and(hub_enabled))
         .or_else(|| {
@@ -59,15 +85,10 @@ fn complete_hub_profiles(hubs: &mut Map<String, Value>, requested: Option<&str>)
         .to_owned();
     // Preserve a remote-only profile's existing default. Do not add a second
     // local endpoint to standalone configurations that use a local alias.
-    if !hubs.contains_key("local")
-        && (hubs.is_empty()
-            || hubs
-                .values()
-                .any(|hub| configured_hub_url(hub) != "local://"))
-    {
+    if embedded.is_none() && !hubs.contains_key("local") {
         hubs.insert(
             "local".into(),
-            json!({"url":"local://", "natsUrl":"local://", "authMode":"none", "enabled":true}),
+            json!({"url":"local://", "authMode":"none", "enabled":true}),
         );
         if requested == Some("local") || !hub_enabled(&hubs[&default]) {
             return "local".into();
@@ -86,12 +107,32 @@ pub fn repair_default_hub(v: &mut Value) {
         .and_then(Value::as_object_mut)
         .map_or_else(
             || "local".into(),
-            |hubs| complete_hub_profiles(hubs, requested.as_deref()),
+            |hubs| {
+                for profile in hubs.values_mut() {
+                    canonicalize_hub_aliases(profile);
+                }
+                complete_hub_profiles(hubs, requested.as_deref())
+            },
         );
     if let Some(config) = v.as_object_mut() {
         config.insert("default_hub".into(), json!(fallback));
         config.remove("defaultHub");
+        fold_retired_root_keys(config);
     }
+}
+
+fn fold_retired_root_keys(config: &mut Map<String, Value>) {
+    if let Some(legacy) = config.remove("hostHub") {
+        config.entry("host_hub").or_insert(legacy);
+    }
+    config.remove("defaultScope");
+}
+
+fn fold_retired_hub_keys(hub: &mut Map<String, Value>) {
+    if let Some(legacy) = hub.remove("natsUrl") {
+        hub.entry("url").or_insert(legacy);
+    }
+    hub.remove("defaultScope");
 }
 
 use crate::support::{publication_target, FileLock};
@@ -191,6 +232,7 @@ impl ConfigSnapshot {
         let mut config = self.recovery_object();
         config.remove("defaultHub");
         config.remove("hostHub");
+        config.remove("defaultScope");
         config.remove("hub_order");
         config.insert("default_hub".into(), json!("local"));
         config.insert("hubs".into(), json!({}));
@@ -229,6 +271,10 @@ pub fn validate_user(user: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+fn valid_profile_user(value: &Value) -> bool {
+    value.is_null() || value.as_str().is_some_and(validate_user)
+}
+
 pub(super) fn valid_hub_token(token: &str) -> bool {
     (1..=32 * 1024).contains(&token.len())
         && !token.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -260,7 +306,7 @@ pub fn canonicalize_hub_aliases(config: &mut Value) {
     let Some(map) = config.as_object_mut() else {
         return;
     };
-    map.remove("defaultScope");
+    fold_retired_hub_keys(map);
     for (canonical, aliases) in [
         ("authMode", &["auth_mode", "auth"][..]),
         ("issuer", &["oidcIssuer"][..]),
@@ -293,6 +339,27 @@ pub(super) fn redirect_port(config: &Value) -> Result<Option<u16>, String> {
         .transpose()
 }
 
+/// Check both saved references before projecting multiple embedded profiles to one.
+pub(super) fn validate_default_hub_refs(config: &Map<String, Value>) -> Result<(), String> {
+    let hubs = config.get("hubs").and_then(Value::as_object);
+    let implicit_local = hubs.is_none_or(|hubs| {
+        !hubs
+            .values()
+            .any(|profile| configured_hub_url(profile) == "local://")
+    });
+    for key in ["default_hub", "defaultHub"] {
+        if config.get(key).is_some_and(|value| {
+            value.as_str().is_none_or(|name| {
+                !(hubs.is_some_and(|hubs| hubs.contains_key(name))
+                    || name == "local" && implicit_local)
+            })
+        }) {
+            return Err("Invalid defaultHub".into());
+        }
+    }
+    Ok(())
+}
+
 pub type NormalizedConfig = (String, Map<String, Value>, Map<String, Value>);
 
 pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConfig, String> {
@@ -308,23 +375,40 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
     for (name, value) in &mut hubs {
         canonicalize_hub_aliases(value);
         let enabled = hub_enabled(value);
-        let url = configured_hub_url(value).to_owned();
         let hm = value
             .as_object_mut()
             .ok_or_else(|| format!("Expected object for hub {name}"))?;
-        let auth =
-            canonical_auth_mode(hm.get("authMode").and_then(Value::as_str).unwrap_or("none"))?;
+        let url = match hm.get("url") {
+            Some(url) => url
+                .as_str()
+                .ok_or("INVALID_INPUT: Hub URL must be a string")?,
+            None => "local://",
+        };
+        let canonical = crate::plugins::validate_nats_url(url)?;
+        let url = if canonical == "local://" {
+            canonical
+        } else {
+            url.to_owned()
+        };
+        if hm.get("user").is_some_and(|user| !valid_profile_user(user)) {
+            return Err(format!("Invalid user for hub {name}"));
+        }
+        let auth = match hm.get("authMode") {
+            Some(value) => {
+                canonical_auth_mode(value.as_str().ok_or("Auth mode must be a string")?)?
+            }
+            None => "none".into(),
+        };
         validate_hub_token(hm.get("token"))?;
+        hm.insert("authMode".into(), json!(auth));
         hm.remove("request_id");
         hm.insert("url".to_string(), json!(url));
-        hm.insert("natsUrl".to_string(), json!(url));
-        hm.insert("authMode".to_string(), json!(auth));
+
         hm.remove("disabled");
         hm.insert("enabled".to_string(), json!(enabled));
+        redirect_port(value)?;
     }
-    if let Some(legacy) = obj.remove("hostHub") {
-        obj.entry("host_hub").or_insert(legacy);
-    }
+    fold_retired_root_keys(&mut obj);
     let camel = obj.remove("defaultHub");
     let snake = obj.remove("default_hub");
     let requested = snake
@@ -410,23 +494,11 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Value {
     canonicalize_hub_aliases(&mut base);
     canonicalize_hub_aliases(&mut patch);
     let mut merged = base.as_object().cloned().unwrap_or_default();
-    if let Some(fields) = patch.as_object_mut() {
-        if let Some(url) = fields.remove("natsUrl") {
-            fields.entry("url").or_insert(url);
-        }
-    }
     let changed_url = patch
         .get("url")
         .is_some_and(|url| url.as_str() != Some(configured_hub_url(&base)));
     if changed_url {
-        for key in [
-            "authMode",
-            "natsUrl",
-            "issuer",
-            "clientId",
-            "redirectPort",
-            "token",
-        ] {
+        for key in ["authMode", "issuer", "clientId", "redirectPort", "token"] {
             merged.remove(key);
         }
     }
@@ -494,6 +566,9 @@ pub(super) fn available_hub_name(
 
 /// Bounded, credential-free discovery. Call outside configuration and service locks.
 pub fn discover_hub_config(mut config: Value) -> Result<Value, String> {
+    if !valid_profile_user(&config["user"]) {
+        return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
+    }
     let url = crate::plugins::validate_nats_url(config["url"].as_str().unwrap_or_default())?;
     let health = probe_hub_health(&url, hub_enabled(&config));
     config["url"] = json!(url);
@@ -537,6 +612,11 @@ pub(super) fn apply_hub_auth(mut config: Value, health: &Value) -> Result<Value,
     }
     let nonempty = |key: &str| config[key].as_str().is_some_and(|s| !s.trim().is_empty());
     validate_hub_token(config.get("token"))?;
+    if config["url"] == "local://" {
+        redirect_port(&config)?;
+        config["authMode"] = json!("none");
+        return Ok(config);
+    }
     let configured = config["authMode"].as_str().unwrap_or_else(|| {
         if nonempty("token") {
             "token"
@@ -590,8 +670,8 @@ mod tests {
     #[test]
     fn hub_order_normalization_preserves_explicit_ranks_and_validates_type() {
         let mut raw = json!({"default_hub":"work","hubs":{
-            "work":{"url":"https://hub.example.com"},"alpha":{},
-            "archive":{"disabled":true},"backup":{"enabled":false}
+            "work":{"url":"https://hub.example.com"},"alpha":{"url":"https://alpha.example.com"},
+            "archive":{"url":"https://archive.example.com","disabled":true},"backup":{"url":"https://backup.example.com","enabled":false}
         }});
         let (default, hubs, rest) = try_normalize_existing_config(Some(&raw.to_string())).unwrap();
         assert!(!rest.contains_key("hub_order"));
@@ -689,12 +769,15 @@ mod tests {
         );
         assert_eq!(
             discover_hub_config(json!({"url":"local://","token":"secret"})).unwrap()["authMode"],
-            "token"
+            "none"
         );
-        assert!(discover_hub_config(
-            json!({"url":"local://","issuer":"https://id.example.com","clientId":" padded "})
-        )
-        .is_err());
+        assert_eq!(
+            discover_hub_config(
+                json!({"url":"local://","authMode":"oidc","issuer":"https://id.example.com"})
+            )
+            .unwrap()["authMode"],
+            "none"
+        );
         for port in [json!(-1), json!(65536), json!("4280")] {
             assert!(discover_hub_config(json!({"url":"local://","redirectPort":port})).is_err());
         }
@@ -792,6 +875,7 @@ mod tests {
         let rejoin = merge_hub_config(&base, &json!({"url":"https://old.example.com"}));
         assert_eq!(rejoin["token"], "old-token");
         assert_eq!(rejoin["autoListen"], true);
+        assert!(rejoin.get("natsUrl").is_none());
         for url_key in ["url", "natsUrl"] {
             let patch = json!({url_key:"https://new.example.com"});
             let changed = merge_hub_config(&base, &patch);
@@ -838,15 +922,28 @@ mod tests {
         }
     }
     #[test]
-    fn alias_is_removed_and_unrelated_fields_survive() {
-        let (default, hubs, rest) = try_normalize_existing_config(Some(r#"{"default_hub":"cloud","other":7,"hubs":{"cloud":{"url":"https://example.com","auth":"ToKeN","user":"bob"}}}"#)).unwrap();
-        assert_eq!(default, "cloud");
-        assert_eq!(hubs["cloud"]["authMode"], "token");
+    fn normalization_folds_legacy_keys_without_emitting_them() {
+        let raw = json!({"defaultHub":"work","hostHub":{"enabled":false},"defaultScope":"self","other":7,"hubs":{
+            "work":{"natsUrl":"https://work.example.com","auth":"ToKeN","user":"bob","defaultScope":"workspace"},
+            "personal":{"url":"https://personal.example.com","natsUrl":"https://old.example.com"}
+        }});
+        let (default, hubs, rest) = try_normalize_existing_config(Some(&raw.to_string())).unwrap();
+        assert_eq!(default, "work");
+        assert_eq!(
+            hubs["work"],
+            json!({"url":"https://work.example.com","authMode":"token","user":"bob","enabled":true})
+        );
+        assert_eq!(hubs["personal"]["url"], "https://personal.example.com");
         assert_eq!(hubs["local"]["url"], "local://");
         assert_eq!(hubs["local"]["enabled"], true);
-        assert!(hubs["cloud"].get("auth").is_none());
-        assert_eq!(hubs["cloud"]["user"], "bob");
-        assert_eq!(rest["other"], 7);
+        for profile in hubs.values() {
+            assert!(profile.get("natsUrl").is_none());
+            assert!(profile.get("defaultScope").is_none());
+        }
+        assert_eq!(
+            Value::Object(rest),
+            json!({"host_hub":{"enabled":false},"other":7})
+        );
     }
     #[test]
     fn host_hub_patch_normalizes_aliases_and_admits_only_valid_listener_settings() {
@@ -927,15 +1024,55 @@ mod tests {
             let raw = json!({
                 "defaultHub":"work",
                 "default_hub":snake,
-                "hubs":{"local":{"url":"local://"},"work":{"url":"local://"}},
+                "hubs":{"local":{"url":"local://","authMode":"oidc"},"work":{"url":"local://","auth_mode":"token"}},
                 "other":7
             })
             .to_string();
-            let (default, _, rest) = try_normalize_existing_config(Some(&raw)).unwrap();
+            let (default, hubs, rest) = try_normalize_existing_config(Some(&raw)).unwrap();
             assert_eq!(default, snake, "{raw}");
+            assert_eq!(hubs.len(), 1);
+            assert_eq!(hubs[snake]["authMode"], "none");
             assert_eq!(Value::Object(rest), json!({"other":7}));
         }
     }
+    #[test]
+    fn normalization_validates_even_discarded_embedded_profiles() {
+        for (patch, expected) in [
+            (json!({"user":false}), "Invalid user for hub personal"),
+            (json!({"auth_mode":"invalid"}), "Invalid auth mode: invalid"),
+            (json!({"authMode":42}), "Auth mode must be a string"),
+            (
+                json!({"token":"bad token"}),
+                "INVALID_INPUT: Invalid Hub token",
+            ),
+        ] {
+            let raw = json!({"hubs":{"local":{"url":"local://"},"personal":patch}});
+            assert_eq!(
+                try_normalize_existing_config(Some(&raw.to_string())),
+                Err(expected.into())
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_alias_with_remote_profile_survives_repeated_normalization() {
+        let mut raw = json!({"default_hub":"work","hubs":{
+            "personal":{"natsUrl":"local://","authMode":"token","user":null,"enabled":false},
+            "work":{"url":"https://work.example.com"}
+        }});
+        repair_default_hub(&mut raw);
+        let (default, hubs, rest) = try_normalize_existing_config(Some(&raw.to_string())).unwrap();
+        assert_eq!(default, "work");
+        assert_eq!(hubs.len(), 2);
+        assert_eq!(hubs["personal"]["authMode"], "none");
+        assert_eq!(hubs["personal"]["enabled"], false);
+        raw["hubs"] = json!(hubs);
+        assert_eq!(
+            try_normalize_existing_config(Some(&raw.to_string())),
+            Ok((default, hubs, rest))
+        );
+    }
+
     #[test]
     fn disabled_hub_alias_is_folded_into_enabled() {
         for (cfg, enabled) in [

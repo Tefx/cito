@@ -344,6 +344,16 @@ impl SessionActivity {
     /// Read the cache only. Refilter against current live rows so a just-listened
     /// session disappears immediately, even while a provider is still running.
     pub fn available(&self, live_active: &[Value], total_hubs: usize) -> Vec<Value> {
+        // An enabled Hub without any live rows has the same eligible sessions
+        // as every other such Hub, so one shared quota represents that cohort.
+        let mut targets: HashSet<_> = live_active
+            .iter()
+            .filter_map(|row| row["hub"].as_str())
+            .map(Some)
+            .collect();
+        if targets.len() < total_hubs.max(1) {
+            targets.insert(None);
+        }
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         for provider in &self.discovery {
@@ -397,7 +407,32 @@ impl SessionActivity {
                         })
                 });
             }
-            result.extend(group.into_iter().take(8));
+            let mut quotas: Vec<_> = targets.iter().map(|&hub| (hub, 8)).collect();
+            // Publish the union of each Hub's first eight eligible sessions,
+            // preserving discovery order and the real listening_hubs metadata.
+            for candidate in group {
+                let mut admitted = false;
+                for (hub, remaining) in &mut quotas {
+                    if *remaining > 0
+                        && hub.is_none_or(|name| {
+                            !candidate["listening_hubs"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|hub| hub == name)
+                        })
+                    {
+                        *remaining -= 1;
+                        admitted = true;
+                    }
+                }
+                if admitted {
+                    result.push(candidate);
+                }
+                if quotas.iter().all(|(_, remaining)| *remaining == 0) {
+                    break;
+                }
+            }
         }
         result
     }
@@ -1643,7 +1678,15 @@ print(json.dumps(response), flush=True)
             json!({"harness":"agent","session_id":"s12","hub":"east"}),
         ];
         let available = activity.available(&live, 2);
-        assert_eq!(available.len(), 8);
+        assert_eq!(available.len(), 9);
+        assert_eq!(
+            available
+                .iter()
+                .filter(|r| r["listening_hubs"] != json!(["east"]))
+                .count(),
+            8
+        );
+        assert_eq!(available.last().unwrap()["session_id"], "s4");
         assert!(available
             .iter()
             .all(|row| row["title"].is_string() && row["cwd"] == "/workspace"));

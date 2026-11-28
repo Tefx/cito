@@ -196,7 +196,12 @@ struct ChannelSetupItem: Decodable, Equatable {
     var inbound_mode: String? = nil
     var service_label: String? = nil
     var service_identity: String? = nil
+    var service_save_label: String? = nil
+    var service_change_label: String? = nil
+    var service_clear_label: String? = nil
     var reusable_binding: ReusableChannelBinding? = nil
+
+    var serviceSaveTitle: String { service_save_label ?? "Save Service" }
 
     func canSendTest(drafts: [String: String], visibleFields: [ChannelFieldItem]) -> Bool {
         guard can_test == true else { return false }
@@ -259,9 +264,10 @@ struct HubConfigItem: Decodable, Equatable {
     var supports_workspace_scope: Bool? = nil
     var can_login: Bool? = nil
     var redirect_port: Int? = nil
+    var principal_id: String? = nil
     func sharesChannelAuthority(with other: HubConfigItem?) -> Bool {
         guard let other else { return false }
-        return url == other.url && user == other.user
+        return url == other.url && user == other.user && principal_id == other.principal_id
     }
     var formProfile: HubFormProfile {
         HubFormProfile(name: name, url: normalizedHubURL(url), issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "")
@@ -275,6 +281,12 @@ struct SettingsPayload: Decodable, Equatable {
     var hubs: [HubConfigItem]
     let host_hub: HostHubSummary
     let launch_at_login: Bool
+
+    // The scoped inventory is reconciled separately against its own Hub cache.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.apps == rhs.apps && lhs.hubs == rhs.hubs && lhs.host_hub == rhs.host_hub &&
+            lhs.launch_at_login == rhs.launch_at_login
+    }
 }
 // Invite ports accept both daemon numeric values and clipboard string aliases.
 enum InvitePort: Decodable {
@@ -333,8 +345,10 @@ struct Frame: Decodable {
     let activity_total: Int?
     let activity_has_any: Bool?
     let activity_unread_count: Int?
+    let activity_hub: String?
     let activity_filter: String?
     let activity_query: String?
+    let activity_snapshot: String?
     let message: String?
 }
 

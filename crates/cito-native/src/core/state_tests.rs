@@ -1,4 +1,4 @@
-use super::*;
+use super::{activity::ActivityPage, *};
 use std::sync::{Arc, Barrier};
 
 struct Fixture {
@@ -137,7 +137,12 @@ fn signal_reads_and_acknowledgments_isolate_origin_and_accept_principal_aliases(
         f.seed(id, 1)?;
     }
     f.state.db.execute("UPDATE local_signals SET principal_id='oidc:https://id.example.com|alice'; UPDATE local_signals SET principal_id='https://id.example.com#alice' WHERE signal_id='legacy-principal'; UPDATE local_signals SET principal_id='none#other' WHERE signal_id='other-principal'; UPDATE local_signals SET hub_url='https://other.example.com' WHERE signal_id='other-url'; UPDATE local_signals SET hub_url=NULL,principal_id=NULL WHERE signal_id='unbound'",&[])?;
-    let (rows, total, unread) = f.state.query_activity("all", "")?;
+    let ActivityPage {
+        rows,
+        total,
+        unread,
+        ..
+    } = f.state.query_activity("all", "", "")?;
     assert_eq!((rows.len(), total, unread), (2, 2, 2));
     f.state.schedule_wake_retry_for(&f.listener()?, 5000)?;
     f.state.restore_passive("local", &f.listener()?)?;
@@ -175,7 +180,7 @@ fn signal_reads_and_acknowledgments_isolate_origin_and_accept_principal_aliases(
         .db
         .query("SELECT * FROM wake_retries", &[])?
         .is_empty());
-    assert_eq!(f.state.query_activity("all", "")?.2, 0);
+    assert_eq!(f.state.query_activity("all", "", "")?.unread, 0);
     Ok(())
 }
 
@@ -222,11 +227,31 @@ fn malformed_activity_selectors_cannot_clear_or_ack_the_unfiltered_history() -> 
             .acknowledge_activity(&action, "all", "host", true)
             .is_err());
     }
-    let (rows, total, unread) = f.state.query_activity("all", "")?;
+    let ActivityPage {
+        rows,
+        total,
+        unread,
+        snapshot,
+    } = f.state.query_activity("all", "", "")?;
     assert_eq!((rows.len(), total, unread), (1, 1, 1));
     assert_eq!(rows[0]["message"], "message");
-    f.state.clear_activity_history(&json!({}), "all", "host")?;
-    assert_eq!(f.state.query_activity("all", "")?.1, 0);
+    assert!(f
+        .state
+        .clear_activity_history(&json!({"activity_snapshot":snapshot}), "all", "host")
+        .is_err());
+    assert!(f
+        .state
+        .clear_activity_history(&json!({"bulk":true}), "all", "host")
+        .is_err());
+    f.seed("backdated", 2)?; // Same source timestamp, later local admission.
+    f.state.clear_activity_history(
+        &json!({"bulk":true,"activity_snapshot":snapshot}),
+        "all",
+        "host",
+    )?;
+    let page = f.state.query_activity("all", "", "")?;
+    assert_eq!((page.total, page.unread), (1, 1));
+    assert_eq!(page.rows[0]["signal_id"], "backdated");
     Ok(())
 }
 
@@ -270,7 +295,12 @@ fn streaming_state_reads_see_committed_rows_while_another_connection_writes() ->
     writer.transaction(|connection| {
         connection.execute("UPDATE local_signals SET acknowledged_at_ms=1", &[])?;
         assert_eq!(f.state.unread_count("local", "c_1", false)?, 1);
-        let (page, total, unread) = f.state.query_activity("unread", "")?;
+        let ActivityPage {
+            rows: page,
+            total,
+            unread,
+            ..
+        } = f.state.query_activity("unread", "", "")?;
         assert_eq!((total, unread), (1, 1));
         assert_eq!(page[0]["signal_id"], "visible");
         Ok(())
@@ -549,7 +579,9 @@ fn oversized_single_card_stays_readable_without_retrying_or_blocking_its_peer() 
         .db
         .query("SELECT 1 FROM wake_retries", &[])?
         .is_empty());
-    let (page, _, unread) = f.state.query_activity("unread", "")?;
+    let ActivityPage {
+        rows: page, unread, ..
+    } = f.state.query_activity("unread", "", "")?;
     assert_eq!(unread, 1);
     assert_eq!(page[0]["message"], large["message"]);
     assert_eq!(page[0]["state"], "STORED_PASSIVE");
@@ -634,17 +666,31 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
         "bob/sender-app#abcd",
         "c_1",
     ] {
-        assert_eq!(f.state.query_activity("all", query)?.1, 1, "{query}");
+        assert_eq!(
+            f.state.query_activity("all", "", query)?.total,
+            1,
+            "{query}"
+        );
     }
     f.state.db.execute("UPDATE local_listeners SET hub='work'; UPDATE local_signals SET hub='work',from_user='Alice.Smith',from_harness='fixture',from_listener_id='alice-smith-abcdef1234567890'", &[])?;
     for query in [
         "alice-smith/fixture#abcd",
         "work:alice-smith/fixture#abcd",
         "work:alice-smith/fixture#abcdef1234567890",
+        "work",
+        "hub:work",
+        "hub:work alice-smith/fixture#abcd",
     ] {
-        let (rows, total, unread) = f.state.query_activity("all", query)?;
+        let ActivityPage {
+            rows,
+            total,
+            unread,
+            ..
+        } = f.state.query_activity("all", "", query)?;
         assert_eq!((rows.len(), total, unread), (1, 1, 1), "{query}");
     }
+    assert_eq!(f.state.query_activity("all", "work", "hub:local")?.total, 0);
+    assert_eq!(f.state.query_activity("all", "local", "work")?.total, 0);
     f.state.db.execute(
         "UPDATE local_listeners SET hub='local'; UPDATE local_signals SET hub='local'",
         &[],
@@ -661,19 +707,20 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
         false,
     )?;
     let batch = f.claim_wake_batch()?;
+    let snapshot = f.state.query_activity("all", "local", "")?.snapshot;
     f.state.clear_activity_history(
-        &json!({"hub":"local","query":"work:missing"}),
+        &json!({"hub":"local","query":"work:missing","bulk":true,"activity_snapshot":snapshot}),
         "all",
         "host",
     )?;
     assert_eq!(f.state.activity_counts()?, (1, 1));
     f.state.clear_activity_history(
-        &json!({"hub":"local","query":"local:alice-smith/fixture#abcd"}),
+        &json!({"hub":"local","query":"local:alice-smith/fixture#abcd","bulk":true,"activity_snapshot":snapshot}),
         "all",
         "host",
     )?;
     assert_eq!(f.state.activity_counts()?.1, 0);
-    assert_eq!(f.state.query_activity("all", "")?.1, 0);
+    assert_eq!(f.state.query_activity("all", "", "")?.total, 0);
     let rows = f.rows()?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["queue_written"], 1);
@@ -710,7 +757,7 @@ fn clear_human_history_acknowledges_only_the_selected_unread_rows() -> Result<()
     }
     f.state.db.execute("UPDATE local_signals SET hub_url='other' WHERE signal_id='match-foreign'; UPDATE local_signals SET acknowledged_at_ms=1 WHERE signal_id='match-read'", &[])?;
     f.state.clear_activity_history(
-        &json!({"hub":"local","query":"match","filter":"unread"}),
+        &json!({"hub":"local","query":"match","filter":"unread","bulk":true,"activity_snapshot":f.state.query_activity("unread", "local", "match")?.snapshot}),
         "all",
         "host",
     )?;
@@ -747,12 +794,22 @@ fn activity_filters_before_paging_and_counts_full_matching_set() -> Result<(), S
         "UPDATE local_signals SET message='unique needle' WHERE signal_id='old-match'",
         &[],
     )?;
-    let (rows, total, unread) = f.state.query_activity("unread", "needle")?;
+    let ActivityPage {
+        rows,
+        total,
+        unread,
+        ..
+    } = f.state.query_activity("unread", "", "needle")?;
     assert_eq!((rows.len(), total, unread), (1, 1, 1));
     assert_eq!(rows[0]["signal_id"], "old-match");
     f.state.db.execute("UPDATE local_signals SET from_host_name='unique-machine.local' WHERE signal_id='old-match'", &[])?;
     for query in ["unique-machine", "old-match"] {
-        let (rows, total, unread) = f.state.query_activity("all", query)?;
+        let ActivityPage {
+            rows,
+            total,
+            unread,
+            ..
+        } = f.state.query_activity("all", "", query)?;
         assert_eq!((rows.len(), total, unread), (1, 1, 1), "{query}");
         assert_eq!(rows[0]["signal_id"], "old-match");
     }
@@ -761,20 +818,30 @@ fn activity_filters_before_paging_and_counts_full_matching_set() -> Result<(), S
         &[],
     )?;
     for query in ["  remote-mac-42  ", "\tREMOTE-MAC-42\n"] {
-        let (rows, total, unread) = f.state.query_activity("all", query)?;
+        let ActivityPage {
+            rows,
+            total,
+            unread,
+            ..
+        } = f.state.query_activity("all", "", query)?;
         assert_eq!((rows.len(), total, unread), (1, 1, 1));
         assert_eq!(rows[0]["signal_id"], "old-match");
     }
-    assert_eq!(f.state.query_activity("all", "   ")?.1, 101);
-    assert_eq!(f.state.query_activity("all", "you")?.1, 0);
-    assert_eq!(f.state.query_activity("all", "c_1")?.1, 101);
-    assert_eq!(f.state.query_activity("me", "")?.1, 0);
+    assert_eq!(f.state.query_activity("all", "", "   ")?.total, 101);
+    assert_eq!(f.state.query_activity("all", "", "you")?.total, 0);
+    assert_eq!(f.state.query_activity("all", "", "c_1")?.total, 101);
+    assert_eq!(f.state.query_activity("me", "", "")?.total, 0);
     f.state
         .db
         .execute("UPDATE local_listeners SET harness='human'", &[])?;
-    let (rows, total, unread) = f.state.query_activity("me", "")?;
+    let ActivityPage {
+        rows,
+        total,
+        unread,
+        ..
+    } = f.state.query_activity("me", "", "")?;
     assert_eq!((rows.len(), total, unread), (80, 101, 1));
-    assert_eq!(f.state.query_activity("all", "you")?.1, 101);
+    assert_eq!(f.state.query_activity("all", "", "you")?.total, 101);
     Ok(())
 }
 
@@ -784,7 +851,7 @@ fn full_unread_count_and_non_destructive_v4_reopen() -> Result<(), String> {
     for i in 0..100 {
         f.seed(&format!("s{i}"), i)?;
     }
-    let (rows, _, unread) = f.state.query_activity("all", "")?;
+    let ActivityPage { rows, unread, .. } = f.state.query_activity("all", "", "")?;
     assert_eq!((rows.len(), unread), (80, 100));
     let batch = f.claim_wake_batch()?;
     let before = f.listener()?;

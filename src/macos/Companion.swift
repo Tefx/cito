@@ -60,8 +60,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var activityTotal: Int?
     var activityHasAny = false
     var activityUnreadCount = 0
+    var serverActivityHub = ""
     var serverActivityFilter: String?
     var serverActivityQuery = ""
+    var activitySnapshot: String?
     func copyText(_ text: String, control: MenuControl? = nil, feedback: String = "✓ Copied",
                   key: TransientFeedbackStore.Key? = nil) {
         if let pending = pendingMessageCopy, latestDirectoryActionRequestId == pending.requestId { latestDirectoryActionRequestId = nil }
@@ -76,11 +78,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     func readPasteboardString() -> String {
         appPasteboard.string(forType: .string) ?? ""
     }
-    var directoryOnlineCount = 0
+    var networkOnlineCount = 0
+    var scopedDirectoryOnlineCount = 0
     var directoryMatchedCount = 0
     var unreadCount = 0
     var directoryMode = "directory"
-    var activityFilter = "me" { didSet { if oldValue != activityFilter { activityClearConfirm = false; clearDirectoryActionError() } } }
+    var activityFilter = "me" { didSet { if oldValue != activityFilter { resetDirectoryActionContext() } } }
     var activityAllItems: [ActivityItem] = []
     var activityFilteredItems: [ActivityItem] = []
     var directoryAllPeers: [RemotePeer] = []
@@ -91,10 +94,29 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var menuRebuildDeferred = false
     var headlessMenuPanel: KeyWindow?
     var directoryVisible = false
-    var directoryQuery = ""
-    var directoryScopeFilter = "all" { didSet { if oldValue != directoryScopeFilter { clearDirectoryActionError() } } }
-    var directoryHarnessFilter = "all" { didSet { if oldValue != directoryHarnessFilter { clearDirectoryActionError() } } }
-    var directorySelectedIndex = 0
+    var directoryQuery = "" { didSet { if oldValue != directoryQuery { resetDirectoryActionContext() } } }
+    var directoryScopeFilter = "all" { didSet { if oldValue != directoryScopeFilter { resetDirectoryActionContext() } } }
+    var directoryHarnessFilter = "all" { didSet { if oldValue != directoryHarnessFilter { resetDirectoryActionContext() } } }
+    var directoryHub = "" { didSet {
+        if directoryHub != oldValue {
+            resetDirectoryActionContext()
+            directoryDirty = true
+        }
+    } }
+    var enabledDirectoryHubs: [String] { hubs.filter { $0.enabled != false }.map(\.name) }
+    var showDirectoryRowHub: Bool { enabledDirectoryHubs.count > 1 && directoryHub.isEmpty }
+    struct DirectoryViewport {
+        var selectedIndex = 0
+        var offset: NSPoint?
+        var anchorRow = NSNotFound
+        var deltaY: CGFloat = 0
+    }
+    var directoryViewports: [String: DirectoryViewport] = [:]
+    var directorySelectedIndex: Int {
+        get { directoryViewports[directoryMode]?.selectedIndex ?? 0 }
+        set { directoryViewports[directoryMode, default: DirectoryViewport()].selectedIndex = newValue }
+    }
+    var mountedDirectoryMode: String?
     var restoringDirectorySelection = false
     var directoryPanel: KeyWindow?
     var directorySearchField: NSSearchField?
@@ -107,10 +129,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var serverDirectoryQuery: String?
     var serverDirectoryScope = "all"
     var serverDirectoryHarness = "all"
-    var serverDirectoryMatchedCount = 0
-    var activityClearConfirm = false
+    var serverDirectoryHub = ""
+    struct ActivityClearConfirmation {
+        let snapshot: String
+        let count: Int
+    }
+    var activityClearConfirmation: ActivityClearConfirmation?
+    var activityClearConfirm: Bool { activityClearConfirmation != nil }
     var directoryFacetBar: NSView?
-    var directoryDynamicHarnessViews: [NSView] = []
     var lastDirectoryFacetSignature: [(id: String, display_name: String)]?
     var directoryFacetControls: [String: MenuControl] = [:]
     var directoryComposerBar: NSView?
@@ -120,6 +146,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var composerError = ""
     var composerInputField: NSTextField?
     var composerTarget = ""
+    var composerDisplayTarget = ""
     var composerTargetHub = ""
     var composerReplySignalId: String?
     var composerErrorLabel: NSTextField?
@@ -131,8 +158,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let hub: String
         let replySignalId: String?
     }
+    private func ownsComposerDraft(_ submission: PendingComposerSend) -> Bool {
+        composerDraftIdempotencyKey == submission.composerDraftIdempotencyKey &&
+            (composerTargetHub, composerTarget, composerReplySignalId) == (submission.hub, submission.target, submission.replySignalId)
+    }
+    var composerDraftText: String { composerInputField?.currentEditor()?.string ?? composerInputField?.stringValue ?? "" }
+
     private func showComposerFailure(_ error: String?, for submission: PendingComposerSend) {
-        if composerDraftIdempotencyKey == submission.composerDraftIdempotencyKey {
+        if ownsComposerDraft(submission) {
             showComposerFailure(error)
         } else {
             showComposerDirectoryNotice(error ?? "Send failed.")
@@ -155,10 +188,16 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         layoutComposer()
     } }
     var settings: SettingsPayload? { didSet {
-        let subscribed = settingsChannels.subscribedHub
-        if let old = oldValue?.hubs.first(where: { $0.name == subscribed }),
-           !old.sharesChannelAuthority(with: settings?.hubs.first { $0.name == subscribed }) {
-            settingsChannels.subscribedHub = ""
+        let mounted = mountedChannelsSettings
+        for old in oldValue?.hubs ?? [] where !old.sharesChannelAuthority(with: settings?.hubs.first { $0.name == old.name }) {
+            if settingsChannels.subscribedHub == old.name { settingsChannels.subscribedHub = "" }
+            settingsScrollOffsets.removeValue(forKey: "\(SettingsTab.channels.scrollId):\(old.name)")
+            // Reset the mounted pre-image too: rebuilding recaptures its offset before replacing it.
+            if let mounted, mounted.hub == old.name, let scroll = mounted.enclosingScrollView {
+                let top = max(0, mounted.frame.height - scroll.contentSize.height)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: top))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
         }
     } }
     var settingsVisible = false
@@ -757,21 +796,29 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         return pending
     }
 
-    private func settingsProjectionChanged(_ value: SettingsPayload, hub: String?) -> Bool {
+    private func channelInventoryChanged(_ value: SettingsPayload, hub: String?) -> Bool {
         let target = settingsHub(value, hub: hub)
-        return value != settings || settingsChannels.errors[target] != value.channel_inventory_error ||
+        return settingsChannels.errors[target] != value.channel_inventory_error ||
             (value.channels.map { settingsChannels.inventory[target] != $0 } ?? false)
     }
 
     private func updateActivity(_ frame: Frame) -> Bool {
-        guard let items = frame.activity else { return false }
-        let total = frame.activity_total
-        let unread = frame.activity_unread_count ?? frame.unread_count ?? activityUnreadCount
+        let hub = frame.activity_hub ?? ""
         let query = frame.activity_query ?? ""
+        guard let items = frame.activity, hub == directoryHub else { return false }
+        // Production frames must own the current Activity slice. Older frames
+        // without the Hub coordinate can only supply the all-Hubs projection.
+        if frame.activity_hub != nil {
+            guard frame.activity_filter == activityFilter,
+                  query == (directoryMode == "activity" ? directoryQuery : "") else { return false }
+        }
+        let total = frame.activity_total
+        let unread = frame.activity_unread_count ?? 0
         let changed = activityAllItems != items || activityTotal != total || activityUnreadCount != unread ||
-            serverActivityFilter != frame.activity_filter || serverActivityQuery != query
-        (activityAllItems, activityTotal, activityUnreadCount, serverActivityFilter, serverActivityQuery) =
-            (items, total, unread, frame.activity_filter, query)
+            serverActivityHub != hub || serverActivityFilter != frame.activity_filter || serverActivityQuery != query ||
+            (activitySnapshot == nil) != (frame.activity_snapshot == nil)
+        (activityAllItems, activityTotal, activityUnreadCount, serverActivityHub, serverActivityFilter, serverActivityQuery, activitySnapshot) =
+            (items, total, unread, hub, frame.activity_filter, query, frame.activity_snapshot)
         return changed
     }
 
@@ -989,10 +1036,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         if frame.op == "settings" && frame.request_id == nil {
             let unread = frame.unread_count ?? unreadCount
-            let online = frame.online_count ?? directoryOnlineCount
             let hasAny = frame.activity_has_any ?? activityHasAny
-            if (unread, online, hasAny) != (unreadCount, directoryOnlineCount, activityHasAny) {
-                (unreadCount, directoryOnlineCount, activityHasAny) = (unread, online, hasAny)
+            if (unread, hasAny) != (unreadCount, activityHasAny) {
+                (unreadCount, activityHasAny) = (unread, hasAny)
                 rebuild(preservingEditor: true)
                 refreshDirectoryViews()
             }
@@ -1042,7 +1088,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let cell = index.flatMap { directoryTableView?.view(atColumn:0,row:$0,makeIfNecessary:false) as? DirectoryPeerCellView }
             let sameItem = cell?.activityItem?.hub == pending.hub && cell?.activityItem?.signal_id == pending.signalId
             copyText(message, control: sameItem ? cell?.copyControl : nil,
-                     key: .init(.activityCopy, "\(pending.hub)|\(pending.signalId)"))
+                     key: .init(.activityCopy, "\(pending.hub):\(pending.signalId)"))
             return
         }
         if frame.op == "error", let pending = pendingMessageCopy, frame.request_id == pending.requestId {
@@ -1052,8 +1098,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             guard let pending = pendingComposer, frame.request_id == pending.requestId else { return }
             pendingComposer = nil
             if frame.ok == true {
-                if composerDraftIdempotencyKey == pending.composerDraftIdempotencyKey && composerTarget == pending.target && composerTargetHub == pending.hub && composerReplySignalId == pending.replySignalId && composerInputField?.stringValue == pending.text { closeComposer() }
-                else if directoryComposerBar?.isHidden == false { composerSendButton?.copied("✓ Sent") }
+                if ownsComposerDraft(pending) {
+                    if composerDraftText == pending.text { closeComposer() }
+                    else {
+                        composerDraftIdempotencyKey = UUID().uuidString
+                        composerSendButton?.copied("✓ Sent")
+                    }
+                }
             } else {
                 showComposerFailure(frame.error, for: pending)
             }
@@ -1182,31 +1233,49 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let discoveryChanged = discovery != nextDiscovery
             discovery = nextDiscovery
             let r = (frame.my_remote_listeners ?? []).filter { $0.harness != "human" }
-            let onlineCount = frame.directory_online_count ?? max(directoryOnlineCount, r.count)
-            let directoryRemoteChanged = r != myRemote || onlineCount != directoryOnlineCount
+            // Only state carries the unfiltered network count; Directory replies are query-scoped.
+            let onlineCount = frame.directory_online_count ?? networkOnlineCount
+            let directoryRemoteChanged = r != myRemote || onlineCount != networkOnlineCount
             let nextUnread = frame.unread_count ?? unreadCount
+            let previouslyShowHub = showDirectoryRowHub
+            let previouslyMultiHub = enabledDirectoryHubs.count > 1
+            let directoryMembershipChanged = h != hubs || l != listeners
+            hubs = h
+            if !directoryHub.isEmpty && !enabledDirectoryHubs.contains(directoryHub) { directoryHub = "" }
+            if previouslyShowHub != showDirectoryRowHub { directoryDirty = true }
+            if previouslyMultiHub != (enabledDirectoryHubs.count > 1) {
+                lastDirectoryFacetSignature = nil
+                updateComposerTargetPresentation()
+            }
             let activityProjectionChanged = updateActivity(frame)
             let activityChanged = activityPresenceChanged || nextUnread != unreadCount || activityProjectionChanged
             unreadCount = nextUnread
-            let directoryMembershipChanged = h != hubs || l != listeners
             let nextHarnesses = frame.harnesses ?? harnesses
             let harnessesChanged = nextHarnesses != harnesses
             if harnessesChanged { harnesses = nextHarnesses; directoryDirty = true }
             // An unchanged save acknowledgement still needs to refresh the settings feedback.
-            let settingsChanged = nextSettings.map { settingsProjectionChanged($0, hub: settingsHubHint) } ?? false
+            let settingsChanged = nextSettings.map { $0 != settings } ?? false
+            let inventoryChanged = nextSettings.map { channelInventoryChanged($0, hub: settingsHubHint) } ?? false
             let settingsReceipt = (hostPort.pending && frame.request_id == hostPort.submission?.requestId) || (settledControl && projectedSave != nil)
-            if hasRenderedState && !settledControl && !discoveryChanged && !harnessesChanged && !settingsChanged && !settingsReceipt && !menuBannerChanged && !settingsBannerChanged && !activityChanged && !directoryMembershipChanged && a == available && !directoryRemoteChanged {
-                updateStatusItem()
-            } else {
-                hubs = h; listeners = l; available = a; myRemote = r; directoryOnlineCount = onlineCount
-                if (settingsChanged || settingsReceipt), let value = nextSettings ?? settings {
-                    acceptSettings(value, hub: settingsHubHint, channelSave: settledControl ? projectedSave : nil, savedRequest: frame.request_id, sourceOp: frame.source_op)
-                }
-                seedDirectoryPeersIfEmpty()
+            let surfaceChanged = !hasRenderedState || settledControl || discoveryChanged || harnessesChanged || settingsChanged ||
+                settingsReceipt || menuBannerChanged || settingsBannerChanged || activityChanged || directoryMembershipChanged ||
+                a != available || directoryRemoteChanged
+            if surfaceChanged {
+                listeners = l; available = a; myRemote = r; networkOnlineCount = onlineCount
+            }
+            if (settingsChanged || inventoryChanged || settingsReceipt), let value = nextSettings ?? settings {
+                acceptSettings(value, hub: settingsHubHint, channelSave: settledControl ? projectedSave : nil, savedRequest: frame.request_id, sourceOp: frame.source_op)
+            }
+            if surfaceChanged {
                 hasRenderedState = true
                 rebuild(preservingEditor: true)
                 refreshDirectoryViews()
-                if directoryVisible && (directoryMembershipChanged || directoryRemoteChanged) { queryDirectory() }
+            } else { updateStatusItem() }
+            // The daemon gates passive frames on its revision vector, which
+            // includes every Hub's directory revision. The summaries alone
+            // cannot distinguish an invalidation, so conservatively requery.
+            if directoryVisible && (directoryMembershipChanged || directoryRemoteChanged || frame.activity_hub != nil) {
+                queryDirectory()
             }
             if !hasCheckedFirstLaunchOnboarding, let s = settings, !s.apps.isEmpty,
                !s.apps.contains(where: { $0.status == "error" && $0.detail == "Setup inspection pending" }) {
@@ -1225,16 +1294,18 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             if headless { diagnostic("state hubs=\(h.count) listeners=\(l.count)" + (a.isEmpty ? "" : " available=\(a.count)")) }
         } else if frame.op == "directory", let peers = frame.peers {
-            guard frame.request_id == directoryRequestId && frame.query == directoryQuery && frame.scope == directoryScopeFilter && frame.harness == directoryHarnessFilter else { return }
+            let hub = frame.hub ?? ""
+            guard frame.request_id == directoryRequestId, hub == directoryHub,
+                  frame.query == directoryQuery, frame.scope == directoryScopeFilter, frame.harness == directoryHarnessFilter else { return }
             if let hasAny = frame.activity_has_any { activityHasAny = hasAny }
-            let menuChanged = activityPresenceChanged || (frame.unread_count ?? unreadCount) != unreadCount ||
-                (frame.online_count ?? peers.count) != directoryOnlineCount
+            let online = frame.online_count ?? peers.count
+            let menuChanged = activityPresenceChanged || (frame.unread_count ?? unreadCount) != unreadCount
             let activityProjectionChanged = updateActivity(frame)
             let rowsChanged = activityPresenceChanged || (frame.unread_count ?? unreadCount) != unreadCount ||
                 serverDirectoryQuery == nil || serverDirectoryQuery != directoryQuery ||
-                serverDirectoryScope != directoryScopeFilter || serverDirectoryHarness != directoryHarnessFilter ||
-                directoryAllPeers != peers || serverDirectoryMatchedCount != (frame.matched_count ?? peers.count) ||
-                directoryOnlineCount != (frame.online_count ?? peers.count) ||
+                serverDirectoryScope != directoryScopeFilter || serverDirectoryHarness != directoryHarnessFilter || serverDirectoryHub != hub ||
+                directoryAllPeers != peers || directoryMatchedCount != (frame.matched_count ?? peers.count) ||
+                scopedDirectoryOnlineCount != online ||
                 activityProjectionChanged
             let warningsChanged = directoryQueryError != nil || (frame.warnings ?? directoryWarnings) != directoryWarnings
             directoryWarnings = frame.warnings ?? directoryWarnings
@@ -1244,12 +1315,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             serverDirectoryQuery = directoryQuery
             serverDirectoryScope = directoryScopeFilter
             serverDirectoryHarness = directoryHarnessFilter
-            serverDirectoryMatchedCount = frame.matched_count ?? peers.count
-            directoryOnlineCount = frame.online_count ?? peers.count
+            serverDirectoryHub = hub
+            directoryMatchedCount = frame.matched_count ?? peers.count
+            scopedDirectoryOnlineCount = online
             if let u = frame.unread_count { unreadCount = u }
             if rowsChanged { refreshDirectoryViews() }
             if hasRenderedState && (menuChanged || settledControl) { rebuild(preservingEditor: true) }
-            if headless { diagnostic("directory peers=\(peers.count) matched=\(directoryMatchedCount) online=\(directoryOnlineCount)") }
+            if headless { diagnostic("directory peers=\(peers.count) matched=\(directoryMatchedCount) online=\(scopedDirectoryOnlineCount)") }
         } else if frame.op == "state" {
             if menuBannerChanged { rebuild(preservingEditor: true) }
         }

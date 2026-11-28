@@ -322,8 +322,8 @@ pub(super) fn dispatch_channel_action(
                 .as_str()
                 .unwrap_or(&s.config.default_hub)
                 .to_string();
-            s.active_settings_hub = Some(hub.clone());
             if kind == ChannelActionKind::Read {
+                s.active_settings_hub = Some(hub.clone());
                 s.refresh_available()?;
             }
             let slot = match s.slot(&hub).cloned() {

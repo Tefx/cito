@@ -888,6 +888,53 @@ fn human_creation_scope_uses_hub_trust_on_both_entrypaths() {
 }
 
 #[test]
+fn directory_reads_reconcile_only_active_implicit_non_oidc_agent_scope() {
+    for (mode, expected) in [
+        ("none", "workspace"),
+        ("token", "workspace"),
+        ("oidc", "self"),
+    ] {
+        let dir = temp();
+        let engine = TestEngine(HubEngine::open_with_auth_mode(&dir, mode).unwrap());
+        let mut latest = Vec::new();
+        for (key, pid, state, explicit) in [
+            ("get", "none#alice", "ACTIVE", false),
+            ("snapshot", "none#alice", "ACTIVE", false),
+            ("explicit", "none#alice", "ACTIVE", true),
+            ("revoked", "none#alice", "UNLISTENED", false),
+            ("oidc", "oidc:https://id.example.com|alice", "ACTIVE", false),
+        ] {
+            let node = json!({"listener_id":key,"principal_id":pid,"harness":"agent","session_id":key,"scope":"self","scope_explicit":explicit,"state":state,"updated_at_ms":now_ms()});
+            let initial = engine
+                .rpc("kv_put", &json!({"key":key,"data":node}), None)
+                .unwrap();
+            latest.push((key, node, initial["revision"].clone()));
+        }
+        engine.rpc("kv_get", &json!({"key":"get"}), None).unwrap();
+        let snapshot = engine.rpc("kv_snapshot", &json!({}), None).unwrap();
+        for (key, mut node, initial) in latest {
+            let entry = snapshot["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == key)
+                .unwrap();
+            let record: Value =
+                serde_json::from_slice(&B64.decode(entry["value_b64"].as_str().unwrap()).unwrap())
+                    .unwrap();
+            let changed = matches!(key, "get" | "snapshot") && expected == "workspace";
+            if changed {
+                node["scope"] = json!(expected);
+            }
+            assert_eq!(record, node, "{mode}/{key}");
+            assert_eq!(entry["revision"] != initial, changed, "{mode}/{key}");
+            let reread = engine.rpc("kv_get", &json!({"key":key}), None).unwrap();
+            assert_eq!(reread["revision"], entry["revision"]);
+        }
+    }
+}
+
+#[test]
 fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pairing_scope() {
     use super::super::transport::HubClient;
     let dir = temp();
@@ -942,9 +989,16 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
         .is_none());
     server.shutdown();
     e.shutdown();
-    // Pending codes retain the requesting boundary even when restored by a trusted engine.
     let e = test_engine(&dir);
     e.set_plugin_roots(std::slice::from_ref(&root)).unwrap();
+    // Emulate a pending code issued before the non-OIDC default changed.
+    e.inner
+        .db
+        .execute(
+            "UPDATE hub_pairing_codes SET initial_human_scope='self' WHERE code=?",
+            &[pair["code"].clone()],
+        )
+        .unwrap();
     assert_eq!(e.redeem("fixture", &json!({"code":pair["code"],"is_private_chat":true,"external_chat_id":"paired-chat","external_user_id":"paired-user","user_config_patch":{"address":"paired-room"}})).unwrap()["ok"], true);
     let owner = json!({"principal_id":"none#paired","owner_user":"paired","auth_mode":"token"});
     let id = listener_id("none#paired", "human", "default");
@@ -2760,8 +2814,10 @@ fn channel_lifecycle_secret_patches_pair_superseding_and_readiness() {
     };
     assert_eq!(list()["status"], "not_configured");
     assert_eq!(list()["enabled"], false);
+    assert_eq!(list()["can_unpair"], false);
     configure(json!({"enabled":true,"user_config":{"address":"room"}}));
     assert_eq!(reg()["channels"]["hub:fixture"]["state"], "UNLISTENED");
+    assert_eq!(list()["can_unpair"], true);
     e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,attempts,next_retry_ms,delivered_ms) VALUES('fixture','none#alice','failed',1,'failed_permanent',6,999999,1)",&[]).unwrap();
     let bob = principal("bob");
     let events = e.subscribe(None).unwrap();

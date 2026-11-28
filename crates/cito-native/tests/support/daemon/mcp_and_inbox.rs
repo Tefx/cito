@@ -1942,13 +1942,14 @@ fn activity_filter_clear_and_read_preserve_hidden_unconfirmed_agent_obligations(
             ["acknowledged_at_ms"]
             .is_null()
     );
-    f.action_ok(json!({"op":"clear_activity_history","filter":"me"}));
+    f.action_ok(json!({"op":"clear_activity_history","bulk":true,"hub":me["hub"],"filter":"me","activity_snapshot":me["activity_snapshot"]}));
     assert_eq!(
         f.rows("SELECT * FROM local_signals WHERE activity_hidden=0")
             .len(),
         1
     );
-    f.action_ok(json!({"op":"clear_activity_history","filter":"all"}));
+    let all = f.action_ok(json!({"op":"query_directory","filter":"all"}));
+    f.action_ok(json!({"op":"clear_activity_history","bulk":true,"hub":all["hub"],"filter":"all","activity_snapshot":all["activity_snapshot"]}));
     f.action_ok(json!({"op":"ack_signals","filter":"all","ack_all":true}));
     let pending = f
         .rows("SELECT * FROM local_signals WHERE message='Pending agent work'")
@@ -2008,15 +2009,16 @@ fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
     assert_eq!(reply["to"], sender["public_id"]);
     wait(|| f.rows("SELECT * FROM local_signals").len() == 2);
     // Clearing hides Activity rows without deleting the delivery ledger.
-    f.action_ok(json!({"op":"clear_activity_history","hub":"local","signal_id":"missing"}));
+    f.action_ok(json!({"op":"clear_activity_history","hub":"local","signal_id":"missing","activity_snapshot":snapshot["activity_snapshot"]}));
     assert_eq!(f.rows("SELECT * FROM local_signals").len(), 2);
     f.action_ok(
-        json!({"op":"clear_activity_history","hub":"local","signal_id":activity["signal_id"]}),
+        json!({"op":"clear_activity_history","hub":"local","signal_id":activity["signal_id"],"activity_snapshot":snapshot["activity_snapshot"]}),
     );
     let remaining = f.rows("SELECT * FROM local_signals WHERE activity_hidden=0");
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["message"], "Human reply");
-    f.action_ok(json!({"op":"clear_activity_history"}));
+    let current = f.snapshot();
+    f.action_ok(json!({"op":"clear_activity_history","bulk":true,"hub":"","filter":"all","activity_snapshot":current["activity_snapshot"]}));
     assert!(f
         .rows("SELECT * FROM local_signals WHERE activity_hidden=0")
         .is_empty());
@@ -2361,6 +2363,55 @@ fn standalone_http_hub_dedup_atomic_batch_claims_and_business_ack() {
         .is_null());
 }
 #[test]
+fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let (_, pa) = a.hub();
+    let (_, pb) = b.hub();
+    let f = Fixture::new(json!({"default_hub":"primary","hubs":{
+        "primary":{"url":format!("http://127.0.0.1:{pa}")},
+        "secondary":{"url":format!("http://127.0.0.1:{pb}")}
+    }}));
+    f.daemon(&[]);
+    let now = cito_native::plugins::now_ms();
+    for (port, title, age) in [(pa, "Retained", 90_000), (pb, "Reachable", 0)] {
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":"c_0123456789abcdef","data":{
+                "listener_id":"c_0123456789abcdef","public_id":"bob-0123456789abcdef",
+                "principal_id":"none#bob","owner_user":"bob","harness":"agent","session_id":"fixture",
+                "title":title,"scope":"workspace","state":"ACTIVE","updated_at_ms":now-age
+            }}),
+        );
+    }
+    let find = |query| {
+        f.tool(
+            "cito_find",
+            json!({"query":query,"harness":"agent"}),
+            json!({}),
+        )
+    };
+    let all = find("");
+    assert_eq!(all["matched_count"], 1);
+    assert_eq!(all["online_count"], 1);
+    let row = &all["listeners"][0];
+    assert_eq!(row["title"], "Reachable");
+    assert_eq!(row["display_address"], "secondary:bob/agent#0123");
+    assert_eq!(row["addresses"][0]["hub"], "secondary");
+    assert_eq!(row["addresses"][0]["availability"], "ACTIVE");
+    assert_eq!(
+        row["addresses"][1]["display_address"],
+        "primary:bob/agent#0123"
+    );
+    assert_eq!(row["addresses"][1]["availability"], "DISCONNECTED_RETAINED");
+    assert_eq!(find("hub:PRIMARY")["listeners"][0]["title"], "Retained");
+    assert_eq!(find("primary")["listeners"][0]["title"], "Retained");
+    assert_eq!(find("hub:second")["matched_count"], 0);
+}
+
+#[test]
 fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     let _lock = serial();
     let a = Fixture::new(json!({}));
@@ -2379,12 +2430,27 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
             .iter()
             .any(|row| row["harness"] == "fixture" && row["session_id"] == "session-1")
     });
-    for hub in ["personal", "work"] {
-        let target = f.tool(
-            "cito_listen",
-            json!({"hub":hub,"about":"Multi hub","scope":"workspace"}),
-            meta.clone(),
-        );
+    for (hub, scope_args) in [
+        ("personal", &["--scope", "workspace"][..]),
+        ("work", &["--team"][..]),
+    ] {
+        let mut args = vec![
+            "listen",
+            "--hub",
+            hub,
+            "--harness",
+            "fixture",
+            "--session",
+            "session-1",
+            "--json",
+            "Multi hub",
+        ];
+        args.extend_from_slice(scope_args);
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(ok, "{out} {err}");
+        let target: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(target["hub"], hub);
+        assert_eq!(target["scope"], "workspace");
         let sent = send_human(&f, json!({"to":target["listener_id"],"message":hub}));
         assert!(sent["signal_id"]
             .as_str()
@@ -2393,6 +2459,73 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     }
     f.action_ok(
         json!({"op":"rename_session","harness":"fixture","session_id":"session-1","title":"alice"}),
+    );
+    let status = |flags: &[&str]| {
+        let mut args = vec!["status", "--json"];
+        args.extend_from_slice(flags);
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(ok, "{out} {err}");
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    let unscoped = status(&[]);
+    assert_eq!(unscoped["hub"], "personal");
+    for hub in ["work", "local"] {
+        let scoped = status(&["--hub", hub]);
+        assert_eq!(scoped["hub"], hub);
+        let is_fixture =
+            |row: &Value| row["harness"] == "fixture" && row["session_id"] == "session-1";
+        assert!(unscoped["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| is_fixture(row) && row["hub"] == "work"));
+        assert!(unscoped["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(is_fixture));
+        let listeners = scoped["listeners"].as_array().unwrap();
+        assert!(listeners.iter().all(|row| row["hub"] == hub));
+        assert_eq!(listeners.iter().any(is_fixture), hub == "work");
+        assert_eq!(
+            scoped["available"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(is_fixture),
+            hub == "local"
+        );
+        let (ok, out, err) = f.command(NATIVE, &["status", "--hub", hub], "");
+        assert!(ok, "{out} {err}");
+        let (listening, available) = out
+            .split_once(&format!("AVAILABLE SESSIONS ({hub})"))
+            .unwrap();
+        assert!(listening.starts_with(&format!("LISTENING AGENT SESSIONS ({hub})\n")));
+        assert_eq!(listening.contains(" · alice · "), hub == "work");
+        assert_eq!(available.contains(" · alice · "), hub == "local");
+    }
+    let (ok, _, err) = f.command(NATIVE, &["status", "--hub", "missing"], "");
+    assert!(
+        !ok && err.contains("Unknown or disabled Hub: missing"),
+        "{err}"
+    );
+    let (ok, _, err) = f.command(
+        NATIVE,
+        &[
+            "rename",
+            "Not applied",
+            "--hub",
+            "work",
+            "--harness",
+            "fixture",
+            "--session",
+            "session-1",
+        ],
+        "",
+    );
+    assert!(
+        !ok && err.contains("applies to all Hubs and does not accept --hub"),
+        "{err}"
     );
     // Still available on local: the cached candidate must agree immediately,
     // without waiting for discovery or an eventual-consistency retry.
@@ -2699,7 +2832,7 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
         "work":{"url":format!("http://127.0.0.1:{remote}")}, "local":{"url":"local://","user":"bob"}
     }}));
     let meta = f.provider("delivered");
-    f.daemon(&[]);
+    let daemon = f.daemon(&[]);
     let send = |args| f.tool("cito_send", args, meta.clone());
     let control_args =
         json!({"to":"@self","message":"Explicit route control","idempotency_key":"fresh"});
@@ -2735,8 +2868,54 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
         .strip_prefix("local:")
         .unwrap();
     assert_eq!(db.execute("UPDATE local_sent_idempotency SET fallback_key=NULL WHERE hub='local' AND signal_id=? AND fallback_key IS NOT NULL", &[json!(signal_id)]).unwrap(), 1);
+    // Reconstruct the v76 on-disk keys from a real fallback publication. That
+    // version hashed the selected alias into both the route and publish IDs.
+    let alias_args = json!({"to":"@self","message":"Alias-keyed fallback","idempotency_key":"v76"});
+    let alias_receipt = send(alias_args.clone());
+    let alias_signal = alias_receipt["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("local:")
+        .unwrap();
+    let alias_row = db
+        .query(
+            "SELECT to_listener_id FROM local_sent_idempotency WHERE hub='local' AND signal_id=?",
+            &[json!(alias_signal)],
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+    let host_id = fs::read_to_string(f.state.join("host-id")).unwrap();
+    let hash_key = |user, url: &str, target: &Value| {
+        use cito_native::core::identity::{hash, principal};
+        hash(
+            &json!([
+                principal(user)["principal_id"],
+                host_id.trim(),
+                "fixture",
+                "session-1",
+                url,
+                target,
+                "v76"
+            ])
+            .to_string(),
+        )
+    };
+    let url = format!("http://127.0.0.1:{remote}");
+    let old_key = hash_key("alice", &url, &json!("work"));
+    let physical = hash_key("bob", "local://", &alias_row["to_listener_id"]);
+    let old_dedup = cito_native::core::identity::hash(&json!([old_key, physical]).to_string());
+    assert_eq!(db.execute("UPDATE local_sent_idempotency SET fallback_key=?, dedup_id=? WHERE hub='local' AND signal_id=?", &[json!(old_key),json!(old_dedup),json!(alias_signal)]).unwrap(), 1);
+    f.stop(daemon);
+    db.execute("DROP TABLE local_hub_aliases", &[]).unwrap();
+    assert_eq!(
+        db.query("PRAGMA user_version", &[]).unwrap(),
+        vec![json!({"user_version":7})]
+    );
+    f.daemon(&[]);
+    assert_eq!(send(alias_args.clone()), alias_receipt);
     let original = signals();
-    assert_eq!(original.len(), 4);
+    assert_eq!(original.len(), 5);
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":false}));
 
     host.spawn(
@@ -2755,11 +2934,23 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
         &[],
     );
     wait(|| std::net::TcpStream::connect(("127.0.0.1", remote)).is_ok());
+    let fallback_rows = || {
+        f.rows("SELECT signal_id, fallback_key FROM local_sent_idempotency WHERE hub='local' ORDER BY signal_id")
+    };
+    let before_rename = fallback_rows();
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"renamed"}));
+    assert_eq!(read_json(&f.config)["default_hub"], "renamed");
+    assert_eq!(fallback_rows(), before_rename);
+    assert_eq!(
+        f.rows("SELECT hub_url,alias FROM local_hub_aliases"),
+        vec![json!({"hub_url":url,"alias":"work"})]
+    );
+    assert_eq!(send(alias_args.clone()), alias_receipt);
     let control = send(control_args);
     let remote_id = control["signal_id"]
         .as_str()
         .unwrap()
-        .strip_prefix("work:")
+        .strip_prefix("renamed:")
         .unwrap();
     assert_eq!(send(args.clone()), receipt);
     let legacy_blocked = f.tool_result("cito_send", legacy.clone(), meta.clone());
@@ -2787,6 +2978,7 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":true}));
     assert_eq!(send(args.clone()), receipt);
     assert_eq!(send(legacy), before_upgrade);
+    assert_eq!(send(alias_args), alias_receipt);
     let mut changed_alias = args;
     changed_alias["to"] = json!("@another-user");
     let rejected = f.tool_result("cito_send", changed_alias, meta.clone());
@@ -2809,6 +3001,467 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
             .unwrap(),
         vec![json!({"signal_id":remote_id})]
     );
+    f.action_ok(json!({"op":"setup_save_hub","name":"standby","name_explicit":true,"url":url,"enabled":false}));
+    f.action_ok(json!({"op":"setup_remove_hub","hub":"renamed"}));
+    assert_eq!(
+        f.rows("SELECT alias FROM local_hub_aliases"),
+        vec![json!({"alias":"work"})]
+    );
+    f.action_ok(json!({"op":"setup_remove_hub","hub":"standby"}));
+    assert!(f.rows("SELECT alias FROM local_hub_aliases").is_empty());
+}
+
+#[test]
+fn r2_alias_migration_replays_v76_fallback_without_publishing_again() {
+    assert_legacy_alias_migration_replays_v76_fallback(true);
+}
+
+#[test]
+fn r3_r4_alias_backfill_replays_v76_fallback_without_publishing_again() {
+    assert_legacy_alias_migration_replays_v76_fallback(false);
+}
+
+fn assert_legacy_alias_migration_replays_v76_fallback(r2_schema: bool) {
+    use cito_native::core::identity::{hash, principal};
+
+    let _lock = serial();
+    let url = format!("http://127.0.0.1:{}", port());
+    let f = Fixture::new(json!({"default_hub":"previous","hubs":{
+        "previous":{"url":url}, "local":{"url":"local://","user":"bob"}
+    }}));
+    let meta = f.provider("delivered");
+    let daemon = f.daemon(&[]);
+    let args = json!({"to":"@self","message":"Before upgrade","idempotency_key":"v76"});
+    let send = || f.tool("cito_send", args.clone(), meta.clone());
+    let receipt = send();
+    assert_eq!(receipt["seq"], 1);
+    let id = receipt["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("local:")
+        .unwrap();
+    let db = f.db("state.sqlite");
+    let row = db
+        .query(
+            "SELECT to_listener_id FROM local_sent_idempotency WHERE signal_id=?",
+            &[json!(id)],
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+    let host_id = fs::read_to_string(f.state.join("host-id")).unwrap();
+    let key = |user, url: &str, target: Value| {
+        hash(
+            &json!([
+                principal(user)["principal_id"],
+                host_id.trim(),
+                "fixture",
+                "session-1",
+                url,
+                target,
+                "v76"
+            ])
+            .to_string(),
+        )
+    };
+    let route = key("alice", &url, json!("previous"));
+    let physical = key("bob", "local://", row["to_listener_id"].clone());
+    let dedup = hash(&json!([route, physical]).to_string());
+    assert_eq!(
+        db.execute(
+            "UPDATE local_sent_idempotency SET fallback_key=?,dedup_id=? WHERE signal_id=?",
+            &[json!(route), json!(dedup), json!(id)]
+        )
+        .unwrap(),
+        1
+    );
+    f.action_ok(
+        json!({"op":"setup_save_hub","edit":true,"original_name":"previous","name":"work"}),
+    );
+    f.stop(daemon);
+    let prior_alias = if r2_schema {
+        // Reconstruct R2's exact alias table around the real reservation and rename.
+        db.execute("ALTER TABLE local_hub_aliases RENAME TO current_aliases;
+            CREATE TABLE local_hub_aliases(hub_url TEXT NOT NULL, alias TEXT NOT NULL, PRIMARY KEY(hub_url, alias));
+            INSERT INTO local_hub_aliases SELECT hub_url,alias FROM current_aliases;
+            DROP TABLE current_aliases", &[]).unwrap();
+        json!({"hub_url":url,"alias":"previous"})
+    } else {
+        // R3/R4 already added the columns but left older alias rows empty.
+        assert_eq!(
+            db.execute(
+                "UPDATE local_hub_aliases SET route_url='', target_hub=NULL, source_config=NULL",
+                &[]
+            )
+            .unwrap(),
+            1
+        );
+        json!({"hub_url":url,"alias":"previous","route_url":"","target_hub":null,"source_config":null})
+    };
+    assert_eq!(f.rows("SELECT * FROM local_hub_aliases"), [prior_alias]);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    f.daemon(&[]);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    assert_eq!(
+        f.rows("SELECT * FROM local_hub_aliases"),
+        [json!({
+            "hub_url":url,"alias":"previous","route_url":url,"target_hub":null,"source_config":null
+        })]
+    );
+    assert_eq!(send(), receipt);
+    assert_eq!(
+        f.rows("SELECT signal_id FROM local_sent_idempotency"),
+        [json!({"signal_id":id})]
+    );
+    assert_eq!(
+        f.db("hub.sqlite")
+            .query("SELECT signal_id,seq FROM hub_signals", &[])
+            .unwrap(),
+        [json!({"signal_id":id,"seq":1})]
+    );
+}
+
+#[test]
+fn fallback_reservations_keep_pre_edit_effective_route_bytes() {
+    use cito_native::core::identity::{hash, principal};
+
+    let _lock = serial();
+    for (override_url, rename) in [(true, true), (true, false), (false, true), (false, false)] {
+        let host = Fixture::new(json!({}));
+        let remote = port();
+        let url = format!("http://127.0.0.1:{remote}");
+        let configured = if override_url {
+            format!("http://127.0.0.1:{}", port())
+        } else {
+            format!("{url}/")
+        };
+        let route = if override_url { &url } else { &configured };
+        let original = if override_url && !rename {
+            "earlier"
+        } else {
+            "work"
+        };
+        let mut config = json!({"default_hub":original,"hubs":{
+            (original):{"url":configured},"local":{"url":"local://","user":"bob"}
+        }});
+        if override_url && !rename {
+            config["hubs"]["other"] =
+                json!({"url":format!("http://127.0.0.1:{}", port()),"enabled":false});
+            config["hubs"]["standby"] = json!({"url":format!("http://127.0.0.1:{}", port())});
+        }
+        let f = Fixture::new(config);
+        let meta = f.provider("delivered");
+        let overrides = [("CITO_HUB_URL", url.as_str())];
+        let env = if override_url { &overrides[..] } else { &[] };
+        let daemon = f.daemon(env);
+        let args = json!({"to":"@self","message":"Before the Hub edit","idempotency_key":"legacy"});
+        let send = || f.tool("cito_send", args.clone(), meta.clone());
+        let receipt = send();
+        let id = receipt["signal_id"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("local:")
+            .unwrap();
+        let db = f.db("state.sqlite");
+        let host_id = fs::read_to_string(f.state.join("host-id")).unwrap();
+        let key = |user, url: &str, target: &Value| {
+            hash(
+                &json!([
+                    principal(user)["principal_id"],
+                    host_id.trim(),
+                    "fixture",
+                    "session-1",
+                    url,
+                    target,
+                    "legacy"
+                ])
+                .to_string(),
+            )
+        };
+        let old = db
+            .query(
+                "SELECT fallback_key,to_listener_id FROM local_sent_idempotency WHERE signal_id=?",
+                &[json!(id)],
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(old["fallback_key"], key("alice", route, &json!(route)));
+        if rename || override_url {
+            let legacy_route = key("alice", route, &json!(original));
+            let physical = key("bob", "local://", &old["to_listener_id"]);
+            let dedup = hash(&json!([legacy_route, physical]).to_string());
+            assert_eq!(
+                db.execute(
+                    "UPDATE local_sent_idempotency SET fallback_key=?,dedup_id=? WHERE signal_id=?",
+                    &[json!(legacy_route), json!(dedup), json!(id)]
+                )
+                .unwrap(),
+                1
+            );
+            if override_url && !rename {
+                // Match the v76 wire dedup ID too. A modern wire ID would
+                // suppress the duplicate even if the daemon lost the alias.
+                assert_eq!(
+                    f.db("hub.sqlite")
+                        .execute(
+                            "UPDATE hub_signals SET msg_id=? WHERE signal_id=?",
+                            &[json!(dedup), json!(id)],
+                        )
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+
+        if override_url && !rename {
+            // Give the in-place edit a live alias to preserve, rather than relying
+            // on the unchanged current name or endpoint key to find the reservation.
+            f.action_ok(
+                json!({"op":"setup_save_hub","edit":true,"original_name":original,"name":"work"}),
+            );
+        }
+        let destination = if rename { "renamed" } else { "work" };
+        let new_host = Fixture::new(json!({}));
+        let mut edit =
+            json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":destination});
+        let new_url = if override_url {
+            let (_, new_port) = new_host.hub();
+            let new_url = format!("http://127.0.0.1:{new_port}");
+            assert_ne!(new_url, url);
+            assert_ne!(new_url, configured);
+            edit["url"] = json!(new_url);
+            Some(new_url)
+        } else {
+            None
+        };
+        f.action_ok(edit);
+        let saved = read_json(&f.config);
+        assert_eq!(saved["default_hub"], destination);
+        assert_eq!(
+            saved["hubs"][destination]["url"],
+            new_url.as_deref().unwrap_or(&url)
+        );
+        let lineage = f.rows("SELECT * FROM local_hub_aliases");
+        assert_eq!(lineage.len(), 1);
+        let lineage = &lineage[0];
+        assert_eq!(lineage["alias"], original);
+        assert_eq!(lineage["route_url"], *route);
+        if rename {
+            assert_eq!(lineage["target_hub"], destination);
+            let saved: Value =
+                serde_json::from_str(lineage["source_config"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                saved,
+                json!({"profile":{"url":configured},"reset_name":false})
+            );
+        } else {
+            assert_eq!(
+                lineage["target_hub"],
+                if override_url {
+                    json!(destination)
+                } else {
+                    Value::Null
+                }
+            );
+            assert!(lineage["source_config"].is_null());
+        }
+        if override_url && !rename {
+            // Only the effective override still owns this route after the in-place edit.
+            assert_eq!(lineage["hub_url"], configured);
+            f.action_ok(json!({"op":"setup_remove_hub","hub":"other"}));
+            assert!(read_json(&f.config)["hubs"]["other"].is_null());
+            assert_eq!(
+                f.rows("SELECT * FROM local_hub_aliases"),
+                std::slice::from_ref(lineage)
+            );
+
+            // Remove the selected Hub while only the promoted Hub's effective
+            // URL (not any remaining saved URL) matches the alias's route.
+            f.action_ok(json!({"op":"setup_set_default_hub","hub":"standby"}));
+            f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":false}));
+            assert_eq!(read_json(&f.config)["default_hub"], "standby");
+            f.action_ok(json!({"op":"setup_remove_hub","hub":"standby"}));
+            assert_eq!(read_json(&f.config)["default_hub"], destination);
+            f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":true}));
+            // The overridden Hub is still offline: lost route history would
+            // let this retry publish a second local signal rather than replay.
+            let replay = send();
+            assert_eq!(
+                f.db("hub.sqlite")
+                    .query("SELECT signal_id,seq FROM hub_signals ORDER BY seq", &[])
+                    .unwrap(),
+                [json!({"signal_id":id,"seq":1})]
+            );
+            assert_eq!(replay, receipt);
+            assert_eq!(
+                f.rows("SELECT * FROM local_hub_aliases"),
+                std::slice::from_ref(lineage)
+            );
+        }
+
+        host.spawn(
+            NATIVE,
+            &[
+                "hub",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                &remote.to_string(),
+                "--data-dir",
+                host.state.join("hub").to_str().unwrap(),
+                "--auth",
+                "none",
+            ],
+            &[],
+        );
+        wait(|| std::net::TcpStream::connect(("127.0.0.1", remote)).is_ok());
+        assert_eq!(send(), receipt);
+        assert_eq!(
+            f.rows("SELECT signal_id FROM local_sent_idempotency"),
+            vec![json!({"signal_id":id})]
+        );
+        assert!(host
+            .db("hub/hub.sqlite")
+            .query("SELECT signal_id FROM hub_signals", &[])
+            .unwrap()
+            .is_empty());
+        if override_url {
+            // Starting without the override shifts the effective endpoint to the
+            // saved URL. In the rename case that URL is also the alias's hub_url.
+            f.stop(daemon);
+            f.daemon(&[]);
+            let published = send();
+            let published_id = published["signal_id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix(&format!("{destination}:"))
+                .unwrap_or_else(|| panic!("Expected publication on the saved Hub: {published}"));
+            assert_eq!(published["seq"], 1);
+            assert_eq!(
+                new_host
+                    .db("hub/hub.sqlite")
+                    .query("SELECT signal_id,seq FROM hub_signals", &[])
+                    .unwrap(),
+                [json!({"signal_id":published_id,"seq":1})]
+            );
+            assert_eq!(
+                f.db("hub.sqlite")
+                    .query("SELECT signal_id,seq FROM hub_signals", &[])
+                    .unwrap(),
+                [json!({"signal_id":id,"seq":1})]
+            );
+        }
+    }
+}
+
+#[test]
+fn renaming_and_repointing_default_hub_does_not_replay_old_endpoint_fallback() {
+    use cito_native::core::identity::{hash, principal};
+
+    let _lock = serial();
+    let old_url = format!("http://127.0.0.1:{}", port());
+    let f = Fixture::new(json!({"default_hub":"previous","hubs":{
+        "previous":{"url":old_url}, "local":{"url":"local://","user":"bob"}
+    }}));
+    let meta = f.provider("delivered");
+    let daemon = f.daemon(&[]);
+    f.action_ok(
+        json!({"op":"setup_save_hub","edit":true,"original_name":"previous","name":"work"}),
+    );
+    assert_eq!(read_json(&f.config)["default_hub"], "work");
+    let lineage = || {
+        f.rows("SELECT hub_url,alias,route_url,target_hub FROM local_hub_aliases ORDER BY alias")
+    };
+    assert_eq!(
+        lineage(),
+        [json!({"hub_url":old_url,"alias":"previous","route_url":old_url,"target_hub":"work"})]
+    );
+    let args =
+        json!({"to":"@self","message":"Send on the selected endpoint","idempotency_key":"once"});
+    let send = || f.tool("cito_send", args.clone(), meta.clone());
+    let first = send();
+    assert_eq!(first["seq"], 1);
+    let first_id = first["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("local:")
+        .unwrap();
+    let db = f.db("state.sqlite");
+    let rows = db
+        .query(
+            "SELECT to_listener_id FROM local_sent_idempotency WHERE hub='local' AND signal_id=?",
+            &[json!(first_id)],
+        )
+        .unwrap();
+    let host_id = fs::read_to_string(f.state.join("host-id")).unwrap();
+    let key = |user, url: &str, target: &Value| {
+        hash(
+            &json!([
+                principal(user)["principal_id"],
+                host_id.trim(),
+                "fixture",
+                "session-1",
+                url,
+                target,
+                "once"
+            ])
+            .to_string(),
+        )
+    };
+    // Model the v76 reservation format over the real local publication.
+    let route_key = key("alice", &old_url, &json!("work"));
+    let physical_key = key("bob", "local://", &rows[0]["to_listener_id"]);
+    let dedup = hash(&json!([route_key, physical_key]).to_string());
+    assert_eq!(db.execute("UPDATE local_sent_idempotency SET fallback_key=?,dedup_id=? WHERE hub='local' AND signal_id=?", &[json!(route_key),json!(dedup),json!(first_id)]).unwrap(), 1);
+    assert_eq!(send(), first);
+
+    let host = Fixture::new(json!({}));
+    let (_, remote) = host.hub();
+    let new_url = format!("http://127.0.0.1:{remote}");
+    assert_ne!(new_url, old_url);
+    let edit = json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"personal","url":new_url});
+    f.action_ok(edit.clone());
+    assert_eq!(read_json(&f.config)["default_hub"], "personal");
+    let published = send();
+    assert_eq!(published["seq"], 1);
+    let published_id = published["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("personal:")
+        .unwrap_or_else(|| panic!("Expected publication on the new Hub: {published}"));
+    assert_eq!(
+        host.db("hub/hub.sqlite")
+            .query("SELECT signal_id,seq FROM hub_signals", &[])
+            .unwrap(),
+        [json!({"signal_id":published_id,"seq":1})]
+    );
+    assert_eq!(
+        f.db("hub.sqlite")
+            .query("SELECT signal_id,seq FROM hub_signals", &[])
+            .unwrap(),
+        [json!({"signal_id":first_id,"seq":1})]
+    );
+    assert_eq!(
+        lineage(),
+        [
+            json!({"hub_url":old_url,"alias":"previous","route_url":old_url,"target_hub":null}),
+            json!({"hub_url":new_url,"alias":"work","route_url":"repointed","target_hub":"personal"}),
+        ]
+    );
+    f.action_ok(edit); // HTTP replay still uses the saved rename pre-image.
+    f.action_ok(
+        json!({"op":"setup_save_hub","edit":true,"original_name":"personal","name":"personal"}),
+    );
+    assert_eq!(
+        f.rows("SELECT source_config FROM local_hub_aliases WHERE alias='work'"),
+        [json!({"source_config":null})]
+    );
+    let before_restart = lineage();
+    f.stop(daemon);
+    f.daemon(&[]);
+    assert_eq!(lineage(), before_restart);
+    assert_eq!(send(), published);
 }
 
 #[test]

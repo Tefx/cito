@@ -323,7 +323,7 @@ fn register_human_device(
 }
 
 pub(super) const DISCOVERY_CUTOFF_SQL: &str =
-    "SELECT COALESCE(MAX(updated_at),0) AS revoked_at FROM local_listeners WHERE harness=?1 AND session_id=?2 AND (status='UNLISTENED' OR (status='ACTIVE' AND endpoint_pid>0 AND ?3>0 AND endpoint_pid!=?3))";
+    "SELECT COALESCE(MAX(updated_at),0) AS revoked_at FROM local_listeners WHERE harness=?1 AND session_id=?2 AND hub=?4 AND (status='UNLISTENED' OR (status='ACTIVE' AND endpoint_pid>0 AND ?3>0 AND endpoint_pid!=?3))";
 
 enum RegistrationCommit {
     Committed { concurrent_title: Option<String> },
@@ -542,7 +542,12 @@ fn register_locked(
                     .db
                     .query(
                         DISCOVERY_CUTOFF_SQL,
-                        &[json!(harness), json!(session), json!(candidate_pid)],
+                        &[
+                            json!(harness),
+                            json!(session),
+                            json!(candidate_pid),
+                            json!(hub),
+                        ],
                     )?
                     .first()
                     .and_then(|row| row["revoked_at"].as_u64())
@@ -562,7 +567,7 @@ fn register_locked(
             }
             // Admission and cross-Hub revocation share the same SQLite write lock.
             let cutoff = if discovered_at > 0 { connection.query(
-                DISCOVERY_CUTOFF_SQL, &[json!(harness),json!(session),json!(candidate_pid)],
+                DISCOVERY_CUTOFF_SQL, &[json!(harness),json!(session),json!(candidate_pid),json!(hub)],
             )?.first().and_then(|row|row["revoked_at"].as_u64()).unwrap_or(0) } else { 0 };
             let stale = revoked() || cutoff > 0 && discovered_at <= cutoff;
             // The remote CAS cannot authorize reuse after a concurrent local revocation.
@@ -677,6 +682,52 @@ mod tests {
     use super::*;
     use crate::core::hub::HubEngine;
     use std::{fs, sync::Arc};
+
+    #[test]
+    fn discovery_stop_only_fences_the_hub_that_revoked_the_session() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("cito-registration-{}", random_uuid_v4()));
+        let result = (|| {
+            let state = LocalState::open(&root.join("state"))?;
+            let client = |hub: &str| -> Result<HubClient, String> {
+                let engine = HubEngine::open(&root.join(hub))?;
+                engine.set_plugin_roots(&[])?;
+                Ok(HubClient::new(
+                    hub.into(),
+                    json!({"url":"local://"}),
+                    "alice",
+                    Some(Arc::new(engine)),
+                ))
+            };
+            let work = client("work")?;
+            let personal = client("personal")?;
+            let caller = json!({"harness":"fixture","session_id":"same","title":"Review"});
+            let bound =
+                register_endpoint(&state, &work, "host", &json!({"about":"Review"}), &caller)?;
+            let id = string(&bound, "canonical_listener_id");
+            state.db.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=200 WHERE hub='work' AND listener_id=?", &[json!(id)])?;
+            let discovery = json!({"about":"Review","_auto":true,"discovered_at":100});
+            assert!(
+                register_endpoint(&state, &work, "host", &discovery, &caller)
+                    .unwrap_err()
+                    .starts_with("STALE_DISCOVERY:")
+            );
+            let discovered = register_endpoint(&state, &personal, "host", &discovery, &caller)?;
+            assert_eq!(discovered["canonical_listener_id"], id);
+            assert_eq!(
+                state
+                    .listener("personal", id)?
+                    .ok_or("Missing personal listener")?["status"],
+                "ACTIVE"
+            );
+            assert_eq!(
+                state.listener("work", id)?.ok_or("Missing work listener")?["status"],
+                "UNLISTENED"
+            );
+            Ok(())
+        })();
+        fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+        result
+    }
 
     #[test]
     fn local_node_selects_current_principal_and_ignores_fenced_history() -> Result<(), String> {

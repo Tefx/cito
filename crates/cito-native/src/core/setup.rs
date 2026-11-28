@@ -693,28 +693,24 @@ pub fn inspect_setup_json(
     plugins: &LoadedPlugins,
 ) -> Value {
     let config_exists = config_path.exists();
-    let (default_hub, hubs_obj, rest_obj) = match read_normalized_config(config_path) {
+    let admitted = ConfigSnapshot::read(config_path).and_then(|snapshot| {
+        let normalized = snapshot.normalized()?;
+        super::config::validate_default_hub_refs(&snapshot.recovery_object())?;
+        Ok(normalized)
+    });
+    let (default_hub, hubs_obj, rest_obj) = match admitted {
         Ok(config) => config,
         Err(error) => return json!({"ok":false,"error":error,"configPath":config_path}),
     };
-    let mut hubs_out = Map::new();
-    for (k, v) in &hubs_obj {
-        if let Some(m) = v.as_object() {
-            let url = m
-                .get("url")
-                .or_else(|| m.get("natsUrl"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("local://");
-            let auth = m.get("authMode").and_then(|x| x.as_str()).unwrap_or("none");
-            let enabled = m.get("enabled").and_then(|x| x.as_bool()) != Some(false);
-            let mut h = Map::new();
-            h.insert("url".to_string(), json!(url));
-            h.insert("natsUrl".to_string(), json!(url));
-            h.insert("authMode".to_string(), json!(auth));
-            h.insert("enabled".to_string(), json!(enabled));
-            hubs_out.insert(k.clone(), Value::Object(h));
-        }
-    }
+    let hubs_out: Map<String, Value> = hubs_obj
+        .into_iter()
+        .map(|(name, hub)| {
+            (
+                name,
+                json!({"url":hub["url"], "authMode":hub["authMode"], "enabled":hub["enabled"]}),
+            )
+        })
+        .collect();
     let mut harnesses = Vec::new();
     for p in plugins.agent_plugins() {
         let (installed, configured, paths) = match try_inspect_plugin_setup(p) {
@@ -752,10 +748,10 @@ pub fn inspect_setup_json(
     json!({
         "configPath": config_path.to_string_lossy(),
         "configExists": config_exists,
-        "defaultHub": default_hub,
+        "default_hub": default_hub,
         "hubs": hubs_out,
         "harnesses": harnesses,
-        "hostHub": host_hub,
+        "host_hub": host_hub,
         "launchAtLogin": inspect_launch_at_login(home_dir),
     })
 }
@@ -857,7 +853,7 @@ pub(super) fn purge_disconnected_data(
         return Ok(());
     };
     state.db.transaction(|db| {
-        db.execute("DELETE FROM local_sent_idempotency; DELETE FROM pending_hub_acks; DELETE FROM pending_hub_detaches; DELETE FROM wake_retries; DELETE FROM local_signals; DELETE FROM local_listeners; DELETE FROM session_custom_titles;", &[])?;
+        db.execute("DELETE FROM local_sent_idempotency; DELETE FROM local_hub_aliases; DELETE FROM pending_hub_acks; DELETE FROM pending_hub_detaches; DELETE FROM wake_retries; DELETE FROM local_signals; DELETE FROM local_listeners; DELETE FROM session_custom_titles;", &[])?;
         Ok(())
     })
 }
@@ -1541,7 +1537,7 @@ pub fn run_setup_cli(args: &[String]) {
                 println!(
                     "Default Hub: {}",
                     inspection
-                        .get("defaultHub")
+                        .get("default_hub")
                         .and_then(|v| v.as_str())
                         .unwrap_or("local")
                 );
@@ -1792,13 +1788,9 @@ pub fn run_setup_cli(args: &[String]) {
         let config_action = mutate_file("cito", &config_path, dry_run, Some(0o600), |existing| {
             let (mut def_hub, mut hubs, mut rest) = try_normalize_existing_config(existing)?;
             let had_enabled_hub = hubs.values().any(super::config::hub_enabled);
-            let had_remote_before = hubs.iter().any(|(k, v)| {
-                k != "local"
-                    && v.get("url")
-                        .or_else(|| v.get("natsUrl"))
-                        .and_then(|x| x.as_str())
-                        != Some("local://")
-            });
+            let had_remote_before = hubs
+                .iter()
+                .any(|(name, hub)| name != "local" && hub["url"] != "local://");
 
             if (validated_hub.is_some() || live_port.is_some()) && existing != raw_config.as_deref()
             {
@@ -1859,7 +1851,6 @@ pub fn run_setup_cli(args: &[String]) {
                 next_obj.insert(k, v);
             }
             let mut next = Value::Object(next_obj);
-            super::config::repair_default_hub(&mut next);
             if editing_endpoints {
                 super::daemon::host_hub::validate_hub_edit(
                     &next,
@@ -1869,7 +1860,10 @@ pub fn run_setup_cli(args: &[String]) {
                         .map(|(name, _)| name.as_str())
                         .or_else(|| enable_hubs.first().map(String::as_str)),
                 )?;
+            } else {
+                try_normalize_existing_config(Some(&next.to_string()))?;
             }
+            super::config::repair_default_hub(&mut next);
             resolved_default_hub = next["default_hub"].as_str().unwrap_or("local").to_owned();
             let next_content = format!("{}\n", serde_json::to_string_pretty(&next).unwrap());
             match existing {
@@ -2039,7 +2033,7 @@ fn emit_setup_result(
             "ok": ok,
             "dryRun": dry_run,
             "configPath": config_path.to_string_lossy(),
-            "defaultHub": default_hub,
+            "default_hub": default_hub,
             "actions": actions.iter().map(|a| a.to_json()).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -2706,8 +2700,7 @@ mod tests {
         let (root, _) = fixture();
         let _cleanup = Candidate(root.clone());
         let path = root.join("config.json");
-        let config =
-            r#"{"hubs":{"local":{"url":"local://","disabled":true},"work":{"url":"local://"}}}"#;
+        let config = r#"{"hubs":{"local":{"url":"local://","disabled":true},"work":{"url":"https://work.example.com"}}}"#;
         fs::write(&path, config).unwrap();
         for args in [["--disable-hub", "work"], ["--remove-hub", "work"]] {
             let output = cli_child(&root, &root, &args);
@@ -2764,29 +2757,34 @@ mod tests {
     #[test]
     fn setup_uses_discovery_auth_precedence_for_mixed_credentials() {
         let (root, _) = fixture();
-        let result = cli_child(
-            &root,
-            &root,
-            &[
-                "--hub",
-                "work",
-                "--url",
-                "local://",
-                "--token",
-                "secret",
-                "--issuer",
-                "https://id.example.com",
-            ],
-        );
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let saved: Value =
-            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
-        assert_eq!(saved["hubs"]["work"]["authMode"], "token");
-        fs::remove_dir_all(root).unwrap();
+        let _cleanup = Candidate(root.clone());
+        for (name, url, expected) in [
+            ("work", "http://127.0.0.1:1", "token"),
+            ("local", "local://", "none"),
+        ] {
+            let result = cli_child(
+                &root,
+                &root,
+                &[
+                    "--hub",
+                    name,
+                    "--url",
+                    url,
+                    "--token",
+                    "secret",
+                    "--issuer",
+                    "https://id.example.com",
+                ],
+            );
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let saved: Value =
+                serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+            assert_eq!(saved["hubs"][name]["authMode"], expected);
+        }
     }
 
     #[test]

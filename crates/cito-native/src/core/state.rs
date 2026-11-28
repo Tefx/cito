@@ -70,6 +70,7 @@ pub(super) fn activity_revision(row: &Value, key: &str) -> Option<u64> {
 pub struct LocalState {
     pub db: Database,
     pub(super) instance_id: Arc<str>,
+    activity_epoch: Arc<Mutex<String>>,
     discovery_revisions: Arc<Mutex<HashMap<String, Arc<AtomicU64>>>>,
     registration_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
@@ -98,7 +99,15 @@ impl LocalState {
                         "SELECT 1 FROM sqlite_master WHERE name='local_instance'",
                         &[],
                     )?
-                    .is_empty())
+                    .is_empty()
+                && c.query("PRAGMA table_info(local_hub_aliases)", &[])?
+                    .iter()
+                    .any(|r| r["name"] == "source_config")
+                && c.query(
+                    "SELECT 1 FROM local_hub_aliases WHERE route_url='' AND source_config IS NULL LIMIT 1",
+                    &[],
+                )?
+                .is_empty())
         };
         if current != 7 || !db.read(schema_complete)? {
             db.transaction(|c| {
@@ -135,12 +144,25 @@ impl LocalState {
                 hub TEXT NOT NULL DEFAULT 'default', dedup_id TEXT NOT NULL, request_hash TEXT NOT NULL,
                 signal_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, to_listener_id TEXT NOT NULL, status TEXT NOT NULL,
                 held_reason TEXT, expires_at_iso TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY(hub,dedup_id));
+                CREATE TABLE IF NOT EXISTS local_hub_aliases(hub_url TEXT NOT NULL, alias TEXT NOT NULL, route_url TEXT NOT NULL DEFAULT '', target_hub TEXT, source_config TEXT, PRIMARY KEY(hub_url, alias));
                 CREATE TABLE IF NOT EXISTS daemon_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),pid INTEGER NOT NULL,port INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending_hub_acks(hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,channel_id TEXT NOT NULL,acked_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,node_id,signal_id));
                 CREATE TABLE IF NOT EXISTS pending_hub_detaches(hub TEXT NOT NULL,listener_id TEXT NOT NULL,hub_url TEXT,PRIMARY KEY(hub,listener_id));
                 CREATE TABLE IF NOT EXISTS wake_retries(hub TEXT NOT NULL,listener_id TEXT NOT NULL,retry_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,listener_id));
                 PRAGMA user_version=7;",&[])?;
-            // Leave migrated rows NULL: their original route is unknown. New local
+            let alias_columns = c.query("PRAGMA table_info(local_hub_aliases)", &[])?;
+            for (name, definition) in [
+                ("route_url", "TEXT NOT NULL DEFAULT ''"),
+                ("target_hub", "TEXT"),
+                ("source_config", "TEXT"),
+            ] {
+                if !alias_columns.iter().any(|r| r["name"] == name) {
+                    c.execute(&format!("ALTER TABLE local_hub_aliases ADD COLUMN {name} {definition}"), &[])?;
+                }
+            }
+            // Legacy aliases can still lack route identity after the column was added.
+            c.execute("UPDATE local_hub_aliases SET route_url = hub_url WHERE route_url = '' AND source_config IS NULL", &[])?;
+            // Leave migrated reservation keys NULL: their original route is unknown. New local
             // rows store a logical fallback hash or a disjoint direct:<dedup_id> marker.
             if !c.query("PRAGMA table_info(local_sent_idempotency)", &[])?.iter().any(|r| r["name"] == "fallback_key") {
                 c.execute("ALTER TABLE local_sent_idempotency ADD COLUMN fallback_key TEXT;
@@ -213,6 +235,7 @@ impl LocalState {
         Ok(Self {
             db,
             instance_id,
+            activity_epoch: Arc::new(Mutex::new(crate::plugins::random_uuid_v4())),
             discovery_revisions: Arc::new(Mutex::new(HashMap::new())),
             registration_locks: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -391,6 +414,35 @@ impl LocalState {
         )?;
         Ok(())
     }
+    pub(super) fn refresh_renamed_batch_cards(c: &Connection, hub: &str) -> Result<(), String> {
+        let batches = c.query("SELECT DISTINCT listener_id,batch_id FROM local_signals WHERE hub=? AND batch_id IS NOT NULL AND batch_card IS NOT NULL", &[json!(hub)])?;
+        for batch in batches {
+            let params = [
+                json!(hub),
+                batch["listener_id"].clone(),
+                batch["batch_id"].clone(),
+            ];
+            let rows = c.query("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND batch_id=? ORDER BY seq,signal_id", &params)?;
+            let target = c
+                .query(
+                    "SELECT title FROM local_listeners WHERE hub=? AND listener_id=?",
+                    &params[..2],
+                )?
+                .pop()
+                .unwrap_or(Value::Null);
+            let card = format_wake_card(&target, &rows, hub, true);
+            // Batch identity and queue checkpoints survive a Hub rename. Do not
+            // publish a replacement card the wake transport could not admit.
+            if !fits_wake_card(&card)? {
+                return Err(
+                    "INVALID_INPUT: Renamed Hub would make a cached wake card too large".into(),
+                );
+            }
+            c.execute("UPDATE local_signals SET batch_card=?1 WHERE hub=?2 AND listener_id=?3 AND batch_id=?4 AND batch_card IS NOT NULL", &[json!(card), params[0].clone(), params[1].clone(), params[2].clone()])?;
+        }
+        Ok(())
+    }
+
     pub fn claim_wake_batch_for(
         &self,
         hub: &str,
@@ -431,7 +483,7 @@ impl LocalState {
                     if rows.first().is_some_and(|r| r["queue_written"] != row["queue_written"] || r["queue_confirmed"] != row["queue_confirmed"]) { return Ok(true); }
                     rows.push(row);
                     let candidate = format_wake_card(&listener, &rows, hub, qualify_ids);
-                    if candidate.len() <= MAX_WAKE_CARD_BYTES && serde_json::to_vec(&candidate).map_err(|e|e.to_string())?.len() <= MAX_WAKE_CARD_BYTES {
+                    if fits_wake_card(&candidate)? {
                         card = candidate;
                         return Ok(true);
                     }
@@ -650,33 +702,6 @@ impl LocalState {
                 )
             }))
     }
-    pub fn query_activity(
-        &self,
-        filter: &str,
-        query: &str,
-    ) -> Result<(Vec<Value>, u64, u64), String> {
-        let predicate = " FROM local_signals s LEFT JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?!='me' OR l.harness='human') AND (?!='unread' OR s.acknowledged_at_ms IS NULL)";
-        let query = query.trim().to_lowercase();
-        let params = [json!(filter), json!(filter)];
-        self.db.read(|c| {
-            let mut rows = Vec::new();
-            let (mut total, mut unread) = (0, 0);
-            // Apply address normalization before pagination and counts, streaming
-            // history so a broad search retains at most the visible page in memory.
-            let search = if query.is_empty() { "" } else { ACTIVITY_SEARCH };
-            c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search}{predicate} ORDER BY s.created_at DESC,s.signal_id ASC"), &params, |row| {
-                if !joined_signal_is_current(&row) || (!query.is_empty() && !matches_activity(&row, &query)) { return Ok(true); }
-                total += 1;
-                unread += u64::from(row["acknowledged_at_ms"].is_null());
-                if rows.len() < 80 {
-                    // The outer statement pins the read snapshot while we fetch this page row.
-                    rows.extend(c.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=?", &[row["hub"].clone(), row["signal_id"].clone()])?);
-                }
-                Ok(true)
-            })?;
-            Ok((rows, total, unread))
-        })
-    }
 }
 
 /// Settle plugin queue batches locally when the daemon cannot confirm ACKs.
@@ -798,10 +823,21 @@ fn matches_activity(row: &Value, normalized_query: &str) -> bool {
         string(row, "target_harness"),
         string(row, "listener_id"),
     );
+    let hub = string(row, "hub").to_lowercase();
+    let mut text = Vec::new();
+    let mut has_hub_token = false;
+    for term in normalized_query.split_whitespace() {
+        if let Some(name) = term.strip_prefix("hub:") {
+            if name != hub {
+                return false;
+            }
+            has_hub_token = true;
+        } else {
+            text.push(term);
+        }
+    }
     let mut searchable = format!(
-        "{}:{source} {}:{target} @{} @{}",
-        string(row, "hub"),
-        string(row, "hub"),
+        "{hub} {hub}:{source} {hub}:{target} @{} @{}",
         string(row, "from_user"),
         string(row, "target_user")
     );
@@ -823,7 +859,12 @@ fn matches_activity(row: &Value, normalized_query: &str) -> bool {
     if row["target_harness"] == "human" {
         searchable.push_str(" you");
     }
-    searchable.to_lowercase().contains(normalized_query)
+    let searchable = searchable.to_lowercase();
+    if has_hub_token {
+        searchable.contains(&text.join(" "))
+    } else {
+        searchable.contains(normalized_query)
+    }
 }
 
 fn acknowledge_current(
@@ -906,6 +947,11 @@ fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
         string(signal, "from_user")
     )
 }
+fn fits_wake_card(card: &str) -> Result<bool, String> {
+    Ok(card.len() <= MAX_WAKE_CARD_BYTES
+        && serde_json::to_vec(card).map_err(|e| e.to_string())?.len() <= MAX_WAKE_CARD_BYTES)
+}
+
 pub fn format_wake_card(target: &Value, signals: &[Value], hub: &str, qualify_ids: bool) -> String {
     if signals.len() == 1 {
         return format!(

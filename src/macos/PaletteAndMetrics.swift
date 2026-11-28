@@ -9,7 +9,6 @@ enum CitoMetrics {
     static let sessionRowGap: CGFloat = 4
     static let sessionActionsHeight: CGFloat = 28
     static let sessionViewportHeight = 5 * (sessionCardHeight + sessionRowGap)
-    static let settingsWidth: CGFloat = 520
     static let settingsInset: CGFloat = 20
     static let settingsHubBarHeight: CGFloat = 38
     static let inboxCardHeight: CGFloat = 50
@@ -142,6 +141,15 @@ func compactAddressLabel(_ address: String, maxWidth: CGFloat, font: NSFont, pad
         if fits(text) { return text }
     }
     return "…"
+}
+
+func sessionBranchSuffix(_ raw: String?) -> String {
+    let branch = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return branch.isEmpty || branch == "HEAD" ? "" : " · \(branch)"
+}
+
+func normalizedSessionTitle(_ title: String, displayTitle: String?, useAppTitle: Bool?, appName: String) -> String {
+    useAppTitle == true ? appName : displayTitle ?? title
 }
 
 func compactSessionPath(_ shortCwd: String, branchSuffix: String, maxWidth: CGFloat,

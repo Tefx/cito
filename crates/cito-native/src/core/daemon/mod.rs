@@ -18,12 +18,12 @@ use std::fs;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 mod channels;
-mod companion_projection;
+pub(crate) mod companion_projection;
 #[cfg(test)]
 mod event_tests;
 pub(crate) mod host_hub;
@@ -91,6 +91,15 @@ struct HubControl {
     login: Option<Arc<InteractiveLogin>>,
     recovery: Option<OidcRecovery>,
     backoff: crate::support::RetryBackoff,
+    discovery_stop: Arc<AtomicU64>,
+}
+
+fn discovered_after_stop(candidate: &Value, stop: &AtomicU64) -> bool {
+    let stop = stop.load(Ordering::Acquire);
+    stop == 0
+        || candidate["discovered_at"]
+            .as_u64()
+            .is_some_and(|at| at > stop)
 }
 
 struct EndpointProbe {
@@ -168,14 +177,26 @@ impl std::ops::DerefMut for DaemonService {
     }
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum HubWorker {
+    Listener(String),
+    Directory,
+    Channels,
+    AutoHuman,
+    AutoAgent,
+    Acks,
+}
+
+type HubWorkerKey = (String, HubWorker);
+
 pub struct DaemonService {
     access: HubAccess,
     pub local: Arc<HubEngine>,
     hub_controls: HashMap<String, HubControl>,
     events: Vec<thread::JoinHandle<()>>,
-    receivers: HashMap<String, thread::JoinHandle<()>>,
+    workers: HashMap<HubWorkerKey, thread::JoinHandle<()>>,
     probes: HashMap<String, EndpointProbe>,
-    observations: HashMap<String, (u64, Instant)>,
+    observations: HashMap<HubWorkerKey, (u64, Instant)>,
     session_activity: Option<super::session_activity::SessionActivity>,
     ui: Option<Arc<UiMailbox>>,
     ui_generation: u64,
@@ -184,7 +205,6 @@ pub struct DaemonService {
     purging: bool,
     host_server: Option<super::hub::HubServer>,
     applied_host_config: Option<Value>,
-    uninstall: Option<bool>,
     active_settings_hub: Option<String>,
     menu_open: bool,
     directory_open: bool,
@@ -202,6 +222,7 @@ pub struct DaemonService {
     last_hub_errors: HashMap<String, (String, bool)>,
     channel_inventories: HashMap<String, Arc<ChannelInventory>>,
     activity_filter: String,
+    activity_hub: String,
     activity_query: String,
 }
 
@@ -245,7 +266,7 @@ fn run_daemon_inner(
     if crate::plugins::handover_stale_daemon(config)? {
         return Ok(());
     }
-    let lock = crate::setup::acquire_daemon_owner(&config.state_dir)?;
+    let _lock = crate::setup::acquire_daemon_owner(&config.state_dir)?;
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     let listener =
@@ -445,12 +466,10 @@ fn run_daemon_inner(
     for call in calls {
         let _ = call.join();
     }
-    let (uninstall, mut session_activity) = if let Ok(mut s) = service.lock() {
+    let mut session_activity = service.lock().ok().and_then(|mut s| {
         s.shutdown();
-        (s.uninstall, s.session_activity.take())
-    } else {
-        (None, None)
-    };
+        s.session_activity.take()
+    });
     // Plugin workers drain after receivers stop, without retaining the service mutex.
     if let Some(activity) = session_activity.as_mut() {
         if let Err(error) = activity.shutdown() {
@@ -466,17 +485,6 @@ fn run_daemon_inner(
         let _ = ui.writer.join();
     }
     drop(service);
-    let cleanup = uninstall.map_or(Ok(()), |purge| {
-        super::setup::uninstall_setup_with_owner(
-            &config.state_dir,
-            &config.config_path,
-            &config.home_dir,
-            plugins,
-            purge,
-            Some(&lock),
-        )
-        .map(|_| ())
-    });
     unsafe {
         libc::signal(libc::SIGTERM, previous_term);
         libc::signal(libc::SIGINT, previous_int);
@@ -484,7 +492,7 @@ fn run_daemon_inner(
     SIGNAL_PIPE.store(-1, Ordering::SeqCst);
     drop(write_pipe);
     drop(read_pipe);
-    serving.and(cleanup)
+    serving
 }
 
 pub use super::cli::run_cli_command;
@@ -539,7 +547,7 @@ impl DaemonService {
             local,
             hub_controls: HashMap::new(),
             events: Vec::new(),
-            receivers: HashMap::new(),
+            workers: HashMap::new(),
             probes: HashMap::new(),
             observations: HashMap::new(),
             session_activity: Some(super::session_activity::SessionActivity::new(
@@ -552,7 +560,6 @@ impl DaemonService {
             purging: false,
             host_server: None,
             applied_host_config: None,
-            uninstall: None,
             active_settings_hub: None,
             menu_open: false,
             directory_open: false,
@@ -575,6 +582,7 @@ impl DaemonService {
             last_hub_errors: HashMap::new(),
             channel_inventories: HashMap::new(),
             activity_filter: "all".into(),
+            activity_hub: String::new(),
             activity_query: String::new(),
         };
         service.reload_slots()?;
@@ -719,11 +727,14 @@ impl DaemonService {
         }
         self.retired_auth
             .retain(|recovery| !recovery.worker.is_finished());
-        let mut raw = self.raw_config()?;
-        self.config.user = self.global_user(&raw)?;
-        repair_default_hub(&mut raw);
+        let raw = self.raw_config()?;
         let (default, hubs, rest) =
             crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+        let map = raw
+            .as_object()
+            .ok_or("INVALID_INPUT: Config must be an object")?;
+        crate::plugins::validate_saved_profile(&hubs, map)?;
+        self.config.user = self.global_user(&raw)?;
         let host = rest.get("host_hub").unwrap_or(&Value::Null);
         let _ = self.sync_host_hub(host);
         let address = self.host_server.as_ref().map(|server| server.address);
@@ -739,8 +750,11 @@ impl DaemonService {
             .filter(|name| !hubs.contains_key(*name))
             .cloned()
             .collect();
-        for name in removed {
-            self.purge_hub_state(&name)?;
+        if !removed.is_empty() {
+            let default_hub = self.config.default_hub.clone();
+            for name in removed {
+                self.purge_hub_state(&name, &hubs, &default_hub)?;
+            }
         }
         // Release disabled authorities before checking new admissions. A profile
         // can hand an endpoint to another profile in one external config edit.
@@ -1161,23 +1175,69 @@ impl DaemonService {
         host_id: &str,
         remote: &Value,
     ) -> Result<(), String> {
-        if remote["harness"] != "human" || client.closed.load(Ordering::SeqCst) {
+        if remote["harness"] == "human" {
+            Self::reconcile_directory_scope(state, client, host_id, remote)?;
+        }
+        Ok(())
+    }
+
+    fn reconcile_directory_scope(
+        state: &LocalState,
+        client: &HubClient,
+        host_id: &str,
+        remote: &Value,
+    ) -> Result<(), String> {
+        if client.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
         let Some(row) = state.listener(&client.name, string(remote, "listener_id"))? else {
             return Ok(());
         };
-        let channel = format!("{host_id}:human");
-        if row["status"] == "ACTIVE"
-            && super::auth::principal_ids_equal(
-                string(&row, "principal_id"),
+        Self::project_listener_scope(
+            state,
+            client,
+            &format!("{host_id}:{}", string(&row, "harness")),
+            &row,
+            remote,
+        )
+    }
+
+    fn project_listener_scope(
+        state: &LocalState,
+        client: &HubClient,
+        channel: &str,
+        row: &Value,
+        remote: &Value,
+    ) -> Result<(), String> {
+        if row["status"] != "ACTIVE"
+            || row["harness"] != remote["harness"]
+            || row["hub_url"] != client.config["url"]
+            || !super::auth::principal_ids_equal(
+                string(row, "principal_id"),
                 string(&client.identity, "principal_id"),
             )
-            && super::registration::remote_matches_listener(remote, &row, &channel)
+            || !super::registration::remote_matches_listener(remote, row, channel)
+            || (row["harness"] != "human" && remote["channels"][channel]["state"] != "ACTIVE")
         {
+            return Ok(());
+        }
+        let scope = match remote["scope"].as_str() {
+            Some("self")
+                if row["harness"] != "human"
+                    && remote["scope_explicit"] != true
+                    && super::hub::default_registration_scope(
+                        super::hub::configured_auth_mode(&client.config).unwrap_or_default(),
+                    ) == "workspace" =>
+            {
+                "workspace"
+            }
+            Some(scope @ ("self" | "workspace")) => scope,
+            _ => return Ok(()),
+        };
+        if row["harness"] == "human" || row["scope"] != scope {
             state.db.transaction(|db| {
                 client.check_current()?;
-                db.execute("UPDATE local_listeners SET scope=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[remote["scope"].clone(),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone()])?;
+                db.execute("UPDATE local_listeners SET scope=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(scope),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone()])?;
                 Ok(())
             })?;
         }
@@ -1223,13 +1283,13 @@ impl DaemonService {
                 }
                 continue;
             }
-            let key = format!("auto:{slot_name}");
-            if self.receivers.contains_key(&key) {
+            let key = (slot_name, HubWorker::AutoHuman);
+            if self.workers.contains_key(&key) {
                 continue;
             }
             let state = self.state.clone();
             let host = self.host_id.clone();
-            self.receivers.insert(
+            self.workers.insert(
                 key,
                 thread::spawn(move || {
                     let _ = super::registration::register_automatic_human(
@@ -1279,16 +1339,18 @@ impl DaemonService {
                     .get(hub)
                     .is_none_or(|slot| slot.connection_status() != "connected")
         });
-        let finished: Vec<String> = self
-            .receivers
+        let finished: Vec<_> = self
+            .workers
             .iter()
-            .filter(|(_, t)| t.is_finished())
-            .map(|(k, _)| k.clone())
+            .filter(|(_, worker)| worker.is_finished())
+            .map(|(key, _)| key.clone())
             .collect();
-        let inventory_finished = finished.iter().any(|key| key.starts_with("channels:"));
+        let inventory_finished = finished
+            .iter()
+            .any(|(_, kind)| *kind == HubWorker::Channels);
         for key in finished {
-            if let Some(thread) = self.receivers.remove(&key) {
-                let _ = thread.join();
+            if let Some(worker) = self.workers.remove(&key) {
+                let _ = worker.join();
             }
         }
         // The registry owns background tasks; the per-hub owner serializes these
@@ -1299,10 +1361,10 @@ impl DaemonService {
                 .values()
                 .filter_map(|slot| {
                     let selected = &slot.name == selected;
-                    let key = format!("channels:{}", slot.name);
+                    let key = (slot.name.clone(), HubWorker::Channels);
                     (slot.local.is_none()
                         && (selected || slot.connection_status() == "connected")
-                        && !self.receivers.contains_key(&key))
+                        && !self.workers.contains_key(&key))
                     .then(|| (key, slot.clone(), selected))
                 })
                 .collect();
@@ -1313,7 +1375,7 @@ impl DaemonService {
                     (cached.refresh_due(&slot, selected), cached.completed_gen)
                 };
                 if due {
-                    self.receivers.insert(
+                    self.workers.insert(
                         key,
                         thread::spawn(move || {
                             let _ = inventory.refresh(&slot, observed_gen);
@@ -1324,14 +1386,14 @@ impl DaemonService {
             }
         }
         for (hub, slot) in &self.access.slots {
-            let key = format!("directory:{hub}");
+            let key = (hub.clone(), HubWorker::Directory);
             let revision = slot.event_revision();
             let due = self
                 .observations
                 .get(&key)
                 .is_none_or(|(seen, at)| *seen != revision || *at <= Instant::now());
             if due
-                && !self.receivers.contains_key(&key)
+                && !self.workers.contains_key(&key)
                 && (slot.config["authMode"] != "oidc" || slot.bearer.is_some())
             {
                 self.observations.insert(
@@ -1342,7 +1404,7 @@ impl DaemonService {
                 let state = self.state.clone();
                 let host_id = self.host_id.clone();
                 let flights = self.directory_flights.clone();
-                self.receivers.insert(
+                self.workers.insert(
                     key,
                     thread::spawn(move || {
                         let refreshed = (|| -> Result<(), String> {
@@ -1357,7 +1419,7 @@ impl DaemonService {
                             // A Human policy write may have advanced the cache while we
                             // waited. Project its current record, not the earlier RPC result.
                             for remote in slot.cached_directory() {
-                                Self::reconcile_human_scope(&state, &slot, &host_id, &remote)?;
+                                Self::reconcile_directory_scope(&state, &slot, &host_id, &remote)?;
                             }
                             Ok(())
                         })();
@@ -1371,16 +1433,28 @@ impl DaemonService {
         }
         self.schedule_probes()?;
         let active = self.state.active()?;
-        let keys: HashSet<String> = active
+        let keys: HashSet<_> = active
             .iter()
-            .map(|row| format!("{}:{}", string(row, "hub"), string(row, "listener_id")))
-            .chain(self.slots.keys().map(|hub| format!("directory:{hub}")))
+            .map(|row| {
+                (
+                    string(row, "hub").to_owned(),
+                    HubWorker::Listener(string(row, "listener_id").to_owned()),
+                )
+            })
+            .chain(
+                self.slots
+                    .keys()
+                    .map(|hub| (hub.clone(), HubWorker::Directory)),
+            )
             .collect();
         self.observations.retain(|key, _| keys.contains(key));
         for row in active {
             let hub = string(&row, "hub");
-            let key = format!("{hub}:{}", string(&row, "listener_id"));
-            if self.receivers.contains_key(&key) {
+            let key = (
+                hub.to_owned(),
+                HubWorker::Listener(string(&row, "listener_id").to_owned()),
+            );
+            if self.workers.contains_key(&key) {
                 continue;
             }
             let Ok(slot) = self.slot(hub).cloned() else {
@@ -1424,7 +1498,7 @@ impl DaemonService {
             let state_dir = self.config.state_dir.clone();
             let host_id = self.host_id.clone();
             let plugin = self.plugins.find_by_id(string(&row, "harness")).cloned();
-            self.receivers.insert(key,thread::spawn(move||{
+            self.workers.insert(key,thread::spawn(move||{
                 let channel=format!("{}:{}",host_id,string(&row,"harness"));
                 if row["harness"] == "human" {
                     let updated = slot.cached_directory().iter()
@@ -1472,97 +1546,10 @@ impl DaemonService {
         let Ok(previous) = self.last_ui_revision.lock() else {
             return true;
         };
-        let Some(prev) = previous.as_ref() else {
-            return true;
-        };
-        // Compare the inexpensive fields of projection::ui_revision first;
-        // embedded channel inventory cannot invalidate a closed Settings view.
-        if prev["state"][11] != self.menu_open
-            || prev["state"][12] != self.directory_open
-            || !prev["state"][13].is_null()
-            || prev["state"][9] != self.config.default_hub
-            || prev["state"][0]
-                != self
-                    .host_server
-                    .as_ref()
-                    .is_some_and(super::hub::HubServer::is_running)
-            || prev["state"][5] != json!(self.host_hub_error.as_ref().map(HostHubError::message))
-            || prev["state"][4] != json!(self.last_hub_errors)
-            || prev["state"][10]
-                != json!(self
-                    .session_activity
-                    .as_ref()
-                    .map(|a| a.completion_revision()))
-        {
-            return true;
-        }
-        let inspections: std::collections::BTreeMap<_, _> = self
-            .setup_inspections
-            .iter()
-            .map(|(id, entry)| (id, &entry.value))
-            .collect();
-        if prev["inspections"] != json!(inspections) {
-            return true;
-        }
-        let Ok(changes) = self
-            .state
-            .db
-            .query("SELECT total_changes() AS changes", &[])
-        else {
-            return true;
-        };
-        let Ok(external) = self.state.db.query("PRAGMA data_version", &[]) else {
-            return true;
-        };
-        if prev["state"][6] != json!(changes) || prev["state"][7] != json!(external) {
-            return true;
-        }
-        let mut hubs: Vec<_> = self
-            .slots
-            .iter()
-            .map(|(name, slot)| {
-                json!([
-                    name,
-                    slot.event_revision(),
-                    slot.directory_revision(),
-                    slot.capabilities()
-                ])
-            })
-            .collect();
-        hubs.sort_by_key(Value::to_string);
-        if prev["state"][8] != json!(hubs) {
-            return true;
-        }
-        let (order, _, _) = self.hub_projection_config();
-        if prev["state"][3] != json!(order) {
-            return true;
-        }
-        let Ok(mut inventories) = self
-            .channel_inventories
-            .iter()
-            .map(|(name, entry)| {
-                entry
-                    .cached
-                    .lock()
-                    .map(|cached| {
-                        let current = self
-                            .slots
-                            .get(name)
-                            .is_some_and(|slot| cached.current_for(slot));
-                        json!([
-                            name,
-                            current,
-                            crate::core::identity::hash(&cached.value.to_string())
-                        ])
-                    })
-                    .map_err(|_| ())
-            })
-            .collect::<Result<Vec<_>, ()>>()
-        else {
-            return true;
-        };
-        inventories.sort_by_key(Value::to_string);
-        prev["state"][1] != json!(inventories)
+        // Closed Settings cannot be invalidated by embedded channel inventories.
+        previous
+            .as_ref()
+            .is_none_or(|old| !self.ui_revision(None).is_ok_and(|new| new == *old))
     }
 
     fn heartbeat_agent(
@@ -1590,11 +1577,7 @@ impl DaemonService {
                 slot.with_current(|| state.fence_listener_for(&row, "fenced_before_dispatch"))?;
                 return Ok(false);
             }
-            state.db.transaction(|db| {
-                slot.check_current()?;
-                db.execute("UPDATE local_listeners SET scope=?1 WHERE hub=?2 AND listener_id=?3 AND binding_generation=?4 AND owner_token=?5 AND scope IS NOT ?1", &[remote["scope"].clone(),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone()])?;
-                Ok(())
-            })?;
+            Self::project_listener_scope(state, slot, channel, &row, &remote)?;
             let mut changed = false;
             if let Ok(Some(title)) =
                 state.custom_title(string(&row, "harness"), string(&row, "session_id"))
@@ -1749,9 +1732,11 @@ impl DaemonService {
         Ok(())
     }
 
-    fn normalized_hub_profile(&self, raw: &Value, hub: &str) -> Result<Option<Value>, String> {
-        let mut raw = raw.clone();
-        repair_default_hub(&mut raw);
+    pub(super) fn normalized_hub_profile(
+        &self,
+        raw: &Value,
+        hub: &str,
+    ) -> Result<Option<Value>, String> {
         let (_, mut hubs, _) =
             crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
         hubs.remove(hub)
@@ -1773,6 +1758,14 @@ impl DaemonService {
                 .normalized_hub_profile(&self.raw_config()?, hub)?
                 .ok_or_else(|| format!("INVALID_INPUT: Unknown hub: {hub}")),
         }
+    }
+
+    fn stop_discovery(&mut self, hub: &str) {
+        self.hub_controls
+            .entry(hub.to_owned())
+            .or_default()
+            .discovery_stop
+            .fetch_max(now_ms(), Ordering::Release);
     }
 
     // The outer result owns the config commit; the inner result owns only its
@@ -1798,12 +1791,10 @@ impl DaemonService {
         if let Some(slot) = self.slots.get_mut(hub) {
             slot.config["autoListen"] = json!(enabled);
         }
+        if !enabled {
+            self.stop_discovery(hub);
+        }
         let projection = (|| {
-            if !enabled {
-                for plugin in self.plugins.agent_plugins() {
-                    self.state.invalidate_discovery(&plugin.id)?;
-                }
-            }
             if enabled {
                 self.state.db.transaction(|c| {
                     c.execute(
@@ -1903,7 +1894,8 @@ impl DaemonService {
                         Self::reconcile_unlistened_locked(&self.state, slot, &self.host_id)?;
                     } else {
                         // The directory worker drains remote detaches outside the service mutex.
-                        self.observations.remove(&format!("directory:{hub}"));
+                        self.observations
+                            .remove(&(hub.to_owned(), HubWorker::Directory));
                     }
                 }
             }
@@ -1937,7 +1929,11 @@ impl DaemonService {
                 continue;
             }
             for (hub, slot) in &self.slots {
-                if slot.connection_status() != "connected" {
+                if slot.connection_status() != "connected"
+                    || self.hub_controls.get(hub).is_some_and(|control| {
+                        !discovered_after_stop(&candidate, &control.discovery_stop)
+                    })
+                {
                     continue;
                 }
                 let prior = super::registration::local_node(
@@ -2074,21 +2070,32 @@ impl DaemonService {
             }
         }
         for (hub, jobs) in remote {
-            let key = format!("auto-agent:{hub}");
-            if self.receivers.get(&key).is_some_and(|w| !w.is_finished()) {
+            let key = (hub.clone(), HubWorker::AutoAgent);
+            if self.workers.get(&key).is_some_and(|w| !w.is_finished()) {
                 continue;
             }
             let slot = self.slot(&hub)?.clone();
             let state = self.state.clone();
             let host = self.host_id.clone();
-            self.receivers.insert(
+            let stop = self
+                .hub_controls
+                .entry(hub.clone())
+                .or_default()
+                .discovery_stop
+                .clone();
+            let lock = state.registration_lock(&hub)?;
+            self.workers.insert(
                 key,
                 thread::spawn(move || {
                     for (args, caller) in jobs {
+                        let Ok(_guard) = lock.lock() else { break };
                         if slot.closed.load(Ordering::SeqCst) {
                             break;
                         }
-                        if let Err(error) = super::registration::register_endpoint(
+                        if !discovered_after_stop(&args, &stop) {
+                            continue;
+                        }
+                        if let Err(error) = super::registration::register_endpoint_locked(
                             &state, &slot, &host, &args, &caller,
                         )
                         .map(|result| {
@@ -2244,28 +2251,37 @@ impl DaemonService {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
                 Err(error) => return Err(error.to_string()),
             };
-            if !raw.is_object() {
-                return Err("INVALID_INPUT: Config must be an object".into());
-            }
-            action(&mut raw)?;
-            let rendered = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
-            let (_, hubs, _) = crate::plugins::try_normalize_existing_config(Some(&rendered))
-                .map_err(|error| format!("INVALID_INPUT: {error}"))?;
-            for key in ["defaultHub", "default_hub"] {
-                if raw
-                    .get(key)
-                    .is_some_and(|value| value.as_str().is_none_or(|name| !hubs.contains_key(name)))
-                {
-                    return Err("INVALID_INPUT: Invalid defaultHub".into());
-                }
-            }
-            for cfg in hubs.values().chain(std::iter::once(&raw)) {
-                if let Some(user) = cfg.get("user").filter(|user| !user.is_null()) {
+            let validate = |config: &Value| -> Result<(), String> {
+                let map = config
+                    .as_object()
+                    .ok_or("INVALID_INPUT: Config must be an object")?;
+                crate::plugins::try_normalize_existing_config(Some(&config.to_string()))
+                    .and_then(|(_, hubs, _)| crate::plugins::validate_saved_profile(&hubs, map))
+                    .map_err(|error| format!("INVALID_INPUT: {error}"))?;
+                if let Some(user) = map.get("user").filter(|user| !user.is_null()) {
                     if !user.as_str().is_some_and(crate::plugins::validate_user) {
                         return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
                     }
                 }
+                Ok(())
+            };
+            // A mutation may remove or replace a profile. Validate the pre-image
+            // before allowing it to discard anything, then admit the candidate.
+            validate(&raw)?;
+            action(&mut raw)?;
+            validate(&raw)?;
+            let has_retired_keys = ["defaultHub", "hostHub", "defaultScope"]
+                .iter()
+                .any(|key| raw.get(*key).is_some())
+                || raw["hubs"].as_object().is_some_and(|hubs| {
+                    hubs.values().any(|hub| {
+                        hub.get("natsUrl").is_some() || hub.get("defaultScope").is_some()
+                    })
+                });
+            if has_retired_keys {
+                repair_default_hub(&mut raw);
             }
+            let rendered = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
             crate::support::atomic_write_with_mode(&target, rendered.as_bytes(), Some(0o600))?;
             Ok(())
         })
@@ -2309,7 +2325,7 @@ impl DaemonService {
         for slot in self.slots.values() {
             let _ = slot.close_and_drain();
         }
-        for (_, receiver) in self.receivers.drain() {
+        for (_, receiver) in self.workers.drain() {
             let _ = receiver.join();
         }
         for (_, probe) in self.probes.drain() {

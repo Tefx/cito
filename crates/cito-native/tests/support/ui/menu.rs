@@ -1,3 +1,4 @@
+use super::settlement::latest;
 use super::*;
 
 #[test]
@@ -931,6 +932,69 @@ fn two_hub_pills_share_unused_width_in_either_order() {
 }
 
 #[test]
+fn narrow_header_fits_both_hub_pills_without_squeezing_the_short_name() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let long = "w".repeat(32);
+    for names in [["work", long.as_str()], [long.as_str(), "work"]] {
+        let mut frame = state();
+        frame["hub"] = json!("work");
+        frame["listeners"] = json!([]);
+        for (index, name) in names.iter().enumerate() {
+            frame["hubs"][index]["name"] = json!(name);
+            frame["hubs"][index]["human_paused"] = json!(true);
+        }
+        f.send(p, frame);
+        let s = inspect(&f, p);
+        let strip = s.menu("header_hub_strip");
+        let short = s.menu("hub:work");
+        let wide = s.menu(&format!("hub:{long}"));
+        let width = |n: &Value| n["width"].as_f64().unwrap();
+        assert_eq!(width(&strip), 230.0);
+        assert_eq!(strip["content_x"], 0);
+        assert_eq!(strip["document_width"], strip["content_width"]);
+        assert!(short["label_measured_width"].as_f64() <= short["label_width"].as_f64());
+        assert!(width(&wide) > (width(&strip) - 8.0) / 2.0);
+        assert_eq!(width(&wide) + width(&short) + 8.0, width(&strip));
+        assert!(wide["accessibility_label"]
+            .as_str()
+            .unwrap()
+            .contains(&long));
+    }
+}
+
+#[test]
+fn attention_drawers_identify_the_hub_only_in_multi_hub_menus() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    for (mode, status, detail) in [
+        ("none", "disconnected", "Offline · Disconnected"),
+        ("token", "disconnected", "Offline · Disconnected"),
+        ("oidc", "auth_required", "Authentication required"),
+    ] {
+        for multiple in [true, false] {
+            let mut frame = state();
+            frame["hubs"][0]["status"] = json!(status);
+            frame["hubs"][0]["auth_mode"] = json!(mode);
+            if !multiple {
+                frame["hubs"].as_array_mut().unwrap().truncate(1);
+            }
+            f.send(p, frame);
+            let drawer = inspect(&f, p).menu("drawer:personal");
+            assert_eq!(drawer["hidden"], false);
+            let expected = if multiple {
+                format!("personal · {detail}")
+            } else {
+                detail.into()
+            };
+            assert!(nodes(&drawer["children"])
+                .iter()
+                .any(|node| node["text"] == expected));
+        }
+    }
+}
+
+#[test]
 fn hub_drawer_wraps_status_when_packed_actions_need_the_width() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -962,7 +1026,7 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
         ("second", "work", "personal")
     ]
     .into_iter()
-    .flat_map(|(harness, hub, other_hub)| (0..8).map(move |i| json!({
+    .flat_map(|(harness, hub, other_hub)| (0..9).map(move |i| json!({
         "harness":harness,"session_id":format!("{hub}-{i}"),"title":format!("Review {i}"),
         "cwd":"/tmp","endpoint_pid":4242,"listening_hubs":[other_hub]
     })))
@@ -986,6 +1050,21 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
             1
         );
         assert_eq!(snapshot.menu("available_scroll")["content_y"], offset);
+        assert_eq!(
+            snapshot.menu("toggle_available")["text"],
+            "AVAILABLE SESSIONS · 8"
+        );
+        let hub = if harness == "fixture" {
+            "personal"
+        } else {
+            "work"
+        };
+        assert!(snapshot
+            .menu(&format!("candidate:{harness}:{hub}-7"))
+            .is_object());
+        assert!(snapshot
+            .menu(&format!("candidate:{harness}:{hub}-8"))
+            .is_null());
     };
     let scroll_to = |offset| {
         f.send(
@@ -1685,9 +1764,32 @@ fn listening_viewport_fits_five_resting_rows_and_reveals_the_expanded_row() {
     let inline = inspect(&f, p);
     assert_eq!(listening_header(&inline), "LISTENING SESSIONS · 5");
     assert!(inline.menu("active_scroll").is_null());
+    let more_last = "more:personal:session-4";
+    f.send(p, json!({"op":"test_menu_open"}));
+    control(&f, p, more_last);
+    let expanded_inline = inspect(&f, p);
+    let scroll = expanded_inline.menu("active_scroll");
+    assert_eq!(scroll["height"], 230);
+    assert_eq!(scroll["document_height"], 258);
+    assert!(scroll["fully_visible_rows"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("session:personal:session-4")));
+    control(&f, p, more_last);
+    assert!(inspect(&f, p).menu("active_scroll").is_null());
     for lower in ["toggle_my_remote", "toggle_available"] {
         control(&f, p, lower);
-        assert_eq!(inspect(&f, p).menu("active_scroll")["height"], 230);
+        assert_eq!(inspect(&f, p).menu("active_scroll")["height"], 138);
+        let mut three = frame.clone();
+        three["listeners"] = json!(rows[..3]);
+        f.send(p, three);
+        assert!(inspect(&f, p).menu("active_scroll").is_null());
+        control(&f, p, "more:personal:session-2");
+        let scroll = inspect(&f, p).menu("active_scroll");
+        assert_eq!(scroll["height"], 138);
+        assert_eq!(scroll["document_height"], 166);
+        control(&f, p, "more:personal:session-2");
+        f.send(p, frame.clone());
         control(&f, p, lower);
         assert!(inspect(&f, p).menu("active_scroll").is_null());
     }
@@ -1743,6 +1845,78 @@ fn listening_viewport_fits_five_resting_rows_and_reveals_the_expanded_row() {
         }
         assert_eq!(inspect(&f, p).menu(&row)["height"], 46);
     }
+}
+
+#[test]
+fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listeners() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["directory_online_count"] = json!(7);
+    frame["listeners"][0]["hub"] = json!("work");
+    f.send(p, frame.clone());
+    let active = inspect(&f, p);
+    assert_eq!(active["count"], 0);
+    assert_eq!(active["button_tooltip"], "Cito · 1 session listening");
+    assert_eq!(
+        active["button_accessibility_label"],
+        active["button_tooltip"]
+    );
+    assert!(active["icon_alpha"]["core"].as_f64().unwrap() > 0.9);
+
+    control(&f, p, "open_directory");
+    f.send(
+        p,
+        json!({"op":"test_directory_query","query":"missing-person"}),
+    );
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"online_count":0,"matched_count":0}),
+    );
+    let filtered = inspect(&f, p);
+    assert_eq!(filtered["network_online_count"], 7);
+    assert_eq!(filtered["directory_matched_count"], 0);
+    assert_eq!(filtered["directory_online_count"], 0);
+    assert_eq!(
+        filtered.directory("directory_summary")["text"],
+        "0 of 0 online"
+    );
+    assert_eq!(filtered.menu("directory_online_badge")["text"], "7 online");
+
+    frame["directory_online_count"] = json!(5);
+    frame["listeners"] = json!([]);
+    f.send(p, frame);
+    let idle = inspect(&f, p);
+    assert_eq!(idle["button_tooltip"], "Cito · Not listening");
+    assert_eq!(idle["button_accessibility_label"], idle["button_tooltip"]);
+    assert!(idle["icon_alpha"]["core"].as_f64().unwrap() < 0.5);
+    assert_eq!(idle.menu("directory_online_badge")["text"], "5 online");
+    assert_eq!(idle.directory("directory_summary")["text"], "0 of 0 online");
+}
+
+#[test]
+fn stop_all_disables_auto_listen_even_without_agent_sessions() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["listeners"] = json!([]);
+    frame["hubs"][1]["auto_listen"] = json!(true);
+    f.send(p, frame.clone());
+    assert!(inspect(&f, p).menu("stop_all").is_null());
+    control(&f, p, "hub:work");
+    let enabled = inspect(&f, p);
+    assert_eq!(enabled.menu("stop_all")["text"], "Stop All");
+    assert_eq!(enabled.menu("stop_all")["enabled"], true);
+    control(&f, p, "stop_all");
+    let action = latest(&f, p, "unlisten_all");
+    assert_eq!(action["hub"], "work");
+    frame["hubs"][1]["auto_listen"] = json!(false);
+    frame["source_op"] = json!("unlisten_all");
+    frame["request_id"] = action["request_id"].clone();
+    frame["ok"] = json!(true);
+    f.send(p, frame);
+    assert!(inspect(&f, p).menu("stop_all").is_null());
 }
 
 #[test]

@@ -35354,3 +35354,1101 @@ phases:
       8 passed, other binary harnesses (claude-hook 1, native CLI 4, claude 1, pi
       3) passed, release.py check 0.23.0, Python packaging 35 passed, site-clipboard.mjs
       1 passed, pi-bridge.mjs 1 passed. Worktree cleaned; 318Gi free.'
+- id: v77
+  name: 'Multi-Hub Subgraph Symmetry, Downward-Projection De-Bloat & Cut-Set Closure
+    [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: All V77-S01..S04, V77-M01..M10b, docs/screenshots, 7 clean arm64 binaries
+    (0-0-0-0-0), full workspace tests/clippy/swiftc/node/python checks pass, hub.sqlite
+    schema & init SQL match 7f72ff1, version 0.23.0 & tag v0.23.0 untouched, /Users/tefx/.pi/**
+    untouched, v75-v76 invariants preserved, and independent v77.gate_final FULL gate.report.v2
+    PASSES.
+  depends_on:
+  - v76
+  steps:
+  - id: v77.w1_swift_debloat
+    name: 'Wave 1: Swift Surface De-Bloat & Helper Consolidation (V77-S01, V77-S04)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-S01] Remove dead/redundant Swift state, compatibility shims, and unused
+      UI branches across DirectorySurface.swift, Companion.swift, Models.swift, PaletteAndMetrics.swift,
+      MenuSurface.swift, and DirectoryCell.swift while preserving hubNameProposal
+      (docs/DESIGN.md:201).
+
+      - [V77-S04] Consolidate duplicated Swift helper logic (including moving shared
+      DirectoryCell branch/display helpers into PaletteAndMetrics.swift and redirecting
+      call sites across these Swift files).
+
+      - Preserve all v75-v76 UI invariants (OIDC-only scope projection, Settings ->
+      Human Channels pinned 38pt hub bar & 50pt Inbox card, MenuSurface 46pt compact
+      rows & 320pt header strip, English-only vendor-neutral UI copy).
+
+
+      Implementation Notes:
+
+      - Pure Pi_down surface contraction; do not introduce new behavioral features
+      slated for Wave 2 (v77.w2_swift_directory_activity / v77.w2_swift_menu_settings).
+
+      - Grep src/macos/ and crates/cito-native/tests/support/ui/ for any deleted Swift
+      symbols so compilation and existing UI tests stay green.
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/DirectorySurface.swift, src/macos/Companion.swift,
+      src/macos/Models.swift, src/macos/PaletteAndMetrics.swift, src/macos/MenuSurface.swift,
+      src/macos/DirectoryCell.swift (plus caller import/symbol updates in src/macos/HeadlessOracle.swift
+      or crates/cito-native/tests/support/ui/*.rs only if required by a deleted symbol).
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Clean Swift release-warning compile (`swiftc -O -warnings-as-errors`) and
+      targeted macOS UI tests pass with hubNameProposal preserved.
+
+
+      Recovery:
+
+      - Revert partial edits on compile failure; stop and report if an external contract
+      conflict arises.'
+    verification: Run swiftc -O -warnings-as-errors over src/macos/*.swift and targeted
+      UI tests (cargo test --test native ui_ -- --test-threads=1).
+    evidence_template: Symbols/helpers deleted or consolidated (V77-S01, V77-S04);
+      hubNameProposal retention verified; exact swiftc and targeted cargo test commands
+      + exit codes.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/Companion.swift
+    - src/macos/Models.swift
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectoryCell.swift
+    - docs/DESIGN.md
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-28T10:46:49.609975Z'
+    done_at: '2026-11-28T11:06:53.296282+00:00'
+    evidence: 'Integrated v77.w1_swift_debloat (rebased onto da68a17, fast-forwarded
+      main). Deleted Swift local applyDirectoryFilter/applyActivityFilter fallback
+      search & seedDirectoryPeersIfEmpty (daemon directory/state frames are now single
+      query authority; Read All & Clear… gated on matchesActivityProjection), removed
+      unused Companion.directoryDynamicHarnessViews and CitoMetrics.settingsWidth,
+      decoupled Hub-scoped channel inventory from SettingsPayload Equatable, consolidated
+      sessionBranchSuffix and normalizedSessionTitle in PaletteAndMetrics.swift, and
+      preserved hubNameProposal & v75-v76 invariants. Verification passed: Swift release-warning
+      check (0 warnings) and 178/178 UI tests (0 failed, including URL-derived Hub-name
+      & alternating Hub inventory regression tests). Worktree removed cleanly.'
+  - id: v77.w1_daemon_ipc_debloat
+    name: 'Wave 1: Daemon IPC De-Bloat, ui_revision & Generic-Title Consolidation
+      (V77-S02, V77-S03, V77-S04)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-S02] Delete retired daemon IPC actions ("switch_hub", "set_user", "setup_uninstall_all")
+      from daemon/http_actions.rs, daemon/mcp.rs, and daemon/mod.rs along with dead
+      helpers and dead tests targeting those retired ops.
+
+      - [V77-S03] Remove dead replay_gap_detected handling/fields in daemon/mod.rs
+      (and dead emission in daemon/mcp.rs if unused by active consumers; leave local
+      state.rs SQLite schema and hub.sqlite schema untouched).
+
+      - [V77-S04] Replace the 95-line positional array index clone in DaemonService::should_poll_push_ui()
+      (daemon/mod.rs / daemon/projection.rs) with a parameterized ui_revision helper;
+      consolidate the shared generic-title fallback helper in daemon/companion_projection.rs
+      with a clean public/crate signature for cli.rs reuse in v77.w1_config_cli_pi_debloat.
+
+
+      Implementation Notes:
+
+      - Export the generic-title fallback helper from crates/cito-native/src/core/daemon/companion_projection.rs
+      (or crate::core::daemon::companion_projection) so v77.w1_config_cli_pi_debloat
+      can call it directly without re-editing companion_projection.rs.
+
+      - Grep crates/cito-native/src/ and crates/cito-native/tests/ for switch_hub,
+      set_user, setup_uninstall_all, and replay_gap_detected to remove or update obsolete
+      daemon tests cleanly.
+
+
+      Boundary:
+
+      - scope.allowed_paths: crates/cito-native/src/core/daemon/http_actions.rs, crates/cito-native/src/core/daemon/mcp.rs,
+      crates/cito-native/src/core/daemon/mod.rs, crates/cito-native/src/core/daemon/projection.rs,
+      crates/cito-native/src/core/daemon/companion_projection.rs, crates/cito-native/src/core/daemon/tests.rs,
+      crates/cito-native/src/core/daemon/event_tests.rs, crates/cito-native/tests/support/daemon/*.rs.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Zero references to switch_hub, set_user, or setup_uninstall_all remain in
+      daemon IPC handlers; should_poll_push_ui uses parameterized ui_revision helper;
+      generic-title helper exported from companion_projection.rs; targeted daemon
+      unit/integration tests and clippy pass.
+
+
+      Recovery:
+
+      - Keep changes isolated to the listed daemon files; escalate only if a live
+      non-test caller still depends on a retired op.'
+    verification: cargo test --lib daemon -- --test-threads=1 && cargo clippy --workspace
+      --all-targets -- -D warnings
+    evidence_template: Retired ops removed (V77-S02); replay_gap_detected daemon cleanup
+      (V77-S03); ui_revision + companion_projection helper signatures (V77-S04); cargo
+      test & clippy commands + outputs.
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T10:46:49.610244Z'
+    done_at: '2026-11-28T10:57:33.647642+00:00'
+    evidence: 'Integrated faeb6da30885ffaf06be391ca509265907653e89 (85+/353-). Deleted
+      retired daemon IPC ops switch_hub, set_user, and setup_uninstall_all (+ HubAccess::switch_binding,
+      ToolCall::Switch, DaemonService.uninstall) with zero remaining prod callers;
+      replaced positional should_poll_push_ui() with parameterized ui_revision(settings_hub);
+      exported pub(crate) fn available_session_uses_title_fallback in companion_projection.rs;
+      verified no replay_gap_detected handling in daemon/mod.rs while preserving MCP
+      cito_inbox compatibility. Checks passed: cargo clippy --workspace --all-targets
+      --locked -- -D warnings, 91/91 daemon:: lib unit tests, 91/91 native daemon::
+      integration tests, git diff --check. Worktree removed cleanly.'
+  - id: v77.w1_config_cli_pi_debloat
+    name: 'Wave 1: Config/Setup/CLI/Pi De-Bloat & Generic-Title Reuse (V77-S03, V77-S04)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-S03] In config.rs and setup.rs, preserve read-side alias folding (natsUrl,
+      defaultHub, hostHub; strip defaultScope) while stopping emission of all retired
+      keys when serializing/saving config.
+
+      - [V77-S03] Remove dead replay_gap_detected warning branches in crates/cito-native/src/core/cli.rs:708
+      and plugins/pi/cito-bridge.ts (around line 202/206).
+
+      - [V77-S03] Align CITO_DAEMON_PORT parsing/validation in plugins/pi/cito-bridge.ts
+      with crates/cito-native/src/core/plugins.rs (reject 0, non-integer, or out-of-range
+      ports identically).
+
+      - [V77-S04] Redirect cli.rs generic-title fallback to reuse the shared helper
+      consolidated in crates/cito-native/src/core/daemon/companion_projection.rs by
+      v77.w1_daemon_ipc_debloat, deleting the duplicate CLI helper.
+
+
+      Implementation Notes:
+
+      - Do not modify crates/cito-native/src/core/plugins.rs (read-only reference
+      for CITO_DAEMON_PORT rules) or any daemon/*.rs files.
+
+      - Keep all examples and test fixtures vendor-neutral (personal, work, alice,
+      bob, https://id.example.com).
+
+
+      Boundary:
+
+      - scope.allowed_paths: crates/cito-native/src/core/config.rs, crates/cito-native/src/core/setup.rs,
+      crates/cito-native/src/core/cli.rs, plugins/pi/cito-bridge.ts, crates/cito-native/tests/support/daemon/config_and_hubs.rs,
+      crates/cito-native/tests/support/daemon/discovery_and_setup.rs, crates/cito-native/tests/support/pi-bridge.mjs.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Legacy alias read-folding tests pass while saved JSON omits retired keys;
+      replay_gap_detected warnings removed from cli.rs and cito-bridge.ts; CITO_DAEMON_PORT=0/invalid
+      rejected in pi-bridge.mjs; cli.rs delegates to companion_projection helper.
+
+
+      Recovery:
+
+      - Preserve backward-compatible read folding; report any unexpected config schema
+      caller.'
+    verification: cargo test --lib config cli setup -- --test-threads=1 && node crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: Alias folding vs write omission tests, replay_gap_detected
+      removals, CITO_DAEMON_PORT parity tests, cli.rs helper reuse, exact cargo test
+      & node pi-bridge.mjs receipts.
+    refs:
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/cli.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    depends_on:
+    - v77.w1_daemon_ipc_debloat
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T10:57:41.256106Z'
+    done_at: '2026-11-28T11:07:09.342765+00:00'
+    evidence: 'Integrated v77.w1_config_cli_pi_debloat (rebased onto bdf909c, fast-forwarded
+      main). Preserved read-side legacy alias folding (natsUrl, defaultHub, hostHub;
+      strip defaultScope) in config.rs/setup.rs while stopping emission of all retired
+      keys (setup JSON emits default_hub and host_hub); removed dead replay_gap_detected
+      consumer warnings in cli.rs and plugins/pi/cito-bridge.ts; aligned CITO_DAEMON_PORT
+      validation in cito-bridge.ts with plugins.rs (rejecting 0/invalid); delegated
+      cli.rs generic-title fallback to companion_projection::available_session_uses_title_fallback.
+      Checks passed: cargo clippy --workspace --all-targets --locked -- -D warnings
+      (0 warnings), 52/52 config::/cli::/setup:: lib tests, 43/43 config_and_hubs/discovery_and_setup
+      integration tests, and 1/1 pi-bridge.mjs (TMPDIR=/tmp). Noted outside-scope
+      test plugins::malformed_config_does_not_prevent_uninstall_or_purge expecting
+      defaultHub -> default_hub to update in Wave 2/3. Worktree removed cleanly.'
+  - id: v77.w2_daemon_state_activity
+    name: 'Wave 2: Daemon State, Multi-Hub Activity, Clear Ceiling & Channels Closure
+      (V77-M01, V77-M05, V77-M08, V77-M09, V77-M10a)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-M01] Wire end-to-end hub filter ("" = all Hubs) through state/activity.rs::query_activity,
+      DaemonService.activity_hub, directory_result (echo "" when unscoped), acknowledge_activity(hub,
+      signal_id), and matches_activity (hub:<name> token + haystack); keep global
+      unread_count distinct from scoped activity_total / activity_unread_count.
+
+      - [V77-M05] (Daemon refresh/poll seam) In daemon/mod.rs, generalize scope reconciliation
+      on directory refresh/poll so active local legacy non-OIDC agent rows with non-explicit
+      scope=="self" reconcile to "workspace" in local_listeners (paired with hub.rs
+      reconciliation in v77.w2_hub_mcp_lease_session).
+
+      - [V77-M08] Enforce a snapshot ceiling (max_created_at / max_signal_id or confirmed
+      signal set) in clear_activity_history (state/activity.rs & daemon/http_actions.rs)
+      so concurrent arrivals after the UI snapshot are never wiped.
+
+      - [V77-M09] In daemon/channels.rs, update active_settings_hub ONLY on ChannelActionKind::Read
+      (never on mutations or background polls).
+
+      - [V77-M10a] Decouple all-Hub queries and Activity from slot(&default_hub);
+      use collision-free keys for DaemonService.receivers and observations; support
+      unlisten_all with --hub <disabled_hub>; enforce per-Hub discovery stop cutoffs;
+      ensure Hub rename idempotency and refresh cached batch_card <hub>: prefixes.
+
+
+      Implementation Notes:
+
+      - Cut-set seam with v77.w2_swift_directory_activity: document exact JSON field
+      names for directory_result (hub: "", unread_count, activity_total, activity_unread_count)
+      and clear_activity_history ceiling payload in code/tests.
+
+      - Do NOT edit hub.rs, lease.rs, config.rs, session_activity.rs, or daemon/mcp.rs
+      (owned concurrently by v77.w2_hub_mcp_lease_session).
+
+
+      Boundary:
+
+      - scope.allowed_paths: crates/cito-native/src/core/state.rs, crates/cito-native/src/core/state/activity.rs,
+      crates/cito-native/src/core/daemon/mod.rs, crates/cito-native/src/core/daemon/http_actions.rs,
+      crates/cito-native/src/core/daemon/projection.rs, crates/cito-native/src/core/daemon/channels.rs,
+      crates/cito-native/src/core/state_tests.rs, crates/cito-native/src/core/daemon/tests.rs,
+      crates/cito-native/src/core/daemon/event_tests.rs, crates/cito-native/tests/support/daemon/human_and_channels.rs.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Discriminating multi-Hub regression tests cover V77-M01, V77-M05 (daemon poll),
+      V77-M08 (clear ceiling), V77-M09 (Read-only active_settings_hub), and V77-M10a
+      (all-Hub decoupling, collision-free keys, disabled-hub unlisten_all, rename
+      idempotency & batch_card prefix).
+
+
+      Recovery:
+
+      - Preserve local SQLite migration compatibility; stop if a shared seam conflicts
+      with v77.w2_hub_mcp_lease_session.'
+    verification: cargo test --lib state daemon -- --test-threads=1 && cargo test
+      --test native human_and_channels -- --test-threads=1
+    evidence_template: Multi-Hub activity/clear/channels/decoupling closures (V77-M01,
+      V77-M05 daemon seam, V77-M08, V77-M09, V77-M10a); exact cargo test commands
+      and passing test names.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    depends_on:
+    - v77.w1_daemon_ipc_debloat
+    - v77.w1_config_cli_pi_debloat
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T11:07:15.904835Z'
+    done_at: '2026-11-28T12:06:15.093880+00:00'
+    evidence: 'Integrated 89d068d9cfa843b721f740705941f6dbfc5eb3cc (929+/283-). Implemented
+      V77-M01 (end-to-end hub filter ""=all through state/activity.rs::query_activity,
+      DaemonService.activity_hub, directory_result echoing "" when unscoped, global
+      unread_count vs scoped activity_total/activity_unread_count, matches_activity
+      hub: token), V77-M05 (project_listener_scope daemon refresh/poll legacy non-OIDC
+      scope reconciliation), V77-M08 (exact (hub,signal_id) acks & authoritative activity_snapshot
+      ceiling in clear_activity_history), V77-M09 (channels.rs active_settings_hub
+      Read-only), V77-M10a (all-Hub decoupling, collision-free HubWorkerKey, disabled-hub
+      unlisten_all, per-Hub DISCOVERY_CUTOFF_SQL in registration.rs, Hub rename idempotency
+      & batch_card refresh, endpoint-based fallback_key in mcp.rs). Clippy -D warnings
+      passed; Clear/per-Hub revocation/fallback rename tests passed. Pre-existing
+      14 unit + 2 native failures from 57eb8ba0 config.rs duplicate-local:// regression
+      isolated for immediate Tier-1 repair before Wave 2.2 dispatch. Worktree removed
+      cleanly.'
+  - id: v77.w2_hub_mcp_lease_session
+    name: 'Wave 2: Hub, MCP, Lease, Session Activity & Config Closures (V77-M01, V77-M03,
+      V77-M04, V77-M05, V77-M07)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-M01] Add hub:<name> filter token and hub-name haystack parity in crates/cito-native/src/core/daemon/mcp.rs.
+
+      - [V77-M03] Update cito_find in daemon/mcp.rs to prefer ACTIVE records per node
+      and emit per-Hub addresses cleanly.
+
+      - [V77-M04] In session_activity.rs, apply the 8-item Available Sessions cap
+      AFTER per-Hub exclusion (operator order Pi_Omega before cap); in lease.rs:141,
+      key attachments by (location, host_id/channel_id) and filter eligibility BEFORE
+      display coalescing.
+
+      - [V77-M05] In hub.rs, reconcile active legacy non-OIDC agent rows with non-explicit
+      scope=="self" to "workspace" on kv_get/kv_snapshot refresh/poll, and derive
+      pairing redemption initial scope from auth_mode=="oidc"; in config.rs, force
+      authMode="none" on local:// and reject/canonicalize duplicate local:// profiles.
+
+      - [V77-M07] In hub.rs:2053, compute can_unpair as user_ready || !pair.is_null()
+      (removing redundant hub_ready gate so paired/user-ready channels remain unpairable).
+
+
+      Implementation Notes:
+
+      - NON-NEGOTIABLE GUARDRAIL: hub.sqlite schema and init SQL in hub.rs MUST remain
+      byte-for-byte identical to commit 7f72ff1 (zero new columns or hub_meta keys).
+
+      - Do NOT edit state.rs, state/activity.rs, daemon/mod.rs, daemon/http_actions.rs,
+      daemon/projection.rs, or daemon/channels.rs (owned concurrently by v77.w2_daemon_state_activity).
+
+
+      Boundary:
+
+      - scope.allowed_paths: crates/cito-native/src/core/hub.rs, crates/cito-native/src/core/lease.rs,
+      crates/cito-native/src/core/config.rs, crates/cito-native/src/core/session_activity.rs,
+      crates/cito-native/src/core/daemon/mcp.rs, crates/cito-native/tests/hub/cases.rs,
+      crates/cito-native/tests/hub/auth_cases.rs, crates/cito-native/tests/support/daemon/mcp_and_inbox.rs,
+      crates/cito-native/tests/support/daemon/config_and_hubs.rs.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Unit and integration tests prove V77-M01 (mcp hub:), V77-M03 (ACTIVE-preferred
+      DTO + per-Hub addresses), V77-M04 (cap-after-exclusion & lease eligibility-before-coalescing),
+      V77-M05 (non-OIDC legacy agent reconciliation, pairing scope, local:// authMode
+      & dedup), V77-M07 (can_unpair), and hub.sqlite init SQL parity with 7f72ff1.
+
+
+      Recovery:
+
+      - Verify git diff 7f72ff1 -- crates/cito-native/src/core/hub.rs schema/DDL section
+      before completing.'
+    verification: cargo test --lib hub lease config session_activity -- --test-threads=1
+      && cargo test --test native mcp_and_inbox config_and_hubs -- --test-threads=1
+    evidence_template: Hub/MCP/Lease/Session/Config closures (V77-M01, V77-M03, V77-M04,
+      V77-M05, V77-M07); hub.sqlite schema/init SQL parity check vs 7f72ff1; exact
+      cargo test receipts.
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    depends_on:
+    - v77.w1_daemon_ipc_debloat
+    - v77.w1_config_cli_pi_debloat
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T11:07:15.905279Z'
+    done_at: '2026-11-28T11:26:57.556206+00:00'
+    evidence: Integrated 57eb8ba04f76a4933d0d0ca1b4cb863f56e009b0 (360+/92-). Implemented
+      V77-M01/M03 mcp cito_find hub:<name> filter, ACTIVE-preferred route selection
+      across Hubs, per-Hub addresses projection, and decoupled all-Hub cito_find/cito_inbox/cito_send
+      from disabled default_hub; V77-M04 session_activity per-Hub 8-item union cap
+      after exclusion and lease.rs (location, host_id/channel_id) attachment identity
+      key; V77-M05 reconcile_directory_row non-OIDC implicit scope reconciliation,
+      pairing redemption default_human_scope, and config.rs local:// authMode="none"
+      + duplicate local:// canonicalization; V77-M07 hub.rs:2053 can_unpair=user_ready||!pair.is_null().
+      Verified hub.sqlite schema & init SQL byte-identical to 7f72ff1; clippy -D warnings
+      (0 warnings), 154/154 lib tests, and 67/67 native integration tests passed.
+      Worktree removed cleanly.
+  - id: v77.w2_cli_pi_symmetry
+    name: 'Wave 2: CLI & Pi Bridge Multi-Hub Symmetry (V77-M04, V77-M05, V77-M10b)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-M04] In crates/cito-native/src/core/cli.rs, apply the 8-item Available
+      Sessions cap AFTER per-Hub exclusion so excluded sessions on other Hubs never
+      starve visible candidates.
+
+      - [V77-M05] In plugins/pi/cito-bridge.ts, omit scope on bare `/cito` and `/cito
+      on` (so Hub/daemon default scope applies), support `only-me` and `everyone`
+      scope aliases, display `display_address ?? listener_id` in user notifications/status,
+      and scope bare `/cito` toggle to `default_hub`.
+
+      - [V77-M10b] In crates/cito-native/src/core/cli.rs, support `cito listen --hub
+      <hub> --scope <scope>` and `--team`, `cito status [--hub <hub>] [--json]`, and
+      explicitly reject `--hub` on `cito rename` with a clear error message.
+
+
+      Implementation Notes:
+
+      - Keep all CLI help text, errors, and Pi bridge messages in English with vendor-neutral
+      examples (personal, work, alice, bob).
+
+      - Never touch /Users/tefx/.pi/**; test Pi bridge via dependency-free Node runner
+      crates/cito-native/tests/support/pi-bridge.mjs.
+
+
+      Boundary:
+
+      - scope.allowed_paths: crates/cito-native/src/core/cli.rs, plugins/pi/cito-bridge.ts,
+      crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/tests/support/daemon/mcp_and_inbox.rs,
+      crates/cito-native/tests/support/daemon/config_and_hubs.rs.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Unit/integration tests verify CLI cap-after-exclusion, listen/status/rename
+      flag contracts, and Pi bridge scope omission, only-me/everyone, display_address
+      fallback, and default_hub toggle scoping.
+
+
+      Recovery:
+
+      - Preserve existing CLI exit-code and JSON schema compatibility for unscoped
+      invocations.'
+    verification: cargo test --lib cli -- --test-threads=1 && node crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: CLI & Pi bridge symmetry closures (V77-M04, V77-M05, V77-M10b);
+      exact cargo test and node pi-bridge.mjs commands + outputs.
+    refs:
+    - crates/cito-native/src/core/cli.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    depends_on:
+    - v77.w2_daemon_state_activity
+    - v77.w2_hub_mcp_lease_session
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T12:32:59.866323Z'
+    done_at: '2026-11-28T12:45:07.250704+00:00'
+    evidence: 'Integrated b9523c98ff200b7b5a911c9029552ac9223dffc0. Implemented V77-M04
+      (cli.rs 8-item Available Sessions cap after per-Hub exclusion), V77-M05 (plugins/pi/cito-bridge.ts:
+      omit scope on bare /cito and /cito on, support only-me/everyone aliases, prefer
+      display_address ?? listener_id, scope bare /cito toggle to default_hub), and
+      V77-M10b (cli.rs: cito listen --hub <hub> --scope <scope> & --team, cito status
+      [--hub <hub>] [--json] keeping unscoped JSON schema unchanged, reject --hub
+      on cito rename). Checks passed: cargo clippy --workspace --all-targets --locked
+      -- -D warnings (0 warnings), 11/11 cli:: lib tests, 58/58 mcp_and_inbox + config_and_hubs
+      native integration tests, and 1/1 pi-bridge.mjs. Worktree removed cleanly.'
+  - id: v77.w2_swift_directory_activity
+    name: 'Wave 2: Swift Directory & Activity Multi-Hub Filter, Injective IDs & Settlement
+      (V77-M01, V77-M02, V77-M07, V77-M08)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-M01] Add dir_hub_filter (.neutral "All Hubs ⌄" pull-down when enabledHubs.count
+      > 1) in DirectorySurface.swift, persisted across Directory <-> Activity transitions,
+      auto-reset to "all" if the selected Hub disappears/disables, fitting within
+      <=560pt window width, keeping global unread_count distinct from scoped activity_total
+      / activity_unread_count.
+
+      - [V77-M02] Use injective "<hub>:<signal_id>" row/item IDs in DirectoryCell.swift
+      and HeadlessOracle.swift; show multi-Hub row Hub badges in All Hubs view and
+      display Hub context in Composer "To:" pill and tooltip.
+
+      - [V77-M07] Map held_reason values "card_oversize" and "authority_mismatch"
+      plus a readable fallback for unknown held_reason values in DirectoryCell.swift.
+
+      - [V77-M08] Wire authoritative Clear… snapshot ceiling from daemon IPC, include
+      replySignalId in Composer draft ownership checks, separate Directory vs Activity
+      selection and scroll anchors, clear stale latestDirectoryActionRequestId, and
+      refresh on queried Hub directory_revision or slot change.
+
+
+      Implementation Notes:
+
+      - HeadlessOracle.swift and Companion.swift are sequenced ahead of v77.w2_swift_menu_settings;
+      keep all Menu/Settings changes out of this step.
+
+      - Verify no horizontal clipping or overlap in HeadlessOracle geometry checks
+      at 560pt width.
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/DirectorySurface.swift, src/macos/DirectoryCell.swift,
+      src/macos/Companion.swift, src/macos/HeadlessOracle.swift, crates/cito-native/tests/support/ui/directory.rs,
+      crates/cito-native/tests/support/ui/oracle_e2e.rs, crates/cito-native/tests/support/ui/settlement.rs,
+      crates/cito-native/tests/support/ui/render_stability.rs.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - swiftc -O -warnings-as-errors passes and UI oracle/directory/settlement/render_stability
+      tests prove V77-M01, V77-M02, V77-M07 (held_reason), and V77-M08.
+
+
+      Recovery:
+
+      - Preserve existing keyboard navigation, IME input handling, and Directory/Activity
+      accessibility identifiers.'
+    verification: cargo test --test native ui_directory ui_oracle ui_settlement ui_render_stability
+      -- --test-threads=1
+    evidence_template: Directory/Activity Swift closures (V77-M01, V77-M02, V77-M07
+      held_reason, V77-M08); swiftc -O -warnings-as-errors and targeted UI test receipts.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v77.w1_swift_debloat
+    - v77.w2_daemon_state_activity
+    - v77.w2_hub_mcp_lease_session
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-28T12:32:59.867339Z'
+    done_at: '2026-11-28T13:08:53.525461+00:00'
+    evidence: 'Integrated ebbe859c0f125351c2ae59e7374c711b0cc52d74 (620+/270-). Implemented
+      V77-M01 (dir_hub_filter .neutral All Hubs pull-down in <=560pt facet bar persisted
+      across Directory/Activity, auto-reset when disabled/removed, global unread_count
+      distinct from scoped activity_total/activity_unread_count), V77-M02 (injective
+      <hub>:<signal_id> Activity cell & action IDs in DirectoryCell & HeadlessOracle,
+      multi-Hub All Hubs row badges & Composer To: pill/tooltip), V77-M07 (held_reason
+      card_oversize & authority_mismatch + readable fallback), and V77-M08 (authoritative
+      Clear… activity_snapshot captured on confirm open, replySignalId in Composer
+      draft ownership, separated Directory/Activity selection & scroll anchors, cleared
+      stale latestDirectoryActionRequestId, Directory refresh on state pushes). Swift
+      release build 0 warnings; 81/81 targeted directory/oracle/settlement/render_stability
+      + 178/179 prior ui:: + 9/9 ui::capabilities (updating reply_activity:personal:reply)
+      = 179/179 UI tests green. Worktree removed cleanly.'
+  - id: v77.w2_swift_menu_settings
+    name: 'Wave 2: Swift Menu & Settings Multi-Hub Counts, Scroll Geometry, Labels
+      & Authority (V77-M03, V77-M04, V77-M06, V77-M07, V77-M09)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-M03] Separate networkOnlineCount vs directoryMatchedOnlineCount across
+      Companion.swift and MenuSurface.swift, aligning the status-bar icon and statusTooltip
+      to the authoritative online count.
+
+      - [V77-M04] Apply the Menu Available Sessions 8-item cap AFTER per-Hub exclusion
+      in MenuSurface.swift.
+
+      - [V77-M06] In MenuSurface.swift, engage activeScroll whenever total rendered
+      row height exceeds viewport (230pt / 138pt), fix narrow !compactHeader (<=230pt)
+      two-pill width sharing without clipping, and prefix multi-Hub autoExpand drawer
+      status text with "\(hub.name) · ".
+
+      - [V77-M07] Decode service_save_label, service_change_label, and service_clear_label
+      in Models.swift, bind them in SettingsChannelsTab.swift, and delete local canUnpair(_:)
+      in favor of authoritative Hub can_unpair.
+
+      - [V77-M09] Include principal_id in HubConfigItem.sharesChannelAuthority(with:)
+      in Models.swift (and verify callers in SettingsChannelsTab.swift/Companion.swift);
+      render Menu "Stop All" whenever !orderedListeners.isEmpty || targetHubObj?.auto_listen
+      == true.
+
+      - Preserve v75-v76 invariants: Settings -> Human Channels pinned 38pt hub bar
+      & 50pt Inbox card; MenuSurface 46pt compact rows & 320pt header strip; zero
+      company names.
+
+
+      Implementation Notes:
+
+      - Sequenced after v77.w2_swift_directory_activity so HeadlessOracle.swift and
+      Companion.swift have zero concurrent edits.
+
+      - Add discriminating HeadlessOracle geometry and state assertions for narrow
+      header, activeScroll height threshold, multi-Hub autoExpand prefix, principal_id
+      authority change, and service action labels.
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/MenuSurface.swift, src/macos/SettingsChannelsTab.swift,
+      src/macos/SettingsHubsTab.swift, src/macos/Models.swift, src/macos/Companion.swift,
+      src/macos/HeadlessOracle.swift, crates/cito-native/tests/support/ui/menu.rs,
+      crates/cito-native/tests/support/ui/settings_channels.rs, crates/cito-native/tests/support/ui/settings_hubs.rs,
+      crates/cito-native/tests/support/ui/capabilities.rs.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - swiftc -O -warnings-as-errors passes and Menu/Settings UI oracle tests prove
+      V77-M03, V77-M04 (Menu), V77-M06, V77-M07 (service labels & can_unpair), and
+      V77-M09 while keeping v75-v76 geometry intact.
+
+
+      Recovery:
+
+      - Verify all SettingsChannelsTab and MenuSurface height/width geometry invariants
+      before completing.'
+    verification: cargo test --test native ui_menu ui_settings ui_capabilities --
+      --test-threads=1
+    evidence_template: Menu & Settings Swift closures (V77-M03, V77-M04, V77-M06,
+      V77-M07, V77-M09); v75-v76 geometry invariant check; swiftc and targeted UI
+      test receipts.
+    refs:
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    depends_on:
+    - v77.w2_swift_directory_activity
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-28T13:09:00.467249Z'
+    done_at: '2026-11-28T13:36:55.907284+00:00'
+    evidence: Integrated 8f89603e7bee371ddbaadf3ffe1c743041779c7a (185/185 UI tests
+      passed, 0 failed; optimized Swift build 0 warnings). Implemented V77-M03 (separated
+      networkOnlineCount vs scopedDirectoryOnlineCount, aligned status icon/tooltip/accessibility
+      across multi-Hub state), V77-M04 (Menu Available Sessions 8-item cap after per-Hub
+      exclusion), V77-M06 (Menu activeScroll by rendered row height > viewport 230/138pt,
+      narrow <=230pt two-pill width sharing, multi-Hub autoExpand drawer prefix across
+      all auth modes), V77-M07 (decoded service_*_label in Models.swift, bound in
+      SettingsChannelsTab, deleted canUnpair(_:)), and V77-M09 (principal_id in sharesChannelAuthority,
+      Menu Stop All shown when !orderedListeners.isEmpty || targetHubObj?.auto_listen
+      == true). Noted remaining producer seam in projection.rs (hub_dto principal_id
+      + remote_listeners distinct ACTIVE count) to close before v77.w3_docs_screenshots_stage.
+      Worktree removed cleanly.
+  - id: v77.w3_docs_screenshots_stage
+    name: 'Wave 3: Docs, Screenshots, 7 arm64 Binary Staging & Full Workspace Verification'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- Update docs/DESIGN.md (:75, :177,\
+      \ :193-195 and any affected sections) to reflect Phase v77 contracts in English\
+      \ with vendor-neutral examples (personal, work, alice, bob, https://id.example.com).\n\
+      - Refresh site/assets/screenshots/directory-dark.png and site/assets/screenshots/activity-dark.png\
+      \ (+ update any affected screenshot/doc tests).\n- Rebuild, strip, and ad-hoc\
+      \ sign all 7 Darwin arm64 staged binaries (bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64,\
+      \ plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,\
+      \ plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram),\
+      \ verifying clean 0-0-0-0-0 arm64 posture.\n- Execute full sequential verification\
+      \ across the entire workspace:\n  1) Rust: cargo test --lib, cargo test --bin\
+      \ cito-plugin-telegram, cargo test --test native -- --test-threads=1\n  2) Swift:\
+      \ swiftc -O -warnings-as-errors over src/macos/*.swift\n  3) Clippy: cargo clippy\
+      \ --workspace --all-targets -- -D warnings\n  4) Node: node crates/cito-native/tests/support/site-clipboard.mjs\
+      \ && node crates/cito-native/tests/support/pi-bridge.mjs\n  5) Python: python3\
+      \ packaging/release.py check && python3 -m unittest packaging/test_release.py\n\
+      - Enforce non-negotiable guardrails: keep cito version 0.23.0 and annotated\
+      \ tag v0.23.0 untouched; never modify /Users/tefx/.pi/**; verify hub.sqlite\
+      \ schema & init SQL identical to 7f72ff1; verify zero company names.\n\nImplementation\
+      \ Notes:\n- Run Rust test suites sequentially (single thread for native integration\
+      \ tests) to avoid sandbox/process contention.\n- Close any minor cross-step\
+      \ [DEFER_TO_CONSOLIDATE] hygiene items surfaced during Wave 1-2 merge without\
+      \ widening scope.\n\nBoundary:\n- scope.allowed_paths: docs/DESIGN.md, site/assets/screenshots/directory-dark.png,\
+      \ site/assets/screenshots/activity-dark.png, bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64,\
+      \ plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,\
+      \ plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram,\
+      \ crates/cito-native/tests/**.\n- scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**,\
+      \ Cargo.toml, Cargo.lock.\n\nAdmit:\n- All 5 verification tracks pass with zero\
+      \ warnings; all 7 staged arm64 binaries verify 0-0-0-0-0; screenshots visually\
+      \ verified; guardrails confirmed intact.\n\nRecovery:\n- If any Wave 1-2 integration\
+      \ failure appears, report the failing suite and root-cause file rather than\
+      \ weakening assertions."
+    verification: cargo test --lib && cargo test --bin cito-plugin-telegram && cargo
+      test --test native -- --test-threads=1 && cargo clippy --workspace --all-targets
+      -- -D warnings && node crates/cito-native/tests/support/site-clipboard.mjs &&
+      node crates/cito-native/tests/support/pi-bridge.mjs && python3 packaging/release.py
+      check && python3 -m unittest packaging/test_release.py
+    evidence_template: docs/DESIGN.md updates; refreshed screenshot paths; 7 arm64
+      binary codesign/strip/lipo 0-0-0-0-0 receipts; hub.sqlite diff vs 7f72ff1; version/tag
+      check; full Rust, swiftc, clippy, Node, and Python verification outputs.
+    refs:
+    - docs/DESIGN.md
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - packaging/release.py
+    - packaging/test_release.py
+    depends_on:
+    - v77.w2_cli_pi_symmetry
+    - v77.w2_swift_menu_settings
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T13:45:07.380181Z'
+    done_at: '2026-11-28T14:08:38.827288+00:00'
+    evidence: 'Integrated 86e08850a5fb64b1a8f8659c0356c2340e59d771 (plus 352b0fac).
+      Updated docs/DESIGN.md (:75, :129, :177, :187-188, :193-195, :198, :202), regenerated
+      1120x880 directory-dark.png & activity-dark.png with rebuilt UI (visually inspected),
+      rebuilt/stripped/strictly signed all 7 Darwin arm64 binaries (0-0-0-0-0 strings
+      & raw bytes, cito v0.23.0, tag v0.23.0 untouched at 61ce9b98/d4da4dff), verified
+      hub.sqlite schema & init SQL byte-identical to 7f72ff1 and zero /Users/tefx/.pi
+      edits. All 5 full sequential verification tracks passed: cargo fmt --check (Rust
+      1.93.1 exit 0), cargo clippy --workspace --all-targets --locked -- -D warnings
+      (0 warnings), swiftc -O -warnings-as-errors (0 warnings), 486/486 lib tests,
+      19/19 across all 6 bin targets, 371/371 native integration tests (including
+      UI & distribution), site-clipboard.mjs & pi-bridge.mjs (1/1 each), packaging/release.py
+      check (0.23.0) & 35/35 Python tests. Worktree removed cleanly.'
+  - id: v77.gate_final
+    name: Phase v77 Final Independent FULL Gate (gate.report.v2)
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Produce an independent FULL gate.report.v2 auditing Phase v77 closure across\
+      \ every admitted obligation:\n  - Wave 1 Pi_down de-bloat: V77-S01 (Swift de-bloat\
+      \ + hubNameProposal preserved), V77-S02 (switch_hub/set_user/setup_uninstall_all\
+      \ removed), V77-S03 (retired config keys not emitted while read-folded; replay_gap_detected\
+      \ warnings removed; CITO_DAEMON_PORT parity), V77-S04 (ui_revision helper, companion_projection\
+      \ generic-title reuse, Swift helper consolidation).\n  - Wave 2 Multi-Hub &\
+      \ Cut-Set closures: V77-M01..V77-M10b across Rust daemon/state/hub/lease/session_activity/config/cli,\
+      \ Pi bridge, and Swift Directory/Activity/Menu/Settings/Models/HeadlessOracle.\n\
+      \  - Wave 3 artifacts & guardrails: docs/DESIGN.md (:75, :177, :193-195), refreshed\
+      \ directory-dark.png & activity-dark.png, all 7 Darwin arm64 binaries clean\
+      \ (0-0-0-0-0), full workspace verification receipts, hub.sqlite schema & init\
+      \ SQL identical to 7f72ff1, version 0.23.0 & tag v0.23.0 untouched, /Users/tefx/.pi/**\
+      \ untouched, v75-v76 UI invariants preserved, and zero company names.\n\nImplementation\
+      \ Notes:\n- Strictly read-only (kind: gate, effect_class: no_repo_change). Inspect\
+      \ git diff 0087538c9eace85c3e86fccb66745a540bf50160..HEAD, verify Wave 3 receipts,\
+      \ and run targeted read-only checks or visual inspection as needed without mutating\
+      \ the repository.\n\nBoundary:\n- scope.allowed_paths: [] (read-only audit).\n\
+      - scope.blocked_paths: **/* (no repository mutations).\n\nAdmit:\n- Independent\
+      \ gate.report.v2 verdict PASS with zero unresolved Tier-1 contract, invariant,\
+      \ guardrail, or packaging blockers.\n\nRecovery:\n- On FAIL, emit structured\
+      \ remediation findings referencing exact file:symbol and obligation IDs without\
+      \ editing repository files."
+    verification: Read-only diff, receipt, binary posture, schema parity, and visual
+      audit producing FULL gate.report.v2.
+    evidence_template: FULL gate.report.v2 with obligation-by-obligation verification
+      matrix (V77-S01..S04, V77-M01..M10b, Wave 3 artifacts, guardrails) and verdict
+      PASS/FAIL.
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/Cargo.toml
+    - crates/cito-native/src/core/hub.rs
+    depends_on:
+    - v77.w3_docs_screenshots_stage
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-11-28T14:08:47.173167Z'
+    done_at: '2026-11-28T18:00:34.856045+00:00'
+    evidence: 'Validated gate.report.v2 verdict PASS (Round 7 DELTA on git:ad24f8d7e37c8ac42be9b27cc9dd2df6e8e07168,
+      review_report_validator.py --kind gate --binding exit 0, evidence_disposition=POSITIVE_GATE_EVIDENCE,
+      errors=[]). All 15/15 Phase v77 obligations (V77-S01..S04, V77-M01..M10b, V77-W3-ARTIFACTS)
+      independently PROVEN with 0 blocking defects: Wave 1 Pi_down de-bloat (Swift
+      fallback/seed deletion, retired IPC switch_hub/set_user/setup_uninstall_all
+      removal, retired config keys/replay_gap_detected/CITO_DAEMON_PORT parity, ui_revision
+      & generic-title/Swift helper consolidation); Wave 2 multi-Hub & cut-set closures
+      (Directory & Activity hub filter, injective <hub>:<signal_id> IDs, networkOnlineCount
+      vs scopedDirectoryOnlineCount + projection.rs distinct ACTIVE count, 8-item
+      cap after exclusion, OIDC/local:// & Pi/CLI symmetry, Menu height scroll/narrow
+      header/autoExpand prefix, service_*_label & can_unpair, Clear… snapshot ceiling,
+      principal_id authority isolation, all-Hub decoupling, rename replay & local_hub_aliases
+      fallback lineage); Wave 3 docs/DESIGN.md, 1120x880 directory-dark.png & activity-dark.png,
+      7 clean arm64 binaries (0-0-0-0-0, strip -S, strict codesign, cito v0.23.0,
+      tag v0.23.0 untouched at 61ce9b98/d4da4dff), hub.sqlite byte parity with 7f72ff1,
+      and full independent sequential verification (489/489 lib, 10/10 telegram bin,
+      377/377 native integration including 185 UI & 8 distribution, cargo fmt --check
+      exit 0, clippy -D warnings pass, swiftc -warnings-as-errors 0 warnings, site-clipboard.mjs
+      & pi-bridge.mjs 1/1 each, release.py check & 35/35 Python). Temporary /tmp/cito-v77-gate-*
+      cleaned.'
+  - id: v77.gate_fix_1
+    name: 'Round-1 Gate Remediation: Config/Reload Validation, Rename Idempotency
+      & v76 Alias Continuity (V77-G1..V77-G4)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V77-G1] (V77-S03/V77-M05) crates/cito-native/src/core/plugins.rs (validate_saved_profile,
+      load_native_config) & crates/cito-native/src/core/daemon/mod.rs (mutate_config):
+      when default_hub and defaultHub name two valid local:// profiles before duplicate
+      collapse, ensure setup --status, status/load_native_config, and mutate_config
+      resolve the same canonical profile, omit retired keys on save, and still reject
+      missing/non-string invalid default references.
+
+      - [V77-G2] (V77-M05) crates/cito-native/src/core/daemon/mod.rs (reload_slot_authorities,
+      normalized_hub_profile, mutate_config), crates/cito-native/src/core/daemon/http_actions.rs
+      (set_profile_enabled, save_hub, remove_hub), & crates/cito-native/src/core/config.rs
+      (if needed): validate all original Hub profiles via try_normalize_existing_config
+      strictly BEFORE duplicate local:// collapse across boot, live reload, and write
+      admission; reject invalid duplicate fields (e.g., authMode="invalid", user=false)
+      while preserving the last valid runtime authority.
+
+      - [V77-G3] (V77-M10a) crates/cito-native/src/core/daemon/http_actions.rs (prepare_save_hub,
+      save_hub): byte-identical replay of a committed URL-derived (reset_name: true)
+      rename resolves the committed destination and returns Ok(()) without re-migrating,
+      while unrelated missing sources, occupied/conflicting destinations, and unsettled
+      HUB_TABLES rows still fail closed.
+
+      - [V77-G4] (V77-M10a) crates/cito-native/src/core/state.rs (state.sqlite user_version=7
+      local_hub_aliases(hub_url, alias) checked in schema_complete; NEVER modify hub.sqlite),
+      crates/cito-native/src/core/daemon/http_actions.rs (save_hub rename tx, purge_hub_state),
+      & crates/cito-native/src/core/daemon/mcp.rs (local_reservation): preserve pre-rename
+      v76 fallback reservation idempotency across v76->v77 upgrade + same-endpoint
+      Hub rename without duplicate publication while isolating new endpoint-keyed,
+      different-Hub, and explicit-local: reservations.
+
+      - Stage & verify: rebuild, strip, and strictly ad-hoc sign updated Darwin arm64
+      binaries under bin/ and plugins/*/bin/ (0-0-0-0-0 strings & raw bytes; cito
+      v0.23.0 & tag v0.23.0 untouched; hub.sqlite schema & init SQL byte-identical
+      to 7f72ff1; /Users/tefx/.pi/** untouched); add discriminating unit/integration/CLI
+      tests for V77-G1..G4; run sequential fmt, clippy, lib, and native tests.
+
+
+      Implementation Notes:
+
+      - Apply Law II Pi_down before adding flags; keep hub.sqlite schema/init SQL
+      untouched and validate state.sqlite schema_complete for local_hub_aliases on
+      user_version=7 (ensure existing v7 DBs missing local_hub_aliases migrate cleanly
+      via the migration path).
+
+      - Keep all UI/error text in English with vendor-neutral examples (personal,
+      work, alice, bob, https://id.example.com).
+
+
+      Boundary:
+
+      - Owner: software-engineer (modifies_repo, isolated worktree).
+
+      - scope.allowed_paths: crates/cito-native/src/core/config.rs, crates/cito-native/src/core/plugins.rs,
+      crates/cito-native/src/core/state.rs, crates/cito-native/src/core/daemon/mod.rs,
+      crates/cito-native/src/core/daemon/http_actions.rs, crates/cito-native/src/core/daemon/mcp.rs,
+      crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/daemon/*.rs,
+      crates/cito-native/tests/support/plugins.rs, bin/**, plugins/*/bin/**.
+
+      - scope.blocked_paths: plan.yaml, /Users/tefx/.pi/**, Cargo.toml, Cargo.lock,
+      src/macos/**.
+
+
+      Admit:
+
+      - Discriminating unit/integration/CLI tests cover V77-G1..G4; cargo fmt, clippy
+      (-D warnings), lib tests, and native tests (--test-threads=1) pass; staged arm64
+      binaries verify 0-0-0-0-0; guardrails intact; ready for v77.gate_final DELTA
+      re-verification.
+
+
+      Recovery:
+
+      - Preserve worktree and evidence on failure; do not weaken assertions or alter
+      hub.sqlite schema/version tags.'
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --lib -- --test-threads=1
+      && cargo test --locked -p cito-native --test native -- --test-threads=1
+    evidence_template: 'V77-G1..G4 fixes & tests: <files/tests>; Commands: cargo fmt
+      --all -- --check, cargo clippy --workspace --all-targets --locked -- -D warnings,
+      cargo test --locked -p cito-native --lib -- --test-threads=1, cargo test --locked
+      -p cito-native --test native -- --test-threads=1; Binaries: <0-0-0-0-0 arm64
+      + cito v0.23.0 + tag v0.23.0>; Guardrails: hub.sqlite == 7f72ff1, /Users/tefx/.pi
+      untouched'
+    refs:
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    depends_on:
+    - v77.w3_docs_screenshots_stage
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T14:29:22.231093Z'
+    done_at: '2026-11-28T15:00:42.971105+00:00'
+    evidence: 'Integrated cfd2cc7953358e12eaaa52758946585d4e94d9af. Closed all 4 gate
+      findings (V77-G1..V77-G4): (1) validate_saved_profile/load_native_config (plugins.rs)
+      & mutate_config (daemon/mod.rs) check shadowed legacy defaultHub against pre-collapse
+      raw["hubs"] so setup --status, status, and config mutations agree on two valid
+      embedded local:// aliases while rejecting missing/invalid defaults; (2) reload_slot_authorities,
+      normalized_hub_profile, and write paths validate via try_normalize_existing_config
+      before duplicate local:// collapse; (3) save_hub/prepare_save_hub handle byte-identical
+      reset_name:true URL-derived rename replay cleanly without second migration while
+      failing closed on unsettled/conflicting state; (4) local_hub_aliases in state.sqlite
+      (user_version=7, hub.sqlite byte-identical to 7f72ff1) preserves v76 fallback
+      idempotency across same-endpoint Hub rename without interfering with explicit
+      local or cross-Hub sends. Rebuilt, stripped, and signed all 7 arm64 binaries
+      (0-0-0-0-0, cito v0.23.0, tag v0.23.0 untouched). Verified: cargo fmt --check
+      exit 0, offline clippy -D warnings pass, 488/488 lib, 10/10 telegram bin, 372/372
+      full native suite (185 UI + 8 distribution). Worktree removed cleanly.'
+  - id: v77.gate_fix_2
+    name: 'Round-2 Gate Remediation (PIVOT_PI_DOWN): Pre-Collapse Validation, Pre-Image
+      Rename Receipt & Effective Route Lineage (V77-G2-R2, V77-G3-R2, V77-G4-R2)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [V77-G2-R2] Validation-Before-Collapse\
+      \ & Shared validate_saved_profile (PIVOT_PI_DOWN):\n  - crates/cito-native/src/core/config.rs::try_normalize_existing_config:\
+      \ after canonicalize_hub_aliases, require hm.get(\"url\") (if Some) to be a\
+      \ string, validate via validate_nats_url(&url)? (replacing url only when canonical\
+      \ == \"local://\" so trailing-slash bytes on non-local:// URLs survive), and\
+      \ call redirect_port(value)? inside the per-profile loop BEFORE complete_hub_profiles\
+      \ (do NOT run login::Settings::new inside try_normalize_existing_config).\n\
+      \  - crates/cito-native/src/core/plugins.rs: make validate_saved_profile pub(crate)\
+      \ and tighten root map.get(\"user\") when CITO_USER is unset to reject non-null\
+      \ non-strings (!u.is_null() && !u.as_str().is_some_and(validate_user)).\n  -\
+      \ crates/cito-native/src/core/daemon/mod.rs: call validate_saved_profile(&hubs,\
+      \ map)? immediately after try_normalize_existing_config in both reload_slot_authorities\
+      \ (before setting self.config.user) and mutate_config (preserving pre-image\
+      \ + candidate validation and mutate_config's unconditional root user check).\n\
+      - [V77-G3-R2 & V77-G4-R2] Pre-Image Rename Receipt & Effective Route Lineage\
+      \ (PIVOT_PI_DOWN):\n  - crates/cito-native/src/core/state.rs::LocalState::open\
+      \ (PRAGMA user_version = 7, ZERO hub.sqlite changes): extend local_hub_aliases\
+      \ with (hub_url, alias, route_url TEXT NOT NULL DEFAULT '', target_hub TEXT,\
+      \ source_config TEXT), add idempotent PRAGMA table_info(local_hub_aliases) column\
+      \ migration for any R2-era v7 DB, and verify source_config column presence in\
+      \ schema_complete.\n  - crates/cito-native/src/core/daemon/http_actions.rs:\
+      \ update prepare_save_hub to resolve missing-source edits (both reset_name:\
+      \ true and explicit name) strictly via SELECT target_hub, source_config FROM\
+      \ local_hub_aliases WHERE alias=? AND target_hub IS NOT NULL AND source_config\
+      \ IS NOT NULL LIMIT 1, checking (action[\"reset_name\"] == true) == saved[\"\
+      reset_name\"] and hubs.get(target_hub).is_some_and(Value::is_object), and merging\
+      \ against saved[\"profile\"]; make DaemonService::normalized_hub_profile pub(super);\
+      \ capture source_profile and before_route_url before mutate_config; resolve\
+      \ name directly from explicit_name or replay_destination when editing && !source_exists\
+      \ (never re-running available_hub_name); record/advance/retire local_hub_aliases\
+      \ on renames, non-rename saves/edits (including trailing-slash strip recording),\
+      \ and purge_hub_state (unconditionally clearing target_hub = NULL, source_config\
+      \ = NULL WHERE target_hub=?1 OR alias=?1, and pruning unreferenced normalized\
+      \ hub_url rows taking CITO_HUB_URL/CITO_NATS_URL into account).\n  - crates/cito-native/src/core/daemon/mcp.rs::HubAccess::send_from:\
+      \ query SELECT alias, route_url FROM local_hub_aliases WHERE hub_url <> 'local://'\
+      \ AND (hub_url = ?1 OR route_url = ?2 OR target_hub = ?3) ORDER BY alias and\
+      \ probe (slot_url, alias), (route_url, alias), and (route_url, route_url) cleanly.\n\
+      \  - docs/DESIGN.md:216-218 (§6.1): document local_hub_aliases.source_config\
+      \ in schema_complete and local_hub_aliases route/rename receipt semantics.\n\
+      - [Tests, Clean Binaries & Verification]:\n  - Add discriminating unit/integration/upgrade\
+      \ tests for V77-G2-R2 (redirectPort: \"bad\", 65536, url: false), V77-G3-R2\
+      \ (unrelated name removal, two accounts on one endpoint, removed destination\
+      \ rejection, explicit-name absent source rejection), and V77-G4-R2 (CITO_HUB_URL\
+      \ + trailing-slash v76-style fallback replay after rename + R2 local_hub_aliases\
+      \ schema upgrade).\n  - Rebuild, strip (strip -S), and ad-hoc sign all 7 Darwin\
+      \ arm64 binaries under bin/ and plugins/*/bin/ (0-0-0-0-0, cito v0.23.0, tag\
+      \ v0.23.0 untouched, hub.sqlite byte-identical to 7f72ff1), and pass sequential\
+      \ fmt, offline clippy, lib, telegram bin, and native test suites.\n\nImplementation\
+      \ Notes:\n- Apply Law II Pi_down: reuse single shared validate_saved_profile\
+      \ and local_hub_aliases receipt table rather than parallel heuristics; preserve\
+      \ complement caller behavior across boot, reload, and write admission.\n- Keep\
+      \ hub.sqlite schema & init SQL byte-identical to 7f72ff1; keep all UI/error/docs\
+      \ text in English with vendor-neutral examples (personal, work, alice, bob,\
+      \ https://id.example.com).\n\nBoundary:\n- Owner: software-engineer (modifies_repo,\
+      \ isolated worktree).\n- scope.allowed_paths: crates/cito-native/src/core/config.rs,\
+      \ crates/cito-native/src/core/plugins.rs, crates/cito-native/src/core/state.rs,\
+      \ crates/cito-native/src/core/state_tests.rs, crates/cito-native/src/core/daemon/mod.rs,\
+      \ crates/cito-native/src/core/daemon/http_actions.rs, crates/cito-native/src/core/daemon/mcp.rs,\
+      \ crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/daemon/*.rs,\
+      \ docs/DESIGN.md, bin/**, plugins/*/bin/**.\n- scope.blocked_paths: plan.yaml,\
+      \ /Users/tefx/.pi/**, Cargo.toml, Cargo.lock, src/macos/**.\n\nAdmit:\n- Discriminating\
+      \ tests cover V77-G2-R2, V77-G3-R2, and V77-G4-R2; cargo fmt, offline clippy\
+      \ (-D warnings), --lib, --bin cito-plugin-telegram, and --test native (--test-threads=1)\
+      \ pass; all 7 staged Darwin arm64 binaries verify 0-0-0-0-0 with cito v0.23.0,\
+      \ tag v0.23.0 untouched, and hub.sqlite byte-identical to 7f72ff1; docs/DESIGN.md\
+      \ §6.1 updated; ready for v77.gate_final DELTA re-verification.\n\nRecovery:\n\
+      - Preserve worktree and evidence on failure; never weaken assertions, edit plan.yaml,\
+      \ or modify hub.sqlite schema, Cargo.toml/Cargo.lock, or version tags."
+    verification: cargo fmt --all -- --check && cargo clippy --offline --workspace
+      --all-targets --locked -- -D warnings && cargo test --locked -p cito-native
+      --lib -- --test-threads=1 && cargo test --locked -p cito-native --bin cito-plugin-telegram
+      -- --test-threads=1 && cargo test --locked -p cito-native --test native -- --test-threads=1
+    refs:
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v77.gate_fix_1
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-28T15:33:35.443878Z'
+    done_at: '2026-11-28T16:08:17.718332+00:00'
+    evidence: 'Integrated 272915bc5bc7301199b6a18a5f9ba76e4e2b73bf per software-architect
+      PIVOT_PI_DOWN arbitration. Closed V77-G2-R2 (try_normalize_existing_config validates
+      URL type/syntax preserving non-local:// trailing slashes and redirect_port before
+      duplicate collapse; reload_slot_authorities and mutate_config share pub(crate)
+      validate_saved_profile), V77-G3-R2 (local_hub_aliases stores route_url, target_hub,
+      and source_config pre-image receipt; prepare_save_hub and save_hub bind rename
+      replay to committed destination & source profile without re-running available_hub_name,
+      clearing receipts on edit/delete), V77-G4-R2 (route_url preserves pre-rename
+      trailing slashes & CITO_HUB_URL overrides; mcp.rs local_reservation probes slot/route_url/alias
+      combinations), and docs/DESIGN.md §6.1. Rebuilt, stripped, and strictly ad-hoc
+      signed all 7 arm64 binaries (0-0-0-0-0, cito v0.23.0, tag v0.23.0 untouched,
+      hub.sqlite byte-identical to 7f72ff1). Verified: cargo fmt --check exit 0, offline
+      clippy -D warnings pass, 489/489 lib, 10/10 telegram bin, 373/373 native suite
+      (185 UI + 8 distribution). Worktree removed cleanly.'

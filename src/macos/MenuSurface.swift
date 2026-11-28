@@ -1,8 +1,8 @@
 import AppKit
 
 extension Companion: NSMenuDelegate {
-    var uniqueSessionCount: Int {
-        Dictionary(grouping: listeners.filter { $0.harness != "human" && (effectiveTargetHub.isEmpty || $0.hub == effectiveTargetHub) }, by: { $0.harness })
+    func uniqueSessionCount(for hub: String = "") -> Int {
+        Dictionary(grouping: listeners.filter { $0.harness != "human" && (hub.isEmpty || $0.hub == hub) }, by: \.harness)
             .values.reduce(0) { $0 + Set($1.map { $0.session_id }).count }
     }
     var humanListening: Bool { hubs.first { $0.name == effectiveTargetHub }?.human_availability == "ACTIVE" }
@@ -63,21 +63,16 @@ extension Companion: NSMenuDelegate {
         MenuControl.clearHoverWhere { $0.enclosingMenuItem != nil || ($0.window !== self.directoryPanel && $0.window !== self.settingsPanel) }
     }
 
-    var statusTooltip: String {
-        let attention=hubs.contains { $0.status != "connected" || $0.error != nil }
-        let count=uniqueSessionCount
-        var detail = attention ? "Hub connection needs attention"
+    func updateStatusItem() {
+        let warning = hubs.contains { $0.status != "connected" || $0.error != nil }
+        let count = uniqueSessionCount()
+        let icon: StatusIconState = warning ? .warning : (count > 0 || unreadCount > 0) ? .active : .idle
+        var detail = warning ? "Hub connection needs attention"
             : count > 0 ? "\(count) session\(count == 1 ? "" : "s") listening"
             : humanListening ? "Personal inbox active"
             : hubs.first { $0.name == effectiveTargetHub }?.human_paused == true ? "Inbox paused" : "Not listening"
         if unreadCount > 0 { detail += " · \(unreadCount) unread" }
-        return "Cito · " + detail
-    }
-
-    func updateStatusItem() {
-        let warning = hubs.contains { $0.status != "connected" || $0.error != nil }
-        let icon: StatusIconState = warning ? .warning : (listeners.contains { $0.harness != "human" } || unreadCount > 0) ? .active : .idle
-        let tooltip = statusTooltip
+        let tooltip = "Cito · " + detail
         guard lastStatusPresentation?.icon != icon || lastStatusPresentation?.unread != unreadCount || lastStatusPresentation?.tooltip != tooltip,
               let button = status?.button ?? headlessStatusButton else { return }
         if !headless && lastStatusPresentation?.unread != unreadCount {
@@ -280,7 +275,6 @@ extension Companion: NSMenuDelegate {
         let hubGap: CGFloat = 4
         func hubPillWidth(_ title: String) -> CGFloat { measureTextWidth(title, font: btnFont) + 24 }
         let hubPillNaturalWidths = hubs.map { hubPillWidth($0.name) }
-        let totalHubPillsWidth = PillTrackGeometry.trailingWidth(widths: hubPillNaturalWidths, spacing: hubGap)
         let pairWidth = PillTrackGeometry.trailingWidth(widths: Array(hubPillNaturalWidths.sorted(by: >).prefix(2)), spacing: hubGap)
         let subWidth: CGFloat
         if compactHeader {
@@ -347,7 +341,7 @@ extension Companion: NSMenuDelegate {
             else if hub.status == "connecting" { status = "Connecting to hub…" }
             else if hub.status == "auth_required" { status = "Authentication required" }
             else { status = "Offline · Disconnected" }
-            let statusText = autoExpand && hub.auth_mode == "oidc" ? "\(hub.name) · \(status)" : status
+            let statusText = hubs.count > 1 && autoExpand ? "\(hub.name) · \(status)" : status
             let detail = textLabel(statusText, NSRect(x: 12, y: 8, width: 40, height: 16),
                 color: hub.error != nil || hub.status == "auth_required" ? .labelColor : CitoPalette.secondaryText)
             detail.lineBreakMode = .byTruncatingMiddle
@@ -372,8 +366,8 @@ extension Companion: NSMenuDelegate {
         }
         let stripX = subWidth == 0 ? 48 : max(138, 54 + subWidth)
         let stripWidth = max(44, 368 - stripX)
-        let compactChips = totalHubPillsWidth > stripWidth
         let fullCap = stripWidth - 2 * PillTrackGeometry.inset
+        let pairBudget = fullCap - hubGap
         let geometry = CitoMetrics.hubSegments
         var hubPills: [MenuControl] = []
         for (index, hub) in hubs.enumerated() where showHubControls {
@@ -390,7 +384,14 @@ extension Companion: NSMenuDelegate {
                 title = hub.name
             }
             let natural = isSingleDefault ? hubPillWidth(title) : hubPillNaturalWidths[index]
-            let width = compactHeader || compactChips ? natural : min(natural, fullCap)
+            let width: CGFloat
+            if !compactHeader && hubs.count == 2 {
+                // Keep a short label intact and give the other pill the remaining rail.
+                let other = hubPillNaturalWidths[1 - index]
+                width = min(natural, pairBudget - min(other, pairBudget / 2))
+            } else {
+                width = natural
+            }
             let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: geometry.pillHeight), radius: geometry.pillRadius)
             pill.identifier = NSUserInterfaceItemIdentifier("hub:\(hub.name)")
             if hubs.count == 1 { pill.style = hub.status == "connected" && hub.error == nil ? .prominent : .neutral }
@@ -432,6 +433,10 @@ extension Companion: NSMenuDelegate {
         let map = harnessMap
         let myRemote = self.myRemote.filter { targetHub.isEmpty || $0.hub == nil || $0.hub == targetHub }
         let targetHubObj = humanHub
+        let visibleAvailable = Array(available.lazy
+            .filter { targetHub.isEmpty || $0.listening_hubs?.contains(targetHub) != true }
+            .prefix(8))
+        let showAvailable = !visibleAvailable.isEmpty || !targetHub.isEmpty
         if targetHubObj?.human_paused == true {
             let notice = MenuControl("Inbox paused · Resume in Settings…", frame:NSRect(x:12,y:3,width:356,height:24), leadingSymbol:"pause.circle", radius:6)
             notice.identifier = NSUserInterfaceItemIdentifier("inbox_paused_notice")
@@ -449,20 +454,25 @@ extension Companion: NSMenuDelegate {
         let sectionTitle = orderedListeners.isEmpty ? "LISTENING SESSIONS" : "LISTENING SESSIONS · \(orderedListeners.count)"
         agentHeader.addSubview(textLabel(sectionTitle,NSRect(x:16,y:3,width:344,height:16),size:10,weight:.semibold,color:CitoPalette.secondaryText))
         _ = host(agentHeader,id:"listening_sessions_header")
-        let scrollThreshold = myRemoteCollapsed && availableCollapsed ? 5 : 3
-        let activeScroll = orderedListeners.count > scrollThreshold ? makeMenuScroll(height: CitoMetrics.sessionViewportHeight) : nil
+        let rowHeight = CitoMetrics.sessionCardHeight + CitoMetrics.sessionRowGap
+        let lowerSectionExpanded = (showAvailable && !availableCollapsed) || (!myRemote.isEmpty && !myRemoteCollapsed)
+        let viewportHeight = lowerSectionExpanded ? 3 * rowHeight : CitoMetrics.sessionViewportHeight
+        let rowLayouts = orderedListeners.map { listener in
+            (listener: listener, stripHeight: expandedSessionActions.contains(listener.scoped_id) ? CitoMetrics.sessionActionsHeight : 0)
+        }
+        let activeHeight = rowLayouts.reduce(CGFloat(0)) { $0 + rowHeight + $1.stripHeight }
+        let activeScroll = activeHeight > viewportHeight ? makeMenuScroll(height: viewportHeight) : nil
         let activeWidth = activeScroll?.contentSize.width ?? CitoMetrics.menuWidth
-        for listener in orderedListeners {
+        for (listener, stripHeight) in rowLayouts {
             let id = listener.scoped_id
             let authority = targetHub.isEmpty ? hubs.first { $0.name == listener.hub } : targetHubObj
             let pinned = listener.can_pin == true && listener.listen_mode != "auto"
             let pinApplies = listener.can_pin == true && (authority?.auto_listen == true || !pinned)
             let workspaceSupported = authority?.auth_mode == "oidc" && authority?.supports_workspace_scope == true
             let workspace = workspaceSupported && listener.scope == "workspace"
-            let expanded = expandedSessionActions.contains(id)
-            let stripHeight = expanded ? CitoMetrics.sessionActionsHeight : 0
+            let expanded = stripHeight > 0
             let cardHeight = CitoMetrics.sessionCardHeight + stripHeight
-            let row = NSView(frame: NSRect(x: 0, y: 0, width: activeWidth, height: cardHeight + CitoMetrics.sessionRowGap))
+            let row = NSView(frame: NSRect(x: 0, y: 0, width: activeWidth, height: rowHeight + stripHeight))
             let card = roundedView(NSRect(x: CitoMetrics.menuInset, y: CitoMetrics.sessionRowGap / 2,
                 width: activeWidth - 2 * CitoMetrics.menuInset, height: cardHeight), radius: CitoMetrics.cardRadius,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
@@ -492,10 +502,10 @@ extension Companion: NSMenuDelegate {
             layoutBar(in: card, y: stripHeight + 14, height: 22, spacing: 4, trailing: [copy, more])
             let textWidth = copy.frame.minX - 4 - titleX
 
-            let title = listener.use_app_title == true ? map[listener.harness]?.display_name ?? listener.harness : listener.display_title ?? listener.title
+            let title = normalizedSessionTitle(listener.title, displayTitle: listener.display_title,
+                useAppTitle: listener.use_app_title, appName: map[listener.harness]?.display_name ?? listener.harness)
             let cwd = compactHomePath(listener.cwd)
-            let branch = (listener.branch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let branchSuffix = branch.isEmpty || branch == "HEAD" ? "" : " · \(branch)"
+            let branchSuffix = sessionBranchSuffix(listener.branch)
             let about = listener.display_about.flatMap { $0.isEmpty ? nil : $0 }
             let detail = cwd + branchSuffix + (about.map { " — \($0)" } ?? "")
             let tooltip = ([title, listener.cwd, listener.branch, about, listener.display_address] as [String?])
@@ -549,6 +559,12 @@ extension Companion: NSMenuDelegate {
             }
         }
         hostRows(activeRows, in: activeScroll, id: "active_scroll")
+        if activeScroll == nil {
+            // All rows are visible again; a later scroll starts without a stale anchor.
+            let key = "active_scroll:\(targetHub)"
+            menuScrollOffsets.removeValue(forKey: key)
+            menuScrollAnchors.removeValue(forKey: key)
+        }
         if let revealSession, let activeScroll,
            let row = activeRows.first(where: { $0.id == "session:\(revealSession)" })?.view {
             // Restore the existing anchor first, then expose the entire changed row.
@@ -612,9 +628,9 @@ extension Companion: NSMenuDelegate {
                     row.addSubview(copy)
                     let cleanHost = cleanHostDisplay(peer.host_name)
                     let hostText = cleanHost.isEmpty ? peer.host_name : cleanHost
-                    let branch = (peer.branch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let branchSuffix = (!branch.isEmpty && branch != "HEAD") ? " · \(branch)" : ""
-                    let displayTitle = peer.use_app_title == true ? map[peer.harness]?.display_name ?? peer.harness : peer.display_title ?? peer.title
+                    let branchSuffix = sessionBranchSuffix(peer.branch)
+                    let displayTitle = normalizedSessionTitle(peer.title, displayTitle: peer.display_title,
+                        useAppTitle: peer.use_app_title, appName: map[peer.harness]?.display_name ?? peer.harness)
                     let info = textLabel("\(hostText) · \(displayTitle)\(branchSuffix)",
                         NSRect(x: 36, y: 8, width: 0, height: 18), size: 12, weight: .regular, color: .labelColor)
                     info.lineBreakMode = .byTruncatingMiddle
@@ -627,10 +643,7 @@ extension Companion: NSMenuDelegate {
             }
         }
         // Zone 3 — Available sessions on the network selected in the header.
-        let visibleAvailable = hubs.count > 1 && !targetHub.isEmpty
-            ? available.filter { !($0.listening_hubs ?? []).contains(targetHub) }
-            : available
-        if !visibleAvailable.isEmpty || !targetHub.isEmpty {
+        if showAvailable {
             let availHeader = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 26))
             availHeader.addSubview(roundedView(NSRect(x: 12, y: 24, width: 356, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
             let toggleAvailable = MenuControl("AVAILABLE SESSIONS · \(visibleAvailable.count)",
@@ -771,8 +784,7 @@ extension Companion: NSMenuDelegate {
                         let rowHeight = candidateBaseHeight + hintHeight
                         let row = NSView(frame: NSRect(x: 0, y: 0, width: candidateWidth, height: rowHeight))
                         let shortCwd = compactHomePath(c.cwd)
-                        let branch = (c.branch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let branchSuffix = (!branch.isEmpty && branch != "HEAD") ? " · \(branch)" : ""
+                        let branchSuffix = sessionBranchSuffix(c.branch)
                         let candidateTitle = c.generic_title == true || c.title_fallback_hubs?.contains(targetHub) == true ? visual.name : c.title
                         let info = textLabel(candidateTitle, NSRect(x:46,y:rowHeight-21,width:textWidth,height:16),size:12,weight:.medium,color:.labelColor)
                         info.lineBreakMode = .byTruncatingTail
@@ -838,7 +850,7 @@ extension Companion: NSMenuDelegate {
             let dirRow = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 34))
             dirRow.addSubview(roundedView(NSRect(x: 12, y: 32, width: 356, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
             for (mode, x, title, symbol, trailing, tip) in [
-                ("directory", CGFloat(12), "Directory…", "magnifyingglass", "\(directoryOnlineCount) online", "Search Network Directory (⌘K)"),
+                ("directory", CGFloat(12), "Directory…", "magnifyingglass", "\(networkOnlineCount) online", "Search Network Directory (⌘K)"),
                 ("activity", CGFloat(194), "Activity…", unreadCount > 0 ? "bell.badge.fill" : "clock.arrow.circlepath",
                  unreadCount > 0 ? "\(unreadCount) unread" : "History", "Open Activity Stream")
             ] {
@@ -866,7 +878,7 @@ extension Companion: NSMenuDelegate {
             _ = host(dirRow, id: "directory_row")
         }
         let footer = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 36))
-        if !orderedListeners.isEmpty {
+        if !orderedListeners.isEmpty || targetHubObj?.auto_listen == true {
             let stopAll = MenuControl("Stop All", frame: NSRect(x: 12, y: 6, width: MenuControl.intrinsicWidth("Stop All",leadingSymbol:"stop.fill"), height: 24), leadingSymbol: "stop.fill")
             stopAll.identifier = NSUserInterfaceItemIdentifier("stop_all")
             stopAll.reservedTitles = [("Stop All", "stop.fill"), ("Stopping…", nil)]

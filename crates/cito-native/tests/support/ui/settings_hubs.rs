@@ -986,8 +986,17 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     assert_eq!(s.directory("directory_empty_state")["hidden"], false);
     assert!(!s.directory("dir_empty_open_apps").is_null());
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
-    let s = inspect(&f, p);
-    assert!(!s.directory("directory_reset_filters").is_null());
+    assert!(inspect(&f, p)
+        .directory("directory_reset_filters")
+        .is_null());
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"matched_count":0,"online_count":0}),
+    );
+    assert!(!inspect(&f, p)
+        .directory("directory_reset_filters")
+        .is_null());
     control(&f, p, "directory_reset_filters");
     wait(|| {
         f.frames(p)
@@ -995,6 +1004,11 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
             .any(|v| v["op"] == "query_directory" && v["query"] == "")
     });
     control(&f, p, "dir_mode:activity");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[],"activity_filter":"me","activity_has_any":false,"activity_total":0,"activity_unread_count":0}),
+    );
     assert!(!inspect(&f, p)
         .directory("act_empty_open_channels")
         .is_null());
@@ -1004,7 +1018,7 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
         json!({"op":"directory","peers":[peer("one")],"activity":[{"hub":"personal","signal_id":"read","listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Sender","target_harness":"human","target_title":"Me","target_scoped_id":"personal:me","message":"Done","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}]}),
     );
     control(&f, p, "act_filter:unread");
-    assert!(!inspect(&f, p).directory("act_empty_show_all").is_null());
+    assert!(inspect(&f, p).directory("act_empty_show_all").is_null());
     // An unread-only total counts only unread rows and can be zero despite read history.
     send_fixture(
         &f,
@@ -1464,6 +1478,41 @@ fn same_name_hub_url_save_restores_human_channels_subscription() {
         before + 1,
         "switching to Human Channels after a same-name Hub URL save must re-subscribe"
     );
+}
+
+#[test]
+fn same_login_oidc_subject_change_refreshes_only_the_current_channel_subscription() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["hubs"][1]["auth_mode"] = json!("oidc");
+    cfg["hubs"][1]["principal_id"] = json!("oidc:https://id.example.com|subject-one");
+    open_settings(&f, p, &cfg, "channels");
+    control(&f, p, "channel_hub_selector:work");
+    inspect(&f, p);
+    let subscriptions = |hub: &str| {
+        f.frames_for(p, "open_settings")
+            .filter(|frame| frame["hub"] == hub)
+            .count()
+    };
+    let personal = subscriptions("personal");
+    assert_eq!(subscriptions("work"), 1);
+
+    cfg["hubs"][1]["principal_id"] = json!("oidc:https://id.example.com|subject-two");
+    for _ in 0..2 {
+        f.send(
+            p,
+            json!({"op":"settings","hub":"work","settings":cfg.clone()}),
+        );
+        let settings = inspect(&f, p);
+        assert_eq!(settings["settings_channel_hub"], "work");
+        assert_eq!(
+            settings.settings("inbox_control_title")["text"],
+            "Inbox · @alice"
+        );
+        assert_eq!(subscriptions("work"), 2);
+        assert_eq!(subscriptions("personal"), personal);
+    }
 }
 
 #[test]

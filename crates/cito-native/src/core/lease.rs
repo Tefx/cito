@@ -138,7 +138,10 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
             id.as_str()
         } else {
             attachment["host_id"] = json!(host);
-            display
+            channel["host_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .unwrap_or(id)
         };
         let key = (location, identity);
         let rank = |a: &Value| (a["is_local"] == true, a["availability"] == "ACTIVE");
@@ -183,7 +186,10 @@ mod tests {
             "hub:messenger":{"host_id":"hub","display_name":"Messenger","state":"ACTIVE"}
         }});
         let projected = attachments(&reg, "local", 100001);
-        assert_eq!(projected.len(), 3);
+        assert_eq!(projected.len(), 4);
+        assert!(projected.iter().any(|a| a["host_id"] == "remote"
+            && a["display_name"] == "Laptop"
+            && a["availability"] == "DISCONNECTED_RETAINED"));
         reg["channels"]["hub:alternate"] = reg["channels"]["hub:messenger"].clone();
         assert_eq!(
             attachments(&reg, "local", 100001)
@@ -192,10 +198,7 @@ mod tests {
                 .count(),
             2
         );
-        let laptop = projected
-            .iter()
-            .find(|a| a["display_name"] == "Laptop")
-            .unwrap();
+        let laptop = projected.iter().find(|a| a["is_local"] == true).unwrap();
         assert_eq!(laptop["host_id"], "local");
         assert_eq!(laptop["availability"], "ACTIVE");
         reg["channels"]["expired:human"]["updated_at_ms"] = json!(0);
@@ -212,7 +215,7 @@ mod tests {
         assert_eq!(reg["device_generation_fences"]["expired:human"], 9);
         assert_eq!(reg["human_control_revision"], 4);
         assert_eq!(reg["scope"], "self");
-        assert_eq!(attachments(&reg, "local", 2000001).len(), 3);
+        assert_eq!(attachments(&reg, "local", 2000001).len(), 4);
     }
     #[test]
     fn exact_hub_clock_boundaries_and_stale_summary() {

@@ -25,10 +25,10 @@ print(json.dumps({'port':s.server_address[1]}),flush=True);s.serve_forever()
         "#!/bin/sh\nprintf '%s' \"$1\" > \"$HOME/callback-url\"\n",
     );
     let daemon = f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
-    let port = f.port;
+    let daemon_port = f.port;
     let login = std::thread::spawn(move || {
         http(
-            port,
+            daemon_port,
             "/ui",
             Some(&json!({"op":"hub_action","action":"login","hub":"work"})),
         )
@@ -44,7 +44,7 @@ print(json.dumps({'port':s.server_address[1]}),flush=True);s.serve_forever()
     let callback = url::Url::parse(&callback).unwrap();
     // Creating or editing a different Hub must leave the default Hub's callback live.
     for action in [
-        json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":"local://"}),
+        json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":format!("http://127.0.0.1:{}",port())}),
         json!({"op":"setup_save_hub","edit":true,"name":"personal","autoListen":false}),
     ] {
         let result = f.action(action);
@@ -91,8 +91,7 @@ fn config_lock_symlink_to_live_daemon_owner_is_rejected() {
     let lock = f.config.with_file_name("config.json.lock");
     assert!(!lock.exists());
     std::os::unix::fs::symlink(&owner, &lock).unwrap();
-    let save =
-        json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":"local://"});
+    let save = json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":format!("http://127.0.0.1:{}",port())});
     let rejected = f.action(save.clone());
     assert_eq!(rejected.0, 400, "{rejected:?}");
     assert!(rejected.1["error"]
@@ -104,8 +103,8 @@ fn config_lock_symlink_to_live_daemon_owner_is_rejected() {
     assert_eq!(fs::read(&owner).unwrap(), owner_before);
     assert!(!f.exited(daemon));
     fs::remove_file(lock).unwrap();
-    f.action_ok(save);
-    assert_eq!(read_json(&f.config)["hubs"]["personal"]["url"], "local://");
+    f.action_ok(save.clone());
+    assert_eq!(read_json(&f.config)["hubs"]["personal"]["url"], save["url"]);
 }
 
 #[test]
@@ -491,7 +490,8 @@ fn live_user_reload_and_auth_mode_canonicalization_survive_restart() {
     config["hubs"]["local"]["enabled"] = json!(false);
     fs::write(&f.config, config.to_string()).unwrap();
     f.action(json!({"op":"get_snapshot"}));
-    config["hubs"]["local"]["url"] = json!("http://127.0.0.1:0");
+    // Use a valid remote endpoint so reload reaches the binding fence.
+    config["hubs"]["local"]["url"] = json!(format!("http://127.0.0.1:{}", port()));
     config["hubs"]["local"]["enabled"] = json!(true);
     fs::write(&f.config, config.to_string()).unwrap();
     f.action(json!({"op":"get_snapshot"}));
@@ -514,12 +514,14 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         assert_eq!(v["error"], "INVALID_INPUT: Invalid hub invite");
         assert_eq!(fs::read(&f.config).unwrap(), before);
     }
-    f.action_ok(json!({"op":"paste_hub_invite","invite":"{\"name\":\"work\",\"url\":\"local://\",\"authMode\":\"none\"}"}));
+    let work = json!({"name":"work","url":format!("http://127.0.0.1:{}",port()),"authMode":"none"});
+    f.action_ok(json!({"op":"paste_hub_invite","invite":work.to_string()}));
     f.action_ok(json!({"op":"set_auto_listen","hub":"local","enabled":false}));
-    f.action_ok(json!({"op":"setup_save_hub","name":"other","name_explicit":true,"url":"local://","auth_mode":"none"}));
+    f.action_ok(json!({"op":"setup_save_hub","name":"other","name_explicit":true,"url":"local://","auth_mode":"oidc"}));
     let config: Value = read_json(&f.config);
     assert_eq!(config["hubs"]["local"]["autoListen"], false);
-    assert_eq!(config["hubs"]["other"]["url"], "local://");
+    assert_eq!(config["hubs"]["local"]["authMode"], "none");
+    assert!(config["hubs"].get("other").is_none());
     for (name,invite) in [
         ("remote",format!("http://127.0.0.1:{}",port())),
         ("joined",format!("cito setup --hub joined --url http://127.0.0.1:{} --auth token --token fixture-token --default",port())),
@@ -540,7 +542,10 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
             .clone()
     };
     assert_eq!(joined()["connected"], false);
-    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"json","name":"json","url":"local://","auth_mode":"none"}));
+    let remote = Fixture::new(json!({}));
+    let (_, remote_port) = remote.hub();
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"json","name":"json","url":format!("http://127.0.0.1:{remote_port}"),"auth_mode":"none"}));
+    wait(|| joined()["connected"] == true);
     let recovered = joined();
     assert_eq!(recovered["connected"], true);
     assert!(recovered["error"].is_null());
@@ -808,36 +813,36 @@ fn removing_or_disabling_default_hubs_persists_a_restartable_fallback() {
         (
             "defaultHub",
             "setup_remove_hub",
-            json!({"personal":{"url":"local://","enabled":false},"shared":{"url":"local://"}}),
+            json!({"personal":{"url":"http://127.0.0.1:3","enabled":false},"shared":{"url":"local://"}}),
             "shared",
         ),
         (
             "default_hub",
             "setup_remove_hub",
-            json!({"local":{"url":"local://","enabled":false},"shared":{"url":"local://","enabled":true},"zeta":{"url":"local://"}}),
+            json!({"local":{"url":"local://","enabled":false},"shared":{"url":"http://127.0.0.1:2","enabled":true},"zeta":{"url":"http://127.0.0.1:3"}}),
             "shared",
         ),
         (
             "defaultHub",
             "setup_remove_hub",
-            json!({"local":{"url":"local://","disabled":true},"shared":{"url":"local://"}}),
+            json!({"local":{"url":"local://","disabled":true},"shared":{"url":"http://127.0.0.1:2"}}),
             "shared",
         ),
         (
             "default_hub",
             "setup_toggle_hub",
-            json!({"local":{"url":"local://"},"shared":{"url":"local://"}}),
+            json!({"local":{"url":"local://"},"shared":{"url":"http://127.0.0.1:2"}}),
             "local",
         ),
         (
             "defaultHub",
             "hub_action",
-            json!({"local":{"url":"local://","enabled":false},"shared":{"url":"local://","enabled":true},"zeta":{"url":"local://"}}),
+            json!({"local":{"url":"local://","enabled":false},"shared":{"url":"http://127.0.0.1:2","enabled":true},"zeta":{"url":"http://127.0.0.1:3"}}),
             "shared",
         ),
     ] {
         let mut initial = json!({"hubs":remaining});
-        initial["hubs"]["work"] = json!({"url":"local://"});
+        initial["hubs"]["work"] = json!({"url":"http://127.0.0.1:1"});
         initial[key] = json!("work");
         fs::write(&f.config, initial.to_string()).unwrap();
         let daemon = f.daemon(&[]);
@@ -861,7 +866,7 @@ fn removing_or_disabling_default_hubs_persists_a_restartable_fallback() {
         let (ok, out, err) = f.command(NATIVE, &["setup", "--status", "--json"], "");
         assert!(ok, "{err}");
         let inspection: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(inspection["defaultHub"], expected);
+        assert_eq!(inspection["default_hub"], expected);
         assert!(inspection["hubs"].get(expected).is_some());
         let (ok, out, err) = f.command(NATIVE, &["find", "--user", "absent", "--json"], "");
         assert!(ok, "{err}");
@@ -932,7 +937,7 @@ fn peer_mutations_return_committed_receipts_only_after_success() {
 fn cli_removal_purges_only_removed_hub_across_reload_and_restart() {
     let _lock = serial();
     let f = Fixture::new(
-        json!({"default_hub":"local","hubs":{"local":{"url":"local://","enabled":false},"work":{"url":"local://","enabled":false}}}),
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://","enabled":false},"work":{"url":"http://127.0.0.1:1","enabled":false}}}),
     );
     let daemon = f.daemon(&[]);
     let db = f.db("state.sqlite");
@@ -1017,12 +1022,112 @@ fn cli_removal_purges_only_removed_hub_across_reload_and_restart() {
 }
 
 #[test]
+fn setting_remote_default_preserves_embedded_alias_and_activity() {
+    let _lock = serial();
+    let f = Fixture::new(json!({
+        "default_hub":"work",
+        "hubs":{
+            "work":{"url":format!("http://127.0.0.1:{}", port())},
+            "personal":{"url":"local"}
+        }
+    }));
+    let meta = f.provider("delivered");
+    f.daemon(&[]);
+    let listener = || {
+        f.rows("SELECT listener_id, status FROM local_listeners WHERE hub='personal' AND harness='human'")
+    };
+    let active = listener();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["status"], "ACTIVE");
+    let message = "Keep this Activity message";
+    f.tool(
+        "cito_send",
+        json!({"hub":"personal","to":"@self","message":message}),
+        meta,
+    );
+    let activity =
+        || f.action_ok(json!({"op":"query_directory","hub":"personal","mode":"activity"}));
+    let visible = |view: &Value| {
+        view["activity"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["message"] == message))
+    };
+    wait(|| visible(&activity()));
+
+    let set_default = json!({"op":"setup_set_default_hub","hub":"work"});
+    f.action_ok(set_default.clone());
+    let saved = read_json(&f.config);
+    assert_eq!(saved["default_hub"], "work");
+    assert!(saved["hubs"].get("local").is_none(), "{saved}");
+    assert_eq!(
+        saved["hubs"]["personal"],
+        json!({"url":"local://","authMode":"none"})
+    );
+    assert_eq!(listener(), active);
+    assert!(visible(&activity()));
+
+    let mut malformed = saved;
+    malformed["hubs"]["local"] = json!({"url":false});
+    let raw = malformed.to_string();
+    fs::write(&f.config, &raw).unwrap();
+    let (status, rejected) = f.action(set_default);
+    assert_eq!(status, 400, "{rejected}");
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Hub URL must be a string"),
+        "{rejected}"
+    );
+    assert_eq!(fs::read_to_string(&f.config).unwrap(), raw);
+    assert_eq!(listener(), active);
+}
+
+#[test]
+fn shadowed_default_alias_agrees_across_cli_and_config_writes() {
+    let _lock = serial();
+    let initial = json!({
+        "default_hub":"local", "defaultHub":"personal",
+        "hubs":{"local":{"url":"local://"},"personal":{"url":"local://"}}
+    });
+    let f = Fixture::new(initial.clone());
+    for (args, key) in [
+        (&["setup", "--status", "--json"][..], "default_hub"),
+        (&["status", "--json"][..], "hub"),
+    ] {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(ok, "{args:?}: {out}\n{err}");
+        let value: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value[key], "local", "{value}");
+    }
+    assert_eq!(read_json(&f.config), initial);
+    f.action_ok(json!({"op":"setup_reorder_hub","hub":"local","direction":"up"}));
+    let saved: Value = read_json(&f.config);
+    assert_eq!(saved["default_hub"], "local");
+    assert!(saved.get("defaultHub").is_none());
+    assert!(saved["hubs"].get("personal").is_none());
+    for invalid in [json!("missing"), json!(false)] {
+        let mut raw = initial.clone();
+        raw["defaultHub"] = invalid;
+        fs::write(&f.config, raw.to_string()).unwrap();
+        let (ok, out, err) = f.command(NATIVE, &["status", "--json"], "");
+        assert!(!ok && err.contains("Invalid defaultHub"), "{out}\n{err}");
+        let (ok, out, err) = f.command(NATIVE, &["setup", "--status", "--json"], "");
+        let inspection: Value = serde_json::from_str(&out).unwrap();
+        assert!(
+            !ok && inspection["error"] == "Invalid defaultHub",
+            "{out}\n{err}"
+        );
+    }
+}
+
+#[test]
 fn dual_default_hub_aliases_allow_cli_removal_and_restart() {
     let _lock = serial();
     let f = Fixture::new(json!({
         "defaultHub":"work",
         "default_hub":"work",
-        "hubs":{"local":{"url":"local://"},"work":{"url":"local://"}}
+        "hubs":{"local":{"url":"local://"},"work":{"url":"http://127.0.0.1:1"}}
     }));
     let (ok, out, err) = f.command(
         NATIVE,
@@ -1037,7 +1142,7 @@ fn dual_default_hub_aliases_allow_cli_removal_and_restart() {
     let (ok, out, err) = f.command(NATIVE, &["setup", "--status", "--json"], "");
     assert!(ok, "{out}\n{err}");
     let inspection: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(inspection["defaultHub"], "local");
+    assert_eq!(inspection["default_hub"], "local");
     assert_eq!(inspection["hubs"]["local"]["url"], "local://");
     let daemon = f.daemon(&[]);
     let (status, snapshot) = f.action(json!({"op":"get_snapshot"}));
@@ -1054,17 +1159,20 @@ fn dual_default_hub_aliases_allow_cli_removal_and_restart() {
 fn reloading_disabled_defaults_selects_enabled_hubs_unless_overridden() {
     let _lock = serial();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{"work":{"url":"local://"}}}));
+    let meta = f.provider("delivered");
+    let remote = Fixture::new(json!({}));
+    let (_, remote_port) = remote.hub();
     let daemon = f.daemon(&[]);
     assert_eq!(f.snapshot()["hub"], "work");
     for (key, hubs, expected) in [
         (
             "default_hub",
-            json!({"work":{"url":"local://","enabled":false},"local":{"url":"local://"},"alpha":{"url":"local://"}}),
+            json!({"work":{"url":"http://127.0.0.1:1","enabled":false},"local":{"url":"local://"},"alpha":{"url":"http://127.0.0.1:3"}}),
             "local",
         ),
         (
             "defaultHub",
-            json!({"work":{"url":"local://","disabled":true},"local":{"url":"local://","enabled":false},"shared":{"url":"local://"},"zeta":{"url":"local://"}}),
+            json!({"work":{"url":"http://127.0.0.1:1","disabled":true},"local":{"url":"local://","enabled":false},"shared":{"url":format!("http://127.0.0.1:{remote_port}")},"zeta":{"url":"http://127.0.0.1:3"}}),
             "shared",
         ),
     ] {
@@ -1092,6 +1200,26 @@ fn reloading_disabled_defaults_selects_enabled_hubs_unless_overridden() {
     f.stop(daemon);
     let overridden = f.daemon(&[("CITO_HUB", "work")]);
     assert_eq!(f.snapshot()["hub"], "work");
+    let id = "c_0123456789abcdef";
+    rpc(
+        remote_port,
+        "kv_create",
+        json!({"key":id,"data":{"listener_id":id,"public_id":"bob-0123456789abcdef","principal_id":"none#bob","owner_user":"bob","harness":"agent","session_id":"remote","scope":"workspace","state":"ACTIVE","binding_generation":1}}),
+    );
+    let found = f.tool(
+        "cito_find",
+        json!({"query":"hub:shared","harness":"agent"}),
+        json!({}),
+    );
+    assert_eq!(found["listeners"][0]["listener_id"], id);
+    let inbox = f.tool("cito_inbox", json!({}), meta);
+    assert_eq!(inbox["signals"], json!([]));
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":format!("shared:{id}"),"message":"Scoped message"}),
+        json!({}),
+    );
+    assert!(sent["signal_id"].as_str().unwrap().starts_with("shared:"));
     f.stop(overridden);
 }
 #[test]
@@ -1101,7 +1229,7 @@ fn disabled_hub_alias_reenable_paths_activate_slots_across_restart() {
     for op in ["setup_toggle_hub", "hub_action", "cli"] {
         let initial = json!({"defaultHub":"local","hubs":{
             "local":{"url":"local://","disabled":true},
-            "work":{"url":"local://","enabled":true,"disabled":true}
+            "work":{"url":"http://127.0.0.1:1","enabled":true,"disabled":true}
         }});
         fs::write(&f.config, initial.to_string()).unwrap();
         let daemon = f.daemon(&[]);
@@ -1182,7 +1310,7 @@ fn disabled_hub_alias_saves_preserve_effective_enablement() {
         (json!({"enabled":false,"disabled":false}), false),
         (json!({"enabled":true,"disabled":false}), true),
     ] {
-        action["url"] = json!("local://");
+        action["url"] = json!("http://127.0.0.1:1");
         action["op"] = json!("setup_save_hub");
         action["name"] = json!("work");
         action["name_explicit"] = json!(true);
@@ -1267,7 +1395,7 @@ fn hub_saves_reject_invalid_candidates_without_poisoning_daemon() {
         json!({"authMode":"oidc","issuer":"https://id.example.com","clientId":"client","redirectPort":65536}),
     ];
     for fields in &invalid {
-        let mut action = json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":"local://","auth_mode":"none","set_default":true});
+        let mut action = json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":"http://127.0.0.1:1","auth_mode":"none","set_default":true});
         action
             .as_object_mut()
             .unwrap()
@@ -1295,7 +1423,7 @@ fn hub_saves_reject_invalid_candidates_without_poisoning_daemon() {
         json!("a".repeat(64)),
     ] {
         let (status, response) = f.action(
-            json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":"local://","auth_mode":"none","user":user}),
+            json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":"http://127.0.0.1:1","auth_mode":"none","user":user}),
         );
         assert_eq!(status, 200, "{response}");
         let config: Value = read_json(&f.config);
@@ -1308,7 +1436,7 @@ fn hub_saves_reject_invalid_candidates_without_poisoning_daemon() {
         json!({"authMode":"oidc","oidcIssuer":"https://id.example.com","oidcClientId":"client","oidcScopes":["openid"]}),
     ] {
         let mut cfg = fields.clone();
-        cfg["url"] = json!("local://");
+        cfg["url"] = json!("http://127.0.0.1:1");
         cfg["enabled"] = json!(false);
         let (status, response) = f
             .action(json!({"op":"setup_save_hub","name":"work","name_explicit":true,"config":cfg}));

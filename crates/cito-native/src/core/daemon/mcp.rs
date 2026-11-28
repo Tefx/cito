@@ -1,6 +1,6 @@
 use super::{
     projection::{directory_identity, wire_status},
-    shutdown_requested, DaemonService, HubAccess,
+    shutdown_requested, DaemonService, HubAccess, HubWorker,
 };
 use crate::core::{
     identity::{hash, iso, listener_id, local_host_name, normalize_slug, sanitize_message, string},
@@ -86,7 +86,7 @@ impl Detaches {
         id: &str,
         reason: &str,
     ) -> Result<bool, String> {
-        let active = s.retire_local_locked(hub, id, reason, None, None)?;
+        let active = s.retire_local_locked(hub, id, reason, None)?;
         if s.slots.contains_key(hub) {
             self.0.insert(hub.into());
         }
@@ -141,11 +141,6 @@ pub(super) enum ToolCall {
     Rename {
         caller: Value,
         title: String,
-    },
-    Switch {
-        from: String,
-        to: String,
-        row: Value,
     },
     Unlisten {
         hubs: Vec<String>,
@@ -217,7 +212,6 @@ impl ToolCall {
                 &snapshot.host_id,
                 action,
             ),
-            Self::Switch { from, to, row } => snapshot.switch_binding(from, to, row),
             Self::Unlisten {
                 hubs,
                 caller,
@@ -282,7 +276,6 @@ impl ToolCall {
             }
             Self::Listen { hub, .. } | Self::HubControl { hub, .. } => hub == name,
             Self::Rename { .. } => true,
-            Self::Switch { from, to, .. } => from == name || to == name,
             Self::Send { hub, args, caller } => {
                 if name == "local" && implicit_send(args, caller.as_ref()) {
                     return true;
@@ -441,10 +434,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             if action["op"] == "set_auto_listen" && action["enabled"] == true {
                 s.auto_listen()?;
             }
-            if matches!(
-                string(action, "op"),
-                "setup_disconnect_all" | "setup_uninstall_all"
-            ) {
+            if action["op"] == "setup_disconnect_all" {
                 Ok(())
             } else {
                 s.reload_slots()
@@ -686,7 +676,7 @@ pub(super) fn tools_list() -> Value {
      {"name":"cito_status","description":"Use cito_status to check this session's Cito control plane registration, address, connected hubs, and unread signal count.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"}}}},
      {"name":"cito_listen","description":"Use cito_listen to register this session as a peer node on the Cito control plane so it can receive wake signals.","inputSchema":{"type":"object","properties":{"about":{"type":"string","minLength":1,"maxLength":500},"title":{"type":"string","minLength":1,"maxLength":128},"tag":{"type":"string","maxLength":64},"hub":{"type":"string"},"scope":{"type":"string","enum":["self","workspace"]}},"required":["about"]}},
      {"name":"cito_unlisten","description":"Use cito_unlisten to stop this peer node from receiving wake signals on one or all Cito control plane hubs.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"}}}},
-     {"name":"cito_find","description":"Use cito_find to discover a peer node on the Cito control plane and get its address for cito_send.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"},"query":{"type":"string","maxLength":200},"user":{"type":"string","maxLength":64},"host":{"type":"string","maxLength":128},"harness":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,31}$"},"repo":{"type":"string","maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":50}}}},
+     {"name":"cito_find","description":"Use cito_find to discover peer nodes across Hubs and get their addresses for cito_send. Use hub:<name> in the query to search one Hub.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"},"query":{"type":"string","maxLength":200},"user":{"type":"string","maxLength":64},"host":{"type":"string","maxLength":128},"harness":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,31}$"},"repo":{"type":"string","maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":50}}}},
      {"name":"cito_send","description":"Use cito_send to deliver a wake signal of 1..65,536 Unicode code points to a peer node on the Cito control plane. Prefer external channels for long debates or large artifacts.","inputSchema":{"type":"object","properties":{"to":{"type":"string","pattern":"^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,31}:)?(?:c_(?:[a-f0-9]{16}|[a-z2-7]{12})|[a-z0-9]+(?:-[a-z0-9]+)*-(?:[a-f0-9]{16}|[a-z2-7]{12})|@[a-zA-Z0-9._-]{1,64}|[a-zA-Z0-9._-]{1,64}(?:/[a-z0-9][a-z0-9_-]{0,31})?#[a-z0-9]{1,16})$"},"message":{"type":"string","minLength":1,"maxLength":65536},"hub":{"type":"string"},"in_reply_to":{"type":"string","minLength":1,"maxLength":161},"idempotency_key":{"type":"string","minLength":1,"maxLength":128}},"required":["to","message"]}},
      {"name":"cito_inbox","description":"Use cito_inbox to read and acknowledge pending wake signals for this peer node on the Cito control plane. Delivered wake cards are already auto-acknowledged.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"},"ack_all":{"type":"boolean"},"ack_ids":{"type":"array","maxItems":1000,"items":{"type":"string","minLength":1,"maxLength":161}},"limit":{"type":"integer","minimum":1,"maximum":1000}}}}
     ]});
@@ -1032,35 +1022,19 @@ impl HubAccess {
         id: &str,
         reason: &str,
     ) -> Result<bool, String> {
-        self.retire_binding(
-            hub,
-            id,
-            reason,
-            self.slots.get(hub).map(|slot| slot.closed.as_ref()),
-            None,
-        )
-    }
-    pub(super) fn retire_binding(
-        &self,
-        hub: &str,
-        id: &str,
-        reason: &str,
-        replaced: Option<&std::sync::atomic::AtomicBool>,
-        expected: Option<&Value>,
-    ) -> Result<bool, String> {
         let lock = self.state.registration_lock(hub)?;
-        let guard = self
-            .slots
-            .get(hub)
+        let client = self.slots.get(hub);
+        let guard = client
             .filter(|s| !s.closed.load(Ordering::Acquire))
             .map(|_| {
                 lock.lock()
                     .map_err(|_| "STATE_ERROR: Registration lock poisoned")
             })
             .transpose()?;
-        let active = self.retire_local_locked(hub, id, reason, replaced, expected)?;
+        let active =
+            self.retire_local_locked(hub, id, reason, client.map(|slot| slot.closed.as_ref()))?;
         drop(guard);
-        if let Some(client) = self.slots.get(hub) {
+        if let Some(client) = client {
             if client.closed.load(Ordering::Acquire) {
                 return Err("DETACH_PENDING: Hub changed before detach".into());
             }
@@ -1074,7 +1048,6 @@ impl HubAccess {
         id: &str,
         reason: &str,
         replaced: Option<&std::sync::atomic::AtomicBool>,
-        expected: Option<&Value>,
     ) -> Result<bool, String> {
         let client = self.slots.get(hub);
         let row = self.state.listener(hub, id)?;
@@ -1103,9 +1076,6 @@ impl HubAccess {
         let active = row.as_ref().is_some_and(|row| row["status"] == "ACTIVE");
         self.state.db.transaction(|c| {
             if replaced.is_some_and(|closed| closed.load(Ordering::Acquire)) { return Err(STALE_HUB.into()); }
-            if let Some(old)=expected {
-                if c.query("SELECT 1 FROM local_listeners WHERE hub=? AND listener_id=? AND binding_generation=? AND owner_token=? AND status='ACTIVE'",&[json!(hub),json!(id),old["binding_generation"].clone(),old["owner_token"].clone()])?.is_empty(){return Err("STALE_GENERATION: Source binding changed before retirement".into());}
-            }
             c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
             if row.is_some() {
                 c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='unlistened',dispatcher_token=NULL WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL AND state IN ('RECEIVED','DISPATCHING')", &[json!(hub),json!(id)])?;
@@ -1163,13 +1133,22 @@ impl HubAccess {
         let hub_rank = |name: &str| ranks.get(name).copied().unwrap_or(usize::MAX);
         let default_priority = |name: &str| ui_filters.is_none() && name != self.config.default_hub;
         let query = string(args, "query").to_lowercase();
+        let hub_filters: Vec<_> = query
+            .split_whitespace()
+            .filter_map(|token| token.strip_prefix("hub:").filter(|hub| !hub.is_empty()))
+            .collect();
         let mut groups = BTreeMap::new();
         let mut warnings = Vec::new();
         let mut snapshots = thread::scope(|scope| {
             let workers: Vec<_> = self
                 .slots
                 .iter()
-                .filter(|(name, _)| !args["hub"].is_string() || *name == &hub)
+                .filter(|(name, _)| {
+                    (!args["hub"].is_string() || *name == &hub)
+                        && hub_filters
+                            .iter()
+                            .all(|filter| name.eq_ignore_ascii_case(filter))
+                })
                 .map(|(name, slot)| {
                     let worker = scope.spawn(move || self.directory_flights.refresh(slot));
                     (name.clone(), slot.clone(), worker)
@@ -1188,14 +1167,14 @@ impl HubAccess {
                 })
                 .collect::<Vec<_>>()
         });
-        // MCP deduplication keeps the first row, so apply the same Hub priority
-        // before grouping as after it.
+        // Hub priority breaks ties between rows with the same lease availability.
         snapshots.sort_by_key(|(name, _, _)| (default_priority(name), hub_rank(name)));
         for (name, slot, snapshot) in snapshots {
             match snapshot {
                 Ok(directory) => {
                     let peers = super::projection::address_peers(&self.state, &slot);
                     let sample = super::projection::HubSample::capture(&slot, directory);
+                    let hub_name = name.to_ascii_lowercase();
                     for row in &sample.directory {
                         let availability = crate::core::lease::evaluate_node_lease(row, now_ms());
                         if !matches!(availability, "ACTIVE" | "DISCONNECTED_RETAINED")
@@ -1288,6 +1267,7 @@ impl HubAccess {
                             string(row, "owner_user"),
                             &legacy_host,
                             &attachment_names,
+                            &hub_name,
                             string(row, "harness"),
                             string(row, "public_id"),
                             &scoped_id,
@@ -1313,6 +1293,10 @@ impl HubAccess {
                                 token.strip_prefix("host:").filter(|s| !s.is_empty())
                             {
                                 host_matches(host)
+                            } else if let Some(hub) =
+                                token.strip_prefix("hub:").filter(|s| !s.is_empty())
+                            {
+                                hub_name == hub
                             } else if let Some(harness) =
                                 token.strip_prefix("is:").filter(|s| !s.is_empty())
                             {
@@ -1345,12 +1329,38 @@ impl HubAccess {
                                 ));
                             }
                         } else {
-                            let (_, hubs, online) = groups
-                                .entry((String::new(), string(row, "listener_id").into()))
-                                .or_insert_with(|| (dto, Vec::new(), false));
-                            *online |= availability == "ACTIVE";
-                            if hubs.last() != Some(&name) {
-                                hubs.push(name.clone());
+                            let active = availability == "ACTIVE";
+                            let route = json!({
+                                "hub":name,
+                                "display_address":if name == self.config.default_hub {
+                                    format!("{name}:{display_address}")
+                                } else {
+                                    display_address
+                                },
+                                "scoped_id":format!("{name}:{}", string(row, "public_id")),
+                                "availability":availability
+                            });
+                            use std::collections::btree_map::Entry;
+                            match groups.entry((String::new(), string(row, "listener_id").into())) {
+                                Entry::Vacant(entry) => {
+                                    entry.insert((dto, vec![route], active));
+                                }
+                                Entry::Occupied(mut entry) => {
+                                    let (primary, routes, online) = entry.get_mut();
+                                    if active && !*online {
+                                        *primary = dto;
+                                        *online = true;
+                                    }
+                                    if let Some(last) =
+                                        routes.last_mut().filter(|last| last["hub"] == name)
+                                    {
+                                        if active {
+                                            *last = route;
+                                        }
+                                    } else {
+                                        routes.push(route);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1361,11 +1371,14 @@ impl HubAccess {
         let online_count = groups.values().filter(|(_, _, online)| *online).count();
         let mut rows: Vec<_> = groups
             .into_values()
-            .map(|(mut row, hubs, _)| {
+            .map(|(mut row, mut routes, _)| {
                 if ui_filters.is_none() {
                     if args["hub"].is_null() {
-                        row["hubs"] = json!(hubs);
+                        row["hubs"] =
+                            json!(routes.iter().map(|route| &route["hub"]).collect::<Vec<_>>());
                     }
+                    routes.sort_by_key(|route| route["availability"] != "ACTIVE");
+                    row["addresses"] = json!(routes);
                     if let Some(fields) = row.as_object_mut() {
                         fields.retain(|key, _| {
                             !key.starts_with("can_") && key != "human_can_set_scope"
@@ -1406,8 +1419,12 @@ impl DaemonService {
             .as_str()
             .unwrap_or(&self.config.default_hub)
             .to_string();
-        if name != "cito_unlisten" {
-            self.slot(&hub)?;
+        match name {
+            "cito_unlisten" | "cito_send" => {}
+            "cito_find" | "cito_inbox" if args["hub"].is_null() => {}
+            _ => {
+                self.slot(&hub)?;
+            }
         }
         match name {
             "cito_listen" => {
@@ -1887,23 +1904,57 @@ impl HubAccess {
                 && slot.connection_status() == "connected"
         });
         // The logical route, not the eventual local target, owns a fallback retry.
-        // Reuse the sender/key scope with the requested hub in place of the target.
-        let fallback_key = if implicit_default && requested_key.is_some() {
-            Some(dedup_id(self.slot(hub)?, hub))
-        } else {
-            None
-        };
+        // Use the endpoint, not the editable Hub alias, as the logical target.
+        let route_slot = (implicit_default && requested_key.is_some())
+            .then(|| self.slot(hub))
+            .transpose()?;
+        let fallback_key = route_slot.map(|slot| dedup_id(slot, string(&slot.config, "url")));
         let legacy_principals = std::cell::OnceCell::new();
         let local_reservation = |db: &crate::core::database::Connection, now| {
-            let Some(key) = &fallback_key else {
+            let Some((slot, key)) = route_slot.zip(fallback_key.as_ref()) else {
                 return Ok(None);
             };
-            let mut old = db
-                .query(
+            let lookup = |key: &str| {
+                db.query(
                     "SELECT * FROM local_sent_idempotency WHERE fallback_key=? AND expires_at_ms>?",
                     &[json!(key), json!(now)],
-                )?
-                .pop();
+                )
+                .map(|mut rows| rows.pop())
+            };
+            let mut old = lookup(key)?;
+            if old.is_none() {
+                old = lookup(&dedup_id(slot, hub))?;
+            }
+            let slot_url = string(&slot.config, "url");
+            if old.is_none() && slot_url != "local://" {
+                let canonical_slot_url = crate::plugins::validate_nats_url(slot_url)
+                    .unwrap_or_else(|_| slot_url.to_owned());
+                let principal = string(&slot.identity, "principal_id");
+                let aliases = db.query(
+                    "SELECT alias, route_url FROM local_hub_aliases WHERE hub_url <> 'local://' AND route_url <> '' ORDER BY alias",
+                    &[],
+                )?;
+                for row in aliases {
+                    let route = string(&row, "route_url");
+                    // Saved URLs can differ from the endpoint that owned the reservation.
+                    if crate::plugins::validate_nats_url(route).ok().as_deref()
+                        != Some(canonical_slot_url.as_str())
+                    {
+                        continue;
+                    }
+                    let alias = string(&row, "alias");
+                    old = lookup(&dedup_id(slot, alias))?;
+                    if old.is_none() {
+                        old = lookup(&scoped_key(principal, route, alias))?;
+                        if old.is_none() {
+                            old = lookup(&scoped_key(principal, route, route))?;
+                        }
+                    }
+                    if old.is_some() {
+                        break;
+                    }
+                }
+            }
             if old.is_none() {
                 db.query_while(
                     "SELECT * FROM local_sent_idempotency WHERE hub='local' AND fallback_key IS NULL AND expires_at_ms>?",
@@ -1933,7 +1984,8 @@ impl HubAccess {
             }
             Ok::<_, String>(old)
         };
-        let fallback_dedup = |physical: String| hash(&json!([fallback_key, physical]).to_string());
+        let fallback_dedup =
+            |route: &str, physical: String| hash(&json!([route, physical]).to_string());
         let prepare = |hub: &str, error: Option<&str>, reservation: Option<&Value>| {
             self.prepare_send(hub, to, reply_hub, caller.as_ref(), error, reservation)
         };
@@ -1958,10 +2010,9 @@ impl HubAccess {
             let slot = self.slot(hub)?;
             let origin = fallback_key.as_ref().filter(|_| fallback_error.is_some());
             let physical = dedup_id(slot, string(&prepared.0, "listener_id"));
-            let dedup = if origin.is_some() {
-                fallback_dedup(physical)
-            } else {
-                physical
+            let dedup = match origin {
+                Some(route) => fallback_dedup(route, physical),
+                None => physical,
             };
             self.state.db.transaction(|c| {
                 let now = now_ms();
@@ -2002,8 +2053,10 @@ impl HubAccess {
             prepared
         } else if local_slot.is_some_and(|slot| {
             reservation["fallback_key"].is_null()
-                || fallback_dedup(dedup_id(slot, string(&reservation, "to_listener_id")))
-                    == reservation["dedup_id"]
+                || fallback_dedup(
+                    string(&reservation, "fallback_key"),
+                    dedup_id(slot, string(&reservation, "to_listener_id")),
+                ) == reservation["dedup_id"]
         }) {
             prepare(hub, None, Some(&reservation))?
         } else {
@@ -2258,9 +2311,9 @@ impl DaemonService {
             }) {
                 continue;
             }
-            let worker_key = format!("acks:{hub}");
+            let worker_key = (hub.clone(), HubWorker::Acks);
             if self
-                .receivers
+                .workers
                 .get(&worker_key)
                 .is_some_and(|w| !w.is_finished())
             {
@@ -2319,7 +2372,7 @@ impl DaemonService {
                     }
                 }
             };
-            self.receivers.insert(worker_key, thread::spawn(flush));
+            self.workers.insert(worker_key, thread::spawn(flush));
         }
     }
 }

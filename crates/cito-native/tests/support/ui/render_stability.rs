@@ -64,6 +64,52 @@ fn v45_directory_rebuilds_menu_only_for_visible_counters_or_scope_changes() {
 }
 
 #[test]
+fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
+    use super::lazy_rendering::render_state;
+
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state_with_settings(settings());
+    frame["settings"]["settings_hub"] = json!("personal");
+    f.send(p, frame.clone());
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:channels");
+    control(&f, p, "open_directory");
+    let before = inspect(&f, p);
+    let renders = render_state(&f, p);
+    for (hub, detail) in [
+        ("work", "Work inventory unavailable"),
+        ("personal", "Personal inventory unavailable"),
+    ] {
+        frame["settings"]["settings_hub"] = json!(hub);
+        frame["settings"]["channels"][0]["id"] = json!(format!("channel-{hub}"));
+        frame["settings"]["channel_inventory_error"] = json!(detail);
+        f.send(p, frame.clone());
+        let current = inspect(&f, p);
+        assert_eq!(current["rebuilds"], before["rebuilds"]);
+        assert_eq!(
+            render_state(&f, p)["directory_reloads"],
+            renders["directory_reloads"]
+        );
+    }
+    let personal = inspect(&f, p);
+    assert!(personal
+        .settings("settings_channel:channel-personal")
+        .is_object());
+    assert_eq!(
+        personal.settings("channel_inventory_error")["text"],
+        "Personal inventory unavailable"
+    );
+    control(&f, p, "channel_hub_selector:work");
+    let work = inspect(&f, p);
+    assert!(work.settings("settings_channel:channel-work").is_object());
+    assert_eq!(
+        work.settings("channel_inventory_error")["text"],
+        "Work inventory unavailable"
+    );
+}
+
+#[test]
 fn state_replaces_collections_and_updates_scalars() {
     use super::lazy_rendering::render_state;
 
@@ -452,9 +498,9 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     f.send(p, state());
     control(&f, p, "open_activity");
     let item = json!({"hub":"personal","signal_id":"stable","listener_id":"agent","from_user":"bob","from_host_name":"laptop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true});
-    let mut frame = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","warnings":[]});
+    let mut frame = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture","warnings":[]});
     send_fixture(&f, p, frame.clone());
-    control(&f, p, "copy_activity_msg:stable");
+    control(&f, p, "copy_activity_msg:personal:stable");
     control(&f, p, "activity_clear");
     f.send(
         p,
@@ -474,17 +520,17 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
         true
     );
     assert_eq!(
-        after.directory("copy_activity_msg:stable")["text"],
+        after.directory("copy_activity_msg:personal:stable")["text"],
         "✓ Copied"
     );
     assert!(
-        after["activity_copy_remaining"]["personal|stable"]
+        after["activity_copy_remaining"]["personal:stable"]
             .as_f64()
             .unwrap()
             > 0.0
     );
     // Switching away forces a peer cell to replace the activity row before it returns.
-    control(&f, p, "copy_activity_msg:stable");
+    control(&f, p, "copy_activity_msg:personal:stable");
     control(&f, p, "dir_mode:directory");
     send_fixture(
         &f,
@@ -496,7 +542,7 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     send_fixture(&f, p, frame);
     let copied = inspect(&f, p);
     assert_eq!(
-        copied.directory("copy_activity_msg:stable")["text"],
+        copied.directory("copy_activity_msg:personal:stable")["text"],
         "✓ Copied"
     );
     let remaining = copied["directory_copy_remaining"]["personal:replacement"]

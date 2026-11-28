@@ -739,7 +739,7 @@ fn setup_receipts_wait_for_post_mutation_inspections() {
             wait(|| inspections() > before);
             let snapshot = f.snapshot();
             // This unrelated correlated frame is an ordered mailbox barrier.
-            f.action_ok(json!({"op":"set_user","user":"alice","request_id":marker}));
+            f.action_ok(json!({"op":"open_menu","request_id":marker}));
             wait(|| frames().iter().any(|frame| frame["request_id"] == marker));
             let premature = frames()
                 .into_iter()
@@ -1724,6 +1724,46 @@ fn lifecycle_setup_repairs_shims_disconnects_listeners_and_keeps_daemon_ui_alive
     assert!(!f.exited(daemon));
     assert!(cito_native::support::alive(ui_pid));
 }
+#[test]
+fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
+    let _lock = serial();
+    let legacy = json!({"defaultHub":"work","hostHub":{"enabled":false,"port":4291},"defaultScope":"self",
+        "hubs":{"work":{"natsUrl":"https://work.example.com","defaultScope":"workspace"},
+                "personal":{"url":"local://"}}});
+    let f = Fixture::new(legacy.clone());
+    let assert_canonical = |value: &Value| {
+        assert_eq!(value["default_hub"], "work");
+        assert_eq!(value["host_hub"], legacy["hostHub"]);
+        assert_eq!(
+            value["hubs"]["work"]["url"],
+            legacy["hubs"]["work"]["natsUrl"]
+        );
+        for key in ["defaultHub", "hostHub", "defaultScope"] {
+            assert!(value.get(key).is_none(), "{value}");
+        }
+        for profile in value["hubs"].as_object().unwrap().values() {
+            assert!(profile.get("natsUrl").is_none(), "{profile}");
+            assert!(profile.get("defaultScope").is_none(), "{profile}");
+        }
+    };
+    let (ok, out, err) = f.command(NATIVE, &["setup", "--status", "--json"], "");
+    assert!(ok, "{out} {err}");
+    assert_canonical(&serde_json::from_str(&out).unwrap());
+    assert_eq!(read_json(&f.config), legacy);
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--disable-hub", "personal", "--json"],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["default_hub"], "work");
+    assert!(result.get("defaultHub").is_none());
+    let saved: Value = read_json(&f.config);
+    assert_canonical(&saved);
+    assert_eq!(saved["hubs"]["personal"]["enabled"], false);
+}
+
 #[test]
 fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
     let _lock = serial();

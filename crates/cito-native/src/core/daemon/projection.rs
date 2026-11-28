@@ -227,6 +227,7 @@ impl DaemonService {
             "error":self.last_hub_errors.get(name).map(|(error,_)|error)});
         let projection = if let Some((slot, sample)) = live {
             hub["user"] = slot.identity["owner_user"].clone();
+            hub["principal_id"] = slot.identity["principal_id"].clone();
             hub["capabilities"] = sample.capabilities.clone();
             let record = sample.directory.iter().find(|row| {
                 row["harness"] == "human"
@@ -626,6 +627,36 @@ impl DaemonService {
         self.snapshot_from(&self.hub_samples(), true)
     }
 
+    pub(super) fn project_activity(
+        &self,
+        frame: &mut Value,
+        addresses: &HashMap<&str, Vec<Value>>,
+    ) -> Result<(), String> {
+        let page = self.state.query_activity(
+            &self.activity_filter,
+            &self.activity_hub,
+            &self.activity_query,
+        )?;
+        let (total, unread) = if self.activity_filter == "all"
+            && self.activity_hub.is_empty()
+            && self.activity_query.trim().is_empty()
+        {
+            (page.total, page.unread)
+        } else {
+            self.state.activity_counts()?
+        };
+        frame["activity"] = json!(self.activity_dto(page.rows, addresses));
+        frame["activity_total"] = json!(page.total);
+        frame["activity_unread_count"] = json!(page.unread);
+        frame["activity_has_any"] = json!(total > 0);
+        frame["activity_hub"] = json!(self.activity_hub);
+        frame["activity_filter"] = json!(self.activity_filter);
+        frame["activity_query"] = json!(self.activity_query);
+        frame["activity_snapshot"] = json!(page.snapshot);
+        frame["unread_count"] = json!(unread);
+        Ok(())
+    }
+
     pub(super) fn snapshot_from(
         &self,
         samples: &HashMap<&str, HubSample>,
@@ -633,20 +664,10 @@ impl DaemonService {
     ) -> Result<Value, String> {
         let settings =
             self.settings_snapshot(self.selected_settings_hub(), samples, include_channels);
-        let (activity, activity_total, activity_unread) = self
-            .state
-            .query_activity(&self.activity_filter, &self.activity_query)?;
-        let (activity_all_total, unread) =
-            if self.activity_filter == "all" && self.activity_query.trim().is_empty() {
-                (activity_total, activity_unread)
-            } else {
-                self.state.activity_counts()?
-            };
         let addresses = self.sample_addresses(samples);
         let sessions = self.local_sessions(samples, &addresses)?;
         let (available, discovery) =
             self.discovery_rows(&sessions, settings["apps"].as_array().into_iter().flatten())?;
-        let activity = self.activity_dto(activity, &addresses);
         let (remote, online) = self.remote_listeners(samples, &sessions, &addresses);
         let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"tint":p.tint,"tier":p.tier,"order":order,"pid_bound":p.pid_bound,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
         let enabled_hubs: Vec<_> = settings["hubs"]
@@ -655,9 +676,9 @@ impl DaemonService {
             .flatten()
             .filter(|hub| self.slots.contains_key(string(hub, "name")))
             .collect();
-        Ok(
-            json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":available,"discovery":discovery,"my_remote_listeners":remote,"activity":activity,"activity_total":activity_total,"activity_has_any":activity_all_total>0,"activity_unread_count":activity_unread,"activity_filter":self.activity_filter,"activity_query":self.activity_query,"unread_count":unread,"directory_online_count":online,"harnesses":harnesses,"settings":settings}),
-        )
+        let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":available,"discovery":discovery,"my_remote_listeners":remote,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
+        self.project_activity(&mut frame, &addresses)?;
+        Ok(frame)
     }
 
     fn local_sessions(
@@ -760,7 +781,7 @@ impl DaemonService {
         addresses: &HashMap<&str, Vec<Value>>,
     ) -> (Vec<Value>, usize) {
         let mut remote = Vec::new();
-        let mut online = 0;
+        let mut online = HashSet::new();
         let now = now_ms();
         for (hub, slot) in &self.slots {
             let sample = &samples[hub.as_str()];
@@ -769,14 +790,16 @@ impl DaemonService {
                     string(row, "principal_id"),
                     string(&slot.identity, "principal_id"),
                 );
-                if !matches!(
-                    crate::core::lease::evaluate_node_lease(row, now),
-                    "ACTIVE" | "DISCONNECTED_RETAINED"
-                ) || (row["scope"] == "self" && !own)
-                {
+                if row["scope"] == "self" && !own {
                     continue;
                 }
-                online += 1;
+                match crate::core::lease::evaluate_node_lease(row, now) {
+                    "ACTIVE" => {
+                        online.insert(string(row, "listener_id"));
+                    }
+                    "DISCONNECTED_RETAINED" => {}
+                    _ => continue,
+                }
                 if own
                     && !sessions
                         .iter()
@@ -792,7 +815,7 @@ impl DaemonService {
                 }
             }
         }
-        (remote, online)
+        (remote, online.len())
     }
 }
 impl super::HubAccess {
@@ -890,7 +913,7 @@ impl DaemonService {
         self.push_ui_result(None);
     }
 
-    fn ui_revision(&self) -> Result<Value, String> {
+    pub(super) fn ui_revision(&self, settings_hub: Option<&str>) -> Result<Value, String> {
         let changes = self
             .state
             .db
@@ -929,7 +952,7 @@ impl DaemonService {
         inventories.sort_by_key(Value::to_string);
         let (order, _, _) = self.hub_projection_config();
         let mut local_inventories = Vec::new();
-        if let Some(selected) = self.active_settings_hub.as_deref() {
+        if let Some(selected) = settings_hub {
             local_inventories.extend(order.iter().filter_map(|name| {
                 let local = self
                     .slots
@@ -948,26 +971,23 @@ impl DaemonService {
             .iter()
             .map(|(id, entry)| (id, &entry.value))
             .collect();
-        Ok(json!({"inspections": inspections, "state": [
-            self.host_server.as_ref().is_some_and(HubServer::is_running),
-            inventories,
-            local_inventories,
-            order,
-            self.last_hub_errors,
-            self.host_hub_error
-                .as_ref()
-                .map(super::HostHubError::message),
-            changes,
-            external,
-            hubs,
-            self.config.default_hub,
-            self.session_activity
-                .as_ref()
-                .map(|a| a.completion_revision()),
-            self.menu_open,
-            self.directory_open,
-            self.active_settings_hub
-        ]}))
+        Ok(json!({
+            "inspections": inspections,
+            "host_running": self.host_server.as_ref().is_some_and(HubServer::is_running),
+            "inventories": inventories,
+            "local_inventories": local_inventories,
+            "hub_order": order,
+            "hub_errors": self.last_hub_errors,
+            "host_error": self.host_hub_error.as_ref().map(super::HostHubError::message),
+            "db_changes": changes,
+            "db_data_version": external,
+            "hubs": hubs,
+            "default_hub": self.config.default_hub,
+            "activity_revision": self.session_activity.as_ref().map(|a| a.completion_revision()),
+            "menu_open": self.menu_open,
+            "directory_open": self.directory_open,
+            "settings_hub": settings_hub,
+        }))
     }
 
     /// Keep the existing state wire shape while omitting histories and inventories.
@@ -981,6 +1001,8 @@ impl DaemonService {
                 "activity_unread_count",
                 "activity_filter",
                 "activity_query",
+                "activity_hub",
+                "activity_snapshot",
                 "ok",
                 "request_id",
                 "source_op",
@@ -1020,7 +1042,7 @@ impl DaemonService {
         if self.ui.is_none() {
             return;
         }
-        let revision = match self.ui_revision() {
+        let revision = match self.ui_revision(self.active_settings_hub.as_deref()) {
             Ok(revision) => revision,
             Err(_) => return,
         };

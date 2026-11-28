@@ -55,7 +55,21 @@ async function waitForSocket() {
   }
  }
 }
-const server=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;calls.push(JSON.parse(body));if(holdHttp){held.push(res);heldArrival?.();return;}if(stallHttp)return;res.end(JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify({ok:true,listener_id:'  alice-very-long-project-abcdefgh1234  ',scope:'self'})}]}}));});
+const legacyAddress='alice-very-long-project-abcdefgh1234';
+const statusReceipt=registered=>({ok:true,registered,hubs:[{name:'personal',is_default:false},{name:'work',is_default:true}]});
+const rpcReply=payload=>JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify(payload)}]}});
+let defaultRegistered=false;
+const server=createServer(async(req,res)=>{
+ let body='';for await(const chunk of req)body+=chunk;
+ const call=JSON.parse(body);calls.push(call);
+ if(holdHttp){held.push(res);heldArrival?.();return;}
+ if(stallHttp)return;
+ const {name,arguments:args}=call.params;
+ res.end(rpcReply(name==='cito_status' ? statusReceipt(defaultRegistered) : name==='cito_unlisten' ? {ok:true,removed:1} : {
+  ok:true,listener_id:legacyAddress,scope:args.scope??'workspace',
+  display_address:args.about==='Review'?'work:alice/pi#review':undefined,
+ }));
+});
 const originalWatch=fs.watch;
 let muteDirectory=false;
 const watchPaths=new Set();
@@ -209,23 +223,60 @@ try {
  assert.match(found,/2 listeners · 1 online[\s\S]*alice\/agent#review[\s\S]*bob\/agent#test/);
  assert.doesNotMatch(found,/opaque|display_address/);
  const status=renderTool('status',{registered:true,unread_count:2,display_address:'alice/agent#review',hubs:[{name:'work',status:'auth_required'},{name:'cloud',status:'disconnected'}]});
- assert.match(status,/Listening · 2 unread[\s\S]*Warning: work: Sign in required[\s\S]*Warning: cloud: Disconnected/);
+ assert.match(status,/Listening · 2 unread[\s\S]*alice\/agent#review[\s\S]*Warning: work: Sign in required[\s\S]*Warning: cloud: Disconnected/);
+ assert.match(renderTool('status',{registered:true,display_address:null,listener_id:legacyAddress}),/alice-very-long-project-abcdefgh1234/);
+ const inbox={signals:[{signal_id:'sig_1'}],warning:'Hub disconnected'};
+ const renderedInbox=renderTool('inbox',inbox);
+ assert.match(renderedInbox,/1 signals · 0 acknowledged[\s\S]*Warning: Hub disconnected/);
+ assert.equal(renderTool('inbox',{...inbox,replay_gap_detected:true}),renderedInbox);
  assert.equal(toolRenderer('mcp__other__cito_send',()=> 'fallback'),'fallback');
  const narrow=renderer({content:'\u4e2d👩‍💻é'.repeat(8)},{expanded:false,outputPad:4},plain);
  for(let width=1;width<=12;width++)for(const line of narrow.render(width)){const cells=Array.from(line.replaceAll('\u4e2d','XX').replaceAll('👩‍💻','XX').replaceAll('é','e')).length;assert(cells<=width,`width ${width}: ${line}`);}
  let c=0;const theme={fg:(_n,t)=>{c++;return t},bg:(_n,t)=>t,bold:t=>t};const card=renderer({content:[{type:'text',text:'hello café 👩‍💻 é'}]},{expanded:false},theme);assert(card.render(12).some(s=>s.includes('hello')));assert.deepEqual(card.render(0),[]);const before=c;card.invalidate();card.render(10);assert(c>before);
- await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;writeFileSync(join(state,'config.json'),JSON.stringify({daemonPort:1}));process.env.CITO_DAEMON_PORT=' '+port+' ';
- for(const arg of ['on --hub Work Review','team --hub=Work Pair','off --hub Work']) {
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;writeFileSync(join(state,'config.json'),JSON.stringify({daemonPort:1}));process.env.CITO_DAEMON_PORT='\u0085+'+port+'\t ';
+ for(const arg of ['on --hub Work Review','team --hub=Work Pair','only-me --hub Work Private','everyone --hub=Work Shared','off --hub Work']) {
   await command.handler(arg,context);
-  if(arg.startsWith('on')) {
+  if(arg.startsWith('on ')) {
    assert.equal(badges.at(-1),'💬');
    assert.equal((await request({op:'identify'})).badge,'Cito');
+   assert.deepEqual(notices.at(-1),{s:'Cito listening as work:alice/pi#review (workspace)',t:'info'});
+  } else if(arg.startsWith('only-me')) {
+   assert.deepEqual(notices.at(-1),{s:`Cito listening as ${legacyAddress} (self)`,t:'info'});
   }
  }
- assert.deepEqual(calls.map(v=>v.params.arguments),[{about:'Review',scope:'self',hub:'Work'},{about:'Pair',scope:'workspace',hub:'Work'},{hub:'Work'}]);assert(calls.every(v=>v.params._meta.endpoint_pid===process.pid));assert(calls.every(v=>v.params._meta.expected_session_id==='session-a'));
- process.env.CITO_DAEMON_PORT='0';process.env.CITO_CONFIG_PATH='~/bridge-config.json';writeFileSync(join(process.env.HOME,'bridge-config.json'),JSON.stringify({daemonPort:port}));await command.handler('on',context);assert.equal(calls.length,4);assert.equal(calls.at(-1).params.arguments.about,about);
- await command.handler('on --hub INVALID!',context);assert.equal(calls.length,4);assert.equal(notices.at(-1).t,'warning');
+ assert.deepEqual(calls.map(v=>v.params.arguments),[
+  {about:'Review',hub:'Work'}, {about:'Pair',scope:'workspace',hub:'Work'},
+  {about:'Private',scope:'self',hub:'Work'}, {about:'Shared',scope:'workspace',hub:'Work'}, {hub:'Work'},
+ ]);
+ assert(calls.every(v=>v.params._meta.endpoint_pid===process.pid));assert(calls.every(v=>v.params._meta.expected_session_id==='session-a'));
+ // The same aggregate badge may belong to a different Hub, or to both Hubs.
+ const startToggle=calls.length;
+ await request({op:'status',session_id:session,badge:'Cito · Personal (2)'});
+ await command.handler('',context);
+ defaultRegistered=true;
+ await command.handler('',context);
+ assert.deepEqual(calls.slice(startToggle).map(v=>[v.params.name,v.params.arguments]),[
+  ['cito_status',{}],['cito_listen',{hub:'work',about}],
+  ['cito_status',{}],['cito_unlisten',{hub:'work'}],
+ ]);
+ assert.deepEqual(notices.at(-1),{s:'Cito stopped listening on work',t:'info'});
+ assert.equal((await request({op:'identify'})).badge,'Cito · Personal (2)');
+ process.env.CITO_CONFIG_PATH='~/bridge-config.json';
+ writeFileSync(join(process.env.HOME,'bridge-config.json'),JSON.stringify({daemonPort:port}));
+ const beforePortChecks=calls.length;
+ for(const invalid of ['0','-1','1.5','65536','not a port','0x10','1e3','',' \t ','\ufeff'+port]) {
+  process.env.CITO_DAEMON_PORT=invalid;
+  const before=notices.length;
+  await command.handler('on',context);
+  assert.equal(calls.length,beforePortChecks,`Invalid override must not fall back to the saved port: ${JSON.stringify(invalid)}`);
+  assert.deepEqual(notices.slice(before),[{s:'CITO_DAEMON_PORT must be an integer in 1..65535',t:'error'}]);
+ }
+ delete process.env.CITO_DAEMON_PORT;
+ await command.handler('on',context);assert.equal(calls.length,beforePortChecks+1);assert.deepEqual(calls.at(-1).params.arguments,{about});
+ await command.handler('on --hub INVALID!',context);assert.equal(calls.length,beforePortChecks+1);assert.equal(notices.at(-1).t,'warning');
+ assert.match(notices.at(-1).s,/only-me.*everyone/);
  assert.deepEqual(command.getArgumentCompletions('t'),[{value:'team',label:'team'}]);
+ assert.deepEqual(command.getArgumentCompletions('everyone --h'),[{value:'everyone --hub ',label:'--hub <hub>'}]);
  // The daemon sees each mutation only after the prior same-session request settles.
  holdHttp=true;
  const begin=async arg=>{const arrived=new Promise(resolve=>{heldArrival=resolve});const done=command.handler(arg,context);await arrived;return {done,response:held.at(-1)}};
@@ -255,6 +306,18 @@ try {
   const badgeCount=badges.length, noticeCount=notices.length;
   older.response.end(reply);await older.done;await queued;
   assert.equal(calls.length,start+2);assert.equal(badges.length,badgeCount);assert.equal(notices.length,noticeCount);
+ }
+ // A bare toggle must not mutate after a malformed status or after switching sessions.
+ for(const switched of [false,true]) {
+  const start=calls.length, before=notices.length;
+  const check=await begin('');
+  assert.equal(calls.at(-1).params.name,'cito_status');
+  if(switched){session='session-b';await handlers.get('session_tree')({},context);}
+  check.response.end(rpcReply(switched ? statusReceipt(true) : {ok:true,registered:true,hubs:[]}));
+  await check.done;
+  assert.equal(calls.length,start+1);
+  assert.deepEqual(notices.slice(before),switched ? [] : [{s:'Invalid cito_status receipt',t:'error'}]);
+  if(switched){session='session-a';await handlers.get('session_tree')({},context);}
  }
  // Both transitions retain the previous badge when the daemon sends no usable receipt.
  for(const [op,badge] of [['on',undefined],['off','active']]) {
@@ -305,10 +368,15 @@ try {
  assert.equal(calls.length,reloadCallCount,'The new command must wait for the old instance’s in-flight request');
  const reloadReply=JSON.stringify({result:{content:[{type:'text',text:JSON.stringify({ok:true,listener_id:'active',scope:'self'})}]}});
  acrossReload.response.end(reloadReply);await acrossReload.done;
- const off=await offAfterReload;
+ const check=await offAfterReload;
+ assert.equal(calls.at(-1).params.name,'cito_status');
+ const stopArrival=new Promise(resolve=>{heldArrival=resolve});
+ check.response.end(rpcReply(statusReceipt(true)));
+ await stopArrival;
  assert.equal(calls.at(-1).params.name,'cito_unlisten');
- off.response.end(reloadReply);await off.done;
- assert.equal(badges.at(-1),undefined);
+ assert.deepEqual(calls.at(-1).params.arguments,{hub:'work'});
+ held.at(-1).end(rpcReply({ok:true,removed:1}));await check.done;
+ assert.equal(notices.at(-1).s,'Cito stopped listening on work');
  holdHttp=false;
  // U2: recover an unlinked socket only while the package remains configured.
  const home=join(process.env.HOME,'.pi','agent');mkdirSync(home,{recursive:true});

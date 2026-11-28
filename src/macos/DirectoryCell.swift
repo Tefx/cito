@@ -5,7 +5,14 @@ extension RemotePeer {
 }
 
 extension ActivityItem {
-    var copyFeedbackKey: TransientFeedbackStore.Key { .init(.activityCopy, "\(hub)|\(signal_id)") }
+    // Hub names cannot contain colons; the entire suffix is the opaque signal ID.
+    var activityIdentity: String { "\(hub):\(signal_id)" }
+    var copyFeedbackKey: TransientFeedbackStore.Key { .init(.activityCopy, activityIdentity) }
+
+    func senderPrefix(showHub: Bool) -> String {
+        let context = showHub ? [hub, cleanHostDisplay(from_host_name)].filter { !$0.isEmpty }.joined(separator: " · ") + " · " : ""
+        return context + "@\(from_user)" + (display_from_title.map { " (\($0))" } ?? "") + " → "
+    }
 
     var replyTarget: String? {
         guard can_reply == true, let from_scoped_id, !from_scoped_id.isEmpty else { return nil }
@@ -147,7 +154,7 @@ final class DirectoryPeerCellView: NSTableCellView {
         }
     }
 
-    func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], onCopy: @escaping (MenuControl) -> Void, onMessage: (() -> Void)? = nil) {
+    func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], showHub: Bool, onCopy: @escaping (MenuControl) -> Void, onMessage: (() -> Void)? = nil) {
         let samePeer = inspectionId == "dir_peer:\(peer.scoped_id)"
         if !samePeer {
             copyControl.setHovered(false); msgControl.setHovered(false); deleteControl.setHovered(false)
@@ -205,14 +212,14 @@ final class DirectoryPeerCellView: NSTableCellView {
             msgControl.pressed = onMessage == nil ? nil : { [weak self] in self?.messageAction?() }
         }
 
-        let normalizedTitle = peer.use_app_title == true ? visual.name : peer.display_title ?? peer.title
+        let normalizedTitle = normalizedSessionTitle(peer.title, displayTitle: peer.display_title,
+            useAppTitle: peer.use_app_title, appName: visual.name)
         let displayTitle = peer.harness == "human" && peer.custom_title != true ? "@\(peer.user)" + (peer.is_self_principal == true ? " (You)" : "") : normalizedTitle
         line1TitleLabel.stringValue = displayTitle
         line1TitleLabel.frame = NSRect(x: 52, y: 26, width: 0, height: 18)
         line1TitleLabel.identifier = NSUserInterfaceItemIdentifier("dir_title:\(peer.scoped_id)")
 
-        let branch = (peer.branch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let branchSuffix = (!branch.isEmpty && branch != "HEAD") ? " · \(branch)" : ""
+        let branchSuffix = sessionBranchSuffix(peer.branch)
         let cwd = peer.cwd ?? ""
         let shortCwd = compactHomePath(cwd)
         let context = (peer.repo ?? "").isEmpty ? (peer.harness == "human" ? "" : shortCwd) : peer.repo ?? ""
@@ -243,7 +250,8 @@ final class DirectoryPeerCellView: NSTableCellView {
         let hostText = hosts.joined(separator: ", ")
         let displayAbout = peer.display_about
         let attachmentNames = displayAttachments((peer.attachments ?? []).filter { $0.availability == "ACTIVE" }).map { cleanHostDisplay($0.display_name) }
-        let segments = (peer.harness == "human" ? ["Inbox"] + attachmentNames + [displayAbout ?? ""] : [hostText,displayAbout ?? ""]).filter { !$0.isEmpty }
+        let contextHub = showHub ? (peer.hub ?? "") : ""
+        let segments = ([contextHub] + (peer.harness == "human" ? ["Inbox"] + attachmentNames : [hostText]) + [displayAbout ?? ""]).filter { !$0.isEmpty }
         line2MetaLabel.stringValue = (peer.harness != "human" && !segments.isEmpty ? " · " : "") + segments.joined(separator:" · ")
         line2MetaLabel.frame = NSRect(x: 0, y: 7, width: 0, height: 16)
         line2MetaLabel.identifier = NSUserInterfaceItemIdentifier("dir_meta:\(peer.scoped_id)")
@@ -252,7 +260,7 @@ final class DirectoryPeerCellView: NSTableCellView {
         copyControl.layoutContents(); msgControl.layoutContents()
     }
 
-    func configureActivity(with item: ActivityItem, harnesses: [String: HarnessMeta], canDelete: Bool = true, onCopy: @escaping (MenuControl) -> Void, onDelete: @escaping () -> Void, onReply: @escaping () -> Void) {
+    func configureActivity(with item: ActivityItem, harnesses: [String: HarnessMeta], showHub: Bool, canDelete: Bool, onCopy: @escaping (MenuControl) -> Void, onDelete: @escaping () -> Void, onReply: @escaping () -> Void) {
         let sameItem = activityItem?.hub == item.hub && activityItem?.signal_id == item.signal_id
         if !sameItem {
             copyControl.setHovered(false); msgControl.setHovered(false); deleteControl.setHovered(false)
@@ -262,7 +270,8 @@ final class DirectoryPeerCellView: NSTableCellView {
         deleteAction = onDelete
         messageAction = onReply
         activityItem = item
-        inspectionId = "activity_row:\(item.signal_id)"
+        let identity = item.activityIdentity
+        inspectionId = "activity_row:\(identity)"
         let visual = resolveHarnessVisual(item.from_harness ?? item.target_harness, harnesses:harnesses)
         configureBadge(badgeView,icon:badgeIcon,id:item.from_harness ?? item.target_harness,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:6)
         let canReply = item.replyTarget != nil
@@ -275,7 +284,7 @@ final class DirectoryPeerCellView: NSTableCellView {
         deleteControl.isHidden = false
         deleteControl.isEnabled = canDelete
         deleteControl.frame = NSRect(x:0,y:0,width:24,height:22)
-        deleteControl.identifier = NSUserInterfaceItemIdentifier("delete_activity:\(item.signal_id)")
+        deleteControl.identifier = NSUserInterfaceItemIdentifier("delete_activity:\(identity)")
         deleteControl.toolTip = "Delete message"
         if !sameItem || deleteControl.pressed == nil {
             deleteControl.pressed = { [weak self] in self?.deleteAction?() }
@@ -287,7 +296,7 @@ final class DirectoryPeerCellView: NSTableCellView {
         msgControl.label.stringValue = "Reply"
         msgControl.setAccessibilityLabel("Reply")
         msgControl.toolTip = "Reply"
-        msgControl.identifier = NSUserInterfaceItemIdentifier("reply_activity:\(item.signal_id)")
+        msgControl.identifier = NSUserInterfaceItemIdentifier("reply_activity:\(identity)")
         if !sameItem || canReply != (msgControl.pressed != nil) {
             msgControl.pressed = canReply ? { [weak self] in self?.messageAction?() } : nil
         }
@@ -299,34 +308,36 @@ final class DirectoryPeerCellView: NSTableCellView {
         copyControl.label.font = copyFont
         copyControl.showFeedback(key: item.copyFeedbackKey)
         copyControl.toolTip = "Copy message"
-        copyControl.identifier = NSUserInterfaceItemIdentifier("copy_activity_msg:\(item.signal_id)")
+        copyControl.identifier = NSUserInterfaceItemIdentifier("copy_activity_msg:\(identity)")
         if !sameItem || copyControl.pressed == nil {
             copyControl.pressed = { [weak self, weak copyControl] in
                 if let control = copyControl { self?.copyAction?(control) }
             }
         }
         copyControl.applyVisualState()
-        let held = ["stale_generation":"App reloaded","driver_unavailable":"App unavailable",
-            "session_switched":"Conversation changed","unlistened":"Listening paused",
-            "unlistened_before_dispatch":"Listening paused","fenced_before_dispatch":"Connection changed",
-            "sender_ack_timeout":"Awaiting acknowledgment"][item.held_reason ?? ""]
-        let senderTitle = item.display_from_title
-        line1TitleLabel.stringValue = "@\(item.from_user)" + (senderTitle.map { " (\($0))" } ?? "") + " → " + (item.target_harness == "human" ? "You" : item.target_title)
+        let held = item.held_reason.flatMap { reason in
+            reason.isEmpty ? nil : ["stale_generation":"App reloaded","driver_unavailable":"App unavailable",
+                "session_switched":"Conversation changed","unlistened":"Listening paused",
+                "unlistened_before_dispatch":"Listening paused","fenced_before_dispatch":"Connection changed",
+                "sender_ack_timeout":"Awaiting acknowledgment","card_oversize":"Message too large",
+                "authority_mismatch":"Sender authority changed"][reason] ?? "Delivery delayed"
+        }
+        line1TitleLabel.stringValue = item.senderPrefix(showHub: showHub) + (item.target_harness == "human" ? "You" : item.target_title)
         line1TitleLabel.font = .systemFont(ofSize:12.5,weight:item.unread ? .semibold : .medium)
         line1TitleLabel.textColor = item.unread ? .labelColor : CitoPalette.secondaryText
         line1TitleLabel.frame = NSRect(x:52,y:0,width:0,height:18)
         line1TitleLabel.lineBreakMode = .byTruncatingMiddle
         line1TitleLabel.toolTip = line1TitleLabel.stringValue
-        line1TitleLabel.identifier = NSUserInterfaceItemIdentifier("act_title:\(item.signal_id)")
+        line1TitleLabel.identifier = NSUserInterfaceItemIdentifier("act_title:\(identity)")
         let time=relativeTime(item.created_at)
         let timeWidth=ceil(measureTextWidth(time,font:.systemFont(ofSize:10.5)))+4
         line1RepoLabel.isHidden=false; line1RepoLabel.stringValue=time; line1RepoLabel.toolTip=nil
         line1RepoLabel.font = .systemFont(ofSize:10.5); line1RepoLabel.textColor=CitoPalette.secondaryText
         line1RepoLabel.frame=NSRect(x:0,y:0,width:timeWidth,height:18)
-        line1RepoLabel.identifier=NSUserInterfaceItemIdentifier("act_time:\(item.signal_id)")
+        line1RepoLabel.identifier=NSUserInterfaceItemIdentifier("act_time:\(identity)")
         heldBadge?.removeFromSuperview(); heldBadge=nil
         if let reason=held {
-            let badge=makePillBadge("Held: " + reason,id:"act_held:\(item.signal_id)",height:16,font:.systemFont(ofSize:8.5,weight:.medium),textColor:CitoPalette.warningText,fill:CitoPalette.warningSurface,border:CitoPalette.warningBorder,paddingX:5,minWidth:0)
+            let badge=makePillBadge("Held: " + reason,id:"act_held:\(identity)",height:16,font:.systemFont(ofSize:8.5,weight:.medium),textColor:CitoPalette.warningText,fill:CitoPalette.warningSurface,border:CitoPalette.warningBorder,paddingX:5,minWidth:0)
             badge.toolTip="Held: " + reason
             addSubview(badge); heldBadge=badge
         }
@@ -336,6 +347,6 @@ final class DirectoryPeerCellView: NSTableCellView {
         line2MetaLabel.textColor = item.unread ? .labelColor : CitoPalette.secondaryText
         layoutRowContents()
         msgControl.layoutContents(); copyControl.layoutContents()
-        line2MetaLabel.identifier = NSUserInterfaceItemIdentifier("act_msg:\(item.signal_id)")
+        line2MetaLabel.identifier = NSUserInterfaceItemIdentifier("act_msg:\(identity)")
     }
 }

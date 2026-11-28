@@ -1,12 +1,20 @@
 use super::*;
+use crate::core::{
+    auth::HubAuth,
+    hub::{HubServer, TestEngine},
+};
 
 pub(super) struct Fixture {
-    root: std::path::PathBuf,
     pub(super) service: DaemonService,
+    work: HubServer,
+    _work_engine: TestEngine,
+    root: crate::core::hub::TestDirectory,
 }
 impl Fixture {
     pub(super) fn new() -> Result<Self, String> {
-        let root = std::env::temp_dir().join(format!("cito-demand-{}", random_uuid_v4()));
+        let root = crate::core::hub::TestDirectory(
+            std::env::temp_dir().join(format!("cito-demand-{}", random_uuid_v4())),
+        );
         fs::create_dir_all(root.join("home")).map_err(|e| e.to_string())?;
         let script = root.join("provider.py");
         fs::write(&script, r#"import json, pathlib, sys
@@ -73,11 +81,25 @@ print(json.dumps(result))
             user: "alice".into(),
             default_hub: "local".into(),
         };
-        fs::write(&config.config_path,json!({"hubs":{"local":{"url":"local://","autoListen":false},"work":{"url":"local://","autoListen":false}}}).to_string()).map_err(|e|e.to_string())?;
+        let work_engine = TestEngine(HubEngine::open(&root.join("work"))?);
+        let work =
+            work_engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+        fs::write(&config.config_path,json!({"hubs":{"local":{"url":"local://","autoListen":false},"work":{"url":format!("http://{}", work.address),"autoListen":false}}}).to_string()).map_err(|e|e.to_string())?;
         let mut service = DaemonService::open(&config, &plugins)?;
+        if let Some(worker) = service
+            .workers
+            .remove(&("work".into(), HubWorker::AutoHuman))
+        {
+            worker.join().unwrap();
+        }
         service.refresh_initial_setup_until(Instant::now() + Duration::from_secs(3));
         service.local.set_plugin_roots(&[])?;
-        Ok(Self { root, service })
+        Ok(Self {
+            root,
+            service,
+            work,
+            _work_engine: work_engine,
+        })
     }
     fn calls(&self, op: &str) -> Vec<Value> {
         fs::read_to_string(self.root.join("calls.jsonl"))
@@ -102,7 +124,6 @@ impl Drop for Fixture {
             }
         }
         self.service.shutdown();
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -110,10 +131,10 @@ impl Drop for Fixture {
 fn session_actions_validate_selectors_titles_and_retained_sessions() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let mut raw = f.service.raw_config()?;
-    raw["hubs"]["disabled"] = json!({"url":"local://","enabled":false});
+    raw["hubs"]["disabled"] = json!({"url":"https://archive.example.com","enabled":false});
     fs::write(&f.service.config.config_path, raw.to_string()).map_err(|e| e.to_string())?;
     for op in ["unlisten_session", "unlisten_all"] {
-        for hub in [json!(17), json!("missing"), json!("disabled")] {
+        for hub in [json!(17), json!("missing")] {
             assert!(f
                 .service
                 .action(&json!({"op":op,"hub":hub,"harness":"agent","session_id":"initial"}))
@@ -125,6 +146,12 @@ fn session_actions_validate_selectors_titles_and_retained_sessions() -> Result<(
             .action(&json!({"op":op,"harness":"human","session_id":"other"}))
             .is_err());
     }
+    assert!(f.service.action(&json!({"op":"unlisten_session","hub":"disabled","harness":"agent","session_id":"initial"})).unwrap_err().starts_with("INVALID_INPUT:"));
+    assert_eq!(
+        f.service
+            .action(&json!({"op":"unlisten_all","hub":"disabled"}))?["ok"],
+        true
+    );
     for (harness, session) in [("Fixture!", "new"), ("agent", " \t"), ("", "new")] {
         let action = json!({"op":"unlisten_session","harness":harness,"session_id":session});
         assert!(f
@@ -175,12 +202,12 @@ fn session_actions_validate_selectors_titles_and_retained_sessions() -> Result<(
 #[test]
 fn save_hub_honors_outer_default_selection_before_nested_config() -> Result<(), String> {
     let mut f = Fixture::new()?;
-    for (name, outer, nested, expected) in [
-        ("personal", Some(true), false, "personal"),
-        ("cloud", Some(false), true, "personal"),
-        ("shared", None, true, "shared"),
+    for (name, port, outer, nested, expected) in [
+        ("personal", 1, Some(true), false, "personal"),
+        ("cloud", 2, Some(false), true, "personal"),
+        ("shared", 3, None, true, "shared"),
     ] {
-        let mut action = json!({"op":"setup_save_hub","name":name,"name_explicit":true,"config":{"url":"local://","set_default":nested}});
+        let mut action = json!({"op":"setup_save_hub","name":name,"name_explicit":true,"config":{"url":format!("http://127.0.0.1:{port}"),"set_default":nested}});
         if let Some(outer) = outer {
             action["set_default"] = json!(outer);
         }
@@ -194,7 +221,7 @@ fn save_hub_honors_outer_default_selection_before_nested_config() -> Result<(), 
 fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let s = &mut f.service;
-    s.action(&json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":"local://","set_default":true}))?;
+    s.action(&json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":format!("http://{}", f.work.address),"set_default":true}))?;
     let login = |s: &mut DaemonService, hub: &str| {
         s.hub_controls
             .entry(hub.into())
@@ -206,7 +233,7 @@ fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
     let work = login(s, "work");
     s.active_settings_hub = Some("work".into());
     for action in [
-        json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":"local://","user":"bob"}),
+        json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":"http://127.0.0.1:1","user":"bob"}),
         json!({"op":"setup_save_hub","edit":true,"original_name":"","name":"personal","hub":"work","autoListen":false}),
     ] {
         let personal = login(s, "personal");
@@ -401,9 +428,18 @@ fn shared_endpoint_probes_keep_session_results_and_generation_fences() -> Result
     }
     // One PID may expose different sessions across hubs, but registration
     // retires its previous session on the same hub. Keep both groups live.
+    let shared = TestEngine(HubEngine::open(&f.root.join("shared-peer"))?);
+    let closed = TestEngine(HubEngine::open(&f.root.join("closed-peer"))?);
+    let auth = Arc::new(HubAuth::new("none", None, None, None)?);
+    let shared_server = shared.start_server("127.0.0.1", 0, auth.clone())?;
+    let closed_server = closed.start_server("127.0.0.1", 0, auth)?;
     f.service.mutate_config(|raw| {
-        for hub in ["shared-peer", "closed-peer"] {
-            raw["hubs"][hub] = json!({"url":"local://","autoListen":false});
+        for (hub, server) in [
+            ("shared-peer", &shared_server),
+            ("closed-peer", &closed_server),
+        ] {
+            raw["hubs"][hub] =
+                json!({"url":format!("http://{}", server.address),"autoListen":false});
         }
         Ok(())
     })?;
@@ -759,7 +795,7 @@ fn visibility_close_actions_emit_no_full_snapshot() -> Result<(), String> {
 #[test]
 fn receiver_liveness_uses_authority_without_a_poll_worker() -> Result<(), String> {
     let f = Fixture::new()?;
-    assert!(f.service.receivers.is_empty());
+    assert!(f.service.workers.is_empty());
     let row = f
         .service
         .state
@@ -894,7 +930,13 @@ fn closed_settings_poll_gate_preserves_state_changes() -> Result<(), String> {
     assert!(!f.service.should_poll_push_ui());
     f.service.active_settings_hub = Some("local".into());
     f.service.push_ui();
+    assert!(mailbox.next().is_some());
     assert!(f.service.should_poll_push_ui());
+    f.service.active_settings_hub = None;
+    assert!(f.service.should_poll_push_ui());
+    f.service.push_ui();
+    assert!(mailbox.next().is_some());
+    assert!(!f.service.should_poll_push_ui());
     Ok(())
 }
 

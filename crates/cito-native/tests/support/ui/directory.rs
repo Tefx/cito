@@ -18,14 +18,14 @@ fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
         p,
         json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
     );
-    control(&f, p, "reply_activity:one");
+    control(&f, p, "reply_activity:personal:one");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"A draft for Alice"}),
     );
     let draft = inspect(&f, p);
     assert_eq!(draft["composer_target"], "personal:one");
-    control(&f, p, "reply_activity:two");
+    control(&f, p, "reply_activity:personal:two");
     let blocked = inspect(&f, p);
     assert_eq!(blocked["composer_reply_signal_id"], "one");
     assert_eq!(
@@ -34,11 +34,11 @@ fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
     );
     let acks: Vec<_> = f.frames_for(p, "ack_signals").collect();
     assert_eq!(acks.len(), 1);
-    assert_eq!(acks[0]["signal_ids"], json!(["one"]));
+    assert_eq!(acks[0]["signal_id"], "one");
     control(&f, p, "composer_cancel");
-    control(&f, p, "reply_activity:two");
+    control(&f, p, "reply_activity:personal:two");
     assert_eq!(inspect(&f, p)["composer_target"], "personal:two");
-    assert_eq!(latest(&f, p, "ack_signals")["signal_ids"], json!(["two"]));
+    assert_eq!(latest(&f, p, "ack_signals")["signal_id"], "two");
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity_filter":"all","activity_total":1,"activity":[{"hub":"personal","signal_id":"observed","listener_id":"agent","from_user":"bob","from_host_name":"desktop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":false}]}),
+        json!({"op":"directory","peers":[],"activity_filter":"all","activity_snapshot":"1:fixture","activity_total":1,"activity":[{"hub":"personal","signal_id":"observed","listener_id":"agent","from_user":"bob","from_host_name":"desktop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":false}]}),
     );
     control(&f, p, "activity_clear");
     assert!(!inspect(&f, p)
@@ -239,7 +239,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
             assert!(agent.is_null());
         }
     }
-    // A confirmed empty reply owns the result even when state still contains seeds.
+    // A confirmed empty reply owns the result even when state contains listeners.
     send_fixture(
         &f,
         p,
@@ -339,6 +339,12 @@ fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
     assert_eq!(hint["x"], 46);
     control(&f, p, "open_activity");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
+    assert!(inspect(&f, p).directory("act_reset_search").is_null());
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[],"activity_filter":"me","activity_query":"missing","activity_has_any":true,"activity_total":0,"activity_unread_count":0}),
+    );
     assert!(!inspect(&f, p).directory("act_reset_search").is_null());
     control(&f, p, "act_reset_search");
     let s = inspect(&f, p);
@@ -346,7 +352,11 @@ fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
     let query = f.frames_for(p, "query_directory").next_back().unwrap();
     assert_eq!(query["query"], "");
     assert_eq!(query["mode"], "activity");
-    control(&f, p, "act_filter:me");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[],"activity_filter":"me","activity_query":"","activity_has_any":true,"activity_total":0,"activity_unread_count":0}),
+    );
     assert!(!inspect(&f, p).directory("act_empty_show_all").is_null());
     control(&f, p, "act_empty_show_all");
     let s = inspect(&f, p);
@@ -394,13 +404,16 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         assert_eq!(
             s.directory("dir_meta:personal:human")["text"],
             if expected_about.is_empty() {
-                "Inbox · laptop".into()
+                "personal · Inbox · laptop".into()
             } else {
-                format!("Inbox · laptop · {expected_about}")
+                format!("personal · Inbox · laptop · {expected_about}")
             }
         );
         assert_eq!(s.directory("dir_title:personal:agent")["text"], "Fixture");
-        assert_eq!(s.directory("dir_meta:personal:agent")["text"], " · laptop");
+        assert_eq!(
+            s.directory("dir_meta:personal:agent")["text"],
+            " · personal · laptop"
+        );
     }
     let mut frame = state();
     frame["hubs"]
@@ -453,7 +466,7 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
     );
     assert_eq!(
         s.directory("dir_meta:personal:home")["text"],
-        " · laptop, mac-studio"
+        " · personal · laptop, mac-studio"
     );
     assert_eq!(s.directory("dir_repo:personal:home")["text"], " · ~");
     assert!(!s.directory("dir_title:local:home").is_null());
@@ -528,7 +541,7 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
             if about == description_home || about == at_description_home {
                 assert_eq!(
                     inspect(&f, p).directory("dir_meta:personal:home")["tooltip"],
-                    " · laptop, mac-studio"
+                    " · personal · laptop, mac-studio"
                 );
             }
         }
@@ -600,8 +613,8 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         frame["activity"] = json!([{"hub":"personal","signal_id":"legacy-human","listener_id":"target","from_user":"bob","from_host_name":"laptop","from_harness":"human","from_title":title,"target_harness":"fixture","target_title":"Agent","target_scoped_id":"personal:target","message":"Review complete","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":false}]);
         send_companion(&f, p, frame);
         assert_eq!(
-            inspect(&f, p).directory("act_title:legacy-human")["text"],
-            expected
+            inspect(&f, p).directory("act_title:personal:legacy-human")["text"],
+            format!("personal · laptop · {expected}")
         );
     }
 }
@@ -645,14 +658,14 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
     assert_eq!(summary(&inspect(&f, p)), "18 messages · 9 unread");
 
     for id in ["agent-unread", "human-read", "human-unread"] {
-        control(&f, p, &format!("reply_activity:{id}"));
+        control(&f, p, &format!("reply_activity:personal:{id}"));
         assert_eq!(inspect(&f, p)["composer_reply_signal_id"], id);
         control(&f, p, "composer_cancel");
     }
     inspect(&f, p);
     let acks: Vec<_> = f.frames_for(p, "ack_signals").collect();
     assert_eq!(acks.len(), 1);
-    assert_eq!(acks[0]["signal_ids"], json!(["human-unread"]));
+    assert_eq!(acks[0]["signal_id"], "human-unread");
 }
 
 #[test]
@@ -671,27 +684,29 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":activity(["a", "b", "c"]),"activity_filter":"all"}),
+        json!({"op":"directory","peers":[],"activity":activity(["a", "b", "c"]),"activity_filter":"all","activity_snapshot":"3:fixture"}),
     );
     let original = inspect(&f, p);
     assert_eq!(original["directory_selected_index"], 0);
-    assert!(original.directory("delete_activity:a").is_object());
+    assert!(original.directory("delete_activity:personal:a").is_object());
     let request = latest(&f, p, "query_directory");
-    let mut refresh = json!({"op":"directory","peers":[],"activity":activity(["b", "c", "d"]),"activity_filter":"all"});
+    let mut refresh = json!({"op":"directory","peers":[],"activity":activity(["b", "c", "d"]),"activity_filter":"all","activity_snapshot":"4:fixture"});
     for key in ["request_id", "query", "scope", "harness"] {
         refresh[key] = request[key].clone();
     }
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"delete_activity:a","refresh":refresh}),
+        json!({"op":"test_tracked_row_press","id":"delete_activity:personal:a","refresh":refresh}),
     );
     wait(|| f.output(p, true).contains("tracked-row-release"));
     let refreshed = inspect(&f, p);
-    assert!(refreshed.directory("delete_activity:a").is_null());
-    assert!(refreshed.directory("delete_activity:d").is_object());
+    assert!(refreshed.directory("delete_activity:personal:a").is_null());
+    assert!(refreshed
+        .directory("delete_activity:personal:d")
+        .is_object());
     assert!(
         f.output(p, true)
-            .contains("tracked-row-press true false activity_row:b"),
+            .contains("tracked-row-press true false activity_row:personal:b"),
         "{}",
         f.output(p, true)
             .lines()
@@ -709,7 +724,7 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
     );
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"delete_activity:b"}),
+        json!({"op":"test_tracked_row_press","id":"delete_activity:personal:b"}),
     );
     wait(|| f.frames_for(p, "clear_activity_history").count() == 1);
     assert_eq!(latest(&f, p, "clear_activity_history")["signal_id"], "b");
@@ -725,6 +740,8 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     activity[1]["message"] =
         json!("First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line");
     frame["activity"] = activity.clone();
+    frame["activity_filter"] = json!("me");
+    frame["activity_snapshot"] = json!("2:fixture");
     frame["unread_count"] = json!(1);
     f.send(p, frame.clone());
     control(&f, p, "open_activity");
@@ -738,7 +755,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
             .abs()
             < 0.001
     );
-    let collapsed = s.directory("act_msg:personal:sig_unread");
+    let collapsed = s.directory("act_msg:personal:personal:sig_unread");
     assert_eq!(
         collapsed["y"].as_f64().unwrap() + collapsed["height"].as_f64().unwrap(),
         26.0
@@ -751,7 +768,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         s.directory("directory_shortcuts")["text"],
         "↵ Reply    ⎋ Close"
     );
-    let row = s.directory("activity_row:personal:sig_unread");
+    let row = s.directory("activity_row:personal:personal:sig_unread");
     assert_eq!(row["height"], 60);
     let children = nodes(&row["children"]);
     let accent = children
@@ -764,20 +781,23 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     assert_eq!(accent["height"], 44);
     assert!(!children.iter().any(|n| n["id"] == "online_presence_dot"));
     assert_eq!(
-        s.directory("act_time:personal:sig_unread")["text"],
+        s.directory("act_time:personal:personal:sig_unread")["text"],
         "Just now"
     );
-    assert_eq!(s.directory("act_time:personal:sig_unread")["tooltip"], "");
+    assert_eq!(
+        s.directory("act_time:personal:personal:sig_unread")["tooltip"],
+        ""
+    );
     let viewport = s.directory("directory_scroll")["content_width"]
         .as_f64()
         .unwrap();
     assert_eq!(
-        s.directory("act_msg:personal:sig_unread")["width"]
+        s.directory("act_msg:personal:personal:sig_unread")["width"]
             .as_f64()
             .unwrap(),
         viewport - 68.0
     );
-    let delete = s.directory("delete_activity:personal:sig_unread");
+    let delete = s.directory("delete_activity:personal:personal:sig_unread");
     assert_eq!(
         delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap(),
         viewport - 16.0
@@ -785,7 +805,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     assert_eq!(delete["symbol"], "xmark");
     assert_eq!(delete["width"], 24);
     assert_eq!(delete["tooltip"], "Delete message");
-    control(&f, p, "delete_activity:personal:sig_unread");
+    control(&f, p, "delete_activity:personal:personal:sig_unread");
     wait(|| {
         f.frames(p).iter().any(|v| {
             v["op"] == "clear_activity_history"
@@ -803,9 +823,9 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         "Delete must keep normal text editing semantics"
     );
     control(&f, p, "act_filter:all");
-    let short_row = "activity_row:personal:sig_unread";
-    let long_row = "activity_row:personal:sig_read";
-    let long_message = "act_msg:personal:sig_read";
+    let short_row = "activity_row:personal:personal:sig_unread";
+    let long_row = "activity_row:personal:personal:sig_read";
+    let long_message = "act_msg:personal:personal:sig_read";
     let before = inspect(&f, p);
     assert_eq!(before.directory(short_row)["selected"], true);
     assert_eq!(before.directory(long_row)["selected"], false);
@@ -838,7 +858,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         assert_eq!(preview["truncates_last_visible_line"], true);
         assert_eq!(preview["tooltip"], activity[1]["message"]);
     }
-    // Directory has not replied yet. Updating the seed peers must not change Activity selection.
+    // Updating the state listeners must not change Activity selection.
     frame["listeners"] = json!([]);
     f.send(p, frame);
     let seeded = inspect(&f, p);
@@ -852,7 +872,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[peer("one")],"activity":inserted,"activity_filter":"all"}),
+        json!({"op":"directory","peers":[peer("one")],"activity":inserted,"activity_filter":"all","activity_snapshot":"3:fixture"}),
     );
     let refreshed = inspect(&f, p);
     assert_eq!(refreshed["directory_selected_id"], "personal:sig_read");
@@ -860,7 +880,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[peer("one")],"activity":activity,"activity_filter":"all"}),
+        json!({"op":"directory","peers":[peer("one")],"activity":activity,"activity_filter":"all","activity_snapshot":"3:fixture"}),
     );
     assert_eq!(inspect(&f, p)["directory_selected_index"], 1);
     f.send(p, json!({"op":"test_focus_field","id":"directory_table"}));
@@ -878,8 +898,8 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
                 && v["signal_id"] == "personal:sig_read"
         })
     });
-    assert!(s.directory("reply_activity:personal:sig_read")["hidden"] == true);
-    control(&f, p, "reply_activity:personal:sig_read");
+    assert!(s.directory("reply_activity:personal:personal:sig_read")["hidden"] == true);
+    control(&f, p, "reply_activity:personal:personal:sig_read");
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
     assert_eq!(inspect(&f, p)["composer_open"], false);
     f.send(p, json!({"op":"test_directory_key","key":"up"}));
@@ -891,10 +911,26 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     assert_eq!(collapsed.directory(long_row)["height"], 60);
     assert_eq!(collapsed.directory(long_message)["maximum_lines"], 1);
     control(&f, p, "act_filter:unread");
+    let pending = inspect(&f, p);
+    assert!(!pending.directory(long_row).is_null());
+    for id in ["activity_mark_all_read", "activity_clear"] {
+        assert_eq!(pending.directory(id)["enabled"], false, "{id}");
+        control(&f, p, id);
+    }
+    assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
     assert!(inspect(&f, p)
-        .directory("activity_row:personal:sig_read")
+        .directory("activity_clear_confirm_commit")
         .is_null());
-    control(&f, p, "reply_activity:personal:sig_unread");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[peer("one")],"activity":[activity[0]],"activity_filter":"unread","activity_snapshot":"3:fixture","activity_total":1,"activity_unread_count":1}),
+    );
+    let unread = inspect(&f, p);
+    assert!(unread.directory(long_row).is_null());
+    assert_eq!(unread.directory("activity_mark_all_read")["enabled"], true);
+    assert_eq!(unread.directory("activity_clear")["enabled"], true);
+    control(&f, p, "reply_activity:personal:personal:sig_unread");
     let s = inspect(&f, p);
     assert_eq!(s["composer_target"], "personal:one");
     assert_eq!(s["composer_reply_signal_id"], "personal:sig_unread");
@@ -937,9 +973,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         confirmed.directory("directory_summary")["text"],
         "0 messages · 0 unread"
     );
-    assert!(confirmed
-        .directory("activity_row:personal:sig_unread")
-        .is_null());
+    assert!(confirmed.directory(short_row).is_null());
     control(&f, p, "act_filter:all");
     for (reason, label) in [
         ("stale_generation", "App reloaded"),
@@ -949,6 +983,9 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         ("unlistened_before_dispatch", "Listening paused"),
         ("fenced_before_dispatch", "Connection changed"),
         ("sender_ack_timeout", "Awaiting acknowledgment"),
+        ("card_oversize", "Message too large"),
+        ("authority_mismatch", "Sender authority changed"),
+        ("future_reason", "Delivery delayed"),
     ] {
         let mut item = activity[0].clone();
         item["held_reason"] = json!(reason);
@@ -959,11 +996,11 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         );
         let snapshot = inspect(&f, p);
         assert_eq!(
-            snapshot.directory("act_held:personal:sig_unread")["text"],
+            snapshot.directory("act_held:personal:personal:sig_unread")["text"],
             format!("Held: {label}")
         );
         assert_eq!(
-            snapshot.directory("act_held:personal:sig_unread")["hidden"],
+            snapshot.directory("act_held:personal:personal:sig_unread")["hidden"],
             false
         );
     }
@@ -983,7 +1020,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         f.send(p, json!({"op":"test_directory_key","key":"down"}));
     }
     assert_eq!(inspect(&f, p)["directory_selection_visible"], true);
-    control(&f, p, "reply_activity:row-9");
+    control(&f, p, "reply_activity:personal:row-9");
     let reply = inspect(&f, p);
     assert_eq!(reply["composer_open"], true);
     assert_eq!(reply["directory_selected_id"], "row-9");
@@ -1217,6 +1254,8 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         120
     );
     send_fixture(&f, p, json!({"op":"directory","peers":[peer("one")]}));
+    frame["activity_filter"] = json!("me");
+    frame["activity_snapshot"] = json!("12:fixture");
     frame["activity"]=json!((0..12).map(|i|json!({"hub":"personal","signal_id":format!("sig-{i}"),"listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Review","from_scoped_id":"personal:one","target_harness":"human","target_title":"Me","target_scoped_id":"personal:me","message":"Review ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":true})).collect::<Vec<_>>());
     f.send(p, frame.clone());
     control(&f, p, "open_activity");
@@ -1256,7 +1295,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         120,
         "Removing the inserted row restores the same anchor"
     );
-    control(&f, p, "reply_activity:sig-0");
+    control(&f, p, "reply_activity:personal:sig-0");
     assert_eq!(
         inspect(&f, p).directory("directory_scroll")["content_y"],
         0,
@@ -1268,7 +1307,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     );
     control(&f, p, "composer_send");
     control(&f, p, "composer_cancel");
-    control(&f, p, "reply_activity:sig-0");
+    control(&f, p, "reply_activity:personal:sig-0");
     assert!(
         nodes(&inspect(&f, p)["directory_items"])
             .iter()
@@ -1277,7 +1316,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     );
     control(&f, p, "open_settings");
     let request = || {
-        control(&f, p, "delete_activity:sig-0");
+        control(&f, p, "delete_activity:personal:sig-0");
         inspect(&f, p);
         f.frames_for(p, "clear_activity_history")
             .next_back()
@@ -1297,7 +1336,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
 }
 
 #[test]
-fn in_flight_directory_query_filters_cached_rows_until_correlated_reply() {
+fn in_flight_directory_query_keeps_daemon_rows_until_correlated_reply() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     f.send(p, state());
@@ -1312,19 +1351,20 @@ fn in_flight_directory_query_filters_cached_rows_until_correlated_reply() {
         p,
         json!({"op":"directory","peers":[peer("other-owner"), mine, other_app],"matched_count":7,"online_count":7}),
     );
-    assert_eq!(inspect(&f, p)["directory_matched_count"], 7);
+    let initial = inspect(&f, p);
+    assert_eq!(initial["directory_matched_count"], 7);
+    let previous = latest(&f, p, "open_directory");
     control(&f, p, "dir_scope:mine");
-    let scoped = inspect(&f, p);
-    assert_eq!(scoped["directory_matched_count"], 2);
-    assert!(scoped.directory("dir_row:personal:other-owner").is_null());
     control(&f, p, "dir_harness:fixture");
-    let faceted = inspect(&f, p);
-    assert_eq!(faceted["directory_matched_count"], 1);
-    assert_eq!(faceted["directory_selected_id"], "personal:mine");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
+    f.send(p, json!({"op":"directory","request_id":previous["request_id"],"query":"","scope":"all","harness":"all","peers":[],"matched_count":0,"online_count":7}));
     let searching = inspect(&f, p);
-    assert_eq!(searching["directory_matched_count"], 0);
-    assert!(!searching.directory("directory_reset_filters").is_null());
+    assert_eq!(searching["directory_matched_count"], 7);
+    assert_eq!(searching["directory_selected_id"], "personal:other-owner");
+    assert!(!searching
+        .directory("dir_peer:personal:other-owner")
+        .is_null());
+    assert!(searching.directory("directory_reset_filters").is_null());
     let mut result = peer("canonical");
     result["is_self_principal"] = json!(true);
     // The server can match fields omitted from the cached projection.
@@ -1640,7 +1680,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     frame["activity"] = json!(activity);
     frame["unread_count"] = json!(2);
     f.send(p, frame);
-    control(&f, p, "reply_activity:personal:reply_a");
+    control(&f, p, "reply_activity:personal:personal:reply_a");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"Same reply text"}),
@@ -1656,10 +1696,27 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     assert_eq!(replies[0]["to"], "personal:one");
     assert_eq!(replies[0]["hub"], "personal");
     assert_eq!(replies[0]["in_reply_to"], "personal:personal:reply_a");
-    control(&f, p, "reply_activity:personal:reply_b");
-    let s = inspect(&f, p);
-    assert_eq!(s["composer_reply_signal_id"], "personal:reply_b");
-    assert_eq!(s.directory("composer_input")["text"], "Same reply text");
+    control(&f, p, "reply_activity:personal:personal:reply_b");
+    let blocked = inspect(&f, p);
+    assert_eq!(blocked["composer_reply_signal_id"], "personal:reply_a");
+    assert_eq!(
+        blocked.directory("composer_input")["text"],
+        "Same reply text"
+    );
+    assert_eq!(
+        blocked.directory("composer_error")["text"],
+        "Send or press Esc to discard your current draft first."
+    );
+    control(&f, p, "composer_cancel");
+    control(&f, p, "reply_activity:personal:personal:reply_b");
+    f.send(
+        p,
+        json!({"op":"test_composer_input","value":"Same reply text"}),
+    );
+    assert_eq!(
+        inspect(&f, p)["composer_reply_signal_id"],
+        "personal:reply_b"
+    );
     f.send(
         p,
         json!({"op":"composer_result","ok":true,"error":null,"warning":"Message sent. Activity could not refresh.","request_id":replies[0]["request_id"]}),
@@ -1669,7 +1726,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     assert_eq!(s["composer_target"], "personal:one");
     assert_eq!(s["composer_reply_signal_id"], "personal:reply_b");
     assert_eq!(s.directory("composer_input")["text"], "Same reply text");
-    assert_eq!(s.directory("composer_send")["text"], "✓ Sent");
+    assert_eq!(s.directory("composer_send")["text"], "Send ⏎");
     let warning = s.directory("directory_warning_label");
     assert_eq!(warning["hidden"], false);
     assert_eq!(
@@ -2041,7 +2098,14 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     l.pump();
     for op in ["ack_signals", "clear_activity_history"] {
         let request = format!("round4-{op}");
-        let (status, result) = f.action(json!({"op":op,"request_id":request,"ack_all":true}));
+        let action = if op == "clear_activity_history" {
+            let snapshot = f.snapshot()["activity_snapshot"].clone();
+            assert!(snapshot.is_string());
+            json!({"op":op,"request_id":request,"bulk":true,"hub":"","filter":"all","query":"","activity_snapshot":snapshot})
+        } else {
+            json!({"op":op,"request_id":request,"ack_all":true,"hub":"","filter":"all","query":""})
+        };
+        let (status, result) = f.action(action);
         assert_eq!(status, 200, "{result}");
         wait(|| {
             l.pump();
@@ -2072,28 +2136,176 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
     f.send(p, state());
     control(&f, p, "open_activity");
     control(&f, p, "act_filter:all");
-    let activity = ["personal", "work"].map(|hub| json!({"hub":hub,"signal_id":"thread:one","listener_id":"recipient","from_user":"bob","from_host_name":"desktop","from_title":"Build","target_harness":"human","target_title":"You","message":"Build complete","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}));
+    let activity = [("personal", "desktop"), ("work", "laptop")].map(|(hub, host)| json!({"hub":hub,"signal_id":"thread:one","listener_id":"recipient","from_user":"bob","from_host_name":host,"from_title":"Build","target_harness":"human","target_title":"You","message":"Build complete","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}));
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":activity,"activity_filter":"all"}),
+        json!({"op":"directory","hub":"","peers":[],"activity":activity,"activity_hub":"","activity_filter":"all","activity_query":"","activity_snapshot":"2:fixture"}),
     );
+    let initial = inspect(&f, p);
     assert_eq!(
-        inspect(&f, p)["directory_selected_activity"],
+        initial["directory_selected_activity"],
         json!({"hub":"personal","signal_id":"thread:one"})
     );
+    for (hub, host) in [("personal", "desktop"), ("work", "laptop")] {
+        assert!(
+            initial.directory(&format!("act_title:{hub}:thread:one"))["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{hub} · {host} · "))
+        );
+    }
     control(&f, p, "delete_activity:thread:one");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
-    f.send(p, json!({"op":"test_control","id":"activity_row:thread:one","hub":"work","signal_id":"thread:one"}));
+    control(&f, p, "activity_row:work:thread:one");
     assert_eq!(
         inspect(&f, p)["directory_selected_activity"],
         json!({"hub":"work","signal_id":"thread:one"})
     );
-    f.send(p, json!({"op":"test_control","id":"delete_activity:thread:one","hub":"work","signal_id":"thread:one"}));
+    control(&f, p, "delete_activity:work:thread:one");
     let action = latest(&f, p, "clear_activity_history");
     assert_eq!(action["hub"], "work");
     assert_eq!(action["signal_id"], "thread:one");
+    assert_eq!(action["activity_snapshot"], "2:fixture");
+    assert!(action.get("bulk").is_none());
+}
+
+#[test]
+fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut passive = state();
+    passive["hub"] = json!("personal");
+    passive["activity_hub"] = json!("");
+    passive["activity_filter"] = json!("me");
+    passive["activity_query"] = json!("");
+    passive["activity_snapshot"] = json!("1:fixture");
+    passive["activity"] = json!([]);
+    passive["unread_count"] = json!(12);
+    f.send(p, passive.clone());
+    control(&f, p, "open_directory");
+    let initial = inspect(&f, p);
+    assert_eq!(
+        initial["directory_hub_options"],
+        json!(["", "personal", "work"])
+    );
+    assert_eq!(initial.directory("dir_hub_filter")["text"], "All Hubs ⌄");
+    let first = latest(&f, p, "open_directory");
+    assert_eq!(first["hub"], "");
+
+    // A revision-gated state push can have identical summary fields. It must
+    // replace the query that may have captured a retired Hub slot.
+    f.send(p, passive.clone());
+    let requery = latest(&f, p, "query_directory");
+    assert_ne!(requery["request_id"], first["request_id"]);
+    let choose = |value: &str| f.send(p, json!({"op":"test_select_directory_hub","value":value}));
+    choose("work");
+    let work_query = latest(&f, p, "query_directory");
+    assert_eq!(work_query["hub"], "work");
+    let peers: Vec<_> = (0..16)
+        .map(|i| {
+            let mut peer = peer(&format!("node-{i}"));
+            peer["hub"] = json!("work");
+            peer["scoped_id"] = json!(format!("work:node-{i}"));
+            peer["display_address"] = json!(format!(
+                "work:{}",
+                peer["display_address"].as_str().unwrap()
+            ));
+            peer
+        })
+        .collect();
+    // A matching request ID is insufficient if the response echoes the wrong Hub.
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","hub":"","peers":[peer("wrong")]}),
+    );
+    assert_eq!(inspect(&f, p)["directory_matched_count"], 0);
+    send_fixture(&f, p, json!({"op":"directory","hub":"work","peers":peers}));
+    control(&f, p, "dir_peer:work:node-3");
+    f.send(
+        p,
+        json!({"op":"test_scroll","id":"directory_scroll","offset":136}),
+    );
+    assert_eq!(inspect(&f, p)["directory_selected_id"], "work:node-3");
+    assert_eq!(
+        inspect(&f, p).directory("directory_scroll")["content_y"],
+        136
+    );
+
+    control(&f, p, "dir_mode:activity");
+    assert_eq!(latest(&f, p, "query_directory")["hub"], "work");
+    let item = json!({"hub":"work","signal_id":"thread:one","listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Review","target_harness":"human","target_title":"Me","message":"Ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true});
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","hub":"work","peers":peers,"activity_hub":"work","activity_filter":"me","activity_query":"","activity_snapshot":"2:fixture","activity":[item],"activity_total":1,"activity_unread_count":1,"unread_count":12}),
+    );
+    let scoped = inspect(&f, p);
+    assert_eq!(scoped["directory_hub"], "work");
+    assert_eq!(scoped["directory_selected_index"], 0);
+    assert_eq!(
+        scoped.directory("dir_mode:activity")["text"],
+        "Activity · 12"
+    );
+    assert_eq!(
+        scoped.directory("directory_summary")["text"],
+        "1 message · 1 unread"
+    );
+    control(&f, p, "activity_mark_all_read");
+    let ack = latest(&f, p, "ack_signals");
+    assert_eq!(ack["ack_all"], true);
+    assert_eq!(ack["hub"], "work");
+    assert_eq!(ack["filter"], "me");
+    let stale_action = ack["request_id"].clone();
+
+    // While the confirmation tracks, newer state changes both count and
+    // ceiling. The label and eventual action still describe the old projection.
+    control(&f, p, "activity_clear");
+    assert_eq!(
+        inspect(&f, p).directory("activity_clear_confirm_label")["text"],
+        "Clear 1 For Me messages?"
+    );
+    passive["activity_hub"] = json!("work");
+    passive["activity_total"] = json!(2);
+    passive["activity_unread_count"] = json!(0);
+    passive["activity_snapshot"] = json!("3:fixture");
+    passive["activity"] = json!([item]);
+    f.send(p, passive.clone());
+    let tracking = inspect(&f, p);
+    assert_eq!(
+        tracking.directory("directory_summary")["text"],
+        "2 messages · 0 unread"
+    );
+    assert_eq!(
+        tracking.directory("activity_clear_confirm_label")["text"],
+        "Clear 1 For Me messages?"
+    );
+    control(&f, p, "activity_clear_confirm_commit");
+    let cleared = latest(&f, p, "clear_activity_history");
+    assert_eq!(cleared["bulk"], true);
+    assert_eq!(cleared["hub"], "work");
+    assert_eq!(cleared["filter"], "me");
+    assert_eq!(cleared["query"], "");
+    assert_eq!(cleared["activity_snapshot"], "2:fixture");
+
+    control(&f, p, "dir_mode:directory");
+    let restored = inspect(&f, p);
+    assert_eq!(restored["directory_selected_id"], "work:node-3");
+    assert_eq!(restored.directory("directory_scroll")["content_y"], 136);
+    f.send(p, json!({"op":"error","source_op":"ack_signals","request_id":stale_action,"error":"Stale read receipt"}));
+    f.send(p, json!({"op":"error","source_op":"clear_activity_history","request_id":cleared["request_id"],"error":"Stale clear receipt"}));
+    assert_eq!(
+        inspect(&f, p).directory("directory_warning_label")["hidden"],
+        true
+    );
+    passive["hubs"][1]["enabled"] = json!(false);
+    f.send(p, passive);
+    let reset = inspect(&f, p);
+    assert_eq!(reset["directory_hub"], "");
+    assert_eq!(reset.directory("dir_hub_filter")["hidden"], true);
+    assert_eq!(latest(&f, p, "query_directory")["hub"], "");
 }
 
 #[test]
@@ -2134,7 +2346,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     );
     assert_eq!(
         initial.directory("dir_meta:personal:alice-one")["text"],
-        "Inbox · laptop · Schema work"
+        "personal · Inbox · laptop · Schema work"
     );
 
     // 2. Removed external App facet resets to "all".
@@ -2151,7 +2363,10 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     control(&f, p, "msg_dir:personal:alice-two");
     let opened = inspect(&f, p);
     assert_eq!(opened["composer_target"], "personal:alice-two");
-    assert_eq!(opened.directory("composer_target")["text"], "To: @alice");
+    assert_eq!(
+        opened.directory("composer_target")["text"],
+        "To: personal: @alice"
+    );
 
     f.send(p, json!({"op":"test_composer_input","value":"   "}));
     control(&f, p, "composer_send");
@@ -2195,9 +2410,9 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":[item("thread:source", "Hello"), item("sibling", "Other")],"activity_filter":"all","activity_total":2}),
+        json!({"op":"directory","peers":[],"activity":[item("thread:source", "Hello"), item("sibling", "Other")],"activity_filter":"all","activity_snapshot":"2:fixture","activity_total":2}),
     );
-    control(&f, p, "reply_activity:thread:source");
+    control(&f, p, "reply_activity:work:thread:source");
     f.send(p, json!({"op":"test_composer_input","value":"Reply body"}));
     control(&f, p, "composer_send");
     let reply = latest(&f, p, "send_signal");
@@ -2213,26 +2428,26 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     // across passive sibling updates.
     control(&f, p, "activity_clear");
     assert_eq!(
-        inspect(&f, p).directory("delete_activity:thread:source")["enabled"],
+        inspect(&f, p).directory("delete_activity:work:thread:source")["enabled"],
         false
     );
-    control(&f, p, "delete_activity:thread:source");
+    control(&f, p, "delete_activity:work:thread:source");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
     control(&f, p, "activity_clear_confirm_cancel");
     assert_eq!(
-        inspect(&f, p).directory("delete_activity:thread:source")["enabled"],
+        inspect(&f, p).directory("delete_activity:work:thread:source")["enabled"],
         true
     );
 
     let request = latest(&f, p, "query_directory");
-    let mut sibling_update = json!({"op":"directory","peers":[],"activity":[item("thread:source", "Hello"), item("sibling", "Updated sibling")],"activity_filter":"all","activity_total":2});
+    let mut sibling_update = json!({"op":"directory","peers":[],"activity":[item("thread:source", "Hello"), item("sibling", "Updated sibling")],"activity_filter":"all","activity_snapshot":"2:fixture","activity_total":2});
     for key in ["request_id", "query", "scope", "harness"] {
         sibling_update[key] = request[key].clone();
     }
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"delete_activity:thread:source","refresh":sibling_update}),
+        json!({"op":"test_tracked_row_press","id":"delete_activity:work:thread:source","refresh":sibling_update}),
     );
     wait(|| f.frames_for(p, "clear_activity_history").count() == 1);
     assert_eq!(

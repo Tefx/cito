@@ -13,21 +13,31 @@ pub fn parse_cli(
     let mut input = Map::new();
     let mut meta = Map::new();
     let mut positionals = Vec::new();
-    let mut team = false;
+    let mut scope_alias_seen = false;
     let mut i = 0;
     while i < args.len() {
         let raw = &args[i];
         let flag = raw.split('=').next().unwrap_or(raw);
+        let listen_scope_alias = cmd == "listen"
+            && matches!(flag, "--only-me" | "--everyone" | "--self" | "--workspace");
         if raw.contains('=')
-            && matches!(
-                flag,
-                "--team" | "--all" | "--unread" | "--peek" | "--no-ack" | "--ack-all" | "--json"
-            )
+            && (listen_scope_alias
+                || matches!(
+                    flag,
+                    "--team"
+                        | "--all"
+                        | "--unread"
+                        | "--peek"
+                        | "--no-ack"
+                        | "--ack-all"
+                        | "--json"
+                ))
         {
             return Err(format!("{flag} does not accept a value"));
         }
         if let Some(plugin) = plugins.agent_plugins().into_iter().find(|p| {
             p.cli_flag
+                && !listen_scope_alias
                 && !super::plugins::reserved_cli_flag(flag.trim_start_matches('-'))
                 && flag == format!("--{}", p.id)
         }) {
@@ -53,6 +63,9 @@ pub fn parse_cli(
             continue;
         }
         match flag {
+            "--hub" if cmd == "rename" => {
+                return Err("cito rename applies to all Hubs and does not accept --hub".into());
+            }
             "--hub" => {
                 input.insert("hub".into(), json!(read_value(args, &mut i, flag)?));
             }
@@ -72,22 +85,32 @@ pub fn parse_cli(
                     json!(read_value(args, &mut i, flag)?),
                 );
             }
-            "--scope" if matches!(cmd, "listen" | "unlisten" | "inbox") => {
-                let value = read_value(args, &mut i, flag)?;
-                if !matches!(value.as_str(), "self" | "workspace") {
-                    return Err("Invalid --scope".into());
+            "--scope" | "--team" | "--only-me" | "--everyone" | "--self" | "--workspace"
+                if listen_scope_alias
+                    || (matches!(flag, "--scope" | "--team")
+                        && matches!(cmd, "listen" | "unlisten" | "inbox")) =>
+            {
+                let scope = match flag {
+                    "--scope" => {
+                        let value = read_value(args, &mut i, flag)?;
+                        if !matches!(value.as_str(), "self" | "workspace") {
+                            return Err("Invalid --scope: expected self or workspace".into());
+                        }
+                        value
+                    }
+                    "--only-me" | "--self" => "self".into(),
+                    _ => "workspace".into(),
+                };
+                if input
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .is_some_and(|old| old != scope)
+                    && (flag != "--scope" || scope_alias_seen)
+                {
+                    return Err("Conflicting scope flags: choose self or workspace".into());
                 }
-                if team && value == "self" {
-                    return Err("Conflicting --team and --scope self".into());
-                }
-                input.insert("scope".into(), json!(value));
-            }
-            "--team" if matches!(cmd, "listen" | "unlisten" | "inbox") => {
-                if input.get("scope") == Some(&json!("self")) {
-                    return Err("Conflicting --team and --scope self".into());
-                }
-                team = true;
-                input.insert("scope".into(), json!("workspace"));
+                scope_alias_seen |= flag != "--scope";
+                input.insert("scope".into(), json!(scope));
             }
             "--about" if cmd == "inbox" => {
                 input.insert("about".into(), json!(read_value(args, &mut i, flag)?));
@@ -187,13 +210,6 @@ pub fn parse_cli(
     {
         return Err("INVALID_INPUT: Human device commands do not accept session selectors, policy flags or descriptions; use cito inbox".into());
     }
-    // Human inbox policy is scoped to a selected Hub, independently of its visibility.
-    if matches!(cmd, "listen" | "unlisten")
-        && input.contains_key("hub")
-        && input.contains_key("scope")
-    {
-        return Err("INVALID_INPUT: --hub cannot be combined with --scope or --team".into());
-    }
     if cmd == "unlisten" && input.contains_key("scope") {
         return Err("INVALID_INPUT: Use cito inbox for scope policy".into());
     }
@@ -248,8 +264,8 @@ pub fn parse_cli(
     {
         return Err("--all cannot be combined with session selectors".into());
     }
-    if cmd == "status" && (!input.is_empty() || !meta.is_empty()) {
-        return Err("status accepts only --json".into());
+    if cmd == "status" && (input.keys().any(|key| key != "hub") || !meta.is_empty()) {
+        return Err("status accepts only --hub <hub> and --json".into());
     }
     if cmd == "send" && (!input.contains_key("to") || !input.contains_key("message")) {
         return Err("send requires --to and --message".into());
@@ -462,6 +478,38 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
     }
     message
 }
+fn available_on(candidate: &Value, hub: &Value) -> bool {
+    !candidate["listening_hubs"]
+        .as_array()
+        .is_some_and(|hubs| hubs.contains(hub))
+}
+
+fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
+    let hubs = payload["hubs"]
+        .as_array_mut()
+        .ok_or("Invalid status receipt")?;
+    hubs.retain(|row| &row["name"] == hub);
+    if hubs.is_empty() {
+        return Err(format!(
+            "Unknown or disabled Hub: {}",
+            hub.as_str().unwrap_or("")
+        ));
+    }
+    payload["hub"] = hub.clone();
+    if let Some(listeners) = payload["listeners"].as_array_mut() {
+        listeners.retain(|row| &row["hub"] == hub);
+        payload["status"] = json!(if listeners.is_empty() {
+            "idle"
+        } else {
+            "active"
+        });
+    }
+    if let Some(available) = payload["available"].as_array_mut() {
+        available.retain(|row| available_on(row, hub));
+    }
+    Ok(())
+}
+
 pub fn format_status(payload: &Value) -> String {
     use std::fmt::Write;
     let mut text = String::new();
@@ -475,12 +523,17 @@ pub fn format_status(payload: &Value) -> String {
             .unwrap_or_else(|| row["harness"].as_str().unwrap_or("Agent"))
             .to_owned()
     };
-    let _ = writeln!(text, "LISTENING AGENT SESSIONS");
+    let hub_label = payload["hub"]
+        .as_str()
+        .map_or_else(String::new, |hub| format!(" ({hub})"));
+    let _ = writeln!(text, "LISTENING AGENT SESSIONS{hub_label}");
     let mut listeners = payload["listeners"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|r| r["harness"] != "human")
+        .filter(|r| {
+            r["harness"] != "human" && (payload["hub"].is_null() || r["hub"] == payload["hub"])
+        })
         .peekable();
     if listeners.peek().is_none() {
         let _ = writeln!(text, "  (none)");
@@ -494,18 +547,13 @@ pub fn format_status(payload: &Value) -> String {
             row["display_address"].as_str().unwrap_or("")
         );
     }
-    let _ = writeln!(text, "AVAILABLE SESSIONS");
+    let _ = writeln!(text, "AVAILABLE SESSIONS{hub_label}");
     let mut available = payload["available"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|candidate| {
-            !candidate["listening_hubs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|hub| hub == &payload["hub"])
-        })
+        .filter(|candidate| available_on(candidate, &payload["hub"]))
+        .take(8)
         .peekable();
     if available.peek().is_none() {
         let _ = writeln!(text, "  (none)");
@@ -528,10 +576,13 @@ pub fn format_status(payload: &Value) -> String {
         let harness = row["harness"].as_str().unwrap_or("");
         let compact_id;
         let title = if title.is_empty()
+            || crate::core::daemon::companion_projection::available_session_uses_title_fallback(
+                row,
+                user,
+                home_basename,
+            )
             || (row["custom_title"] != true
-                && (super::registration::is_generic_session_label(title, user, home_basename)
-                    || title.eq_ignore_ascii_case(&app)
-                    || title.eq_ignore_ascii_case(harness)))
+                && (title.eq_ignore_ascii_case(&app) || title.eq_ignore_ascii_case(harness)))
         {
             compact_id = row["session_id"]
                 .as_str()
@@ -705,9 +756,6 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
                         }
                     }
                 }
-                if payload["replay_gap_detected"] == true {
-                    output.push_str("Warning: Some earlier signals may be missing\n");
-                }
                 output
             } else if let Some(record) = payload["record"].as_object() {
                 let status = if record.get("human_paused") == Some(&Value::Bool(true)) {
@@ -791,7 +839,11 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
                     action
                 }
             };
-            control_request(config, &action)?
+            let mut payload = control_request(config, &action)?;
+            if let Some(hub) = input.get("hub").filter(|_| cmd == "status") {
+                scope_status(&mut payload, hub)?;
+            }
+            payload
         } else {
             let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":format!("cito_{cmd}"),"arguments":input,"_meta":meta}}).to_string();
             let response = http_post_mcp(config.daemon_port, &body, Duration::from_secs(30))?;
@@ -841,7 +893,11 @@ mod tests {
         let home = super::super::plugins::system_home_dir();
         let output = format_status(&json!({
             "hub":"work", "harnesses":[{"id":"editor","display_name":"Editor"}],
-            "listeners":[{"harness":"human","hub":"work"}],
+            "listeners":[
+                {"harness":"human","hub":"work"},
+                {"harness":"editor","hub":"work","title":"On work","display_address":"work:alice/editor#abcd"},
+                {"harness":"editor","hub":"personal","title":"On personal"}
+            ],
             "available":[
                 {"harness":"editor","title":"Review routing","session_id":"visible-id","cwd":format!("{home}/service"),"listening_hubs":["personal"]},
                 {"harness":"editor","title":"Session","session_id":"baadf00d-cafe-47b1-beca-238e0bd64e9d","cwd":format!("{home}-other/service"),"needs_reload":true},
@@ -851,12 +907,48 @@ mod tests {
         }));
         assert_eq!(
             output,
-            format!("LISTENING AGENT SESSIONS\n  (none)\nAVAILABLE SESSIONS\n  Editor · Review routing · ~/service\n  Editor · baadf00d · {home}-other/service · Reload the app integration to listen\n  Editor · pid-24 · ~\nHUMAN INBOXES\nHUBS\n")
+            format!("LISTENING AGENT SESSIONS (work)\n  Editor · On work · work:alice/editor#abcd\nAVAILABLE SESSIONS (work)\n  Editor · Review routing · ~/service\n  Editor · baadf00d · {home}-other/service · Reload the app integration to listen\n  Editor · pid-24 · ~\nHUMAN INBOXES\nHUBS\n")
         );
         let empty = format_status(&json!({"hub":"work","available":[{"listening_hubs":["work"]}]}));
-        assert!(
-            empty.starts_with("LISTENING AGENT SESSIONS\n  (none)\nAVAILABLE SESSIONS\n  (none)\n")
+        assert!(empty.starts_with(
+            "LISTENING AGENT SESSIONS (work)\n  (none)\nAVAILABLE SESSIONS (work)\n  (none)\n"
+        ));
+    }
+
+    #[test]
+    fn status_caps_available_sessions_after_excluding_target_hub_listeners() {
+        let available: Vec<_> = (0..17)
+            .map(|i| {
+                json!({"title":format!("Candidate {i:02}"),"harness":"editor",
+                "listening_hubs":[if i < 8 { "work" } else { "personal" }]})
+            })
+            .collect();
+        let payload = json!({"hub":"personal","available":available});
+        for (hub, first) in [("personal", 0), ("work", 8)] {
+            let mut payload = payload.clone();
+            payload["hub"] = json!(hub);
+            let output = format_status(&payload);
+            for i in 0..17 {
+                assert_eq!(
+                    output.contains(&format!("Candidate {i:02}")),
+                    (first..first + 8).contains(&i),
+                    "{output}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inbox_ignores_retired_replay_gap_indicator() {
+        let mut payload =
+            json!({"signals":[{"signal_id":"sig_1","from":{"user":"alice"},"message":"Review"}]});
+        let formatted = format_receipt("inbox", &payload);
+        assert_eq!(
+            formatted,
+            "1 signals (0 acknowledged)\n  alice (sig_1)\n    Review\n"
         );
+        payload["replay_gap_detected"] = json!(true);
+        assert_eq!(format_receipt("inbox", &payload), formatted);
     }
 
     #[test]
@@ -1011,23 +1103,34 @@ mod tests {
     }
 
     #[test]
-    fn hub_and_scope_selectors_conflict_in_both_orders() {
+    fn scope_aliases_combine_with_hub_selection_only_for_agent_listen() {
         let plugins = LoadedPlugins {
             plugins: vec![],
             rejected_ids: Default::default(),
         };
-        for cmd in ["listen", "unlisten"] {
-            for flags in [
-                ["--hub=work", "--scope=self"],
-                ["--scope=self", "--hub=work"],
-                ["--hub=work", "--team"],
-                ["--team", "--hub=work"],
-            ] {
-                assert!(parse_cli(cmd, &flags.map(str::to_owned), &plugins)
-                    .unwrap_err()
-                    .contains("--hub cannot be combined"));
+        for (flag, scope) in [
+            ("--scope=self", "self"),
+            ("--scope=workspace", "workspace"),
+            ("--self", "self"),
+            ("--only-me", "self"),
+            ("--workspace", "workspace"),
+            ("--everyone", "workspace"),
+            ("--team", "workspace"),
+        ] {
+            for flags in [["--hub=work", flag], [flag, "--hub=work"]] {
+                let (input, _) = parse_cli("listen", &flags.map(str::to_owned), &plugins).unwrap();
+                assert_eq!(input["hub"], "work");
+                assert_eq!(input["scope"], scope);
             }
+            let flags = ["--hub=work", flag, "--harness=human"].map(str::to_owned);
+            assert!(parse_cli("listen", &flags, &plugins)
+                .unwrap_err()
+                .contains("cito inbox"));
         }
+        let flags = ["--hub=work", "--team"].map(str::to_owned);
+        assert!(parse_cli("unlisten", &flags, &plugins)
+            .unwrap_err()
+            .contains("cito inbox"));
         let flags = ["resume", "--hub", "work", "--team"].map(str::to_owned);
         let (input, _) = parse_cli("inbox", &flags, &plugins).unwrap();
         assert_eq!(input["scope"], "workspace");
@@ -1088,6 +1191,9 @@ mod tests {
             ("listen", vec!["--title", " "]),
             ("listen", vec!["--team", "--scope", "self"]),
             ("listen", vec!["--scope", "self", "--team"]),
+            ("listen", vec!["--only-me", "--everyone"]),
+            ("listen", vec!["--everyone=false"]),
+            ("status", vec!["--harness=human"]),
             ("rename", vec![]),
             ("rename", vec![" "]),
         ] {

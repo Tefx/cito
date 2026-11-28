@@ -475,6 +475,7 @@ fn lifecycle_channel_test_failures_emit_results_before_configured_refresh() {
     );
     f.recording_daemon();
     f.action_ok(json!({"op":"channel_save","channel_id":"channel","enabled":true,"values":{"credential":"saved","address":"room"}}));
+    f.action_ok(json!({"op":"open_settings","hub":"local"}));
     let frames = || ui_frames(&f);
     for (id, expected_error, expected_status) in [
         ("channel", "Invalid token", 200),
@@ -574,6 +575,8 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     assert!(f
         .rows("SELECT * FROM local_listeners WHERE hub='shared' AND harness='human' AND status='ACTIVE'")
         .is_empty());
+    assert_eq!(f.snapshot()["settings"]["settings_hub"], "local");
+    f.action_ok(json!({"op":"open_settings","hub":"shared"}));
     let snapshot = f.snapshot();
     let projected = snapshot["hubs"]
         .as_array()
@@ -913,16 +916,12 @@ server.serve_forever()
                 .map_err(|error|error.to_string())
                 .and_then(|response| response.into_json::<Value>().map_err(|error|error.to_string()))
         });
-        // The mutation selects shared before waiting for the held inventory owner.
-        // Observe that dispatch, then select local while inventory is still held.
-        // This stops new periodic remote reads; any already queued read shares
-        // save-inventory's generation instead of consuming the schema gate.
-        wait(|| f.snapshot()["settings"]["settings_hub"] == "shared");
-        f.action_ok(json!({"op":"open_settings","hub":"local"}));
+        // A background mutation cannot change the explicit local selection.
         assert_eq!(local("/health")["ok"], true);
         assert!(!seen("save-schema"));
         release("save-inventory");
         wait(|| seen("save-schema"));
+        assert_eq!(f.snapshot()["settings"]["settings_hub"], "local");
         // Only the dispatched mutation can now own this RPC. Restore the remote
         // selection while its schema is held, before checking the remaining flow.
         f.action_ok(json!({"op":"open_settings","hub":"shared"}));
@@ -1328,26 +1327,13 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
             .unwrap()
             .is_empty());
     }
-    f.action_ok(json!({"op":"listen_session","harness":"fixture","session_id":"session-1","about":"IPC receiver","scope":"workspace"}));
-    let row = f.rows("SELECT * FROM local_listeners WHERE harness='fixture'")[0].clone();
+    f.action_ok(json!({"op":"listen_session","hub":"work","harness":"fixture","session_id":"session-1","about":"IPC receiver","scope":"workspace"}));
+    let row =
+        f.rows("SELECT * FROM local_listeners WHERE hub='work' AND harness='fixture'")[0].clone();
     let id = row["listener_id"].clone();
-    f.action_ok(json!({"op":"switch_hub","from_hub":"local","to_hub":"work","listener_id":id}));
-    assert_eq!(
-        f.rows("SELECT status FROM local_listeners WHERE hub='local' AND harness='fixture'")[0]
-            ["status"],
-        "UNLISTENED"
-    );
-    assert_eq!(
-        f.rows("SELECT status FROM local_listeners WHERE hub='work' AND harness='fixture'")[0]
-            ["status"],
-        "ACTIVE"
-    );
+    assert_eq!(row["status"], "ACTIVE");
+    assert_eq!(row["scope"], "workspace");
     let hub_db = owner.db("hub/hub.sqlite");
-    assert_eq!(
-        f.rows("SELECT scope FROM local_listeners WHERE hub='work' AND harness='fixture'")[0]
-            ["scope"],
-        "workspace"
-    );
     assert_eq!(
         hub_db
             .query(
@@ -1504,23 +1490,35 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
     assert!(f
         .rows("SELECT * FROM local_signals WHERE acknowledged_at_ms IS NULL")
         .is_empty());
+    let directory = f.action_ok(json!({"op":"query_directory","mode":"activity","hub":""}));
+    assert_eq!(directory["hub"], "");
+    let snapshot = directory["activity_snapshot"]
+        .as_str()
+        .expect("Activity snapshot");
+    f.tool(
+        "cito_send",
+        json!({"hub":"local","to":"@self","message":"Arrived after confirmation opened"}),
+        json!({"expected_harness":"fixture","expected_session_id":"session-1"}),
+    );
+    wait(|| {
+        !f.rows("SELECT * FROM local_signals WHERE message='Arrived after confirmation opened'")
+            .is_empty()
+    });
+    f.action_ok(json!({"op":"clear_activity_history","bulk":true,"hub":"local","filter":"all","query":"","activity_snapshot":snapshot}));
+    assert_eq!(
+        f.rows("SELECT message FROM local_signals WHERE hub='local' AND activity_hidden=0"),
+        [json!({"message":"Arrived after confirmation opened"})]
+    );
     f.action_ok(json!({"op":"unlisten_session","hub":"work","harness":row["harness"],"session_id":row["session_id"]}));
     f.action_ok(json!({"op":"unlisten_all"}));
-    f.action_ok(json!({"op":"setup_save_hub","name":"extra","name_explicit":true,"url":"local://","auth_mode":"none"}));
+    let extra = Fixture::new(json!({}));
+    let (_, extra_port) = extra.hub();
+    f.action_ok(json!({"op":"setup_save_hub","name":"extra","name_explicit":true,"url":format!("http://127.0.0.1:{extra_port}"),"auth_mode":"none"}));
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"extra","enabled":false}));
     f.action_ok(json!({"op":"setup_remove_hub","hub":"extra"}));
     f.action_ok(json!({"op":"hub_action","hub":"work","action":"reconnect"}));
     f.action_ok(json!({"op":"quit"}));
     wait(|| f.exited(daemon));
-    let g = Fixture::new(json!({}));
-    fs::write(g.state.join("retain-data"), "keep").unwrap();
-    let daemon = g.daemon(&[]);
-    g.action_ok(json!({"op":"setup_uninstall_all","purge_data":false}));
-    wait(|| g.exited(daemon));
-    assert_eq!(
-        fs::read_to_string(g.state.join("retain-data")).unwrap(),
-        "keep"
-    );
 }
 
 #[test]

@@ -493,28 +493,7 @@ impl HubEngine {
             .map_err(|e| e.to_string())?;
         db.transaction(|c|{
             for stmt in SCHEMA.split(';').map(str::trim).filter(|s|!s.is_empty()){c.execute(stmt,&[])?;}
-            for (table, column, ty) in [
-                ("hub_signals", "signal_id", "TEXT"),
-                ("hub_signals", "claimed_by_channel", "TEXT"),
-                ("hub_signals", "claim_until_ms", "INTEGER"),
-                ("hub_signals", "acked_at_ms", "INTEGER"),
-                ("hub_pairing_codes", "initial_human_scope", "TEXT NOT NULL DEFAULT 'self'"),
-                ("hub_pairing_codes", "instruction", "TEXT"),
-                ("hub_pairing_codes", "pairing_command", "TEXT"),
-                ("hub_pairing_codes", "pairing_url", "TEXT"),
-                ("hub_pairing_codes", "bot_username", "TEXT"),
-                ("hub_pairing_codes", "redemption_json", "TEXT"),
-                ("hub_human_channels", "delivery_verified_ms", "INTEGER"),
-                ("hub_channel_deliveries", "reservation_id", "TEXT"),
-                ("hub_channel_deliveries", "attempts", "INTEGER NOT NULL DEFAULT 0"),
-                ("hub_channel_deliveries", "next_retry_ms", "INTEGER NOT NULL DEFAULT 0"),
-                ("hub_channel_deliveries", "last_error", "TEXT"),
-            ] {
-                let columns = c.query(&format!("PRAGMA table_info({table})"), &[])?;
-                if !columns.iter().any(|v| s(v, "name") == column) {
-                    c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"), &[])?;
-                }
-            }
+            for(table,column,ty)in [("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
             for sql in ["CREATE INDEX IF NOT EXISTS idx_hub_signals_subject_seq ON hub_signals(subject,seq)","CREATE INDEX IF NOT EXISTS idx_hub_signals_signal_id ON hub_signals(signal_id)","CREATE INDEX IF NOT EXISTS idx_hub_channel_deliveries_recent ON hub_channel_deliveries(plugin_id,principal_id,delivered_ms DESC)"]{c.execute(sql,&[])?;}
             c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
             c.execute("INSERT OR IGNORE INTO hub_meta(key,int_val) VALUES('kv_seq',0)",&[])?;
@@ -959,7 +938,7 @@ impl HubEngine {
                 if !visible(&row, caller) {
                     return Ok((json!({"forbidden_scope":true}), None));
                 }
-                let row = reconcile_human_row(c, row, events)?;
+                let row = reconcile_directory_row(c, row, self.inner.default_human_scope, events)?;
                 let mut wire = kv_wire(&row)?;
                 wire["server_now_ms"] = json!(now_ms());
                 Ok(wire)
@@ -1024,7 +1003,12 @@ impl HubEngine {
                     let mut entries = Vec::new();
                     bytes = PAGE_OVERHEAD;
                     for row in rows {
-                        let wire = kv_wire(&reconcile_human_row(c, row, events)?)?;
+                        let wire = kv_wire(&reconcile_directory_row(
+                            c,
+                            row,
+                            self.inner.default_human_scope,
+                            events,
+                        )?)?;
                         let size = serde_json::to_vec(&wire).map_err(|e| e.to_string())?.len() + 1;
                         if bytes + size + wire["key"].to_string().len() > MAX_SNAPSHOT_BYTES {
                             more = true;
@@ -2050,7 +2034,7 @@ impl HubEngine {
                     "supports_outbound_only":plugin.channel.supports_outbound_only,
                     "inbound_mode":mode,"service_label":health["service_label"],"service_identity":public_service_identity(&plugin,&cfg),
                     "can_test":((hub_ready&&user_ready)||can_edit_personal)&&(hub_ready||can_configure_hub),
-                    "can_unpair":(hub_ready&&user_ready)||!pair.is_null(),"error_origin":error_origin,
+                    "can_unpair":user_ready||!pair.is_null(),"error_origin":error_origin,
                     "enabled":enabled,"configured":hub_ready&&user_ready,"inbox_paused":inbox_paused,"delivery_enabled":enabled&&hub_ready&&user_ready&&!inbox_paused,"status":status,"detail":detail,"display_label":binding["display_label"],
                     "hub_provided":hub_ready&&has_hub_service,
                     "setup_guide":plugin.channel.setup_guide,
@@ -2374,7 +2358,7 @@ impl HubEngine {
             c.execute("UPDATE hub_pairing_codes SET consumed_ms=?,redemption_json=? WHERE code=?", &[json!(now_ms()), json!(json!([chat,user]).to_string()), json!(code)])?;
             let binding = one(c, "SELECT * FROM hub_human_channels WHERE principal_id=? AND plugin_id=?",
                 &[json!(binding_pid), json!(id)])?.ok_or("Binding missing")?;
-            attach(c, &binding, active, s(&row, "initial_human_scope"), Some(&plugin))?;
+            attach(c, &binding, active, self.inner.default_human_scope, Some(&plugin))?;
             Ok((json!({"op":"pair_ack","code":code,"ok":true,"owner_user":row["owner_user"],"error":null}), true))
         })?;
         if !changed {
@@ -4048,14 +4032,40 @@ fn save_human(c: &Connection, id: &str, reg: &mut Value) -> Result<Value, String
     )
 }
 
-fn reconcile_human_row(
+fn reconcile_directory_row(
     c: &Connection,
     row: Value,
+    default_scope: &str,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
     let mut reg = parse(&row, "value");
+    let key = s(&row, "key");
+    if reg["harness"] != "human" {
+        let now = now_ms();
+        if default_scope == "workspace"
+            && row["scope"] == "self"
+            && reg["scope"] == "self"
+            && reg["scope_explicit"] != true
+            && !s(&reg, "harness").is_empty()
+            && !oidc(Some(&reg))
+            && !oidc(Some(&row))
+            && authoritative_lease(&mut reg, now.max(0) as u64) == "ACTIVE"
+        {
+            reg["scope"] = json!(default_scope);
+            events.push(write_kv(
+                c,
+                key,
+                now,
+                reg.to_string().as_bytes(),
+                &row["principal_id"],
+                &reg["scope"],
+            )?);
+            return kv_row(c, key)?.ok_or_else(|| "STATE_ERROR: Agent record disappeared".into());
+        }
+        return Ok(row);
+    }
     // Opaque or malformed legacy records remain readable, without a Human write-back.
-    if reg["harness"] != "human" || validate_human(&row, &reg, &row).is_err() {
+    if validate_human(&row, &reg, &row).is_err() {
         return Ok(row);
     }
     let before = reg.clone();

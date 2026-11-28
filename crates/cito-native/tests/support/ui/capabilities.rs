@@ -25,10 +25,17 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         hidden.settings("channels_managed_notice")["text"],
         "External channels are managed by your 'personal' Hub administrator. None are enabled yet."
     );
-    // Non-admin retains Unpair after Clear Token clears the shared gateway.
+    // A retained personal value cannot grant Unpair, but the Hub can grant it
+    // even after clearing the shared gateway and without exposing field values.
     cfg["channels"][0]["enabled"] = json!(false);
     cfg["channels"][0]["fields"][1]["configured"] = json!(true);
     cfg["channels"][0]["fields"][1]["value"] = json!("saved-room");
+    assert!(channels(&f, ui, &cfg)
+        .settings("settings_channel:channel")
+        .is_null());
+    cfg["channels"][0]["fields"][1]["configured"] = json!(false);
+    cfg["channels"][0]["fields"][1]["value"] = Value::Null;
+    cfg["channels"][0]["can_unpair"] = json!(true);
     let after_clear = channels(&f, ui, &cfg);
     assert!(!after_clear.settings("settings_channel:channel").is_null());
     assert_eq!(
@@ -41,8 +48,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     );
     assert!(after_clear.settings("save_channel:channel").is_null());
     assert_eq!(after_clear.settings("test_channel:channel")["hidden"], true);
-    cfg["channels"][0]["fields"][1]["configured"] = json!(false);
-    cfg["channels"][0]["fields"][1]["value"] = json!("");
+    cfg["channels"][0]["can_unpair"] = json!(false);
     cfg["channel_inventory_error"] = json!("Service unavailable");
     assert!(channels(&f, ui, &cfg)
         .settings("channels_managed_notice")
@@ -145,7 +151,7 @@ fn v48_personal_form_requires_every_required_value_and_explicit_edit_authority()
 }
 
 #[test]
-fn v48_team_controls_use_authoritative_capabilities_and_seed_identity() {
+fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     let _lock = serial();
     let (f, ui) = ui_fixture();
     let mut frame = state();
@@ -160,11 +166,18 @@ fn v48_team_controls_use_authoritative_capabilities_and_seed_identity() {
     frame["listeners"][0]["user"] = json!("bob");
     f.send(ui, frame.clone());
     control(&f, ui, "open_directory");
-    let s = inspect(&f, ui);
+    let loading = inspect(&f, ui);
+    let id = "dir_title:personal:repo-abcdefghijkl";
+    assert!(loading.directory(id).is_null());
     assert_eq!(
-        s.directory("dir_title:personal:repo-abcdefghijkl")["text"],
-        "@bob"
+        loading.directory("directory_loading")["text"],
+        "Loading Directory…"
     );
+    let mut result = peer("repo-abcdefghijkl");
+    result["harness"] = json!("human");
+    result["display_address"] = json!("@bob");
+    send_fixture(&f, ui, json!({"op":"directory","peers":[result]}));
+    assert_eq!(inspect(&f, ui).directory(id)["text"], "@bob");
     frame["hubs"][0]["status"] = json!("connected");
     frame["hubs"][0]["auth_mode"] = json!("oidc");
     frame["listeners"][0] = listener();
@@ -482,7 +495,10 @@ fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
         f.send(ui, frame.clone());
         control(&f, ui, "open_activity");
         let s = inspect(&f, ui);
-        assert_eq!(s.directory("reply_activity:reply")["hidden"], !allowed);
+        assert_eq!(
+            s.directory("reply_activity:personal:reply")["hidden"],
+            !allowed
+        );
         f.send(ui, json!({"op":"test_directory_key","key":"return"}));
         let after = inspect(&f, ui);
         assert_eq!(after["composer_open"], allowed);

@@ -47,21 +47,11 @@ extension Companion {
         if directoryDirty, directoryPanel != nil { refreshDirectoryViews() }
     }
 
-    private func activityRow(signalID: String, hub: String?) -> Int? {
-        guard directoryMode == "activity" else { return nil }
-        let matches = activityFilteredItems.indices.filter { index in
-            let item = activityFilteredItems[index]
-            return item.signal_id == signalID && (hub == nil || item.hub == hub)
-        }
-        return matches.count == 1 ? matches.first : nil
-    }
-
-    private func activityControlSelection(_ id: String, command: [String: Any]) -> (Int, Bool)? {
+    private func activityControlSelection(_ id: String) -> (Int, Bool)? {
         guard let prefix = ["activity_row:", "reply_activity:", "delete_activity:", "copy_activity_msg:"].first(where: { id.hasPrefix($0) }) else { return nil }
-        let signalID = String(id.dropFirst(prefix.count))
-        guard command["signal_id"] == nil || command["signal_id"] as? String == signalID,
-              command["hub"] == nil || command["hub"] is String else { return (-1, false) }
-        return (activityRow(signalID: signalID, hub: command["hub"] as? String) ?? -1, prefix == "activity_row:")
+        let identity = id.dropFirst(prefix.count)
+        let row = directoryMode == "activity" ? activityFilteredItems.firstIndex { $0.activityIdentity == identity } : nil
+        return (row ?? -1, prefix == "activity_row:")
     }
 
     private func appearanceTargets() -> [any NSAppearanceCustomization] {
@@ -338,7 +328,7 @@ extension Companion {
                 return true
             }
             if op == "test_tracked_row_press", let id = object["id"] as? String, let window = directoryPanel,
-               let table = directoryTableView, case let (row, false)? = activityControlSelection(id, command: object), row >= 0,
+               let table = directoryTableView, case let (row, false)? = activityControlSelection(id), row >= 0,
                let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true),
                let control: MenuControl = findView(in: cell, id: id),
                let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control),
@@ -509,6 +499,13 @@ extension Companion {
                 }
                 return true
             }
+            if op == "test_select_directory_hub", let value = object["value"] as? String {
+                if let pill = directoryFacetControls["dir_hub_filter"], !pill.isHiddenOrHasHiddenAncestor,
+                   let menu = pill.menu, let index = menu.items.firstIndex(where: { $0.representedObject as? String == value }) {
+                    menu.performActionForItem(at: index)
+                }
+                return true
+            }
             if op == "test_select_inbox_scope", let id = object["id"] as? String, id.hasPrefix("scope:"),
                let value = object["value"] as? String {
                 if let root = settingsInteractionWindow?.contentView,
@@ -530,7 +527,7 @@ extension Companion {
                 }
                 let id = requestedId.hasPrefix("target_hub:") ? "hub:" + requestedId.dropFirst("target_hub:".count) : requestedId
                 let roots: [NSView]
-                if let (row, selectsRow) = activityControlSelection(id, command: object) {
+                if let (row, selectsRow) = activityControlSelection(id) {
                     guard row >= 0, let table = directoryTableView else { return true }
                     if selectsRow {
                         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -736,6 +733,9 @@ extension Companion {
                 return true
             }
             let parentID = label.superview?.identifier?.rawValue
+            if parentID == "dir_hub_filter", let pill = label.superview as? MenuControl {
+                return pill.frame.width == pill.maximumWidth && pill.toolTip == "Hub: \(directoryHub)"
+            }
             return (hubs.count > 1 && parentID == "hub:\(title)") ||
                 ((settings?.hubs.count ?? hubs.count) > 1 && parentID == "settings_hub:\(title)" &&
                  label.identifier?.rawValue == "settings_hub_name:\(title)")
@@ -771,6 +771,10 @@ extension Companion {
                 guard knownHubNames.contains(hub) else { break }
                 if value == hub { return "" }
                 if value.hasPrefix(hub + " · ") { return String(value.dropFirst(hub.count)) }
+            }
+            if id == "dir_hub_filter" && knownHubNames.contains(directoryHub) {
+                if value == "\(directoryHub) ⌄" { return "⌄" }
+                if value == "Hub: \(directoryHub)" { return "Hub:" }
             }
             if id == "directory_warning_label" && value == directoryWarnings.joined(separator: "\n") {
                 return directoryWarnings.map { line in
@@ -847,8 +851,7 @@ extension Companion {
                 if id.hasPrefix("act_title:"), let item = (label.superview as? DirectoryPeerCellView)?.activityItem {
                     // Provenance comes from the rendered cell, including its Hub. Remove
                     // only verified user spans; generated targets and held suffixes remain.
-                    let senderTitle = item.display_from_title
-                    let senderSpan = "@\(item.from_user)" + (senderTitle.map { " (\($0))" } ?? "") + " → "
+                    let senderSpan = item.senderPrefix(showHub: showDirectoryRowHub)
                     if generatedText.hasPrefix(senderSpan) {
                         var target = String(generatedText.dropFirst(senderSpan.count))
                         if item.target_harness != "human", target.hasPrefix(item.target_title) {
@@ -1032,7 +1035,7 @@ extension Companion {
                     ["copy_pair_command:", "open_pair_url:", "cancel_pair_channel:"].contains { name(item).hasPrefix($0) }
                 } : []
                 checkActionRow("pairing", items: pairingActions, midY: 51, rightInset: CitoMetrics.cardInset)
-                if ["inbox_control_bar","footer","settings_footer","directory_footer"].contains(id) || stratum || ["settings_channel:","settings_hub:","settings_app:"].contains(where: { id.hasPrefix($0) }) || id == "directory_facet_bar" && directoryMode == "activity" {
+                if ["inbox_control_bar","footer","settings_footer","directory_footer"].contains(id) || stratum || ["settings_channel:","settings_hub:","settings_app:"].contains(where: { id.hasPrefix($0) }) || id == "directory_facet_bar" {
                     let barItems = edgeItems.filter { item in
                         if id == "inbox_control_bar" { return item is MenuControl }
                         return !((item as? NSTextField)?.isEditable ?? false) && name(item) != "manual_hub_oidc" && !name(item).hasPrefix("manual_channel:") && !pairingActions.contains { $0 === item }
@@ -1307,7 +1310,7 @@ extension Companion {
         let traits = font?.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
         let effectiveClipboard = readPasteboardString()
         let now = Date()
-        let snapshot: [String: Any] = ["items": items, "tight_padding": tightPadding, "non_anchored_action_bars": nonAnchoredActionBars, "truncated_labels": truncatedLabels, "overlapping_siblings": overlappingSiblings, "clipped_views": clippedViews, "icon_alpha": probes, "count": uniqueSessionCount,
+        let snapshot: [String: Any] = ["items": items, "tight_padding": tightPadding, "non_anchored_action_bars": nonAnchoredActionBars, "truncated_labels": truncatedLabels, "overlapping_siblings": overlappingSiblings, "clipped_views": clippedViews, "icon_alpha": probes, "count": uniqueSessionCount(for: effectiveTargetHub),
             "home_basename": (NSHomeDirectory() as NSString).lastPathComponent,
             "rename_field_identity": renameField.map { String(describing:ObjectIdentifier($0)) } ?? "",
             "tracking_cancellations": (cardMenu as? HeadlessMenu)?.trackingCancellations ?? 0,
@@ -1354,7 +1357,11 @@ extension Companion {
             "directory_open": directoryVisible, "directory_mode": directoryMode, "activity_filter": activityFilter,
             "unread_count": unreadCount, "composer_open": !(directoryComposerBar?.isHidden ?? true),
             "composer_target": composerTarget, "composer_reply_signal_id": composerReplySignalId ?? "",
-            "directory_online_count": directoryOnlineCount,
+            "directory_hub": directoryHub,
+            "directory_hub_options": directoryFacetControls["dir_hub_filter"].flatMap { pill in
+                pill.isHidden ? nil : pill.menu?.items.compactMap { $0.representedObject as? String }
+            } ?? [],
+            "network_online_count": networkOnlineCount, "directory_online_count": scopedDirectoryOnlineCount,
             "directory_matched_count": directoryMatchedCount, "directory_query": directoryQuery,
             "directory_scope": directoryScopeFilter, "directory_harness": directoryHarnessFilter,
             "directory_selected_id": selectedId,

@@ -186,7 +186,7 @@ function toolSummary(body: string): string {
   const summary = Array.isArray(receipt.listeners)
     ? [`${receipt.matched_count ?? receipt.listeners.length} listeners · ${receipt.online_count ?? 0} online`, ...list(addresses(receipt.listeners))]
     : Array.isArray(receipt.signals) ? [`${receipt.signals.length} signals · ${receipt.acknowledged_count ?? 0} acknowledged`]
-    : typeof receipt.registered === "boolean" ? [`${receipt.registered ? "Listening" : "Not listening"} · ${receipt.unread_count ?? 0} unread`, ...addresses([receipt])]
+    : typeof receipt.registered === "boolean" ? [`${receipt.registered ? "Listening" : "Not listening"} · ${receipt.unread_count ?? 0} unread`, ...addresses([{ display_address: receipt.display_address ?? receipt.listener_id }])]
     : [receipt.signal_id ?? receipt.display_address ?? receipt.listener_id ?? receipt.status].filter((value): value is string => typeof value === "string");
   const warnings = new Set<string>();
   for (const warning of [receipt.warning, receipt.maintenance_warning, ...(Array.isArray(receipt.warnings) ? receipt.warnings : [])]) {
@@ -199,7 +199,6 @@ function toolSummary(body: string): string {
     const warning = row?.status === "auth_required" ? "Sign in required" : row?.status === "disconnected" ? "Disconnected" : undefined;
     if (warning && typeof row?.name === "string") warnings.add(`${row.name}: ${warning}`);
   }
-  if (receipt.replay_gap_detected === true) warnings.add("Some earlier signals may be missing");
   return [...summary, ...Array.from(warnings, warning => `Warning: ${warning}`)].join("\n") || body;
 }
 
@@ -286,13 +285,13 @@ export default function citoBridge(pi: BridgeAPI): void {
   const socketPath = join(directory, `pi-pid-${process.pid}.sock`);
   const watchFile = join(resolvedStateDir, "pi", "endpoints", `pi-pid-${process.pid}.watch`);
   const piHome = expandHome(process.env.CITO_PI_HOME ?? "~/.pi/agent");
-  const subcommands = ["on", "private", "team", "off"];
+  const scopes = new Map([["private", "self"], ["only-me", "self"], ["team", "workspace"], ["everyone", "workspace"]]);
+  const subcommands = ["on", ...scopes.keys(), "off"];
   const commands = session.commands;
   const hubPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
-  const usage = "Usage: /cito [on [about...] | team [about...] | off]";
-  const hubUsage = "Usage: /cito [on [--hub <hub>] [about...] | team [--hub <hub>] [about...] | off [--hub <hub>]]";
+  const usage = "Usage: /cito [(on | private | only-me | team | everyone) [--hub <hub>] [about...] | off [--hub <hub>]]. Bare /cito toggles listening on the default Hub.";
 
-  async function callMcpTool(name: "cito_listen" | "cito_unlisten", args: Record<string, unknown>, expectedSessionId: string | undefined): Promise<Record<string, unknown>> {
+  async function callMcpTool(name: "cito_listen" | "cito_unlisten" | "cito_status", args: Record<string, unknown>, expectedSessionId: string): Promise<Record<string, unknown>> {
     let config: unknown = {};
     const rawConfig = process.env.CITO_CONFIG_PATH ?? join(resolvedStateDir, "config.json");
     const configPath = expandHome(rawConfig);
@@ -306,9 +305,15 @@ export default function citoBridge(pi: BridgeAPI): void {
     const validPort = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535;
     const configuredPort = (config as { daemonPort?: unknown }).daemonPort;
     if (configuredPort !== undefined && !validPort(configuredPort)) throw new Error("Invalid daemonPort in Cito config.json");
-    const rawPort = process.env.CITO_DAEMON_PORT?.trim() ?? "";
-    const envPort = /^\+?\d+$/.test(rawPort) ? Number(rawPort) : undefined;
-    const port = validPort(envPort) ? envPort : configuredPort ?? 4290;
+    const rawPort = process.env.CITO_DAEMON_PORT;
+    let port = configuredPort ?? 4290;
+    if (rawPort !== undefined) {
+      // Match Rust's str::trim and u16 parsing for the environment override.
+      const text = rawPort.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+      const envPort = /^\+?[0-9]+$/.test(text) ? Number(text) : undefined;
+      if (!validPort(envPort)) throw new Error("CITO_DAEMON_PORT must be an integer in 1..65535");
+      port = envPort;
+    }
     const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
       signal: AbortSignal.timeout(15_000),
@@ -625,15 +630,15 @@ export default function citoBridge(pi: BridgeAPI): void {
     if (ctx.sessionManager.getSessionId() === session.sessionId) pending.clear();
   });
   pi.registerCommand?.("cito", {
-    description: "Toggle or configure Cito session listening",
+    description: "Toggle listening on the default Hub, or choose on, private (only-me), team (everyone), or off",
     getArgumentCompletions(prefix) {
       const trimmed = prefix.trim();
       if (!/\s/.test(trimmed)) {
         return subcommands.filter(cmd => cmd.startsWith(trimmed)).map(value => ({ value, label: value }));
       }
-      const match = /^(on|private|team|off)\s+(\S*)$/.exec(trimmed);
-      if (match && match[2]!.startsWith("-") && "--hub".startsWith(match[2]!)) {
-        return [{ value: `${match[1]} --hub `, label: "--hub <hub>" }];
+      const [sub, flag, ...extra] = trimmed.split(/\s+/);
+      if (subcommands.includes(sub) && !extra.length && flag?.startsWith("-") && "--hub".startsWith(flag)) {
+        return [{ value: `${sub} --hub `, label: "--hub <hub>" }];
       }
       return [];
     },
@@ -655,82 +660,62 @@ export default function citoBridge(pi: BridgeAPI): void {
     },
   });
   async function execute(args: string, ctx: BridgeContext, commandSessionId: string, generation: number) {
-      const trimmed = args.trim();
-      let tool: "cito_listen" | "cito_unlisten";
-      let toolArgs: Record<string, unknown>;
-      let targetHub: string | undefined;
-      const about = session.about || "Pi session";
-      if (!trimmed) {
-        if (session.activeBadge) {
-          tool = "cito_unlisten";
-          toolArgs = {};
-        } else {
-          tool = "cito_listen";
-          toolArgs = { about, scope: "self" };
+    const [, sub, tail] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(args.trim()) ?? [];
+    let rest = tail ?? "";
+    if (sub && !subcommands.includes(sub)) {
+      ctx.ui.notify?.(usage, "warning");
+      return;
+    }
+    let targetHub: string | undefined;
+    const hubArg = /^--hub(?:=|\s+|$)(\S*)(?:\s+|$)/.exec(rest);
+    if (hubArg) {
+      if (!hubPattern.test(hubArg[1]!)) {
+        ctx.ui.notify?.(usage, "warning");
+        return;
+      }
+      targetHub = hubArg[1];
+      rest = rest.slice(hubArg[0].length);
+    }
+    if (sub === "off" && rest) {
+      ctx.ui.notify?.(usage, "warning");
+      return;
+    }
+    const isCurrent = () => session.sessionId === commandSessionId && generation === session.commandGen;
+    const about = rest || session.about || "Pi session";
+    const scope = sub ? scopes.get(sub) : undefined;
+    let stop = sub === "off";
+    try {
+      if (!sub) {
+        // The badge aggregates Hubs. Query the daemon's default registration instead.
+        const status = await callMcpTool("cito_status", {}, commandSessionId);
+        if (shuttingDown || !isCurrent()) return;
+        const defaultHub = (Array.isArray(status.hubs) ? status.hubs : []).map(object).find(hub => hub?.is_default === true)?.name;
+        if (typeof defaultHub !== "string" || !hubPattern.test(defaultHub) || typeof status.registered !== "boolean") {
+          throw new Error("Invalid cito_status receipt");
         }
+        targetHub = defaultHub;
+        stop = status.registered;
+      }
+      const hubArgs = targetHub ? { hub: targetHub } : {};
+      const payload = stop
+        ? await callMcpTool("cito_unlisten", hubArgs, commandSessionId)
+        : await callMcpTool("cito_listen", { ...hubArgs, about, ...(scope ? { scope } : {}) }, commandSessionId);
+      if (!isCurrent()) return;
+      const ui = session.context?.ui;
+      if (!stop) {
+        session.activeBadge ??= "Cito";
+        ui?.notify?.(`Cito listening as ${String(payload.display_address ?? payload.listener_id)} (${String(payload.scope)})`, "info");
+      } else if (targetHub) {
+        ui?.notify?.(`Cito stopped listening on ${targetHub}`, "info");
       } else {
-        const space = trimmed.search(/\s/);
-        const token = space < 0 ? trimmed : trimmed.slice(0, space);
-        const sub = token === "private" ? "on" : token;
-        let rest = space < 0 ? "" : trimmed.slice(space).trim();
-        if (sub !== "on" && sub !== "team" && sub !== "off") {
-          ctx.ui.notify?.(usage, "warning");
-          return;
-        }
-        const firstSpace = rest.search(/\s/);
-        const firstToken = firstSpace < 0 ? rest : rest.slice(0, firstSpace);
-        const afterFirst = firstSpace < 0 ? "" : rest.slice(firstSpace).trim();
-        if (firstToken === "--hub") {
-          const secondSpace = afterFirst.search(/\s/);
-          const candidateHub = secondSpace < 0 ? afterFirst : afterFirst.slice(0, secondSpace);
-          if (!candidateHub || !hubPattern.test(candidateHub)) {
-            ctx.ui.notify?.(hubUsage, "warning");
-            return;
-          }
-          targetHub = candidateHub;
-          rest = secondSpace < 0 ? "" : afterFirst.slice(secondSpace).trim();
-        } else if (firstToken.startsWith("--hub=")) {
-          const candidateHub = firstToken.slice("--hub=".length);
-          if (!candidateHub || !hubPattern.test(candidateHub)) {
-            ctx.ui.notify?.(hubUsage, "warning");
-            return;
-          }
-          targetHub = candidateHub;
-          rest = afterFirst;
-        }
-        if (sub === "on") {
-          tool = "cito_listen";
-          toolArgs = { about: rest || about, scope: "self", ...(targetHub ? { hub: targetHub } : {}) };
-        } else if (sub === "team") {
-          tool = "cito_listen";
-          toolArgs = { about: rest || about, scope: "workspace", ...(targetHub ? { hub: targetHub } : {}) };
-        } else {
-          if (rest) {
-            ctx.ui.notify?.(targetHub ? hubUsage : usage, "warning");
-            return;
-          }
-          tool = "cito_unlisten";
-          toolArgs = targetHub ? { hub: targetHub } : {};
-        }
+        session.activeBadge = undefined;
+        ui?.notify?.("Cito stopped listening", "info");
       }
-      try {
-        const payload = await callMcpTool(tool, toolArgs, commandSessionId);
-        if (session.sessionId !== commandSessionId || generation !== session.commandGen) return;
-        const ui = session.context?.ui;
-        if (tool === "cito_listen") {
-          session.activeBadge ??= "Cito";
-          ui?.notify?.(`Cito listening as ${String(payload.listener_id)} (${String(payload.scope)})`, "info");
-        } else if (targetHub) {
-          ui?.notify?.(`Cito stopped listening on ${targetHub}`, "info");
-        } else {
-          session.activeBadge = undefined;
-          ui?.notify?.("Cito stopped listening", "info");
-        }
-      } catch (error) {
-        if (session.sessionId !== commandSessionId || generation !== session.commandGen) return;
-        session.context?.ui.notify?.(error instanceof Error ? error.message : String(error), "error");
-      }
-      session.renderBadge?.();
+    } catch (error) {
+      if (!isCurrent()) return;
+      session.context?.ui.notify?.(error instanceof Error ? error.message : String(error), "error");
+    }
+    session.renderBadge?.();
   }
   pi.on("session_info_changed", (_event, ctx) => { lastActiveMs = Date.now(); update(ctx); });
   pi.on("session_tree", (_event, ctx) => { lastActiveMs = Date.now(); refreshedAbout = false; update(ctx); });

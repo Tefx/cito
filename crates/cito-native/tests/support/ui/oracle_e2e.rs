@@ -889,7 +889,7 @@ fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":activity,"activity_filter":"me","activity_total":1}),
+        json!({"op":"directory","peers":[],"activity":activity,"activity_filter":"me","activity_total":1,"activity_snapshot":"1:fixture"}),
     );
     f.send(p, json!({"op":"test_directory_key","key":"cmd-f","via":"panel","characters":"f","key_code":3}));
     assert!(inspect(&f, p)["field_editors"]
@@ -969,6 +969,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     let activity_items = frame["activity"].clone();
     frame["activity_filter"] = json!("all");
     frame["activity_total"] = json!(3);
+    frame["activity_snapshot"] = json!("3:fixture");
     f.send(p, frame);
     let s = inspect(&f, p);
     assert!(s["button_tooltip"].as_str().unwrap().contains("unread"));
@@ -1012,7 +1013,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     );
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
-    control(&f, p, "reply_activity:review");
+    control(&f, p, "reply_activity:personal:review");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"Approved. Please continue."}),
@@ -1022,7 +1023,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     assert!(f
         .frames(p)
         .iter()
-        .any(|v| v["op"] == "ack_signals" && v["signal_ids"] == json!(["review"])));
+        .any(|v| v["op"] == "ack_signals" && v["signal_id"] == "review"));
     control(&f, p, "composer_cancel");
     inspect(&f, p);
     control(&f, p, "activity_clear");
@@ -1040,7 +1041,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
         json!({"op":"test_directory_query","query":"Build passed"}),
     );
     let cached = inspect(&f, p);
-    assert!(!cached.directory("activity_row:build").is_null());
+    assert!(!cached.directory("activity_row:personal:build").is_null());
     assert_eq!(cached.directory("activity_clear")["enabled"], false);
     control(&f, p, "activity_clear");
     assert!(inspect(&f, p)
@@ -1049,7 +1050,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":2,"activity_filter":"all","activity_query":"Build passed"}),
+        json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":2,"activity_filter":"all","activity_query":"Build passed","activity_snapshot":"3:fixture"}),
     );
     control(&f, p, "activity_clear");
     assert_eq!(
@@ -1070,7 +1071,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":activity_items,"activity_total":3,"activity_filter":"all","activity_query":""}),
+        json!({"op":"directory","peers":[],"activity":activity_items,"activity_total":3,"activity_filter":"all","activity_query":"","activity_snapshot":"3:fixture"}),
     );
     control(&f, p, "activity_clear");
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
@@ -2724,7 +2725,7 @@ fn address_validation_and_activity_titles_use_projected_data() {
         f.send(p, user_titles);
         control(&f, p, "act_filter:all");
         let s = inspect_as(&f, p, Some(appearance));
-        assert!(s.directory("act_title:user-title")["text"]
+        assert!(s.directory("act_title:personal:user-title")["text"]
             .as_str()
             .unwrap()
             .contains("Human Node"));
@@ -2736,13 +2737,9 @@ fn address_validation_and_activity_titles_use_projected_data() {
             ]);
             f.send(p, shared.clone());
             let s = inspect_as(&f, p, Some(appearance));
-            assert_eq!(
-                nodes(&s["directory_items"])
-                    .iter()
-                    .filter(|n| n["id"] == "act_title:shared")
-                    .count(),
-                2
-            );
+            for hub in ["personal", "work"] {
+                assert!(s.directory(&format!("act_title:{hub}:shared")).is_object());
+            }
             assert_eq!(
                 s["jargon_leaks"],
                 json!([]),
@@ -2772,7 +2769,22 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
                     .map_or(320.0, |width| (368.0 - (54.0 + width).max(138.0)).max(44.0));
                 Some(("items", "header_hub_strip", 4.0, allocated))
             }
-            "directory" => Some(("directory_items", "directory_harness_scroll", 4.0, 387.0)),
+            "directory" => {
+                let separator = snapshot.directory("directory_facet_separator");
+                let start =
+                    separator["x"].as_f64().unwrap() + separator["width"].as_f64().unwrap() + 6.0;
+                let hub_allowance = if snapshot.directory("dir_hub_filter")["hidden"] == false {
+                    112.0
+                } else {
+                    0.0
+                };
+                Some((
+                    "directory_items",
+                    "directory_harness_scroll",
+                    4.0,
+                    544.0 - start - hub_allowance,
+                ))
+            }
             "settings" => snapshot.settings("settings_channel_hub_bar")["width"]
                 .as_f64()
                 .map(|width| ("settings_items", "channel_hub_strip", 4.0, width - 66.0)),
@@ -2988,15 +3000,20 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     expanded["held_reason"] = json!("stale_generation");
     let activity = json!([short, expanded]);
     control(&f, p, "open_directory");
-    let seeded = inspect(&f, p);
+    let loading = inspect(&f, p);
+    let inbox = "dir_peer:local:alice-76e846d115ce642f";
+    assert!(loading.directory(inbox).is_null());
+    assert_eq!(loading.directory("directory_empty_state")["hidden"], false);
+    let mut local_human = human;
+    local_human["about"] = json!("Human");
+    send_fixture(&f, p, json!({"op":"directory","peers":[local_human]}));
+    let projected = inspect(&f, p);
+    assert!(!projected.directory(inbox).is_null());
     assert_eq!(
-        seeded.directory("dir_meta:local:alice-76e846d115ce642f")["text"],
-        "Inbox · Office-Mac"
+        projected.directory("dir_meta:local:alice-76e846d115ce642f")["text"],
+        "local · Inbox · Office-Mac"
     );
-    assert!(!seeded
-        .directory("dir_peer:local:alice-76e846d115ce642f")
-        .is_null());
-    assert_eq!(seeded.directory("directory_empty_state")["hidden"], true);
+    assert_eq!(projected.directory("directory_empty_state")["hidden"], true);
     send_fixture(
         &f,
         p,
@@ -3023,7 +3040,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     );
     let s = inspect(&f, p);
     assert_eq!(s["directory_selected_id"], "local:short");
-    assert_eq!(s.directory("activity_row:local:short")["height"], 60);
+    assert_eq!(s.directory("activity_row:local:local:short")["height"], 60);
     assert_eq!(s.directory("plugin_icon:pi")["tint"], json!([]));
     assert_eq!(s.directory("plugin_icon:pi")["x"], 0);
     let mut clean = activity.clone();
@@ -3033,7 +3050,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         p,
         json!({"op":"directory","peers":peers,"activity":clean,"matched_count":2,"online_count":2,"unread_count":2}),
     );
-    control(&f, p, "reply_activity:local:short");
+    control(&f, p, "reply_activity:local:local:short");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"Ship v2.4 now — docs can follow."}),
@@ -3043,7 +3060,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(reply["composer_target"], "local:review");
     assert_eq!(
         reply.directory("composer_target")["text"],
-        "To: bob/pi#8a4f"
+        "To: local: bob/pi#8a4f"
     );
     assert_eq!(
         reply.directory("composer_input")["text"],
@@ -3054,23 +3071,23 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     f.send(p, json!({"op":"test_directory_key","key":"down"}));
     let s = inspect(&f, p);
     assert_eq!(s["directory_selected_id"], "local:expanded");
-    let height = s.directory("activity_row:local:expanded")["height"]
+    let height = s.directory("activity_row:local:local:expanded")["height"]
         .as_f64()
         .unwrap();
     assert!(height > 60.0 && height < 108.0, "{height}");
     assert_eq!(
-        s.directory("act_msg:local:expanded")["height"],
+        s.directory("act_msg:local:local:expanded")["height"],
         height - 42.0
     );
-    let message = s.directory("act_msg:local:expanded");
+    let message = s.directory("act_msg:local:local:expanded");
     assert_eq!(
         message["y"].as_f64().unwrap() + message["height"].as_f64().unwrap(),
         height - 34.0
     );
     for id in [
-        "reply_activity:local:expanded",
-        "copy_activity_msg:local:expanded",
-        "delete_activity:local:expanded",
+        "reply_activity:local:local:expanded",
+        "copy_activity_msg:local:local:expanded",
+        "delete_activity:local:local:expanded",
     ] {
         assert!(
             s.directory(id)["y"].as_f64().unwrap()
@@ -3079,7 +3096,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         );
     }
     capture("directory", "activity_expanded");
-    control(&f, p, "reply_activity:local:expanded");
+    control(&f, p, "reply_activity:local:local:expanded");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"Thanks for the review"}),

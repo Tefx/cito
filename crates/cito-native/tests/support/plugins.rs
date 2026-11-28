@@ -4468,7 +4468,7 @@ fn setup_rejects_padded_inline_issuer_and_exits_on_remove_conflicts() {
             "--hub",
             "work",
             "--url",
-            "local://",
+            "http://127.0.0.1:1",
             "--issuer= https://id.example.com ",
             "--client-id=client",
         ],
@@ -4595,7 +4595,7 @@ fn setup_status_exposes_top_level_inspection_failure_in_both_formats() {
 fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
     let _lock = serial();
     let before = br#"{"host_hub":{"enabled":true,"port":4291}}"#;
-    let saved = format!("{}\n", serde_json::to_string_pretty(&json!({"default_hub":"local", "hubs":{"local":{"url":"local://","natsUrl":"local://","authMode":"none","enabled":true}}, "host_hub":{"enabled":false,"port":4291,"bind":"0.0.0.0"}})).unwrap());
+    let saved = format!("{}\n", serde_json::to_string_pretty(&json!({"default_hub":"local", "hubs":{"local":{"url":"local://","authMode":"none","enabled":true}}, "host_hub":{"enabled":false,"port":4291,"bind":"0.0.0.0"}})).unwrap());
     for (operation, state, failure) in [
         ("--disable", "created", "Invalid host-id UUID"),
         ("--enable", "updated", "Sample setup refused"),
@@ -4691,7 +4691,9 @@ fn setup_reports_committed_config_after_staging_failure() {
 #[test]
 fn setup_cli_exposes_removal_receipts_and_post_save_reload_errors() {
     let _lock = serial();
-    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},"work":{"url":"local://"}}}));
+    let f = Fixture::new(
+        json!({"hubs":{"local":{"url":"local://"},"work":{"url":"http://127.0.0.1:1"}}}),
+    );
     let daemon = f.spawn("python3", &["-c", r#"import http.server,json,os,socketserver,sys
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args): pass
@@ -4893,10 +4895,9 @@ fn malformed_config_does_not_prevent_uninstall_or_purge() {
         }
         let (ok, out, err) = f.command(NATIVE, &args, "");
         assert!(ok, "{out} {err}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&out).unwrap()["defaultHub"],
-            "local"
-        );
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["default_hub"], "local");
+        assert!(parsed.get("defaultHub").is_none());
         assert!(!f.state.join("bin/cito-mcp").exists());
         assert_eq!(f.config.exists(), !purge);
         if !purge {

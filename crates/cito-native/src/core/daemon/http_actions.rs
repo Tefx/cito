@@ -4,21 +4,23 @@ use super::{
         host_hub_server_config, parse_hub_invite, prepare_host_hub_server, validate_hub_endpoints,
     },
     mcp::{run_captured, validate_tool_input, Detaches, ToolCall},
-    request_shutdown, shutdown_requested, wake_daemon, ConfigSnapshot, DaemonService,
+    request_shutdown, shutdown_requested, wake_daemon, ConfigSnapshot, DaemonService, HubWorker,
     SHUTDOWN_REQUESTED,
 };
 use crate::core::{
     config::{
-        apply_host_hub_patch, available_hub_name, hub_enabled, ordered_hub_names,
-        repair_default_hub, valid_advertised_name,
+        apply_host_hub_patch, available_hub_name, configured_hub_url, hub_enabled,
+        ordered_hub_names, repair_default_hub, valid_advertised_name,
     },
+    database::Connection,
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
-use crate::plugins::now_ms;
+use crate::plugins::{apply_hub_url_override, now_ms, validate_nats_url};
 use crate::setup::{
     apply_plugin_setup, ensure_single_plugin_staged, remove_plugin_setup, set_launch_at_login,
 };
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -126,8 +128,9 @@ fn set_profile_enabled(
         .ok_or("INVALID_INPUT: Hub must be an object")?;
     hub.insert("enabled".into(), json!(enabled));
     hub.remove("disabled");
+    validate_hub_endpoints(raw, address, Some(name))?;
     repair_default_hub(raw);
-    validate_hub_endpoints(raw, address, Some(name))
+    Ok(())
 }
 
 fn action_hub(action: &Value) -> Result<&str, String> {
@@ -247,10 +250,7 @@ pub(super) fn dispatch_action(
         }
         return Ok(json!({"ok":true}));
     }
-    let serial = if matches!(
-        string(action, "op"),
-        "setup_apply" | "setup_disconnect_all" | "setup_remove_app" | "setup_uninstall_all"
-    ) {
+    let serial = if refreshes_setup(action) {
         Some(
             service
                 .lock()
@@ -318,7 +318,7 @@ fn run_directory_action(
     request: u64,
 ) {
     let outcome = (|| -> Result<(), String> {
-        let (work, access, hub) = {
+        let (work, access) = {
             let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
             if guard.check_action(ui_generation).is_err()
                 || !guard.directory_open
@@ -334,13 +334,8 @@ fn run_directory_action(
                     activity.refresh_discovery();
                 }
             }
-            let hub = action["hub"]
-                .as_str()
-                .unwrap_or(&guard.config.default_hub)
-                .to_owned();
-            let work = guard.prepare_directory_call(action, &hub)?;
-            let access = guard.access.clone();
-            (work, access, hub)
+            let work = guard.prepare_directory_call(action)?;
+            (work, guard.access.clone())
         };
         let result = run_captured(service, access.clone(), &work);
         let guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
@@ -351,8 +346,7 @@ fn run_directory_action(
         {
             return Ok(());
         }
-        let value = result?;
-        guard.directory_result(action, &hub, &value)?;
+        guard.directory_result(action, result)?;
         guard.push_ui();
         Ok(())
     })();
@@ -555,6 +549,85 @@ fn dispatch_action_inner(
     )
 }
 
+fn prepare_save_hub(
+    service: &DaemonService,
+    before: &Value,
+    action: &Value,
+    replay: &mut Option<String>,
+) -> Result<Value, String> {
+    use crate::core::config::merge_hub_config;
+
+    let patch = action
+        .get("config")
+        .filter(|v| v.is_object())
+        .unwrap_or(action);
+    let hubs = &before["hubs"];
+    let Some(original) = edited_hub(action) else {
+        return Ok(merge_hub_config(&Value::Null, patch));
+    };
+    if let Some(source) = hubs.get(&original) {
+        return Ok(merge_hub_config(source, patch));
+    }
+    if original == "local" {
+        return Ok(merge_hub_config(&Value::Null, patch));
+    }
+
+    // The rename pre-image, not a profile guessed from its endpoint, supplies
+    // the base for replaying a partial patch against a missing source.
+    let unknown = "INVALID_INPUT: Unknown hub to edit";
+    let receipt = service
+        .state
+        .db
+        .query(
+            "SELECT target_hub, source_config FROM local_hub_aliases
+         WHERE alias=? AND target_hub IS NOT NULL AND source_config IS NOT NULL LIMIT 1",
+            &[json!(original)],
+        )?
+        .pop()
+        .ok_or(unknown)?;
+    let target = receipt["target_hub"].as_str().ok_or(unknown)?;
+    let saved: Value = serde_json::from_str(receipt["source_config"].as_str().ok_or(unknown)?)
+        .map_err(|_| unknown)?;
+    if saved["reset_name"] != (action["reset_name"] == true)
+        || !hubs.get(target).is_some_and(Value::is_object)
+    {
+        return Err(unknown.into());
+    }
+    *replay = Some(target.to_owned());
+    Ok(merge_hub_config(&saved["profile"], patch))
+}
+
+fn prune_hub_aliases(
+    db: &Connection,
+    remaining: &Map<String, Value>,
+    default_hub: &str,
+) -> Result<(), String> {
+    let mut urls = remaining
+        .values()
+        .map(|profile| validate_nats_url(configured_hub_url(profile)))
+        .collect::<Result<HashSet<_>, _>>()?;
+    if let Some(profile) = remaining.get(default_hub) {
+        let mut effective = profile.clone();
+        apply_hub_url_override(default_hub, default_hub, &mut effective)?;
+        urls.insert(validate_nats_url(configured_hub_url(&effective))?);
+    }
+    for row in db.query(
+        "SELECT hub_url, alias, route_url FROM local_hub_aliases",
+        &[],
+    )? {
+        let retained = ["hub_url", "route_url"]
+            .into_iter()
+            .any(|key| validate_nats_url(string(&row, key)).is_ok_and(|url| urls.contains(&url)));
+        if !retained {
+            db.execute(
+                "DELETE FROM local_hub_aliases WHERE hub_url=? AND alias=?",
+                &[row["hub_url"].clone(), row["alias"].clone()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Capture the work under service, release it for discovery, registration locks and RPCs,
 /// then settle against the captured Hub and UI generations.
 fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
@@ -576,6 +649,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     if op == "setup_save_hub" || (op == "paste_hub_invite" && action["parse_only"] != true) {
         let before = s.raw_config()?;
         let mut resolved = None;
+        let mut replay = None;
         let (mut submitted, merged) = if op == "paste_hub_invite" {
             let invite = parse_hub_invite(string(action, "invite"))?;
             // An invite supplies a profile, never an edit of an existing one.
@@ -587,34 +661,27 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             });
             (
                 submitted,
-                crate::core::config::merge_hub_config(&Value::Null, &invite),
+                Ok(crate::core::config::merge_hub_config(&Value::Null, &invite)),
             )
         } else {
-            let patch = action
-                .get("config")
-                .filter(|v| v.is_object())
-                .unwrap_or(action);
-            let base = edited_hub(action)
-                .and_then(|original| before["hubs"].get(original))
-                .unwrap_or(&Value::Null);
             (
                 action.clone(),
-                crate::core::config::merge_hub_config(base, patch),
+                prepare_save_hub(s, &before, action, &mut replay),
             )
         };
         // Refuse a self-invite before contacting its discovery endpoint. The
         // locked save rechecks the entire profile with the then-current port.
-        let own = hub_enabled(&merged)
-            && super::host_hub::is_own_host_hub_url(
-                string(&merged, "url"),
-                s.host_server.as_ref().map(|server| server.address),
-            );
+        let address = s.host_server.as_ref().map(|server| server.address);
         drop(guard);
-        let discovered = if own {
-            Err(super::host_hub::OWN_HUB_ERROR.into())
-        } else {
-            crate::core::config::discover_hub_config(merged)
-        };
+        let discovered = merged.and_then(|merged| {
+            if hub_enabled(&merged)
+                && super::host_hub::is_own_host_hub_url(string(&merged, "url"), address)
+            {
+                Err(super::host_hub::OWN_HUB_ERROR.into())
+            } else {
+                crate::core::config::discover_hub_config(merged)
+            }
+        });
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.check_action(ui)?;
@@ -630,8 +697,11 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let result = discovered.and_then(|config| {
             submitted["config"] = config;
             s.reload_slots()?;
-            s.save_hub(&submitted, &mut resolved, &before)?;
-            Ok(committed_projection(json!({"ok":true}), s.reload_slots()))
+            let maintenance = s.save_hub(&submitted, &mut resolved, replay.as_deref(), &before)?;
+            Ok(committed_projection(
+                json!({"ok":true}),
+                maintenance.and(s.reload_slots()),
+            ))
         });
         return DaemonService::finish_action(
             owner,
@@ -653,13 +723,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     }
     let s = (*guard).borrow_mut();
     // Compare the actual file across retirement even if its JSON is damaged.
-    let lifecycle = matches!(
-        op,
-        "setup_disconnect_all" | "setup_uninstall_all" | "unlisten_all"
-    )
-    .then(|| s.config_snapshot())
-    .transpose()?;
-    let recover = (matches!(op, "setup_disconnect_all" | "setup_uninstall_all")
+    let lifecycle = matches!(op, "setup_disconnect_all" | "unlisten_all")
+        .then(|| s.config_snapshot())
+        .transpose()?;
+    let recover = (op == "setup_disconnect_all"
         || (op == "unlisten_all" && action["hub"].is_null()))
         && lifecycle
             .as_ref()
@@ -670,7 +737,6 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         Ok(work) => {
             let access = s.access.clone();
             let request = s.directory_request;
-            let hub = action["hub"].as_str().unwrap_or(&access.config.default_hub);
             drop(guard);
             // UI sends publish exactly once; MCP's recovery and poll are specific to tool calls.
             let result = if send || matches!(work, ToolCall::HubControl { .. }) {
@@ -703,7 +769,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     if stale || !s.directory_open || request != s.directory_request {
                         break 'settle Err("STALE_GENERATION: Directory query superseded".into());
                     }
-                    result.and_then(|value| s.directory_result(action, hub, &value))
+                    s.directory_result(action, result)
                 } else if stale {
                     work.degraded(result, super::mcp::STALE_HUB)
                 } else {
@@ -741,8 +807,6 @@ pub(super) fn mutating_action(action: &Value) -> bool {
                 | "setup_set_default_hub"
                 | "setup_toggle_hub"
                 | "hub_action"
-                | "set_user"
-                | "switch_hub"
                 | "set_launch_at_login"
                 | "set_auto_listen"
                 | "set_scope"
@@ -768,52 +832,6 @@ fn human_send_args(action: &Value) -> Result<Value, String> {
     fields.remove("request_id");
     validate_tool_input("cito_send", &args)?;
     Ok(args)
-}
-
-impl super::HubAccess {
-    pub(super) fn switch_binding(
-        &self,
-        from: &str,
-        to: &str,
-        row: &Value,
-    ) -> Result<Value, String> {
-        let destination = self.slot(to)?;
-        let source = self.slot(from)?;
-        let existing = crate::core::registration::local_node(
-            &self.state,
-            destination,
-            string(row, "harness"),
-            string(row, "session_id"),
-        )?;
-        let mut attached = json!({"ok":true});
-        if !existing.is_some_and(|value| value["status"] == "ACTIVE") {
-            let scope = if destination.config["authMode"] == "oidc"
-                && source.config["authMode"] != "oidc"
-            {
-                json!("self")
-            } else {
-                row["scope"].clone()
-            };
-            let mut request = json!({"about":row["about"],"scope":scope});
-            if row["tag"].is_string() {
-                request["tag"] = row["tag"].clone();
-            }
-            attached = self.listen(to, &request, row)?;
-        }
-        let retire = if destination.closed.load(Ordering::Acquire) {
-            Err("STALE_GENERATION: Destination replaced before source retirement".into())
-        } else {
-            self.retire_binding(
-                from,
-                string(row, "listener_id"),
-                "user",
-                Some(&source.closed),
-                Some(row),
-            )
-            .map(|_| ())
-        };
-        Ok(committed_projection(attached, retire))
-    }
 }
 
 pub(super) fn hub_control(
@@ -919,10 +937,13 @@ impl DaemonService {
         Ok(())
     }
 
-    fn validate_configured_hub(&self, hub: &str) -> Result<(), String> {
+    fn validate_configured_hub(&self, hub: &str, allow_disabled: bool) -> Result<(), String> {
         let (_, hubs, _) =
             crate::plugins::try_normalize_existing_config(Some(&self.raw_config()?.to_string()))?;
-        if hubs.get(hub).is_some_and(|cfg| cfg["enabled"] != false) {
+        if hubs
+            .get(hub)
+            .is_some_and(|cfg| allow_disabled || hub_enabled(cfg))
+        {
             Ok(())
         } else {
             Err("INVALID_INPUT: Unknown or disabled hub".into())
@@ -935,20 +956,14 @@ impl DaemonService {
         self.cancel_hub_interaction(hub);
         self.remove_slot(hub)?;
         self.stop_hub_recovery(hub);
-        let belongs = |key: &str| {
-            key.starts_with(&format!("{hub}:"))
-                || ["directory", "channels", "auto", "acks", "auto-agent"]
-                    .iter()
-                    .any(|prefix| key == format!("{prefix}:{hub}"))
-        };
         let workers: Vec<_> = self
-            .receivers
+            .workers
             .keys()
-            .filter(|key| belongs(key))
+            .filter(|(name, _)| name == hub)
             .cloned()
             .collect();
         for key in workers {
-            if let Some(worker) = self.receivers.remove(&key) {
+            if let Some(worker) = self.workers.remove(&key) {
                 // The closed slot fences SQLite writes. Keep ownership for
                 // shutdown without waiting for registration or HTTP under service.
                 self.events.push(worker);
@@ -956,7 +971,7 @@ impl DaemonService {
         }
         self.last_hub_errors.remove(hub);
         self.channel_inventories.remove(hub);
-        self.observations.retain(|key, _| !belongs(key));
+        self.observations.retain(|(name, _), _| name != hub);
         if let Ok(mut retries) = self.ack_backoff.lock() {
             retries.retain(|key, _| {
                 serde_json::from_str::<Value>(key).is_ok_and(|value| value[0] != hub)
@@ -965,13 +980,23 @@ impl DaemonService {
         Ok(())
     }
 
-    pub(super) fn purge_hub_state(&mut self, hub: &str) -> Result<(), String> {
+    pub(super) fn purge_hub_state(
+        &mut self,
+        hub: &str,
+        remaining: &Map<String, Value>,
+        default_hub: &str,
+    ) -> Result<(), String> {
         self.teardown_hub_runtime(hub)?;
         self.state.db.transaction(|db| {
+            self.state.invalidate_activity_snapshots()?;
             for table in HUB_TABLES {
                 db.execute(&format!("DELETE FROM {table} WHERE hub=?"), &[json!(hub)])?;
             }
-            Ok(())
+            db.execute(
+                "UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE target_hub=?1 OR alias=?1",
+                &[json!(hub)],
+            )?;
+            prune_hub_aliases(db, remaining, default_hub)
         })?;
         let token = self.config.state_dir.join(format!("oidc-token-{hub}.json"));
         let token_cleanup = match fs::remove_file(token) {
@@ -991,14 +1016,16 @@ impl DaemonService {
         &mut self,
         action: &Value,
         resolved_hub: &mut Option<String>,
+        replay_destination: Option<&str>,
         before: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<Result<(), String>, String> {
         let editing = action["edit"] == true;
         let original = edited_hub(action).unwrap_or_default();
         let reset_requested = editing && action["reset_name"] == true;
         let reset_name = reset_requested
             && original != "local"
-            && crate::core::config::configured_hub_url(&before["hubs"][&original]) != "local://";
+            && (replay_destination.is_some()
+                || configured_hub_url(&before["hubs"][&original]) != "local://");
         let requested_name = if !reset_requested
             && (editing || action["name_explicit"] == true || resolved_hub.is_some())
         {
@@ -1015,8 +1042,16 @@ impl DaemonService {
         if editing && original.is_empty() {
             return Err("INVALID_INPUT: Unknown hub to edit".into());
         }
+        let source_profile = before["hubs"][&original].clone();
+        let before_effective = self
+            .normalized_hub_profile(before, &original)?
+            .and_then(|profile| profile["url"].as_str().map(str::to_owned));
+        let canonical_endpoint =
+            |url: Option<&str>| url.and_then(|url| validate_nats_url(url).ok());
+        let before_endpoint = canonical_endpoint(before_effective.as_deref());
         let mut renamed_order = None;
-        let mut renamed_config = Value::Null;
+        let mut saved_config = Value::Null;
+        let mut after = None;
         self.mutate_config(|v| {
             if before != v {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
@@ -1029,11 +1064,13 @@ impl DaemonService {
             let hubs = v["hubs"]
                 .as_object()
                 .ok_or("INVALID_INPUT: Hubs must be an object")?;
-            if editing && !hubs.get(&original).is_some_and(Value::is_object) {
-                return Err("INVALID_INPUT: Unknown hub to edit".into());
-            }
+            let source_exists = hubs.get(&original).is_some_and(Value::is_object);
             let replayable_invite = resolved_hub.is_some() && requested_name.is_empty();
-            let mut name = if let Some(invited) = resolved_hub.take() {
+            let mut name = if editing && !source_exists {
+                explicit_name
+                    .or_else(|| replay_destination.map(str::to_owned))
+                    .ok_or("INVALID_INPUT: Unknown hub to edit")?
+            } else if let Some(invited) = resolved_hub.take() {
                 invited
             } else if editing
                 && !reset_name
@@ -1059,18 +1096,6 @@ impl DaemonService {
             }
             if editing && original == "local" && name != "local" {
                 return Err("INVALID_INPUT: Cannot rename the local hub".into());
-            }
-            if (!editing && name == "local")
-                || hubs.iter().any(|(other, existing)| {
-                    other.eq_ignore_ascii_case(&name)
-                        && if editing {
-                            other != &original
-                        } else {
-                            other != &name || existing["url"] != cfg["url"]
-                        }
-                })
-            {
-                return Err("INVALID_INPUT: Hub name already exists".into());
             }
             if cfg["user"].is_null() {
                 if let Some(m) = cfg.as_object_mut() {
@@ -1100,6 +1125,43 @@ impl DaemonService {
                 ] {
                     m.remove(k);
                 }
+            }
+            if editing && !source_exists {
+                let default_matches = !set_default || v["default_hub"] == name;
+                if replay_destination == Some(name.as_str())
+                    && original != name
+                    && hubs.get(&name) == Some(&cfg)
+                    && default_matches
+                {
+                    // Reject a replay if retained source rows indicate an unresolved move.
+                    for table in HUB_TABLES {
+                        if !self
+                            .state
+                            .db
+                            .query(
+                                &format!("SELECT 1 FROM {table} WHERE hub=? LIMIT 1"),
+                                &[json!(original)],
+                            )?
+                            .is_empty()
+                        {
+                            return Err("INVALID_INPUT: Source Hub rename is not settled".into());
+                        }
+                    }
+                    return Ok(());
+                }
+                return Err("INVALID_INPUT: Unknown hub to edit".into());
+            }
+            if (!editing && name == "local")
+                || hubs.iter().any(|(other, existing)| {
+                    other.eq_ignore_ascii_case(&name)
+                        && if editing {
+                            other != &original
+                        } else {
+                            other != &name || existing["url"] != cfg["url"]
+                        }
+                })
+            {
+                return Err("INVALID_INPUT: Hub name already exists".into());
             }
             // An unnamed re-import of the identical saved remote profile is a
             // rejoin, even if the server now advertises a different name.
@@ -1169,7 +1231,7 @@ impl DaemonService {
                     }
                 }
             }
-            renamed_config = cfg.clone();
+            saved_config = cfg.clone();
             v["hubs"][&name] = cfg;
             if set_default {
                 v["default_hub"] = json!(name);
@@ -1177,20 +1239,69 @@ impl DaemonService {
                     m.remove("defaultHub");
                 }
             }
-            repair_default_hub(v);
             validate_hub_endpoints(
                 v,
                 self.host_server.as_ref().map(|server| server.address),
                 Some(&name),
-            )
+            )?;
+            repair_default_hub(v);
+            if editing {
+                let (default, hubs, _) =
+                    crate::plugins::try_normalize_existing_config(Some(&v.to_string()))?;
+                let after_default_hub = std::env::var("CITO_HUB")
+                    .ok()
+                    .filter(|hub| !hub.trim().is_empty())
+                    .unwrap_or(default);
+                let after_effective = hubs
+                    .get(&name)
+                    .map(|profile| {
+                        let mut after_profile = profile.clone();
+                        apply_hub_url_override(&name, &after_default_hub, &mut after_profile)?;
+                        Ok::<_, String>(configured_hub_url(&after_profile).to_owned())
+                    })
+                    .transpose()?;
+                after = Some((after_default_hub, hubs, after_effective));
+            }
+            Ok(())
         })?;
-        if let Some(name) = resolved_hub.as_deref() {
-            self.cancel_hub_interaction(name);
+        if editing && original != "local" && !source_profile.is_object() {
+            return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
         }
-        if let Some(name) = resolved_hub
-            .as_ref()
-            .filter(|name| editing && **name != original)
-        {
+        if let Some(name) = resolved_hub.as_ref() {
+            self.cancel_hub_interaction(name);
+            let after_effective = after.as_ref().and_then(|(_, _, url)| url.as_deref());
+            let after_endpoint = canonical_endpoint(after_effective);
+            let same_effective_endpoint = before_endpoint
+                .as_deref()
+                .is_some_and(|url| url != "local://" && Some(url) == after_endpoint.as_deref());
+            if !editing || *name == original {
+                let after_url = configured_hub_url(&saved_config);
+                return Ok(self.state.db.transaction(|db| {
+                    db.execute(
+                        "UPDATE local_hub_aliases SET source_config=NULL WHERE target_hub=?1 OR alias=?1",
+                        &[json!(name)],
+                    )?;
+                    if let Some((default, remaining, _)) = &after {
+                        if before_endpoint != after_endpoint {
+                            db.execute("UPDATE local_hub_aliases SET target_hub=NULL WHERE target_hub=?1", &[json!(name)])?;
+                            prune_hub_aliases(db, remaining, default)?;
+                        } else if same_effective_endpoint && before_effective.as_deref() != after_effective {
+                            db.execute(
+                                "INSERT INTO local_hub_aliases(hub_url,alias,route_url) VALUES(?,?,?)
+                                 ON CONFLICT(hub_url,alias) DO UPDATE SET route_url=excluded.route_url",
+                                &[json!(after_url), json!(name), json!(before_effective)],
+                            )?;
+                        }
+                    }
+                    Ok(())
+                }));
+            }
+            let route_url = if same_effective_endpoint {
+                before_effective.as_deref().unwrap_or_default()
+            } else {
+                // Distinguish a repoint from an empty legacy route eligible for backfill.
+                "repointed"
+            };
             self.teardown_hub_runtime(&original)?;
             let old_token = self
                 .config
@@ -1209,6 +1320,29 @@ impl DaemonService {
                         &[json!(name), json!(original)],
                     )?;
                 }
+                db.execute(
+                    "UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE alias IN (?1, ?2)",
+                    &[json!(original), json!(name)],
+                )?;
+                if same_effective_endpoint {
+                    db.execute(
+                        "UPDATE local_hub_aliases SET target_hub=?1, source_config=NULL WHERE target_hub=?2",
+                        &[json!(name), json!(original)],
+                    )?;
+                } else {
+                    db.execute(
+                        "UPDATE local_hub_aliases SET target_hub=NULL WHERE target_hub=?1",
+                        &[json!(original)],
+                    )?;
+                }
+                // A repoint still has an HTTP replay receipt, but no fallback route lineage.
+                db.execute(
+                    "INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub,source_config) VALUES(?,?,?,?,?)
+                     ON CONFLICT(hub_url,alias) DO UPDATE SET route_url=excluded.route_url,target_hub=excluded.target_hub,source_config=excluded.source_config",
+                    &[json!(configured_hub_url(&saved_config)), json!(original), json!(route_url),
+                        json!(name), json!(json!({"profile": source_profile, "reset_name": reset_name}).to_string())],
+                )?;
+                crate::core::state::LocalState::refresh_renamed_batch_cards(db, name)?;
                 match old_token.symlink_metadata() {
                     Ok(_) => {
                         rename_hub_token(&old_token, &new_token, case_only)?;
@@ -1228,14 +1362,14 @@ impl DaemonService {
                     }
                 }
                 self.mutate_config(|v| {
-                    if v["hubs"][name] != renamed_config {
+                    if v["hubs"][name] != saved_config {
                         return Err(
                             "Hub rename rollback conflicts with a newer configuration".into()
                         );
                     }
                     if let Some(hubs) = v["hubs"].as_object_mut() {
                         hubs.remove(name);
-                        hubs.insert(original.clone(), before["hubs"][&original].clone());
+                        hubs.insert(original.clone(), source_profile.clone());
                     }
                     if let Some(order) = v.get_mut("hub_order").and_then(Value::as_array_mut) {
                         if Some(&*order) == renamed_order.as_ref() {
@@ -1263,9 +1397,17 @@ impl DaemonService {
                 })?;
                 return Err(error);
             }
-            self.hub_controls.remove(&original);
+            if let Some(previous) = self.hub_controls.remove(&original) {
+                self.hub_controls
+                    .entry(name.clone())
+                    .or_default()
+                    .discovery_stop = previous.discovery_stop;
+            }
+            if self.activity_hub == original {
+                self.activity_hub.clone_from(name);
+            }
         }
-        Ok(())
+        Ok(Ok(()))
     }
     fn finish_action<'a, S: std::borrow::BorrowMut<DaemonService>>(
         owner: &'a Mutex<S>,
@@ -1342,11 +1484,6 @@ impl DaemonService {
         let result = result
             .map(|value| match string(operation, "op") {
                 "setup_disconnect_all" => committed_projection(value, s.reload_slots()),
-                "setup_uninstall_all" => {
-                    s.uninstall = Some(operation["purge_data"].as_bool().unwrap_or(false));
-                    request_shutdown();
-                    value
-                }
                 _ => value,
             })
             .map(|mut value| {
@@ -1492,29 +1629,35 @@ impl DaemonService {
         }
     }
 
-    fn prepare_directory(&mut self, action: &Value, hub: &str) -> Result<ToolCall, String> {
+    fn prepare_directory(&mut self, action: &Value) -> Result<ToolCall, String> {
         self.directory_open = true;
         self.directory_request = self.directory_request.wrapping_add(1);
         self.directory_pending = None;
         if action["op"] == "open_directory" {
             self.refresh_available()?;
         }
-        self.prepare_directory_call(action, hub)
+        self.prepare_directory_call(action)
     }
 
-    fn prepare_directory_call(&mut self, action: &Value, hub: &str) -> Result<ToolCall, String> {
+    fn prepare_directory_call(&mut self, action: &Value) -> Result<ToolCall, String> {
+        let hub = match action.get("hub") {
+            None => "",
+            Some(value) => value
+                .as_str()
+                .ok_or("INVALID_INPUT: hub must be a string")?,
+        };
+        let mut args = json!({"query":string(action,"query"),"limit":50});
+        if !hub.is_empty() {
+            args["hub"] = json!(hub);
+        }
+        validate_tool_input("cito_find", &args)?;
+        self.activity_hub = hub.into();
         self.activity_filter = action["filter"].as_str().unwrap_or("all").into();
         self.activity_query = if action["mode"] == "activity" {
             string(action, "query").into()
         } else {
             String::new()
         };
-        let mut args = json!({"query":string(action,"query"),"limit":50});
-        if let Some(hub) = action["hub"].as_str().filter(|h| !h.is_empty()) {
-            args["hub"] = json!(hub);
-        }
-        validate_tool_input("cito_find", &args)?;
-        self.slot(hub)?;
         let harness = action["harness"]
             .as_str()
             .filter(|id| !id.is_empty() && *id != "all")
@@ -1525,24 +1668,21 @@ impl DaemonService {
             mine: matches!(action["scope"].as_str(), Some("mine" | "self")),
         })
     }
-    fn directory_result(&self, action: &Value, hub: &str, result: &Value) -> Result<Value, String> {
-        let (activity, total, unread) = self
-            .state
-            .query_activity(&self.activity_filter, &self.activity_query)?;
-        let (all_total, all_unread) =
-            if self.activity_filter == "all" && self.activity_query.trim().is_empty() {
-                (total, unread)
-            } else {
-                self.state.activity_counts()?
-            };
-        let activity = self.activity_dto(activity, &self.address_book());
+    fn directory_result(
+        &self,
+        action: &Value,
+        result: Result<Value, String>,
+    ) -> Result<Value, String> {
+        let hub = &self.activity_hub;
+        let result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
         let warnings: Vec<_> = result["warnings"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|w| format!("{}: {}", string(w, "hub"), string(w, "message")))
             .collect();
-        let frame = json!({"op":"directory","hub":hub,"request_id":action["request_id"],"query":string(action,"query"),"scope":action["scope"].as_str().unwrap_or("all"),"harness":action["harness"].as_str().unwrap_or("all"),"matched_count":result["matched_count"],"online_count":result["online_count"],"peers":result["listeners"],"warnings":warnings,"activity":activity,"activity_total":total,"activity_has_any":all_total>0,"activity_unread_count":unread,"activity_filter":self.activity_filter,"activity_query":self.activity_query,"unread_count":all_unread});
+        let mut frame = json!({"op":"directory","hub":hub,"request_id":action["request_id"],"query":string(action,"query"),"scope":action["scope"].as_str().unwrap_or("all"),"harness":action["harness"].as_str().unwrap_or("all"),"matched_count":result["matched_count"],"online_count":result["online_count"],"peers":result["listeners"],"warnings":warnings});
+        self.project_activity(&mut frame, &self.address_book())?;
         let mut projection = frame.clone();
         projection["warnings"] = json!(result["warnings"]
             .as_array()
@@ -1662,18 +1802,6 @@ impl DaemonService {
                 return Err("INVALID_INPUT: Human session must be default".into());
             }
         }
-        if op == "setup_remove_hub" {
-            let hub = action_hub(action)?.to_owned();
-            self.cancel_hub_interaction(&hub);
-        } else if (op == "hub_action" && action["action"] == "disconnect")
-            || (op == "setup_toggle_hub" && action["enabled"] == false)
-        {
-            let hub = action["hub"]
-                .as_str()
-                .unwrap_or(&self.config.default_hub)
-                .to_owned();
-            self.cancel_hub_interaction(&hub);
-        }
         if !recover {
             self.reload_slots()?;
         }
@@ -1686,7 +1814,6 @@ impl DaemonService {
                     | "unlisten_session"
                     | "setup_remove_app"
                     | "setup_disconnect_all"
-                    | "setup_uninstall_all"
             )
         {
             let hubs = self.registration_targets(action)?;
@@ -1712,7 +1839,7 @@ impl DaemonService {
             "get_snapshot" => {
                 self.refresh_available()?;
                 self.observations
-                    .retain(|key, _| !key.starts_with("directory:"));
+                    .retain(|(_, kind), _| *kind != HubWorker::Directory);
                 wake_daemon();
                 return self.snapshot().map(ToolCall::Ready);
             }
@@ -1799,16 +1926,6 @@ impl DaemonService {
                     title: string(action, "title").to_owned(),
                 });
             }
-            "set_user" => {
-                let user = string(action, "user");
-                if !crate::plugins::validate_user(user) {
-                    return Err("INVALID_INPUT: Invalid user".into());
-                }
-                self.mutate_config(|v| {
-                    v["user"] = json!(user);
-                    validate_hub_endpoints(v, self.host_server.as_ref().map(|s| s.address), None)
-                })?;
-            }
             "setup_toggle_hub" | "hub_action" => {
                 let enabled = if op == "setup_toggle_hub" {
                     action["enabled"] == true
@@ -1835,7 +1952,9 @@ impl DaemonService {
                         self.host_server.as_ref().map(|server| server.address),
                     )
                 })?;
-                if op == "hub_action" && action["action"] == "reconnect" {
+                if !enabled {
+                    self.cancel_hub_interaction(&hub);
+                } else if op == "hub_action" && action["action"] == "reconnect" {
                     self.remove_slot(&hub)?;
                 }
             }
@@ -1844,6 +1963,7 @@ impl DaemonService {
                 if hub == "local" {
                     return Err("INVALID_INPUT: Cannot remove the local hub".into());
                 }
+                let (mut after_default, mut remaining) = (String::new(), Map::new());
                 self.mutate_config(|v| {
                     if let Some(h) = v["hubs"].as_object_mut() {
                         h.remove(&hub);
@@ -1852,9 +1972,16 @@ impl DaemonService {
                         order.retain(|entry| entry.as_str() != Some(hub.as_str()));
                     }
                     repair_default_hub(v);
+                    let (default, hubs, _) =
+                        crate::plugins::try_normalize_existing_config(Some(&v.to_string()))?;
+                    after_default = std::env::var("CITO_HUB")
+                        .ok()
+                        .filter(|h| !h.trim().is_empty())
+                        .unwrap_or(default);
+                    remaining = hubs;
                     Ok(())
                 })?;
-                let purge = self.purge_hub_state(&hub);
+                let purge = self.purge_hub_state(&hub, &remaining, &after_default);
                 let reload = self.reload_slots();
                 let projection = match (purge, reload) {
                     (Ok(()), Ok(())) => Ok(()),
@@ -2000,33 +2127,7 @@ impl DaemonService {
                 return Ok(ToolCall::Listen { hub, args, caller });
             }
             "open_directory" | "query_directory" => {
-                return self.prepare_directory(action, &hub);
-            }
-            "switch_hub" => {
-                let from = action["from_hub"].as_str().unwrap_or(&hub);
-                let to = action["to_hub"]
-                    .as_str()
-                    .ok_or("INVALID_INPUT: to_hub required")?;
-                self.slot(to)?;
-                let target = string(action, "listener_id");
-                let row = self
-                    .state
-                    .active()?
-                    .into_iter()
-                    .find(|r| {
-                        string(r, "hub") == from
-                            && (string(r, "listener_id") == target
-                                || string(r, "public_id") == target)
-                    })
-                    .ok_or("LISTENER_NOT_FOUND: Session is not active on source Hub")?;
-                if from != to {
-                    self.slot(from)?;
-                    return Ok(ToolCall::Switch {
-                        from: from.into(),
-                        to: to.into(),
-                        row,
-                    });
-                }
+                return self.prepare_directory(action);
             }
             "set_host_hub" => {
                 let mut prepared = None;
@@ -2090,11 +2191,7 @@ impl DaemonService {
         }
         if matches!(
             op,
-            "set_user"
-                | "setup_toggle_hub"
-                | "hub_action"
-                | "set_host_hub"
-                | "setup_set_default_hub"
+            "setup_toggle_hub" | "hub_action" | "set_host_hub" | "setup_set_default_hub"
         ) {
             let reload = self.reload_slots();
             return Ok(ToolCall::Ready(committed_projection(
@@ -2122,7 +2219,7 @@ impl DaemonService {
             if matches!(string(action, "op"), "set_auto_listen" | "set_listen_mode") {
                 self.slot(hub)?;
             } else {
-                self.validate_configured_hub(hub)?;
+                self.validate_configured_hub(hub, action["op"] == "unlisten_all")?;
             }
             return Ok(vec![hub.into()]);
         }
@@ -2267,6 +2364,9 @@ impl DaemonService {
                 if targets.is_empty() && action["hub"].is_string() {
                     return Err("INVALID_INPUT: Unknown hub".into());
                 }
+                for name in &targets {
+                    self.stop_discovery(name);
+                }
                 let mut removed = 0;
                 let mut detach_errors = Vec::new();
                 for row in self.state.active()?.into_iter().filter(|row| {
@@ -2350,22 +2450,21 @@ impl DaemonService {
                 self.state.db.execute("UPDATE local_listeners SET listen_mode=?,user_stopped=0,retirement_reason=NULL,retired_activity_revision=NULL,last_activity_at_ms=CASE WHEN listen_mode='manual' AND ?='auto' THEN MAX(COALESCE(last_activity_at_ms,0),?) ELSE last_activity_at_ms END WHERE hub=? AND listener_id=?", &[json!(mode),json!(mode),json!(at),json!(hub),row["listener_id"].clone()])?;
                 Ok(ToolCall::Ready(json!({"ok":true,"committed":true})))
             }
-            "setup_disconnect_all" | "setup_uninstall_all" => {
-                let uninstall = op == "setup_uninstall_all";
-                for row in self.state.active()?.into_iter().filter(|row| {
-                    uninstall || action["purge_data"] == true || row["harness"] != "human"
-                }) {
-                    let result = detaches.retire(
+            "setup_disconnect_all" => {
+                for row in self
+                    .state
+                    .active()?
+                    .into_iter()
+                    .filter(|row| action["purge_data"] == true || row["harness"] != "human")
+                {
+                    detaches.retire(
                         self,
                         string(&row, "hub"),
                         string(&row, "listener_id"),
                         "disconnected",
-                    );
-                    if !uninstall {
-                        result?;
-                    }
+                    )?;
                 }
-                Ok(detaches.settle(json!({"ok":true}), !uninstall))
+                Ok(detaches.settle(json!({"ok":true}), true))
             }
             "set_auto_listen" => {
                 if !self.slots.contains_key(&hub) {
@@ -2422,7 +2521,7 @@ impl DaemonService {
                 slot.close_and_drain()?;
             }
             self.events
-                .extend(self.receivers.drain().map(|(_, worker)| worker));
+                .extend(self.workers.drain().map(|(_, worker)| worker));
             self.purging = true;
             return Ok(Some(std::mem::take(&mut self.events)));
         }
@@ -2446,6 +2545,7 @@ impl DaemonService {
         self.cancel_logins();
         self.join_recoveries();
         self.local.reset_data()?;
+        self.state.invalidate_activity_snapshots()?;
         crate::setup::purge_disconnected_data(&self.config.state_dir, Some(&self.state))?;
         self.clear_disconnected_candidates();
         Ok(())

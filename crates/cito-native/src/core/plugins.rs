@@ -769,7 +769,7 @@ pub fn exit_cli_error(command: &str, error: &str) -> ! {
     std::process::exit(1)
 }
 
-pub(super) fn validate_saved_profile(
+pub(crate) fn validate_saved_profile(
     hubs: &serde_json::Map<String, Value>,
     map: &serde_json::Map<String, Value>,
 ) -> Result<(), String> {
@@ -779,19 +779,11 @@ pub(super) fn validate_saved_profile(
             super::login::Settings::new(hub)?;
         }
     }
-    if map
-        .get("defaultHub")
-        .or_else(|| map.get("default_hub"))
-        .and_then(Value::as_str)
-        .is_some_and(|h| !hubs.contains_key(h))
-    {
-        return Err("Invalid defaultHub".into());
-    }
+    super::config::validate_default_hub_refs(map)?;
     if env::var("CITO_USER").is_err()
         && map
             .get("user")
-            .and_then(Value::as_str)
-            .is_some_and(|u| !validate_user(u))
+            .is_some_and(|u| !u.is_null() && !u.as_str().is_some_and(validate_user))
     {
         return Err("Invalid user in config.json".into());
     }

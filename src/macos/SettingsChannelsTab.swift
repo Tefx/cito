@@ -15,12 +15,14 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     let hub: String
     let channels: [ChannelSetupItem]
     let principal: String
+    let principalID: String?
     var settlementFocus: [String]?
     private weak var companion: Companion?
 
-    init(hub: String, principal: String, channels: [ChannelSetupItem], companion: Companion) {
+    init(hub: String, principal: String, principalID: String?, channels: [ChannelSetupItem], companion: Companion) {
         self.hub = hub
         self.principal = principal
+        self.principalID = principalID
         self.channels = channels
         self.companion = companion
         super.init(frame: NSRect(x: 0, y: 0, width: 520, height: 368))
@@ -61,7 +63,8 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     }
 
     private func currentChannel(_ id: String, in companion: Companion) -> ChannelSetupItem? {
-        guard principal == companion.channelPrincipal(for: hub) else { return nil }
+        guard principal == companion.channelPrincipal(for: hub),
+              principalID == companion.settings?.hubs.first(where: { $0.name == hub })?.principal_id else { return nil }
         return companion.settingsChannels.inventory[hub]?.first { $0.id == id }
     }
 
@@ -99,12 +102,13 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
 
     func refreshSaveControl(channel id: String, scope: String) {
         let gateway = scope == "hub"
-        guard let companion, let save: MenuControl = companion.findView(in: self, id: (gateway ? "save_hub_service:" : "save_channel:") + id) else { return }
+        guard let companion, let channel = channels.first(where: { $0.id == id }),
+              let save: MenuControl = companion.findView(in: self, id: (gateway ? "save_hub_service:" : "save_channel:") + id) else { return }
         if companion.channelSavePending(gateway ? "save_hub_service" : "channel_save", hub: hub, channel: id, scope: scope) {
             save.setPending("Saving…")
             return
         }
-        let title = gateway ? "Save Gateway Token" : "Save"
+        let title = gateway ? channel.serviceSaveTitle : "Save"
         let key = companion.channelSaveFeedbackKey(editorKey(id, in: companion), scope: scope)
         if save.feedbackKey != key { save.clearFeedback(title: title, accessibilityLabel: title) }
         save.toolTip = title
@@ -224,6 +228,7 @@ struct ChannelsPresentation: Equatable {
     let editors: [String: ChannelUiState]
     let feedbackDeadlines: [TransientFeedbackStore.Key: Date]
     let user: String
+    let principalID: String?
     let paused: Bool
     let attachments: [ChannelAttachment]
     let current: Bool
@@ -286,7 +291,7 @@ extension Companion {
         }
         return ChannelsPresentation(hub: hub, enabledHubs: enabledChannelHubs, inventory: inventory,
             error: settingsChannels.errors[hub], editors: editors, feedbackDeadlines: feedbackDeadlines,
-            user: user, paused: config?.human_paused ?? runtime?.human_paused ?? false,
+            user: user, principalID: config?.principal_id, paused: config?.human_paused ?? runtime?.human_paused ?? false,
             attachments: config?.attachments ?? runtime?.attachments ?? [],
             current: (config?.status ?? runtime?.status) == "connected" && (config?.human_state_status ?? runtime?.human_state_status) == "current",
             scope: config?.human_scope ?? runtime?.human_scope ?? "self", revision: config?.human_control_revision ?? runtime?.human_control_revision ?? 1,
@@ -424,16 +429,6 @@ extension Companion {
         rebuildSettingsPanel()
     }
 
-    private func canUnpair(_ channel: ChannelSetupItem) -> Bool {
-        if channel.hub_ready == true || channel.pairing_code != nil { return channel.can_unpair == true }
-        // The current projection gates can_unpair on shared readiness. Recover
-        // it from an independently configured personal binding when possible.
-        guard channel.has_hub_service == true, channel.hub_ready == false else { return false }
-        let fields = channel.fields.filter { $0.scope == "user" }
-        return fields.filter(\.required).allSatisfy(\.configured) &&
-            (channel.enabled || channel.display_label?.isEmpty == false || fields.contains(where: \.configured))
-    }
-
     func clearChannelDrafts(_ channel: ChannelSetupItem, scope: String, hub: String) {
         let key = channelEditorKey(hub: hub, channel: channel.id)
         if scope == "user" {
@@ -544,8 +539,8 @@ extension Companion {
         let inbox = channelsPresentation(hub: renderedHub)
         let resolvedChannels = inbox.inventory
         let inventoryStale = !(inbox.error ?? "").isEmpty
-        let visibleChannels = resolvedChannels.filter { $0.can_configure_hub == true || $0.hub_ready == true || canUnpair($0) }
-        let channelsView = ChannelsSettingsView(hub: renderedHub, principal: inbox.user, channels: resolvedChannels, companion: self)
+        let visibleChannels = resolvedChannels.filter { $0.can_configure_hub == true || $0.hub_ready == true || $0.can_unpair == true }
+        let channelsView = ChannelsSettingsView(hub: renderedHub, principal: inbox.user, principalID: inbox.principalID, channels: resolvedChannels, companion: self)
         channelsView.frame.size.width = scroll.contentSize.width
         channelsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.channels.scrollId)
         channelsView.isHidden = settingsActiveTab != "channels"
@@ -622,8 +617,9 @@ extension Companion {
             channelsView.addSubview(diagnostic)
             cursorY -= height + 12
         }
-        if !resolvedChannels.isEmpty && visibleChannels.isEmpty && inbox.error == nil {
-            let message = "External channels are managed by your '\(renderedHub)' Hub administrator. None are enabled yet."
+        if !resolvedChannels.isEmpty && !resolvedChannels.contains(where: { $0.can_configure_hub == true || $0.hub_ready == true }) && inbox.error == nil {
+            let detail = visibleChannels.isEmpty ? "None are enabled yet." : "No shared services are ready."
+            let message = "External channels are managed by your '\(renderedHub)' Hub administrator. \(detail)"
             let height = max(36, measureWrappedHeight(message, width: cardWidth - allowance, font: .systemFont(ofSize: 11)))
             let notice = textLabel(message, NSRect(x:16,y:cursorY-height-6,width:cardWidth,height:height),size:11,color:CitoPalette.secondaryText)
             notice.autoresizingMask = [.width]
@@ -645,8 +641,7 @@ extension Companion {
             let manualExpanded = channelUi.manualEntry
             let userFields = visibleFields.filter { $0.scope != "hub" }
             let gatewayActive = ch.hub_ready == true
-            let canUnpair = canUnpair(ch)
-            let showUserStratum = gatewayActive || canUnpair
+            let canUnpair = ch.can_unpair == true
             let formFields = !gatewayActive || ch.can_edit_personal != true || (disclosure && !manualExpanded) ? [] : userFields
             let hasHubScopeFields = ch.has_hub_service == true
             let showHubStratum = hasHubScopeFields && (ch.can_configure_hub == true || ch.error_origin == "hub")
@@ -679,12 +674,24 @@ extension Companion {
             let separateTitle = showHubStratum && !serviceSuffix.isEmpty && measureTextWidth(hubTitleText, font:titleFont) > titleSpace
             let titleHeight = separateTitle ? max(14, measureWrappedHeight(hubTitleText, width: titleWidth - allowance, font: titleFont, lineBreakMode: .byCharWrapping)) : 14
             let extraTitleH = separateTitle ? titleHeight + CitoMetrics.gap : 0
-            let twoRowGatewayTop = !hubGatewayExpanded && (showInboundToggle || (!serviceSuffix.isEmpty && (!hubFields.isEmpty || gatewayHasClear)))
+            let clearTitle = ch.service_clear_label ?? "Clear Service"
+            let changeTitle = ch.service_change_label ?? "Change Service…"
+            let serviceActionFont = NSFont.systemFont(ofSize: 10.5)
+            let serviceActionPadding: CGFloat = 7
+            let clearingTitle = "Clearing…"
+            func actionWidth(_ title: String) -> CGFloat {
+                MenuControl.intrinsicWidth(title, font: serviceActionFont, paddingX: serviceActionPadding) + CitoMetrics.gap
+            }
+            let clearWidth = gatewayHasClear ? max(actionWidth(clearTitle), actionWidth(clearingTitle)) : 0
+            let changeWidth = hubFields.isEmpty ? 0 : actionWidth(changeTitle)
+            let twoRowGatewayTop = !hubGatewayExpanded && (showInboundToggle ||
+                (clearWidth + changeWidth > 0 && (!serviceSuffix.isEmpty ||
+                 measureTextWidth(hubTitleText, font: titleFont) + clearWidth + changeWidth > titleSpace)))
             let hubStratumH: CGFloat = !showHubStratum ? 0 : (hubGatewayExpanded ? 36 + gatewayRoleH + guideH + hubFieldsH + (!hubFields.isEmpty || gatewayHasClear ? 32 : 0) : (twoRowGatewayTop ? 64 : 36))
             let collapsedSummary = "Paired · \(ch.display_label ?? userFields.first?.value ?? "")"
             let confirmedSummary = collapsedSummary + " · ✓ Saved"
             let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: stratumTextWidth - allowance, font: .systemFont(ofSize: 10)))
-            let userStratumH: CGFloat = !showUserStratum ? 0 : (personalCollapsed ? 44 + collapsedSummaryHeight : 40 + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
+            let userStratumH: CGFloat = !gatewayActive ? 0 : (personalCollapsed ? 44 + collapsedSummaryHeight : 40 + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
             let channelResult = channelTestResult(ch, ui: channelUi)
             let showDetail = ch.warning == true || channelResult != nil
             let detail = channelResult?.detail ?? ch.detail
@@ -693,7 +700,7 @@ extension Companion {
                 (!personalCollapsed && !formFields.isEmpty) || !instruction.isEmpty
             let detailHeight = showDetail ? max(14, measureWrappedHeight(detail, width: cardWidth - 58 - allowance, font: .systemFont(ofSize: 10.5))) : (canFocusEditor ? 14 : 0)
             let headerHeight: CGFloat = 38 + detailHeight
-            let cardHeight: CGFloat = headerHeight + hubStratumH + extraTitleH + (showHubStratum && showUserStratum ? CitoMetrics.gap : 0) + userStratumH + 8
+            let cardHeight: CGFloat = headerHeight + hubStratumH + extraTitleH + (showHubStratum && gatewayActive ? CitoMetrics.gap : 0) + userStratumH + 8
             chCursorY -= cardHeight
             let chCard = roundedView(NSRect(x: 16, y: chCursorY, width: cardWidth, height: cardHeight), radius: 10,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
@@ -727,7 +734,7 @@ extension Companion {
             let chStatusLabel = statusLabel(chStatusText,frame:NSRect(x:240,y:cardHeight-26,width:226,height:16),color:chStatusColor,filled:ch.status == "ready" && badgeStatus != "outbound_only")
             chStatusLabel.identifier = NSUserInterfaceItemIdentifier("settings_channel_status:\(ch.id)")
             chCard.addSubview(chStatusLabel)
-            layoutBar(in:chCard,insetLeft:44,insetRight:14,y:cardHeight-30,height:16,flexible:chTitle,trailing:[chStatusLabel])
+            var headerActions: [NSView] = [chStatusLabel]
 
             let chDetail = textLabel(detail, NSRect(x: 44, y: cardHeight - 32 - detailHeight, width: cardWidth - 58, height: detailHeight), size: 10.5, color:channelResult?.ok == false ? CitoPalette.dangerText : (ch.warning == true ? CitoPalette.warningText : CitoPalette.secondaryText))
             chDetail.maximumNumberOfLines=0; chDetail.lineBreakMode = .byWordWrapping; chDetail.cell?.wraps = true; chDetail.toolTip = chDetail.stringValue
@@ -736,7 +743,7 @@ extension Companion {
             if showDetail { chCard.addSubview(chDetail) }
             let chId = ch.id
 
-            let hubStratum = roundedView(NSRect(x:12,y:8+userStratumH+(showUserStratum ? 6 : 0),width:stratumWidth,height:hubStratumH + extraTitleH),radius:8,
+            let hubStratum = roundedView(NSRect(x:12,y:8+userStratumH+(gatewayActive ? 6 : 0),width:stratumWidth,height:hubStratumH + extraTitleH),radius:8,
                 color:.labelColor.withAppearanceAlpha(0.035),border:nil)
             hubStratum.autoresizingMask = [.width]
             hubStratum.identifier=NSUserInterfaceItemIdentifier("stratum_hub:\(ch.id)")
@@ -754,14 +761,14 @@ extension Companion {
             gatewayStatus.isHidden = !gatewayStatusVisible
             hubStratum.addSubview(gatewayStatus)
             if gatewayHasClear {
-                let clear=MenuControl("Clear Token",frame:NSRect(x:0,y:7,width:0,height:22),radius:6)
-                clear.label.font = .systemFont(ofSize:10.5)
-                clear.reservedTitles = [("Clear Token", nil), ("Clearing…", nil)]
+                let clear=MenuControl(clearTitle,frame:NSRect(x:0,y:7,width:0,height:22),radius:6,paddingX:serviceActionPadding)
+                clear.label.font = serviceActionFont
+                clear.reservedTitles = [(clearTitle, nil), (clearingTitle, nil)]
                 clear.style = .destructiveHover
                 clear.identifier=NSUserInterfaceItemIdentifier("clear_channel_service:\(ch.id)")
                 clear.isEnabled = !inventoryStale
                 clear.pressed={ [weak self] in guard let self=self, (self.settingsChannels.errors[renderedHub] ?? "").isEmpty else{return}; self.emit(["op":"disconnect_human_channel","hub":renderedHub,"channel_id":ch.id,"reset_hub":true,"reset_user":false]) }
-                if isPending("disconnect_human_channel", hub: renderedHub, target: ch.id) { clear.setPending("Clearing…") }
+                if isPending("disconnect_human_channel", hub: renderedHub, target: ch.id) { clear.setPending(clearingTitle) }
                 hubStratum.addSubview(clear)
                 if hubGatewayExpanded { gatewayLeading.append(clear) } else { gatewayTop.append(clear) }
             }
@@ -819,7 +826,7 @@ extension Companion {
                 }
             }
             if showHubStratum { chCard.addSubview(hubStratum) }
-            if showUserStratum { chCard.addSubview(userStratum) }
+            if gatewayActive { chCard.addSubview(userStratum) }
             if !instruction.isEmpty {
                 let instructionTop = userStratumH - 40 - (manualBelowInstruction ? 0 : CGFloat(formFields.count) * 26)
                 let instrLabel = textLabel(instruction, NSRect(x: 12, y: instructionTop - instructionHeight, width: stratumTextWidth, height: instructionHeight), size: 10.5, weight: .semibold, color: CitoPalette.infoText)
@@ -838,9 +845,9 @@ extension Companion {
 
             if !hubFields.isEmpty {
                 if hubGatewayExpanded {
-                    let save = MenuControl("Save Gateway Token",frame:NSRect(x:304,y:6,width:140,height:24))
+                    let save = MenuControl(ch.serviceSaveTitle,frame:NSRect(x:304,y:6,width:140,height:24))
                     save.identifier=NSUserInterfaceItemIdentifier("save_hub_service:\(ch.id)"); save.style = .prominent
-                    save.reservedTitles = ["Save Gateway Token", "Saving…", "✓ Saved"].map { ($0, nil) }
+                    save.reservedTitles = [ch.serviceSaveTitle, "Saving…", "✓ Saved"].map { ($0, nil) }
                     save.pressed = { [weak channelsView] in channelsView?.submit(.saveGateway, channel: chId) }
                     hubStratum.addSubview(save); gatewayTrailing.append(save)
                     if gatewayActive {
@@ -850,9 +857,9 @@ extension Companion {
                         hubStratum.addSubview(cancel); gatewayTrailing.insert(cancel, at: 0)
                     }
                 } else {
-                    let edit=MenuControl("Change Token…",frame:NSRect(x:0,y:7,width:MenuControl.intrinsicWidth("Change Token…", font:.systemFont(ofSize:10.5)),height:22))
+                    let edit=MenuControl(changeTitle,frame:NSRect(x:0,y:7,width:0,height:22),paddingX:serviceActionPadding)
                     edit.style = .neutral
-                    edit.label.font = .systemFont(ofSize:10.5)
+                    edit.label.font = serviceActionFont
                     edit.identifier=NSUserInterfaceItemIdentifier("edit_hub_service:\(ch.id)")
                     edit.isEnabled = !inventoryStale
                     edit.pressed={ [weak self] in guard let self=self, (self.settingsChannels.errors[renderedHub] ?? "").isEmpty else{return}; self.settingsChannels.editors[channelKey, default: ChannelUiState()].editingGateway = true; self.rebuildSettingsPanel(revealChannel: ch.id, revealPairing: false) }
@@ -964,14 +971,20 @@ extension Companion {
                 unpair.isHidden = !canUnpair
                 unpair.isEnabled = !inventoryStale
                 if isPending("channel_unpair", hub: renderedHub, target: ch.id) { unpair.setPending("Unpairing…") }
-                userStratum.addSubview(unpair); personalActions.append(unpair)
+                if gatewayActive {
+                    userStratum.addSubview(unpair); personalActions.append(unpair)
+                } else {
+                    // A retained binding can be removed without mounting an unusable personal form.
+                    chCard.addSubview(unpair); headerActions.append(unpair)
+                }
             }
+            layoutBar(in:chCard,insetLeft:44,insetRight:14,y:cardHeight-30,height:16,flexible:chTitle,trailing:headerActions)
             let testBtn = MenuControl("Send Test", frame: NSRect(x: 290, y: 6, width: MenuControl.intrinsicWidth("Send Test"), height: 24), radius: 6)
             testBtn.identifier = NSUserInterfaceItemIdentifier("test_channel:\(ch.id)")
             testBtn.reservedTitles = [("Send Test", nil), ("Testing…", nil)]
             testBtn.pressed = { [weak channelsView] in channelsView?.submit(.test, channel: chId) }
             testBtn.isHidden = !gatewayActive || ch.can_test != true || (disclosure && !ch.configured && !manualExpanded)
-            userStratum.addSubview(testBtn)
+            (gatewayActive || !canUnpair ? userStratum : chCard).addSubview(testBtn)
 
             let saveBtn = MenuControl("Save", frame: NSRect(x: 376, y: 6, width: 68, height: 24), radius: 6)
             saveBtn.identifier = NSUserInterfaceItemIdentifier("save_channel:\(ch.id)")
@@ -1008,7 +1021,7 @@ extension Companion {
                 testBtn.label.font = .systemFont(ofSize: 10.5)
                 edit.label.font = .systemFont(ofSize: 10.5)
                 layoutBar(in:userStratum,y:7,height:24,spacing:8,trailing:[testBtn] + personalActions.dropLast() + [edit] + personalActions.suffix(1))
-            } else if showUserStratum {
+            } else if gatewayActive {
                 var topActions: [NSView] = []
                 if ch.configured {
                     topActions = personalActions.filter { $0.identifier?.rawValue.hasPrefix("toggle_channel:") == true || $0.identifier?.rawValue.hasPrefix("unpair_channel:") == true }
