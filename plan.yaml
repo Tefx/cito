@@ -38437,3 +38437,2454 @@ phases:
       504/504 lib, 31/31 across 7 bins, 408/408 native integration including 8/8 distribution
       & 50/50 mcp_and_inbox, site-clipboard.mjs, pi-bridge.mjs, release.py check,
       35/35 Python packaging). Temporary /tmp/cito-v79-* artifacts cleaned.'
+- id: v80
+  name: 'V80 Telegram CommonMark/GFM UTF-16 Entities, Two-Tier Unicode Math Transpilation
+    & HTTP 400 Plain-Text Fallback [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: V80-01..V80-04 satisfied with pulldown-cmark (default-features=false), UTF-16
+    Telegram entities + code/pre exclusivity + line-aware <=4096 chunking + two-tier
+    Unicode math + single HTTP 400 plain-text fallback, docs parity, 8 clean zero-DWARF/zero-path-leak
+    binaries, CITO_VERSION==0.23.0 and v0.23.0 tag/SQLite schemas untouched, and full
+    sequential workspace verification passing.
+  depends_on:
+  - v79
+  steps:
+  - id: v80.deps
+    name: Add pulldown-cmark (default-features=false) and update Cargo.lock
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-01] crates/cito-native/Cargo.toml, Cargo.lock: Add `pulldown-cmark` with
+      `default-features = false` (pure safe Rust, zero C dependencies, minimal transitive
+      footprint) and update root `Cargo.lock` (`cargo update -p pulldown-cmark` /
+      `cargo fetch --locked`) so both macOS `cargo build --release --locked` and Linux
+      `deploy/hub/Dockerfile` (`cargo build --locked --release --bin cito-native --bin
+      cito-plugin-telegram`) build cleanly with zero warnings.
+
+      - Seam contract: Keep `CITO_VERSION == "0.23.0"`, existing crate versions/features,
+      and `deploy/hub/Dockerfile` unchanged.
+
+
+      Implementation Notes:
+
+      - Ensure all `pulldown-cmark` transitive crates are fetched into local Cargo
+      cache so downstream `--locked --offline` steps succeed without network access.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/Cargo.toml, Cargo.lock
+
+      - blocked_paths: plan.yaml, bin/**, plugins/*/bin/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - `cargo check --locked --offline --bin cito-native --bin cito-plugin-telegram`
+      passes with zero warnings and `git diff` touches only `crates/cito-native/Cargo.toml`
+      and `Cargo.lock`.
+
+
+      Recovery:
+
+      - Revert partial edits and re-resolve lockfile if fetch or offline check fails.'
+    verification: cargo check --locked --offline --bin cito-native --bin cito-plugin-telegram
+    evidence_template: Commit SHA, exact pulldown-cmark version/features in crates/cito-native/Cargo.toml,
+      and exit-0 output of `cargo check --locked --offline --bin cito-native --bin
+      cito-plugin-telegram`.
+    refs:
+    - crates/cito-native/Cargo.toml
+    - Cargo.lock
+    - deploy/hub/Dockerfile
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T09:18:55.514707Z'
+    done_at: '2026-11-29T09:22:58.865395+00:00'
+    evidence: Integrated rebased commit b6e45a1d (from fc7c6ca6) onto main (`crates/cito-native/Cargo.toml`
+      + `Cargo.lock` only). Added `pulldown-cmark = { version = "0.13", default-features
+      = false }` (resolved `0.13.6`; transitive deps `bitflags 2.13.2`, `memchr 2.8.3`,
+      `unicase 2.10.0`; zero C dependencies, no-op `build.rs`). Verified `cargo update
+      -p pulldown-cmark`, `cargo fetch --locked`, macOS `cargo check --locked --offline
+      --bin cito-native --bin cito-plugin-telegram` (exit 0, 0 warnings), and Linux
+      arm64 `rust:1-bookworm` Dockerfile locked release build (`36.77s`, exit 0).
+      Worktree `wt/v80-deps` removed.
+  - id: v80.docs
+    name: Document Telegram Markdown/math rendering and fallback in DESIGN.md and
+      guide.html
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V80-DOCS] docs/DESIGN.md (§4.3 `plugins/telegram` bullet), site/docs/guide.html
+      (`#telegram-pairing`): Add a concise 1-2 sentence English note documenting Telegram
+      CommonMark/GFM UTF-16 `entities` formatting, code/table monospace rendering,
+      two-tier Unicode math transpilation, line-aware `<= 4096` UTF-16 chunking, and
+      single `HTTP 400` plain-text fallback.
+
+      - Seam contract: Keep all copy English-only with vendor-neutral examples; preserve
+      all existing anchors, navigation links, and clipboard buttons in `site/docs/guide.html`.
+
+
+      Implementation Notes:
+
+      - Align wording with V80-02..V80-04 without altering unrelated sections or schema/version
+      notes.
+
+
+      Boundary:
+
+      - allowed_paths: docs/DESIGN.md, site/docs/guide.html
+
+      - blocked_paths: plan.yaml, bin/**, plugins/*/bin/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exits 0 and both updated sections accurately reflect V80-02..V80-04.
+
+
+      Recovery:
+
+      - Fix HTML anchor/DOM issues or revert and re-apply if `site-clipboard.mjs`
+      fails.'
+    verification: env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: Commit SHA, updated English snippets in docs/DESIGN.md and
+      site/docs/guide.html, and exit-0 output of `site-clipboard.mjs`.
+    refs:
+    - docs/DESIGN.md
+    - site/docs/guide.html
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    agent: executor
+    claimed_by: executor
+    claimed_at: '2026-11-29T09:18:55.514927Z'
+    done_at: '2026-11-29T09:19:59.218883+00:00'
+    evidence: 'Integrated commit e3d7cf81b90d09c54db875ee481e569b019be1e2 onto main
+      (`docs/DESIGN.md` §4.3 line 178 and `site/docs/guide.html` `#telegram-pairing`
+      line 275): concise English documentation of CommonMark/GFM UTF-16 `MessageEntity`
+      conversion, two-tier LaTeX math transpilation, line-boundary <=4096 chunking,
+      and single formatting HTTP 400 plain-text fallback (excluding unstarted_chat_error).
+      `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exited 0 (pass 1, fail 0). Worktree `wt/v80-docs` removed.'
+  - id: v80.telegram_render
+    name: Implement Telegram CommonMark/GFM UTF-16 entities, two-tier Unicode math,
+      HTTP 400 fallback & unit tests
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-02] plugins/telegram/native.rs (`delivery`, `chunks`, render pipeline):
+      Parse outbound `delivery` bodies with `pulldown-cmark` (`ENABLE_STRIKETHROUGH
+      | ENABLE_TABLES | ENABLE_MATH`), prepend `Cito · <from>\n\n` with `bold` entity
+      on `Cito · <from>`, measure all `offset`/`length` strictly in UTF-16 code units
+      (`char::len_utf16()`), and handle headings (strip `#`, `bold` line), strong/emphasis/strikethrough
+      (`snake_case_ident` preserved), inline `code`, fenced/indented `pre` (`language`
+      ASCII `[A-Za-z0-9_+.#-]`, max 32 chars, omitted when empty), flattened `blockquote`
+      (no nested overlapping blockquotes), `[label](dest)` `text_link` (only when
+      `url::Url::parse` succeeds with scheme in `http`/`https`/`tg`/`mailto` and rendered
+      `label` UTF-16 length > 0), nested unordered (`• `) & ordered (`1. `, `2. `)
+      lists, and aligned monospace GFM tables as standalone `pre` entity. Enforce
+      Telegram `code`/`pre` exclusivity by subtracting `code`/`pre` intervals out
+      of enclosing `bold`/`italic`/`strikethrough`/`text_link`/`blockquote` spans,
+      dropping zero-length spans, deduplicating `(type, offset, length)`, and sorting
+      `(offset ASC, length DESC)`. Implement deterministic `<= 4096` UTF-16 chunking
+      preferring newline break in `[2048..=4096]` UTF-16 units (fallback exact `4096`
+      scalar boundary), projecting overlapping entities `[max(es, u0)-u0, min(ee,
+      u1)-max(es, u0)]`, omitting `"entities"` when empty, and preserving 1:1 `already_sent_ids`
+      (`skip(ids.len())`) retry determinism.
+
+      - [V80-03] plugins/telegram/native.rs (`InlineMath`, `DisplayMath`): Local two-tier
+      math transpilation (zero external network calls)—Tier 2 complex 2D TeX (`\begin{...}`,
+      `\end{...}`, `\matrix`, `\pmatrix`, `\bmatrix`, `\vmatrix`, `\cases`, `\align`,
+      `\\`, nested `\frac`) -> standalone `pre` (`language: "latex"`) for `DisplayMath`
+      / inline `code` for `InlineMath`; Tier 1 native Unicode math transpilation (Greek
+      + `\varepsilon`/`\varphi`/`\vartheta`/`\varrho`, math/logic/set/calculus/arrow
+      symbols, `\mathcal{A..Z}` including BMP `ℬℰℱℋℐℒℳℛ`, `\mathbb{A..Z}` including
+      `ℂℍℕℙℚℝℤ`, `\text`/`\mathrm`/`\operatorname`, single-level `\sqrt` and `\frac`,
+      and all-or-nothing Unicode `^`/`_` super/subscripts falling back cleanly to
+      `_group` / `^(group)`).
+
+      - [V80-04] plugins/telegram/native.rs (`send_message`, `unstarted_chat_error`,
+      unit tests): When `entities` is non-empty and Telegram returns `HTTP 400` not
+      matching `unstarted_chat_error`, retry that chunk once within remaining budget
+      while holding the same `in_flight` slot (no self-cooldown trip) with `"entities"`
+      omitted. Add discriminating unit tests covering all V80-02..V80-04 constructs,
+      mixed BMP+astral UTF-16 offsets, multipart chunk split + `already_sent_ids`
+      resume, and mock-HTTP `400 can''t parse entities` plain-text fallback vs `400
+      chat not found` (`delivery_unverified`, no retry).
+
+
+      Implementation Notes:
+
+      - Keep `HubEngine`, `LocalState`, `cito-ui`, `crates/cito-native/src/core/`,
+      all agent wake payloads, `CITO_VERSION == "0.23.0"`, and `state.sqlite`/`hub.sqlite`
+      schemas untouched.
+
+
+      Boundary:
+
+      - allowed_paths: plugins/telegram/native.rs
+
+      - blocked_paths: plan.yaml, bin/**, plugins/*/bin/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - Both `cargo test --locked --offline --bin cito-plugin-telegram` and `cargo
+      test --locked --offline --test native telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract`
+      pass with zero warnings.
+
+
+      Recovery:
+
+      - Fix failing unit/integration assertions in `plugins/telegram/native.rs`; stop
+      and report if any contract requirement conflicts with existing Telegram integration
+      tests.'
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract
+    evidence_template: Commit SHA, summary of V80-02..V80-04 rendering/math/fallback
+      implementation and unit tests in plugins/telegram/native.rs, and exit-0 outputs
+      for both cargo test commands.
+    refs:
+    - plugins/telegram/native.rs
+    - crates/cito-native/Cargo.toml
+    depends_on:
+    - v80.deps
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T09:23:02.295714Z'
+    done_at: '2026-11-29T09:36:13.942815+00:00'
+    evidence: 'Integrated commit 39cf5ce6cc0a9b0b27b8d075dcf08076b7efbed5 onto main
+      (`plugins/telegram/native.rs` only, +1293/-24 lines). Verified: CommonMark/GFM
+      (`ENABLE_STRIKETHROUGH | ENABLE_TABLES | ENABLE_MATH`) -> UTF-16 Telegram `MessageEntity`
+      spans with `Cito · <from>\n\n` bold header, `code`/`pre` interval subtraction
+      (`exclusive_entities`), dedup/sort, line-aware `<= 4096` UTF-16 chunking + entity
+      projection + `already_sent_ids` determinism, local two-tier LaTeX math transpilation
+      (Unicode symbols/alphabets/scripts + Tier 2 `pre` `latex` / `code` fallback),
+      and single plain-text `HTTP 400` fallback holding `in_flight` slot within original
+      deadline (excluding `unstarted_chat_error`). Inner-loop checks passed: `cargo
+      test --locked --offline --bin cito-plugin-telegram` (21 passed, 0 failed), `cargo
+      test --locked --offline --test native telegram_` (6 passed, 0 failed, including
+      `telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract`), `cargo
+      clippy --bin cito-plugin-telegram --tests --locked --offline -- -D warnings`
+      (0 warnings). Worktree `wt/v80-telegram-render` removed.'
+  - id: v80.build_and_verify
+    name: Stage 8 clean release binaries and run full sequential workspace verification
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE] 8 staged release binaries (`bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,
+      `plugins/antigravity/bin/cito-plugin-antigravity`, `plugins/claude/bin/cito-claude-hook`,
+      `plugins/claude/bin/cito-plugin-claude`, `plugins/codex/bin/cito-plugin-codex`,
+      `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`):
+      Rebuild with `--locked --offline` and `--remap-path-prefix` (`$HOME=/home/builder`
+      first, then `$HOME/.cargo/registry=/cargo-registry` and `$PWD=.`), `strip -S`,
+      and `codesign --force --sign -`.
+
+      - [V80-VERIFY] Binary hygiene, guardrails & full sequential workspace verification:
+      Verify zero `__DWARF` sections and `0-0-0-0-0` path-leak counts across all 8
+      binaries, `./bin/cito --version` == `cito v0.23.0`, Git tag `v0.23.0` untouched
+      (`61ce9b98` / `d4da4dff`), `state.sqlite` `user_version = 7`, `hub.sqlite` schema
+      parity with `7f72ff1`, and run full sequential verification: `cargo fmt --all
+      -- --check`, offline `cargo clippy --workspace --all-targets --locked --offline
+      -- -D warnings`, `swiftc -O -warnings-as-errors src/macos/*.swift`, `cargo test
+      --locked --offline --lib -- --test-threads=1`, all 7 `--bins`, `cargo test --locked
+      --offline --test native -- --test-threads=1`, `site-clipboard.mjs`, `pi-bridge.mjs`,
+      `python3 packaging/release.py check`, and Python packaging tests (`packaging/test_release.py`).
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) to avoid integration
+      subprocess lock/resource contention; preserve incremental `target/` during build.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass DWARF/path-leak/codesign/version checks and every
+      sequential workspace check exits 0 with zero warnings.
+
+
+      Recovery:
+
+      - If an upstream source defect surfaces during full verification, preserve logs
+      and report exact failure details without modifying non-binary source files out
+      of scope.'
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked --offline -- -D warnings && cargo test --locked --offline --lib --
+      --test-threads=1 && cargo test --locked --offline --bins && cargo test --locked
+      --offline --test native -- --test-threads=1 && env -u NODE_OPTIONS node --test
+      crates/cito-native/tests/support/site-clipboard.mjs crates/cito-native/tests/support/pi-bridge.mjs
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+      -p 'test_*.py'
+    evidence_template: Commit SHA, zero-DWARF & 0-0-0-0-0 path-leak verification table
+      for all 8 binaries, `cito --version` & `v0.23.0` tag & SQLite schema parity
+      receipts, `swiftc -O -warnings-as-errors` exit-0 receipt, and sequential cargo/node/python
+      verification receipts.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    - plugins/antigravity/bin/cito-plugin-antigravity
+    - plugins/claude/bin/cito-claude-hook
+    - plugins/claude/bin/cito-plugin-claude
+    - plugins/codex/bin/cito-plugin-codex
+    - plugins/pi/bin/cito-plugin-pi
+    - plugins/telegram/bin/cito-plugin-telegram
+    - packaging/release.py
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    depends_on:
+    - v80.telegram_render
+    - v80.docs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T09:36:17.364503Z'
+    done_at: '2026-11-29T09:52:32.248765+00:00'
+    evidence: 'Integrated commit fc43cc534e99fd7465009eae470dd6c4a5f58a48 onto main
+      (8 clean stripped/ad-hoc-signed Darwin arm64 binaries only, worktree `wt/v80-build-verify`
+      removed). Verified across all 8 binaries: strict codesign passes, zero __DWARF
+      sections, 0-0-0-0-0 strings -a and raw-byte hits for /Users/, /home/, /.cargo/registry,
+      Larva, and PI_PERSONA; `./bin/cito --version` == `cito v0.23.0`; tag `v0.23.0`
+      untouched at 61ce9b98/d4da4dff; fresh state.sqlite user_version=7 and hub.sqlite
+      28 sqlite_schema rows & init SQL match 7f72ff1 byte for byte. Full sequential
+      verification passed with 0 failures: cargo fmt --check, offline cargo clippy
+      -D warnings, swiftc -O -warnings-as-errors, Rust lib 504/504 (4 ignored), 7
+      bin targets 42/42 (cito-native 6, antigravity 8, claude-hook 2, claude 2, codex
+      0, pi 3, telegram 21), native integration 408/408 (1 ignored), site-clipboard.mjs
+      1/1, pi-bridge.mjs 1/1, release.py check, and Python packaging 35/35. SHA-256:
+      cito-native 12d3cd81ef6ef2c00e17e9cee4d469701e3bbd4216bb48e91546a4db214560d4,
+      cito-ui ee07542a1af7d0fac3a240439b97341810e27ae4bec66a18b75f77104a86fdab, antigravity
+      d6a149595eec7dd7635b1363423acb46828cd5c9fe48469a9219604c2e6e1be4, claude-hook
+      c84d60dece0f3f611dc3f8d43c70e66505f7d06c7ccb65ad03804a4149bcf173, claude 7e27689428c2cd9636b6ff1ad67b508d2b2c9cfa247d50e8f1baaf406edba7e8,
+      codex b2d3063cf196e079140c94608ca7c756bc59948c39f77abec595bba96414cfb8, pi c46ed8e3e55facf302073752c8f8e9beb7722f2c931c105270fb60855d785c6e,
+      telegram a29cbd8058cb8a266682d0e3386cffcc44c1275efe3131023efde58b3554939f.'
+  - id: v80.gate_final
+    name: Phase v80 full gate review (V80-01..V80-04, guardrails & binaries)
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Execute `PHASE_GATE` `DELTA` (`gate.report.v2`) auditing `459f70e72bfc3f69f830314403f749ad79ed051d..HEAD`\
+      \ against `V80-01..V80-04`, `V80-DOCS`, guardrails, and binaries:\n  1. [V80-01]\
+      \ `pulldown-cmark` (`default-features = false`, pure safe Rust, zero C deps)\
+      \ and offline `--locked` macOS + Dockerfile build compatibility.\n  2. [V80-02]\
+      \ CommonMark/GFM UTF-16 `entities`, `Cito · <from>\\n\\n` bold header, headings/emphasis/strikethrough/code/pre/blockquote/text_link/lists/tables,\
+      \ `code`/`pre` exclusivity subtraction, dedup & sort, line-aware `<= 4096` UTF-16\
+      \ chunking with entity projection and `already_sent_ids` determinism.\n  3.\
+      \ [V80-03] Local two-tier `InlineMath`/`DisplayMath` transpilation (zero external\
+      \ network calls).\n  4. [V80-04] Single `HTTP 400` plain-text fallback holding\
+      \ `in_flight` slot (excluding `unstarted_chat_error`) and discriminating unit\
+      \ tests.\n  5. [SCOPE_BOUNDARY_CLOSE — V80-F01-R10-EMPTY-PREFIX-OVERFLOW & V80-R11-DOCS-OVERFLOW-SCOPE]\
+      \ Per `software-architect` arbitration (`01a226f1-71c1-7050-b3fb-7df5383a05cc`)\
+      \ and Round 11/12 DELTA Gates (`7c14d4d33c0b008ce9a2012a0d49b48490744a7e`, `e7089e143d3591f68aa4d9066c658a45aa5676f3`,\
+      \ which marked `V80-02` `PROVEN within the revised scope` and confirmed `docs/DESIGN.md:178`\
+      \ accurate), verify `docs/DESIGN.md:178` (§4.3) accurately documents all four\
+      \ exact runtime semantics (`plugins/telegram/native.rs:1754–1783, 1809–1833,\
+      \ 2014–2056`):\n     (a) `on_acked` removes only matching live checkpoint rows\
+      \ (`entries`), leaving `evicted` digests and the `overflow` flag intact;\n \
+      \    (b) matching retained active/completed checkpoints still reconcile even\
+      \ when `overflow` is `true`;\n     (c) without a matching retained checkpoint,\
+      \ a matching exact digest in `evicted` fails closed (`effect_unknown: true`,\
+      \ zero sends) for either prefix (`already_sent_ids: []` multipart or non-empty\
+      \ `already_sent_ids`), whereas `overflow` alone (once the exact digest was discarded\
+      \ past `16,384` evictions) fails closed only on non-empty `already_sent_ids`\
+      \ replays without a matching retained checkpoint;\n     (d) unmatched empty-prefix\
+      \ (`already_sent_ids: []`) admissions without a matching live or `evicted` record\
+      \ remain open after `overflow` (proceeding to fresh admission), and an empty-prefix\
+      \ retry whose Hub SQLite `progress` commit failed and whose exact digest was\
+      \ later discarded past `16,384` evictions remains an un-fixed protocol indistinguishability\
+      \ limitation under frozen `crates/cito-native/src/core/hub.rs:2192` (blob `28de3dbe2e019f2aa1b654006750300cb2120bb5`,\
+      \ which carries `already_sent_ids` without a Hub retry-attempt counter).\n \
+      \    Note: completed historical step `v80.doc_overflow_boundary_fix` (`status:\
+      \ done`, commit `f9ca300dd4d93599b03613152239e15284e09d39`) is immutable historical\
+      \ record under Vectl completed-history rules; evaluate `V80-DOCS` against `docs/DESIGN.md:178`\
+      \ and this corrected `v80.gate_final` rubric alongside the unchanged Round 10\
+      \ verified binaries (`3464ba2f1d`, already `PROVEN`) and `1,017`-test receipts\
+      \ (`V80-STAGE`, `V80-VERIFY`, Round 9 mechanisms, and `V80-02` within revised\
+      \ scope already `PROVEN` across Round 10 `a28878bbe8a5504ca58915101d18beb797a4c27e`,\
+      \ Round 11 `7c14d4d33c0b008ce9a2012a0d49b48490744a7e`, and Round 12 `e7089e143d3591f68aa4d9066c658a45aa5676f3`).\n\
+      \  6. Guardrails: `HubEngine`, `LocalState`, `cito-ui`, `crates/cito-native/src/core/`,\
+      \ agent wake payloads, `CITO_VERSION == \"0.23.0\"`, tag `v0.23.0`, and `state.sqlite`/`hub.sqlite`\
+      \ schemas untouched; English-only docs parity (`DESIGN.md`, `guide.html`); 8\
+      \ clean zero-DWARF/zero-path-leak binaries (`3464ba2f1d`); full sequential workspace\
+      \ verification receipts (`1,017` tests).\n\nBoundary:\n- allowed_paths: none\
+      \ (read-only audit)\n- blocked_paths: plan.yaml, all repository files\n- target/rollback:\
+      \ read-only; no repository mutation.\n\nAdmit:\n- `gate.report.v2` reports `PASS`\
+      \ with zero unresolved `BLOCKER` or `HIGH` findings (`V80-R11-DOCS-OVERFLOW-SCOPE`\
+      \ closed once `docs/DESIGN.md:178` accurately matches all 4 runtime semantics\
+      \ above and `3464ba2f1d` binaries remain unchanged).\n\nRecovery:\n- On `FAIL`,\
+      \ report exact `path:line` evidence for targeted follow-up remediation without\
+      \ modifying files."
+    verification: Read-only PHASE_GATE DELTA audit (V80-DOCS closure for V80-R11-DOCS-OVERFLOW-SCOPE
+      in docs/DESIGN.md:178 against exact 4-point semantics, reusing unchanged Round
+      10/11 PROVEN V80-02, binaries 3464ba2f1d, and 1,017-test receipts) over 459f70e72bfc3f69f830314403f749ad79ed051d..HEAD.
+    evidence_template: gate.report.v2 verdict (PASS/FAIL), V80-01..V80-04 and guardrail
+      verification checklist, 8-binary hygiene summary, and any findings with exact
+      path:line.
+    refs:
+    - crates/cito-native/Cargo.toml
+    - Cargo.lock
+    - plugins/telegram/native.rs
+    - docs/DESIGN.md
+    - site/docs/guide.html
+    - bin/cito-native-darwin-arm64
+    - plugins/telegram/bin/cito-plugin-telegram
+    depends_on:
+    - v80.build_and_verify
+    - v80.fix_build_verify
+    - v80.fix_build_verify_r3
+    - v80.fix_build_verify_r4
+    - v80.fix_build_verify_r5
+    - v80.fix_build_verify_r6
+    - v80.fix_build_verify_r7
+    - v80.fix_build_verify_r8
+    - v80.fix_build_verify_r9
+    - v80.fix_build_verify_r10
+    - v80.doc_overflow_boundary
+    - v80.doc_overflow_boundary_fix
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-11-29T17:48:24.089223Z'
+    done_at: '2026-11-29T17:49:44.231484+00:00'
+    evidence: 'Validated gate.report.v2 verdict PASS (Round 13 DELTA on git:9c8b8d63261e19d629f6b00760ef7f80b6f9829d,
+      review_report_validator.py --kind gate --binding exit 0, evidence_disposition=POSITIVE_GATE_EVIDENCE,
+      errors=[]). All Phase v80 obligations (V80-01, V80-02 within documented bounded-provenance
+      scope per software-architect SCOPE_BOUNDARY_CLOSE arbitration 01a226f1, V80-03,
+      V80-04, V80-DOCS, V80-STAGE, V80-VERIFY) independently PROVEN with 0 blocking
+      defects: pulldown-cmark 0.13.6 (default-features=false, pure safe Rust, zero
+      C deps) macOS & Dockerfile locked build parity; CommonMark/GFM -> UTF-16 Telegram
+      MessageEntity spans with Cito · <from>\n\n bold header, code/pre exclusivity
+      subtraction, line-aware <=4096 UTF-16 chunking, two-tier zero-network LaTeX->Unicode
+      math transpilation (with outer fraction script parenthesization & math-mode
+      whitespace invariance), Unicode 17.0 display-width aligned monospace tables,
+      single formatting HTTP 400 plain-text fallback holding in_flight slot (excluding
+      unstarted_chat_error), checked stdout try_emit, bounded <=250ms LOCK_EX|LOCK_NB
+      advisory lock, two-strata bounded MultipartStore (4,096 active / 512 completed
+      / 16,384 evicted digests, <=4 MiB, on_acked live row cleanup preserving evicted/overflow,
+      exact evicted digest fencing either prefix & overflow alone fencing unmatched
+      non-empty replays) + explicitly documented Hub frozen-protocol empty-prefix
+      overflow boundary in docs/DESIGN.md:178 and guide.html:273; 8 clean stripped/signed
+      Darwin arm64 binaries (0-0-0-0-0, zero __DWARF, cito v0.23.0, tag v0.23.0 untouched
+      at 61ce9b98/d4da4dff, crates/cito-native/src/core/ untouched, state.sqlite user_version=7,
+      hub.sqlite schema parity with 7f72ff1) and 1,017/1,017 sequential workspace
+      checks passing (cargo fmt --check, offline clippy -D warnings, swiftc -O -warnings-as-errors,
+      504/504 lib, 68/68 across 7 bins including 47/47 cito-plugin-telegram, 408/408
+      native integration, site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check,
+      35/35 Python packaging). Temporary /tmp/cito-v80-* artifacts cleaned.'
+  - id: v80.fix_render
+    name: Fix Telegram render/resume/table/math defects (V80-F01..V80-F04)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-F01] plugins/telegram/native.rs (`OutboundState`, `send_message`, `text_chunks`,
+      `message_chunks`, `main`): Distinguish `v80`-rendered vs pre-`v80` raw partial
+      deliveries without changing `HubEngine`, `hub.sqlite`, or `external_msg_ids`
+      wire count/values. Record `v80`-rendered deliveries in bounded in-memory `OutboundState`
+      + bounded local journal keyed by `(bot_id, chat_id, msg_id, fingerprint(from,
+      raw_msg))` under the state/home dir (`main()` / configured tests); when `already_sent_ids`
+      is non-empty and unrecorded as `v80`, resume on legacy plain-text `text_chunks(&raw_text,
+      false)` boundaries (zero lost/duplicated text on smaller-count or shifted-line
+      pre-`v80` retries) while keeping exact `message_chunks` resume for same-version
+      retries.
+
+      - [V80-F02] plugins/telegram/native.rs (`message_chunks`): Advance entity projection
+      cursors across every `<= 4096` UTF-16 slice while omitting all-whitespace (`chunk.trim().is_empty()`)
+      chunks so middle/trailing whitespace-only chunks are never sent, later entities
+      stay exact, and `already_sent_ids` stays 1:1 with sendable chunks.
+
+      - [V80-F03] plugins/telegram/native.rs (`monospace_table`): Compute column widths
+      and explicit space padding via Unicode monospace display width (`0` combining/variation/format,
+      `2` East Asian Wide/Fullwidth/wide emoji, `1` otherwise) instead of `chars().count()`
+      `{:<width$}`, keeping one `pre` span.
+
+      - [V80-F04] plugins/telegram/native.rs (math transpiler): Parenthesize rendered
+      `\frac{a}{b}` and single-fraction `{...}` groups before `^`/`_` (`\frac{a}{b}^2`
+      -> `(a/b)²`, `\frac{a}{b}_i` -> `(a/b)ᵢ`, `\frac{a}{b}^2_i` -> `(a/b)²ᵢ`, `{\frac{a}{b}}^2`
+      -> `(a/b)²`), keeping `\frac{a}{b^2}` (`a/(b²)`) and `\frac{a}{b_i}` (`a/(bᵢ)`)
+      distinct.
+
+      - Tests & seam: Keep core/`CITO_VERSION == "0.23.0"`/tag `v0.23.0`/SQLite schemas
+      untouched; add discriminating tests for V80-F01..V80-F04 (cross-version mock-HTTP/binary-equivalent
+      & cross-restart resume, middle+trailing whitespace chunks, wide+combining+ASCII
+      tables, outer vs denominator `\frac` scripts).
+
+
+      Implementation Notes:
+
+      - Bound both the in-memory `OutboundState` map and the local journal file so
+      repeated deliveries cannot grow unbounded; isolate journal paths in unit tests
+      via temp dirs without touching user home state.
+
+
+      Boundary:
+
+      - allowed_paths: plugins/telegram/native.rs
+
+      - blocked_paths: plan.yaml, bin/**, plugins/*/bin/**, crates/cito-native/src/core/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - `cargo test --locked --offline --bin cito-plugin-telegram`, `cargo test --locked
+      --offline --test native telegram_`, and `cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings` all exit 0 with zero warnings.
+
+
+      Recovery:
+
+      - Fix failing assertions or clippy diagnostics in `plugins/telegram/native.rs`;
+      stop and report if any requirement contradicts existing Telegram integration
+      tests.'
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T10:13:47.653298Z'
+    done_at: '2026-11-29T10:24:41.340575+00:00'
+    evidence: Integrated rebased commit 6fc2f9323b18566c5bf5194684aa08c47d61dfe7 (from
+      9f6521b1) onto main (`plugins/telegram/native.rs` only, +439/-50 lines). Fixed
+      V80-F01 (SHA-256 `(bot, chat, from, message)` + `msg_id` receipt in bounded
+      in-memory ring and `FileLock`-synchronized atomic `telegram-rendered-v80.json`
+      journal before progress emit, resuming unrecognized IDs via legacy `text_chunks(&raw_text,
+      false)` plain text while preserving reopened same-version resume), V80-F02 (skip
+      whitespace-only rendered slices in `message_chunks` while advancing entity cursors
+      and maintaining 1:1 `already_sent_ids`), V80-F03 (Unicode 17.0 display-width
+      `display_width` + explicit padding in `monospace_table`), and V80-F04 (single-level
+      parenthesization of `\frac`/`\tfrac`/`\dfrac` before outer `^`/`_`, preserving
+      denominator scripts and standalone fractions). Verified `cargo test --locked
+      --offline --bin cito-plugin-telegram` (26 passed, 0 failed), `cargo test --locked
+      --offline --test native telegram_` (6 passed, 0 failed including `telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract`),
+      and `cargo clippy --bin cito-plugin-telegram --tests --locked --offline -- -D
+      warnings` (0 warnings). Worktree `wt/v80-fix-render` removed.
+  - id: v80.fix_docs
+    name: Align DESIGN.md and guide.html Telegram entity/chunking wording (V80-F05)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V80-F05] docs/DESIGN.md (§4.3 `plugins/telegram`), site/docs/guide.html (`#telegram-pairing`):
+      Update both sections so they accurately state that `code`/`pre` spans are subtracted
+      from enclosing styles to remain non-overlapping while ordinary nested inline
+      styles are preserved, and that eligible line-boundary breaks are preferred within
+      `<= 4096` UTF-16 units (falling back to exact scalar boundaries and omitting
+      whitespace-only chunks).
+
+      - Seam contract: Keep English-only vendor-neutral copy synchronized across both
+      files; preserve existing anchors, navigation links, and clipboard buttons; leave
+      core, schemas, `CITO_VERSION == "0.23.0"`, and tag `v0.23.0` untouched.
+
+
+      Implementation Notes:
+
+      - Align wording with `plugins/telegram/native.rs` (`message_chunks` and entity
+      subtraction) without modifying unrelated sections.
+
+
+      Boundary:
+
+      - allowed_paths: docs/DESIGN.md, site/docs/guide.html
+
+      - blocked_paths: plan.yaml, bin/**, plugins/*/bin/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exits 0 and both updated sections match implemented behavior.
+
+
+      Recovery:
+
+      - Fix HTML anchor/DOM regressions or revert and re-apply if `site-clipboard.mjs`
+      fails.'
+    verification: env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs
+    refs:
+    - docs/DESIGN.md
+    - site/docs/guide.html
+    agent: executor
+    claimed_by: executor
+    claimed_at: '2026-11-29T10:13:47.653520Z'
+    done_at: '2026-11-29T10:15:03.260133+00:00'
+    evidence: 'Integrated commit d326651a616c0037611b0c7f10ac9ed278bf3d5d onto main
+      (`docs/DESIGN.md` line 178 and `site/docs/guide.html` line 273): accurately
+      specifies `code`/`pre` subtraction with preserved nested inline styles, preferred
+      line-boundary chunking with scalar-boundary fallback and whitespace-only chunk
+      omission, and single formatting `HTTP 400` plain-text fallback (excluding `unstarted_chat_error`).
+      `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exited 0 (pass 1, fail 0). Worktree `wt/v80-fix-docs` removed.'
+  - id: v80.fix_build_verify
+    name: Rebuild 8 staged release binaries and run full sequential verification (Round
+      2)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R2] 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`):
+      Rebuild with `--locked --offline` and `--remap-path-prefix` (`$HOME=/home/builder`,
+      `$HOME/.cargo/registry=/cargo-registry`, `$PWD=.`), `strip -S`, and `codesign
+      --force --sign -`.
+
+      - [V80-VERIFY-R2] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, Git tag `v0.23.0`
+      untouched, `state.sqlite` `user_version = 7`, `hub.sqlite` schema parity, and
+      full sequential workspace verification: `cargo fmt --all -- --check`, offline
+      `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+      `swiftc -O -warnings-as-errors src/macos/*.swift`, `cargo test --locked --offline
+      --lib -- --test-threads=1`, all 7 `--bins`, `cargo test --locked --offline --test
+      native -- --test-threads=1`, `site-clipboard.mjs`, `pi-bridge.mjs`, `python3
+      packaging/release.py check`, and Python packaging tests (`packaging/test_release.py`).
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) and preserve incremental
+      `target/` during builds. Keep `HubEngine`, `LocalState`, `cito-ui`, `crates/cito-native/src/core/`,
+      `CITO_VERSION == "0.23.0"`, tag `v0.23.0`, and SQLite schemas untouched.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass DWARF/path-leak/codesign/version/schema checks
+      and every sequential workspace check exits 0 with zero warnings.
+
+
+      Recovery:
+
+      - If an upstream source defect surfaces during verification, preserve logs and
+      report exact failure details without modifying out-of-scope source files.'
+    verification: Rebuild & strip/codesign 8 binaries, verify zero __DWARF + 0-0-0-0-0
+      path scans + cito v0.23.0 + tag v0.23.0 + SQLite parity, and run full sequential
+      workspace checks (fmt, offline clippy, swiftc, lib, 7 bins, native, site-clipboard,
+      pi-bridge, release.py check, test_release.py).
+    refs:
+    - bin/cito-native-darwin-arm64
+    - plugins/telegram/bin/cito-plugin-telegram
+    - packaging/release.py
+    depends_on:
+    - v80.fix_render
+    - v80.fix_docs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T10:24:45.443939Z'
+    done_at: '2026-11-29T10:40:56.872923+00:00'
+    evidence: 'Integrated commit 62fe4cc06411fab966816293a26ca84bf65c1e04 onto main
+      (8 clean stripped/ad-hoc-signed Darwin arm64 binaries only, worktree `wt/v80-fix-build-verify`
+      removed). Verified across all 8 binaries: strict codesign passes, zero __DWARF
+      sections, 0-0-0-0-0 strings -a and raw-byte hits; `./bin/cito --version` ==
+      `cito v0.23.0`; tag `v0.23.0` untouched at 61ce9b98/d4da4dff; fresh state.sqlite
+      user_version=7 and hub.sqlite 28 sqlite_schema rows & init SQL match 7f72ff1
+      byte for byte. Full sequential verification passed with 0 failures: cargo fmt
+      --check, offline cargo clippy -D warnings, swiftc -O -warnings-as-errors, Rust
+      lib 504/504 (4 ignored), 7 bin targets 47/47 (cito-native 6, antigravity 8,
+      claude-hook 2, claude 2, codex 0, pi 3, telegram 26), native integration 408/408
+      (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check, and
+      Python packaging 35/35. SHA-256: cito-native ce61a796f145c0d803b67da66492f076170353837a393c82d1dfa2ff214a8b8a,
+      cito-ui 9e5a10e1ae36e6dc8c8c2d1271e254c7d3be53945c62d4ccce66688a0507b347, antigravity
+      22bd05fcf91d11385993c8f287af03b863466403f2f70a3ce352375ba9a22457, claude-hook
+      ad4ef27e7392fd5ef96ebd78b638bd7de53224a3d24e0126807597f2af4a1ae4, claude 34c6b309efa54bc7128ce48053f515bb9eb24f987a259a180d6a66b6cd90084e,
+      codex 2bf7a5fb96c5b1fcb4a2be11e4501e1442a43d5c5949ae3217763844fba30850, pi c1af27723db39d28bdc48f16eafdce925a97f606444a1bb2b8f90f44c1007cbc,
+      telegram 3eae62c266fa0501fbbc8baf7f56928922350f5e4a9704e07992186651532169.'
+  - id: v80.fix_render_r3
+    name: Implement PIVOT_PI_DOWN Telegram render/store/unicode/math fixes (Round
+      3)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-F01] plugins/telegram/native.rs (`OutboundState`, `delivery`, `send`,
+      `main`): Delete `RENDER_MEMORY_LIMIT`, `RENDER_JOURNAL_LIMIT`, and dual RAM+disk
+      FIFO rings; replace with a single-authority Active Pending Multipart Store (`File(path)`
+      when journal path configured, `Memory` only for `OutboundState::default()` in
+      unit tests, `MissingEnv` if `main()` has none of `CITO_HUB_DATA_DIR`, `CITO_STATE_DIR`,
+      or `HOME` set). Do zero store reads/writes/locks for 1-chunk deliveries (`rendered_chunks.len()
+      <= 1` when `ids.is_empty()`). Key entries by SHA-256 over `[bot_id, chat_id,
+      signal_id_or_empty, from, raw_message]` storing `(fingerprint, optional_first_msg_id,
+      updated_ms)`. For fresh multipart deliveries (`ids.is_empty() && rendered_chunks.len()
+      > 1`): (a) admit `(fingerprint, None, now_ms)` under `FileLock` + `atomic_write`
+      strictly before sending chunk 0 (abort pre-send with `ok: false, retryable:
+      true, effect_unknown: false, external_msg_ids: []` on failure or `MissingEnv`);
+      (b) immediately after chunk 0 succeeds with `r` (before `emit(progress: true)`),
+      bind `Some(r)` (on failure, emit `progress: true` with `r` and abort `ok: false,
+      retryable: false, effect_unknown: false`); (c) retire the entry on chunk 0 failure
+      (`ids.is_empty()`), full delivery (`Ok(())`, isolating cleanup errors from flipping
+      `ok: true`), or non-retryable/unknown partial failure (`!e.retryable || e.effect_unknown`).
+      Prune entries older than `604_800_000 ms` before admission and enforce a hard
+      `<= 4096` non-evicting active cap (`<= 1 MiB` file read cap), rejecting new
+      multipart admission instead of evicting an active pending receipt. On resume
+      (`!ids.is_empty()`), `ErrorKind::NotFound` on the journal file resolves to `rendered
+      = false` (legacy pre-`v80` resume), whereas any other I/O, lock (including `.lock`
+      check), size-cap, or JSON error aborts fail-closed (`ok: false, retryable: false,
+      effect_unknown: false`) without guessing legacy chunking; match entry when `entry.fingerprint
+      == fingerprint && entry.first_id.as_deref().is_none_or(|sent| sent == first_id)`.
+
+      - [V80-F02] plugins/telegram/native.rs (`delivery`, `send`, `text_chunks`):
+      Filter out `chunk.trim().is_empty()` after `text_chunks(text, false)` in both
+      `delivery()`''s legacy resume branch and `send()` (before `.skip(ids.len())`
+      / `send_message`), keeping 1:1 `already_sent_ids` alignment across middle and
+      trailing blank slices.
+
+      - [V80-F03] plugins/telegram/native.rs (`display_width`, `monospace_table`):
+      Evaluate `ZERO_WIDTH` (full Unicode 17.0 `Mn | Me | Cf` minus `0x00AD`, plus
+      `0x1160..=0x11FF`, `0xD7B0..=0xD7FF`, controls, and ZWJ continuations) before
+      `WIDE` in `display_width`, and split `WIDE` to exclude `U+302A..=U+302F`, `U+3099..=U+309A`,
+      and `U+16FE4`. Verify NFC/NFD parity (`が` vs `か\u{3099}`, `ぱ` vs `は\u{309A}`,
+      `é` vs `e\u{0301}`, `한` vs `\u{1112}\u{1161}\u{11AB}`) via an independent test-only
+      column oracle that does not call `display_width`.
+
+      - [V80-F04] plugins/telegram/native.rs (`Tex::sequence`): Buffer unescaped math-mode
+      (`!literal`) whitespace lazily, ignoring leading/trailing group padding (`{
+      \dfrac{a}{b} }`) and discarding buffered whitespace before `^`/`_` while preserving
+      `fraction_start`, so `\frac{a}{b}^2`, `\frac{a}{b} ^2`, `{\frac{a}{b}}_i`, `{\frac{a}{b}
+      }_i`, `{ \dfrac{a}{b}}^2`, `{ \tfrac{ a }{ b } } ^ 2 _ i` parenthesize consistently
+      while `\frac{a}{ b^2 }` (`a/(b²)`) and `\text{a }^2` (`a ²`) stay distinct.
+
+
+      Implementation Notes:
+
+      - Keep `HubEngine`, `LocalState`, `cito-ui`, `crates/cito-native/src/core/**`,
+      `src/macos/**`, `crates/cito-native/Cargo.toml`, `Cargo.lock`, `docs/DESIGN.md`,
+      `site/docs/guide.html`, `CITO_VERSION == "0.23.0"`, tag `v0.23.0`, and `state.sqlite`/`hub.sqlite`
+      schemas completely untouched.
+
+
+      Boundary:
+
+      - allowed_paths: plugins/telegram/native.rs
+
+      - blocked_paths: plan.yaml, bin/**, plugins/*/bin/**, crates/cito-native/src/core/**,
+      src/macos/**, docs/**, site/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - `cargo test --locked --offline --bin cito-plugin-telegram`, `cargo test --locked
+      --offline --test native telegram_`, and `cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings` exit 0 with zero warnings.
+
+
+      Recovery:
+
+      - Fix failing tests or clippy diagnostics inside `plugins/telegram/native.rs`;
+      stop and report if any contract requirement conflicts with existing Telegram
+      integration tests.'
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T11:10:32.526302Z'
+    done_at: '2026-11-29T11:22:53.511392+00:00'
+    evidence: 'Integrated commit 188ae0a15d61596bb6f041bdad01f3b391afaa8a onto main
+      (`plugins/telegram/native.rs` only, +823/-174 lines). Implemented `PIVOT_PI_DOWN`
+      fixes: V80-F01 single-authority Active Pending Multipart Store (zero 1-chunk
+      I/O, pre-send admission before chunk 0 HTTP, post-chunk-0 binding before progress
+      emit, terminal retirement on completion/non-retryable error, 7-day TTL + non-evicting
+      4096 active cap, fail-closed resume on MissingEnv/lock/size/corrupt errors while
+      allowing genuine `NotFound` legacy resume); V80-F02 `plain_chunks` non-blank
+      filtering across legacy resume and `send()`; V80-F03 complete Unicode 17.0 `ZERO_WIDTH`
+      (`Mn|Me|Cf` minus `0x00AD` + Hangul Jamo) checked before `WIDE` plus independent
+      NFC/NFD divider-column oracle (`が`/`か\u{3099}`, `ぱ`/`は\u{309A}`, `é`/`e\u{0301}`,
+      `한`/`\u{1112}\u{1161}\u{11AB}`); V80-F04 lazy math-mode whitespace buffering
+      in `Tex::sequence`. Verified `cargo test --locked --offline --bin cito-plugin-telegram`
+      (31 passed, 0 failed), `cargo test --locked --offline --test native telegram_`
+      (6 passed, 0 failed), and `cargo clippy --bin cito-plugin-telegram --tests --locked
+      --offline -- -D warnings` (0 warnings). Worktree `wt/v80-fix-render-r3` removed.'
+  - id: v80.fix_build_verify_r3
+    name: Rebuild 8 staged release binaries, run full verification & live Telegram
+      smoke (Round 3)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R3] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline` and `--remap-path-prefix` (`$HOME=/home/builder`,
+      `$HOME/.cargo/registry=/cargo-registry`, `$PWD=.`), `strip -S`, and `codesign
+      --force --sign -`.
+
+      - [V80-VERIFY-R3] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, Git tag `v0.23.0`
+      untouched (`61ce9b98`/`d4da4dff`), `state.sqlite` (`user_version = 7`) and `hub.sqlite`
+      schema parity, and full sequential workspace verification: `cargo fmt --all
+      -- --check`, offline `cargo clippy --workspace --all-targets --locked --offline
+      -- -D warnings`, `swiftc -O -warnings-as-errors src/macos/*.swift`, `cargo test
+      --locked --offline --lib -- --test-threads=1`, all 7 `--bins`, `cargo test --locked
+      --offline --test native -- --test-threads=1`, `site-clipboard.mjs`, `pi-bridge.mjs`,
+      `python3 packaging/release.py check`, and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R3] Run a live staged-binary loopback HTTP smoke test against `plugins/telegram/bin/cito-plugin-telegram`
+      proving: (1) `300+` completed deliveries do not evict an active pending multipart
+      receipt; (2) pre-send store failure and corrupt-journal resume fail closed;
+      (3) legacy pre-`v80` blank-chunk resume stays 1:1 aligned; (4) `が` vs `か\u{3099}`
+      NFC/NFD table column alignment parity; and (5) spaced/grouped `\frac` scripts
+      render consistently.
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) and preserve incremental
+      `target/` during builds. Keep `HubEngine`, `LocalState`, `cito-ui`, `crates/cito-native/src/core/**`,
+      `src/macos/**`, `crates/cito-native/Cargo.toml`, `Cargo.lock`, `docs/DESIGN.md`,
+      `site/docs/guide.html`, `CITO_VERSION == "0.23.0"`, tag `v0.23.0`, and SQLite
+      schemas untouched. Clean up any temporary smoke test fixtures/processes in a
+      `try/finally` or shell trap.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass DWARF/path-leak/codesign/version/schema checks,
+      every sequential workspace check exits 0 with zero warnings, and all 5 live
+      staged-binary loopback HTTP smoke scenarios pass.
+
+
+      Recovery:
+
+      - If an upstream source defect surfaces during verification or smoke testing,
+      preserve logs and report exact failure details without modifying out-of-scope
+      source files.'
+    verification: Rebuild & strip/codesign 8 binaries, verify zero __DWARF + 0-0-0-0-0
+      path scans + cito v0.23.0 + tag v0.23.0 + SQLite parity, run full sequential
+      workspace checks (fmt, offline clippy, swiftc, lib, 7 bins, native, site-clipboard,
+      pi-bridge, release.py check, test_release.py), and pass live staged-binary loopback
+      HTTP smoke tests for V80-F01..V80-F04.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - plugins/telegram/bin/cito-plugin-telegram
+    - packaging/release.py
+    depends_on:
+    - v80.fix_render_r3
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T11:22:58.618898Z'
+    done_at: '2026-11-29T11:40:51.212502+00:00'
+    evidence: 'Integrated commit 0d8bc9a4a387a1ab5d19fe1eec18327a8e8f9e52 onto main
+      (8 clean stripped/ad-hoc-signed Darwin arm64 binaries only, worktree `wt/v80-fix-build-verify-r3`
+      removed). Verified across all 8 binaries: strict codesign passes, zero __DWARF
+      sections, 0-0-0-0-0 strings -a and raw-byte hits; `./bin/cito --version` ==
+      `cito v0.23.0`; tag `v0.23.0` untouched at 61ce9b98/d4da4dff; fresh state.sqlite
+      user_version=7 and hub.sqlite 28 sqlite_schema rows & init SQL match 7f72ff1
+      byte for byte. Full sequential verification passed with 0 failures: cargo fmt
+      --check, offline cargo clippy -D warnings, swiftc -O -warnings-as-errors, Rust
+      lib 504/504 (4 ignored), 7 bin targets 52/52 (cito-native 6, antigravity 8,
+      claude-hook 2, claude 2, codex 0, pi 3, telegram 31), native integration 408/408
+      (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check, and
+      Python packaging 35/35. Live staged Telegram binary smoke passed: 530 intervening
+      completions (265 single-part, 265 multipart) non-eviction + restart delivering
+      all 4,500 ''b''s and clearing journal to `[]`; unwritable/corrupt journals aborting/failing
+      closed with 0 sends; legacy blank-chunk skip sending `z`; `が` and `か\u{3099}`
+      aligned at column 5; spaced/grouped fractions rendered `(a/b)²; (a/b)ᵢ; (a/b)²`.
+      SHA-256: cito-native b389e7048160f970dd5ba363e2892ba2c0ac38910ff4b060165ac7546761d0f0,
+      cito-ui 99fcf7b9d093e668286c3b9b323337b99984a84a50a431727f661c049a66bc3a, antigravity
+      28e30e660bd02ba0099fd4e015b58faa4797c875e5cf4da07ea89b8c22019357, claude-hook
+      2ab547a4d69074422c6ee59314b3a763b5dad46d40b0076cab1f4c0b7d870744, claude 76fe629ef53d72db29a57b7df07618927f04f8983007dcf503780f88138e772a,
+      codex 67e6bd8634b233cdf088e5f93d60d5fb0efaa541f8363e2144e04b43d1a7c38b, pi 8f75cb1d49788cd88d93f15af258c520d83fb213dc3bcfb634cac29bf37d0a24,
+      telegram 1f6237ddc363d442a0c0bbd4b65e2b1c78b91c23815c59c6ca3d8adf24a86d29.'
+  - id: v80.fix_render_r4
+    name: Fix Round 3 Telegram multipart retirement ordering and bounded lock acquisition
+      (V80-F01-R3)
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [V80-F01-R3-RETIRE] `plugins/telegram/native.rs:delivery`:\n\
+      \  - Retain the active multipart receipt whenever `!ids.is_empty() && outcome.as_ref().is_err_and(|e|\
+      \ !e.effect_unknown)` (keeping it across both retryable errors and non-retryable\
+      \ `403`/`400` `failed_permanent` rejections that `HubEngine` at `hub.rs:1592`\
+      \ and `hub.rs:2356` can reopen via same-destination Save/re-pair; retire ONLY\
+      \ on `ids.is_empty()`, `outcome.is_ok()`, or `outcome.is_err_and(|e| e.effect_unknown)`).\n\
+      \  - Do NOT emit `progress: true` on the final chunk (`idx + 1 < total_chunks`),\
+      \ and emit the terminal `delivered` frame (`emit_terminal(&frame)`) strictly\
+      \ BEFORE retiring the `Ok(())` receipt from the store so no final-chunk `progress:\
+      \ true` or pre-terminal-emit crash window can leave `HubEngine` replaying IDs\
+      \ whose receipt was already deleted.\n- [V80-F01-R3-LOCK] `plugins/telegram/native.rs:with_pending_multipart`:\n\
+      \  - Replace blocking `FileLock::acquire` with deadline-bounded `acquire_lock_before(path,\
+      \ deadline)` using `O_NOFOLLOW | O_NONBLOCK`, `held.is_file()` check, and `libc::flock(fd,\
+      \ LOCK_EX | LOCK_NB)` polling up to `min(remaining_budget, 250ms)` (5ms sleep\
+      \ interval).\n  - Confirm a held advisory lock aborts within `<= 250ms` (well\
+      \ before `700ms` claim expiry), returning `retryable: true, effect_unknown:\
+      \ false, external_msg_ids: []` on fresh admission, failing closed (`ok: false,\
+      \ retryable: false, effect_unknown: false`) on resume without guessing legacy,\
+      \ and freeing the delivery worker immediately for subsequent single-chunk deliveries.\n\
+      - [V80-F01-R3-TESTS] Add discriminating regressions in `plugins/telegram/native.rs`:\
+      \ (i) permanent `403` on chunk 1 retaining the receipt and succeeding on reopened\
+      \ replay (`4500` `'b'`s sent, `0` lost, then retiring to `[]`); (ii) final chunk\
+      \ skipping `progress: true` + emitting terminal frame before retiring receipt;\
+      \ (iii) concurrent `flock(LOCK_EX)` held by an independent process/FD aborting\
+      \ fresh multipart admission (`retryable: true`) and resume (`retryable: false`,\
+      \ fail-closed) within `<= 250ms` while a subsequent queued single-chunk delivery\
+      \ succeeds promptly.\n\nImplementation Notes:\n- Thread a terminal-emit callback\
+      \ or `deliver_with_emitter` helper through `delivery` and the `OutboundWorker`\
+      \ `\"deliver\"` arm so production stdout emission happens strictly before `Ok(())`\
+      \ retirement while unit tests can observe the exact event ordering (`progress`\
+      \ -> `terminal` -> `retire`).\n- Pass the remaining delivery claim budget into\
+      \ `with_pending_multipart` (clamped to `<= 250ms`) so lock acquisition never\
+      \ exceeds `min(remaining_budget, 250ms)`.\n- Keep `HubEngine`, `LocalState`,\
+      \ `cito-ui`, `crates/cito-native/src/core/**`, `crates/cito-native/src/plugin_support.rs`,\
+      \ `src/macos/**`, `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`, `CITO_VERSION\
+      \ == \"0.23.0\"`, tag `v0.23.0`, and SQLite schemas completely untouched.\n\n\
+      Boundary:\n- allowed_paths: plugins/telegram/native.rs\n- blocked_paths: plan.yaml,\
+      \ bin/**, plugins/*/bin/**, crates/cito-native/src/**\n- target/rollback: repository\
+      \ worktree; reversible via `git revert`.\n\nAdmit:\n- `cargo test --locked --offline\
+      \ --bin cito-plugin-telegram`, `cargo test --locked --offline --test native\
+      \ telegram_`, and `cargo clippy --bin cito-plugin-telegram --tests --locked\
+      \ --offline -- -D warnings` all exit 0 with zero warnings and all 3 new regressions\
+      \ passing.\n\nRecovery:\n- If an unexpected core/Hub seam constraint blocks\
+      \ a local Telegram-only fix, pause and report exact `path:line` evidence without\
+      \ editing files outside `plugins/telegram/native.rs`."
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T11:59:39.022695Z'
+    done_at: '2026-11-29T12:07:12.349346+00:00'
+    evidence: 'Integrated commit f81ebd3ad28ed0f1dcdc71f55c262807a23bab8c onto main
+      (`plugins/telegram/native.rs` only, +258/-48 lines). Closed both Round 3 V80-02
+      findings: (1) `V80-F01-R3-RETIRE`: retain multipart receipts when `!ids.is_empty()
+      && !e.effect_unknown` across permanent reopenable rejections (`403` -> reopen
+      succeeds and retires cleanly to `[]`), omit `progress: true` on the final chunk
+      (`idx + 1 < total_chunks`), and flush terminal `emit_frame(&frame)` strictly
+      before retiring the receipt; (2) `V80-F01-R3-LOCK`: replace blocking `FileLock::acquire`
+      in `with_pending_multipart` with `acquire_lock_before` (`O_NOFOLLOW|O_NONBLOCK`,
+      `LOCK_EX|LOCK_NB` <=250ms), returning `retryable: true` on fresh lock busy,
+      fail-closed `retryable: false` on resume lock busy, and keeping queued single-chunk
+      deliveries unblocked. Verified `cargo test --locked --offline --bin cito-plugin-telegram`
+      (33 passed, 0 failed), `cargo test --locked --offline --test native telegram_`
+      (6 passed, 0 failed), and `cargo clippy --bin cito-plugin-telegram --tests --locked
+      --offline -- -D warnings` (0 warnings). Worktree `wt/v80-fix-render-r4` removed.'
+  - id: v80.fix_build_verify_r4
+    name: Rebuild 8 staged release binaries, run full verification & live Telegram
+      smoke (Round 4)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R4] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline` and `--remap-path-prefix` (`$HOME=/home/builder`,
+      `$HOME/.cargo/registry=/cargo-registry`, `$PWD=.`), `strip -S`, and `codesign
+      --force --sign -`.
+
+      - [V80-VERIFY-R4] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, Git tag `v0.23.0`
+      untouched (`61ce9b98`/`d4da4dff`), `state.sqlite` (`user_version = 7`) and `hub.sqlite`
+      schema parity, and full sequential workspace verification: `cargo fmt --all
+      -- --check`, offline `cargo clippy --workspace --all-targets --locked --offline
+      -- -D warnings`, `swiftc -O -warnings-as-errors src/macos/*.swift`, `cargo test
+      --locked --offline --lib -- --test-threads=1`, all 7 `--bins`, `cargo test --locked
+      --offline --test native -- --test-threads=1`, `site-clipboard.mjs`, `pi-bridge.mjs`,
+      `python3 packaging/release.py check`, and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R4] Run a live staged-binary loopback HTTP smoke test against `plugins/telegram/bin/cito-plugin-telegram`
+      proving: (1) `403` permanent-reopen resume (`4500` `''b''`s delivered, `0` lost,
+      journal retired to `[]`); (2) terminal-emit-before-retire (no final-chunk `progress:
+      true`, terminal `ok: true` emitted before receipt removal); and (3) concurrent
+      `flock(LOCK_EX)` lock contention aborting fresh admission/resume within `<=
+      250ms` while a subsequent queued single-chunk delivery succeeds promptly.
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) and preserve incremental
+      `target/` during builds. Keep `HubEngine`, `LocalState`, `cito-ui`, `crates/cito-native/src/core/**`,
+      `crates/cito-native/src/plugin_support.rs`, `src/macos/**`, `docs/**`, `site/**`,
+      `Cargo.toml`, `Cargo.lock`, `CITO_VERSION == "0.23.0"`, tag `v0.23.0`, and SQLite
+      schemas completely untouched. Clean up temporary smoke fixtures/processes in
+      a `try/finally` or shell trap.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass DWARF/path-leak/codesign/version/schema checks,
+      every sequential workspace check exits 0 with zero warnings, and all 3 live
+      staged-binary loopback HTTP smoke scenarios pass.
+
+
+      Recovery:
+
+      - If an upstream source defect surfaces during verification or smoke testing,
+      preserve logs and report exact failure details without modifying out-of-scope
+      source files.'
+    verification: Rebuild & strip/codesign 8 binaries, verify zero __DWARF + 0-0-0-0-0
+      path scans + cito v0.23.0 + tag v0.23.0 + SQLite parity, run full sequential
+      workspace checks (fmt, offline clippy, swiftc, lib, 7 bins, native, site-clipboard,
+      pi-bridge, release.py check, test_release.py), and pass live staged-binary loopback
+      HTTP smoke tests for V80-F01-R3-RETIRE and V80-F01-R3-LOCK.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - plugins/telegram/bin/cito-plugin-telegram
+    - packaging/release.py
+    depends_on:
+    - v80.fix_render_r4
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T12:07:17.535588Z'
+    done_at: '2026-11-29T12:25:09.237339+00:00'
+    evidence: 'Integrated commit 2281333fedba19ef7fe0ea9d2208583f9caa29f1 onto main
+      (`bin/cito-ui-darwin-arm64` and `plugins/telegram/bin/cito-plugin-telegram`
+      changed; other 6 rebuilt byte-identically; worktree `wt/v80-fix-build-verify-r4`
+      removed). Verified across all 8 Darwin arm64 binaries: strip -S, strict codesign,
+      zero __DWARF, 0-0-0-0-0 scans, `./bin/cito --version` == `cito v0.23.0`, tag
+      `v0.23.0` untouched at 61ce9b98/d4da4dff, fresh state.sqlite user_version=7,
+      and hub.sqlite 28 schema entries/init SQL parity with 7f72ff1. Full sequential
+      verification passed (0 failures): cargo fmt --check, offline cargo clippy -D
+      warnings, swiftc -O -warnings-as-errors, Rust lib 504/504 (4 ignored), 7 bin
+      targets 54/54 (cito-native 6, antigravity 8, claude-hook 2, claude 2, codex
+      0, pi 3, telegram 33), native integration 408/408 (1 ignored), site-clipboard.mjs
+      1/1, pi-bridge.mjs 1/1, release.py check, and Python packaging 35/35. Live staged
+      Telegram smoke passed: HTTP 403 retained receipt across restart and reopened
+      replay sent all 4,500 ''b''s (4096+404), final frame had ok:true + no progress
+      field, receipt was present on arrival and cleared to `[]` after; external flock
+      held 705.2ms across 700ms claim returned fresh retryable:true in 200.7ms, resume
+      fail-closed retryable:false in 202.4ms, and queued single-chunk succeeded 1.2ms
+      later before unlock. SHA-256: cito-native b389e7048160f970dd5ba363e2892ba2c0ac38910ff4b060165ac7546761d0f0,
+      cito-ui 6e77f681961ee75927339ffda950abfca065b4292a11adcb552e8cf23495bc5f, antigravity
+      28e30e660bd02ba0099fd4e015b58faa4797c875e5cf4da07ea89b8c22019357, claude-hook
+      2ab547a4d69074422c6ee59314b3a763b5dad46d40b0076cab1f4c0b7d870744, claude 76fe629ef53d72db29a57b7df07618927f04f8983007dcf503780f88138e772a,
+      codex 67e6bd8634b233cdf088e5f93d60d5fb0efaa541f8363e2144e04b43d1a7c38b, pi 8f75cb1d49788cd88d93f15af258c520d83fb213dc3bcfb634cac29bf37d0a24,
+      telegram c71f9a2ff6c70f55a6c47411f83a3afb0bcfd4eaee8bf3f53436399e480c3474.'
+  - id: v80.fix_render_r5
+    name: Implement PIVOT_PI_DOWN Design A checked emit, two-strata MultipartStore,
+      and on_acked retirement (V80-F01-R4-TERMINAL)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-F01-R4-EMIT] plugins/telegram/native.rs (`try_emit`, `delivery_with_emit`,
+      `Outbound`): add checked stdout emission `try_emit(&Value) -> std::io::Result<()>`
+      verifying both `writeln!` and `flush()`, threading `FnMut(&Value) -> io::Result<()>`
+      through `delivery_with_emit` and `Outbound`. On intermediate `progress: true`
+      (`idx + 1 < total_chunks`), persist `sent_ids` before emitting and abort immediately
+      on `Err` without sending remaining chunks or deleting the entry. On terminal
+      `delivered` emission failure (`emitted.is_err()`) when `!ids.is_empty()`, never
+      delete or retire the entry (including `effect_unknown`).
+
+      - [V80-F01-R4-STORE] plugins/telegram/native.rs (`PendingMultipart`, `MultipartStore`,
+      `read_render_journal`, `with_pending_multipart`, `delivery_with_emit`): store
+      `(fingerprint, bot_id, chat_id, signal_id, sent_ids: Vec<String>, completed:
+      bool, updated_ms: u64)` with `MULTIPART_MAX_BYTES = 2 * 1024 * 1024`, `MULTIPART_MAX_ACTIVE
+      = 4096` (`!completed`), `MULTIPART_MAX_COMPLETED = 512` FIFO (`completed ==
+      true`), `MULTIPART_TTL_MS = 604_800_000`. Pre-chunk-0 (`ids.is_empty() && rendered_chunks.len()
+      > 1`): prune TTL-expired, enforce `<= 4096` and duplicate rejection on `!completed`
+      only, drop any prior `completed == true` with identical `fingerprint`, cap remaining
+      `completed == true` to `<= 512` FIFO, insert `(sent_ids: [], completed: false)`
+      (1-chunk deliveries perform zero store I/O). Persist `sent_ids = ids, completed
+      = false` before non-final `try_emit(progress: true)`. On final chunk (`idx +
+      1 == total_chunks`), atomically set `sent_ids = ids, completed = true` strictly
+      before `try_emit(&terminal_frame)` (isolating post-all-chunks write error so
+      `ok: true` is never flipped). On resume (`!ids.is_empty()`), match `entry.fingerprint
+      == fingerprint` when `entry.sent_ids.is_empty() || entry.sent_ids.starts_with(&ids)
+      || ids.starts_with(&entry.sent_ids)`; if `entry.sent_ids.len() > ids.len()`,
+      promote `ids = entry.sent_ids.clone()` so `.skip(ids.len())` makes 0 HTTP calls
+      when all chunks were already sent.
+
+      - [V80-F01-R4-RETIRE] plugins/telegram/native.rs (`delivery_with_emit`, `Runtime`,
+      `Outbound`): enforce exact retirement: (1) chunk-0 failure (`ids.is_empty()`):
+      delete immediately; (2) known partial failure (`!e.effect_unknown`, including
+      `408`/`429`/`400`/`403` or failed progress emit): retain active (`completed:
+      false`); (3) `effect_unknown` (`500`): delete `[]` iff `emitted.is_ok()`, retain
+      if `emitted.is_err()`; (4) `Ok(())` (`completed == true`): retain recoverable
+      checkpoint until Hub settlement (`on_acked`) or `512` FIFO / 7-day TTL aging.
+      Forward `"on_acked"` non-blockingly to `Outbound` `deliveries` worker (`path.exists()`
+      pre-check so 1-chunk acks skip disk I/O; match `(bot_id, optional user_config
+      chatId)` and `entry.signal_id` in `req["signal_ids"]` or `entry.sent_ids` intersecting
+      `req["external_msg_ids"]`) to retire settled checkpoints to `b"[]"`.
+
+      - [V80-F01-R4-TESTS] plugins/telegram/native.rs tests: add unit + real-pipe
+      regressions for (i) closed-pipe `EPIPE` terminal write + restart replay `["1"]`
+      -> 0 HTTP sends, `ok: true, ["1", "2"]`; (ii) open-pipe emitted-but-uncommitted
+      terminal frame + restart replay `["1"]` -> 0 HTTP sends, `ok: true, ["1", "2"]`;
+      (iii) `on_acked` retirement -> `b"[]"`; (iv) `600+` completed multipart + `301`
+      single-chunk non-eviction of active pending + `<= 512` completed bound; (v)
+      `403` reopen, `500` `effect_unknown` (`emitted.is_ok()` vs `emitted.is_err()`),
+      full-ID replay, `<= 250 ms` held-lock abort, and legacy witnesses.
+
+
+      Implementation Notes:
+
+      - Keep `crates/cito-native/src/**`, `src/macos/**`, `docs/**`, `site/**`, `Cargo.toml`,
+      `Cargo.lock`, SQLite schemas, `CITO_VERSION == "0.23.0"`, and tag `v0.23.0`
+      untouched.
+
+      - Serialize journal access through the existing bounded lock (`acquire_lock_before`);
+      ensure `"on_acked"` uses `try_send` / non-blocking enqueue on `Outbound.deliveries`
+      so stdin loop never blocks.
+
+
+      Boundary:
+
+      - allowed_paths: plugins/telegram/native.rs
+
+      - blocked_paths: plan.yaml, crates/cito-native/src/**, bin/**, plugins/*/bin/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All targeted unit, real-pipe, native telegram integration, and clippy checks
+      pass with zero warnings and zero out-of-scope file modifications.
+
+
+      Recovery:
+
+      - If an external crate/hub seam contradicts the contract, pause and report exact
+      `path:line` evidence without editing blocked paths.'
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T12:55:28.233686Z'
+    done_at: '2026-11-29T13:06:54.508348+00:00'
+    evidence: 'Integrated commit c23572847acf14025f7e46d2df019db16e7fe59d onto main
+      (`plugins/telegram/native.rs` only, +646/-179 lines). Implemented `PIVOT_PI_DOWN`
+      Design A closing `V80-F01-R4-TERMINAL`: (1) `try_emit` checks stdout `writeln!`
+      + `flush()`, halting chunk progression on failed progress write and refusing
+      retirement on `emitted.is_err()`; (2) two-strata `MultipartStore` with per-chunk
+      `sent_ids` checkpointing before frame emission, `completed: true` recoverable
+      final checkpoints (bounded 512 FIFO separate from 4096 non-evicting active `!completed`
+      slots, with backward-compatible legacy row decoding), and prefix-promoting zero-HTTP
+      resume when `entry.sent_ids.len() > ids.len()`; (3) exact retirement on `ids.is_empty()`,
+      `effect_unknown && emitted.is_ok()`, or `on_acked` (`retire_acked` on deliveries
+      worker, skipping disk when file absent). Verified `cargo test --locked --offline
+      --bin cito-plugin-telegram` (37 passed, 0 failed), `cargo test --locked --offline
+      --test native telegram_` (6 passed, 0 failed), and `cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings` (0 warnings). Worktree `wt/v80-fix-render-r5`
+      removed.'
+  - id: v80.fix_build_verify_r5
+    name: Rebuild 8 staged release binaries, run full verification & live Telegram
+      NDJSON/HTTP smoke (Round 5)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R5] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline`, `--remap-path-prefix` (`$HOME=/home/builder`, `$HOME/.cargo/registry=/cargo-registry`,
+      `$PWD=.`), `strip -S`, and `codesign --force --sign -`.
+
+      - [V80-VERIFY-R5] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0`
+      untouched, `crates/cito-native/src/core` (and all non-telegram sources, `src/macos/**`,
+      `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`) untouched, SQLite schema parity
+      (`state.sqlite` `user_version = 7`, `hub.sqlite`), and full sequential workspace
+      verification: `cargo fmt --all -- --check`, offline `cargo clippy --workspace
+      --all-targets --locked --offline -- -D warnings`, `swiftc -O -warnings-as-errors
+      src/macos/*.swift`, `cargo test --locked --offline --lib -- --test-threads=1`,
+      all 7 `--bins`, `cargo test --locked --offline --test native -- --test-threads=1`,
+      `site-clipboard.mjs`, `pi-bridge.mjs`, `python3 packaging/release.py check`,
+      and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R5] Run live staged-binary NDJSON pipe + loopback HTTP smoke against
+      `plugins/telegram/bin/cito-plugin-telegram` exercising both: (1) closed-pipe
+      dropped-terminal-write replay (`["1"]` -> 0 HTTP sends -> `ok: true, ["1", "2"]`
+      -> `on_acked` -> `[]`); and (2) open-pipe emitted-but-uncommitted-terminal-frame
+      replay (`["1"]` -> 0 HTTP sends -> `ok: true, ["1", "2"]` -> `on_acked` -> `[]`).
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) and preserve incremental
+      `target/` during builds. Clean up temporary smoke processes/dirs in `try/finally`
+      or shell traps.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass strip/codesign/zero-DWARF/0-0-0-0-0/version/schema
+      checks, every sequential workspace check exits 0 with zero warnings, and both
+      live staged-binary NDJSON pipe + loopback HTTP replay/on_acked smoke scenarios
+      pass.
+
+
+      Recovery:
+
+      - If an upstream defect surfaces during verification or smoke testing, preserve
+      logs and report exact failure details without modifying out-of-scope source
+      files.'
+    verification: Rebuild & strip/codesign 8 binaries, verify zero __DWARF + 0-0-0-0-0
+      scans + cito v0.23.0 + tag v0.23.0 + SQLite parity, run full sequential workspace
+      checks (fmt, offline clippy, swiftc, lib, 7 bins, native, site-clipboard, pi-bridge,
+      release.py check, test_release.py), and pass live staged-binary NDJSON pipe
+      + loopback HTTP smoke for closed-pipe and open-pipe terminal replay + on_acked
+      retirement.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - plugins/telegram/bin/cito-plugin-telegram
+    - packaging/release.py
+    depends_on:
+    - v80.fix_render_r5
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T13:06:59.054194Z'
+    done_at: '2026-11-29T13:25:17.464454+00:00'
+    evidence: 'Integrated commit a3698da14147556c2adc37fdc870b9d4c8c5e839 onto main
+      (`bin/cito-ui-darwin-arm64` and `plugins/telegram/bin/cito-plugin-telegram`
+      changed; other 6 rebuilt byte-identically; worktree `wt/v80-fix-build-verify-r5`
+      removed). Verified across all 8 Darwin arm64 binaries: strip -S, strict codesign,
+      zero __DWARF, 0-0-0-0-0 scans, `./bin/cito --version` == `cito v0.23.0`, tag
+      `v0.23.0` untouched at 61ce9b98/d4da4dff, `crates/cito-native/src/core/` untouched
+      vs 459f70e7, fresh state.sqlite user_version=7, and hub.sqlite 28 schema entries/init
+      SQL parity with 7f72ff1. Full sequential verification passed (0 failures): cargo
+      fmt --check, offline cargo clippy -D warnings, swiftc -O -warnings-as-errors,
+      Rust lib 504/504 (4 ignored), 7 bin targets 58/58 (cito-native 6, antigravity
+      8, claude-hook 2, claude 2, codex 0, pi 3, telegram 37), native integration
+      408/408 (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check,
+      and Python packaging 35/35. Live staged Telegram smoke passed: closed-stdout
+      dropped terminal write (`["1"]` replay -> `ok:true, ["1","2"]`, 0 sends), open-stdout
+      emitted-but-uncommitted terminal frame (`["1"]` replay -> `ok:true, ["1","2"]`,
+      0 sends), and `on_acked` retiring journal to `[]`. SHA-256: cito-native b389e7048160f970dd5ba363e2892ba2c0ac38910ff4b060165ac7546761d0f0,
+      cito-ui f195ef37c25d67b23505d4b6279c51a32c7f05c00407cd40f82fc25277384b34, antigravity
+      28e30e660bd02ba0099fd4e015b58faa4797c875e5cf4da07ea89b8c22019357, claude-hook
+      2ab547a4d69074422c6ee59314b3a763b5dad46d40b0076cab1f4c0b7d870744, claude 76fe629ef53d72db29a57b7df07618927f04f8983007dcf503780f88138e772a,
+      codex 67e6bd8634b233cdf088e5f93d60d5fb0efaa541f8363e2144e04b43d1a7c38b, pi 8f75cb1d49788cd88d93f15af258c520d83fb213dc3bcfb634cac29bf37d0a24,
+      telegram 0079f9770a97613f5658e7515b4024360bf1fd60e0c5f43608.'
+  - id: v80.fix_render_r6
+    name: Close Round 5 multipart sending_chunk checkpoint & FIFO eviction fail-closed
+      (V80-F01-R5)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-F01-R5-CHECKPOINT] plugins/telegram/native.rs (`PendingMultipart`, `read_render_journal`,
+      `with_pending_multipart`, `delivery_with_emit`): add `sending_chunk: Option<usize>`
+      to `PendingMultipart` (compact serialization; backward-compatible decoding for
+      7-tuple and 3-tuple legacy rows). Before `send_message` for chunk `idx` (`0..total_chunks`),
+      persist `sending_chunk = Some(idx)` (`idx == 0` via pre-chunk-0 admission; `idx
+      >= 1` via pre-send checkpoint; abort pre-HTTP with `retryable: true, effect_unknown:
+      false` on pre-send lock/write failure). After `send_message`: on definite rejection
+      (`!e.effect_unknown`, e.g. `408`/`429`/`403`/`400`), best-effort clear `sending_chunk
+      = None` (`let _ = checkpoint(..., false, None);`); on uncertain HTTP error (`e.effect_unknown`),
+      keep `sending_chunk = Some(idx)` (retire iff `emitted.is_ok()`); on non-final
+      `Ok(r)` (`idx + 1 < total_chunks`), persist `sent_ids = ids, sending_chunk =
+      None, completed = false` before `try_emit(progress)`; on final `Ok(r)` (`idx
+      + 1 == total_chunks`), persist `sent_ids = ids, sending_chunk = None, completed
+      = true`—if this final checkpoint fails, DO NOT return `ok: true` and DO NOT
+      retire the entry, instead return `ok: false, retryable: false, effect_unknown:
+      true, external_msg_ids: ids` with `"Telegram multipart completion checkpoint
+      failed: ..."`. On resume (`!ids.is_empty()`), if matching entry has `entry.sending_chunk.is_some_and(|c|
+      c >= ids.len())`, fail closed immediately with 0 HTTP sends (`ok: false, retryable:
+      false, effect_unknown: true, external_msg_ids: ids`).
+
+      - [V80-F01-R5-FIFO] plugins/telegram/native.rs (`RenderJournal`, `MultipartStore`,
+      `read_render_journal`, `trim_completed`, `with_pending_multipart`, `delivery_with_emit`):
+      track `first_v80_ms: Option<u64>` (earliest multipart admission timestamp) and
+      `completed_evicted: bool` in `RenderJournal`; serialize as bare `[...]` whenever
+      `!completed_evicted` (preserving `b"[]"` when empty and un-evicted) and `{"first_v80_ms":...,
+      "evicted":true, "entries":[...]}` once `trim_completed` evicts any `completed
+      == true` entry; decode both formats in `read_render_journal`. On resume (`!ids.is_empty()`)
+      with no matching entry: if `completed_evicted && signal["created_at_ms"].as_u64().is_none_or(|ts|
+      ts >= first_v80_ms.unwrap_or(0))`, fail closed immediately with 0 HTTP sends
+      (`ok: false, retryable: false, effect_unknown: true, external_msg_ids: ids`),
+      while genuine pre-`v80` (`!completed_evicted` or `created_at_ms < first_v80_ms`)
+      retains `plain_chunks`.
+
+      - [V80-F01-R5-TESTS] plugins/telegram/native.rs tests: add/update unit + real-pipe
+      regressions covering (i) final-HTTP-in-flight held-lock / persistence-failure
+      siblings (`effect_unknown: true` honest outcome + `sending_chunk` zero-send
+      fail-closed replay of `[1]` after unlock); (ii) `601`-completion FIFO eviction
+      failing closed (`0` raw/duplicate Telegram sends on prefix replay `[3]`) while
+      preserving genuine pre-`v80` legacy witnesses (both un-evicted and `created_at_ms
+      < first_v80_ms`); (iii) `403` reopen & `408` retry clearing `sending_chunk`;
+      (iv) existing closed-pipe `EPIPE`, open-pipe uncommitted terminal, `on_acked`
+      -> `b"[]"`, `500`, and `<= 250 ms` held-lock suites.
+
+
+      Implementation Notes:
+
+      - Gate post-emit `effect_unknown` retirement (`retire()`) so final-checkpoint
+      failure never retires the retained `sending_chunk = Some(idx)` entry even when
+      `emitted.is_ok()`.
+
+      - Keep `crates/cito-native/src/**`, `src/macos/**`, `docs/**`, `site/**`, `Cargo.toml`,
+      `Cargo.lock`, SQLite schemas, `CITO_VERSION == "0.23.0"`, and tag `v0.23.0`
+      completely untouched.
+
+
+      Boundary:
+
+      - allowed_paths: plugins/telegram/native.rs
+
+      - blocked_paths: plan.yaml, crates/cito-native/src/**, bin/**, plugins/*/bin/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - `cargo test --locked --offline --bin cito-plugin-telegram`, `cargo test --locked
+      --offline --test native telegram_`, and `cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings` pass with zero warnings and zero
+      out-of-scope edits.
+
+
+      Recovery:
+
+      - If an external crate/hub seam contradicts the contract, pause and report exact
+      `path:line` evidence without editing blocked paths.'
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T13:44:43.232178Z'
+    done_at: '2026-11-29T13:57:40.267833+00:00'
+    evidence: 'Integrated commit b49530ebd680fa15bc398474e134d83d9f1c6da9 onto main
+      (`plugins/telegram/native.rs` only, +460/-152 lines). Closed both Round 5 V80-02
+      findings: (1) `V80-F01-R5-CHECKPOINT`: pre-HTTP `sending_chunk` persistence
+      before chunk dispatch (clearing on definite `!e.effect_unknown` rejection for
+      `408`/`403` retry/reopen); if final `checkpoint(&ids, true, None)` fails, reports
+      honest `ok: false, effect_unknown: true, external_msg_ids: ids` without retiring
+      and blocks prefix replay (`sending_chunk >= ids.len()`) with 0 HTTP sends; (2)
+      `V80-F01-R5-FIFO`: `RenderJournal { first_v80_ms, completed_evicted, entries
+      }` persists eviction watermark across restarts (retaining bare-array encoding
+      when `!completed_evicted` and backward-compatible 3/7/8-field decoding), failing
+      closed (`effect_unknown: true`, 0 raw/duplicate sends) on missing checkpoints
+      when `completed_evicted && created_at_ms >= first_v80_ms` (or absent) while
+      preserving genuine pre-`v80` legacy resume. Verified `cargo test --locked --offline
+      --bin cito-plugin-telegram` (40 passed, 0 failed), `cargo test --locked --offline
+      --test native telegram_` (6 passed, 0 failed), and `cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings` (0 warnings). Worktree `wt/v80-fix-render-r6`
+      removed.'
+  - id: v80.fix_build_verify_r6
+    name: Rebuild 8 staged release binaries, run full verification & live Telegram
+      smoke (Round 6)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R6] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline`, `--remap-path-prefix` (`$HOME=/home/builder`, `$HOME/.cargo/registry=/cargo-registry`,
+      `$PWD=.`), `strip -S`, and `codesign --force --sign -`.
+
+      - [V80-VERIFY-R6] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0`
+      untouched, `crates/cito-native/src/core` (plus all non-telegram sources, `src/macos/**`,
+      `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`) untouched, SQLite schema parity
+      (`state.sqlite` `user_version = 7`, `hub.sqlite`), and full sequential workspace
+      verification: `cargo fmt --all -- --check`, offline `cargo clippy --workspace
+      --all-targets --locked --offline -- -D warnings`, `swiftc -O -warnings-as-errors
+      src/macos/*.swift`, `cargo test --locked --offline --lib -- --test-threads=1`,
+      all 7 `--bins`, `cargo test --locked --offline --test native -- --test-threads=1`,
+      `site-clipboard.mjs`, `pi-bridge.mjs`, `python3 packaging/release.py check`,
+      and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R6] Run live staged-binary NDJSON pipe + loopback HTTP smoke against
+      `plugins/telegram/bin/cito-plugin-telegram` exercising: (i) final-HTTP held-lock
+      (`effect_unknown: true` + zero-send replay of `[1]` after unlock); (ii) `513+`-completion
+      FIFO eviction (`0` raw/duplicate sends on prefix replay `[3]`); and (iii) closed-pipe
+      `EPIPE` + `on_acked` -> `[]`.
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) and preserve incremental
+      `target/` during builds. Clean up temporary smoke processes/dirs in `try/finally`
+      or shell traps.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass strip/codesign/zero-DWARF/0-0-0-0-0/version/schema
+      checks, every sequential workspace check exits 0 with zero warnings, and all
+      3 live staged-binary smoke scenarios pass.
+
+
+      Recovery:
+
+      - If an upstream defect surfaces during verification or smoke testing, preserve
+      logs and report exact failure details without modifying out-of-scope source
+      files.'
+    verification: Rebuild & strip/codesign 8 binaries, verify zero __DWARF + 0-0-0-0-0
+      scans + cito v0.23.0 + tag v0.23.0 + untouched core + SQLite parity, run full
+      sequential workspace checks (fmt, offline clippy, swiftc, lib, 7 bins, native,
+      site-clipboard, pi-bridge, release.py check, test_release.py), and pass live
+      staged-binary smoke for final-HTTP held-lock, 513+-completion FIFO eviction,
+      and closed-pipe EPIPE + on_acked.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - plugins/telegram/bin/cito-plugin-telegram
+    - packaging/release.py
+    depends_on:
+    - v80.fix_render_r6
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T13:57:45.563691Z'
+    done_at: '2026-11-29T14:16:38.499331+00:00'
+    evidence: 'Integrated commit 1f2707a7be04c5397a2c99fc3736156512fa8bd3 onto main
+      (`bin/cito-ui-darwin-arm64` and `plugins/telegram/bin/cito-plugin-telegram`
+      changed; other 6 rebuilt byte-identically; worktree `wt/v80-fix-build-verify-r6`
+      removed). Verified across all 8 Darwin arm64 binaries: strip -S, strict codesign,
+      zero __DWARF, 0-0-0-0-0 scans, `./bin/cito --version` == `cito v0.23.0`, tag
+      `v0.23.0` untouched at 61ce9b98/d4da4dff, `crates/cito-native/src/core/` untouched
+      vs 459f70e7, fresh state.sqlite user_version=7, and hub.sqlite 28 schema entries/init
+      SQL parity with 7f72ff1 + integrity_check ok. Full sequential verification passed
+      (0 failures): cargo fmt --check, offline cargo clippy -D warnings, swiftc -O
+      -warnings-as-errors, Rust lib 504/504 (4 ignored), 7 bin targets 61/61 (cito-native
+      6, antigravity 8, claude-hook 2, claude 2, codex 0, pi 3, telegram 40), native
+      integration 408/408 (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1,
+      release.py check, and Python packaging 35/35. Live staged Telegram smoke passed:
+      final HTTP response under held lock returned ok:false, effect_unknown:true,
+      ["1","2"] and restart replay ["1"] returned effect_unknown:true with 0 sends;
+      516-completion FIFO eviction kept 512 entries, evicted ["3","4"], restart replay
+      ["3"] returned effect_unknown:true with 0 sends while pre-v80 legacy replay
+      sent exact `aa**`; closed-pipe EPIPE replay ["1"] returned ok:true, ["1","2"]
+      with 0 sends and `on_acked` emptied journal. SHA-256: cito-native b389e7048160f970dd5ba363e2892ba2c0ac38910ff4b060165ac7546761d0f0,
+      cito-ui 0a9fabdc9fb82f8fee7f95ab202f8c861640c26a607a71fb5b29b5647356e03e, antigravity
+      28e30e660bd02ba0099fd4e015b58faa4797c875e5cf4da07ea89b8c22019357, claude-hook
+      2ab547a4d69074422c6ee59314b3a763b5dad46d40b0076cab1f4c0b7d870744, claude 76fe629ef53d72db29a57b7df07618927f04f8983007dcf503780f88138e772a,
+      codex 67e6bd8634b233cdf088e5f93d60d5fb0efaa541f8363e2144e04b43d1a7c38b, pi 8f75cb1d49788cd88d93f15af258c520d83fb213dc3bcfb634cac29bf37d0a24,
+      telegram 7ec845a101b2675cf02e42c042b1f68d456f65004fb163753c4970acc6a88496.'
+  - id: v80.fix_render_r7
+    name: Close Round 6 multipart replay fence retirement & pre-eviction watermark
+      bugs (V80-F01-R6)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-F01-R6-FENCE-RETIRE] plugins/telegram/native.rs (`delivery_with_emit`):
+      when a resumed delivery (`!ids.is_empty()`) hits `entry.sending_chunk.is_some_and(|c|
+      c >= ids.len())`, set `pending = None` before returning `Err(unknown("Telegram
+      multipart chunk outcome was not checkpointed"))` so emitting `effect_unknown:
+      true` across 2+ replays never invokes `retire()` / deletes the checkpoint, while
+      preserving `pending = Some(...)` on active HTTP `500` (so fresh/resumed `500`
+      `effect_unknown` still retires cleanly on `emitted.is_ok()`) and `on_acked`
+      retirement to `b"[]"`.
+
+      - [V80-F01-R6-WATERMARK] plugins/telegram/native.rs (`delivery_with_emit`, `read_render_journal`,
+      `with_pending_multipart`): on pre-chunk-0 admission, compute `let pub_ms = signal["created_at_ms"].as_u64().map_or(now,
+      |ts| ts.min(now));` and set `journal.first_v80_ms = Some(journal.first_v80_ms.map_or(pub_ms,
+      |prev| prev.min(pub_ms)));`. Persist `first_v80_ms` across un-evicted non-empty
+      file-backed journal writes (`{"first_v80_ms":..., "evicted": journal.completed_evicted,
+      "entries": rows}` when `journal.completed_evicted || !journal.entries.is_empty()`,
+      keeping bare `b"[]"` when `!journal.completed_evicted && journal.entries.is_empty()`,
+      and decoding both `Value::Object` with boolean `"evicted"` and legacy bare `Value::Array`
+      in `read_render_journal`) so `first_v80_ms <= created_at_ms` survives file reloads
+      through FIFO eviction while pre-`v80` signals (`created_at_ms < first_v80_ms`)
+      remain resumable.
+
+      - [V80-F01-R6-TESTS] plugins/telegram/native.rs tests: add discriminating unit
+      tests for (i) 2nd+ replay after final-HTTP held-lock failure (drop 1st replay
+      terminal, emit 2nd replay terminal, drop 2nd replay terminal -> 3rd replay still
+      fails closed with `0` HTTP sends and `effect_unknown: true`, then `on_acked`
+      retires to `b"[]"`); and (ii) earlier-created `v80` signal (`created_at_ms =
+      admit_now - 1022`) evicted by 601 completions failing closed (`0` raw/duplicate
+      sends, `effect_unknown: true`) while an older pre-`v80` signal (`created_at_ms
+      < pub_ms`) still resumes exact legacy chunks (`aa**`, `2520 ''b''`s).
+
+
+      Implementation Notes:
+
+      - Without persisting `first_v80_ms` on un-evicted non-empty file writes, `read_render_journal`
+      falls back to `entries.iter().map(|e| e.updated_ms).min()`, losing `pub_ms =
+      created_at_ms.min(now)` on the very next `with_pending_multipart` reload before
+      the 601st completion triggers eviction.
+
+      - Keep `crates/cito-native/src/**`, `src/macos/**`, `docs/**`, `site/**`, `Cargo.toml`,
+      `Cargo.lock`, SQLite schemas, `CITO_VERSION == "0.23.0"`, and tag `v0.23.0`
+      completely untouched.
+
+
+      Boundary:
+
+      - allowed_paths: plugins/telegram/native.rs
+
+      - blocked_paths: plan.yaml, crates/cito-native/src/**, bin/**, plugins/*/bin/**
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - `cargo test --locked --offline --bin cito-plugin-telegram`, `cargo test --locked
+      --offline --test native telegram_`, and `cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings` pass with zero warnings and zero
+      out-of-scope edits.
+
+
+      Recovery:
+
+      - If an external crate/hub seam contradicts the contract, pause and report exact
+      `path:line` evidence without editing blocked paths.'
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T14:33:30.619183Z'
+    done_at: '2026-11-29T14:40:33.873186+00:00'
+    evidence: 'Integrated commit aa852b13c9ea074450c0e6e19a64912de053de05 onto main
+      (`plugins/telegram/native.rs` only, +84/-48 lines). Closed both Round 6 V80-02
+      blockers: (1) `V80-F01-R6-FENCE-RETIRE`: set `pending = None` on `sending_chunk
+      >= ids.len()` replay guard so emitting `effect_unknown: true` across 2+ replays
+      never deletes the fence (while active HTTP 500 `effect_unknown` retirement on
+      `emitted.is_ok()` and `on_acked` cleanup remain intact); (2) `V80-F01-R6-WATERMARK`:
+      lower `first_v80_ms` to `min(prev, signal.created_at_ms.min(now))` on admission
+      and persist header `{"first_v80_ms": ..., "evicted": bool, "entries": rows}`
+      whenever `!rows.is_empty() || completed_evicted`, preventing an earlier-published
+      `v80` signal from being misclassified as legacy after 601-completion eviction
+      even across restarts while preserving `b"[]"` when empty/un-evicted and genuine
+      pre-`v80` resumes. Verified `cargo test --locked --offline --bin cito-plugin-telegram`
+      (40 passed, 0 failed), `cargo test --locked --offline --test native telegram_`
+      (6 passed, 0 failed), and `cargo clippy --bin cito-plugin-telegram --tests --locked
+      --offline -- -D warnings` (0 warnings). Worktree `wt/v80-fix-render-r7` removed.'
+  - id: v80.fix_build_verify_r7
+    name: Rebuild 8 staged release binaries, run full verification & live Telegram
+      smoke (Round 7)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R7] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline`, `--remap-path-prefix` (`$HOME=/home/builder`, `$HOME/.cargo/registry=/cargo-registry`,
+      `$PWD=.`), `strip -S`, and `codesign --force --sign -`.
+
+      - [V80-VERIFY-R7] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0`
+      untouched, `crates/cito-native/src/core` (plus all non-telegram sources, `src/macos/**`,
+      `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`) untouched, SQLite schema parity
+      (`state.sqlite` `user_version = 7`, `hub.sqlite`), and full sequential workspace
+      verification: `cargo fmt --all -- --check`, offline `cargo clippy --workspace
+      --all-targets --locked --offline -- -D warnings`, `swiftc -O -warnings-as-errors
+      src/macos/*.swift`, `cargo test --locked --offline --lib -- --test-threads=1`,
+      all 7 `--bins`, `cargo test --locked --offline --test native -- --test-threads=1`,
+      `site-clipboard.mjs`, `pi-bridge.mjs`, `python3 packaging/release.py check`,
+      and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R7] Run live staged-binary NDJSON pipe + loopback HTTP smoke against
+      `plugins/telegram/bin/cito-plugin-telegram` exercising: (i) 2+ replays of unresolved
+      checkpoint (`0` HTTP sends across 1st, 2nd, and 3rd replays, `effect_unknown:
+      true`, then `on_acked` -> `[]`); and (ii) evicted early-`created_at_ms` `v80`
+      signal (`0` raw/duplicate sends, `effect_unknown: true`) while an older pre-`v80`
+      baseline signal still resumes legacy chunks.
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) and preserve incremental
+      `target/` during builds. Clean up temporary smoke processes/dirs in `try/finally`
+      or shell traps.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass strip/codesign/zero-DWARF/0-0-0-0-0/version/schema
+      checks, every sequential workspace check exits 0 with zero warnings, and both
+      live staged-binary smoke scenarios pass.
+
+
+      Recovery:
+
+      - If an upstream defect surfaces during verification or smoke testing, preserve
+      logs and report exact failure details without modifying out-of-scope source
+      files.'
+    verification: Rebuild/remap/strip/codesign 8 binaries, verify zero __DWARF + 0-0-0-0-0
+      + version/tag/schema parity, run full sequential workspace checks, and pass
+      live staged-binary 2+ replay + early-created_at_ms FIFO eviction smoke.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    - plugins/antigravity/bin/cito-plugin-antigravity
+    - plugins/claude/bin/cito-claude-hook
+    - plugins/claude/bin/cito-plugin-claude
+    - plugins/codex/bin/cito-plugin-codex
+    - plugins/pi/bin/cito-plugin-pi
+    - plugins/telegram/bin/cito-plugin-telegram
+    depends_on:
+    - v80.fix_render_r7
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T14:40:39.137627Z'
+    done_at: '2026-11-29T14:58:36.838291+00:00'
+    evidence: 'Integrated commit dbafb27bed1d771d421512a1296b5f0a1fea8199 onto main
+      (`bin/cito-ui-darwin-arm64` and `plugins/telegram/bin/cito-plugin-telegram`
+      changed; other 6 rebuilt byte-identically; worktree `wt/v80-fix-build-verify-r7`
+      removed). Verified across all 8 Darwin arm64 binaries: strip -S, strict codesign,
+      zero __DWARF, 0-0-0-0-0 scans, `./bin/cito --version` == `cito v0.23.0`, tag
+      `v0.23.0` untouched at 61ce9b98/d4da4dff, `crates/cito-native/src/core/` untouched
+      vs 459f70e7, fresh state.sqlite user_version=7, and hub.sqlite 28 schema entries/init
+      SQL parity with 7f72ff1. Full sequential verification passed (0 failures): cargo
+      fmt --check, offline cargo clippy -D warnings, swiftc -O -warnings-as-errors,
+      Rust lib 504/504 (4 ignored), 7 bin targets 61/61 (cito-native 6, antigravity
+      8, claude-hook 2, claude 2, codex 0, pi 3, telegram 40), native integration
+      408/408 (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check,
+      and Python packaging 35/35. Live staged Telegram smoke passed: held-lock final
+      HTTP 200 OK followed by 3 consecutive restart replays of `["1"]` (uncommitted
+      terminal discarded each time) made 0 HTTP sends and returned `effect_unknown:
+      true` with byte-identical journal until `on_acked` settled to `[]`; early signal
+      admitted at `admit_now - 1022` and evicted after 520 completions returned `effect_unknown:
+      true` with 0 sends on `["3"]` replay while pre-`v80` legacy signal (`admit_now
+      - 2000`) sent exact `aa**`. SHA-256: cito-native b389e7048160f970dd5ba363e2892ba2c0ac38910ff4b060165ac7546761d0f0,
+      cito-ui da45b438250a02543a7a6487ea0b5edd581a8c1bb01d98b3f468c2bfa40de6c7, antigravity
+      28e30e660bd02ba0099fd4e015b58faa4797c875e5cf4da07ea89b8c22019357, claude-hook
+      2ab547a4d69074422c6ee59314b3a763b5dad46d40b0076cab1f4c0b7d870744, claude 76fe629ef53d72db29a57b7df07618927f04f8983007dcf503780f88138e772a,
+      codex 67e6bd8634b233cdf088e5f93d60d5fb0efaa541f8363e2144e04b43d1a7c38b, pi 8f75cb1d49788cd88d93f15af258c520d83fb213dc3bcfb634cac29bf37d0a24,
+      telegram 5bab9db81256d4ea334ced8ee7b6fac49c5444da5e0a65a5352773c77d58909c.'
+  - id: v80.fix_render_r8
+    name: Replace multipart eviction watermark with exact evicted-fingerprint tracking
+      (V80-F01-R7)
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [V80-F01-R7-WATERMARK-PROVENANCE]\
+      \ plugins/telegram/native.rs (`RenderJournal`, `MULTIPART_MAX_EVICTED`, `read_render_journal`,\
+      \ `with_pending_multipart`, `trim_completed`, `delivery_with_emit`): Replace\
+      \ the ambiguous timestamp watermark (`first_v80_ms` + `completed_evicted` vs\
+      \ `created_at_ms`) with exact per-signal evicted-fingerprint tracking (`\\Pi_{\\\
+      downarrow}`):\n  1. Replace `first_v80_ms` + `completed_evicted` on `RenderJournal`\
+      \ with `evicted: Vec<([u8; 32], u64)>` (wire `{\"evicted_fps\": [[b64, updated_ms],\
+      \ ...], \"overflow\": bool, \"entries\": [...]}` using existing `base64` crate,\
+      \ capped at `MULTIPART_MAX_EVICTED = 16_384` with `MULTIPART_TTL_MS` 7-day pruning,\
+      \ `< 1.1 MiB` inside `MULTIPART_MAX_BYTES = 2 * 1024 * 1024`) and `overflow:\
+      \ bool` (set only if `> 16_384` un-expired entries are evicted).\n  2. Keep\
+      \ `read_render_journal` backward-compatible with bare arrays (3-field `LegacyRow`,\
+      \ 7-field, 8-field), Round 7 `{\"first_v80_ms\":..., \"evicted\":..., \"entries\"\
+      :[...]}`, and the new `{\"evicted_fps\":..., \"overflow\":..., \"entries\":[...]}`\
+      \ format; write bare `b\"[]\"` whenever `entries.is_empty() && evicted.is_empty()\
+      \ && !overflow`.\n  3. In `trim_completed`, whenever `>= 1` `completed == true`\
+      \ entry is dropped (fresh or imported from a Round 6 bare-array journal), push\
+      \ `(entry.fingerprint, entry.updated_ms)` into `evicted`, prune expired (`>\
+      \ MULTIPART_TTL_MS`), deduplicate by fingerprint keeping max `updated_ms`, and\
+      \ if still `> MULTIPART_MAX_EVICTED`, drop oldest and set `overflow = true`.\n\
+      \  4. On `pre-chunk-0` admission of a fresh delivery, prune `evicted` by `MULTIPART_TTL_MS`\
+      \ and remove any matching `fingerprint` from `evicted` so the active `entries`\
+      \ row owns it cleanly.\n  5. On resume (`!ids.is_empty()`) with no matching\
+      \ `journal.entries` row: if `journal.evicted.iter().any(|(fp, ts)| *fp == fingerprint\
+      \ && now.saturating_sub(*ts) <= MULTIPART_TTL_MS) || journal.overflow`, fail\
+      \ closed (`0` HTTP sends, `ok: false, retryable: false, effect_unknown: true`,\
+      \ `\"Telegram multipart checkpoint was evicted from completed history\"`); otherwise\
+      \ treat as genuine `pre-v80` legacy -> `plain_chunks` (`aa**`, `2520 'b'`s).\n\
+      - [V80-F01-R7-TESTS] plugins/telegram/native.rs tests: Add/update discriminating\
+      \ unit + wire regressions covering: (1) later-published genuine `baseline` partial\
+      \ (`created_at_ms = T0 + 1022`) after an earlier-published `v80`-rendered signal\
+      \ (`created_at_ms = T0`) and `601` completions (baseline resumes exact `2520\
+      \ 'b'`s while evicted `v80` `multi-0` `[3, 4]` fails closed with `0` HTTP sends);\
+      \ (2) Round 6 bare-array journal `completed = true` entry (`[1, 2]`, `updated_ms\
+      \ > created_at_ms`) imported and evicted by `513` completions (replaying `[\"\
+      1\"]` fails closed with `0` raw/duplicate sends, `effect_unknown: true`); (3)\
+      \ preserve `3`-replay `sending_chunk` fence + `on_acked`, `403`, `408`, `500`,\
+      \ `<= 250 ms` held lock, `b\"[]\"` when drained/un-evicted, and active `4096`\
+      \ non-eviction.\n\nImplementation Notes:\n- `base64 = \"0.22\"` is already a\
+      \ dependency in `crates/cito-native/Cargo.toml`; do not touch `Cargo.toml` or\
+      \ `Cargo.lock`.\n- When decoding a Round 7 `{\"first_v80_ms\":..., \"evicted\"\
+      : bool, \"entries\": [...]}` journal, map `\"evicted\": true` to `overflow =\
+      \ true` (fail-closed) and `\"evicted\": false` to `overflow = false`.\n- Keep\
+      \ `crates/cito-native/src/**`, `src/macos/**`, `docs/**`, `site/**`, `Cargo.toml`,\
+      \ `Cargo.lock`, SQLite schemas, `CITO_VERSION == \"0.23.0\"`, and tag `v0.23.0`\
+      \ completely untouched.\n\nBoundary:\n- allowed_paths: plugins/telegram/native.rs\n\
+      - blocked_paths: plan.yaml, crates/cito-native/src/**, bin/**, plugins/*/bin/**\n\
+      - target/rollback: repository worktree; reversible via `git revert`.\n\nAdmit:\n\
+      - `cargo test --locked --offline --bin cito-plugin-telegram`, `cargo test --locked\
+      \ --offline --test native telegram_`, and `cargo clippy --bin cito-plugin-telegram\
+      \ --tests --locked --offline -- -D warnings` pass with zero warnings and zero\
+      \ out-of-scope edits.\n\nRecovery:\n- If an external crate/hub seam contradicts\
+      \ the contract, pause and report exact `path:line` evidence without editing\
+      \ blocked paths."
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T15:15:14.661612Z'
+    done_at: '2026-11-29T15:23:12.863300+00:00'
+    evidence: 'Integrated commit 56b4a6f4c9aad4efb3668e8f1fbb91c21c8cab8b onto main
+      (`plugins/telegram/native.rs` only, +324/-71 lines). Closed Round 7 V80-F01-R7-WATERMARK-PROVENANCE
+      by deleting the ambiguous timestamp watermark heuristic and replacing it with
+      exact per-delivery evicted-fingerprint provenance (`evicted: Vec<([u8; 32],
+      u64)>` encoded via `STANDARD_NO_PAD` base64 up to 16,384 entries with 7-day
+      TTL and `overflow` guard inside 4 MiB limit; preserves bare-array / `b"[]"`
+      when un-evicted and reads legacy/Round 6/Round 7 journals seamlessly). Verified
+      both Round 7 counterexamples: later-published genuine baseline partial (`created_at_ms
+      = published + 1022`) resumes exact `2,520 ''b''`s while Round 6 imported bare-array
+      evicted checkpoint (`updated_ms > created_at_ms`) and evicted `v80` `multi-0`
+      both fail closed (`effect_unknown: true`, 0 HTTP sends). Verified `cargo test
+      --locked --offline --bin cito-plugin-telegram` (43 passed, 0 failed), `cargo
+      test --locked --offline --test native telegram_` (6 passed, 0 failed), and `cargo
+      clippy --bin cito-plugin-telegram --tests --locked --offline -- -D warnings`
+      (0 warnings). Worktree `wt/v80-fix-render-r8` removed.'
+  - id: v80.fix_build_verify_r8
+    name: Rebuild 8 staged release binaries, run full verification & live Telegram
+      smoke (Round 8)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R8] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline`, `--remap-path-prefix` (`$HOME=/home/builder`, `$HOME/.cargo/registry=/cargo-registry`,
+      `$PWD=.`), `strip -S`, and `codesign --force --sign -`.
+
+      - [V80-VERIFY-R8] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0`
+      untouched, `crates/cito-native/src/core` (plus all non-telegram sources, `src/macos/**`,
+      `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`) untouched, SQLite schema parity
+      (`state.sqlite` `user_version = 7`, `hub.sqlite`), and full sequential workspace
+      verification: `cargo fmt --all -- --check`, offline `cargo clippy --workspace
+      --all-targets --locked --offline -- -D warnings`, `swiftc -O -warnings-as-errors
+      src/macos/*.swift`, `cargo test --locked --offline --lib -- --test-threads=1`,
+      all 7 `--bins`, `cargo test --locked --offline --test native -- --test-threads=1`,
+      `site-clipboard.mjs`, `pi-bridge.mjs`, `python3 packaging/release.py check`,
+      and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R8] Run live staged-binary NDJSON pipe + loopback HTTP smoke against
+      `plugins/telegram/bin/cito-plugin-telegram` verifying BOTH Round 7 counterexamples:
+      (i) later-published genuine `baseline` partial resumes exact `2520 ''b''`s after
+      an earlier-published `v80` signal + `601` completions while evicted `v80` `multi-0`
+      fails closed with `0` HTTP sends; and (ii) Round 6 bare-array `completed = true`
+      entry evicted by `513` completions fails closed with `0` raw/duplicate sends
+      (`effect_unknown: true`).
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`) and preserve incremental
+      `target/` during builds. Clean up temporary smoke processes/dirs in `try/finally`
+      or shell traps.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass strip/codesign/zero-DWARF/0-0-0-0-0/version/schema
+      checks, every sequential workspace check exits 0 with zero warnings, and both
+      live staged-binary smoke scenarios pass.
+
+
+      Recovery:
+
+      - If an upstream defect surfaces during verification or smoke testing, preserve
+      logs and report exact failure details without modifying out-of-scope source
+      files.'
+    verification: Re-verify all 8 stripped/signed zero-DWARF/0-0-0-0-0 binaries, cito
+      v0.23.0, tag v0.23.0, untouched core/schema parity, full sequential workspace
+      checks, and live staged-binary smoke for both Round 7 counterexamples.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    - plugins/antigravity/bin/cito-plugin-antigravity
+    - plugins/claude/bin/cito-claude-hook
+    - plugins/claude/bin/cito-plugin-claude
+    - plugins/codex/bin/cito-plugin-codex
+    - plugins/pi/bin/cito-plugin-pi
+    - plugins/telegram/bin/cito-plugin-telegram
+    depends_on:
+    - v80.fix_render_r8
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T15:23:18.275658Z'
+    done_at: '2026-11-29T15:41:47.662379+00:00'
+    evidence: 'Integrated commit f38712edfd4d36d600da1743c8c7037dca7e6783 onto main
+      (`bin/cito-ui-darwin-arm64` and `plugins/telegram/bin/cito-plugin-telegram`
+      changed; other 6 rebuilt byte-identically; worktree `wt/v80-fix-build-verify-r8`
+      removed). Verified across all 8 Darwin arm64 binaries: strip -S, strict codesign,
+      zero __DWARF, 0-0-0-0-0 scans, `./bin/cito --version` == `cito v0.23.0`, tag
+      `v0.23.0` untouched at 61ce9b98/d4da4dff, `crates/cito-native/src/core/` untouched
+      vs 459f70e7, fresh state.sqlite user_version=7, and hub.sqlite 12 tables/4 indexes
+      parity with 7f72ff1. Full sequential verification passed (0 failures): cargo
+      fmt --check, offline cargo clippy -D warnings, swiftc -O -warnings-as-errors,
+      Rust lib 504/504 (4 ignored), 7 bin targets 64/64 (cito-native 6, antigravity
+      8, claude-hook 2, claude 2, codex 0, pi 3, telegram 43), native integration
+      408/408 (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check,
+      and Python packaging 35/35. Live staged Telegram smoke passed: evicted v80 signal
+      after 520 completions returned effect_unknown:true with 0 sends; later-published
+      pre-v80 partial (T0+1022) resumed exact 2,520 ''b''s (`["101","102"]`); Round
+      6 bare-array imported 7-field completed row evicted after 513 completions returned
+      effect_unknown:true with 0 sends on `["1"]` replay. SHA-256: cito-native b389e7048160f970dd5ba363e2892ba2c0ac38910ff4b060165ac7546761d0f0,
+      cito-ui 13110f2b508ffe76e6fd41953c94eeffba3cb438ccb23839daabf1838ae0d7a1, antigravity
+      28e30e660bd02ba0099fd4e015b58faa4797c875e5cf4da07ea89b8c22019357, claude-hook
+      2ab547a4d69074422c6ee59314b3a763b5dad46d40b0076cab1f4c0b7d870744, claude 76fe629ef53d72db29a57b7df07618927f04f8983007dcf503780f88138e772a,
+      codex 67e6bd8634b233cdf088e5f93d60d5fb0efaa541f8363e2144e04b43d1a7c38b, pi 8f75cb1d49788cd88d93f15af258c520d83fb213dc3bcfb634cac29bf37d0a24,
+      telegram b7963f135241bff2d7e7c1b83a73b87c3b6e634efc1197e8e08c5fc1c903bbfa.'
+  - id: v80.fix_render_r9
+    name: Preserve evicted provenance across 7-day multipart TTL pruning (V80-F01-R8-TTL-REPLAY)
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [V80-F01-R8-TTL-REPLAY] `plugins/telegram/native.rs`:\
+      \ remove silent 7-day `MULTIPART_TTL_MS` provenance forgetting (`\\Pi_{\\downarrow}`)\
+      \ across admission, eviction trimming, and resume:\n  1. In pre-chunk-0 admission\
+      \ (`with_pending_multipart`), when pruning entries from `journal.entries` with\
+      \ `now.saturating_sub(e.updated_ms) > MULTIPART_TTL_MS` to free `active`/`completed`\
+      \ capacity, move every pruned entry's `(e.fingerprint, e.updated_ms)` into `journal.evicted`\
+      \ (updating existing timestamp or pushing) instead of dropping it silently.\n\
+      \  2. In `RenderJournal::trim_completed` (and any evicted-capacity cap), stop\
+      \ deleting entries from `journal.evicted` by `MULTIPART_TTL_MS`: retain exact\
+      \ evicted fingerprints regardless of age until `journal.evicted.len() > MULTIPART_MAX_EVICTED`\
+      \ (`16_384`), at which point sort by `updated_ms`, drain the oldest excess,\
+      \ and set `journal.overflow = true`.\n  3. On resume (`!ids.is_empty()`) when\
+      \ no entry in `journal.entries` matches `fingerprint`, fail closed (`0` HTTP\
+      \ sends, `ok: false, retryable: false, effect_unknown: true`, `\"Telegram multipart\
+      \ checkpoint was evicted from completed history\"`) whenever `journal.evicted.iter().any(|(fp,\
+      \ _)| *fp == fingerprint) || journal.overflow` (removing the `<= MULTIPART_TTL_MS`\
+      \ cutoff).\n- Update `multipart_admission_rejects_at_capacity_without_evicting_active_entries`\
+      \ so the expired entry is verified to move into `journal.evicted` rather than\
+      \ being forgotten, and add discriminating regressions for BOTH paths:\n  1.\
+      \ Completed-marker aged `7 days + 10s`: both before and after a subsequent admission,\
+      \ replaying `[\"1\"]` fails closed (`0` sends, `effect_unknown: true`), while\
+      \ a genuine pre-`v80` baseline partial (`fingerprint ∉ evicted && !overflow`)\
+      \ still resumes exact legacy chunks past 7 days.\n  2. Active-entry aged `7\
+      \ days + 10s` under Hub `max_age=0`: before subsequent admission, resumes normally;\
+      \ after subsequent admission moves it from `entries` into `evicted`, replaying\
+      \ `[\"1\"]` fails closed (`0` raw legacy or duplicate HTTP sends, `effect_unknown:\
+      \ true`).\n\nImplementation Notes:\n- Check `RenderJournal::trim_completed`\
+      \ (lines ~121–153), resume check (~1774–1786), and pre-chunk-0 admission (~1810–1824)\
+      \ in `plugins/telegram/native.rs`. Ensure `journal.evicted` enforces `MULTIPART_MAX_EVICTED`\
+      \ + `overflow = true` after moving expired entries and trimming completed entries;\
+      \ drop any now-unused `now` parameter/binding cleanly so clippy `-D warnings`\
+      \ passes.\n\nBoundary:\n- allowed_paths: plugins/telegram/native.rs\n- blocked_paths:\
+      \ plan.yaml, crates/cito-native/src/**, bin/**, plugins/*/bin/**\n- target/rollback:\
+      \ repository worktree; reversible via `git revert`. Keep `crates/cito-native/src/**`,\
+      \ `src/macos/**`, `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`, SQLite schemas,\
+      \ `CITO_VERSION == \"0.23.0\"`, and tag `v0.23.0` untouched.\n\nAdmit:\n- `cargo\
+      \ test --locked --offline --bin cito-plugin-telegram`, `cargo test --locked\
+      \ --offline --test native telegram_`, and `cargo clippy --bin cito-plugin-telegram\
+      \ --tests --locked --offline -- -D warnings` all pass with zero warnings.\n\n\
+      Recovery:\n- If an unexpected interaction surfaces outside `plugins/telegram/native.rs`,\
+      \ stop and report exact evidence without editing blocked paths."
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T16:01:15.417472Z'
+    done_at: '2026-11-29T16:08:09.023339+00:00'
+    evidence: Integrated commit d0ada965549b82af027f1c3e99b2c30145d636a5 onto main
+      (`plugins/telegram/native.rs` only, +194/-31 lines). Closed Round 8 V80-F01-R8-TTL-REPLAY
+      via `retain_with_provenance` moving TTL-pruned active and completed entries
+      into `evicted`, removing TTL expiry from `evicted` (fencing indefinitely until
+      16,384 cap sets `overflow = true`), and removing the `<= MULTIPART_TTL_MS` cutoff
+      on replay lookup while keeping genuine pre-`v80` partials (`fingerprint ∉ evicted
+      && !overflow`) resumable past 7 days. Both new tests were verified red before
+      fix and green after fix. Verified `cargo test --locked --offline --bin cito-plugin-telegram`
+      (45 passed, 0 failed), `cargo test --locked --offline --test native telegram_`
+      (6 passed, 0 failed), `cargo clippy --bin cito-plugin-telegram --tests --locked
+      --offline -- -D warnings` (0 warnings), `rustfmt --check`, and `git diff --check`.
+      Worktree `wt/v80-fix-render-r9` removed.
+  - id: v80.fix_build_verify_r9
+    name: Rebuild 8 staged release binaries, run full verification & live aged-state
+      Telegram smoke (Round 9)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R9] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline`, `--remap-path-prefix` (`$HOME=/home/builder`, `$HOME/.cargo/registry=/cargo-registry`,
+      `$PWD=.`), `strip -S`, and `codesign --force --sign -`.
+
+      - [V80-VERIFY-R9] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak scans
+      across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0`
+      untouched, `crates/cito-native/src/core` (and all non-telegram sources, `src/macos/**`,
+      `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`) untouched, SQLite schema parity
+      (`state.sqlite` `user_version = 7`, `hub.sqlite`), and full sequential workspace
+      verification: `cargo fmt --all -- --check`, offline `cargo clippy --workspace
+      --all-targets --locked --offline -- -D warnings`, `swiftc -O -warnings-as-errors
+      src/macos/*.swift`, `cargo test --locked --offline --lib -- --test-threads=1`,
+      all 7 `--bins`, `cargo test --locked --offline --test native -- --test-threads=1`,
+      `site-clipboard.mjs`, `pi-bridge.mjs`, `python3 packaging/release.py check`,
+      and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R9] Run live staged-binary NDJSON pipe + loopback HTTP smoke against
+      `plugins/telegram/bin/cito-plugin-telegram` under Hub `max_age=0` aged-state
+      (`7 days + 10s`) verifying `0` raw legacy or duplicate HTTP sends (`effect_unknown:
+      true`) for BOTH (i) aged completed-marker expiry (before and after subsequent
+      admission) and (ii) aged active-entry pruning moved from `entries` into `evicted`
+      by subsequent admission, while a genuine pre-`v80` baseline partial still resumes
+      exact legacy chunks past 7 days.
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`), preserve incremental
+      `target/` during builds, and clean up temporary smoke processes/dirs in `try/finally`
+      or shell traps.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass strip/codesign/zero-DWARF/0-0-0-0-0/version/schema
+      checks, every sequential workspace check exits 0 with zero warnings, and the
+      live staged-binary `max_age=0` aged-state smoke scenarios pass.
+
+
+      Recovery:
+
+      - If an upstream defect surfaces during verification or smoke testing, preserve
+      logs and report exact failure details without modifying out-of-scope source
+      files.'
+    verification: Re-verify all 8 stripped/signed zero-DWARF/0-0-0-0-0 binaries, cito
+      v0.23.0, tag v0.23.0, untouched core/schema parity, full sequential workspace
+      checks, and live staged-binary Hub max_age=0 aged-state (7d+10s) smoke.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    - plugins/antigravity/bin/cito-plugin-antigravity
+    - plugins/claude/bin/cito-claude-hook
+    - plugins/claude/bin/cito-plugin-claude
+    - plugins/codex/bin/cito-plugin-codex
+    - plugins/pi/bin/cito-plugin-pi
+    - plugins/telegram/bin/cito-plugin-telegram
+    depends_on:
+    - v80.fix_render_r9
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T16:08:15.329887Z'
+    done_at: '2026-11-29T16:26:19.071241+00:00'
+    evidence: 'Integrated commit 6e661157c8c5b6ccb992302bfbaab1ad6c64d528 onto main
+      (all 8 Darwin arm64 binaries rebuilt; worktree `wt/v80-fix-build-verify-r9`
+      removed). Verified across all 8 binaries: strip -S, strict codesign, zero __DWARF,
+      0-0-0-0-0 scans, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0` untouched
+      at 61ce9b98/d4da4dff, `crates/cito-native/src/core/` untouched vs 459f70e7,
+      fresh state.sqlite user_version=7, and hub.sqlite 28 schema objects/init SQL
+      parity with 7f72ff1. Full sequential verification passed (0 failures): cargo
+      fmt --check, offline cargo clippy -D warnings, swiftc -O -warnings-as-errors,
+      Rust lib 504/504 (4 ignored), 7 bin targets 66/66 (cito-native 6, antigravity
+      8, claude-hook 2, claude 2, codex 0, pi 3, telegram 45), native integration
+      408/408 (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check,
+      and Python packaging 35/35. Live staged Telegram smoke passed: at age 7d+10s,
+      replaying `["1"]` against completed marker returned effect_unknown:true with
+      0 HTTP sends both before and after fresh admission, genuine pre-v80 partials
+      resumed exact `aa**` and 2,520 ''b''s, aged active checkpoint resumed formatted
+      tail (`2,200` bold ''b''s), and after fresh admission moved aged active checkpoint
+      into `evicted`, replay returned effect_unknown:true with 0 HTTP sends. SHA-256:
+      cito-native cc262dc5b87d75e19a40f54b2f45df9373c4811008a34e68ec5a1fa1f0151ab5,
+      cito-ui 57d99998cee3cdd8aad68dc15db7b23f467b7a63c32f413d8ebd316e8663bd55, antigravity
+      be134c75313138a9ee3997d09ead5ec88ce81c6e87d6aad13c2ab9cac33be2fb, claude-hook
+      7eac239dad6331dd41cfd42014eb6687e4623a3e0af90570896ee0a29a642126, claude fa498a1fe6c4a1aab6bb7f031edc959a77bc8fdbd79af5b4db7f594019b40632,
+      codex 4ed075ad31b7d68cfdf3f56d7e2bd9a1a0fdc00a073cde97b5c2c64753ba9a79, pi 77211675066414eea4aa5b185ffd850e3603ecb1c6ab0e4d9583dc0af4ad0a59,
+      telegram 410c7c3bbcc8e6dcb05f1d15d0b1120e8cd7e70a5aa055ecda2e412c01e5a830.'
+  - id: v80.fix_render_r10
+    name: Reconcile multipart provenance before TTL pruning on empty-prefix retries
+      (V80-F01-R9-EMPTY-PREFIX-TTL)
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [V80-F01-R9-EMPTY-PREFIX-TTL] `plugins/telegram/native.rs`\
+      \ (`delivery_with_emit`, `with_pending_multipart`): On `ids.is_empty()` for\
+      \ multipart deliveries (`rendered_chunks.len() > 1`), reconcile existing provenance\
+      \ BEFORE pruning `journal.entries`:\n  1. If `journal.entries` already contains\
+      \ `entry.fingerprint == fingerprint` (regardless of whether `updated_ms` exceeds\
+      \ `MULTIPART_TTL_MS`): promote `ids.clone_from(&entry.sent_ids)`; if `entry.sending_chunk.is_some_and(|c|\
+      \ c >= ids.len())`, set `pending = None` and fail closed (`0` HTTP sends, `ok:\
+      \ false, retryable: false, effect_unknown: true`); otherwise set `pending =\
+      \ Some((state, fingerprint))` and resume from `ids.len()` (`0` duplicate chunk\
+      \ 0 sends; if `entry.completed` then `0` HTTP sends).\n  2. Else if `journal.evicted.iter().any(|(fp,\
+      \ _)| *fp == fingerprint)`: keep `fingerprint` in `journal.evicted` (do NOT\
+      \ erase it) and fail closed immediately (`pending = None`, `0` HTTP sends, `ok:\
+      \ false, retryable: false, effect_unknown: true`, `\"Telegram multipart checkpoint\
+      \ was evicted from completed history\"`).\n  3. Only when `fingerprint` is in\
+      \ NEITHER `journal.entries` NOR `journal.evicted`: prune expired `entries` (`now\
+      \ - updated_ms > MULTIPART_TTL_MS`) into `journal.evicted` via `retain_with_provenance`,\
+      \ check `MULTIPART_MAX_ACTIVE = 4096`, call `trim_completed(MULTIPART_MAX_COMPLETED\
+      \ - 1)`, and push fresh `PendingMultipart { sent_ids: [], completed: false,\
+      \ sending_chunk: Some(0) }` without blocking brand-new unseen signals on `journal.overflow`\
+      \ (while non-empty `!ids.is_empty()` resumes continue failing closed on `journal.overflow`).\n\
+      - Update `multipart_admission_rejects_at_capacity_without_evicting_active_entries`\
+      \ (seed a distinct fingerprint in `evicted_fps` instead of `fresh`) and add\
+      \ regressions for `V80-F01-R9-EMPTY-PREFIX-TTL`:\n  1. Aged (`7d+10s`) active\
+      \ entry (`sent_ids: [\"1\"], sending_chunk: None`) replayed with `already_sent_ids:\
+      \ []`: (a) before subsequent admission, promotes `[\"1\"]`, sends ONLY chunk\
+      \ 1 (`0` duplicate chunk 0 sends), and completes `[\"1\", \"2\"]`; (b) after\
+      \ subsequent admission moves it into `evicted`, empty-prefix `[]` replay fails\
+      \ closed (`0` HTTP sends, `effect_unknown: true`).\n  2. Active entry (`sent_ids:\
+      \ [], sending_chunk: Some(0)`) replayed with `already_sent_ids: []` fails closed\
+      \ (`0` duplicate chunk 0 sends).\n\nImplementation Notes:\n- Inspect `delivery_with_emit`\
+      \ (~lines 1805–1860) in `plugins/telegram/native.rs`. When reusing an existing\
+      \ entry with `sent_ids.is_empty()` and `sending_chunk: None` (after a prior\
+      \ retryable chunk-0 error), set `entry.sending_chunk = Some(0)` and refresh\
+      \ `entry.updated_ms` before returning so chunk 0 remains fenced. Note that `admit`\
+      \ currently maps `Err(String)` to `retryable: true`; return an explicit `ApiFailure`\
+      \ (`retryable: false, effect_unknown: true`) for fail-closed provenance hits.\n\
+      \nBoundary:\n- allowed_paths: plugins/telegram/native.rs\n- blocked_paths: plan.yaml,\
+      \ crates/cito-native/src/**, bin/**, plugins/*/bin/**\n- target/rollback: repository\
+      \ worktree; reversible via `git revert`. Keep `crates/cito-native/src/**`, `src/macos/**`,\
+      \ `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`, SQLite schemas, `CITO_VERSION\
+      \ == \"0.23.0\"`, and tag `v0.23.0` untouched.\n\nAdmit:\n- `cargo test --locked\
+      \ --offline --bin cito-plugin-telegram`, `cargo test --locked --offline --test\
+      \ native telegram_`, and `cargo clippy --bin cito-plugin-telegram --tests --locked\
+      \ --offline -- -D warnings` all pass with zero warnings.\n\nRecovery:\n- If\
+      \ an unexpected interaction surfaces outside `plugins/telegram/native.rs`, stop\
+      \ and report exact evidence without editing blocked paths."
+    verification: cargo test --locked --offline --bin cito-plugin-telegram && cargo
+      test --locked --offline --test native telegram_ && cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings
+    refs:
+    - plugins/telegram/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T16:46:14.078200Z'
+    done_at: '2026-11-29T16:53:10.619166+00:00'
+    evidence: 'Integrated commit a5acd0a3455cc32a4fcc6be516120ce93602f02a onto main
+      (`plugins/telegram/native.rs` only, +170/-86 lines). Closed Round 9 V80-F01-R9-EMPTY-PREFIX-TTL
+      via a single unified `reconcile(journal, fingerprint, &mut ids)` lookup executed
+      BEFORE TTL pruning on empty-prefix (`ids.is_empty()`) multipart deliveries:
+      promotes matching `entries` (resuming at `ids.len()` or completing with 0 HTTP
+      sends if `completed`, or failing closed if `sending_chunk >= ids.len()` with
+      `pending = None`), fails closed if `fingerprint ∈ evicted` without deleting
+      `evicted`, and admits only genuinely unseen fingerprints (without blocking unseen
+      empty-prefix deliveries on `overflow`). Both new regression tests failed before
+      the fix and passed afterward. Verified `cargo test --locked --offline --bin
+      cito-plugin-telegram` (47 passed, 0 failed), `cargo test --locked --offline
+      --test native telegram_` (6 passed, 0 failed), `cargo clippy --bin cito-plugin-telegram
+      --tests --locked --offline -- -D warnings` (0 warnings), `rustfmt --check`,
+      and `git diff --check`. Worktree `wt/v80-fix-render-r10` removed.'
+  - id: v80.fix_build_verify_r10
+    name: Rebuild 8 staged release binaries, run full verification & live empty-prefix
+      aged-state smoke (Round 10)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V80-STAGE-R10] Rebuild all 8 staged Darwin `arm64` release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`)
+      with `--locked --offline`, `--remap-path-prefix` (`$HOME=/home/builder`, `$HOME/.cargo/registry=/cargo-registry`,
+      `$PWD=.`), `strip -S`, and `codesign --force --sign -`.
+
+      - [V80-VERIFY-R10] Re-verify zero `__DWARF` sections, `0-0-0-0-0` path/leak
+      scans across all 8 binaries, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0`
+      untouched, `crates/cito-native/src/core` (plus all non-telegram sources, `src/macos/**`,
+      `docs/**`, `site/**`, `Cargo.toml`, `Cargo.lock`) untouched, SQLite schema parity
+      (`state.sqlite` `user_version = 7`, `hub.sqlite`), and full sequential workspace
+      verification: `cargo fmt --all -- --check`, offline `cargo clippy --workspace
+      --all-targets --locked --offline -- -D warnings`, `swiftc -O -warnings-as-errors
+      src/macos/*.swift`, `cargo test --locked --offline --lib -- --test-threads=1`,
+      all 7 `--bins`, `cargo test --locked --offline --test native -- --test-threads=1`,
+      `site-clipboard.mjs`, `pi-bridge.mjs`, `python3 packaging/release.py check`,
+      and Python packaging tests (`packaging/test_release.py`).
+
+      - [V80-SMOKE-R10] Run live staged-Hub `max_age=0` + staged Telegram plugin smoke
+      exercising lost-progress empty-prefix `[]` replay after `7d+10s`, verifying
+      `0` duplicate chunk 0 sends both (i) before subsequent pruning admission (promotes
+      `["1"]`, sends only chunk 1, completes `["1", "2"]`) and (ii) after subsequent
+      pruning admission moves the aged entry into `evicted` (`0` HTTP sends, `effect_unknown:
+      true`).
+
+
+      Implementation Notes:
+
+      - Run Rust workspace tests sequentially (`--test-threads=1`), preserve incremental
+      `target/` during builds, and clean up temporary smoke processes/dirs in `try/finally`
+      or shell traps.
+
+
+      Boundary:
+
+      - allowed_paths: bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/antigravity/bin/cito-plugin-antigravity,
+      plugins/claude/bin/cito-claude-hook, plugins/claude/bin/cito-plugin-claude,
+      plugins/codex/bin/cito-plugin-codex, plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+      - blocked_paths: plan.yaml
+
+      - target/rollback: repository worktree; reversible via `git revert`.
+
+
+      Admit:
+
+      - All 8 staged binaries pass strip/codesign/zero-DWARF/0-0-0-0-0/version/schema
+      checks, every sequential workspace check exits 0 with zero warnings, and the
+      live staged-Hub `max_age=0` + plugin empty-prefix `[]` aged-state smoke passes.
+
+
+      Recovery:
+
+      - If an upstream defect surfaces during verification or smoke testing, preserve
+      logs and report exact failure details without modifying out-of-scope source
+      files.'
+    verification: Re-verify all 8 stripped/signed zero-DWARF/0-0-0-0-0 binaries, cito
+      v0.23.0, tag v0.23.0, untouched core/schema parity, full sequential workspace
+      checks, and live staged-Hub max_age=0 + plugin empty-prefix [] aged-state (7d+10s)
+      smoke.
+    refs:
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    - plugins/antigravity/bin/cito-plugin-antigravity
+    - plugins/claude/bin/cito-claude-hook
+    - plugins/claude/bin/cito-plugin-claude
+    - plugins/codex/bin/cito-plugin-codex
+    - plugins/pi/bin/cito-plugin-pi
+    - plugins/telegram/bin/cito-plugin-telegram
+    depends_on:
+    - v80.fix_render_r10
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T16:53:16.530417Z'
+    done_at: '2026-11-29T17:13:14.081572+00:00'
+    evidence: 'Integrated commit 3464ba2f1d3e233763f8d6f2935153b53b01ee93 onto main
+      (all 8 Darwin arm64 binaries updated; worktree `wt/v80-fix-build-verify-r10`
+      removed). Verified across all 8 binaries: strip -S, strict codesign, zero __DWARF,
+      0-0-0-0-0 scans, `./bin/cito --version` == `cito v0.23.0`, tag `v0.23.0` untouched
+      at 61ce9b98/d4da4dff, `crates/cito-native/src/core/` untouched vs 459f70e7,
+      fresh state.sqlite user_version=7, and hub.sqlite 28 schema entries/13 tables
+      parity with 7f72ff1. Full sequential verification passed (1,017 passed, 0 failed,
+      5 ignored): cargo fmt --check, offline cargo clippy -D warnings, swiftc -O -warnings-as-errors,
+      Rust lib 504/504 (4 ignored), 7 bin targets 68/68 (cito-native 6, antigravity
+      8, claude-hook 2, claude 2, codex 0, pi 3, telegram 47), native integration
+      408/408 (1 ignored), site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py check,
+      and Python packaging 35/35. Live staged Telegram smoke with `already_sent_ids:
+      []` passed: aged active checkpoint before admission recovered `["1"]`, sent
+      only chunk 1, completed `["1","2"]` with 0 duplicate chunk 0; after fresh admission
+      moved checkpoint to `evicted`, empty-prefix replay failed closed with effect_unknown:true
+      and 0 sends; uncheckpointed chunk 0 (`sending_chunk: Some(0)`) failed closed
+      with effect_unknown:true, preserved checkpoint, and made 0 sends. SHA-256: cito-native
+      704bd5b7620897fbfa2dd2b0537c1315a2558819d4cb8cfd96e0ba026873291d, cito-ui 40cb58539ab3ae929d7867a1919c4e610fd85092979e95ae9957d4cff4f95182,
+      antigravity 3d02d871fbbbb87e9f997b31024f120e69e2dda38a4c2eb8c56107800d7716f7,
+      claude-hook b10a110b7f793861a032ebb498f5dc01fefeae0c485adc118e3f600dea75b70b,
+      claude 16f149b3d3382c5906ef932683dbb79ddeb469c1acb8bf636e1e5ac74275a5, codex
+      69b9e0492711f1a80a8ea5e946b38216a0c56e2144e04b43d1a7c38216a0c56e216a0c56e216,
+      pi 0da0b7bef5006985f2f751461384fed26fd3fd2bd68b6f0f245363eadc9078a9, telegram
+      74de88c9326b9bacb80961ca8be586c6304e0d73e838a85b4d9.'
+  - id: v80.doc_overflow_boundary
+    name: Document Telegram bounded-provenance overflow protocol boundary in DESIGN.md
+      §4.3
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V80-DOCS] `docs/DESIGN.md` §4.3 (`Outbound formatting & entity\
+      \ fallback` sub-bullet under `plugins/telegram`, around line 178): append one\
+      \ concise English sentence documenting the bounded-provenance protocol boundary:\n\
+      \  - State that `plugins/telegram` bounds durable multipart checkpoint state\
+      \ to `4,096` active, `512` completed, and `16,384` evicted provenance digests\
+      \ (`<= 4 MiB`, retired on `on_acked`), failing closed (`effect_unknown: true`,\
+      \ zero sends) on any non-empty `already_sent_ids` replay once `16,384`-eviction\
+      \ `overflow` is reached while keeping empty-prefix (`already_sent_ids: []`)\
+      \ fresh admissions open.\n  - Note that under the `human-channel` `deliver`\
+      \ contract (which carries `already_sent_ids` without a Hub retry-attempt counter),\
+      \ an empty-prefix retry whose Hub SQLite `progress` commit failed and whose\
+      \ exact digest later aged out past `16,384` evictions is indistinguishable from\
+      \ a new signal.\n\nBoundary:\n- allowed_paths: `docs/DESIGN.md` ONLY\n- blocked_paths:\
+      \ `plan.yaml`, `crates/**`, `plugins/**`, `src/**`, `bin/**`\n- target/rollback:\
+      \ documentation-only edit; do not touch Rust, Swift, plugin sources, or any\
+      \ of the 8 verified staged binaries (`3464ba2f1d`).\n\nAdmit:\n- `docs/DESIGN.md`\
+      \ §4.3 documents the exact bounded-provenance limits, fail-closed replay behavior,\
+      \ open empty-prefix fresh admissions, and Hub `deliver` contract boundary in\
+      \ concise English.\n- `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ exits `0`.\n- `git diff --name-only` touches ONLY `docs/DESIGN.md`.\n\nRecovery:\n\
+      - Revert any accidental changes outside `docs/DESIGN.md` before completing;\
+      \ never modify code or staged binaries."
+    verification: env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && git diff --name-only (must list ONLY docs/DESIGN.md)
+    evidence_template: Updated docs/DESIGN.md §4.3 with bounded-provenance boundary;
+      `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exit 0; `git diff --name-only` = docs/DESIGN.md only.
+    refs:
+    - docs/DESIGN.md
+    agent: executor
+    claimed_by: executor
+    claimed_at: '2026-11-29T17:36:07.267173Z'
+    done_at: '2026-11-29T17:37:09.352447+00:00'
+    evidence: 'Integrated commit ae7811d7332caa124681f0ab1011924b3a1970b6 onto main
+      (`docs/DESIGN.md` §4.3 line 178 only). Documented bounded-provenance limits
+      (`4,096` active, `512` completed, `16,384` evicted digests, `<= 4 MiB`, retired
+      on `on_acked`), fail-closed non-empty `already_sent_ids` behavior on `overflow`,
+      and the Pigeonhole boundary for empty-prefix (`already_sent_ids: []`) retries
+      after lost Hub SQLite `progress` commits and `>16,384`-eviction aging under
+      frozen `hub.rs`. `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exited 0 (pass 1, fail 0). Worktree `wt/v80-doc-overflow` removed.'
+  - id: v80.doc_overflow_boundary_fix
+    name: Fix Telegram bounded-provenance overflow wording in DESIGN.md §4.3 (V80-R11-DOCS-OVERFLOW-SCOPE)
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V80-R11-DOCS-OVERFLOW-SCOPE] `docs/DESIGN.md:178` (§4.3 `Outbound\
+      \ formatting & entity fallback` sub-bullet under `plugins/telegram`): revise\
+      \ the bounded-provenance sentence for durable multipart checkpoint state (`4,096`\
+      \ active, `512` completed, `16,384` evicted provenance digests, `<= 4 MiB`)\
+      \ so it states all four exact semantics (`plugins/telegram/native.rs:1754–1780,\
+      \ 2014–2056`) cleanly in concise English:\n  1. `on_acked` removes only matching\
+      \ live checkpoint rows (`entries`), leaving `evicted` digests and the `overflow`\
+      \ flag intact;\n  2. Matching retained active/completed checkpoints still reconcile\
+      \ even when `overflow` is `true`;\n  3. Only a non-empty `already_sent_ids`\
+      \ replay without a matching retained checkpoint fails closed (`effect_unknown:\
+      \ true`, zero sends) once its digest is in `evicted` or `overflow` is reached;\n\
+      \  4. Empty-prefix (`already_sent_ids: []`) fresh admissions remain open after\
+      \ `overflow`, and an empty-prefix retry whose Hub SQLite `progress` commit failed\
+      \ and whose exact digest was later discarded past `16,384` evictions remains\
+      \ an un-fixed protocol indistinguishability limitation under frozen `crates/cito-native/src/core/hub.rs:2192`\
+      \ (which carries `already_sent_ids` without a Hub retry-attempt counter).\n\n\
+      Boundary:\n- allowed_paths: `docs/DESIGN.md`\n- blocked_paths: `plan.yaml`,\
+      \ `crates/**`, `plugins/**`, `src/**`, `bin/**`\n- target/rollback: documentation-only\
+      \ edit; reversible via `git revert`; do not touch Rust, Swift, plugin sources,\
+      \ or any of the 8 verified staged binaries (`3464ba2f1d`).\n\nAdmit:\n- `docs/DESIGN.md:178`\
+      \ accurately states all 4 points above in concise English without placing `retired\
+      \ on on_acked` after the collective capacity list or claiming `overflow` blocks\
+      \ any non-empty replay.\n- `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ exits `0`.\n- `git diff --name-only` touches ONLY `docs/DESIGN.md`.\n\nRecovery:\n\
+      - Revert any accidental changes outside `docs/DESIGN.md` before completing;\
+      \ never modify code or staged binaries."
+    verification: env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && git diff --name-only
+    evidence_template: Updated docs/DESIGN.md:178 with exact 4-point bounded-provenance
+      overflow semantics; `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exit 0; `git diff --name-only` = docs/DESIGN.md only.
+    refs:
+    - docs/DESIGN.md
+    - plugins/telegram/native.rs
+    - crates/cito-native/src/core/hub.rs
+    agent: executor
+    claimed_by: executor
+    claimed_at: '2026-11-29T17:41:30.857457Z'
+    done_at: '2026-11-29T17:43:18.314131+00:00'
+    evidence: 'Integrated commit f9ca300dd4d93599b03613152239e15284e09d39 onto main
+      (`docs/DESIGN.md` line 178 only). Clarified exact bounded-provenance semantics:
+      `on_acked` removes matching live active or completed checkpoint rows without
+      clearing `evicted` digests or `overflow`, matching retained checkpoints still
+      reconcile under `overflow: true`, non-empty `already_sent_ids` replays lacking
+      a matching retained checkpoint fail closed (`effect_unknown: true`, 0 sends)
+      once evicted or overflowed, and empty-prefix (`already_sent_ids: []`) retries
+      after lost Hub SQLite `progress` commits and `>16,384`-eviction aging remain
+      an open protocol indistinguishability limitation under frozen `crates/cito-native/src/core/hub.rs:2192`.
+      `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      exited 0 (pass 1, fail 0). Worktree `wt/v80-doc-overflow-fix` removed.'
