@@ -687,9 +687,9 @@ impl LocalState {
         Ok(count)
     }
 
-    /// Count visible current history without loading message payloads.
+    /// Count all visible current history and human unread without loading message payloads.
     pub fn activity_counts(&self) -> Result<(u64, u64), String> {
-        let rows = self.db.query("SELECT s.principal_id AS source,l.principal_id AS target,count(*) AS total,sum(s.acknowledged_at_ms IS NULL) AS unread FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND l.status!='FENCED_INACTIVE' AND l.hub_url!='' AND s.hub_url=l.hub_url GROUP BY s.principal_id,l.principal_id", &[])?;
+        let rows = self.db.query("SELECT s.principal_id AS source,l.principal_id AS target,count(*) AS total,sum(CASE WHEN l.harness='human' AND s.acknowledged_at_ms IS NULL THEN 1 ELSE 0 END) AS unread FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND l.status!='FENCED_INACTIVE' AND l.hub_url!='' AND s.hub_url=l.hub_url GROUP BY s.principal_id,l.principal_id", &[])?;
         Ok(rows
             .iter()
             .filter(|row| {

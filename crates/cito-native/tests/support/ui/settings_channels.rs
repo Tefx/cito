@@ -8,6 +8,7 @@ fn deferred_channel_editor_keeps_its_rendered_hub_across_passive_reselection() {
     let field = "channel_field:channel:account";
     let mut personal = settings();
     personal["channels"][0]["fields"][1]["value"] = json!("Personal account");
+    personal["hubs"][0]["human_state_status"] = json!("current");
     let mut frame = state();
     frame["settings"] = personal.clone();
     f.send(p, frame);
@@ -24,6 +25,8 @@ fn deferred_channel_editor_keeps_its_rendered_hub_across_passive_reselection() {
     f.send(p, json!({"op":"test_focus_field","id":field}));
     let before = inspect(&f, p);
     assert_eq!(before["field_editors"][0]["id"], field);
+    let ack = "inbox_ack_on_delivery";
+    assert_eq!(before.settings(ack)["enabled"], true);
 
     let mut work = personal;
     work["hubs"][0]["enabled"] = json!(false);
@@ -32,6 +35,7 @@ fn deferred_channel_editor_keeps_its_rendered_hub_across_passive_reselection() {
     let deferred = inspect(&f, p);
     assert_eq!(deferred["settings_rebuild_deferred"], true);
     assert_eq!(deferred["settings_channel_hub"], "personal");
+    assert_eq!(deferred.settings(ack)["enabled"], false);
     assert_eq!(
         deferred.settings(field)["instance"],
         before.settings(field)["instance"]
@@ -120,15 +124,20 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     };
     assert_pinned(&before);
     let inbox = before.settings("inbox_control_bar");
+    let checkbox = before.settings("inbox_ack_on_delivery");
     let heading = before.settings("external_channels_heading");
     let card = before.settings("settings_channel:channel");
     assert_eq!(
-        number(&inbox, "y") - number(&heading, "y") - number(&heading, "height"),
-        14.0
+        number(&inbox, "y") - number(&checkbox, "y") - number(&checkbox, "height"),
+        4.0
+    );
+    assert_eq!(
+        number(&checkbox, "y") - number(&heading, "y") - number(&heading, "height"),
+        4.0
     );
     assert_eq!(
         number(&heading, "y") - number(&card, "y") - number(&card, "height"),
-        6.0
+        4.0
     );
     control(&f, p, "edit_hub_service:channel");
     assert!(inspect(&f, p)
@@ -192,11 +201,81 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     assert_eq!(inspect(&f, p).settings(pill)["focused"], true);
     f.send(p, json!({"op":"test_tab","surface":"settings"}));
     assert_eq!(inspect(&f, p).settings("toggle_inbox")["focused"], true);
-    f.send(
-        p,
-        json!({"op":"test_tab","surface":"settings","backward":true}),
+    f.send(p, json!({"op":"test_tab","surface":"settings"}));
+    assert_eq!(
+        inspect(&f, p).settings("inbox_ack_on_delivery")["focused"],
+        true
     );
-    assert_eq!(inspect(&f, p).settings(pill)["focused"], true);
+    for expected in ["toggle_inbox", pill] {
+        f.send(
+            p,
+            json!({"op":"test_tab","surface":"settings","backward":true}),
+        );
+        assert_eq!(inspect(&f, p).settings(expected)["focused"], true);
+    }
+}
+
+#[test]
+fn inbox_acknowledgement_uses_committed_value_and_serializes_inbox_cas() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let id = "inbox_ack_on_delivery";
+    let mut cfg = settings();
+    cfg["hubs"][0]["human_state_status"] = json!("stale");
+    cfg["hubs"][0]["human_control_revision"] = json!(4);
+    cfg["hubs"][0]["human_listener_id"] = json!("inbox");
+    cfg["hubs"][0]["human_can_set_scope"] = json!(true);
+    cfg["hubs"][0]["supports_workspace_scope"] = json!(true);
+    open_settings(&f, p, &cfg, "channels");
+    let assert_checkbox = |snapshot: &Value, enabled: bool, checked: bool| {
+        let checkbox = snapshot.settings(id);
+        assert_eq!(checkbox["enabled"], enabled);
+        assert_eq!(checkbox["can_become_key_view"], enabled);
+        assert_eq!(checkbox["accessibility_value"], u8::from(checked));
+    };
+    assert_checkbox(&inspect(&f, p), false, true);
+    control(&f, p, id);
+    inspect(&f, p);
+    assert_eq!(f.frames_for(p, "human_inbox_update").count(), 0);
+
+    cfg["hubs"][0]["human_state_status"] = json!("current");
+    let mut live = state_with_settings(cfg.clone());
+    live["hubs"][0]["human_ack_on_delivery"] = json!(false);
+    f.send(p, live);
+    assert_checkbox(&inspect(&f, p), true, false);
+    cfg["hubs"][0]["human_ack_on_delivery"] = json!(true);
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    assert_checkbox(&inspect(&f, p), true, true);
+    for (index, enabled) in [false, true].into_iter().enumerate() {
+        control(&f, p, id);
+        let pending = inspect(&f, p);
+        assert_checkbox(&pending, false, !enabled);
+        for sibling in ["toggle_inbox", "scope:inbox"] {
+            assert_eq!(pending.settings(sibling)["enabled"], false);
+            control(&f, p, sibling);
+        }
+        control(&f, p, id);
+        inspect(&f, p);
+        assert_eq!(f.frames_for(p, "human_inbox_update").count(), index + 1);
+        let action = latest(&f, p, "human_inbox_update");
+        assert_eq!(action["hub"], "personal");
+        assert_eq!(action["expected_control_revision"], 4 + index);
+        assert_eq!(action["ack_on_delivery"], enabled);
+        assert!(action.get("scope").is_none());
+        assert!(action.get("paused").is_none());
+        assert_eq!(pending["pending_controls"], json!([action["request_id"]]));
+
+        cfg["hubs"][0]["human_ack_on_delivery"] = json!(enabled);
+        cfg["hubs"][0]["human_control_revision"] = json!(5 + index);
+        f.send(p, json!({"op":"settings","source_op":"human_inbox_update","request_id":action["request_id"],"ok":true,"settings":cfg}));
+        assert_checkbox(&inspect(&f, p), true, enabled);
+    }
+
+    control(&f, p, "toggle_inbox");
+    assert_checkbox(&inspect(&f, p), false, true);
+    control(&f, p, id);
+    inspect(&f, p);
+    assert_eq!(f.frames_for(p, "human_inbox_update").count(), 3);
 }
 
 #[test]
@@ -1058,7 +1137,8 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
                     start >= 0.
                         && start + control[extent].as_f64().unwrap()
                             <= viewport[extent].as_f64().unwrap(),
-                    "{mode}: {id} outside {axis} viewport"
+                    "{mode}: {id} starts at {start} outside {axis} viewport ({}pt)",
+                    viewport[extent]
                 );
             }
         }

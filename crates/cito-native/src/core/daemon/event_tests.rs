@@ -893,7 +893,7 @@ fn closed_ui_emits_light_status_without_activity_history_or_inventory() -> Resul
     let initial: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing initial state")?)
         .map_err(|e| e.to_string())?;
     assert!(initial.get("settings").is_some());
-    f.service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','target','none#alice','local://','alice','host','host','fixture','s','','Target','','self','ACTIVE')", &[])?;
+    f.service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','target','none#alice','local://','alice','host','host','human','s','','Target','','self','ACTIVE')", &[])?;
     f.service.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local','new','target',1,1,'bob','host','Sender','Work','now',?,'RECEIVED','local://','none#alice')", &[json!(now_ms()+60_000)])?;
     f.service.push_ui();
     let status: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing status state")?)

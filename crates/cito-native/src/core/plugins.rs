@@ -377,6 +377,8 @@ pub(super) fn reserved_cli_flag(flag: &str) -> bool {
             | "no-ack"
             | "ack-all"
             | "ack"
+            | "ack-on-delivery"
+            | "keep-unread"
             | "about"
     )
 }
@@ -1421,6 +1423,8 @@ mod tests {
             "no-ack",
             "ack-all",
             "ack",
+            "ack-on-delivery",
+            "keep-unread",
             "about",
             "fixture",
         ] {

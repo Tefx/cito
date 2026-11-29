@@ -43,7 +43,9 @@ Use --harness human to detach this Human device, or --all to unregister Agent se
                   [--unread | --peek | --no-ack | --ack-all] [--ack <signal-id>]... [--limit <1-1000>]
        cito inbox [pause|resume] [--hub <hub>] [--about <description>] [--json]
                   [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
-Use a scope flag, --about, or pause/resume to update Human inbox policy.",
+                  [--ack-on-delivery | --keep-unread]
+Use a scope flag, --about, pause/resume, or a delivery flag to update Human inbox policy.
+Use --ack-on-delivery to acknowledge signals on delivery or --keep-unread to leave them unread.",
         "setup" => super::setup::USAGE,
         "hub" => super::hub::USAGE,
         "daemon" => "Usage: cito daemon\nRun the local Cito daemon in the foreground.",
@@ -222,6 +224,23 @@ pub fn parse_cli(
                     .ok_or("Invalid --limit")?;
                 input.insert("limit".into(), json!(number));
             }
+            "--ack-on-delivery" | "--keep-unread" if cmd == "inbox" => {
+                if raw.contains('=') {
+                    return Err(format!("{flag} does not accept a value"));
+                }
+                let ack = flag == "--ack-on-delivery";
+                if input
+                    .get("ack_on_delivery")
+                    .and_then(Value::as_bool)
+                    .is_some_and(|old| old != ack)
+                {
+                    return Err(
+                        "INVALID_INPUT: --ack-on-delivery and --keep-unread cannot be combined"
+                            .into(),
+                    );
+                }
+                input.insert("ack_on_delivery".into(), json!(ack));
+            }
             "--unread" | "--peek" | "--no-ack" if cmd == "inbox" => {
                 input.insert("ack_all".into(), json!(false));
             }
@@ -305,13 +324,14 @@ pub fn parse_cli(
     if cmd == "inbox"
         && inbox_policy(&Value::Object(input.clone()))
         && (!meta.is_empty()
-            || input
-                .keys()
-                .any(|key| !matches!(key.as_str(), "hub" | "scope" | "about" | "paused")))
+            || input.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "hub" | "scope" | "about" | "paused" | "ack_on_delivery"
+                )
+            }))
     {
-        return Err(
-            "Inbox policy commands accept only --hub, --about, scope flags and --json".into(),
-        );
+        return Err("Inbox policy commands accept only pause/resume, --hub, --about, scope flags, --ack-on-delivery or --keep-unread, and --json".into());
     }
     if let Some(title) = input.get("title").and_then(Value::as_str) {
         super::registration::validate_title(title)?;
@@ -751,7 +771,7 @@ pub fn control_request(config: &NativeConfig, action: &Value) -> Result<Value, S
 }
 
 fn inbox_policy(input: &Value) -> bool {
-    ["paused", "scope", "about"]
+    ["paused", "scope", "about", "ack_on_delivery"]
         .iter()
         .any(|key| input.get(*key).is_some())
 }
@@ -833,7 +853,16 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
                     .get("scope")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown scope");
-                format!("Human inbox {status} ({scope})\n")
+                let ack = if record
+                    .get("human_ack_on_delivery")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+                {
+                    "enabled"
+                } else {
+                    "disabled"
+                };
+                format!("Human inbox {status} ({scope}; acknowledge on delivery: {ack})\n")
             } else {
                 "Human inbox updated\n".into()
             }
@@ -1015,6 +1044,26 @@ mod tests {
         );
         payload["replay_gap_detected"] = json!(true);
         assert_eq!(format_receipt("inbox", &payload), formatted);
+    }
+
+    #[test]
+    fn inbox_receipt_reports_acknowledgement_on_delivery() {
+        for (record, expected) in [
+            (
+                json!({"human_paused":true,"scope":"self","human_ack_on_delivery":true}),
+                "Human inbox paused (self; acknowledge on delivery: enabled)\n",
+            ),
+            (
+                json!({"human_paused":false,"scope":"workspace","human_ack_on_delivery":false}),
+                "Human inbox active (workspace; acknowledge on delivery: disabled)\n",
+            ),
+            (
+                json!({"scope":"self"}),
+                "Human inbox active (self; acknowledge on delivery: enabled)\n",
+            ),
+        ] {
+            assert_eq!(format_receipt("inbox", &json!({"record":record})), expected);
+        }
     }
 
     #[test]
@@ -1255,6 +1304,78 @@ mod tests {
         )
         .unwrap();
         assert_eq!(input["message"], "-value");
+    }
+
+    #[test]
+    fn inbox_delivery_flags_are_human_policy_updates() {
+        let plugins = LoadedPlugins {
+            plugins: vec![],
+            rejected_ids: Default::default(),
+        };
+        assert!(command_usage("inbox")
+            .unwrap()
+            .contains("[--ack-on-delivery | --keep-unread]"));
+        let args = ["--unread", "--limit", "1"].map(str::to_owned);
+        let (input, _) = parse_cli("inbox", &args, &plugins).unwrap();
+        assert_eq!(input, json!({"ack_all":false,"limit":1}));
+        assert!(!inbox_policy(&input));
+
+        for (flag, ack, position, paused, scope) in [
+            ("--ack-on-delivery", true, "pause", true, "self"),
+            ("--keep-unread", false, "resume", false, "workspace"),
+        ] {
+            let (input, _) = parse_cli("inbox", &[flag.to_owned()], &plugins).unwrap();
+            assert_eq!(input, json!({"ack_on_delivery":ack}));
+            assert!(inbox_policy(&input));
+
+            let args = [position, "--hub", "work", "--scope", scope, flag].map(str::to_owned);
+            let (input, _) = parse_cli("inbox", &args, &plugins).unwrap();
+            assert_eq!(
+                input,
+                json!({"ack_on_delivery":ack,"paused":paused,"hub":"work","scope":scope})
+            );
+        }
+    }
+
+    #[test]
+    fn inbox_delivery_flags_reject_conflicts_values_and_read_options() {
+        let plugins = LoadedPlugins {
+            plugins: vec![],
+            rejected_ids: Default::default(),
+        };
+        for (flag, opposite) in [
+            ("--ack-on-delivery", "--keep-unread"),
+            ("--keep-unread", "--ack-on-delivery"),
+        ] {
+            assert_eq!(
+                parse_cli("inbox", &[flag, opposite].map(str::to_owned), &plugins).unwrap_err(),
+                "INVALID_INPUT: --ack-on-delivery and --keep-unread cannot be combined"
+            );
+            for value in ["false", "true"] {
+                assert_eq!(
+                    parse_cli("inbox", &[format!("{flag}={value}")], &plugins).unwrap_err(),
+                    format!("{flag} does not accept a value")
+                );
+            }
+            for extra in [
+                &["--unread"][..],
+                &["--ack", "signal-a"],
+                &["--limit", "1"],
+                &["--harness", "human"],
+                &["--harness", "human", "--session", "default"],
+            ] {
+                let args: Vec<_> = std::iter::once(flag)
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned)
+                    .collect();
+                assert!(
+                    parse_cli("inbox", &args, &plugins)
+                        .unwrap_err()
+                        .starts_with("Inbox policy commands accept only"),
+                    "{args:?}"
+                );
+            }
+        }
     }
 
     #[test]

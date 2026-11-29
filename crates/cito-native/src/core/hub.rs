@@ -1373,7 +1373,10 @@ impl HubEngine {
             .lock()
             .map_err(|_| "Plugin registry lock poisoned")?
             .clone();
+        let mut events = Vec::new();
+        let mut ack_frames = Vec::new();
         self.inner.db.transaction(|c| {
+            let mut fenced = Vec::new();
             for plugin in plugins {
                 let (mut cfg, _) = service(c, &plugin.id)?;
                 let old = cfg.clone();
@@ -1401,10 +1404,16 @@ impl HubEngine {
                 if old != cfg {
                     retire_service_warnings(c, &plugin.id)?;
                 }
-                save_channel_service(c, &plugin, &cfg)?;
+                let candidates = save_channel_service(c, &plugin, &cfg)?;
+                fenced.push((plugin.id, candidates));
+            }
+            for (id, candidates) in fenced {
+                self.settle_fanout_acks(c, &id, &candidates, &mut events, &mut ack_frames)?;
             }
             Ok(())
-        })
+        })?;
+        self.publish_post_commit(events, ack_frames);
+        Ok(())
     }
     fn restore_attachments(&self) -> Result<(), String> {
         self.inner.db.transaction(|c| {
@@ -1465,13 +1474,16 @@ impl HubEngine {
             return Err("HUB_DISABLED: Local Hub is disabled".into());
         }
         // Every replacement owns recovery, including a replacement requested by Send Test.
+        let mut events = Vec::new();
+        let mut ack_frames = Vec::new();
         self.inner.db.transaction(|c| {
-            fence_in_flight(
+            let candidates = fence_in_flight(
                 c,
                 &plugin.id,
                 None,
                 "Channel process exited before confirming delivery",
-            )
+            )?;
+            self.settle_fanout_acks(c, &plugin.id, &candidates, &mut events, &mut ack_frames)
         })?;
         let weak = Arc::downgrade(&self.inner);
         let id = plugin.id.clone();
@@ -1483,25 +1495,29 @@ impl HubEngine {
             let engine = HubEngine { inner };
             engine.plugin_frame(&id, &frame)
         });
-        let process = Arc::new(
-            ChannelProcess::spawn(plugin, callback)
-                .map_err(|error| self.process_error(&plugin.id, error))?,
-        );
-        processes.insert(plugin.id.clone(), process.clone());
-        drop(processes);
-        if let Err(error) = self.configure_process(&plugin.id, &process) {
-            if let Ok(mut processes) = self.inner.processes.lock() {
-                if processes
-                    .get(&plugin.id)
-                    .is_some_and(|current| Arc::ptr_eq(current, &process))
-                {
-                    processes.remove(&plugin.id);
-                }
-            }
-            process.shutdown();
-            return Err(self.process_error(&plugin.id, error));
+        let spawned = ChannelProcess::spawn(plugin, callback).map(Arc::new);
+        if let Ok(process) = &spawned {
+            processes.insert(plugin.id.clone(), process.clone());
         }
-        Ok(process)
+        drop(processes);
+        // The fence committed even if spawning or configuring its replacement fails.
+        let result = spawned.and_then(|process| {
+            if let Err(error) = self.configure_process(&plugin.id, &process) {
+                if let Ok(mut processes) = self.inner.processes.lock() {
+                    if processes
+                        .get(&plugin.id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &process))
+                    {
+                        processes.remove(&plugin.id);
+                    }
+                }
+                process.shutdown();
+                return Err(error);
+            }
+            Ok(process)
+        });
+        self.publish_post_commit(events, ack_frames);
+        result.map_err(|error| self.process_error(&plugin.id, error))
     }
     fn process_error(&self, id: &str, error: String) -> String {
         match self.set_poll_error(id, Some(&error)) {
@@ -1728,6 +1744,8 @@ impl HubEngine {
                 // Reconcile the live service even if the subsequent transaction conflicts.
                 self.wake_worker();
             }
+            let mut events = Vec::new();
+            let mut ack_frames = Vec::new();
             self.inner.db.transaction(|c| {
                 if let Some(expected) = expected {
                     check_identity(expected, &service(c, id)?.0)?;
@@ -1753,7 +1771,11 @@ impl HubEngine {
                 } else {
                     None
                 };
-                if hub_saved { save_channel_service(c, &plugin, &cfg)?; }
+                let mut candidates = if hub_saved {
+                    save_channel_service(c, &plugin, &cfg)?
+                } else {
+                    Vec::new()
+                };
                 if reset_hub {
                     c.execute("UPDATE hub_plugin_services SET service_state_json='{}' WHERE plugin_id=?", &[json!(id)])?;
                     c.execute("UPDATE hub_pairing_codes SET consumed_ms=? WHERE plugin_id=? AND consumed_ms IS NULL", &[json!(now_ms()), json!(id)])?;
@@ -1773,12 +1795,14 @@ impl HubEngine {
                 }
                 if reset_user || p["cancel_pair"] == true { cancel_pair(c, id, pid)?; }
                 if let Some((binding_pid, old, config)) = destination_edit {
-                    replace_destination(c, &plugin, &binding_pid, old.as_ref(), &config)?;
+                    candidates.extend(replace_destination(c, &plugin, &binding_pid, old.as_ref(), &config)?);
                 }
                 reconcile_bindings(c, &cfg, changed)?;
+                self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
                 audit(c,s(caller,"principal_id"),"channel_configure",id,&json!({"enabled":p["enabled"]}))?;
                 Ok(())
             })?;
+            self.publish_post_commit(events, ack_frames);
             self.emit(json!({"type":"kv"}));
             let mut result = json!({"ok":true,"committed":true});
             let maintenance = (|| {
@@ -1900,11 +1924,14 @@ impl HubEngine {
             return Err(format!("PLUGIN_EXEC_FAILED: {}", s(&result, "error")));
         }
         let instruction = required(&result, "instruction")?;
+        let mut events = Vec::new();
+        let mut ack_frames = Vec::new();
         self.inner.db.transaction(|c| {
             if changed || hub_patch {
                 retire_service_warnings(c, id)?;
-                save_channel_service(c, &plugin, &cfg)?;
+                let candidates = save_channel_service(c, &plugin, &cfg)?;
                 reconcile_bindings(c, &cfg, changed)?;
+                self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
             }
             persist_service_label(c, id, &result)?;
             cancel_pair(c,id,pid)?;
@@ -1912,6 +1939,7 @@ impl HubEngine {
                 &[json!(code),json!(id),caller["principal_id"].clone(),caller["owner_user"].clone(),json!(now_ms()),json!(expires),json!(instruction),result["pairing_command"].clone(),result["pairing_url"].clone(),result["bot_username"].clone(),json!(self.inner.default_human_scope)])?;
             Ok(())
         })?;
+        self.publish_post_commit(events, ack_frames);
         self.emit(json!({"type":"kv"}));
         let mut result = json!({"ok":true,"committed":true,"code":code,"instruction":instruction,"pairing_command":result["pairing_command"],"pairing_url":result["pairing_url"],"bot_username":result["bot_username"],"service_label":result_service_label(&result),"expires_at_ms":expires});
         if let Err(error) = self.ensure_process(&plugin) {
@@ -2273,6 +2301,8 @@ impl HubEngine {
         }
     }
     fn delivery_result(&self, id: &str, f: &Value) -> Result<Value, String> {
+        let mut events = Vec::new();
+        let mut ack_frames = Vec::new();
         self.inner.db.transaction(|c| {
             let token = required(f, "delivery_id")?;
             let Some(row) = one(c, "SELECT * FROM hub_channel_deliveries WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(id),json!(token)])? else { return Ok(Value::Null); };
@@ -2318,11 +2348,93 @@ impl HubEngine {
             if status == "delivered" {
                 verify_delivery(c, id, pid, delivered_ms)?;
             }
+            if matches!(status, "delivered" | "failed_permanent" | "effect_unknown") {
+                let candidates = [(pid.to_owned(), s(&row, "signal_id").to_owned())];
+                self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
+            }
             Ok(Value::Null)
-        })
+        })?;
+        self.publish_post_commit(events, ack_frames);
+        Ok(Value::Null)
+    }
+    fn settle_fanout_acks(
+        &self,
+        c: &Connection,
+        id: &str,
+        candidates: &[(String, String)],
+        events: &mut Vec<Value>,
+        ack_frames: &mut Vec<(String, Value)>,
+    ) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for (pid, signal_id) in candidates {
+            let (human_id, reg) = find_human(c, &json!({"principal_id":pid}))?;
+            if reg.is_some_and(|r| r["human_ack_on_delivery"].as_bool().unwrap_or(true))
+                && seen.insert((human_id.clone(), signal_id))
+                && self.delivery_fanout_succeeded(c, pid, &human_id, signal_id)?
+            {
+                let request = json!({"node_id":human_id,"signal_ids":[signal_id],"channel_id":format!("hub:{id}")});
+                ack(c, &request, None, events)?;
+                ack_frames.extend(Self::ack_frames(c, &request)?);
+            }
+        }
+        Ok(())
+    }
+    fn publish_post_commit(&self, events: Vec<Value>, ack_frames: Vec<(String, Value)>) {
+        for event in events {
+            self.emit(event);
+        }
+        if let Err(error) = self.send_ack_frames(ack_frames) {
+            eprintln!("Post-commit acknowledgment notification failed: {error}");
+        }
+    }
+    fn delivery_fanout_succeeded(
+        &self,
+        c: &Connection,
+        pid: &str,
+        human_id: &str,
+        signal_id: &str,
+    ) -> Result<bool, String> {
+        let alias = alternate_oidc_principal(pid);
+        let bindings = c.query(
+            "SELECT b.plugin_id, b.user_config_json,
+                    (SELECT d.status FROM hub_channel_deliveries d
+                     WHERE d.plugin_id=b.plugin_id AND d.principal_id IN (?1,?2)
+                       AND d.signal_id=s.signal_id
+                       AND d.status IN ('delivered','failed_permanent','effect_unknown')
+                     ORDER BY (d.status='delivered') DESC LIMIT 1) AS outcome
+             FROM hub_signals s JOIN hub_human_channels b ON s.seq>b.last_delivered_seq
+             WHERE s.subject=?3 AND s.signal_id=?4 AND s.acked_at_ms IS NULL
+               AND b.principal_id IN (?1,?2) AND b.enabled=1",
+            &[
+                json!(pid),
+                json!(alias),
+                json!(format!("cito.signal.{human_id}")),
+                json!(signal_id),
+            ],
+        )?;
+        let mut delivered = false;
+        for binding in bindings {
+            let Ok(plugin) = self.plugin(s(&binding, "plugin_id")) else {
+                continue;
+            };
+            let (service_cfg, _) = service(c, &plugin.id)?;
+            if !ready(&plugin, &service_cfg, "hub")
+                || !ready(&plugin, &parse(&binding, "user_config_json"), "user")
+            {
+                continue;
+            }
+            if binding["outcome"].is_null() {
+                return Ok(false);
+            }
+            delivered |= binding["outcome"] == "delivered";
+        }
+        // A terminal failure can finish fanout, but only a successful delivery earns an ack.
+        Ok(delivered)
     }
     fn redeem(&self, id: &str, f: &Value) -> Result<Value, String> {
         let plugin = self.plugin(id)?;
+        let mut events = Vec::new();
+        let mut ack_frames = Vec::new();
         let (mut result, changed) = self.inner.db.transaction(|c| {
             if f["is_private_chat"] != true {
                 return Err("FORBIDDEN: pairing requires a private conversation".into());
@@ -2352,15 +2464,17 @@ impl HubEngine {
             let boundary = if let Some(old) = old.as_ref().filter(|old| n(old,"enabled") != 0) { n(old,"last_delivered_seq") } else { max_seq(c)? };
             c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms) VALUES(?,?,?,1,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
                 &[json!(binding_pid), json!(id), row["owner_user"].clone(), json!(channel_config_json(&config)?), f["display_label"].clone(), json!(boundary), json!(updated_ms)])?;
-            replace_destination(c, &plugin, binding_pid, old.as_ref().map(|b|parse(b,"user_config_json")).as_ref(), &config)?;
+            let candidates = replace_destination(c, &plugin, binding_pid, old.as_ref().map(|b|parse(b,"user_config_json")).as_ref(), &config)?;
             c.execute("UPDATE hub_channel_deliveries SET status='failed',attempts=0,next_retry_ms=0,last_error=NULL WHERE plugin_id=? AND principal_id IN (?,?) AND status='failed_permanent'", &[json!(id),json!(binding_pid),json!(alternate_oidc_principal(binding_pid))])?;
             verify_delivery(c, id, binding_pid, updated_ms)?;
             c.execute("UPDATE hub_pairing_codes SET consumed_ms=?,redemption_json=? WHERE code=?", &[json!(now_ms()), json!(json!([chat,user]).to_string()), json!(code)])?;
             let binding = one(c, "SELECT * FROM hub_human_channels WHERE principal_id=? AND plugin_id=?",
                 &[json!(binding_pid), json!(id)])?.ok_or("Binding missing")?;
             attach(c, &binding, active, self.inner.default_human_scope, Some(&plugin))?;
+            self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
             Ok((json!({"op":"pair_ack","code":code,"ok":true,"owner_user":row["owner_user"],"error":null}), true))
         })?;
+        self.publish_post_commit(events, ack_frames);
         if !changed {
             return Ok(result);
         }
@@ -2461,12 +2575,7 @@ impl HubEngine {
         c.execute("INSERT INTO hub_processed_replies(plugin_id,update_id,processed_at_ms) VALUES(?,?,?)",&[json!(id),json!(update),json!(now_ms())])?;
         Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"signal_id":reply["signal_id"],"target_display":reply["target_display"],"error":null}))
         })?;
-        for event in events {
-            self.emit(event)
-        }
-        if let Err(error) = self.send_ack_frames(ack_frames) {
-            eprintln!("Post-commit acknowledgment notification failed: {error}");
-        }
+        self.publish_post_commit(events, ack_frames);
         Ok(result)
     }
 }
@@ -3173,13 +3282,16 @@ fn persist_service_label(c: &Connection, id: &str, result: &Value) -> Result<boo
     Ok(true)
 }
 
+type FanoutCandidates = Vec<(String, String)>;
+
 fn save_channel_service(
     c: &Connection,
     plugin: &ChannelPlugin,
     cfg: &Value,
-) -> Result<bool, String> {
+) -> Result<FanoutCandidates, String> {
     if plugin.channel.service_identity["field"].as_str().is_none() {
-        return save_service(c, &plugin.id, cfg);
+        save_service(c, &plugin.id, cfg)?;
+        return Ok(Vec::new());
     }
     let (old, _) = service(c, &plugin.id)?;
     let change = if service_identity(plugin, &old) != service_identity(plugin, cfg) {
@@ -3187,7 +3299,7 @@ fn save_channel_service(
     } else {
         ServiceChange::SameIdentity
     };
-    let changed = save_service_state(c, &plugin.id, cfg, change)?;
+    let (changed, candidates) = save_service_state(c, &plugin.id, cfg, change)?;
     if changed
         && matches!(change, ServiceChange::Identity)
         && !s(&plugin.channel.pairing, "deliveryVerificationHelpText").is_empty()
@@ -3198,10 +3310,10 @@ fn save_channel_service(
         state["delivery_unverified_since_ms"] = json!(now_ms());
         write_service_state(c, &plugin.id, &state)?;
     }
-    Ok(changed)
+    Ok(candidates)
 }
 fn save_service(c: &Connection, id: &str, cfg: &Value) -> Result<bool, String> {
-    save_service_state(c, id, cfg, ServiceChange::Configuration)
+    save_service_state(c, id, cfg, ServiceChange::Configuration).map(|(changed, _)| changed)
 }
 #[derive(Clone, Copy)]
 enum ServiceChange {
@@ -3214,7 +3326,7 @@ fn save_service_state(
     id: &str,
     cfg: &Value,
     change: ServiceChange,
-) -> Result<bool, String> {
+) -> Result<(bool, FanoutCandidates), String> {
     let (old, state) = service(c, id)?;
     let changed = old != *cfg;
     if !changed
@@ -3225,7 +3337,7 @@ fn save_service_state(
         )?
         .is_some()
     {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     }
     let state = match change {
         ServiceChange::SameIdentity => state,
@@ -3236,8 +3348,8 @@ fn save_service_state(
             .map_or_else(|| json!({}), |mode| json!({"inbound_mode":mode})),
     };
     c.execute("INSERT INTO hub_plugin_services(plugin_id,config_json,service_state_json,updated_ms) VALUES(?,?,?,?) ON CONFLICT(plugin_id) DO UPDATE SET config_json=excluded.config_json,service_state_json=excluded.service_state_json,updated_ms=excluded.updated_ms", &[json!(id),json!(channel_config_json(cfg)?),json!(state.to_string()),json!(now_ms())])?;
-    if matches!(change, ServiceChange::Identity) {
-        fence_in_flight(
+    let candidates = if matches!(change, ServiceChange::Identity) {
+        let candidates = fence_in_flight(
             c,
             id,
             None,
@@ -3249,7 +3361,10 @@ fn save_service_state(
             &[json!(id)],
         )?;
         c.execute("UPDATE hub_channel_deliveries SET external_msg_id=NULL,from_listener_id=NULL,reservation_id=NULL WHERE plugin_id=?", &[json!(id)])?;
-    }
+        candidates
+    } else {
+        Vec::new()
+    };
     if !matches!(change, ServiceChange::SameIdentity) {
         c.execute(
             "DELETE FROM hub_processed_replies WHERE plugin_id=?",
@@ -3261,7 +3376,7 @@ fn save_service_state(
             &[json!(now_ms()), json!(id)],
         )?;
     }
-    Ok(changed)
+    Ok((changed, candidates))
 }
 const REDACTED_SECRET: &str = "••••••••";
 fn merge_channel_config(
@@ -3301,7 +3416,7 @@ fn replace_destination(
     pid: &str,
     old: Option<&Value>,
     config: &Value,
-) -> Result<(), String> {
+) -> Result<FanoutCandidates, String> {
     let id = &plugin.id;
     let identity = |v: &Value| {
         (
@@ -3336,7 +3451,7 @@ fn replace_destination(
             "DELETE FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id IN (?,?)",
             &[json!(id), json!(pid), alias.clone()],
         )?;
-        fence_in_flight(
+        let candidates = fence_in_flight(
             c,
             id,
             Some(pid),
@@ -3344,8 +3459,9 @@ fn replace_destination(
         )?;
         invalidate_delivery_verification(c, id, Some(pid))?;
         c.execute("UPDATE hub_channel_deliveries SET external_msg_id=NULL,reservation_id=NULL,from_listener_id=NULL,status=CASE WHEN status='failed_permanent' THEN 'failed' ELSE status END,last_error=CASE WHEN status IN ('failed','failed_permanent') THEN NULL ELSE last_error END,attempts=CASE WHEN status IN ('failed','failed_permanent') THEN 0 ELSE attempts END,next_retry_ms=CASE WHEN status IN ('failed','failed_permanent') THEN 0 ELSE next_retry_ms END WHERE plugin_id=? AND principal_id IN (?,?)", &[json!(id),json!(pid),alias])?;
+        return Ok(candidates);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 // Preserve the stored binding key: delivery reservations and reply mappings refer to it.
 fn channel_binding(c: &Connection, id: &str, pid: &str) -> Result<Option<Value>, String> {
@@ -3418,14 +3534,26 @@ fn invalidate_delivery_verification(
     Ok(())
 }
 
-fn fence_in_flight(c: &Connection, id: &str, pid: Option<&str>, error: &str) -> Result<(), String> {
+fn fence_in_flight(
+    c: &Connection,
+    id: &str,
+    pid: Option<&str>,
+    error: &str,
+) -> Result<FanoutCandidates, String> {
     let args = [
         json!(id),
         json!(pid),
         json!(pid.and_then(alternate_oidc_principal)),
     ];
-    for row in c.query("SELECT DISTINCT principal_id FROM hub_channel_deliveries WHERE plugin_id=?1 AND (?2 IS NULL OR principal_id IN (?2,?3)) AND status='in_flight'", &args)? {
-        let pid = s(&row, "principal_id");
+    let candidates: FanoutCandidates = c.query(
+        "SELECT principal_id,signal_id FROM hub_channel_deliveries WHERE plugin_id=?1 AND (?2 IS NULL OR principal_id IN (?2,?3)) AND status='in_flight'",
+        &args,
+    )?.into_iter().map(|row| (s(&row, "principal_id").to_owned(), s(&row, "signal_id").to_owned())).collect();
+    let mut principals = std::collections::HashSet::new();
+    for (pid, _) in &candidates {
+        if !principals.insert(pid) {
+            continue;
+        }
         let binding = [json!(id), json!(pid), json!(alternate_oidc_principal(pid))];
         // An alias may already have been fenced in this batch. Keep one warning for both keys.
         let Some(warning) = one(c, "SELECT rowid FROM hub_channel_deliveries WHERE plugin_id=? AND principal_id IN (?,?) AND status='in_flight' ORDER BY rowid DESC LIMIT 1", &binding)? else {
@@ -3437,7 +3565,7 @@ fn fence_in_flight(c: &Connection, id: &str, pid: Option<&str>, error: &str) -> 
             &[json!(delivered_ms), binding[0].clone(), binding[1].clone(), binding[2].clone()])?;
         c.execute("UPDATE hub_channel_deliveries SET last_error=?,rowid=(SELECT MAX(rowid)+1 FROM hub_channel_deliveries) WHERE rowid=?", &[json!(error), warning["rowid"].clone()])?;
     }
-    Ok(())
+    Ok(candidates)
 }
 fn cancel_pair(c: &Connection, id: &str, pid: &str) -> Result<(), String> {
     c.execute("UPDATE hub_pairing_codes SET consumed_ms=? WHERE principal_id IN (?,?) AND plugin_id=? AND consumed_ms IS NULL", &[json!(now_ms()),json!(pid),json!(alternate_oidc_principal(pid)),json!(id)])?;
@@ -4102,7 +4230,7 @@ fn human_operation(
         if !matches!(op, "human_device_attach" | "human_inbox_update") {
             return Err("LISTENER_NOT_FOUND: Human inbox not found".into());
         }
-        json!({"listener_id":id,"public_id":super::identity::public_listener_id(s(caller,"owner_user"),&id),"principal_id":pid,"owner_user":caller["owner_user"],"harness":"human","session_id":"default","title":"Human","about":"Human","scope":default_scope,"human_paused":false,"human_control_revision":1,"binding_generation":1,"channels":{}})
+        json!({"listener_id":id,"public_id":super::identity::public_listener_id(s(caller,"owner_user"),&id),"principal_id":pid,"owner_user":caller["owner_user"],"harness":"human","session_id":"default","title":"Human","about":"Human","scope":default_scope,"human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"binding_generation":1,"channels":{}})
     };
     if reg["human_control_revision"].is_null() {
         reg["human_control_revision"] = json!(1);
@@ -4122,12 +4250,13 @@ fn human_operation(
         }
         for (input, field) in [
             ("paused", "human_paused"),
+            ("ack_on_delivery", "human_ack_on_delivery"),
             ("scope", "scope"),
             ("about", "about"),
         ] {
             if let Some(value) = p.get(input) {
                 let valid = match input {
-                    "paused" => value.is_boolean(),
+                    "paused" | "ack_on_delivery" => value.is_boolean(),
                     "scope" => matches!(value.as_str(), Some("self" | "workspace")),
                     _ => value
                         .as_str()
@@ -4269,7 +4398,7 @@ fn attach(
 ) -> Result<(), String> {
     let pid = required(b, "principal_id")?;
     let (id, existing) = find_human(c, b)?;
-    let mut reg=existing.unwrap_or_else(||json!({"listener_id":id,"public_id":super::identity::public_listener_id(s(b,"owner_user"), &id),"principal_id":pid,"owner_user":b["owner_user"],"host_id":"hub","host_name":"Hub","harness":"human","session_id":"default","cwd":"","repo":null,"branch":null,"title":"Human","about":"Human","human_paused":false,"human_control_revision":1,"scope":default_scope,"state":"ACTIVE","binding_generation":1,"owner_token":"hub","channels":{}}));
+    let mut reg=existing.unwrap_or_else(||json!({"listener_id":id,"public_id":super::identity::public_listener_id(s(b,"owner_user"), &id),"principal_id":pid,"owner_user":b["owner_user"],"host_id":"hub","host_name":"Hub","harness":"human","session_id":"default","cwd":"","repo":null,"branch":null,"title":"Human","about":"Human","human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"scope":default_scope,"state":"ACTIVE","binding_generation":1,"owner_token":"hub","channels":{}}));
     if !reg["channels"].is_object() {
         reg["channels"] = json!({})
     }

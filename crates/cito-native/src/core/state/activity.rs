@@ -62,7 +62,7 @@ fn visit_activity(
     } else {
         ACTIVITY_SEARCH
     };
-    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s LEFT JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR s.acknowledged_at_ms IS NULL) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4) ORDER BY s.created_at DESC,s.signal_id ASC,s.hub ASC"), &[json!(filter),json!(hub),json!(ceiling),json!(signal_id)], |row| {
+    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s LEFT JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL)) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4) ORDER BY s.created_at DESC,s.signal_id ASC,s.hub ASC"), &[json!(filter),json!(hub),json!(ceiling),json!(signal_id)], |row| {
         if joined_signal_is_current(&row) && (query.is_empty() || matches_activity(&row, query)) {
             visit(row)?;
         }
@@ -78,6 +78,10 @@ fn activity_membership(filter: &str, hub: &str, query: &str) -> Sha256 {
 
 fn add_activity_member(digest: &mut Sha256, row: &Value) {
     digest.update(json!([row["hub"], row["signal_id"]]).to_string());
+}
+
+fn is_human_unread(row: &Value) -> bool {
+    row["target_harness"] == "human" && row["acknowledged_at_ms"].is_null()
 }
 
 impl LocalState {
@@ -103,7 +107,7 @@ impl LocalState {
             visit_activity(c, filter, hub, &query, ceiling, "", |row| {
                 add_activity_member(&mut membership, &row);
                 total += 1;
-                unread += u64::from(row["acknowledged_at_ms"].is_null());
+                unread += u64::from(is_human_unread(&row));
                 if rows.len() < 80 {
                     // The outer statement pins the read snapshot while we fetch this page row.
                     rows.extend(c.query(
@@ -161,7 +165,7 @@ impl LocalState {
     pub(in crate::core) fn acknowledge_activity(
         &self,
         action: &Value,
-        default_filter: &str,
+        _default_filter: &str,
         host_id: &str,
         bulk: bool,
     ) -> Result<(), String> {
@@ -172,14 +176,13 @@ impl LocalState {
         } else {
             exact_ack_ids(action, hub)?
         };
-        let (filter, query) = if bulk {
-            (
-                action["filter"].as_str().unwrap_or(default_filter),
-                query.trim().to_lowercase(),
-            )
+        // All Activity filters have the same acknowledgment scope: unread human rows.
+        let query = if bulk {
+            query.trim().to_lowercase()
         } else {
-            ("all", String::new())
+            String::new()
         };
+        let channel = format!("{host_id}:human");
         // Only a text search needs the payload. Finish the selection before
         // modifying any indexed unread state.
         let search = if query.is_empty() {
@@ -189,15 +192,15 @@ impl LocalState {
         };
         self.db.transaction(|c| {
             let mut groups = HashMap::<_,Vec<Value>>::new();
-            c.query_each(&format!("SELECT s.hub,s.listener_id,s.signal_id,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND s.acknowledged_at_ms IS NULL AND (?1='' OR s.hub=?1) AND (?2!='me' OR l.harness='human')"), &[json!(hub),json!(filter)], |row| {
+            c.query_each(&format!("SELECT s.hub,s.listener_id,s.signal_id,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND s.acknowledged_at_ms IS NULL AND l.harness='human' AND (?1='' OR s.hub=?1)"), &[json!(hub)], |row| {
                 let hub = string(&row,"hub");
                 let id = string(&row,"signal_id");
                 if (bulk || exact.contains(&(hub,id))) && joined_signal_is_current(&row) && (query.is_empty() || matches_activity(&row,&query)) {
                     let node = string(&row,"listener_id");
-                    groups.entry((hub.to_owned(),node.to_owned(),format!("{host_id}:{}",string(&row,"target_harness")))).or_default().push(row["signal_id"].clone());
+                    groups.entry((hub.to_owned(),node.to_owned())).or_default().push(row["signal_id"].clone());
                 }
             })?;
-            for ((hub,node,channel),selected) in groups {
+            for ((hub,node),selected) in groups {
                 for id in selected { acknowledge_current(c,&hub,&node,&id,&channel)?; }
                 reconcile_wake_retry(c,&hub,&node)?;
             }
@@ -258,10 +261,7 @@ impl LocalState {
                         string(&row, "listener_id").to_owned(),
                     ))
                     .or_default()
-                    .push((
-                        row["signal_id"].clone(),
-                        row["target_harness"] == "human" && row["acknowledged_at_ms"].is_null(),
-                    ));
+                    .push((row["signal_id"].clone(), is_human_unread(&row)));
                 Ok(())
             })?;
             if membership

@@ -40888,3 +40888,993 @@ phases:
       an open protocol indistinguishability limitation under frozen `crates/cito-native/src/core/hub.rs:2192`.
       `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`
       exited 0 (pass 1, fail 0). Worktree `wt/v80-doc-overflow-fix` removed.'
+- id: v81
+  name: 'V81 Human-Only Unread Isolation & Auto-Mark-Read on External Channel Delivery
+    Toggle [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: 'v81.gate_final PASS across f4d2b5b0d575ac6d71e20d9b97a851ecbd658681..HEAD:
+    V81-01 Human-only unread isolation, V81-02 human_ack_on_delivery Hub/CLI/UI toggle
+    with zero SQLite DDL, V81-03 docs/guide/screenshot refresh, plugin-agnostic core/Swift
+    guardrails, CITO_VERSION 0.23.0 and tag v0.23.0 preserved, 8 clean stripped/signed
+    Darwin arm64 binaries (0-0-0-0-0, zero __DWARF), and full sequential workspace
+    verification green.'
+  depends_on:
+  - v80
+  steps:
+  - id: v81.unread_isolation
+    name: V81-01 Human-Only Unread Isolation in LocalState Activity Queries & Acks
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V81-01] `crates/cito-native/src/core/state.rs::activity_counts`: preserve
+      `total` counting all visible non-hidden current signals, while restricting `unread`
+      strictly to `l.harness = ''human'' AND s.acknowledged_at_ms IS NULL`. Keep per-agent
+      `state.unread_count(hub, listener_id, ...)` completely untouched.
+
+      - [V81-01] `crates/cito-native/src/core/state/activity.rs::visit_activity`:
+      when `filter == "unread"`, require `l.harness = ''human'' AND s.acknowledged_at_ms
+      IS NULL`.
+
+      - [V81-01] `crates/cito-native/src/core/state/activity.rs::query_activity`:
+      compute `page.unread` (`activity_unread_count`) strictly over rows where `target_harness
+      == "human" && row["acknowledged_at_ms"].is_null()`, regardless of `filter` (`"all"`
+      or `"unread"`).
+
+      - [V81-01] `crates/cito-native/src/core/state/activity.rs::acknowledge_activity`:
+      enforce `AND l.harness = ''human''` unconditionally on single-row and `bulk:
+      true` (`Mark All Read`) acknowledgments so UI read actions never acknowledge
+      or cancel `wake_retries` for an agent session''s `STORED_PASSIVE` inbox; confirm
+      `clear_activity_history` keeps gating `ack` on `target_harness == "human"`.
+
+      - [V81-01] `crates/cito-native/src/core/state_tests.rs`: align existing agent-fixture
+      assertions expecting non-human unread/ack counts, and add discriminating tests
+      verifying Agent-to-Agent unacked signals produce `0` in `activity_counts().1`
+      and `query_activity("all" | "unread").unread`, and remain unacknowledged with
+      intact `wake_retries` after single-ID and `bulk: true` `acknowledge_activity`.
+
+
+      Implementation Notes:
+
+      - Zero SQLite schema DDL (`PRAGMA user_version = 7` and tables/columns untouched).
+
+      - Keep core strictly plugin-agnostic (never hardcode integration names).
+
+      - Shared seam contract (`delta s|_boundary = 0`): `query_activity` returns `page.unread`
+      reflecting Human-only unacked rows; Wave 2 (`v81.daemon_projection_docs`) aligns
+      `daemon/projection.rs::activity_dto` `row["unread"]` to the same predicate (`target["harness"]
+      == "human" && row["acknowledged_at_ms"].is_null()`).
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: `crates/cito-native/src/core/state.rs`, `crates/cito-native/src/core/state/activity.rs`,
+      `crates/cito-native/src/core/state_tests.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/daemon/**`,
+      `crates/cito-native/src/core/cli.rs`, `src/macos/**`, `bin/**`, `plugins/*/bin/**`
+
+      - protected_state: `state.sqlite` schema (`PRAGMA user_version = 7`), `CITO_VERSION
+      = "0.23.0"`, tag `v0.23.0`
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - Targeted state unit tests pass with 0 warnings/failures and discriminating
+      Agent-to-Agent unread/ack isolation coverage.
+
+
+      Recovery:
+
+      - Fix failing SQL predicates or test assertions within `allowed_paths`; escalate
+      if a cross-module invariant contradicts `V81-01`.'
+    verification: CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test -p
+      cito-native --lib core::state -- --test-threads=1
+    evidence_template: Commands run + exit codes + test counts; summary of SQL/Rust
+      predicates updated in state.rs and state/activity.rs; discriminating Agent-to-Agent
+      unread/ack/wake_retries test names and results; confirmation of zero SQLite
+      DDL and plugin-agnostic core.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/state_tests.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T18:00:52.372535Z'
+    done_at: '2026-11-29T18:15:00.473733+00:00'
+    evidence: Integrated commit 458b32da595f3e23c0d909a937b8a5694e884bd5 onto main
+      (`state.rs`, `state/activity.rs`, `state_tests.rs`). Restricted `activity_counts().1`,
+      `visit_activity` (`unread`), `query_activity().unread`, and unconditional `acknowledge_activity`
+      strictly to `l.harness='human'`, preserving `state.unread_count` and agent `STORED_PASSIVE`/`RECEIVED`
+      `wake_retries`. Verified 44/44 LocalState tests passing with 0 warnings; 3 downstream
+      `daemon::tests` `activity_pair` fixture alignments queued in Wave 2 `v81.daemon_projection_docs`.
+  - id: v81.hub_ack_on_delivery
+    name: V81-02 Hub human_ack_on_delivery Setting & Auto-Ack on External Delivery
+      Settlement
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V81-02] `crates/cito-native/src/core/hub.rs::human_operation` & `attach`:
+      initialize `"human_ack_on_delivery": true` inside `hub_kv` Human registration
+      JSON on new Human creation, defaulting omitted/null values to `true` (`reg["human_ack_on_delivery"].as_bool().unwrap_or(true)`).
+      Zero SQLite schema DDL.
+
+      - [V81-02] `crates/cito-native/src/core/hub.rs::human_inbox_update`: accept
+      `("ack_on_delivery", "human_ack_on_delivery")` (`value.is_boolean()`) under
+      the existing `expected_control_revision` CAS guard, rejecting non-boolean values
+      cleanly.
+
+      - [V81-02] `crates/cito-native/src/core/hub.rs::delivery_result`: when settling
+      `status == "delivered"` inside SQLite transaction `c`, query `find_human(c,
+      &json!({"principal_id": pid}))?`. When a Human listener `(human_id, Some(reg))`
+      exists and `reg["human_ack_on_delivery"].as_bool().unwrap_or(true)` is `true`,
+      inspect all `hub_human_channels` bindings for `pid` (including `alternate_oidc_principal(pid)`)
+      that are `enabled = 1`, `ready` (`ready(&plugin, &service_cfg, "hub") && ready(&plugin,
+      &user_cfg, "user")`), and eligible for that signal (`sig_seq > last_delivered_seq`).
+      When all eligible active external channels for `signal_id` have reached terminal
+      state (`status IN (''delivered'', ''failed_permanent'', ''effect_unknown'')`)
+      and `hub_signals` still has `acked_at_ms IS NULL` for `(cito.signal.{human_id},
+      signal_id)`, invoke `ack(c, &json!({"node_id": human_id, "signal_ids": [signal_id],
+      "channel_id": format!("hub:{id}")}), None, &mut events)` inside the transaction
+      and collect `Self::ack_frames(c, &json!({"node_id": human_id, "signal_ids":
+      [signal_id]}))?`. Outside the transaction, emit `events` via `self.emit(event)`
+      and call `self.send_ack_frames(...)` (logging post-commit errors without masking
+      committed delivery). Must work in both `primary` and `outbound_only`, and leave
+      signals unacked when no external channel is ready/enabled, delivery fails, another
+      eligible ready channel is still unsettled, or `human_ack_on_delivery == false`.
+
+      - [V81-02] `crates/cito-native/src/core/hub.rs` & `crates/cito-native/src/core/hub/regression_tests.rs`:
+      add discriminating tests for omitted-field default `true`, CAS `human_inbox_update`
+      toggle, single-channel `primary` & `outbound_only` auto-ack (`cito.ack.<human_id>`
+      + `acked_at_ms`), 2-channel fanout settlement (including OIDC alias bindings
+      and cursor-bypassed newer bindings), and unacked preservation on delivery failure
+      or `human_ack_on_delivery == false`.
+
+
+      Implementation Notes:
+
+      - Zero SQLite schema DDL (`hub.sqlite` tables/columns byte-for-byte unchanged).
+
+      - Keep Hub core strictly plugin-agnostic (never hardcode integration names).
+
+      - Shared seam contract (`delta s|_boundary = 0`): `human_inbox_update` accepts
+      boolean field `ack_on_delivery` and persists `human_ack_on_delivery` on the
+      Human `hub_kv` record; `daemon/http_actions.rs` forwards `action` fields verbatim;
+      Wave 2 projects `human_ack_on_delivery` (`null` if missing record, else bool
+      defaulting `true`).
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/hub/regression_tests.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/state.rs`,
+      `crates/cito-native/src/core/state/**`, `crates/cito-native/src/core/daemon/**`,
+      `crates/cito-native/src/core/cli.rs`, `src/macos/**`, `bin/**`, `plugins/*/bin/**`
+
+      - protected_state: `hub.sqlite` schema, `CITO_VERSION = "0.23.0"`, tag `v0.23.0`
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - Hub unit & regression tests pass with 0 failures/warnings and cover all single/multi-channel,
+      OIDC-alias, cursor-eligibility, failure, and toggle-off branches.
+
+
+      Recovery:
+
+      - Reconcile transaction/post-commit ordering or SQL fanout predicates inside
+      `hub.rs`; never block delivery commit on post-commit `send_ack_frames` errors.'
+    verification: CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test -p
+      cito-native --lib core::hub -- --test-threads=1
+    evidence_template: Commands run + exit codes + test counts; summary of hub_kv
+      human_ack_on_delivery, human_inbox_update CAS support, and delivery_result transactional
+      ack + post-commit emit/send_ack_frames; discriminating test names covering default/CAS/primary/outbound_only/2-channel/OIDC-alias/cursor-bypass/failure/disabled
+      cases; confirmation of zero SQLite DDL and plugin-agnostic core.
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T18:00:52.373039Z'
+    done_at: '2026-11-29T18:15:05.245444+00:00'
+    evidence: 'Integrated commit d0ad7bef32a7878f2a88e1f2c159ca2de6444cf6 onto main
+      (`hub.rs`, `hub/regression_tests.rs`). Stored `human_ack_on_delivery` (default
+      `true`) inside `hub_kv` Human JSON (`human_operation`, `attach`) with zero SQLite
+      DDL; added CAS `ack_on_delivery` toggle to `human_inbox_update`; implemented
+      fanout-safe transactional auto-ack + post-commit `emit`/`send_ack_frames` in
+      `delivery_result` (`primary` & `outbound_only`, OIDC alias & cursor-eligibility
+      aware). Verified 4 new regression tests + 123/125 `hub` tests passing with 0
+      warnings; 2 pre-existing `tests/hub/cases.rs` fixtures needing explicit `ack_on_delivery:
+      false` opt-out queued in Wave 2 `v81.daemon_projection_docs`.'
+  - id: v81.cli_flags
+    name: V81-02 CLI cito inbox --ack-on-delivery / --keep-unread Flags & Receipts
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V81-02] `crates/cito-native/src/core/cli.rs`: extend `cito inbox` parser
+      with mutually exclusive boolean flags `--ack-on-delivery` (`ack_on_delivery:
+      true`) and `--keep-unread` (`ack_on_delivery: false`). Reject `=value` syntax
+      (e.g., `--ack-on-delivery=false`, `--keep-unread=true`) and conflicting pairs
+      (`--ack-on-delivery` + `--keep-unread`) with `INVALID_INPUT`.
+
+      - [V81-02] `crates/cito-native/src/core/plugins.rs::reserved_cli_flag`: register
+      `"ack-on-delivery"` and `"keep-unread"` as reserved CLI flags.
+
+      - [V81-02] `crates/cito-native/src/core/cli.rs::command_usage`, `inbox_policy`,
+      policy allowed-keys validation, and `format_receipt`: document `--ack-on-delivery`
+      and `--keep-unread` in `command_usage("inbox")`, recognize `ack_on_delivery`
+      in `inbox_policy(&input)` and allowed keys (`"hub" | "scope" | "about" | "paused"
+      | "ack_on_delivery"`), and include readable `ack_on_delivery` / auto-mark-read
+      state in `format_receipt("inbox", ...)` for `human_inbox_update` records.
+
+      - [V81-02] `crates/cito-native/src/core/cli.rs` tests: add unit tests covering
+      `--ack-on-delivery`, `--keep-unread`, conflict rejection, `=false` rejection,
+      valid combinations with `pause`/`resume`/`--scope`/`--hub`, and rejection when
+      combined with read flags (`--unread`/`--ack`).
+
+
+      Implementation Notes:
+
+      - Keep CLI/plugin helpers strictly plugin-agnostic (never hardcode integration
+      names) and all help/error text in English with vendor-neutral examples.
+
+      - Shared seam contract (`delta s|_boundary = 0`): `cito inbox` emits `human_inbox_update`
+      action payload with boolean field `"ack_on_delivery"` matching `hub.rs::human_inbox_update`,
+      and reads `record["human_ack_on_delivery"].as_bool().unwrap_or(true)` when formatting
+      receipts.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: `crates/cito-native/src/core/cli.rs`, `crates/cito-native/src/core/plugins.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/state.rs`,
+      `crates/cito-native/src/core/daemon/**`, `src/macos/**`, `bin/**`, `plugins/*/bin/**`
+
+      - protected_state: `CITO_VERSION = "0.23.0"`, tag `v0.23.0`
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - `core::cli` unit tests pass with 0 failures/warnings and verify all positive
+      and negative flag parsing/receipt branches.
+
+
+      Recovery:
+
+      - Fix flag parsing, reserved-flag collision, or receipt formatting within `cli.rs`
+      and `plugins.rs`.'
+    verification: CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test -p
+      cito-native --lib core::cli -- --test-threads=1
+    evidence_template: Commands run + exit codes + test counts; summary of cli.rs
+      and plugins.rs changes (--ack-on-delivery, --keep-unread, reserved_cli_flag,
+      command_usage, inbox_policy, format_receipt); unit test names covering valid,
+      conflicting, =value, combined policy, and read-flag rejection cases.
+    refs:
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/plugins.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T18:00:52.373253Z'
+    done_at: '2026-11-29T18:14:54.377528+00:00'
+    evidence: Integrated commit 8b3fb10251ee0dad0dfb9a12433e94bfbdb7f5ca onto main
+      (`cli.rs` + `plugins.rs`). Added `cito inbox --ack-on-delivery` / `--keep-unread`
+      mutually exclusive boolean policy flags, reserved-flag protection in `plugins::reserved_cli_flag`,
+      usage docs, `inbox_policy` recognition, and readable `format_receipt` output.
+      Verified 17 CLI tests + 18 plugin tests passing with 0 warnings in isolated
+      worktree.
+  - id: v81.macos_ui
+    name: V81-02 macOS Settings Channels Auto-Mark-Read Checkbox & UI Oracle Tests
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V81-02] `src/macos/Models.swift`: add `var human_ack_on_delivery: Bool? =
+      nil` to both `Hub` and `HubConfigItem`.
+
+      - [V81-02] `src/macos/SettingsSurface.swift`: expose `SettingsCheckbox` internally
+      within module (`final class SettingsCheckbox`) so `SettingsChannelsTab.swift`
+      can instantiate it without duplicating checkbox primitives.
+
+      - [V81-02] `src/macos/Companion.swift`: track `human_inbox_update` pending target
+      `"ack_on_delivery"` when `action["ack_on_delivery"] != nil` (`let inboxTarget
+      = action["paused"] != nil ? "paused" : (action["ack_on_delivery"] != nil ? "ack_on_delivery"
+      : "scope")`).
+
+      - [V81-02] `src/macos/SettingsChannelsTab.swift`: add `ackOnDelivery: Bool`
+      (`config?.human_ack_on_delivery ?? runtime?.human_ack_on_delivery ?? true`)
+      to `ChannelsPresentation`; extend `updateInbox(paused:scope:ackOnDelivery:hub:revision:)`
+      guarding all three `human_inbox_update` pending targets (`paused`, `scope`,
+      `ack_on_delivery`); keep `inbox_control_bar` strictly preserving its `50 pt`
+      single-row `HeadlessOracle` invariant; add a native `SettingsCheckbox` row (`id
+      = "inbox_ack_on_delivery"`, title `"Mark read when delivered to an external
+      channel"`, tooltip `"Clear unread badges on your Macs once an alert is delivered
+      to an enabled external channel"`, accessibility label matching title, state
+      `.on` when `inbox.ackOnDelivery`, enabled when `inbox.current && !pausePending
+      && !scopePending && !ackPending`, preserving `scroll_required == false` in resting
+      single-channel dark Settings screenshot layout).
+
+      - [V81-01] `src/macos/DirectorySurface.swift`: inspect and verify Activity/Directory
+      surfaces rely cleanly on server `unread_count` / `activity_unread_count` / `item.unread`
+      (no client-side non-human unread recomputation).
+
+      - [V81-02] `crates/cito-native/tests/support/ui/settings_channels.rs` & `crates/cito-native/tests/support/ui/oracle_e2e.rs`:
+      update spacing assertions where `external_channels_heading` sits below `inbox_ack_on_delivery`,
+      and add headless UI oracle tests covering default `.on` state, disabled when
+      stale/pending, CAS `human_inbox_update` emission (`ack_on_delivery: false/true`),
+      and zero overlap/clipping/scroll regression.
+
+
+      Implementation Notes:
+
+      - Keep `src/macos/*.swift` strictly plugin-agnostic (zero hardcoded integration
+      names) and English-only UI/tooltips/accessibility labels.
+
+      - Shared seam contract (`delta s|_boundary = 0`): UI reads optional `human_ack_on_delivery`
+      (`Bool?`, defaulting `true`) from Hub/HubConfigItem snapshots and emits `{"op":"human_inbox_update","hub":hub,"expected_control_revision":revision,"ack_on_delivery":bool}`.
+
+      - Do NOT regenerate `site/assets/screenshots/settings-channels-dark.png` or
+      stage `bin/**` in this step; Wave 2 (`v81.daemon_projection_docs`) owns screenshot
+      capture and 8-binary staging.
+
+
+      Boundary:
+
+      - owner: frontend-engineer
+
+      - scope.allowed_paths: `src/macos/*.swift`, `crates/cito-native/tests/support/ui/*.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/**`, `docs/**`,
+      `site/**`, `bin/**`, `plugins/*/bin/**`
+
+      - protected_state: `inbox_control_bar` 50pt single-row geometry invariant, `scroll_required
+      == false` resting single-channel layout, `CITO_VERSION = "0.23.0"`
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors` compiles cleanly with 0 warnings, and headless
+      UI oracle `support::ui::settings_channels` (and affected `oracle_e2e` assertions)
+      pass with zero geometry/scroll regressions.
+
+
+      Recovery:
+
+      - Fix Swift layout constraints, pending-target guards, or oracle geometry assertions
+      within `src/macos/*.swift` and `tests/support/ui/*.rs`.'
+    verification: swiftc -O -warnings-as-errors -o /tmp/cito-ui-v81-check src/macos/*.swift
+      && rm -f /tmp/cito-ui-v81-check && CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp
+      cargo test -p cito-native --test native support::ui::settings_channels -- --test-threads=1
+    evidence_template: Commands run + exit codes (swiftc -O -warnings-as-errors and
+      settings_channels / oracle_e2e tests); summary of Swift changes across Models/SettingsSurface/Companion/SettingsChannelsTab
+      and DirectorySurface verification; geometry oracle findings (inbox_control_bar
+      50pt, scroll_required==false, zero clipping/overlap); confirmation of plugin-agnostic
+      English-only Swift UI.
+    refs:
+    - src/macos/Models.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/Companion.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/DirectorySurface.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-29T18:00:52.373437Z'
+    done_at: '2026-11-29T18:15:09.852596+00:00'
+    evidence: Integrated commit d444df6dc8507018e8ad0e677dbde038e36670ee onto main
+      (`src/macos/Models.swift`, `SettingsSurface.swift`, `SettingsChannelsTab.swift`,
+      `Companion.swift`, `tests/support/ui/settings_channels.rs`, `oracle_e2e.rs`).
+      Added `inbox_ack_on_delivery` `SettingsCheckbox` below `inbox_control_bar` (preserving
+      50pt single-row invariant and resting `scroll_required == false`), CAS `ack_on_delivery`
+      pending tracking, and verified `DirectorySurface.swift` relies solely on server
+      unread fields. Verified `swiftc -O -warnings-as-errors` (0 warnings) and 200/200
+      native UI oracle tests passing (including dark screenshot layout fixture).
+  - id: v81.daemon_projection_docs
+    name: V81-03 Daemon Projection, End-to-End Tests, Docs, Screenshot & 8-Binary
+      Release Verification
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V81-01] `crates/cito-native/src/core/daemon/projection.rs::activity_dto`:
+      set `row["unread"] = json!(target["harness"] == "human" && row["acknowledged_at_ms"].is_null());`.
+
+      - [V81-02] `crates/cito-native/src/core/daemon/projection.rs::project_human`:
+      emit `"human_ack_on_delivery": null` when `record` is `None`, else `record["human_ack_on_delivery"].as_bool().unwrap_or(true)`.
+
+      - [V81-01/V81-02] `crates/cito-native/src/core/daemon/tests.rs` & `crates/cito-native/tests/support/daemon/*.rs`:
+      align `activity_pair` with Human-only unread invariants and add discriminating
+      integration tests covering: (a) Agent-to-Agent unacked rows render `unread ==
+      false` in `All Activity` and `unread_count == 0`, while `Mark All Read` in `All
+      Activity` leaves agent `STORED_PASSIVE` signals unacked; (b) `project_human`
+      emits `human_ack_on_delivery` (`true` default / `false` updated / `null` when
+      absent); (c) end-to-end Hub `delivery_result` (`primary` and `outbound_only`)
+      auto-acknowledges and propagates `acknowledged_at_ms` into `LocalState` via
+      `receiver`, while `ack_on_delivery == false` or failed deliveries keep Mac unread
+      intact; (d) CLI `--ack-on-delivery` / `--keep-unread` end-to-end through `/control`
+      -> `human_inbox_update`.
+
+      - [V81-03] `docs/DESIGN.md` (§3.5 / §5.2), `site/docs/architecture.html`, `site/docs/guide.html`:
+      document Human-only unread isolation and `human_ack_on_delivery` (`--ack-on-delivery`
+      / `--keep-unread`), and tighten the `site/docs/guide.html` `Message formatting`
+      paragraph to 1–2 concise user-facing sentences while keeping `MessageEntity`/`MultipartStore`
+      protocol details in `docs/DESIGN.md` §4.3. English-only, vendor-neutral examples
+      (`personal`, `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`).
+
+      - [V81-03] Regenerate `site/assets/screenshots/settings-channels-dark.png` using
+      `generate_site_screenshots` (`CITO_UPDATE_SCREENSHOTS=1`), confirm Retina dimensions,
+      and visually inspect the rendered PNG via `read`.
+
+      - [V81-03] Build, strip, and sign all 8 Darwin `arm64` binaries (`bin/**`, `plugins/*/bin/**`)
+      with `RUSTFLAGS` `--remap-path-prefix` (`$HOME=/home/builder`, `$HOME/.cargo/registry=/cargo-registry`,
+      `$PWD=.`), verify `0-0-0-0-0` path/identity leaks, zero `__DWARF`, strict `codesign`,
+      `cito --version` == `0.23.0`, and run the complete sequential workspace verification
+      suite.
+
+
+      Implementation Notes:
+
+      - Run heavy Cargo build/test commands sequentially (never parallel Cargo runs
+      in one worktree) with `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp`.
+
+      - Keep core strictly plugin-agnostic and preserve zero SQLite schema DDL (`PRAGMA
+      user_version = 7`) and `CITO_VERSION == "0.23.0"` / tag `v0.23.0`.
+
+      - Reconcile any cross-step `[DEFER_TO_CONSOLIDATE]` seam adjustments if needed
+      within `allowed_paths`.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: `crates/cito-native/src/core/daemon/projection.rs`, `crates/cito-native/src/core/daemon/tests.rs`,
+      `crates/cito-native/tests/support/daemon/*.rs`, `docs/DESIGN.md`, `site/docs/architecture.html`,
+      `site/docs/guide.html`, `site/assets/screenshots/settings-channels-dark.png`,
+      `bin/**`, `plugins/*/bin/**`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/state.rs`,
+      `crates/cito-native/src/core/state/activity.rs`, `src/macos/**`
+
+      - protected_state: `CITO_VERSION = "0.23.0"`, tag `v0.23.0`, SQLite schemas
+      (`user_version = 7`)
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - All projection/end-to-end daemon tests pass, docs/guide updates are concise
+      and accurate, regenerated `settings-channels-dark.png` visually inspected with
+      Retina dimensions, all 8 binaries pass `0-0-0-0-0` / zero `__DWARF` / strict
+      `codesign` / `0.23.0`, and full sequential workspace verification suite passes
+      with 0 failures/warnings.
+
+
+      Recovery:
+
+      - Fix projection/test/doc issues in `allowed_paths`; if a Wave 1 contract bug
+      surfaces in a blocked file, stop and report the minimal counterexample to the
+      orchestrator for bounded repair.'
+    verification: CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env CITO_UPDATE_SCREENSHOTS=1
+      CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test -p cito-native
+      --test native support::ui::oracle_e2e::generate_site_screenshots -- --exact
+      --nocapture && cargo fmt --all -- --check && CARGO_BUILD_JOBS=3 TMPDIR=/tmp
+      cargo clippy --workspace --all-targets --offline -- -D warnings && swiftc -O
+      -warnings-as-errors -o /tmp/cito-ui-v81-check src/macos/*.swift && rm -f /tmp/cito-ui-v81-check
+      && CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test -p cito-native
+      --lib -- --test-threads=1 && CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp
+      cargo test --workspace --bins -- --test-threads=1 && CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2
+      TMPDIR=/tmp cargo test -p cito-native --test native -- --test-threads=1 && node
+      --test tests/site-clipboard.mjs && node --test plugins/pi/tests/pi-bridge.mjs
+      && PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" python3 packaging/release.py
+      check && python3 -m unittest discover -s packaging
+    evidence_template: Commands run + exit codes + exact test counts for every sequential
+      suite (fmt, clippy, swiftc, --lib, 7 --bins, --test native, site-clipboard.mjs,
+      pi-bridge.mjs, packaging/release.py check, packaging unittest); screenshot dimensions
+      and visual inspection summary of site/assets/screenshots/settings-channels-dark.png;
+      8-binary strip/sign/0-0-0-0-0/zero-__DWARF/version verification receipts.
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - docs/DESIGN.md
+    - site/docs/architecture.html
+    - site/docs/guide.html
+    - site/assets/screenshots/settings-channels-dark.png
+    depends_on:
+    - v81.unread_isolation
+    - v81.hub_ack_on_delivery
+    - v81.cli_flags
+    - v81.macos_ui
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T18:15:17.543078Z'
+    done_at: '2026-11-29T18:40:02.785807+00:00'
+    evidence: Integrated commit 1482afec onto main (`projection.rs`, `daemon/tests.rs`,
+      `tests/hub/cases.rs`, `tests/support/daemon/{human_and_channels,mcp_and_inbox}.rs`,
+      `docs/DESIGN.md`, `site/docs/{architecture,guide}.html`, `site/assets/screenshots/settings-channels-dark.png`,
+      and 8 stripped/signed Darwin arm64 binaries). Verified clippy -D warnings, swiftc
+      -O -warnings-as-errors, 410/410 native integration, 68/68 across 7 binary targets,
+      site-clipboard.mjs, pi-bridge.mjs, release.py check, 35/35 Python packaging,
+      and 0-0-0-0-0 / zero-__DWARF / strict-codesign / cito v0.23.0. Three remaining
+      pre-gate items identified (`hub.rs:2359` & `state_tests.rs:881` rustfmt, `daemon/event_tests.rs:896`
+      fixture update from 'fixture' to 'human', and enabling `human_state_status =
+      "current"` in `generate_site_screenshots` so the `settings-channels-dark.png`
+      checkbox renders enabled) queued before `v81.gate_final`.
+  - id: v81.gate_final
+    name: V81 Final Phase Gate (FULL Audit)
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - [PHASE_GATE FULL] Independent read-only audit of `f4d2b5b0d575ac6d71e20d9b97a851ecbd658681..HEAD`\
+      \ verifying complete closure of Phase `v81`:\n  1. `V81-01` Human-only unread\
+      \ isolation across `state.rs::activity_counts`, `state/activity.rs` (`visit_activity`,\
+      \ `query_activity`, `acknowledge_activity`, `clear_activity_history`), `daemon/projection.rs::activity_dto`,\
+      \ `DirectorySurface.swift`, and discriminating Agent-to-Agent tests (preserving\
+      \ per-agent `unread_count` and `wake_retries`).\n  2. `V81-02` (evaluated under\
+      \ Cito Architect's `PIVOT_PI_DOWN` + `SCOPE_BOUNDARY_CLOSE` ruling `sig_9ff56aeb56ca4475bdd2ff568a4aedcf`):\
+      \ `human_ack_on_delivery` default-`true` setting in `hub_kv` Human JSON, CAS\
+      \ `human_inbox_update`, point-in-time delivery-settlement evaluation strictly\
+      \ at `delivery_result` and active `fence_in_flight` transitions (`ensure_process`,\
+      \ `save_channel_service`, `replace_destination`) with transactional `settle_fanout_acks`\
+      \ + post-commit `publish_post_commit` (`emit`/`send_ack_frames`, both `primary`\
+      \ and `outbound_only`), verifying the retroactive config-time scan in `human_channels_configure`\
+      \ is removed so label/config/clear/disable/unpair edits or toggling `ack_on_delivery`\
+      \ `false -> true` never retroactively sweep older opted-out signals or partially-delivered\
+      \ retrying channels (`hub/regression_tests.rs` proves both non-retroactive multi-principal\
+      \ safety and active `in_flight` exit/replace settlement), plus CLI `--ack-on-delivery`/`--keep-unread`\
+      \ flags + receipts, daemon `project_human`, and macOS `SettingsChannelsTab.swift`\
+      \ `inbox_ack_on_delivery` checkbox (`inbox_control_bar` 50pt invariant, `scroll_required\
+      \ == false`).\n  3. `V81-03` `docs/DESIGN.md` (§3.5 \"Mark Read on External\
+      \ Delivery\" explicitly documenting point-in-time settlement & `SCOPE_BOUNDARY_CLOSE`,\
+      \ plus §5.2 / §4.3), `site/docs/architecture.html`, tightened `site/docs/guide.html`\
+      \ `Message formatting` paragraph, and visually inspected Retina `site/assets/screenshots/settings-channels-dark.png`.\n\
+      \  4. Non-negotiable guardrails: zero integration names hardcoded in `crates/cito-native/src/core/`\
+      \ or `src/macos/*.swift`; zero SQLite schema DDL (`state.sqlite` `PRAGMA user_version\
+      \ = 7` and `hub.sqlite` unchanged); `CITO_VERSION == \"0.23.0\"` and tag `v0.23.0`\
+      \ (`61ce9b98` / `d4da4dff`) preserved; English-only UI/docs/comments with vendor-neutral\
+      \ examples; all 8 stripped/signed Darwin `arm64` binaries verified (`0-0-0-0-0`,\
+      \ zero `__DWARF`, strict `codesign`); and full sequential workspace verification\
+      \ receipts confirmed.\n\nImplementation Notes:\n- Strictly read-only (`no_repo_change`):\
+      \ inspect `git diff f4d2b5b0d575ac6d71e20d9b97a851ecbd658681..HEAD`, source\
+      \ files, screenshot via `read`, binary inspection commands, and Wave 1/Wave\
+      \ 2/`v81.pivot_pi_down` verification receipts; re-run targeted spot-checks only\
+      \ if evidence is stale or ambiguous.\n\nBoundary:\n- owner: gate-reviewer\n\
+      - scope.allowed_paths: [] (read-only inspection)\n- scope.blocked_paths: `plan.yaml`,\
+      \ `**`\n- protected_state: entire repository working tree and git history (read-only)\n\
+      - rollback: none required (no mutations)\n\nAdmit:\n- Explicit `PASS` or `FAIL`\
+      \ verdict with file:line citations for every audited invariant, guardrail check,\
+      \ screenshot inspection, and binary/test receipt.\n\nRecovery:\n- On `FAIL`,\
+      \ report exact root-cause findings with file:line evidence without modifying\
+      \ files so the orchestrator can dispatch bounded repair steps."
+    verification: git diff --stat f4d2b5b0d575ac6d71e20d9b97a851ecbd658681..HEAD &&
+      git tag -v v0.23.0 2>/dev/null || git rev-parse v0.23.0^{commit}
+    evidence_template: PHASE_GATE FULL verdict (PASS/FAIL) across f4d2b5b0d575ac6d71e20d9b97a851ecbd658681..HEAD
+      with evidence for V81-01, V81-02, V81-03, plugin-agnostic guardrail check, zero
+      SQLite DDL check, CITO_VERSION 0.23.0 & tag v0.23.0 check, 8-binary 0-0-0-0-0/zero-__DWARF/codesign
+      check, screenshot inspection, and full workspace verification receipts.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/SettingsChannelsTab.swift
+    - docs/DESIGN.md
+    - site/docs/guide.html
+    - site/assets/screenshots/settings-channels-dark.png
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    depends_on:
+    - v81.pivot_pi_down
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-11-29T20:11:18.993605Z'
+    done_at: '2026-11-29T20:23:46.545693+00:00'
+    evidence: 'Validated gate.report.v2 verdict PASS (Round 3 DELTA on git:a2668f0676b686addff32ad0e5b3572684ba9986,
+      review_report_validator.py --kind gate --binding exit 0, evidence_disposition=POSITIVE_GATE_EVIDENCE,
+      errors=[]). All Phase v81 obligations (V81-01 Human-only unread isolation &
+      agent queue protection, V81-02 human_ack_on_delivery default-ON toggle + point-in-time
+      delivery_result & active in_flight fence settlement under Cito Architect PIVOT_PI_DOWN
+      + SCOPE_BOUNDARY_CLOSE ruling sig_9ff56aeb, CLI --ack-on-delivery/--keep-unread,
+      macOS SettingsChannelsTab checkbox preserving 50pt inbox_control_bar & scroll_required=false,
+      and V81-03 docs/guide/screenshot refresh) independently PROVEN with 0 blocking
+      defects. Guardrails verified: zero hardcoded integration names in core/Swift,
+      zero SQLite schema DDL (state.sqlite user_version=7, hub.sqlite schema untouched),
+      English-only UI/docs with neutral examples, CITO_VERSION=0.23.0 and tag v0.23.0
+      untouched (61ce9b98/d4da4dff), 8 clean stripped/signed Darwin arm64 binaries
+      (0-0-0-0-0, zero __DWARF), regenerated 1040x920 settings-channels-dark.png visually
+      verified, and full sequential checks green (cargo fmt --check, offline clippy
+      -D warnings, swiftc -O -warnings-as-errors, 517/517 lib, 68/68 across 7 bins,
+      410/410 native integration, site-clipboard.mjs 1/1, pi-bridge.mjs 1/1, release.py
+      check, 35/35 Python packaging). Temporary /tmp/cito-v81-* artifacts cleaned.'
+  - id: v81.fmt_and_screenshot_polish
+    name: V81 Pre-Gate Formatting, Event Test Fixture & Screenshot Polish
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [FMT] Run `cargo fmt` on `crates/cito-native/src/core/hub.rs` (`~2359`) and
+      `crates/cito-native/src/core/state_tests.rs` (`~881`) (formatting-only; zero
+      semantic edits).
+
+      - [TEST] `crates/cito-native/src/core/daemon/event_tests.rs:896` (`closed_ui_emits_light_status_without_activity_history_or_inventory`):
+      update the Human-unread test fixture target harness from `''fixture''` to `''human''`.
+
+      - [SCREENSHOT] `crates/cito-native/tests/support/ui/oracle_e2e.rs::generate_site_screenshots`
+      (`~3675`): set `cfg["hubs"][0]["human_state_status"] = json!("current")` and
+      `frame["hubs"][0]["human_state_status"] = json!("current")` so `Pause` and `Mark
+      read when delivered to an external channel` render enabled (active white text
+      + bright blue checkbox) in `site/assets/screenshots/settings-channels-dark.png`;
+      regenerate ONLY `site/assets/screenshots/settings-channels-dark.png` via `CITO_UPDATE_SCREENSHOTS=1`
+      (restoring any non-`settings-channels-dark.png` PNGs) and inspect it visually
+      via `read`.
+
+      - [VERIFY] Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+      --offline -- -D warnings`, `cargo test --workspace --lib -- --test-threads=1`,
+      `cargo test -p cito-native --test native support::ui::oracle_e2e -- --test-threads=1`,
+      `env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs`,
+      and verify release binaries (`RUSTFLAGS` `--remap-path-prefix`, `0-0-0-0-0`,
+      zero `__DWARF`, strict `codesign`, `cito --version` == `0.23.0`) if any non-test
+      code changed (or re-verify exact SHA-256 parity).
+
+
+      Implementation Notes:
+
+      - Run Cargo commands sequentially (`CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp`)
+      so incremental `target/` is preserved without lock contention.
+
+      - Because `hub.rs` receives formatting-only edits, confirm whether release binaries
+      remain bit-for-bit identical or rebuild/re-verify all 8 Darwin `arm64` binaries
+      (`bin/**`, `plugins/*/bin/**`) if rebuilt.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/state_tests.rs`,
+      `crates/cito-native/src/core/daemon/event_tests.rs`, `crates/cito-native/tests/support/ui/oracle_e2e.rs`,
+      `site/assets/screenshots/settings-channels-dark.png`, `bin/**`, `plugins/*/bin/**`
+
+      - scope.blocked_paths: `plan.yaml`, `src/macos/**`, `docs/**`, `site/docs/**`
+
+      - protected_state: `CITO_VERSION = "0.23.0"`, tag `v0.23.0`, SQLite schemas
+      (`user_version = 7`), all non-`settings-channels-dark.png` screenshots
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - `cargo fmt --all -- --check`, `clippy -D warnings`, `--workspace --lib`, `support::ui::oracle_e2e`,
+      and `site-clipboard.mjs` all pass with 0 failures/warnings; `settings-channels-dark.png`
+      visually confirmed via `read` with enabled white text + bright blue checkbox
+      and zero unintended PNG diffs; release binary verification/SHA-256 parity recorded.
+
+
+      Recovery:
+
+      - Fix formatting, test fixture, or screenshot oracle issues strictly within
+      `allowed_paths`; if a non-test regression surfaces in a blocked file, stop and
+      report the minimal counterexample to the orchestrator.'
+    verification: cargo fmt --all -- --check && CARGO_BUILD_JOBS=3 TMPDIR=/tmp cargo
+      clippy --workspace --all-targets --offline -- -D warnings && CARGO_BUILD_JOBS=3
+      RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test --workspace --lib -- --test-threads=1
+      && CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test -p cito-native
+      --test native support::ui::oracle_e2e -- --test-threads=1 && env -u NODE_OPTIONS
+      node --test crates/cito-native/tests/support/site-clipboard.mjs
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - site/assets/screenshots/settings-channels-dark.png
+    depends_on:
+    - v81.daemon_projection_docs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T18:41:48.772924Z'
+    done_at: '2026-11-29T18:53:27.104771+00:00'
+    evidence: Integrated commit 27ccecae5f5316c4eeb944cf407e549b91bcf43e onto main
+      (`hub.rs` & `state_tests.rs` rustfmt-only, `daemon/event_tests.rs:896` 'human'
+      fixture alignment, `tests/support/ui/oracle_e2e.rs` `generate_site_screenshots`
+      `human_state_status="current"` + refreshed 1040x920 `site/assets/screenshots/settings-channels-dark.png`
+      visually inspected with enabled Pause and checked cobalt checkbox, `scroll_required
+      == false`, and re-staged 8 stripped/signed Darwin arm64 binaries). Verified
+      `cargo fmt --all -- --check` exit 0, offline `clippy -D warnings` exit 0, `cargo
+      test --workspace --lib` 514/514 passed (0 failed, 4 ignored), `ui::oracle_e2e`
+      35/35 passed, `generate_site_screenshots` 1/1 passed, `site-clipboard.mjs` 1/1
+      passed, and 8 binaries verified (0-0-0-0-0 leaks, zero `__DWARF`, strict `codesign`,
+      `cito v0.23.0`).
+  - id: v81.fanout_fence_fix
+    name: V81-F01 Hub Fanout Fence Settlement & Post-Commit Ack Consolidation
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [V81-F01] `crates/cito-native/src/core/hub.rs`: extract shared `settle_fanout_acks(c,
+      id, candidates, &mut events, &mut ack_frames)` (deduplicating `(human_id, signal_id)`)
+      and post-commit `publish_post_commit(events, ack_frames)`.
+
+      - [V81-F01] `crates/cito-native/src/core/hub.rs`: return fenced `(principal_id,
+      signal_id)` pairs from `fence_in_flight` before updating `status = ''effect_unknown''`;
+      propagate via `ensure_process` (`1469`), `save_channel_service` (`3304`: `human_channels_configure`,
+      `human_channel_pair_start`, `apply_env_services`), `replace_destination` (`3403`:
+      `human_channels_configure`, `redeem`), plus unacked `delivered` signals affected
+      when `human_channels_configure` disables/unpairs/clears a sibling channel (`edit_user
+      || hub_saved || reset_hub || reset_user`).
+
+      - [V81-F01] `crates/cito-native/src/core/hub.rs`: keep `delivery_result`''s
+      late-result `''in_flight''` fence (`2280`), commit `ack(...)` + `ack_frames(...)`
+      in-tx, and publish `events` (`cito.ack.<human_id>`) + `send_ack_frames` post-commit.
+
+      - [TEST] `crates/cito-native/src/core/hub/regression_tests.rs`: test BOTH last-channel
+      fence paths (`ensure_process` crash/exit recovery AND `replace_destination`
+      ready-to-ready change via `human_channels_configure`) with 2 ready, enabled,
+      cursor-eligible channels: prior delivery + policy ON commits `acked_at_ms` &
+      emits 1 post-commit `node_ack` + `on_acked`; no delivery or `ack_on_delivery
+      == false` leaves `acked_at_ms IS NULL` & 0 ACKs; post-fence late `delivery_result`
+      remains rejected/ignored.
+
+      - [BUILD] Rebuild/strip/sign all 8 Darwin `arm64` binaries (`--remap-path-prefix`,
+      `0-0-0-0-0`, 0 `__DWARF`, strict `codesign`, `cito --version` == `0.23.0`);
+      keep 0 SQLite DDL & 0 hardcoded integration names in `hub.rs`.
+
+
+      Implementation Notes:
+
+      - Affected sites in `crates/cito-native/src/core/hub.rs`: `1468-1475`, `2280`,
+      `2323-2342`, `3303-3311`, `3387-3409`, `3485-3506`.
+
+      - Run Cargo commands sequentially (`CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp`)
+      so incremental `target/` is preserved without lock contention.
+
+      - Ensure `delivery_result` and every fence/channel-mutation caller share `settle_fanout_acks`
+      + `publish_post_commit` with zero duplicate transaction or post-commit ack emission
+      code.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/hub/regression_tests.rs`,
+      `bin/**`, `plugins/*/bin/**`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/state.rs`,
+      `crates/cito-native/src/core/state/**`, `crates/cito-native/src/core/daemon/**`,
+      `crates/cito-native/src/core/cli.rs`, `src/macos/**`, `docs/**`, `site/**`
+
+      - protected_state: `CITO_VERSION = "0.23.0"`, tag `v0.23.0`, SQLite schemas
+      (`state.sqlite` `PRAGMA user_version = 7` and `hub.sqlite` unchanged)
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - `cargo fmt --all -- --check`, offline `clippy -D warnings`, `--workspace --lib`,
+      and `--test hub` pass (0 failures/warnings); `hub/regression_tests.rs` proves
+      both last-channel fence paths (`ensure_process` + `replace_destination`), negative
+      paths (no prior delivery / `ack_on_delivery == false`), and post-fence late
+      `delivery_result` rejection; all 8 Darwin `arm64` binaries pass strip/leak/`__DWARF`/`codesign`/`cito
+      --version == 0.23.0`; `hub.rs` has zero SQLite schema DDL and zero hardcoded
+      integration names.
+
+
+      Recovery:
+
+      - Keep all edits within `allowed_paths`; if a required fix reaches a blocked
+      file or changes external schema/wire contracts, stop and report the minimal
+      counterexample to the orchestrator.'
+    verification: cargo fmt --all -- --check && CARGO_BUILD_JOBS=3 TMPDIR=/tmp cargo
+      clippy --workspace --all-targets --offline -- -D warnings && CARGO_BUILD_JOBS=3
+      RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test --workspace --lib -- --test-threads=1
+      && CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp cargo test -p cito-native
+      --test hub -- --test-threads=1
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    depends_on:
+    - v81.fmt_and_screenshot_polish
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T19:10:24.302376Z'
+    done_at: '2026-11-29T19:24:24.063333+00:00'
+    evidence: Integrated commit c0ebb870606a42b1b15e45036daf2389820cf72b onto main
+      (`crates/cito-native/src/core/hub.rs`, `hub/regression_tests.rs`, and 8 stripped/signed
+      Darwin arm64 binaries). Unified fanout settlement into shared `settle_fanout_acks`
+      + `publish_post_commit` across `delivery_result`, `ensure_process`, `human_channels_configure`
+      (`save_channel_service`, `replace_destination`, and disable/unpair/clear), `human_channel_pair_start`,
+      `redeem`, and `apply_env_services`, returning fenced `(principal_id, signal_id)`
+      candidates from `fence_in_flight`. Verified `cargo fmt --all -- --check`, offline
+      `clippy -D warnings`, `--lib` 516/516 passed (4 ignored, 0 failed), `support::daemon::human_and_channels`
+      15/15 passed, and all 8 binaries verified (`0-0-0-0-0`, zero `__DWARF`, strict
+      `codesign`, `cito v0.23.0`). Worktree and temp branch removed cleanly.
+  - id: v81.pivot_pi_down
+    name: 'V81-02 Pivot Pi-Down: Delete Retroactive Config-Time Auto-Ack Scan & Align
+      Tests/Docs'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [PIVOT_PI_DOWN] `crates/cito-native/src/core/hub.rs::human_channels_configure`
+      (`1801-1815`): delete the secondary retroactive config-time historical scan
+      (`if edit_user || hub_saved || reset_hub || reset_user { ... SELECT s.signal_id
+      FROM hub_signals ... }`) completely. Preserve `fence_in_flight` settlement (`ensure_process`
+      crash/exit recovery, `save_channel_service` service-identity replacement, `replace_destination`
+      destination replacement) and `delivery_result` point-in-time settlement (`V81-F01`
+      remains closed).
+
+      - [TEST] `crates/cito-native/src/core/hub/regression_tests.rs`: replace `auto_ack_settles_when_pending_channel_leaves_fanout`
+      with discriminating regression tests verifying `PIVOT_PI_DOWN` + `SCOPE_BOUNDARY_CLOSE`:
+      (a) saving a label/config (`edit_user`), toggling `ack_on_delivery` `false ->
+      true`, disabling (`enabled: false`), unpairing (`reset_user: true`), or clearing
+      shared credentials (`reset_hub: true`) never retroactively acknowledges earlier
+      signals delivered while `ack_on_delivery == false` or partially-delivered multi-channel
+      signals whose second channel was `failed` (retryable) before being cleared (symmetric
+      across multiple principals: both Alice and Bob stay unacked safely until manual
+      read); (b) preserve `auto_ack_settles_after_process_exit_or_destination_replacement`
+      (`exit` and `replace` on an active `in_flight` second channel still settle cleanly).
+
+      - [DOCS] `docs/DESIGN.md` (§3.5 "Mark Read on External Delivery", ~line 138):
+      clarify explicitly that `human_ack_on_delivery` evaluates strictly at delivery
+      settlement (`delivery_result` and active `in_flight` fence recovery); saving
+      labels, editing/disabling/unpairing/clearing channels on unready or retrying
+      deliveries, or toggling `ack_on_delivery` back ON never retroactively sweeps
+      prior unread signals (`SCOPE_BOUNDARY_CLOSE`: partially-delivered multi-channel
+      alerts where a broken/retrying second channel is torn down before settling stay
+      unread until manual acknowledgment).
+
+      - [BUILD] Run `cargo fmt --all -- --check`, offline `clippy -D warnings`, `cargo
+      test --workspace --lib -- --test-threads=1`, `cargo test -p cito-native --test
+      native -- --test-threads=1` (`PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH"`),
+      and rebuild/strip/sign all 8 Darwin `arm64` binaries (`RUSTFLAGS` `--remap-path-prefix`,
+      `0-0-0-0-0`, zero `__DWARF`, strict `codesign`, `cito --version` == `cito v0.23.0`).
+
+
+      Implementation Notes:
+
+      - Authoritative ruling: Cito Architect `PIVOT_PI_DOWN` + `SCOPE_BOUNDARY_CLOSE`
+      (`sig_9ff56aeb56ca4475bdd2ff568a4aedcf`).
+
+      - Keep `settle_fanout_acks` and `publish_post_commit` intact for `delivery_result`
+      and active `fence_in_flight` callers (`ensure_process`, `save_channel_service`,
+      `replace_destination`), zero SQLite DDL, zero hardcoded integration names, and
+      English-only docs with vendor-neutral examples (`alice`, `bob`).
+
+      - Run Cargo commands sequentially (`CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2 TMPDIR=/tmp`)
+      so incremental `target/` is preserved without lock contention.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/hub/regression_tests.rs`,
+      `docs/DESIGN.md`, `bin/**`, `plugins/*/bin/**`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/state.rs`,
+      `crates/cito-native/src/core/state/**`, `crates/cito-native/src/core/daemon/**`,
+      `crates/cito-native/src/core/cli.rs`, `src/macos/**`, `site/**`
+
+      - protected_state: `CITO_VERSION = "0.23.0"`, tag `v0.23.0`, SQLite schemas
+      (`state.sqlite` `PRAGMA user_version = 7` and `hub.sqlite` unchanged)
+
+      - rollback: revert worktree commit cleanly
+
+
+      Admit:
+
+      - `cargo fmt --all -- --check`, offline `clippy -D warnings`, `cargo test --workspace
+      --lib -- --test-threads=1`, and `cargo test -p cito-native --test native --
+      --test-threads=1` pass with 0 failures/warnings; `hub.rs:1801-1815` retroactive
+      config-time scan is deleted while `fence_in_flight` + `delivery_result` settlement
+      remain intact; `hub/regression_tests.rs` proves no retroactive ack across `edit_user`,
+      `ack_on_delivery` `false -> true`, `enabled: false`, `reset_user: true`, and
+      `reset_hub: true` (including symmetric Alice/Bob multi-principal check and retryable
+      `failed` second channel) while preserving `auto_ack_settles_after_process_exit_or_destination_replacement`;
+      `docs/DESIGN.md` §3.5 documents the point-in-time delivery-settlement + `SCOPE_BOUNDARY_CLOSE`
+      contract; all 8 Darwin `arm64` binaries pass strip/leak/`__DWARF`/`codesign`/`cito
+      --version` == `cito v0.23.0`.
+
+
+      Recovery:
+
+      - Keep all edits strictly within `allowed_paths`; if a required fix reaches
+      a blocked file or contradicts the Architect ruling, stop and report the minimal
+      counterexample to the orchestrator.'
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --offline -- -D warnings && cargo test --workspace --lib -- --test-threads=1
+      && PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" cargo test -p cito-native
+      --test native -- --test-threads=1 && ./bin/cito --version
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v81.fanout_fence_fix
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T19:53:24.414598Z'
+    done_at: '2026-11-29T20:11:13.408014+00:00'
+    evidence: Integrated commit a62bf450f2c29104e7bd41e49738f405de30e544 onto main
+      (`crates/cito-native/src/core/hub.rs` 14 deletions / 0 additions, `hub/regression_tests.rs`,
+      `docs/DESIGN.md`, and 8 stripped/signed Darwin arm64 binaries). Removed retroactive
+      config-time historical scan in `human_channels_configure` per `Cito Architect`
+      `PIVOT_PI_DOWN` + `SCOPE_BOUNDARY_CLOSE` ruling (`sig_9ff56aeb`), preserving
+      `delivery_result` and active `fence_in_flight` (`exit`/`replace`) settlement.
+      Verified `cargo fmt --all -- --check`, offline `clippy -D warnings`, `--lib`
+      517/517 passed (4 ignored, 0 failed; new opt-out & retrying-fanout Alice/Bob
+      regressions failed pre-fix and passed post-fix), `native` integration 410/410
+      passed (1 ignored, 0 failed), and all 8 binaries verified (strict `codesign`,
+      zero `__DWARF`, zero leaks, `cito v0.23.0`). Worktree and temp branch removed
+      cleanly.

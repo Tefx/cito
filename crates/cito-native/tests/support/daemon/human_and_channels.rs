@@ -998,6 +998,120 @@ server.serve_forever()
 }
 
 #[test]
+fn external_delivery_settlement_marks_the_mac_read_only_when_enabled_and_successful() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    let channel = install_builtin_override(
+        &f,
+        "channel",
+        json!({"id":"channel","kind":"human-channel","scope":"hub","displayName":"Fixture Channel",
+        "supportsOutboundOnly":true,"command":["python3","./channel.py"],"fields":[
+            {"key":"credential","scope":"hub","type":"secret","required":true},
+            {"key":"address","scope":"user","type":"string","required":true}]}),
+    );
+    // Hold the terminal plugin response until the receiver has stored the unread signal.
+    script(
+        &channel.join("channel.py"),
+        r#"import json, pathlib, sys, time
+mode = None
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame['op'] == 'configure':
+        mode = frame['inbound_mode']
+    elif frame['op'] == 'shutdown':
+        break
+    elif frame['op'] == 'deliver':
+        sid = frame['signal']['signal_id']
+        outcome = pathlib.Path(sid + '.outcome')
+        deadline = time.monotonic() + 8
+        while not outcome.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        ok = outcome.read_text() == mode
+        print(json.dumps({'op': 'delivered', 'delivery_id': frame['delivery_id'],
+                          'ok': ok, 'retryable': False, 'external_msg_id': sid}), flush=True)
+"#,
+    );
+    f.daemon(&[]);
+    enroll(&f, meta.clone());
+    enroll(&f, human());
+    assert_eq!(f.snapshot()["hubs"][0]["human_ack_on_delivery"], true);
+    f.action_ok(json!({"op":"channel_save","channel_id":"channel","enabled":true,"values":{"credential":"test-only","address":"room"}}));
+    let hub = f.db("hub.sqlite");
+    let local = f.db("state.sqlite");
+    for (mode, enabled, outcome, read) in [
+        ("primary", true, "delivered", true),
+        ("outbound_only", true, "delivered", true),
+        ("outbound_only", true, "failed_permanent", false),
+        ("outbound_only", false, "delivered", false),
+    ] {
+        if mode == "outbound_only" && read {
+            f.action_ok(
+                json!({"op":"save_hub_service","channel_id":"channel","inbound_mode":mode}),
+            );
+        }
+        if !enabled {
+            f.action_ok(json!({"op":"human_inbox_update","ack_on_delivery":false}));
+        }
+        let sent = f.tool(
+            "cito_send",
+            json!({"to":"@self","message":format!("{mode}: {enabled}, {outcome}")}),
+            meta.clone(),
+        );
+        let id = sent["signal_id"]
+            .as_str()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap();
+        let ids = [json!(id)];
+        let local_signal = || {
+            local
+                .query(
+                    "SELECT acknowledged_at_ms FROM local_signals WHERE signal_id=?",
+                    &ids,
+                )
+                .unwrap()
+        };
+        wait(|| {
+            local_signal()
+                .first()
+                .is_some_and(|row| row["acknowledged_at_ms"].is_null())
+        });
+        let unread = f.snapshot()["unread_count"].as_u64().unwrap();
+        assert!(unread > 0);
+        let release = channel.join(format!("{id}.outcome"));
+        let pending = release.with_extension("tmp");
+        fs::write(&pending, if outcome == "delivered" { mode } else { "fail" }).unwrap();
+        fs::rename(pending, release).unwrap();
+        wait(|| {
+            hub.query(
+                "SELECT status FROM hub_channel_deliveries WHERE signal_id=?",
+                &ids,
+            )
+            .unwrap()
+            .first()
+            .is_some_and(|row| row["status"] == outcome)
+        });
+        let hub_ack = &hub
+            .query(
+                "SELECT acked_at_ms FROM hub_signals WHERE signal_id=?",
+                &ids,
+            )
+            .unwrap()[0]["acked_at_ms"];
+        if read {
+            assert!(hub_ack.as_i64().is_some_and(|ms| ms > 0));
+            wait(|| local_signal()[0]["acknowledged_at_ms"] == *hub_ack);
+            assert_eq!(f.snapshot()["unread_count"], unread - 1);
+        } else {
+            assert!(hub_ack.is_null());
+            assert!(local_signal()[0]["acknowledged_at_ms"].is_null());
+            assert_eq!(f.snapshot()["unread_count"], unread);
+        }
+    }
+}
+
+#[test]
 fn human_desktop_replies_commit_publication_and_ack_atomically_then_reconcile_local_state() {
     let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"work":{"url":"local://"}},"defaultHub":"work"}));
@@ -1009,6 +1123,7 @@ fn human_desktop_replies_commit_publication_and_ack_atomically_then_reconcile_lo
     );
     f.recording_daemon();
     let target = enroll(&f, meta.clone());
+    f.action_ok(json!({"op":"human_inbox_update","hub":"work","ack_on_delivery":false}));
     f.action_ok(json!({"op":"channel_save","hub":"work","channel_id":"channel","enabled":true,"values":{"credential":"test-only","address":"reply-test"}}));
     let hub = f.db("hub.sqlite");
     let channel_frames = || -> Vec<Value> {

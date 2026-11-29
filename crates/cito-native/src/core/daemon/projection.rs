@@ -553,7 +553,8 @@ impl DaemonService {
                     .ok()
                     .flatten()
                     .unwrap_or(Value::Null);
-                row["unread"] = json!(row["acknowledged_at_ms"].is_null());
+                let for_me = target["harness"] == "human";
+                row["unread"] = json!(for_me && row["acknowledged_at_ms"].is_null());
                 row["target_harness"] = json!(string(&target, "harness"));
                 row["target_title"] = json!(string(&target, "title"));
                 row["target_scoped_id"] = json!(self.scoped(hub, string(&target, "public_id")));
@@ -605,7 +606,6 @@ impl DaemonService {
                 if let Some(preview) = preview {
                     row["message"] = json!(preview);
                 }
-                let for_me = target["harness"] == "human";
                 let sender_id = raw_id.and_then(|id| canonical_node_id(id).ok());
                 let can_reply = for_me
                     && self.slots.get(hub).is_some_and(|slot| {
@@ -992,9 +992,9 @@ impl super::HubAccess {
 
     fn project_human(&self, record: Option<&Value>, current: bool, can_set_scope: bool) -> Value {
         let Some(record) = record else {
-            return json!({"human_can_set_scope":false,"human_listener_id":null,"human_paused":null,"human_about":null,"human_control_revision":null,"human_availability":"UNLISTENED","human_scope":null,"human_state_status":"unknown"});
+            return json!({"human_can_set_scope":false,"human_listener_id":null,"human_paused":null,"human_ack_on_delivery":null,"human_about":null,"human_control_revision":null,"human_availability":"UNLISTENED","human_scope":null,"human_state_status":"unknown"});
         };
-        json!({"human_can_set_scope":current && can_set_scope,"human_listener_id":record["listener_id"],"human_paused":record["human_paused"].as_bool().unwrap_or(false),"human_about":record["about"],"human_control_revision":record["human_control_revision"],"human_availability":crate::core::lease::evaluate_node_lease(record,now_ms()),"human_scope":record["scope"],"human_state_status":if current{"current"}else{"stale"}})
+        json!({"human_can_set_scope":current && can_set_scope,"human_listener_id":record["listener_id"],"human_paused":record["human_paused"].as_bool().unwrap_or(false),"human_ack_on_delivery":record["human_ack_on_delivery"].as_bool().unwrap_or(true),"human_about":record["about"],"human_control_revision":record["human_control_revision"],"human_availability":crate::core::lease::evaluate_node_lease(record,now_ms()),"human_scope":record["scope"],"human_state_status":if current{"current"}else{"stale"}})
     }
 }
 /// Only an explicitly scoped Directory view can reuse the presentation address.

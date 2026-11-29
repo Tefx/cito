@@ -1670,7 +1670,7 @@ fn cli_formats_real_mcp_error_envelopes_without_json_or_internal_codes() {
     );
 }
 #[test]
-fn cli_inbox_scope_aliases_update_human_policy() {
+fn cli_inbox_flags_update_human_policy() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
@@ -1680,6 +1680,13 @@ fn cli_inbox_scope_aliases_update_human_policy() {
         serde_json::from_str::<Value>(&out).unwrap()
     };
     run(&["listen", "--harness", "human", "--hub", "local", "--json"]);
+    assert_eq!(f.snapshot()["hubs"][0]["human_ack_on_delivery"], true);
+    for (flag, enabled) in [("--keep-unread", false), ("--ack-on-delivery", true)] {
+        let receipt = run(&["inbox", "--hub", "local", flag, "--json"]);
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        assert_eq!(receipt["record"]["human_ack_on_delivery"], enabled);
+        assert_eq!(f.snapshot()["hubs"][0]["human_ack_on_delivery"], enabled);
+    }
     for (only_me, everyone) in [
         ("--only-me", "--everyone"),
         ("--self", "--workspace"),

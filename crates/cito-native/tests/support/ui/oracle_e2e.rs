@@ -782,11 +782,22 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
     f.send(p, state_with_settings(cfg.clone()));
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
-    let ready = inspect(&f, p);
+    let ready = inspect_as(&f, p, Some("dark"));
     assert_eq!(ready.settings("inbox_control_bar")["height"], 50);
     assert_eq!(
         ready.settings("settings_channels_tab")["scroll_required"],
         false
+    );
+    let ack = ready.settings("inbox_ack_on_delivery");
+    let title = "Mark read when delivered to an external channel";
+    assert_eq!(ack["native_button"], true);
+    assert_eq!(ack["hidden"], false);
+    assert_eq!(ack["accessibility_role"], "AXCheckBox");
+    assert_eq!(ack["accessibility_label"], title);
+    assert_eq!(ack["text"], title);
+    assert_eq!(
+        ack["tooltip"],
+        "Clear unread badges on your Macs once an alert is delivered to an enabled external channel"
     );
     cfg["channels"][0]["warning"] = json!(true);
     cfg["channels"][0]["detail"] = json!(detail.trim());
@@ -3680,6 +3691,7 @@ fn generate_site_screenshots() {
             app["detail"] = json!("Ready to connect");
         }
     }
+    cfg["hubs"][0]["human_state_status"] = json!("current");
     cfg["hubs"][1]["user"] = json!("bob");
     cfg["hubs"][1]["url"] = json!("https://hub.example.com");
     cfg["hubs"][1]["auth_mode"] = json!("oidc");
@@ -3702,6 +3714,7 @@ fn generate_site_screenshots() {
         channel["service_label"] = json!("@example_bot");
     }
     let mut frame = state_with_settings(cfg);
+    frame["hubs"][0]["human_state_status"] = json!("current");
     frame["hubs"][1]["user"] = json!("bob");
     frame["hubs"][1]["auth_mode"] = json!("oidc");
     frame["harnesses"] = inventory["harnesses"].clone();
@@ -3843,7 +3856,15 @@ fn generate_site_screenshots() {
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
     for tab in ["apps", "channels", "hubs"] {
-        control(&f, p, &format!("settings_tab:{tab}"));
+        if tab == "channels" {
+            // A native checkbox uses its active tint in the key window.
+            f.send(
+                p,
+                json!({"op":"test_control","id":"settings_tab:channels","pointer":true}),
+            );
+        } else {
+            control(&f, p, &format!("settings_tab:{tab}"));
+        }
         let snapshot = inspect_as(&f, p, Some("dark"));
         assert_eq!(snapshot["settings_tab"], tab);
         assert_eq!(
@@ -3862,6 +3883,10 @@ fn generate_site_screenshots() {
                 }
             }
             "channels" => {
+                assert_eq!(snapshot.settings("toggle_inbox")["enabled"], true);
+                let ack = snapshot.settings("inbox_ack_on_delivery");
+                assert_eq!(ack["enabled"], true);
+                assert_eq!(ack["accessibility_value"], 1);
                 for channel in inventory["settings"]["channels"].as_array().unwrap() {
                     assert_eq!(
                         snapshot.settings(&format!(

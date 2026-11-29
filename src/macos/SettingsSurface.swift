@@ -16,7 +16,7 @@ enum SettingsTab: String, CaseIterable {
     }
 }
 
-private final class SettingsCheckbox: NSButton {
+final class SettingsCheckbox: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
     override var canBecomeKeyView: Bool { isEnabled && acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
 }
@@ -287,6 +287,7 @@ extension Companion {
                 refreshMountedHubFormFeedback()
                 refreshMountedHostPortFeedback()
             } else if active == .channels {
+                mountedChannelsSettings?.refreshMountedInboxAcknowledgement()
                 mountedChannelsSettings?.refreshMountedActions()
             }
         }

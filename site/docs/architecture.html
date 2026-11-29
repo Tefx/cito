@@ -116,7 +116,7 @@
       </p>
       <ul>
         <li><strong>Stream Transport Cursor</strong>: Advances when a local daemon receives a signal over the Hub event stream so passively observed notifications are stored locally as unread without prematurely marking them read on other devices.</li>
-        <li><strong>Business Read Acknowledgment</strong>: <code>signal_ack</code> is emitted on <code>cito_inbox</code> drain, confirmed agent wake delivery (<code>dispatch_listener</code>), or Menu Bar Activity / Telegram replies. Passive Telegram reading does not acknowledge a signal. The Hub broadcasts <code>node_ack</code> / <code>on_acked</code> for read synchronization; Telegram's <code>on_acked</code> is a no-op and does not immediately clear Telegram unread badges.</li>
+        <li><strong>Business Read Acknowledgment</strong>: Draining <code>cito_inbox</code>, confirmed agent wake delivery, and Human Activity or channel replies acknowledge signals. By default, the Hub also marks a Human signal read after all eligible external channels settle and at least one delivers successfully. The Hub broadcasts <code>node_ack</code> to synchronize read state on Macs and sends <code>on_acked</code> to channel plugins; this does not guarantee that an external app clears its own unread badges.</li>
         <li><strong>Exclusive Single-Execution Wake</strong>: For wake-capable agent channels, the Hub atomically claims each batch with a 30-second lease to deduplicate concurrent wakes. A 30.5-second fallback retries after a crash or unacknowledged loss; this does not guarantee at-most-once delivery across crashes.</li>
       </ul>
 
@@ -199,7 +199,7 @@
         </table>
       </div>
       <p>Agent plugins expose short selectors such as <code>--pi</code>, <code>--codex</code>, <code>--claude</code>, and <code>--antigravity</code>. In session-targeted commands, append <code>=&lt;sid&gt;</code> to select a session, or use <code>--harness &lt;id&gt; --session &lt;sid&gt;</code>; <code>--session</code> requires <code>--harness</code>. In <code>find</code>, a plugin flag selects a harness filter.</p>
-      <p><code>cito listen/unlisten --harness human</code> controls only this Mac's attachment. <code>cito inbox pause/resume</code> controls the shared Human inbox across all attached channels; Resume preserves its description unless <code>--about</code> is supplied. On OIDC Hubs, <code>--only-me</code> and <code>--self</code> select <code>self</code> visibility; <code>--everyone</code>, <code>--workspace</code>, and <code>--team</code> select <code>workspace</code>. These are policy updates, not read filters, and cannot be combined with message reads or acknowledgments. Human inbox and device administration remain CLI/GUI-only.</p>
+      <p><code>cito listen/unlisten --harness human</code> controls only this Mac's attachment. <code>cito inbox pause/resume</code> controls the shared Human inbox across all attached channels; Resume preserves its description unless <code>--about</code> is supplied. On OIDC Hubs, <code>--only-me</code> and <code>--self</code> select <code>self</code> visibility; <code>--everyone</code>, <code>--workspace</code>, and <code>--team</code> select <code>workspace</code>. Use <code>--keep-unread</code> to leave messages unread after external delivery or <code>--ack-on-delivery</code> to restore automatic mark-read. These are policy updates, not read filters, and cannot be combined with message reads or acknowledgments. Human inbox and device administration remain CLI/GUI-only.</p>
       <div class="code-block">
         <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito status [--hub &lt;hub&gt;] [--json]
@@ -209,7 +209,7 @@ cito listen [about...] [--hub &lt;hub&gt;] [--harness &lt;id&gt; [--session &lt;
 cito unlisten [--hub &lt;hub&gt;] [--all | --harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]
 cito find [--hub &lt;hub&gt;] [--user|-u &lt;user&gt;] [--host &lt;host&gt;] [--repo &lt;repo&gt;] [--query|-q &lt;query&gt;] [--harness &lt;id&gt;] [--limit &lt;1..50&gt;] [--json] [query...]
 cito send --to &lt;target&gt; (--message|-m &lt;text&gt;) [--hub &lt;hub&gt;] [--reply-to|--in-reply-to &lt;signal_id&gt;] [--idempotency-key &lt;key&gt;] [--harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]
-cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;text&gt;] [--json]
+cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;text&gt;] [--ack-on-delivery | --keep-unread] [--json]
            [--scope &lt;self|workspace&gt; | --only-me | --self | --everyone | --workspace | --team]
 cito inbox [--hub &lt;hub&gt;] [--unread|--peek|--no-ack|--ack-all] [--ack &lt;id&gt;]... [--limit &lt;1..1000&gt;] [--harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]
 cito daemon

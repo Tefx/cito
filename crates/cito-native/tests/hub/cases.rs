@@ -4263,6 +4263,14 @@ fn principal_alias_reregistration_preserves_replay_and_ack_message_ids() {
                     Ok(())
                 })
                 .unwrap();
+            let revision = registration["human_control_revision"].as_u64().unwrap_or(1);
+            let policy = e.rpc(
+                "human_inbox_update",
+                &json!({"node_id":node,"expected_control_revision":revision,"ack_on_delivery":false}),
+                Some(&owner),
+            )
+            .unwrap();
+            assert_eq!(policy["record"]["human_ack_on_delivery"], false);
             send_from(&e, &node, signal, binding_pid, "sender");
             wait_for(|| {
                 !e.inner.db.query(
@@ -5453,6 +5461,14 @@ fn reservations_expire_without_delivery_progress_and_quarantine_after_exit() {
     e.set_plugin_roots(std::slice::from_ref(&root)).unwrap();
     e.rpc("human_channels_configure",&json!({"plugin_id":"fixture","enabled":true,"hub_config":{"credential":"test-only"},"user_config":{"address":"room"}}),Some(&json!({"principal_id":"none#alice","owner_user":"alice"}))).unwrap();
     let node = listener_id("none#alice", "human", "default");
+    let policy = e
+        .rpc(
+            "human_inbox_update",
+            &json!({"node_id":node,"expected_control_revision":1,"ack_on_delivery":false}),
+            Some(&json!({"principal_id":"none#alice","owner_user":"alice"})),
+        )
+        .unwrap();
+    assert_eq!(policy["record"]["human_ack_on_delivery"], false);
     send(&e, &node, "concurrent");
     let plugin = e.plugin("fixture").unwrap();
     let process = {

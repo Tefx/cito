@@ -58,6 +58,29 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         updateDraft(sender.state == .on ? "true" : "false", channel: channel, schema: schema, in: selfUI)
     }
 
+    @objc func toggleInboxAcknowledgement(_ sender: SettingsCheckbox) {
+        guard let companion else { return }
+        let enabled = sender.state == .on
+        let inbox = companion.channelsPresentation(hub: hub)
+        // The Hub receipt, not the local click, owns the committed value.
+        sender.state = inbox.ackOnDelivery ? .on : .off
+        guard inbox.current, ownsInbox(inbox, in: companion) else { return }
+        companion.updateInbox(ackOnDelivery: enabled, hub: hub, revision: inbox.revision)
+    }
+
+    private func ownsInbox(_ inbox: ChannelsPresentation, in companion: Companion) -> Bool {
+        companion.effectiveChannelHub == hub && inbox.user == principal && inbox.principalID == principalID
+    }
+
+    func refreshMountedInboxAcknowledgement() {
+        // A live field editor can defer replacing the document, not the checkbox state.
+        guard let companion, let ack: SettingsCheckbox = companion.findView(in: self, id: "inbox_ack_on_delivery") else { return }
+        let inbox = companion.channelsPresentation(hub: hub)
+        let ownsInbox = ownsInbox(inbox, in: companion)
+        if ownsInbox { ack.state = inbox.ackOnDelivery ? .on : .off }
+        ack.isEnabled = ownsInbox && inbox.current && !companion.inboxUpdatePending(hub: hub)
+    }
+
     private func editorKey(_ id: String, in companion: Companion) -> String {
         companion.channelEditorKey(hub: hub, principal: principal, channel: id)
     }
@@ -230,6 +253,7 @@ struct ChannelsPresentation: Equatable {
     let user: String
     let principalID: String?
     let paused: Bool
+    let ackOnDelivery: Bool
     let attachments: [ChannelAttachment]
     let current: Bool
     let scope: String
@@ -276,7 +300,8 @@ extension Companion {
     func channelsPresentation(hub target: String? = nil) -> ChannelsPresentation {
         let hub = target ?? effectiveChannelHub
         let config = settings?.hubs.first { $0.name == hub }
-        let runtime = config == nil ? hubs.first { $0.name == hub } : nil
+        let runtimeHub = hubs.first { $0.name == hub }
+        let runtime = config == nil ? runtimeHub : nil
         let inventory = settingsChannels.inventory[hub] ?? []
         let user = config?.user ?? runtime?.user ?? "local"
         let scopeEnabled = (config?.supports_workspace_scope ?? runtime?.supports_workspace_scope) == true &&
@@ -292,6 +317,7 @@ extension Companion {
         return ChannelsPresentation(hub: hub, enabledHubs: enabledChannelHubs, inventory: inventory,
             error: settingsChannels.errors[hub], editors: editors, feedbackDeadlines: feedbackDeadlines,
             user: user, principalID: config?.principal_id, paused: config?.human_paused ?? runtime?.human_paused ?? false,
+            ackOnDelivery: config?.human_ack_on_delivery ?? runtimeHub?.human_ack_on_delivery ?? true,
             attachments: config?.attachments ?? runtime?.attachments ?? [],
             current: (config?.status ?? runtime?.status) == "connected" && (config?.human_state_status ?? runtime?.human_state_status) == "current",
             scope: config?.human_scope ?? runtime?.human_scope ?? "self", revision: config?.human_control_revision ?? runtime?.human_control_revision ?? 1,
@@ -439,12 +465,18 @@ extension Companion {
             settingsChannels.editors[key, default: ChannelUiState()].drafts.removeValue(forKey: channelDraftKey(scope: field.scope, key: field.key))
         }
     }
-    private func updateInbox(paused: Bool? = nil, scope: String? = nil, hub: String, revision: Int) {
-        guard !isPending("human_inbox_update",hub:hub,target:"paused"),
-              !isPending("human_inbox_update",hub:hub,target:"scope") else { return }
-        var action: [String:Any]=["op":"human_inbox_update","hub":hub,"expected_control_revision":revision]
-        if let paused=paused { action["paused"]=paused }
-        if let scope=scope { action["scope"]=scope }
+    fileprivate func inboxUpdatePending(hub: String) -> Bool {
+        isPending("human_inbox_update", hub: hub, target: "paused") ||
+            isPending("human_inbox_update", hub: hub, target: "scope") ||
+            isPending("human_inbox_update", hub: hub, target: "ack_on_delivery")
+    }
+
+    fileprivate func updateInbox(paused: Bool? = nil, scope: String? = nil, ackOnDelivery: Bool? = nil, hub: String, revision: Int) {
+        guard !inboxUpdatePending(hub: hub) else { return }
+        var action: [String: Any] = ["op": "human_inbox_update", "hub": hub, "expected_control_revision": revision]
+        if let paused { action["paused"] = paused }
+        if let scope { action["scope"] = scope }
+        if let ackOnDelivery { action["ack_on_delivery"] = ackOnDelivery }
         emit(action)
     }
 
@@ -550,11 +582,11 @@ extension Companion {
         let revision = inbox.revision
         let pausePending = isPending("human_inbox_update",hub:inboxHub,target:"paused")
         let scopePending = isPending("human_inbox_update",hub:inboxHub,target:"scope")
-        // Both actions share a revision; only the submitted action shows progress.
-        let inboxEnabled = inbox.current && !pausePending && !scopePending
+        // All inbox controls share a revision; the checkbox keeps its committed value in flight.
+        let inboxEnabled = inbox.current && !inboxUpdatePending(hub: inboxHub)
         let delivery = inboxDeliveryDetail(inbox.attachments)
         let inboxHeight = CitoMetrics.inboxCardHeight
-        let inboxBar = roundedView(NSRect(x: 16, y: channelsView.bounds.height - 12 - inboxHeight, width: cardWidth, height: inboxHeight),
+        let inboxBar = roundedView(NSRect(x: 16, y: channelsView.bounds.height - 6 - inboxHeight, width: cardWidth, height: inboxHeight),
             radius: CitoMetrics.cardRadius, color: inboxPaused ? CitoPalette.warningSurface : CitoPalette.channelCardFill,
             border: inboxPaused ? CitoPalette.warningBorder : CitoPalette.channelCardBorder)
         inboxBar.autoresizingMask = [.width]
@@ -600,12 +632,24 @@ extension Companion {
         inboxDetail.autoresizingMask = [.width]
         channelsView.addSubview(inboxBar)
 
-        let section = textLabel("EXTERNAL CHANNELS", NSRect(x: 16, y: inboxBar.frame.minY - 26, width: cardWidth, height: 12),
+        let ackTitle = "Mark read when delivered to an external channel"
+        let ack = SettingsCheckbox(checkboxWithTitle: ackTitle, target: channelsView,
+                                   action: #selector(ChannelsSettingsView.toggleInboxAcknowledgement(_:)))
+        ack.identifier = NSUserInterfaceItemIdentifier("inbox_ack_on_delivery")
+        ack.toolTip = "Clear unread badges on your Macs once an alert is delivered to an enabled external channel"
+        ack.setAccessibilityLabel(ackTitle)
+        ack.state = inbox.ackOnDelivery ? .on : .off
+        ack.isEnabled = inboxEnabled
+        ack.sizeToFit()
+        ack.frame.origin = NSPoint(x: 16, y: inboxBar.frame.minY - 4 - ack.frame.height)
+        channelsView.addSubview(ack)
+
+        let section = textLabel("EXTERNAL CHANNELS", NSRect(x: 16, y: ack.frame.minY - 16, width: cardWidth, height: 12),
                                 size: 10, weight: .semibold, color: CitoPalette.secondaryText)
         section.identifier = NSUserInterfaceItemIdentifier("external_channels_heading")
         section.autoresizingMask = [.width]
         channelsView.addSubview(section)
-        var cursorY = section.frame.minY - 6
+        var cursorY = section.frame.minY - 4
 
         if let message = inbox.error, !message.isEmpty {
             let height = max(16, measureWrappedHeight(message, width: cardWidth - allowance, font: .systemFont(ofSize: 11)))

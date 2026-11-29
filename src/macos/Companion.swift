@@ -1371,7 +1371,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let hub = outgoing["hub"] as? String ?? (channel == nil ? "" : effectiveChannelHub)
             let session = (outgoing["session_id"] as? String).map { "\(outgoing["harness"] as? String ?? ""):\($0)" }
             let hostTarget = action["auth_mode"] != nil ? "access" : (request == hostPort.submission?.requestId ? "port" : "sharing")
-            let inboxTarget = action["paused"] != nil ? "paused" : "scope"
+            let inboxTarget = action["paused"] != nil ? "paused" : (action["ack_on_delivery"] != nil ? "ack_on_delivery" : "scope")
             let controlTarget = operation == "set_host_hub" ? hostTarget : (operation == "human_inbox_update" ? inboxTarget : "")
             let target = channel ?? session ?? outgoing["harness"] as? String ?? controlTarget
             let bannerTarget = outgoing["listener_id"] as? String ?? outgoing["action"] as? String ?? target

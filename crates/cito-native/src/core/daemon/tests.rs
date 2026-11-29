@@ -3400,11 +3400,14 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
             service.snapshot()?["hubs"][0]["human_state_status"],
             "current"
         );
-        service.action(&json!({"op":"human_inbox_update","hub":"local","paused":false,"expected_control_revision":2}))?;
         assert_eq!(
-            service.snapshot()?["hubs"][0]["human_about"],
-            "Release approvals"
+            service.snapshot()?["hubs"][0]["human_ack_on_delivery"],
+            true
         );
+        service.action(&json!({"op":"human_inbox_update","hub":"local","paused":false,"ack_on_delivery":false,"expected_control_revision":2}))?;
+        let snapshot = service.snapshot()?;
+        assert_eq!(snapshot["hubs"][0]["human_about"], "Release approvals");
+        assert_eq!(snapshot["hubs"][0]["human_ack_on_delivery"], false);
         for harness in ["human", "fixture"] {
             super::super::registration::register_endpoint(
                 &service.state,
@@ -4577,7 +4580,7 @@ fn ui_acknowledgements_preserve_other_hubs_with_colliding_signal_ids() -> Result
     assert!(service.slots.is_empty());
     let result = (|| {
         for hub in ["local", "work"] {
-            service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES(?,'node','none#alice','local://','alice','host','host','fixture','s','','Target','','self','ACTIVE')", &[json!(hub)])?;
+            service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES(?,'node','none#alice','local://','alice','host','host','human','s','','Target','','self','ACTIVE')", &[json!(hub)])?;
             service.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES(?,'shared','node',1,1,'alice','host','','message','now',?,'RECEIVED','local://','none#alice')", &[json!(hub),json!(now_ms()+60_000)])?;
         }
         let all = service.action(&json!({"op":"query_directory","mode":"activity","hub":""}))?;
@@ -4615,7 +4618,7 @@ fn ui_acknowledgements_preserve_other_hubs_with_colliding_signal_ids() -> Result
         )?;
         assert_eq!(
             queued[0]["channel_id"],
-            format!("{}:fixture", service.host_id)
+            format!("{}:human", service.host_id)
         );
         assert!(unread()?.is_empty());
         Ok(())
@@ -4626,7 +4629,7 @@ fn ui_acknowledgements_preserve_other_hubs_with_colliding_signal_ids() -> Result
 fn activity_pair() -> Result<(TestDirectory, TestService), String> {
     let (dir, service) = TestService::local()?;
     let state = service.state.clone();
-    state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','node','none#alice','local://','alice','host','host','fixture','s','','Target','','self','ACTIVE')", &[])?;
+    state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','node','none#alice','local://','alice','host','host','human','s','','Target','','self','ACTIVE')", &[])?;
     for (id, message) in [("matching", "review ready"), ("unmatched", "build passed")] {
         state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,'node',2,1,'alice','host','',?,'now',?,'RECEIVED','local://','none#alice')", &[json!(id),json!(message),json!(now_ms()+60_000)])?;
     }
@@ -4845,6 +4848,52 @@ fn activity_search_scopes_bulk_but_not_explicit_acknowledgements() -> Result<(),
 }
 
 #[test]
+fn passive_agent_activity_is_visible_without_human_unread_or_bulk_ack() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let mailbox = Arc::new(UiMailbox::default());
+    service.set_ui(mailbox.clone());
+    let _: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+
+    let state = service.state.clone();
+    state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','agent-node','none#alice','local://','alice','host','host','fixture','s','','Target','','self','ACTIVE')", &[])?;
+    state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local','passive','agent-node',1,1,'alice','host','fixture','','Agent inbox','now',?,'STORED_PASSIVE','local://','none#alice')", &[json!(now_ms()+60_000)])?;
+
+    service.push_ui();
+    let status: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+    assert!(status.get("activity").is_none(), "{status}");
+    assert_eq!(status["unread_count"], 0);
+    assert_eq!(status["activity_has_any"], true);
+
+    let frame = service.snapshot()?;
+    assert_eq!(frame["activity_filter"], "all");
+    assert_eq!(frame["unread_count"], 0);
+    assert_eq!(frame["activity"][0]["signal_id"], "passive");
+    assert_eq!(frame["activity"][0]["target_harness"], "fixture");
+    assert_eq!(frame["activity"][0]["unread"], false);
+    assert!(frame["activity"][0]["acknowledged_at_ms"].is_null());
+    let unread =
+        service.action(&json!({"op":"query_directory","mode":"activity","filter":"unread"}))?;
+    assert_eq!(unread["activity"], json!([]));
+
+    service.action(&json!({"op":"ack_signals","filter":"all","ack_all":true}))?;
+    assert_eq!(
+        state.db.query(
+            "SELECT state,acknowledged_at_ms FROM local_signals WHERE signal_id='passive'",
+            &[]
+        )?,
+        vec![json!({"state":"STORED_PASSIVE","acknowledged_at_ms":null})]
+    );
+    assert!(state
+        .db
+        .query(
+            "SELECT signal_id FROM pending_hub_acks WHERE signal_id='passive'",
+            &[]
+        )?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
 fn activity_counts_include_legacy_principal_aliases() -> Result<(), String> {
     let (_dir, service) = activity_pair()?;
     let state = &service.state;
@@ -4948,6 +4997,7 @@ fn settings_before_directory_retains_inventory_delivery_policy() -> Result<(), S
         .find(|hub| hub["name"] == "local")
         .unwrap();
     assert_eq!(hub["human_state_status"], "unknown");
+    assert_eq!(hub.get("human_ack_on_delivery"), Some(&Value::Null));
     assert_eq!(settings["channels"][0]["inbox_paused"], true);
     assert_eq!(settings["channels"][0]["delivery_enabled"], false);
     Ok(())
@@ -5886,6 +5936,8 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         .iter()
         .all(|row| row["hub"] != "work"));
     assert_eq!(peer["human_availability"], hub["human_availability"]);
+    assert_eq!(hub["human_ack_on_delivery"], true);
+    assert_eq!(peer["human_ack_on_delivery"], true);
     assert_eq!(peer["human_state_status"], hub["human_state_status"]);
     assert_eq!(peer["human_can_set_scope"], hub["human_can_set_scope"]);
     assert_eq!(peer["attachments"], hub["attachments"]);

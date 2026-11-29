@@ -7,11 +7,21 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Result<Self, String> {
+        Self::with_harness("agent")
+    }
+    fn with_harness(harness: &str) -> Result<Self, String> {
         let dir =
             std::env::temp_dir().join(format!("cito-state-{}", crate::plugins::random_uuid_v4()));
-        let state = LocalState::open(&dir)?;
-        state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url) VALUES('local','c_1','none#alice','alice','host','host','agent','s','','Target','','workspace','ACTIVE',1,'owner','local://')", &[])?;
-        Ok(Self { state, dir })
+        let f = Self {
+            state: LocalState::open(&dir)?,
+            dir,
+        };
+        f.add_listener("c_1", harness)?;
+        Ok(f)
+    }
+    fn add_listener(&self, id: &str, harness: &str) -> Result<(), String> {
+        self.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url) VALUES('local',?,'none#alice','alice','host','host',?,'s','','Target','','workspace','ACTIVE',1,'owner','local://')", &[json!(id), json!(harness)])?;
+        Ok(())
     }
     fn listener(&self) -> Result<Value, String> {
         self.state
@@ -23,7 +33,10 @@ impl Fixture {
             .claim_wake_batch_for("local", &self.listener()?, false)
     }
     fn seed(&self, id: &str, seq: usize) -> Result<(), String> {
-        self.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,'c_1',?,1,'alice','host.local','','message','2026-01-01T00:00:00.000Z',?,'RECEIVED','local://','none#alice')", &[json!(id), json!(seq), json!(now_ms()+60_000)])?;
+        self.seed_for("c_1", id, seq)
+    }
+    fn seed_for(&self, listener: &str, id: &str, seq: usize) -> Result<(), String> {
+        self.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,?,?,1,'alice','host.local','','message','2026-01-01T00:00:00.000Z',?,'RECEIVED','local://','none#alice')", &[json!(id), json!(listener), json!(seq), json!(now_ms()+60_000)])?;
         Ok(())
     }
     fn rows(&self) -> Result<Vec<Value>, String> {
@@ -143,7 +156,9 @@ fn signal_reads_and_acknowledgments_isolate_origin_and_accept_principal_aliases(
         unread,
         ..
     } = f.state.query_activity("all", "", "")?;
-    assert_eq!((rows.len(), total, unread), (2, 2, 2));
+    assert_eq!((rows.len(), total, unread), (2, 2, 0));
+    assert_eq!(f.state.activity_counts()?, (2, 0));
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 2);
     f.state.schedule_wake_retry_for(&f.listener()?, 5000)?;
     f.state.restore_passive("local", &f.listener()?)?;
     for row in f.rows()? {
@@ -180,7 +195,7 @@ fn signal_reads_and_acknowledgments_isolate_origin_and_accept_principal_aliases(
         .db
         .query("SELECT * FROM wake_retries", &[])?
         .is_empty());
-    assert_eq!(f.state.query_activity("all", "", "")?.unread, 0);
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 0);
     Ok(())
 }
 
@@ -214,8 +229,96 @@ fn replay_ack_only_updates_the_persisted_listener_and_origin() -> Result<(), Str
 }
 
 #[test]
-fn malformed_activity_selectors_cannot_clear_or_ack_the_unfiltered_history() -> Result<(), String> {
+fn agent_to_agent_activity_is_visible_but_not_human_unread() -> Result<(), String> {
     let f = Fixture::new()?;
+    assert!(admit(&f, &signal("agent-inbox", "none#bob", 1), 1)?);
+    assert_eq!(f.state.activity_counts()?, (1, 0));
+    let all = f.state.query_activity("all", "", "")?;
+    assert_eq!((all.total, all.unread), (1, 0));
+    assert_eq!(all.rows[0]["signal_id"], "agent-inbox");
+    assert_eq!(f.state.query_activity("all", "", "you")?.total, 0);
+    for filter in ["me", "unread"] {
+        let page = f.state.query_activity(filter, "", "")?;
+        assert_eq!((page.total, page.unread), (0, 0), "{filter}");
+        assert!(page.rows.is_empty());
+    }
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 1);
+    assert_eq!(f.state.unread_count("local", "c_1", true)?, 1);
+
+    f.add_listener("c_2", "human")?;
+    f.seed_for("c_2", "human-inbox", 2)?;
+    assert_eq!(f.state.activity_counts()?, (2, 1));
+    for (filter, expected_total) in [("all", 2), ("me", 1), ("unread", 1)] {
+        let page = f.state.query_activity(filter, "local", "")?;
+        assert_eq!((page.total, page.unread), (expected_total, 1), "{filter}");
+        if filter != "all" {
+            assert_eq!(page.rows[0]["signal_id"], "human-inbox");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn activity_acknowledgment_preserves_agent_inbox_and_wake_retries() -> Result<(), String> {
+    for agent_state in ["STORED_PASSIVE", "RECEIVED"] {
+        for bulk in [false, true] {
+            let f = Fixture::new()?;
+            f.add_listener("c_2", "human")?;
+            f.seed("agent-inbox", 1)?;
+            f.seed_for("c_2", "human-inbox", 2)?;
+            f.state.db.execute(
+                "UPDATE local_signals SET state=? WHERE signal_id='agent-inbox'",
+                &[json!(agent_state)],
+            )?;
+            f.state.schedule_wake_retry_for(&f.listener()?, 30_500)?;
+            let retries = || f.state.db.query("SELECT * FROM wake_retries", &[]);
+            let scheduled = retries()?;
+            assert_eq!(scheduled.len(), 1);
+            assert_eq!(scheduled[0]["listener_id"], "c_1");
+
+            if bulk {
+                f.state.acknowledge_activity(
+                    &json!({"bulk":true,"hub":"local","filter":"all","query":"message"}),
+                    "all",
+                    "host",
+                    true,
+                )?;
+            } else {
+                for id in ["agent-inbox", "human-inbox"] {
+                    f.state.acknowledge_activity(
+                        &json!({"hub":"local","signal_id":id}),
+                        "all",
+                        "host",
+                        false,
+                    )?;
+                }
+            }
+
+            let rows = f.rows()?;
+            assert_eq!(rows[0]["state"], agent_state);
+            assert!(
+                rows[0]["acknowledged_at_ms"].is_null(),
+                "{agent_state}, bulk={bulk}"
+            );
+            assert!(rows[1]["acknowledged_at_ms"].is_number());
+            assert_eq!(retries()?, scheduled);
+            assert_eq!(f.state.unread_count("local", "c_1", false)?, 1);
+            assert_eq!(f.state.activity_counts()?, (2, 0));
+            assert_eq!(f.state.query_activity("unread", "", "")?.total, 0);
+            assert_eq!(
+                f.state
+                    .db
+                    .query("SELECT signal_id,channel_id FROM pending_hub_acks", &[])?,
+                [json!({"signal_id":"human-inbox","channel_id":"host:human"})]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_activity_selectors_cannot_clear_or_ack_the_unfiltered_history() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
     f.seed("signal", 1)?;
     for action in [json!({"query": false}), json!({"hub": null})] {
         assert!(f
@@ -275,7 +378,7 @@ fn bulk_clear_rejects_older_rows_that_enter_the_confirmed_search() -> Result<(),
             .unwrap_err(),
         "STALE_GENERATION: Activity selection has changed"
     );
-    assert_eq!(f.state.activity_counts()?, (2, 2));
+    assert_eq!(f.state.activity_counts()?, (2, 0));
     let refreshed = f.state.query_activity("all", "local", " Review ")?;
     assert_eq!(refreshed.total, 2);
     let mut clear = clear;
@@ -318,7 +421,7 @@ fn hub_clock_remaining_lifetime_survives_client_skew_at_admission() -> Result<()
 #[test]
 fn streaming_state_reads_see_committed_rows_while_another_connection_writes() -> Result<(), String>
 {
-    let f = Fixture::new()?;
+    let f = Fixture::with_harness("human")?;
     f.seed("visible", 1)?;
     let writer = Database::open(&f.dir.join("state.sqlite"))?;
     f.state.db.execute("PRAGMA busy_timeout=0", &[])?;
@@ -611,8 +714,10 @@ fn oversized_single_card_stays_readable_without_retrying_or_blocking_its_peer() 
         .is_empty());
     let ActivityPage {
         rows: page, unread, ..
-    } = f.state.query_activity("unread", "", "")?;
-    assert_eq!(unread, 1);
+    } = f.state.query_activity("all", "", "large")?;
+    assert_eq!(unread, 0);
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 1);
+    assert_eq!(page.len(), 1);
     assert_eq!(page[0]["message"], large["message"]);
     assert_eq!(page[0]["state"], "STORED_PASSIVE");
     assert_eq!(page[0]["held_reason"], "card_oversize");
@@ -717,7 +822,7 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
             unread,
             ..
         } = f.state.query_activity("all", "", query)?;
-        assert_eq!((rows.len(), total, unread), (1, 1, 1), "{query}");
+        assert_eq!((rows.len(), total, unread), (1, 1, 0), "{query}");
     }
     assert_eq!(f.state.query_activity("all", "work", "hub:local")?.total, 0);
     assert_eq!(f.state.query_activity("all", "local", "work")?.total, 0);
@@ -744,7 +849,7 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
         "all",
         "host",
     )?;
-    assert_eq!(f.state.activity_counts()?, (1, 1));
+    assert_eq!(f.state.activity_counts()?, (1, 0));
     let query = "local:alice-smith/fixture#abcd";
     let snapshot = f.state.query_activity("all", "local", query)?.snapshot;
     f.state.clear_activity_history(
@@ -752,7 +857,8 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
         "all",
         "host",
     )?;
-    assert_eq!(f.state.activity_counts()?.1, 0);
+    assert_eq!(f.state.activity_counts()?, (0, 0));
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 1);
     assert_eq!(f.state.query_activity("all", "", "")?.total, 0);
     let rows = f.rows()?;
     assert_eq!(rows.len(), 1);
@@ -774,8 +880,11 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
 }
 #[test]
 fn clear_human_history_acknowledges_only_the_selected_unread_rows() -> Result<(), String> {
-    let f = Fixture::new()?;
-    f.state.db.execute("UPDATE local_listeners SET harness='human'; CREATE INDEX visible_unread ON local_signals(activity_hidden, acknowledged_at_ms)", &[])?;
+    let f = Fixture::with_harness("human")?;
+    f.state.db.execute(
+        "CREATE INDEX visible_unread ON local_signals(activity_hidden, acknowledged_at_ms)",
+        &[],
+    )?;
     for (seq, id) in [
         "match-one",
         "match-two",
@@ -814,7 +923,7 @@ fn clear_human_history_acknowledges_only_the_selected_unread_rows() -> Result<()
 
 #[test]
 fn activity_filters_before_paging_and_counts_full_matching_set() -> Result<(), String> {
-    let f = Fixture::new()?;
+    let f = Fixture::with_harness("human")?;
     for i in 0..100 {
         f.seed(&format!("new{i}"), i)?;
     }
@@ -861,12 +970,7 @@ fn activity_filters_before_paging_and_counts_full_matching_set() -> Result<(), S
         assert_eq!(rows[0]["signal_id"], "old-match");
     }
     assert_eq!(f.state.query_activity("all", "", "   ")?.total, 101);
-    assert_eq!(f.state.query_activity("all", "", "you")?.total, 0);
     assert_eq!(f.state.query_activity("all", "", "c_1")?.total, 101);
-    assert_eq!(f.state.query_activity("me", "", "")?.total, 0);
-    f.state
-        .db
-        .execute("UPDATE local_listeners SET harness='human'", &[])?;
     let ActivityPage {
         rows,
         total,
@@ -874,22 +978,25 @@ fn activity_filters_before_paging_and_counts_full_matching_set() -> Result<(), S
         ..
     } = f.state.query_activity("me", "", "")?;
     assert_eq!((rows.len(), total, unread), (80, 101, 1));
+    assert!(!rows.iter().any(|row| row["signal_id"] == "old-match"));
+    assert_eq!(f.state.activity_counts()?, (101, 1));
     assert_eq!(f.state.query_activity("all", "", "you")?.total, 101);
     Ok(())
 }
 
 #[test]
-fn full_unread_count_and_non_destructive_v4_reopen() -> Result<(), String> {
+fn agent_inbox_survives_non_destructive_reopen() -> Result<(), String> {
     let f = Fixture::new()?;
     for i in 0..100 {
         f.seed(&format!("s{i}"), i)?;
     }
     let ActivityPage { rows, unread, .. } = f.state.query_activity("all", "", "")?;
-    assert_eq!((rows.len(), unread), (80, 100));
+    assert_eq!((rows.len(), unread), (80, 0));
     let batch = f.claim_wake_batch()?;
     let before = f.listener()?;
     let second = LocalState::open(&f.dir)?;
-    assert_eq!(second.activity_counts()?.1, 100);
+    assert_eq!(second.activity_counts()?, (100, 0));
+    assert_eq!(second.unread_count("local", "c_1", false)?, 100);
     assert_eq!(
         second.db.query("PRAGMA user_version", &[])?[0]["user_version"],
         7
@@ -1444,7 +1551,8 @@ fn six_hundred_messages_paginate_into_twelve_fifty_member_batches() -> Result<()
         )?;
     }
     assert_eq!(batches, vec![50; 12]);
-    assert_eq!(f.state.activity_counts()?.1, 600);
+    assert_eq!(f.state.activity_counts()?, (600, 0));
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 600);
     Ok(())
 }
 

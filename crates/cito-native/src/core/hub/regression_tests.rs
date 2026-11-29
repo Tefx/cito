@@ -282,6 +282,536 @@ fn reservations_are_globally_bounded_and_local_backpressure_does_not_spend_attem
     );
 }
 
+impl Fixture {
+    fn load_channels(&self, ids: &[&str]) -> Result<(), String> {
+        let root = self.dir.join("fixture-plugins");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hub/channel.py");
+        for id in ids {
+            let dir = root.join(id);
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let manifest = json!({
+                "id":id,"kind":"human-channel","scope":"hub","displayName":id,
+                "command":["python3",script],"supportsOutboundOnly":true,
+                "fields":[
+                    {"key":"credential","scope":"hub","type":"secret","required":true},
+                    {"key":"address","scope":"user","type":"string","required":true}
+                ]
+            });
+            std::fs::write(dir.join("plugin.json"), manifest.to_string())
+                .map_err(|e| e.to_string())?;
+        }
+        // Configure through RPC without sending deliveries from its maintenance tick.
+        self.hub.set_channels_active(false);
+        self.hub.set_plugin_roots(&[root])
+    }
+
+    fn bind(&self, plugin: &str, owner: &Value, mode: &str) -> Result<(), String> {
+        self.hub.rpc(
+            "human_channels_configure",
+            &json!({"plugin_id":plugin,"inbound_mode":mode,"hub_config":{"credential":"test-only"}}),
+            None,
+        )?;
+        self.hub.rpc(
+            "human_channels_configure",
+            &json!({"plugin_id":plugin,"enabled":true,"user_config":{"address":"room"}}),
+            Some(owner),
+        )?;
+        Ok(())
+    }
+
+    fn publish(&self, node: &str, signal: &str) -> Result<(), String> {
+        self.hub.rpc("js_publish", &json!({
+            "subject":format!("cito.signal.{node}"),
+            "data_b64":encoded(&json!({"signal_id":signal,"from":{"listener_id":"sender"},"message":"Hello"})),
+            "opts":{"msgID":signal}
+        }), None)?;
+        Ok(())
+    }
+
+    fn reserve(&self, plugin: &str) -> Result<Value, String> {
+        let mut reservations = self.hub.reserve_deliveries(&self.hub.plugin(plugin)?)?;
+        assert_eq!(reservations.len(), 1, "Expected one delivery for {plugin}");
+        Ok(reservations.remove(0)["delivery_id"].take())
+    }
+
+    fn ack_frames(&self, plugin: &str, process: &ChannelProcess) -> Result<Vec<Value>, String> {
+        // The test reply fences all preceding writes on this child's input pipe.
+        assert_eq!(process.request(json!({"op":"test"}))?["ok"], true);
+        let log = std::fs::read_to_string(
+            self.dir
+                .join("fixture-plugins")
+                .join(plugin)
+                .join("frames.jsonl"),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|frame| frame["op"] == "on_acked")
+            .collect())
+    }
+
+    fn acked_at(&self, node: &str, signal: &str) -> Result<Value, String> {
+        let mut rows = self.hub.inner.db.query(
+            "SELECT acked_at_ms FROM hub_signals WHERE subject=? AND signal_id=?",
+            &[json!(format!("cito.signal.{node}")), json!(signal)],
+        )?;
+        assert_eq!(rows.len(), 1);
+        Ok(rows.remove(0)["acked_at_ms"].take())
+    }
+}
+
+#[test]
+fn auto_ack_uses_legacy_defaults_and_control_revision_cas() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    let node = listener_id(s(&owner, "principal_id"), "human", "default");
+    let update = |params| f.hub.rpc("human_inbox_update", &params, Some(&owner));
+    let created = update(json!({"expected_control_revision":1}))?;
+    assert_eq!(created["record"]["human_ack_on_delivery"], true);
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    for (signal, legacy_value) in [("missing", None), ("null", Some(Value::Null))] {
+        f.hub.inner.db.transaction(|c| {
+            let (_, mut reg) = find_human(c, &owner)?;
+            let reg = reg.as_mut().ok_or("Missing Human registration")?;
+            if let Some(value) = legacy_value {
+                reg["human_ack_on_delivery"] = value;
+            } else {
+                reg.as_object_mut().unwrap().remove("human_ack_on_delivery");
+            }
+            save_human(c, &node, reg)?;
+            Ok(())
+        })?;
+        f.publish(&node, signal)?;
+        f.hub.delivery_result(
+            "sample",
+            &json!({"delivery_id":f.reserve("sample")?,"ok":true}),
+        )?;
+        assert!(f.acked_at(&node, signal)?.is_i64());
+    }
+    let off = update(json!({"expected_control_revision":2,"ack_on_delivery":false}))?;
+    assert_eq!(off["record"]["human_ack_on_delivery"], false);
+    assert_eq!(off["record"]["human_control_revision"], 3);
+    assert!(
+        update(json!({"expected_control_revision":2,"ack_on_delivery":true}))
+            .unwrap_err()
+            .starts_with("CONTROL_REVISION_CONFLICT:")
+    );
+    for invalid in [Value::Null, json!("true"), json!(1)] {
+        assert_eq!(
+            update(json!({"expected_control_revision":3,"ack_on_delivery":invalid})).unwrap_err(),
+            "INVALID_INPUT: Invalid ack_on_delivery"
+        );
+    }
+    f.publish(&node, "opted-out")?;
+    f.hub.delivery_result(
+        "sample",
+        &json!({"delivery_id":f.reserve("sample")?,"ok":true}),
+    )?;
+    assert!(f.acked_at(&node, "opted-out")?.is_null());
+    let on = update(json!({"expected_control_revision":3,"ack_on_delivery":true}))?;
+    assert_eq!(on["record"]["human_ack_on_delivery"], true);
+    Ok(())
+}
+
+#[test]
+fn auto_ack_commits_and_notifies_in_both_inbound_modes() -> Result<(), String> {
+    for mode in ["primary", "outbound_only"] {
+        let f = Fixture::new();
+        let owner = principal("alice");
+        f.load_channels(&["sample"])?;
+        f.bind("sample", &owner, mode)?;
+        let (node, reg) = f.hub.inner.db.transaction(|c| {
+            assert_eq!(inbound_mode(&service(c, "sample")?.1), mode);
+            find_human(c, &owner)
+        })?;
+        assert_eq!(reg.unwrap()["human_ack_on_delivery"], true);
+        f.hub.set_channels_active(true);
+        let process = f.hub.ensure_process(&f.hub.plugin("sample")?)?;
+        f.publish(&node, "message")?;
+        let settled = json!({"delivery_id":f.reserve("sample")?,"ok":true,"external_msg_ids":["part-1","part-2"]});
+        let sub = f.hub.subscribe(None)?;
+        assert_eq!(f.hub.delivery_result("sample", &settled)?, Value::Null);
+        let event = sub.try_recv().unwrap();
+        assert_eq!(event["subject"], format!("cito.ack.{node}"));
+        let ack: Value = serde_json::from_slice(&decode_payload(&event)?).unwrap();
+        let acked_at = f.acked_at(&node, "message")?;
+        assert!(acked_at.is_i64());
+        assert_eq!(
+            ack,
+            json!({"type":"node_ack","node_id":node,"signal_ids":["message"],"acked_at_ms":acked_at,"channel_id":"hub:sample"})
+        );
+        f.hub.delivery_result("sample", &settled)?;
+        assert!(sub.try_recv().is_err());
+        let acks = f.ack_frames("sample", &process)?;
+        assert_eq!(acks.len(), 1);
+        assert_eq!(acks[0]["signal_ids"], json!(["message"]));
+        let mut external_ids = acks[0]["external_msg_ids"].as_array().unwrap().clone();
+        external_ids.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        assert_eq!(external_ids, [json!("part-1"), json!("part-2")]);
+    }
+    Ok(())
+}
+
+#[test]
+fn auto_ack_waits_for_terminal_fanout_across_principal_aliases() -> Result<(), String> {
+    let f = Fixture::new();
+    f.load_channels(&["sample", "other"])?;
+    let canonical =
+        json!({"principal_id":"oidc:https://id.example.com|alice","owner_user":"alice"});
+    let legacy = json!({"principal_id":"https://id.example.com#alice","owner_user":"alice"});
+    let node = listener_id(s(&canonical, "principal_id"), "human", "default");
+    f.bind("sample", &canonical, "primary")?;
+    f.publish(&node, "before-other")?;
+    f.bind("other", &legacy, "primary")?;
+    assert!(f
+        .hub
+        .reserve_deliveries(&f.hub.plugin("other")?)?
+        .is_empty());
+    f.hub.delivery_result(
+        "sample",
+        &json!({"delivery_id":f.reserve("sample")?,"ok":true}),
+    )?;
+    assert!(f.acked_at(&node, "before-other")?.is_i64());
+    for (signal, mut outcome) in [
+        ("both-delivered", json!({"ok":true})),
+        ("permanent-failure", json!({"ok":false,"retryable":false})),
+        ("unknown-effect", json!({"effect_unknown":true})),
+    ] {
+        f.publish(&node, signal)?;
+        f.hub.delivery_result(
+            "sample",
+            &json!({"delivery_id":f.reserve("sample")?,"ok":true}),
+        )?;
+        assert!(
+            f.acked_at(&node, signal)?.is_null(),
+            "Ack before the alias channel settles"
+        );
+        outcome["delivery_id"] = f.reserve("other")?;
+        assert!(
+            f.acked_at(&node, signal)?.is_null(),
+            "Ack during in-flight fanout"
+        );
+        f.hub.delivery_result("other", &outcome)?;
+        assert!(
+            f.acked_at(&node, signal)?.is_i64(),
+            "No ack after settling {signal}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn auto_ack_settles_after_process_exit_or_destination_replacement() -> Result<(), String> {
+    for change in ["exit", "replace"] {
+        for (prior_success, ack_enabled) in [(true, true), (false, true), (true, false)] {
+            assert_fanout_after_channel_change(change, prior_success, ack_enabled)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn auto_ack_does_not_revisit_deliveries_made_while_disabled() -> Result<(), String> {
+    assert_no_retroactive_ack(false)
+}
+
+#[test]
+fn auto_ack_does_not_revisit_fanout_with_a_retryable_failure() -> Result<(), String> {
+    assert_no_retroactive_ack(true)
+}
+
+fn assert_no_retroactive_ack(retrying: bool) -> Result<(), String> {
+    for (change, mut patch, delivery_enabled) in [
+        ("label", json!({"display_label":"Renamed"}), true),
+        (
+            "destination",
+            json!({"user_config":{"address":"new-room"}}),
+            true,
+        ),
+        ("disable", json!({"enabled":false}), false),
+        ("unpair", json!({"reset_user":true}), false),
+        (
+            "clear shared credentials",
+            json!({"reset_hub":true,"reset_user":false}),
+            false,
+        ),
+    ] {
+        let f = Fixture::new();
+        f.load_channels(&["sample", "other"])?;
+        let mut recipients = Vec::new();
+        for user in ["alice", "bob"] {
+            let owner = principal(user);
+            let reg = f.hub.rpc(
+                "human_inbox_update",
+                &json!({"expected_control_revision":1,"ack_on_delivery":retrying,"scope":"workspace"}),
+                Some(&owner),
+            )?;
+            assert_eq!(reg["record"]["human_ack_on_delivery"], retrying);
+            f.bind("sample", &owner, "outbound_only")?;
+            f.bind("other", &owner, "outbound_only")?;
+            let node = reg["record"]["listener_id"].as_str().unwrap().to_owned();
+            recipients.push((
+                owner,
+                node,
+                user,
+                reg["record"]["human_control_revision"].clone(),
+            ));
+        }
+        for (_, node, user, _) in &recipients {
+            f.publish(node, user)?;
+        }
+        for (id, retryable) in [("sample", false), ("other", retrying)] {
+            for reservation in f.hub.reserve_deliveries(&f.hub.plugin(id)?)? {
+                f.hub.delivery_result(
+                    id,
+                    &json!({"delivery_id":reservation["delivery_id"],"ok":!retryable,"retryable":retryable}),
+                )?;
+            }
+        }
+        let deliveries = f.hub.inner.db.query(
+            "SELECT signal_id, plugin_id, status FROM hub_channel_deliveries ORDER BY signal_id, plugin_id",
+            &[],
+        )?;
+        let other_status = if retrying { "failed" } else { "delivered" };
+        assert_eq!(
+            deliveries,
+            [
+                json!({"signal_id":"alice","plugin_id":"other","status":other_status}),
+                json!({"signal_id":"alice","plugin_id":"sample","status":"delivered"}),
+                json!({"signal_id":"bob","plugin_id":"other","status":other_status}),
+                json!({"signal_id":"bob","plugin_id":"sample","status":"delivered"}),
+            ]
+        );
+        let assert_unread = |stage| -> Result<(), String> {
+            for (_, node, user, _) in &recipients {
+                assert!(
+                    f.acked_at(node, user)?.is_null(),
+                    "{change}: {user} marked read {stage}"
+                );
+            }
+            Ok(())
+        };
+        assert_unread("before edits")?;
+        let sub = f.hub.subscribe(None)?;
+        if !retrying {
+            for (owner, _, _, revision) in &recipients {
+                let reg = f.hub.rpc(
+                    "human_inbox_update",
+                    &json!({"expected_control_revision":revision,"ack_on_delivery":true}),
+                    Some(owner),
+                )?;
+                assert_eq!(reg["record"]["human_ack_on_delivery"], true);
+                assert_unread("after re-enabling auto-ack")?;
+            }
+        }
+
+        patch["plugin_id"] = json!("other");
+        for (owner, _, _, _) in &recipients {
+            let saved = f.hub.rpc("human_channels_configure", &patch, Some(owner))?;
+            assert_eq!(saved["committed"], true);
+            assert_unread("after saving configuration")?;
+            // Reset the shared service once, not once per user.
+            if patch["reset_hub"] == true {
+                break;
+            }
+        }
+        for (owner, _, _, _) in &recipients {
+            let list = f.hub.rpc("human_channels_list", &json!({}), Some(owner))?;
+            let binding = list["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|channel| channel["id"] == "other")
+                .unwrap();
+            assert_eq!(binding["delivery_enabled"], delivery_enabled, "{change}");
+        }
+        assert!(std::iter::from_fn(|| sub.try_recv().ok()).all(|frame| frame["type"] != "nc"));
+        for (owner, node, user, _) in &recipients {
+            let result = f.hub.rpc(
+                "signal_ack",
+                &json!({"node_id":node,"signal_ids":[user]}),
+                Some(owner),
+            )?;
+            assert_eq!(result["acked_count"], 1);
+            let acked_at = f.acked_at(node, user)?;
+            assert!(acked_at.is_i64());
+            assert_eq!(acked_at, result["acked_at_ms"]);
+            assert_eq!(
+                sub.try_recv().unwrap()["subject"],
+                format!("cito.ack.{node}")
+            );
+        }
+    }
+    Ok(())
+}
+
+fn assert_fanout_after_channel_change(
+    change: &str,
+    prior_success: bool,
+    ack_enabled: bool,
+) -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = json!({"principal_id":"oidc:https://id.example.com|alice","owner_user":"alice"});
+    let alias = json!({"principal_id":"https://id.example.com#alice","owner_user":"alice"});
+    let reg = f.hub.rpc(
+        "human_inbox_update",
+        &json!({"expected_control_revision":1,"ack_on_delivery":ack_enabled,"scope":"workspace"}),
+        Some(&owner),
+    )?;
+    let node = s(&reg["record"], "listener_id");
+    f.load_channels(&["sample", "other"])?;
+    f.bind("sample", &alias, "outbound_only")?;
+    f.bind("other", &owner, "outbound_only")?;
+    f.hub.set_channels_active(true);
+    let sample = f.hub.ensure_process(&f.hub.plugin("sample")?)?;
+    let plugin = f.hub.plugin("other")?;
+    let mut other = f.hub.ensure_process(&plugin)?;
+    f.publish(node, "message")?;
+    let pending = f.reserve("other")?;
+    let sub = f.hub.subscribe(None)?;
+    f.hub.delivery_result("sample", &json!({
+        "delivery_id":f.reserve("sample")?,"ok":prior_success,"retryable":false,"external_msg_id":"first"
+    }))?;
+    let deliveries = || {
+        f.hub.inner.db.query(
+            "SELECT * FROM hub_channel_deliveries ORDER BY plugin_id",
+            &[],
+        )
+    };
+    let before = deliveries()?;
+    assert_eq!(before[0]["status"], "in_flight");
+    assert_eq!(
+        before[1]["status"],
+        if prior_success {
+            "delivered"
+        } else {
+            "failed_permanent"
+        }
+    );
+    assert!(f.acked_at(node, "message")?.is_null());
+    assert!(sub.try_recv().is_err());
+    assert!(f.ack_frames("sample", &sample)?.is_empty());
+    assert!(f.ack_frames("other", &other)?.is_empty());
+
+    if change == "exit" {
+        // Stop the real child but leave it registered for the supervisor to replace.
+        other.shutdown();
+        assert!(!other.alive());
+        other = f.hub.ensure_process(&plugin)?;
+        assert!(other.alive());
+    } else {
+        let patch = json!({"plugin_id":"other","user_config":{"address":"new-room"}});
+        let saved = f
+            .hub
+            .rpc("human_channels_configure", &patch, Some(&owner))?;
+        assert_eq!(saved["committed"], true);
+        let binding = saved["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|channel| channel["id"] == "other")
+            .unwrap();
+        assert_eq!(binding["enabled"], true);
+        assert_eq!(binding["configured"], true);
+    }
+
+    let settled = deliveries()?;
+    assert_eq!(settled[0]["status"], "effect_unknown");
+    let expect_ack = prior_success && ack_enabled;
+    let acked_at = f.acked_at(node, "message")?;
+    assert_eq!(
+        acked_at.is_i64(),
+        expect_ack,
+        "{change}: prior_success={prior_success}, ack_enabled={ack_enabled}"
+    );
+    if !expect_ack {
+        assert!(acked_at.is_null());
+    }
+    assert_eq!(
+        f.hub.delivery_result(
+            "other",
+            &json!({
+                "delivery_id":pending,"ok":true,"external_msg_id":"late"
+            })
+        )?,
+        Value::Null
+    );
+    assert_eq!(deliveries()?, settled);
+    assert_eq!(f.acked_at(node, "message")?, acked_at);
+    assert!(f
+        .hub
+        .inner
+        .db
+        .query(
+            "SELECT * FROM hub_channel_delivery_msgs WHERE plugin_id='other'",
+            &[]
+        )?
+        .is_empty());
+    let events: Vec<_> = std::iter::from_fn(|| sub.try_recv().ok())
+        .filter(|frame| frame["type"] == "nc")
+        .collect();
+    assert_eq!(events.len(), usize::from(expect_ack));
+    if let Some(event) = events.first() {
+        assert_eq!(event["subject"], format!("cito.ack.{node}"));
+        let ack: Value = serde_json::from_slice(&decode_payload(event)?).unwrap();
+        assert_eq!(
+            ack,
+            json!({"type":"node_ack","node_id":node,"signal_ids":["message"],"acked_at_ms":acked_at,"channel_id":"hub:other"})
+        );
+    }
+    for (id, process) in [("sample", &sample), ("other", &other)] {
+        let frames = f.ack_frames(id, process)?;
+        assert_eq!(frames.len(), usize::from(expect_ack), "{change}: {id}");
+        if let Some(frame) = frames.first() {
+            assert_eq!(frame["signal_ids"], json!(["message"]));
+            assert_eq!(
+                frame["external_msg_ids"],
+                if id == "sample" {
+                    json!(["first"])
+                } else {
+                    json!([])
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn auto_ack_requires_a_successful_ready_delivery() -> Result<(), String> {
+    for (mut outcome, expected) in [
+        (json!({"ok":false,"retryable":true}), "failed"),
+        (json!({"ok":false,"retryable":false}), "failed_permanent"),
+        (json!({"effect_unknown":true}), "effect_unknown"),
+        (json!({"ok":true}), "delivered"),
+    ] {
+        let f = Fixture::new();
+        f.load_channels(&["sample"])?;
+        let owner = principal("alice");
+        let node = listener_id(s(&owner, "principal_id"), "human", "default");
+        f.bind("sample", &owner, "primary")?;
+        f.publish(&node, "message")?;
+        outcome["delivery_id"] = f.reserve("sample")?;
+        if expected == "delivered" {
+            // A channel that is no longer loaded cannot reserve another delivery.
+            f.hub.set_plugin_roots(&[])?;
+        }
+        let sub = f.hub.subscribe(None)?;
+        f.hub.delivery_result("sample", &outcome)?;
+        let rows = f
+            .hub
+            .inner
+            .db
+            .query("SELECT status FROM hub_channel_deliveries", &[])?;
+        assert_eq!(rows[0]["status"], expected);
+        assert!(f.acked_at(&node, "message")?.is_null());
+        assert!(sub.try_recv().is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn http_shutdown_joins_live_event_streams_without_closing_the_shared_engine() -> Result<(), String>
 {
