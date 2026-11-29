@@ -1,7 +1,7 @@
 import AppKit
 
 extension RemotePeer {
-    var copyFeedbackKey: TransientFeedbackStore.Key { .init(.directoryCopy, scoped_id) }
+    var copyFeedbackKey: TransientFeedbackStore.Key { .init(.directoryCopy, scoped_id, authority: directoryCopyAddress) }
 }
 
 extension ActivityItem {
@@ -15,6 +15,7 @@ extension ActivityItem {
     }
 
     var replyTarget: String? {
+        // A sender address identifies a target, but does not grant permission to reply.
         guard can_reply == true, let from_scoped_id, !from_scoped_id.isEmpty else { return nil }
         return from_scoped_id
     }
@@ -178,10 +179,10 @@ final class DirectoryPeerCellView: NSTableCellView {
         line2MetaLabel.cell?.truncatesLastVisibleLine = false
         inspectionId = "dir_peer:\(peer.scoped_id)"
         let visual = resolveHarnessVisual(peer.harness, harnesses: harnesses)
-        configureBadge(badgeView,icon:badgeIcon,id:peer.harness,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:6)
+        configureBadge(badgeView,icon:badgeIcon,id:peer.harness,iconPath:visual.iconPath,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:6)
 
         let short = peer.display_address
-        let copyAccessibilityLabel = "Copy address \(short)"
+        let copyAccessibilityLabel = "Copy address \(peer.directoryCopyAddress)"
         let copyFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
         let shownAddress = compactAddressLabel(short,maxWidth:190,font:copyFont,paddingX:11)
         let copyWidth = min(190,max(MenuControl.intrinsicWidth("✓ Copied", font:copyFont, leadingSymbol:"doc.on.doc"), MenuControl.intrinsicWidth(shownAddress, font:copyFont, leadingSymbol:"doc.on.doc")))
@@ -191,7 +192,7 @@ final class DirectoryPeerCellView: NSTableCellView {
         copyControl.setLeadingSymbol("doc.on.doc")
         copyControl.label.font = copyFont
         copyControl.showFeedback(key: peer.copyFeedbackKey)
-        copyControl.toolTip = short
+        copyControl.toolTip = peer.directoryCopyAddress
         copyControl.identifier = NSUserInterfaceItemIdentifier("copy_dir:\(peer.scoped_id)")
         if !samePeer || copyControl.pressed == nil {
             copyControl.pressed = { [weak self, weak copyControl] in
@@ -272,8 +273,9 @@ final class DirectoryPeerCellView: NSTableCellView {
         activityItem = item
         let identity = item.activityIdentity
         inspectionId = "activity_row:\(identity)"
-        let visual = resolveHarnessVisual(item.from_harness ?? item.target_harness, harnesses:harnesses)
-        configureBadge(badgeView,icon:badgeIcon,id:item.from_harness ?? item.target_harness,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:6)
+        let harness = item.from_harness ?? item.target_harness
+        let visual = resolveHarnessVisual(harness, harnesses:harnesses)
+        configureBadge(badgeView,icon:badgeIcon,id:harness,iconPath:visual.iconPath,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:6)
         let canReply = item.replyTarget != nil
         let copyFont = NSFont.systemFont(ofSize: 11, weight: .medium)
         let copyW = max(66, MenuControl.intrinsicWidth("✓ Copied", font:copyFont, leadingSymbol:"doc.on.doc"))

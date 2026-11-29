@@ -15,6 +15,8 @@ enum CitoMetrics {
     static let cardInset: CGFloat = 12
     static let cardRadius: CGFloat = 10
     static let hubSegments = PillTrackGeometry(pillHeight: 22, pillRadius: 11)
+    static let segmentRailHitHeight: CGFloat = 5
+    static let segmentRailMinimumThumb: CGFloat = 12
     static let segmentSlideDuration: TimeInterval = 0.18
     static let controlHoverDuration: TimeInterval = 0.09
 }

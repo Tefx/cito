@@ -4,6 +4,7 @@ struct HarnessMeta: Decodable, Equatable {
     let id: String
     let display_name: String
     let sf_symbol: String
+    let icon_path: String?
     let tint: String
     let tier: String
     let order: Int
@@ -14,6 +15,7 @@ struct HarnessMeta: Decodable, Equatable {
 struct HarnessVisual {
     let name: String
     let symbol: String
+    let iconPath: String?
     let tint: NSColor
     let tier: String
     let order: Int
@@ -23,6 +25,7 @@ func resolveHarnessVisual(_ harness: String, harnesses: [String: HarnessMeta]) -
         return HarnessVisual(
             name: meta.display_name,
             symbol: meta.sf_symbol,
+            iconPath: meta.icon_path,
             tint: CitoPalette.badgeFill(meta.tint),
             tier: meta.tier,
             order: meta.order
@@ -32,6 +35,7 @@ func resolveHarnessVisual(_ harness: String, harnesses: [String: HarnessMeta]) -
         return HarnessVisual(
             name: "Human",
             symbol: "person.crop.circle.fill",
+            iconPath: nil,
             tint: CitoPalette.badgeFill("human"),
             tier: "stable",
             order: -1
@@ -40,6 +44,7 @@ func resolveHarnessVisual(_ harness: String, harnesses: [String: HarnessMeta]) -
     return HarnessVisual(
         name: harness.capitalized,
         symbol: "bolt.horizontal.fill",
+        iconPath: nil,
         tint: CitoPalette.badgeFill("blue"),
         tier: "custom",
         order: Int.max
@@ -66,6 +71,7 @@ struct Hub: Decodable, Equatable {
     var human_can_set_scope: Bool? = nil
     var human_control_revision: Int? = nil
     var human_availability: String? = nil
+    var needs_reload_count: Int? = nil
     var human_scope: String? = nil
     var human_state_status: String? = nil
     var attachments: [ChannelAttachment]? = nil
@@ -109,6 +115,8 @@ struct RemotePeer: Decodable, Equatable {
     let listener_id: String, public_id: String, scoped_id: String
     let user: String, host_name: String, harness: String
     let display_address: String
+    var copy_address: String? = nil
+    var directoryCopyAddress: String { copy_address ?? display_address }
     let title: String, about: String
     var custom_title: Bool? = nil
     let cwd: String?, repo: String?, branch: String?
@@ -163,6 +171,7 @@ struct ChannelSetupItem: Decodable, Equatable {
     let id: String
     let display_name: String
     let sf_symbol: String
+    let icon_path: String?
     let tint: String
     let enabled: Bool
     let configured: Bool

@@ -26,9 +26,9 @@ fn setup(req: &Value) -> Result<Value> {
     let op = str_at(req, "op").unwrap_or("");
     let shim = state(req).join("bin/cito-mcp");
     let owns_mcp = |entry: &Value| {
-        entry["command"]
-            .as_str()
-            .is_some_and(|command| command == "cito-mcp" || expand(req, command) == shim)
+        entry["command"].as_str().is_some_and(|command| {
+            is_cito_mcp_command(command, false) || expand(req, command) == shim
+        })
     };
     if op == "setup_inspect" {
         let v = read_json(&settings)?;

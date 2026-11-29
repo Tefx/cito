@@ -108,8 +108,7 @@ fn setup(req: &Value) -> Result<Value> {
     let owned = |entry: &Value| {
         str_at(entry, "command").is_some_and(|cmd| {
             Some(cmd) == command.to_str()
-                || (entry["env"]["CITO_CLAUDE_CHANNEL"] == "1"
-                    && (cmd == "cito-mcp" || cmd.ends_with("/cito-mcp")))
+                || (entry["env"]["CITO_CLAUDE_CHANNEL"] == "1" && is_cito_mcp_command(cmd, true))
         })
     };
     let remove_owned = |v: &mut Value| {

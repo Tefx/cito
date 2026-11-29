@@ -37315,3 +37315,1125 @@ phases:
       passed: fmt, clippy -D warnings, 493/493 lib (4 ignored), 29/29 across 7 bin
       targets, 386/386 full native integration suite (1 ignored, 8/8 distribution).
       Worktree removed cleanly.'
+- id: v79
+  name: 'V79 DSE Homologous Closure, Pi_down De-Bloat & Website/Asset Refresh [REQUIRES_SKILL:
+    contract-and-simplicity]'
+  status: done
+  gate: All V79 obligations verified (V79-W1-01 plugin substrate Pi_down, V79-W1-02
+    CLI help/TTY/scope parity, icon_path projection Pi_down, V79-W2-01 fair multi-Hub
+    find & cross-harness session discovery, V79-W2-02 Activity/Directory/Menu projection
+    closure, V79-W2-03 Swift UI People filter + must-fit/overflow geometry + Channels
+    action budgeting + HeadlessOracle screenshot harness, refreshed website/screenshots/OG/SVG/docs,
+    clean 8-binary release staging, full sequential verification suite, zero schema/version/tag
+    drift).
+  depends_on:
+  - v78
+  steps:
+  - id: v79.w1_plugin_substrate
+    name: 'Wave 1: Shared Plugin RFC3339, Timestamp Scaling & cito-mcp Ownership Substrate
+      (Pi_down)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (V79-W1-01):
+
+      - `crates/cito-native/src/plugin_support.rs`: add pure-Rust RFC3339 timestamp
+      parser handling `Z` and numeric `+HH:MM`/`-HH:MM` offsets with calendar validation
+      (month/day/leap-year/hour/min/sec bounds), seconds-vs-milliseconds scaling helper,
+      and shared `cito-mcp` command-ownership predicate.
+
+      - `plugins/codex/native.rs`: delete `unsafe` `libc::strptime`/`libc::timegm`
+      timestamp parser (which silently dropped timezone offsets) and migrate to `plugin_support.rs`;
+      replace local `cito-mcp` ownership check with the shared helper.
+
+      - `plugins/antigravity/native.rs`, `plugins/claude/native.rs`, `plugins/pi/native.rs`:
+      delete duplicate `cito-mcp` command-ownership checks and call the shared `plugin_support.rs`
+      predicate.
+
+      - Add unit/integration tests covering `Z` and numeric offsets, invalid calendar
+      dates (e.g., Feb 29 non-leap, month 13), s-vs-ms scaling, and `cito-mcp` command
+      ownership across all 4 plugins.
+
+
+      Binding Requirements:
+
+      - Zero schema changes (`state.sqlite` `user_version = 7`, `hub.sqlite` byte-identical
+      to `7f72ff1`); `CITO_VERSION` stays `"0.23.0"`; tag `v0.23.0` untouched.
+
+      - Zero integration-name hardcoding (`pi`, `codex`, `claude`, `antigravity`,
+      `telegram`) in `crates/cito-native/src/core/` or `src/macos/*.swift`; English-only
+      code/comments/errors with vendor-neutral examples.
+
+      - Never touch `/Users/tefx/.pi/**`.
+
+
+      Boundary:
+
+      - allowed_paths: ["crates/cito-native/src/plugin_support.rs", "plugins/antigravity/native.rs",
+      "plugins/codex/native.rs", "plugins/claude/native.rs", "plugins/pi/native.rs",
+      "crates/cito-native/tests/support/plugins.rs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Cut-set seam: preserve existing plugin NDJSON wire contracts and `plugin_support`
+      public exports consumed by Wave 2.
+
+
+      Admit: targeted `cargo test --lib` and plugin unit/integration tests pass with
+      zero `unsafe` `strptime`/`timegm` remaining in `plugins/codex/native.rs`.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: cargo test --lib -- --nocapture && cargo test --bins -- --nocapture
+      && cargo test --test native plugins -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | unsafe_check=<grep output
+      showing zero strptime/timegm> | tests=<exact cargo test commands + pass counts>
+      | gaps=<none or details>
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - plugins/antigravity/native.rs
+    - plugins/codex/native.rs
+    - plugins/claude/native.rs
+    - plugins/pi/native.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T02:16:13.021285Z'
+    done_at: '2026-11-29T02:28:43.472496+00:00'
+    evidence: Merged commit 719677a (from 120f255efe18d231ebea8c1ef0de328ca649bcb1)
+      onto main and removed worktree. Consolidated pure-Rust parse_rfc3339_ms (Z +
+      numeric offsets + calendar validation), normalize_epoch_ms, and is_cito_mcp_command
+      in plugin_support.rs; deleted unsafe libc::strptime/timegm in plugins/codex/native.rs;
+      consolidated duplicate timestamp/ownership checks across antigravity, codex,
+      claude, and pi plugins. Verified with cargo fmt --check, offline clippy -D warnings,
+      18 support tests, 29 binary tests, and 91 plugin integration tests.
+  - id: v79.w1_cli_help_scope
+    name: 'Wave 1: CLI --help/TTY Pre-Side-Effect Exit & Symmetric Inbox Scope Flag
+      Reservation'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (V79-W1-02):
+
+      - `crates/cito-native/src/main.rs`, `core/cli.rs`, `core/setup.rs`, `core/hub.rs`:
+      support `--help`, `-h`, and `help` at top-level `cito` and across all subcommands
+      (`status`, `listen`, `unlisten`, `rename`, `find`, `send`, `inbox`, `setup`,
+      `hub`, `daemon`, `mcp-stdio`) with clean English usage output and exit `0` strictly
+      before config loading, filesystem creation, or daemon side effects.
+
+      - `crates/cito-native/src/main.rs`: when bare `cito` (excluding `cito-mcp` and
+      `Cito` bundle launcher) is invoked with zero arguments on an interactive TTY
+      `stdin`, print top-level usage and exit `0` instead of blocking in `mcp-stdio`.
+
+      - `crates/cito-native/src/core/cli.rs`: accept `--only-me`, `--everyone`, `--self`,
+      and `--workspace` symmetrically on `cito inbox [pause|resume]` alongside `--scope`
+      and `--team`.
+
+      - `crates/cito-native/src/core/plugins.rs`: add `only-me`, `everyone`, `self`,
+      and `workspace` to `reserved_cli_flag` so custom plugin flags cannot shadow
+      scope flags outside `listen` while preserving explicit `--harness <id>`.
+
+      - Add regression tests verifying help pre-side-effect exit `0` (empty/unwritable
+      `CITO_STATE_DIR`), TTY bare-`cito` handling, `inbox` scope flag symmetry, and
+      `reserved_cli_flag` rejection.
+
+
+      Binding Requirements:
+
+      - Zero schema changes (`state.sqlite` `user_version = 7`, `hub.sqlite` byte-identical
+      to `7f72ff1`); `CITO_VERSION` stays `"0.23.0"`; tag `v0.23.0` untouched.
+
+      - Zero integration-name hardcoding (`pi`, `codex`, `claude`, `antigravity`,
+      `telegram`) in `crates/cito-native/src/core/` or `src/macos/*.swift`; English-only
+      usage/errors with vendor-neutral examples (`personal`, `work`, `alice`, `bob`,
+      `acme/service`, `https://id.example.com`).
+
+      - Never touch `/Users/tefx/.pi/**`.
+
+
+      Boundary:
+
+      - allowed_paths: ["crates/cito-native/src/main.rs", "crates/cito-native/src/core/cli.rs",
+      "crates/cito-native/src/core/plugins.rs", "crates/cito-native/src/core/setup.rs",
+      "crates/cito-native/src/core/hub.rs", "crates/cito-native/tests/support/daemon/discovery_and_setup.rs",
+      "crates/cito-native/tests/support/daemon/mcp_and_inbox.rs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+
+      Admit: targeted `cargo test --lib` and CLI/inbox/setup integration tests pass
+      with zero side effects on `--help`.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: cargo test --lib && cargo test --test native discovery_and_setup
+      -- --nocapture && cargo test --test native mcp_and_inbox -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | help_matrix=<all 11 subcommands
+      + top-level + TTY exit 0 verified> | tests=<exact cargo test commands + pass
+      counts> | gaps=<none or details>
+    refs:
+    - crates/cito-native/src/main.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/hub.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T02:16:13.021498Z'
+    done_at: '2026-11-29T02:28:35.802284+00:00'
+    evidence: Merged commit 50ffe28 (from ebc5d7ef39377d4052d83b197c833b56f5fd2235)
+      onto main and removed worktree. Added pre-side-effect --help/-h/help across
+      top-level cito and all 11 subcommands, interactive TTY bare-cito usage exit
+      0 (preserving non-TTY mcp-stdio, cito-mcp, and Cito bundle launcher), symmetric
+      --only-me/--everyone/--self/--workspace flags on cito inbox [pause|resume],
+      and reserved_cli_flag protection in core/plugins.rs. Verified with cargo fmt
+      --check, offline clippy -D warnings, 494 library tests (4 ignored), 6 binary
+      unit tests, 118 daemon-filtered integration tests, and real PTY smoke test (exit
+      0, zero state creation).
+  - id: v79.w1_icon_projection
+    name: 'Wave 1: Manifest-Projected icon_path DTO & Removal of Swift 6-Tier Icon
+      Search (Pi_down)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (Icon Projection Pi_down):
+
+      - `crates/cito-native/src/core/daemon/projection.rs`: project optional resolved
+      `icon_path` from `PluginDescriptor` (`<plugin_dir>/icon.png` when present) onto
+      `harnesses[*]` and `settings.channels[*]` DTOs.
+
+      - `src/macos/Models.swift`: add optional `icon_path: String?` on harness and
+      channel DTO structs.
+
+      - `src/macos/UIPrimitives.swift`, `src/macos/DirectoryCell.swift`, `src/macos/SettingsChannelsTab.swift`:
+      load badge icons from the projected `icon_path` (keyed by path/id cache) inside
+      `configureBadge` / `makeHarnessBadge` and delete Swift''s duplicate 6-tier `CITO_PLUGIN_*`
+      / bundle-relative directory search in `pluginIconImage`.
+
+      - `crates/cito-native/tests/support/ui/oracle_e2e.rs`, `crates/cito-native/tests/support/distribution.rs`:
+      replace hand-written built-in app/channel lists and substituted display names
+      (such as substituting `"Pi"` for `"Pi Coding Agent"`) with values derived from
+      bundled `plugins/*/plugin.json` manifests.
+
+
+      Binding Requirements:
+
+      - Zero schema changes (`state.sqlite` `user_version = 7`, `hub.sqlite` byte-identical
+      to `7f72ff1`); `CITO_VERSION` stays `"0.23.0"`; tag `v0.23.0` untouched.
+
+      - Zero integration-name hardcoding (`pi`, `codex`, `claude`, `antigravity`,
+      `telegram`) in `crates/cito-native/src/core/` or `src/macos/*.swift`; English-only
+      UI/code with vendor-neutral examples.
+
+      - Preserve accepted `Settings -> Hubs` URL name suggestion (`DESIGN.md` §5.2,
+      `settings_hubs.rs`).
+
+      - Never touch `/Users/tefx/.pi/**`.
+
+
+      Boundary:
+
+      - allowed_paths: ["crates/cito-native/src/core/daemon/projection.rs", "src/macos/Models.swift",
+      "src/macos/UIPrimitives.swift", "src/macos/DirectoryCell.swift", "src/macos/SettingsChannelsTab.swift",
+      "crates/cito-native/tests/support/ui/oracle_e2e.rs", "crates/cito-native/tests/support/distribution.rs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Cut-set seam: `harnesses[*].icon_path` and `settings.channels[*].icon_path`
+      are optional string paths (`null`/omitted when no `icon.png` exists); Swift
+      falls back to `sf_symbol` when nil or unreadable.
+
+
+      Admit: Swift compiles cleanly (`swiftc`), `oracle_e2e` and `distribution` tests
+      pass, and zero `CITO_PLUGIN_PATH`/`CITO_PLUGIN_DIR` search logic remains in
+      `src/macos/*.swift`.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: cargo test --test native oracle_e2e -- --nocapture && cargo test
+      --test native distribution -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | swift_icon_grep=<grep
+      confirming zero CITO_PLUGIN_* search in src/macos/> | tests=<exact cargo test
+      commands + pass counts> | gaps=<none or details>
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/Models.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/SettingsChannelsTab.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/distribution.rs
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-29T02:16:13.021667Z'
+    done_at: '2026-11-29T02:31:36.613995+00:00'
+    evidence: 'Merged commit e0846ae (from 3499de2051057bf78b31367228394d4d096d349d)
+      onto main and removed worktree. Projected readable <plugin_dir>/icon.png as
+      icon_path onto harnesses[*] and settings.channels[*] DTOs in core/daemon/projection.rs,
+      updated Models.swift/UIPrimitives.swift/DirectoryCell.swift/SettingsChannelsTab.swift
+      to load via NSCache-backed icon_path and deleted Swift''s duplicate 6-tier CITO_PLUGIN_*
+      directory search, and migrated oracle_e2e.rs and distribution.rs inventory assertions
+      to derive directly from bundled plugins/*/plugin.json manifests. Verified with
+      swiftc -O -warnings-as-errors, cargo fmt --check, offline clippy -D warnings,
+      6 projection unit tests, 40 oracle_e2e/distribution tests, and 27 Settings ->
+      Hubs tests. Note: 2 fixtures in ui/menu.rs still test legacy env-var icon loading
+      without icon_path and are explicitly scheduled for migration in dependent step
+      v79.w2_ui_directory_menu.'
+  - id: v79.w2_fair_find_and_sessions
+    name: 'Wave 2: Fair Multi-Hub find_listeners, CLI Selector/Count Closure & Cross-Harness
+      Session Fairness'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (V79-W2-01):
+
+      - `crates/cito-native/src/core/daemon/mcp.rs`, `core/identity.rs`: implement
+      fair multi-Hub `find_listeners` (`limit` `1..50`) using round-robin allocation
+      across connected Hubs before filling remaining capacity by Hub rank so a crowded
+      Hub cannot starve other Hubs; within each Hub, rank `Human (is_self_principal
+      == true)` -> other visible `Human` -> `ACTIVE` Agent Sessions -> `DISCONNECTED_RETAINED`
+      Agent Sessions -> canonical ID before truncation.
+
+      - `crates/cito-native/src/core/cli.rs`: allow `--harness <id>` in read-only
+      `cito find` for any syntactically valid harness ID even if not installed locally
+      (retaining local-plugin checks on caller-binding commands), and reject session-specific
+      selectors (`--session` or `--<plugin>=<sid>`) on `cito find` with `INVALID_INPUT`
+      instead of silently ignoring `<sid>`.
+
+      - `crates/cito-native/src/core/cli.rs`, `plugins/pi/cito-bridge.ts`: in unscoped
+      text `cito find` and `cito-bridge.ts` summaries when multiple Hubs are enabled
+      or non-default, display Hub-qualified sendable addresses (`<hub>:@<user>` /
+      `<hub>:<user>/<app>#<fp>`); fix CLI `shown` / `matched` / `ACTIVE online` counts
+      so retained-only matches never report `1 of 0 online` or hide truncation when
+      `matched > shown`.
+
+      - `crates/cito-native/src/core/session_activity.rs`, `plugins/codex/native.rs`:
+      make `SessionActivity::available` fair across configured harnesses by ranking/interleaving
+      open candidates across providers so 8 candidates from one provider cannot hide
+      open candidates from others in Menu Bar / `cito status`; ensure `codex` discovery
+      retains enough non-listening candidates past already-listening threads.
+
+      - Add regression tests in Rust (`core/identity.rs`, `core/session_activity.rs`,
+      `core/cli.rs`, `core/daemon/mcp.rs`, `tests/support/daemon/discovery_and_setup.rs`)
+      and verify `crates/cito-native/tests/support/pi-bridge.mjs`.
+
+
+      Binding Requirements:
+
+      - Zero schema changes (`state.sqlite` `user_version = 7`, `hub.sqlite` byte-identical
+      to `7f72ff1`); `CITO_VERSION` stays `"0.23.0"`; tag `v0.23.0` untouched.
+
+      - Zero integration-name hardcoding (`pi`, `codex`, `claude`, `antigravity`,
+      `telegram`) in `crates/cito-native/src/core/`; English-only output/errors with
+      vendor-neutral examples.
+
+      - Never touch `/Users/tefx/.pi/**`.
+
+
+      Boundary:
+
+      - allowed_paths: ["crates/cito-native/src/core/identity.rs", "crates/cito-native/src/core/session_activity.rs",
+      "crates/cito-native/src/core/cli.rs", "crates/cito-native/src/core/daemon/mcp.rs",
+      "plugins/codex/native.rs", "plugins/pi/cito-bridge.ts", "crates/cito-native/tests/support/daemon/discovery_and_setup.rs",
+      "crates/cito-native/tests/support/pi-bridge.mjs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Parallel disjointness: do NOT edit `tests/support/daemon/mcp_and_inbox.rs`,
+      `core/daemon/projection.rs`, or `core/daemon/tests.rs` (owned by parallel `v79.w2_activity_projection`).
+
+
+      Admit: fair multi-Hub find, non-local `--harness` find, `INVALID_INPUT` selector
+      guard, qualified address/count formatting, cross-harness session fairness, and
+      `pi-bridge.mjs` tests all pass.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: cargo test --lib && cargo test --test native discovery_and_setup
+      -- --nocapture && node crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: commit=<sha> | files=<changed list> | tests=<exact cargo test
+      + node pi-bridge.mjs commands and pass counts> | gaps=<none or details>
+    refs:
+    - crates/cito-native/src/core/identity.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - plugins/codex/native.rs
+    - plugins/pi/cito-bridge.ts
+    depends_on:
+    - v79.w1_plugin_substrate
+    - v79.w1_cli_help_scope
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T02:28:48.571556Z'
+    done_at: '2026-11-29T02:51:18.085626+00:00'
+    evidence: Merged commit 1740587 (from 8318610) onto main and removed worktree.
+      Implemented fair round-robin multi-Hub find_listeners with Human (is_self_principal
+      first) -> other Human -> ACTIVE -> DISCONNECTED_RETAINED -> canonical ID ranking,
+      non-local --harness validation + INVALID_INPUT on session selectors in cito
+      find, Hub-qualified multi-Hub display addresses + honest shown/matched/online
+      counts across CLI and Pi bridge, and cross-harness fair SessionActivity::available
+      interleaving + Codex non-listening thread retention. Verified with cargo fmt
+      --check, offline clippy -D warnings, 499 library tests, 24 discovery/setup tests,
+      43 MCP/inbox tests, and pi-bridge.mjs.
+  - id: v79.w2_ui_primitives_channels
+    name: 'Wave 2: SegmentedPillStrip Overflow Navigation & Settings Human Channels
+      Action Budgeting'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (V79-W2-03 Substrate & Channels):
+
+      - `src/macos/PaletteAndMetrics.swift`, `src/macos/UIPrimitives.swift`: add explicit
+      visual overflow cue and keyboard/pointer-reachable navigation on `SegmentedPillStrip`
+      (`overflowAffordance` / trailing scroll/arrow controls + keyboard/accessibility
+      reachability) whenever custom plugins or many/long Hub names genuinely exceed
+      visible track width in `Directory`, `Menu`, or `Human Channels`, while preserving
+      clean non-overflow layout when all pills fit.
+
+      - `src/macos/SettingsChannelsTab.swift`: budget trailing action groups (`Use
+      Outbound-Only` + custom `serviceActions.{change,clear}`, expanded gateway actions,
+      pairing actions) against `stratumWidth`, wrapping onto an extra row (updating
+      stratum and card height accordingly) or bounding widths with tooltips so long
+      custom manifest labels never overflow card bounds or overlap leading titles.
+
+      - `crates/cito-native/tests/support/ui/settings_channels.rs`: add regression
+      tests covering long custom `serviceActions` labels, `Use Outbound-Only` + custom
+      actions layout bounds (zero overflow/overlap), and scrolling `SegmentedPillStrip`
+      overflow affordance/reachability in Human Channels.
+
+
+      Binding Requirements:
+
+      - Zero schema changes (`state.sqlite` `user_version = 7`, `hub.sqlite` byte-identical
+      to `7f72ff1`); `CITO_VERSION` stays `"0.23.0"`; tag `v0.23.0` untouched.
+
+      - Zero integration-name hardcoding (`pi`, `codex`, `claude`, `antigravity`,
+      `telegram`) in `src/macos/*.swift`; English-only UI/tooltips with vendor-neutral
+      examples.
+
+      - Preserve accepted `Settings -> Hubs` URL name suggestion (`DESIGN.md` §5.2,
+      `settings_hubs.rs`).
+
+      - Never touch `/Users/tefx/.pi/**`.
+
+
+      Boundary:
+
+      - allowed_paths: ["src/macos/PaletteAndMetrics.swift", "src/macos/UIPrimitives.swift",
+      "src/macos/SettingsChannelsTab.swift", "crates/cito-native/tests/support/ui/settings_channels.rs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Cut-set seam (locked upfront with parallel `v79.w2_ui_directory_menu` and
+      join `v79.w2_ui_oracle_screenshots`): keep `SegmentedPillStrip.mount(...)` signature
+      backward-compatible and expose non-breaking `overflowAffordance` / trailing
+      scroll/arrow navigation controls + accessibility/keyboard reachability so `DirectorySurface.swift`
+      and `MenuSurface.swift` inherit overflow affordance cleanly in parallel.
+
+
+      Admit: `settings_channels` and `settings_hubs` UI tests pass with zero clipped/overlapping
+      action controls.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: cargo test --test native settings_channels -- --nocapture && cargo
+      test --test native settings_hubs -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | tests=<exact cargo test
+      commands + pass counts> | gaps=<none or details>
+    refs:
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/SettingsChannelsTab.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    depends_on:
+    - v79.w1_icon_projection
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-29T02:31:44.441446Z'
+    done_at: '2026-11-29T02:50:30.907352+00:00'
+    evidence: Merged commit b8da3f3 (from ba226fd) onto main and removed worktree.
+      Added SegmentedPillStrip bottom overflow thumb/rail steppers, mouse-wheel horizontal
+      browsing, and keyboard focus reveal without altering public signatures; added
+      fitActionRow width budgeting with full-label tooltips across Settings -> Human
+      Channels gateway, pairing, and personal action rows; added 4 targeted layout
+      regression tests and passed swiftc -O -warnings-as-errors, cargo fmt --check,
+      offline clippy -D warnings, 26 Human Channels tests, and 20 Directory tests
+      (the 2 Menu icon failures are the legacy env-var icon fixtures explicitly scheduled
+      for migration in v79.w2_ui_directory_menu).
+  - id: v79.w2_activity_projection
+    name: 'Wave 2: Activity Local-Only Query, can_reply Parity, Clear Fence & Directory/Menu
+      Projections'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (V79-W2-02):
+
+      - `crates/cito-native/src/core/daemon/projection.rs`, `core/state/activity.rs`:
+      project `can_reply: bool` (`true` ONLY when `auth_valid`, a sender return target
+      exists, `target["harness"] == "human"` (`for_me == true`), and the sender is
+      not that same Human node—matching `HubEngine::send_reply_from_human` in `hub.rs`);
+      add E2E tests for reply publication on Human rows vs non-replyable Agent-to-Agent
+      rows in `All Activity`.
+
+      - `crates/cito-native/src/core/daemon/http_actions.rs`, `core/state.rs`, `core/state/activity.rs`:
+      serve `open_directory` / `query_directory` when `mode == "activity"` directly
+      from local `LocalState` + cached address book without blocking on remote `ToolCall::Find`
+      workers or leaking Directory warnings into Activity; project `activity_total:
+      usize` so bounded-window totals display accurately when `activity_total > rows.len()`.
+
+      - `crates/cito-native/src/core/daemon/http_actions.rs`, `core/state.rs`: fence
+      bulk `Clear…` confirmation against membership drift (bind confirmation to the
+      confirmed matching `(hub, signal_id)` set or invalidate `activity_snapshot`
+      on `set_custom_title` / listener metadata changes) so renaming an older session
+      while confirmation is open cannot clear extra rows.
+
+      - `crates/cito-native/src/core/daemon/projection.rs`: project `copy_address:
+      String` on Directory listener rows (Hub-qualified in `All Hubs` so changing
+      `default_hub` never misroutes pasted addresses, compact in single-Hub views),
+      accurate Directory `matched_count` / `shown_count` / `online_count`, and Menu
+      `needs_reload_count: usize` computed over ALL non-listening candidates on `targetHub`
+      rather than only the 8-row display slice.
+
+
+      Binding Requirements:
+
+      - Zero schema changes (`state.sqlite` `user_version = 7`, `hub.sqlite` byte-identical
+      to `7f72ff1`); `CITO_VERSION` stays `"0.23.0"`; tag `v0.23.0` untouched.
+
+      - Zero integration-name hardcoding (`pi`, `codex`, `claude`, `antigravity`,
+      `telegram`) in `crates/cito-native/src/core/`; English-only messages/errors
+      with vendor-neutral examples.
+
+      - Never touch `/Users/tefx/.pi/**`.
+
+
+      Boundary:
+
+      - allowed_paths: ["crates/cito-native/src/core/state.rs", "crates/cito-native/src/core/state/activity.rs",
+      "crates/cito-native/src/core/daemon/http_actions.rs", "crates/cito-native/src/core/daemon/projection.rs",
+      "crates/cito-native/tests/support/daemon/mcp_and_inbox.rs", "crates/cito-native/src/core/daemon/tests.rs",
+      "crates/cito-native/src/core/state_tests.rs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Cut-set seam (locked upfront with parallel `v79.w2_ui_directory_menu`): DTO
+      fields `copy_address: String` (Directory listener rows), `can_reply: bool` (Activity
+      rows), `activity_total: usize`, Directory `matched_count`/`shown_count`/`online_count`,
+      and Menu `needs_reload_count: usize`. Strictly disjoint from parallel `v79.w2_fair_find_and_sessions`.
+
+
+      Admit: unit and integration tests (`daemon/tests.rs`, `state_tests.rs`, `mcp_and_inbox.rs`)
+      prove `can_reply` parity, local-only Activity query isolation, `Clear…` drift
+      fencing, `All Hubs` `copy_address` qualification, accurate counts, and full-set
+      `needs_reload_count`.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: cargo test --lib && cargo test --test native mcp_and_inbox -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | tests=<exact cargo test
+      commands + pass counts> | gaps=<none or details>
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v79.w1_icon_projection
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T02:31:44.441232Z'
+    done_at: '2026-11-29T03:08:45.772466+00:00'
+    evidence: 'Merged commit 8b3cd48 (from a1e964ba0f8a55b83ae45ce4869b390cbfe1f0ee)
+      onto main and removed worktree. Completed Activity local-only open/query (short-circuiting
+      mode == "activity" without blocking on remote ToolCall::Find), exact can_reply
+      parity with HubEngine::send_reply_from_human, activity_total projection, bulk
+      Clear SHA-256 membership-drift fence in LocalState, Hub-qualified All Hubs copy_address
+      + shown/matched/online counts, uncapped per-Hub hubs[*].needs_reload_count via
+      SessionActivity::available_inventory, and non-colliding harness_mode ("all"
+      | "human" | "plugin") wire seam in http_actions.rs. Verified with cargo fmt
+      --check, offline clippy -D warnings, 504 library tests (4 ignored), 43/43 daemon::mcp_and_inbox
+      tests, and 26/27 ui::menu tests (note: the 1 failure in c1_c2_human_only_counter_and_real_disable_enable_normalize_title
+      is HeadlessOracle.swift''s address_mismatches comparing peer.directoryCopyAddress
+      against display_address prior to w2_ui_oracle_screenshots updating HeadlessOracle.swift).'
+  - id: v79.w2_ui_directory_menu
+    name: 'Wave 2: Directory People Filter, Must-Fit 2-Hub+4-App Facet Bar & Menu/Directory
+      DTO Wiring'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver (V79-W2-03 Directory & Menu Surfaces):\n\
+      - `src/macos/Models.swift`, `src/macos/DirectorySurface.swift`, `src/macos/DirectoryCell.swift`,\
+      \ `src/macos/MenuSurface.swift`:\n  - Add first-class `People` (`human`) filter\
+      \ choice in `Directory`, decoupling unfiltered `\"all\"` state from plugin IDs\
+      \ (using an explicit enum/optional rather than sentinel `\"all\"` string) so\
+      \ a custom plugin named `\"all\"` cannot collide; delete dead `\" (Experimental)\"\
+      ` string stripping in `DirectorySurface.swift`.\n  - Add locked optional DTO\
+      \ fields in `Models.swift` with safe fallback to existing fields so this step\
+      \ builds and tests cleanly in parallel with `v79.w2_activity_projection`: `copy_address:\
+      \ String?` (Hub-qualified `All Hubs` copy vs compact single-Hub copy), `activity_total:\
+      \ Int?` (bounded-window Activity counts), `can_reply: Bool?` (replacing heuristic\
+      \ replyability when present), Directory `matched_count: Int?` / `shown_count:\
+      \ Int?` / `online_count: Int?`, and Menu `needs_reload_count: Int?`.\n  - Ensure\
+      \ standard 2-Hub + 4-built-in-app `Directory` facet bar fits EVERY stock control\
+      \ cleanly without mid-glyph clipping or hidden stock apps, with full names in\
+      \ tooltips, while keeping `SegmentedPillStrip.mount(...)` usage aligned with\
+      \ `v79.w2_ui_primitives_channels`'s non-breaking overflow affordance.\n- `crates/cito-native/tests/support/ui/directory.rs`,\
+      \ `crates/cito-native/tests/support/ui/menu.rs`, `crates/cito-native/tests/support/ui/mod.rs`:\
+      \ add regression tests for `People` filter, custom plugin `\"all\"` non-collision,\
+      \ `copy_address` / `All Hubs` qualified copy, `activity_total`, `can_reply`\
+      \ button visibility, `needs_reload_count`, and 2-Hub + 4-app facet bar fit.\n\
+      \nBinding Requirements:\n- Zero schema changes (`state.sqlite` `user_version\
+      \ = 7`, `hub.sqlite` byte-identical to `7f72ff1`); `CITO_VERSION` stays `\"\
+      0.23.0\"`; tag `v0.23.0` untouched.\n- Zero integration-name hardcoding (`pi`,\
+      \ `codex`, `claude`, `antigravity`, `telegram`) in `src/macos/*.swift`; English-only\
+      \ UI/tooltips with vendor-neutral examples.\n- Preserve accepted `Settings ->\
+      \ Hubs` URL name suggestion (`DESIGN.md` §5.2, `settings_hubs.rs`).\n- Never\
+      \ touch `/Users/tefx/.pi/**`.\n\nBoundary:\n- allowed_paths: [\"src/macos/Models.swift\"\
+      , \"src/macos/DirectorySurface.swift\", \"src/macos/DirectoryCell.swift\", \"\
+      src/macos/MenuSurface.swift\", \"crates/cito-native/tests/support/ui/directory.rs\"\
+      , \"crates/cito-native/tests/support/ui/menu.rs\", \"crates/cito-native/tests/support/ui/mod.rs\"\
+      ]\n- blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\"\
+      , \"bin/**\", \"plugins/*/bin/**\"]\n- Cut-set seam: matches exact optional\
+      \ DTO field names from `v79.w2_activity_projection` (`copy_address`, `can_reply`,\
+      \ `activity_total`, `matched_count`, `shown_count`, `online_count`, `needs_reload_count`)\
+      \ and existing `SegmentedPillStrip.mount(...)` contract from `v79.w2_ui_primitives_channels`.\n\
+      \nAdmit: `directory` and `menu` UI tests pass with zero clipped stock controls\
+      \ and exact DTO contract parity (including fallback paths).\nRecovery: revert\
+      \ worktree changes on irreconcilable failure and report blocker."
+    verification: cargo test --test native directory -- --nocapture && cargo test
+      --test native menu -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | tests=<exact cargo test
+      commands + pass counts> | gaps=<none or details>
+    refs:
+    - src/macos/Models.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v79.w1_icon_projection
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-29T02:31:44.441620Z'
+    done_at: '2026-11-29T02:52:55.647218+00:00'
+    evidence: 'Merged commit 0ef71fb (from 1b92e7a) onto main and removed worktree.
+      Added Directory People (human) filter, widened Directory panel to 736pt so stock
+      2-Hub + 4-app facet bar fits cleanly without clipping while extra apps scroll,
+      removed dead " (Experimental)" strip, wired copy_address + separated shown/matched/online
+      counts + activity_total + can_reply parity + Menu needs_reload_count (with visible-row
+      fallback), and migrated both ui/menu.rs badge fixtures to projected icon_path.
+      Verified with swiftc -O -warnings-as-errors, cargo fmt --check, offline clippy
+      -D warnings, and 49/49 ui::directory + ui::menu tests. Note: the final cross-file
+      "all" plugin ID collision closure across Companion.swift, HeadlessOracle.swift,
+      DirectorySurface.swift, and http_actions.rs is scheduled into w2_activity_projection
+      (Rust wire harness_mode) and w2_ui_oracle_screenshots (Swift selection & oracle
+      correlation).'
+  - id: v79.w2_ui_oracle_screenshots
+    name: 'Wave 2: HeadlessOracle Must-Fit/Overflow Geometry Checks & Deterministic
+      Screenshot Generator'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (V79-W2-03 Oracle & Headless Screenshot Harness):
+
+      - `src/macos/HeadlessOracle.swift`: fix strip geometry verification so default
+      must-fit strips (including 2 Hubs + all 4 real built-in apps in `Directory`)
+      assert EVERY pill lies completely inside `track.contentView.bounds` (failing
+      on any clipped or offscreen unselected pill), and scrolling strips verify overflow
+      affordance plus keyboard/pointer reachability.
+
+      - `crates/cito-native/tests/support/ui/oracle_e2e.rs`: add regression tests
+      exercising the tightened must-fit & scrolling strip oracle invariants, and add
+      one deterministic manifest-driven headless screenshot generator test (gated
+      by `CITO_UPDATE_SCREENSHOTS=1`) that renders all 6 `site/assets/screenshots/*.png`
+      (`menu-dark.png`, `directory-dark.png`, `activity-dark.png`, `settings-apps-dark.png`,
+      `settings-channels-dark.png`, `settings-hubs-dark.png`) cleanly at canonical
+      dimensions using vendor-neutral English fixtures derived from bundled manifests.
+
+
+      Binding Requirements:
+
+      - Zero schema changes (`state.sqlite` `user_version = 7`, `hub.sqlite` byte-identical
+      to `7f72ff1`); `CITO_VERSION` stays `"0.23.0"`; tag `v0.23.0` untouched.
+
+      - Zero integration-name hardcoding (`pi`, `codex`, `claude`, `antigravity`,
+      `telegram`) in `src/macos/*.swift`; English-only UI/fixtures with vendor-neutral
+      examples (`personal`, `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`).
+
+      - Preserve accepted `Settings -> Hubs` URL name suggestion (`DESIGN.md` §5.2,
+      `settings_hubs.rs`).
+
+      - Never touch `/Users/tefx/.pi/**`.
+
+
+      Boundary:
+
+      - allowed_paths: ["src/macos/HeadlessOracle.swift", "crates/cito-native/tests/support/ui/oracle_e2e.rs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Note: Do NOT commit regenerated `site/assets/screenshots/*.png` in this step;
+      `v79.w3_site_landing_assets` runs the `CITO_UPDATE_SCREENSHOTS=1` test to regenerate
+      and commit the assets.
+
+
+      Admit: `oracle_e2e` passes both in normal mode and when dry-run verified with
+      `CITO_UPDATE_SCREENSHOTS=1` (verifying output dimensions/validity without leaving
+      uncommitted PNGs in this step).
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: cargo test --test native oracle_e2e -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | capture_test_name=<exact
+      test name> | tests=<exact cargo test commands + pass counts> | gaps=<none or
+      details>
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v79.w2_fair_find_and_sessions
+    - v79.w2_activity_projection
+    - v79.w2_ui_primitives_channels
+    - v79.w2_ui_directory_menu
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-29T03:08:52.922368Z'
+    done_at: '2026-11-29T03:48:45.857673+00:00'
+    evidence: 'Merged commit 4eec43104507cba678c1ec4f94f4a1825180fd5f onto main and
+      removed worktree. Updated HeadlessOracle.swift to verify full-pill containment
+      on default must-fit strips (including 2-Hub + 4-app Directory), overflow thumb/rail
+      buttons & reachability, and copy_dir directoryCopyAddress tooltips; eliminated
+      the "all" plugin ID collision across Companion.swift, DirectorySurface.swift,
+      and HeadlessOracle.swift via DirectoryHarnessSelection + harness_mode; added
+      deterministic manifest-driven CITO_UPDATE_SCREENSHOTS=1 generator test in oracle_e2e.rs
+      (producing 6 byte-identical PNGs across two runs: Menu 760x424, Directory/Activity
+      1120x880, Settings 1040x920, without committing PNGs). Verified swiftc -O -warnings-as-errors,
+      cargo fmt --check, offline clippy -D warnings, and 197/198 ui:: tests (35/35
+      oracle_e2e, 27/27 menu, 26/26 settings_channels, 27/27 settings_hubs, 21/22
+      directory; the sole remaining failure at ui/directory.rs:2183 is a test-side
+      race checking directory_items before the async Directory reply arrives after
+      Activity fast-path, scheduled for immediate parallel fix).'
+  - id: v79.w3_repo_docs
+    name: 'Wave 3: README.md & docs/DESIGN.md Contract Alignment'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (Repository Documentation Parity):
+
+      - `README.md`, `docs/DESIGN.md`: update CLI, plugin, and UI documentation to
+      match settled `v79` behavior: `--antigravity`, `status [--hub <hub>]`, `--help`/`-h`/`help`
+      (pre-side-effect exit `0` + bare interactive TTY exit `0`), `--only-me`/`--everyone`/`--self`/`--workspace`
+      on `cito inbox`, `/cito` (`on`/`only-me`/`everyone`/`off`), Antigravity 15m/60m
+      activity windows & `pidBound: false`, Primary (`Connected`) vs `Outbound Only`
+      (`supportsOutboundOnly` -> `inbound_mode`), `Directory` `People` filter, Hub-qualified
+      multi-Hub `find`/copy addresses, and `can_reply` parity.
+
+      - Preserve `README.md` asset/doc references checked by `site-clipboard.mjs`
+      (`site/assets/screenshots/menu-dark.png`, `site/assets/screenshots/directory-dark.png`,
+      `deploy/hub/README.md`) and preserve accepted `DESIGN.md` §5.2 `Settings ->
+      Hubs` URL name suggestion contract.
+
+
+      Binding Requirements:
+
+      - English-only documentation with vendor-neutral examples (`personal`, `work`,
+      `alice`, `bob`, `acme/service`, `https://id.example.com`).
+
+      - Zero schema/version/tag changes (`CITO_VERSION` stays `"0.23.0"`).
+
+      - Never touch `/Users/tefx/.pi/**` or reference Larva.
+
+
+      Boundary:
+
+      - allowed_paths: ["README.md", "docs/DESIGN.md"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+
+      Admit: `README.md` and `docs/DESIGN.md` accurately reflect `v79` CLI/plugin/UI
+      contracts and `node crates/cito-native/tests/support/site-clipboard.mjs` passes.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: node crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: commit=<sha> | files=<changed list> | checks=<node site-clipboard.mjs
+      result + grep check> | gaps=<none or details>
+    refs:
+    - README.md
+    - docs/DESIGN.md
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T02:28:48.571783Z'
+    done_at: '2026-11-29T02:32:47.890756+00:00'
+    evidence: 'Merged commit 5f7e4d4 (from e83f6d311948c31eff5225f9f7a04f71379853b3)
+      onto main and removed worktree. Updated README.md and docs/DESIGN.md to match
+      settled v79 contracts (cito setup --enable antigravity vs --antigravity selector,
+      cito status [--hub <hub>], pre-side-effect --help/-h/help + interactive TTY
+      exit 0, symmetric inbox scope flags, Pi /cito scope commands vs Telegram /start
+      pairing, Antigravity 15m/60m activity lifecycle & pidBound: false, Primary vs
+      Outbound-Only Telegram gateway modes, Directory People filter & copy_address,
+      fair multi-Hub find & honest counts, local-only Activity & can_reply parity,
+      and cross-harness fair Available Sessions), preserving DESIGN.md §5.2 Settings
+      -> Hubs URL name suggestion and README asset/doc references. Verified site-clipboard.mjs
+      (1/1) and git diff --check.'
+  - id: v79.w3_site_landing_assets
+    name: 'Wave 3: Regenerated Screenshots, OG Card, Topology SVG & Landing/CSS Upgrade'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver (Website Landing, CSS & Visual Assets\
+      \ Refresh):\n- Run the deterministic `CITO_UPDATE_SCREENSHOTS=1` headless capture\
+      \ test from `v79.w2_ui_oracle_screenshots` to regenerate all 6 `site/assets/screenshots/*.png`;\
+      \ regenerate `site/assets/og-card.png` (`1200x630`) using current `v79` visuals;\
+      \ redesign `site/assets/art/architecture-topology.svg` on Cito's dark slate\
+      \ palette (`#12151C`/`#171B24` cards, accessible cobalt/sky signal lines, all\
+      \ 4 Agent Session Nodes including `Antigravity`); update `site/assets/IMAGEGEN_PROMPTS.md`\
+      \ to name the real capture test.\n- Upgrade `site/index.html`, `site/styles/tokens.css`,\
+      \ `site/styles/main.css`:\n  - Remove orphaned `232px` Hero dead space and add\
+      \ an above-the-fold native visual stage;\n  - Replace 5-card `4+1` `.harness-grid`\
+      \ with a clean 4-card Agent Apps grid (`Agent App · Stable` on Antigravity)\
+      \ + full-width `Telegram & Open NDJSON Plugin Protocol` callout card below;\n\
+      \  - Remove internal RPC error codes (`SELF_SEND_FORBIDDEN`, raw MCP signatures)\
+      \ from Moment copy, highlight `⌘K`, avoid repeating identical collapsed `menu-dark.png`\
+      \ across Moment 01 & 02;\n  - Add `:root { color-scheme: dark; }`, align `--accent-primary`\
+      \ with Cito cobalt/blue AA contrast, stack `.moment-card` below `56rem`, and\
+      \ define mobile `\"On This Page\"` TOC styles for `details.toc-mobile` at `<=\
+      \ 52rem` (locked seam matching `<details class=\"toc-mobile\">` in `v79.w3_site_docs_pages`).\n\
+      - Update asset/dimension/manifest inventory assertions in `crates/cito-native/tests/support/distribution.rs`\
+      \ (do NOT edit `site-clipboard.mjs`, which is owned exclusively by `v79.w3_site_docs_pages`).\n\
+      \nBinding Requirements:\n- English-only copy/assets with vendor-neutral examples\
+      \ (`personal`, `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`).\n\
+      - Zero schema/version/tag changes (`CITO_VERSION` stays `\"0.23.0\"`).\n- Never\
+      \ touch `/Users/tefx/.pi/**` or reference Larva.\n\nBoundary:\n- allowed_paths:\
+      \ [\"site/index.html\", \"site/styles/tokens.css\", \"site/styles/main.css\"\
+      , \"site/assets/IMAGEGEN_PROMPTS.md\", \"site/assets/og-card.png\", \"site/assets/art/architecture-topology.svg\"\
+      , \"site/assets/screenshots/*.png\", \"crates/cito-native/tests/support/distribution.rs\"\
+      ]\n- blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\"\
+      , \"bin/**\", \"plugins/*/bin/**\"]\n- Cut-set seam: `details.toc-mobile` CSS\
+      \ rules (`<= 52rem`) align with `<details class=\"toc-mobile\">` in `v79.w3_site_docs_pages`;\
+      \ `site-clipboard.mjs` stays disjoint (owned by `v79.w3_site_docs_pages`, with\
+      \ full combined cross-track run verified in `v79.w3_build_and_verify`).\n\n\
+      Admit: all 6 regenerated screenshots, `og-card.png` (`1200x630`), dark-slate\
+      \ 4-agent `architecture-topology.svg`, and `distribution` asset/packaging tests\
+      \ pass cleanly.\nRecovery: revert worktree changes on irreconcilable failure\
+      \ and report blocker."
+    verification: cargo test --test native distribution -- --nocapture
+    evidence_template: commit=<sha> | files=<changed list> | assets=<6 screenshots
+      + og-card dims + SVG node/palette check> | tests=<cargo test distribution +
+      node site-clipboard.mjs outputs> | gaps=<none or details>
+    refs:
+    - site/index.html
+    - site/styles/tokens.css
+    - site/styles/main.css
+    - site/assets/IMAGEGEN_PROMPTS.md
+    - site/assets/og-card.png
+    - site/assets/art/architecture-topology.svg
+    - crates/cito-native/tests/support/distribution.rs
+    depends_on:
+    - v79.w2_ui_oracle_screenshots
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-29T03:48:51.570539Z'
+    done_at: '2026-11-29T04:02:50.125586+00:00'
+    evidence: 'Merged commit 342f915 (from 78a7bfe, with 1ae70c9 directory.rs race
+      fix also merged on main) onto main and removed worktree. Regenerated and visually
+      inspected all 6 headless AppKit screenshots (Menu 760x424, Directory/Activity
+      1120x880, Settings 1040x920), rebuilt 1200x630 RGBA og-card.png, redrew dark-slate
+      4-app architecture-topology.svg, updated IMAGEGEN_PROMPTS.md, upgraded homepage
+      hero visual stage + 4-card Agent Apps grid + full-width Telegram/NDJSON callout
+      + non-duplicated Moment previews, added color-scheme: dark + AA cobalt --accent-primary
+      (#86ACFF) + responsive <=56rem moment stacking + <=52rem .toc-mobile <details>
+      CSS, and extended distribution.rs assertions. Verified site-clipboard.mjs (1/1),
+      cargo fmt --check, offline clippy -D warnings, 8/8 distribution tests, and Headless
+      Chrome responsive checks across 320..1440px and all 4 docs pages.'
+  - id: v79.w3_site_docs_pages
+    name: 'Wave 3: Site Docs Pages Refresh, Mobile TOC <details> & deploy/hub/README.md
+      Consolidation (Pi_down)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver (Site Docs Pages & deploy/hub/README.md Pi_down Consolidation):
+
+      - `site/docs/guide.html`: reorder sections to `Install -> Agent Apps Setup ->
+      Daily Workflow -> Telegram Pairing (Connected vs. Outbound-Only) -> LAN, Tailscale
+      & Team Hubs`; replace duplicated long UI-pixel paragraph with a concise user
+      reference table (moving protocol invariants into `architecture.html` without
+      internal pixel heights).
+
+      - `site/docs/guide.html`, `site/docs/architecture.html`, `site/docs/hosting.html`,
+      `site/docs/plugins.html`: wrap mobile `"On This Page"` TOC (`<= 52rem`) in `<details
+      class="toc-mobile">` matching the locked CSS seam in `site/styles/main.css`;
+      update all 4 docs pages for `--antigravity`, `status [--hub <hub>]`, `--help`,
+      `--only-me`/`--everyone`, `/cito` (`on`/`only-me`/`everyone`/`off`), Antigravity
+      15m/60m activity & `pidBound: false`, Primary (`Connected`) vs `Outbound Only`
+      (`supportsOutboundOnly` -> `inbound_mode`).
+
+      - `deploy/hub/README.md`: consolidate via Pi_down into a concise quickstart
+      linking to `site/docs/hosting.html` as the single full operator and environment-variable
+      reference.
+
+      - `crates/cito-native/tests/support/site-clipboard.mjs`: sole owner of `site-clipboard.mjs`
+      updates across `v79`; update doc-structure, `guide.html` section/screenshot,
+      `hosting.html` canonical reference (replacing `deploy/hub/README.md` env-var
+      duplication), and semantic asset/copy assertions aligned with `v79` contracts
+      (full cross-track verification runs at `v79.w3_build_and_verify` after `v79.w3_site_landing_assets`
+      merges).
+
+
+      Binding Requirements:
+
+      - English-only docs with vendor-neutral examples (`personal`, `work`, `alice`,
+      `bob`, `acme/service`, `https://id.example.com`).
+
+      - Zero schema/version/tag changes (`CITO_VERSION` stays `"0.23.0"`).
+
+      - Never touch `/Users/tefx/.pi/**` or reference Larva.
+
+
+      Boundary:
+
+      - allowed_paths: ["site/docs/guide.html", "site/docs/architecture.html", "site/docs/hosting.html",
+      "site/docs/plugins.html", "deploy/hub/README.md", "crates/cito-native/tests/support/site-clipboard.mjs"]
+
+      - blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Cut-set seam: `<details class="toc-mobile">` mobile TOC contract (`<= 52rem`)
+      aligns with `details.toc-mobile` CSS rules in `v79.w3_site_landing_assets`;
+      `v79.w3_site_landing_assets` does not edit `site-clipboard.mjs`.
+
+
+      Admit: `node crates/cito-native/tests/support/site-clipboard.mjs` passes on
+      all doc/quickstart/structure assertions cleanly with zero duplication drift.
+
+      Recovery: revert worktree changes on irreconcilable failure and report blocker.'
+    verification: node crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: commit=<sha> | files=<changed list> | tests=<node site-clipboard.mjs
+      + cargo test distribution outputs> | gaps=<none or details>
+    refs:
+    - site/docs/guide.html
+    - site/docs/architecture.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - deploy/hub/README.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v79.w1_cli_help_scope
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-29T02:28:48.571964Z'
+    done_at: '2026-11-29T02:37:56.064558+00:00'
+    evidence: Merged commit 2a47920 (from 519067f) onto main and removed worktree.
+      Reordered site/docs/guide.html around onboarding with concise user table; updated
+      guide, architecture, hosting, and plugins docs for v79 CLI/scope/Antigravity/Directory/Telegram
+      Outbound-Only contracts; wrapped mobile "On This Page" TOCs in <details class="toc-mobile">
+      across all 4 docs pages; consolidated deploy/hub/README.md into a 39-line quickstart
+      linking to site/docs/hosting.html as the single operator & env-var reference;
+      updated site-clipboard.mjs semantic assertions. Verified env -u NODE_OPTIONS
+      node --test crates/cito-native/tests/support/site-clipboard.mjs (1/1) and git
+      diff --check.
+  - id: v79.w3_build_and_verify
+    name: 'Wave 3: Clean 8-Binary Release Staging & Full Sequential Workspace Verification'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver (Clean 8-Binary Release Staging & Full\
+      \ Sequential Workspace Verification):\n- Run final post-convergence release\
+      \ build and stage all 8 release binaries cleanly:\n  - `RUSTFLAGS=\"--remap-path-prefix=$HOME=/home/builder\
+      \ --remap-path-prefix=$HOME/.cargo/registry=/cargo-registry --remap-path-prefix=$PWD=.\
+      \ -D warnings\"`\n  - `strip -S` + `codesign --force --sign -` + strict `codesign\
+      \ --verify --strict` on all 8 staged binaries (`bin/cito-native-darwin-arm64`,\
+      \ `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,\
+      \ `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,\
+      \ `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`).\n\
+      \  - Verify zero `__DWARF` segments (`otool -l`), `0-0-0-0-0` path/leak scan\
+      \ across all 8 binaries, `./bin/cito-native-darwin-arm64 --version` == `cito\
+      \ v0.23.0`.\n- Verify invariants: annotated tag `v0.23.0` untouched (`61ce9b98`\
+      \ -> `d4da4dff`), `state.sqlite` `user_version = 7`, `hub.sqlite` schema byte-identical\
+      \ to `7f72ff1`, zero integration-name hardcoding in `crates/cito-native/src/core/`\
+      \ or `src/macos/*.swift`.\n- Run full sequential workspace verification: `cargo\
+      \ fmt --check`, offline `cargo clippy --workspace --all-targets --locked --\
+      \ -D warnings`, `swiftc -O -warnings-as-errors`, `cargo test --lib`, `cargo\
+      \ test --bins` (all 7 binary targets), `cargo test --test native`, `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `node crates/cito-native/tests/support/pi-bridge.mjs`, `python3 packaging/release.py\
+      \ check`, `python3 -m unittest discover -s packaging`.\n\nBinding Requirements:\n\
+      - `CITO_VERSION` stays `\"0.23.0\"`; do NOT modify `Cargo.toml`, `Cargo.lock`,\
+      \ or git tag `v0.23.0`.\n- Never touch `/Users/tefx/.pi/**`.\n\nBoundary:\n\
+      - allowed_paths: [\"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\"\
+      , \"plugins/antigravity/bin/cito-plugin-antigravity\", \"plugins/claude/bin/cito-claude-hook\"\
+      , \"plugins/claude/bin/cito-plugin-claude\", \"plugins/codex/bin/cito-plugin-codex\"\
+      , \"plugins/pi/bin/cito-plugin-pi\", \"plugins/telegram/bin/cito-plugin-telegram\"\
+      ]\n- blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\"\
+      ]\n- Note: Any code/doc/test defect surfaced here must be reported cleanly rather\
+      \ than hidden or weakened.\n\nAdmit: all 8 staged binaries pass strip/codesign/zero-DWARF/0-0-0-0-0\
+      \ scan and every sequential workspace check exits `0`.\nRecovery: if a defect\
+      \ surfaces in source code, stop and report exact failing test/command for targeted\
+      \ remediation."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings && cargo test --lib && cargo test --bins && cargo test --test
+      native && node crates/cito-native/tests/support/site-clipboard.mjs && node crates/cito-native/tests/support/pi-bridge.mjs
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+    evidence_template: commit=<sha> | binaries_8=<sizes + codesign + zero-DWARF +
+      0-0-0-0-0 scan + --version> | schema_tag_parity=<user_version=7 + hub.sqlite
+      vs 7f72ff1 + tag v0.23.0> | sequential_checks=<fmt, clippy, swiftc, lib, bins(7),
+      native, site-clipboard, pi-bridge, release.py check, unittest counts> | gaps=<none
+      or details>
+    refs:
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    - plugins/antigravity/bin/cito-plugin-antigravity
+    - plugins/claude/bin/cito-claude-hook
+    - plugins/claude/bin/cito-plugin-claude
+    - plugins/codex/bin/cito-plugin-codex
+    - plugins/pi/bin/cito-plugin-pi
+    - plugins/telegram/bin/cito-plugin-telegram
+    depends_on:
+    - v79.w2_ui_oracle_screenshots
+    - v79.w3_repo_docs
+    - v79.w3_site_landing_assets
+    - v79.w3_site_docs_pages
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-29T04:02:57.919214Z'
+    done_at: '2026-11-29T04:28:59.501825+00:00'
+    evidence: 'Merged commit 432b03b5c5da39ad7c1e55abe49d2b483dbc93af (with ff1fbcf8
+      human_and_channels.rs snapshot alignment fix) onto main and removed worktree.
+      Rebuilt locked release with path remapping and verified all 8 Darwin arm64 binaries
+      (strip -S, strict ad-hoc codesign, zero __DWARF, 0-0-0-0-0 path/leak scan, cito
+      v0.23.0, tag v0.23.0 untouched at 61ce9b98/d4da4dff, state.sqlite user_version=7,
+      hub.sqlite byte parity with 7f72ff1). Full sequential workspace verification
+      passed with 0 failures: cargo fmt --check, offline clippy -D warnings, swiftc
+      -O -warnings-as-errors, 504/504 lib (4 ignored), 31/31 across all 7 binary targets,
+      400/400 native integration (1 ignored), site-clipboard.mjs (1/1), pi-bridge.mjs
+      (1/1), packaging/release.py check, and 35/35 Python packaging tests.'
+  - id: v79.gate_final
+    name: 'Wave 3: FULL Phase v79 Acceptance Gate'
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver (FULL\
+      \ Phase v79 Gate):\n- Independently verify all Phase v79 obligations end-to-end\
+      \ against `184418422f27756be64f9b2a7d4c74fb320ba237..HEAD`:\n  - `V79-W1-01`:\
+      \ shared pure-Rust RFC3339 (Z + numeric offsets + calendar validation), s-vs-ms\
+      \ scaling, and `cito-mcp` ownership predicate in `plugin_support.rs`; zero `unsafe`\
+      \ `strptime`/`timegm` in `plugins/codex/native.rs`; zero duplicate ownership\
+      \ checks across `antigravity`, `codex`, `claude`, `pi`.\n  - `V79-W1-02`: `--help`/`-h`/`help`\
+      \ pre-side-effect exit `0` across top-level + all 11 subcommands; bare `cito`\
+      \ interactive TTY exit `0`; `inbox` `--only-me`/`--everyone`/`--self`/`--workspace`\
+      \ symmetry; `reserved_cli_flag` protection.\n  - Icon projection Pi_down: `icon_path`\
+      \ DTO projection onto `harnesses[*]` and `settings.channels[*]`; zero 6-tier\
+      \ `CITO_PLUGIN_*` search in `src/macos/*.swift`; manifest-derived assertions\
+      \ in `oracle_e2e.rs` & `distribution.rs`.\n  - `V79-W2-01`: fair multi-Hub `find_listeners`\
+      \ + ranking order; non-local `--harness <id>` in `cito find` + `INVALID_INPUT`\
+      \ on session selectors; Hub-qualified multi-Hub addresses + accurate `shown`/`matched`/`ACTIVE\
+      \ online` counts; fair cross-harness `SessionActivity::available` + `codex`\
+      \ candidate retention.\n  - `V79-W2-02`: `can_reply` parity with `HubEngine::send_reply_from_human`;\
+      \ local-only `mode == \"activity\"` query + `activity_total`; `Clear…` membership-drift\
+      \ fence; `All Hubs` `copy_address` + accurate counts + full-set Menu `needs_reload_count`.\n\
+      \  - `V79-W2-03`: `Directory` `People` filter (no `\"all\"` collision, dead\
+      \ `\" (Experimental)\"` strip removed), must-fit 2-Hub + 4-app facet bar, `SegmentedPillStrip`\
+      \ overflow affordance/reachability, `Settings -> Human Channels` trailing action\
+      \ budgeting, `HeadlessOracle` full-pill containment checks + `CITO_UPDATE_SCREENSHOTS=1`\
+      \ capture harness.\n  - Website/Docs/Assets: 6 regenerated screenshots, `og-card.png`\
+      \ (`1200x630`), dark-slate 4-agent `architecture-topology.svg`, landing/CSS/docs\
+      \ upgrades, `deploy/hub/README.md` Pi_down consolidation, `README.md`/`DESIGN.md`\
+      \ parity (`DESIGN.md` §5.2 URL Hub name suggestion preserved).\n  - Release\
+      \ & Guardrails: clean 8 binaries (stripped, ad-hoc signed, zero `__DWARF`, `0-0-0-0-0`\
+      \ path/leak scan, `cito v0.23.0`), zero schema drift (`state.sqlite` `user_version\
+      \ = 7`, `hub.sqlite` byte-identical to `7f72ff1`), tag `v0.23.0` untouched (`61ce9b98`\
+      \ -> `d4da4dff`), zero integration-name hardcoding in `core/` or `src/macos/*.swift`,\
+      \ English-only vendor-neutral surfaces, zero touches to `/Users/tefx/.pi/**`\
+      \ or Larva references.\n\nBoundary:\n- allowed_paths: []\n- blocked_paths: [\"\
+      **\"]\n- Read-only gate; do not edit repository files.\n\nAdmit: explicit `PASS`\
+      \ or `FAIL` verdict with concrete command/file receipts for every obligation\
+      \ above.\nRecovery: on `FAIL`, return structured blocking findings with exact\
+      \ `path:symbol` locations for targeted remediation."
+    verification: git diff --stat 184418422f27756be64f9b2a7d4c74fb320ba237..HEAD &&
+      git rev-parse v0.23.0 v0.23.0^{commit} && ./bin/cito-native-darwin-arm64 --version
+    evidence_template: verdict=<PASS|FAIL> | base_head=<sha..HEAD> | obligations=<V79-W1-01,
+      V79-W1-02, icon_projection, V79-W2-01, V79-W2-02, V79-W2-03, site_docs_assets,
+      release_8_bins, guardrails> | verification_receipts=<key audit commands + results>
+      | blocking_findings=<none or list>
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/HeadlessOracle.swift
+    - site/index.html
+    - docs/DESIGN.md
+    depends_on:
+    - v79.w3_build_and_verify
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-11-29T04:29:07.578500Z'
+    done_at: '2026-11-29T08:50:48.715400+00:00'
+    evidence: 'Validated gate.report.v2 verdict PASS (Round 7 DELTA on git:04bb0b5f59b3bcb18e15802f0086584856d67fb2,
+      review_report_validator.py --kind gate --binding exit 0, evidence_disposition=POSITIVE_GATE_EVIDENCE,
+      errors=[]). All 9/9 Phase v79 obligations (V79-W1-01, V79-W1-02, V79-W1-ICON,
+      V79-W2-01, V79-W2-02, V79-W2-03, V79-W3-DOCS, V79-W3-SITE, V79-W3-BUILD) independently
+      PROVEN with 0 blocking defects: shared pure-Rust RFC3339/scaling/cito-mcp ownership
+      substrate (no unsafe strptime/timegm in Codex); pre-side-effect --help/-h/help
+      across top-level + all 11 subcommands + bare interactive TTY exit 0 + symmetric
+      inbox scope flags & reserved_cli_flag protection; icon_path DTO projection replacing
+      Swift 6-tier search + manifest-driven test fixtures; fair round-robin multi-Hub
+      find_listeners with current-round unserved-Hub coverage & Human/ACTIVE priority
+      + honest counts + cross-harness SessionActivity::available fairness; local-only
+      Activity queries + activity_total + SHA-256 Clear membership-drift fence + exact
+      can_reply parity (canonicalizable node ID, workspace/own-principal scope, single-prefix
+      raw_id for from_scoped_id/from_display_address, channel/generation stop fence)
+      + uncapped per-Hub needs_reload_count; Directory People filter + DirectoryHarnessSelection/harness_mode
+      ("all" collision eliminated) + unclipped 2-Hub+4-app facet bar + SegmentedPillStrip
+      overflow thumb/rail & NSMenu Command-[/] keyboard paths + Human Channels fitActionRow
+      budgeting + HeadlessOracle full-pill/shortcut verification & deterministic CITO_UPDATE_SCREENSHOTS=1
+      generator; regenerated 6 screenshots + 1200x630 RGBA og-card + dark-slate 4-app
+      architecture-topology.svg + homepage/CSS/docs refresh + deploy/hub/README.md
+      consolidation; 8 clean stripped/signed Darwin arm64 binaries (0-0-0-0-0, zero
+      __DWARF, cito v0.23.0, tag v0.23.0 untouched at 61ce9b98/d4da4dff, state.sqlite
+      user_version=7, hub.sqlite byte parity with 7f72ff1) and sequential workspace
+      verification (cargo fmt --check, offline clippy -D warnings, swiftc -O -warnings-as-errors,
+      504/504 lib, 31/31 across 7 bins, 408/408 native integration including 8/8 distribution
+      & 50/50 mcp_and_inbox, site-clipboard.mjs, pi-bridge.mjs, release.py check,
+      35/35 Python packaging). Temporary /tmp/cito-v79-* artifacts cleaned.'

@@ -1,6 +1,27 @@
 use super::support::*;
 use serde_json::{json, Value};
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(crate) fn bundled_manifests(plugins: &Path) -> Vec<(PathBuf, Value)> {
+    let mut manifests: Vec<_> = fs::read_dir(plugins)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter_map(|dir| {
+            let file = dir.join("plugin.json");
+            file.is_file().then(|| (dir, read_json(file)))
+        })
+        .collect();
+    manifests.sort_by(|(left, _), (right, _)| left.cmp(right));
+    assert!(
+        !manifests.is_empty(),
+        "No bundled plugin manifests in {plugins:?}"
+    );
+    manifests
+}
+
 #[test]
 fn website_clipboard_and_workflow_previews_preserve_dom_interactions() {
     let _lock = serial();
@@ -534,40 +555,33 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         .is_some_and(|text| !text.is_empty()));
     f.eof(helper);
     wait(|| f.exited(helper));
-    for id in ["codex", "pi", "claude", "antigravity", "telegram"] {
-        let source = fs::read(root().join("plugins").join(id).join("icon.png")).unwrap();
-        assert_eq!(
-            fs::read(
-                app.join("Contents/Resources/plugins")
-                    .join(id)
-                    .join("icon.png")
-            )
-            .unwrap(),
-            source
-        );
-        assert_eq!(
-            fs::read(f.state.join("runtime/plugins").join(id).join("icon.png")).unwrap(),
-            source
-        );
-    }
-    let plugin = "plugins/antigravity";
-    let manifest = format!("{plugin}/plugin.json");
-    let command = format!("{plugin}/bin/cito-plugin-antigravity");
-    for destination in [app.join("Contents/Resources"), f.state.join("runtime")] {
-        assert_eq!(
-            fs::read(destination.join(&manifest)).unwrap(),
-            fs::read(root().join(&manifest)).unwrap()
-        );
-        let (ok, out, err) = f.command(
-            "/usr/bin/codesign",
-            &[
-                "--verify",
-                "--strict",
-                destination.join(&command).to_str().unwrap(),
-            ],
-            "",
-        );
-        assert!(ok, "{out} {err}");
+    for (source, manifest) in bundled_manifests(&root().join("plugins")) {
+        for plugins in [
+            app.join("Contents/Resources/plugins"),
+            f.state.join("runtime/plugins"),
+        ] {
+            let dest = plugins.join(source.file_name().unwrap());
+            assert_eq!(
+                fs::read(dest.join("plugin.json")).unwrap(),
+                fs::read(source.join("plugin.json")).unwrap()
+            );
+            let icon = source.join("icon.png");
+            if icon.is_file() {
+                assert_eq!(
+                    fs::read(dest.join("icon.png")).unwrap(),
+                    fs::read(icon).unwrap()
+                );
+            } else {
+                assert!(!dest.join("icon.png").exists());
+            }
+            let command = dest.join(manifest["command"][0].as_str().unwrap());
+            let (ok, out, err) = f.command(
+                "/usr/bin/codesign",
+                &["--verify", "--strict", command.to_str().unwrap()],
+                "",
+            );
+            assert!(ok, "{command:?}: {out} {err}");
+        }
     }
     // Cargo tests use debug executables. Release archive size is checked after release staging.
     assert!(v["bytes"].as_u64().unwrap() > 100_000);
@@ -687,6 +701,24 @@ fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
             "Missing SVG image contract: {attribute}"
         );
     }
+    let homepage = fs::read_to_string(site.join("index.html")).unwrap();
+    let (_, grid_and_callout) = homepage.split_once("class=\"harness-grid\"").unwrap();
+    let (grid, callout) = grid_and_callout
+        .split_once("<aside class=\"harness-card channel-callout\"")
+        .unwrap();
+    assert_eq!(grid.matches("class=\"harness-card\"").count(), 4);
+    assert!(callout
+        .split_once("</aside>")
+        .unwrap()
+        .0
+        .contains("Telegram &amp; Open NDJSON Plugin Protocol"));
+    for app in ["Pi Coding Agent", "Codex", "Antigravity", "Claude Code"] {
+        assert!(grid.contains(&format!(">{app}</h3>")), "Missing app: {app}");
+        assert!(
+            diagram.contains(&format!(">{app}</text>")),
+            "Missing SVG node: {app}"
+        );
+    }
     for (path, width, height) in [
         ("apple-touch-icon.png", 180, 180),
         ("assets/og-card.png", 1200, 630),
@@ -704,6 +736,9 @@ fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
             u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
             height
         );
+        if path == "assets/og-card.png" {
+            assert_eq!(bytes[25], 6, "Social card must be RGBA");
+        }
         // Decode the pixel payload, not just the PNG metadata, through the native codec.
         let decoded = f.dir.join("decoded.bmp");
         let (ok, out, err) = f.command(
@@ -737,7 +772,9 @@ fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
         "@media (max-width: 640px)",
         ".nav-inner",
         ".nav-links",
-        "minmax(min(100%, 19rem), 1fr)",
+        "@media (max-width: 56rem)",
+        "@media (max-width: 52rem)",
+        ".toc-mobile summary",
     ] {
         assert!(css.contains(rule), "Missing mobile layout rule: {rule}");
     }

@@ -792,6 +792,21 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
             ready
                 .recv_timeout(Duration::from_secs(4))
                 .map_err(|e| format!("{tool} never entered {gate}: {e}"))?;
+            if tool == "query_directory" {
+                let ui = service.lock().unwrap().ui_generation;
+                for (op, generation) in [("open_directory", Some(ui)), ("query_directory", None)] {
+                    // The Directory RPC has not been released yet. Activity must
+                    // produce its final frame, not just enqueue an acknowledgement.
+                    let frame = http_actions::dispatch_action(
+                        &service,
+                        &json!({"op":op,"mode":"activity","hub":"work","request_id":"local-activity"}),
+                        generation,
+                    )?;
+                    assert_eq!(frame["request_id"], "local-activity", "{frame}");
+                    assert_eq!(frame["activity_total"], 0, "{frame}");
+                    assert_eq!(frame["warnings"], json!([]), "{frame}");
+                }
+            }
             http_actions::dispatch_action(&service, &json!({"op":"close_menu"}), None)?;
             let disable = json!({"op":"setup_toggle_hub","hub":"work","enabled":false});
             if matches!(tool, "cito_send" | "send_signal") {
@@ -1657,10 +1672,11 @@ fn background_push_projects_current_human_channels_and_complete_ordered_hubs() -
         assert_eq!(channels(frame), json!(["Laptop"]));
     }
     assert_eq!(status["hubs"], full["hubs"]);
-    assert_eq!(
-        status["hubs"].as_array().unwrap(),
-        &full["settings"]["hubs"].as_array().unwrap()[..2]
-    );
+    let mut expected = full["settings"]["hubs"].as_array().unwrap()[..2].to_vec();
+    for hub in &mut expected {
+        hub["needs_reload_count"] = json!(0);
+    }
+    assert_eq!(status["hubs"], json!(expected));
     Ok(())
 }
 
@@ -2218,6 +2234,94 @@ print(json.dumps(result))
         Ok(())
     })();
     result
+}
+
+#[test]
+fn menu_reload_counts_include_all_eligible_candidates_per_hub() -> Result<(), String> {
+    let dir = TestDirectory(std::env::temp_dir().join(format!("cito-menu-{}", random_uuid_v4())));
+    let engine = TestEngine(HubEngine::open(&dir.join("remote"))?);
+    let remote = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let config = profile_config(
+        &dir,
+        json!({"hubs":{
+            "local":{"url":"local://","autoListen":false},
+            "work":{"url":format!("http://{}", remote.address),"autoListen":false}
+        }}),
+    );
+    let script = dir.join("provider.py");
+    fs::write(&script, r#"import json, pathlib, sys
+harness = sys.argv[1]
+request = json.load(sys.stdin)
+result = dict(ok=True)
+if request['op'] == 'setup_inspect':
+    configured = harness == 'fixture' or not pathlib.Path(__file__).with_name('unconfigured').exists()
+    result.update(installed=True, configured=configured, paths=[])
+if request['op'] == 'discover_sessions':
+    limit = 11 if harness == 'fixture' else 1
+    result['sessions'] = [dict(harness=harness, session_id=f's{i}', cwd='/workspace', needs_reload=i<10) for i in range(limit)]
+print(json.dumps(result))
+"#).map_err(|e| e.to_string())?;
+    let mut plugins = Vec::new();
+    for id in ["fixture", "editor"] {
+        let mut plugin = script_plugin(&dir, &script);
+        plugin.id = id.into();
+        plugin.kind = "agent-harness".into();
+        plugin.command.push(id.into());
+        plugin.plugin_dir = dir.join(id);
+        fs::create_dir_all(&plugin.plugin_dir).map_err(|e| e.to_string())?;
+        fs::write(
+            plugin.plugin_dir.join("plugin.json"),
+            json!({"id":id,"kind":plugin.kind,"displayName":id,"command":plugin.command})
+                .to_string(),
+        )
+        .map_err(|e| e.to_string())?;
+        plugins.push(plugin);
+    }
+    fs::create_dir_all(config.state_dir.join("bin")).map_err(|e| e.to_string())?;
+    fs::write(config.state_dir.join("bin/cito-mcp"), "#!/bin/sh\nexit 0\n")
+        .map_err(|e| e.to_string())?;
+    let mut service = TestService::open(&config, &test_plugins(plugins))?;
+    settle_setup_inspections(&mut service);
+    service.refresh_available()?;
+    let count = |frame: &Value, hub: &str| {
+        frame["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == hub)
+            .unwrap()["needs_reload_count"]
+            .clone()
+    };
+    let initial = service.snapshot()?;
+    assert_eq!(count(&initial, "local"), 11, "{initial}");
+    service.listen(
+        "local",
+        &json!({"about":"Review"}),
+        &json!({"harness":"fixture","session_id":"s0"}),
+    )?;
+    fs::write(dir.join("unconfigured"), "").map_err(|e| e.to_string())?;
+    service.invalidate_setup("editor");
+    settle_setup_inspections(&mut service);
+    let frame = service.snapshot()?;
+    assert_eq!(count(&frame, "local"), 9, "{frame}");
+    assert_eq!(count(&frame, "work"), 10, "{frame}");
+    let available = frame["available"].as_array().unwrap();
+    assert!(available.iter().all(|row| row["harness"] == "fixture"));
+    // The union includes the ninth row on work because local needs that row
+    // to fill its own quota. The Menu still displays only eight on either Hub.
+    for (hub, union_count) in [("local", 8), ("work", 9)] {
+        assert_eq!(
+            available
+                .iter()
+                .filter(|row| !row["listening_hubs"]
+                    .as_array()
+                    .is_some_and(|hubs| hubs.iter().any(|name| name == hub)))
+                .count(),
+            union_count,
+            "{hub}: {frame}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -4527,6 +4631,145 @@ fn activity_pair() -> Result<(TestDirectory, TestService), String> {
         state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,'node',2,1,'alice','host','',?,'now',?,'RECEIVED','local://','none#alice')", &[json!(id),json!(message),json!(now_ms()+60_000)])?;
     }
     Ok((dir, service))
+}
+
+#[test]
+fn directory_literal_all_plugin_does_not_collide_with_legacy_unfiltered_harness(
+) -> Result<(), String> {
+    let (dir, mut service) = TestService::local()?;
+    service
+        .plugins
+        .plugins
+        .push(crate::plugins::PluginDescriptor {
+            id: "all".into(),
+            ..script_plugin(&dir, &dir.join("unused.py"))
+        });
+    service.listen(
+        "local",
+        &json!({"about":"Review"}),
+        &json!({"harness":"all","session_id":"review"}),
+    )?;
+    for (mode, expected) in [
+        (None, vec!["all", "human"]),
+        (Some("all"), vec!["all", "human"]),
+        (Some("plugin"), vec!["all"]),
+        (Some("human"), vec!["human"]),
+    ] {
+        let mut action = json!({"op":"query_directory","hub":"local","harness":"all"});
+        if let Some(mode) = mode {
+            action["harness_mode"] = json!(mode);
+        }
+        let frame = service.action(&action)?;
+        assert_eq!(frame["harness"], "all");
+        assert_eq!(frame.get("harness_mode"), action.get("harness_mode"));
+        let mut harnesses: Vec<_> = frame["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| string(row, "harness"))
+            .collect();
+        harnesses.sort_unstable();
+        assert_eq!(harnesses, expected, "{frame}");
+    }
+    assert!(service
+        .action(&json!({"op":"query_directory","harness_mode":"plugin","harness":""}))
+        .unwrap_err()
+        .starts_with("INVALID_INPUT:"));
+    Ok(())
+}
+
+#[test]
+fn activity_response_counts_matches_outside_the_visible_window() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    service.state.db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<82) INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT 'local','review-'||i,'node',i+10,1,'alice','host','','review pending','now',?,'RECEIVED','local://','none#alice' FROM n", &[json!(now_ms()+60_000)])?;
+    let frame =
+        service.action(&json!({"op":"open_directory","mode":"activity","query":"review"}))?;
+    assert_eq!(frame["activity"].as_array().unwrap().len(), 80);
+    assert_eq!(frame["activity_total"], 83);
+    assert_eq!(frame["warnings"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn activity_reply_projection_excludes_self_and_missing_return_addresses() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let human = super::super::registration::local_node(
+        &service.state,
+        service.slot("local")?,
+        "human",
+        "default",
+    )?
+    .ok_or("Missing Human")?;
+    for (id, sender, user) in [
+        (
+            "same-node",
+            human["public_id"].clone(),
+            human["owner_user"].clone(),
+        ),
+        (
+            "same-user-fallback",
+            Value::Null,
+            human["owner_user"].clone(),
+        ),
+        (
+            "same-user-alias",
+            json!("@self"),
+            human["owner_user"].clone(),
+        ),
+        ("missing-address", Value::Null, json!("")),
+        (
+            "different-human",
+            json!("bob-0123456789abcdef"),
+            json!("bob"),
+        ),
+        (
+            "different-human-qualified",
+            json!("local:bob-0123456789abcdef"),
+            json!("bob"),
+        ),
+        (
+            "foreign-prefix",
+            json!("other:bob-0123456789abcdef"),
+            json!("bob"),
+        ),
+        ("unbound-null", Value::Null, json!("bob")),
+        ("unbound-empty", json!(""), json!("bob")),
+        ("unbound-handle", json!("@bob"), json!("bob")),
+    ] {
+        service.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,?,1,1,?,'host','human',?,'','message','now',?,'RECEIVED',?,?)", &[json!(id),human["listener_id"].clone(),user,sender,json!(now_ms()+60_000),human["hub_url"].clone(),human["principal_id"].clone()])?;
+    }
+    // Use a fresh slot without a background worker so pre-sync is deterministic.
+    let slot = HubClient::new(
+        "local".into(),
+        service.slot("local")?.config.clone(),
+        string(&human, "owner_user"),
+        Some(service.local.clone()),
+    );
+    service.replace_slot(slot.clone());
+    let query = json!({"op":"query_directory","mode":"activity","filter":"me"});
+    let frame = service.action(&query)?;
+    let rows = frame["activity"].as_array().unwrap();
+    assert_eq!(rows.len(), 10, "{frame}");
+    for row in rows {
+        let bound = matches!(
+            row["signal_id"].as_str(),
+            Some("different-human" | "different-human-qualified")
+        );
+        assert_eq!(row["can_reply"], bound, "{row}");
+        if bound {
+            assert_eq!(row["from_scoped_id"], "bob-0123456789abcdef", "{row}");
+        }
+    }
+    // Once the full directory is observed, the same unknown sender is unavailable.
+    slot.directory()?;
+    let observed = service.action(&query)?;
+    let rows = observed["activity"].as_array().unwrap();
+    assert_eq!(rows.len(), 10, "{observed}");
+    assert!(
+        rows.iter().all(|row| row["can_reply"] == false),
+        "{observed}"
+    );
+    Ok(())
 }
 
 #[test]

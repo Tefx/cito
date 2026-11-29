@@ -184,7 +184,11 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
     fs::write(&manifest, r#"{"name":"foreign"}"#).unwrap();
     assert_eq!(apply(false, false)["actions"][0]["path"], json!(manifest));
     fs::remove_file(&manifest).unwrap();
-    fs::write(&mcp, r#"{"mcpServers":{"cito":{"command":"foreign"}}}"#).unwrap();
+    fs::write(
+        &mcp,
+        r#"{"mcpServers":{"cito":{"command":"/opt/bin/not-cito-mcp"}}}"#,
+    )
+    .unwrap();
     assert_eq!(apply(false, false)["actions"][0]["path"], json!(mcp));
     assert!(!lock.exists());
     assert!(!manifest.exists());
@@ -212,6 +216,15 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
         7
     );
     assert_eq!(stored["plugins"]["cito"]["enabled"], true);
+    fs::write(
+        &mcp,
+        r#"{"mcpServers":{"cito":{"command":"/opt/bin/cito-mcp"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
     let mut denied = stored.clone();
     denied["userSettings"]["globalPermissionGrants"]["deny"] =
         json!(["other", "mcp(cito_cito/cito_status)"]);
@@ -2954,8 +2967,11 @@ fn setup_unlinks_symlinked_legacy_entries_without_removing_the_target() {
 #[test]
 fn pi_package_setup_preserves_unrelated_settings_and_removes_legacy_mcp() {
     let _lock = serial();
-    let f = Fixture::new(json!({}));
+    let mut f = Fixture::new(json!({}));
     let pi = f.home.join(".pi/agent");
+    f.env.insert("HOME".into(), f.dir.display().to_string());
+    f.env
+        .insert("CITO_PI_HOME".into(), pi.display().to_string());
     fs::create_dir_all(pi.join("extensions")).unwrap();
     fs::create_dir_all(pi.join("mcp")).unwrap();
     let package = f.state.join("runtime/plugins/pi");
@@ -2963,7 +2979,7 @@ fn pi_package_setup_preserves_unrelated_settings_and_removes_legacy_mcp() {
     fs::write(pi.join("settings.json"), before.to_string()).unwrap();
     fs::write(pi.join("extensions/cito-bridge.ts"), "legacy").unwrap();
     let foreign = json!({"mcpServers":{"cito":{"command":"/opt/other/bin/cito-mcp","args":["serve"]},"other":{"command":"keep"}},"extra":true});
-    let owned = json!({"mcpServers":{"cito":{"command":f.state.join("bin/cito-mcp")},"other":{"command":"keep"}},"extra":true});
+    let owned = json!({"mcpServers":{"cito":{"command":"~/state/bin/cito-mcp"},"other":{"command":"keep"}},"extra":true});
     let global = pi.join("mcp/global.mcp.json");
     fs::write(pi.join("mcp.json"), owned.to_string()).unwrap();
     fs::write(&global, foreign.to_string()).unwrap();
@@ -3361,16 +3377,19 @@ fn codex_rollout_errors_are_isolated_and_non_utf8_lines_are_lossy() {
     db.execute("CREATE TABLE threads(id TEXT,cwd TEXT,archived INTEGER,recency_at_ms INTEGER,rollout_path TEXT)",&[]).unwrap();
     let valid = f.dir.join("valid.jsonl");
     let lossy = f.dir.join("lossy.jsonl");
-    fs::write(&valid,b"{\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"valid\"}}\n").unwrap();
-    fs::write(&lossy,b"{\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"bad\xffencoding\"}}\n").unwrap();
-    for (sid, path) in [
-        ("valid", valid),
-        ("lossy", lossy),
-        ("unreadable", f.dir.clone()),
+    fs::write(&valid, concat!(
+        "{\"timestamp\":\"2026-01-01T05:30:00.123456+05:30\",\"payload\":{\"type\":\"user_message\",\"message\":\"valid\"}}\n",
+        "{\"timestamp\":\"2026-02-29T00:00:00Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"invalid date\"}}\n",
+    )).unwrap();
+    fs::write(&lossy,b"{\"timestamp\":\"2025-12-31T21:00:00.123-03:00\",\"payload\":{\"type\":\"user_message\",\"message\":\"bad\xffencoding\"}}\n").unwrap();
+    for (sid, path, recency) in [
+        ("valid", valid, 1_767_225_600u64),
+        ("lossy", lossy, 1_767_225_600_000),
+        ("unreadable", f.dir.clone(), 1_767_225_600_000),
     ] {
         db.execute(
-            "INSERT INTO threads VALUES(?,'/repo',0,1767225600000,?)",
-            &[json!(sid), json!(path)],
+            "INSERT INTO threads VALUES(?,'/repo',0,?,?)",
+            &[json!(sid), json!(recency), json!(path)],
         )
         .unwrap();
     }
@@ -3379,10 +3398,10 @@ fn codex_rollout_errors_are_isolated_and_non_utf8_lines_are_lossy() {
     let rows = response["sessions"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
     for sid in ["valid", "lossy"] {
-        assert_eq!(
-            rows.iter().find(|row| row["session_id"] == sid).unwrap()["activity"]["kind"],
-            "user_turn"
-        );
+        let row = rows.iter().find(|row| row["session_id"] == sid).unwrap();
+        assert_eq!(row["activity"]["kind"], "user_turn");
+        assert_eq!(row["activity"]["at_ms"], 1_767_225_600_123u64);
+        assert_eq!(row["updated_at_ms"], 1_767_225_600_000u64);
     }
     assert!(rows
         .iter()

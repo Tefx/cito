@@ -4383,6 +4383,12 @@ fn cli_options(args: &[String]) -> Result<HashMap<String, String>, String> {
     }
     Ok(opts)
 }
+pub(super) const USAGE: &str =
+    "Usage: cito hub [--name <name>] [--bind <ip>] [--port <port>] [--data-dir <path>]
+                [--auth none|token|oidc] [--token <token>]
+                [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
+Run a standalone Hub. By default, use port 4291 and bind unauthenticated Hubs to loopback.";
+
 pub fn run_hub_cli(args: &[String]) {
     if let Err(err) = hub_cli(args) {
         eprintln!("cito hub: {err}");

@@ -1,5 +1,6 @@
 //! Activity persistence transitions; HTTP/UI callers only select operations and project results.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 pub(in crate::core) struct ActivityPage {
@@ -47,6 +48,38 @@ fn exact_ack_ids<'a>(
         .collect()
 }
 
+fn visit_activity(
+    c: &Connection,
+    filter: &str,
+    hub: &str,
+    query: &str,
+    ceiling: i64,
+    signal_id: &str,
+    mut visit: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let search = if query.is_empty() {
+        ""
+    } else {
+        ACTIVITY_SEARCH
+    };
+    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s LEFT JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR s.acknowledged_at_ms IS NULL) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4) ORDER BY s.created_at DESC,s.signal_id ASC,s.hub ASC"), &[json!(filter),json!(hub),json!(ceiling),json!(signal_id)], |row| {
+        if joined_signal_is_current(&row) && (query.is_empty() || matches_activity(&row, query)) {
+            visit(row)?;
+        }
+        Ok(true)
+    })
+}
+
+fn activity_membership(filter: &str, hub: &str, query: &str) -> Sha256 {
+    let mut digest = Sha256::new();
+    digest.update(json!([filter, hub, query]).to_string());
+    digest
+}
+
+fn add_activity_member(digest: &mut Sha256, row: &Value) {
+    digest.update(json!([row["hub"], row["signal_id"]]).to_string());
+}
+
 impl LocalState {
     pub(in crate::core) fn query_activity(
         &self,
@@ -54,27 +87,39 @@ impl LocalState {
         hub: &str,
         query: &str,
     ) -> Result<ActivityPage, String> {
-        let predicate = " FROM local_signals s LEFT JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR s.acknowledged_at_ms IS NULL) AND (?2='' OR s.hub=?2) AND s.rowid<=?3";
         let query = query.trim().to_lowercase();
         self.db.read(|c| {
-            let ceiling = c.query("SELECT COALESCE(MAX(rowid),0) AS ceiling FROM local_signals", &[])?[0]["ceiling"].as_i64().ok_or("STATE_ERROR: Invalid Activity ceiling")?;
+            let ceiling = c.query(
+                "SELECT COALESCE(MAX(rowid),0) AS ceiling FROM local_signals",
+                &[],
+            )?[0]["ceiling"]
+                .as_i64()
+                .ok_or("STATE_ERROR: Invalid Activity ceiling")?;
             let snapshot = self.activity_snapshot(ceiling)?;
-            let params = [json!(filter), json!(hub), json!(ceiling)];
+            let mut membership = activity_membership(filter, hub, &query);
             let mut rows = Vec::new();
             let (mut total, mut unread) = (0, 0);
-            // Filter before pagination and counts; only retain the visible page.
-            let search = if query.is_empty() { "" } else { ACTIVITY_SEARCH };
-            c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search}{predicate} ORDER BY s.created_at DESC,s.signal_id ASC,s.hub ASC"), &params, |row| {
-                if !joined_signal_is_current(&row) || (!query.is_empty() && !matches_activity(&row, &query)) { return Ok(true); }
+            // Bind the entire filtered membership, not just the displayed page.
+            visit_activity(c, filter, hub, &query, ceiling, "", |row| {
+                add_activity_member(&mut membership, &row);
                 total += 1;
                 unread += u64::from(row["acknowledged_at_ms"].is_null());
                 if rows.len() < 80 {
                     // The outer statement pins the read snapshot while we fetch this page row.
-                    rows.extend(c.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=?", &[row["hub"].clone(), row["signal_id"].clone()])?);
+                    rows.extend(c.query(
+                        "SELECT * FROM local_signals WHERE hub=? AND signal_id=?",
+                        &[row["hub"].clone(), row["signal_id"].clone()],
+                    )?);
                 }
-                Ok(true)
+                Ok(())
             })?;
-            Ok(ActivityPage {rows, total, unread, snapshot})
+            let snapshot = format!("{snapshot}:{:x}", membership.finalize());
+            Ok(ActivityPage {
+                rows,
+                total,
+                unread,
+                snapshot,
+            })
         })
     }
 
@@ -99,16 +144,18 @@ impl LocalState {
         ))
     }
 
-    fn activity_ceiling(&self, action: &Value) -> Result<i64, String> {
-        let snapshot = optional_string(action, "activity_snapshot")?;
-        let ceiling = snapshot
+    fn validate_activity_snapshot<'a>(&self, snapshot: &'a str) -> Result<(i64, &'a str), String> {
+        let (generation, membership) = snapshot
+            .rsplit_once(':')
+            .ok_or("INVALID_INPUT: Activity snapshot is required")?;
+        let ceiling = generation
             .split_once(':')
             .and_then(|(rowid, _)| rowid.parse().ok())
             .ok_or("INVALID_INPUT: Activity snapshot is required")?;
-        if snapshot != self.activity_snapshot(ceiling)? {
+        if generation != self.activity_snapshot(ceiling)? {
             return Err("STALE_GENERATION: Activity snapshot has expired".into());
         }
-        Ok(ceiling)
+        Ok((ceiling, membership))
     }
 
     pub(in crate::core) fn acknowledge_activity(
@@ -196,23 +243,41 @@ impl LocalState {
         } else {
             ("all", "")
         };
-        let search = if query.is_empty() {
-            ""
-        } else {
-            ACTIVITY_SEARCH
-        };
+        let snapshot = optional_string(action, "activity_snapshot")?;
         self.db.transaction(|c| {
-            let ceiling = self.activity_ceiling(action)?;
-            let mut groups = HashMap::<_,Vec<_>>::new();
-            c.query_each(&format!("SELECT s.hub,s.listener_id,s.signal_id,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s LEFT JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1='' OR s.hub=?1) AND (?2='' OR s.signal_id=?2) AND (?3!='me' OR l.harness='human') AND (?3!='unread' OR s.acknowledged_at_ms IS NULL) AND s.rowid<=?4"), &[json!(hub),json!(signal_id),json!(filter),json!(ceiling)],|row| {
-                if joined_signal_is_current(&row) && (query.is_empty() || matches_activity(&row,query)) {
-                    groups.entry((string(&row,"hub").to_owned(), string(&row,"listener_id").to_owned())).or_default().push((row["signal_id"].clone(), row["target_harness"] == "human" && row["acknowledged_at_ms"].is_null()));
+            let (ceiling, confirmed_membership) = self.validate_activity_snapshot(snapshot)?;
+            let mut membership = bulk.then(|| activity_membership(filter, hub, query));
+            let mut groups = HashMap::<_, Vec<_>>::new();
+            visit_activity(c, filter, hub, query, ceiling, signal_id, |row| {
+                if let Some(digest) = &mut membership {
+                    add_activity_member(digest, &row);
                 }
+                groups
+                    .entry((
+                        string(&row, "hub").to_owned(),
+                        string(&row, "listener_id").to_owned(),
+                    ))
+                    .or_default()
+                    .push((
+                        row["signal_id"].clone(),
+                        row["target_harness"] == "human" && row["acknowledged_at_ms"].is_null(),
+                    ));
+                Ok(())
             })?;
-            for ((hub,node), rows) in groups {
+            if membership
+                .is_some_and(|digest| format!("{:x}", digest.finalize()) != confirmed_membership)
+            {
+                return Err("STALE_GENERATION: Activity selection has changed".into());
+            }
+            for ((hub, node), rows) in groups {
                 for (id, ack) in rows {
-                    if ack { acknowledge_current(c,&hub,&node,&id,&format!("{host_id}:human"))?; }
-                    c.execute("UPDATE local_signals SET activity_hidden=1 WHERE hub=? AND signal_id=?", &[json!(hub),id])?;
+                    if ack {
+                        acknowledge_current(c, &hub, &node, &id, &format!("{host_id}:human"))?;
+                    }
+                    c.execute(
+                        "UPDATE local_signals SET activity_hidden=1 WHERE hub=? AND signal_id=?",
+                        &[json!(hub), id],
+                    )?;
                 }
                 reconcile_wake_retry(c, &hub, &node)?;
             }

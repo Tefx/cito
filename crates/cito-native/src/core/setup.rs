@@ -1177,6 +1177,25 @@ fn disconnect_plugin(plugin: &PluginDescriptor, dry_run: bool) -> Result<Vec<Set
         "Disconnected integration",
     )])
 }
+pub(super) const USAGE: &str = "Usage: cito setup [options]
+
+Inspect or configure Cito:
+  --status                         Show configuration and integration status
+  --url <url> [--hub <name>]        Add or update a Hub
+    [--default] [--user <user>] [--auth none|token|oidc] [--token <token>]
+    [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
+  --enable-hub <name> | --disable-hub <name> | --remove-hub <name>
+  --enable <id> | --disable <id>    Connect or disconnect an app integration
+  --share-hub | --no-share-hub      Enable or disable sharing the local Hub
+  --share-port <port>              Set the local Hub sharing port
+  --login-item | --no-login-item    Enable or disable launch at login
+  --invite <invite> | --print-invite
+  --build-app [path] | --open-app
+  --disconnect-all | --uninstall   Disconnect or uninstall managed integrations
+    [--purge-data]                 Also delete local Cito data
+
+Other options: --dry-run, --force, --json";
+
 pub fn run_setup_cli(args: &[String]) {
     let run = || -> Result<bool, String> {
         if args == ["--open-app"] {

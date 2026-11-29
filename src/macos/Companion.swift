@@ -96,7 +96,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var directoryVisible = false
     var directoryQuery = "" { didSet { if oldValue != directoryQuery { resetDirectoryActionContext() } } }
     var directoryScopeFilter = "all" { didSet { if oldValue != directoryScopeFilter { resetDirectoryActionContext() } } }
-    var directoryHarnessFilter = "all" { didSet { if oldValue != directoryHarnessFilter { resetDirectoryActionContext() } } }
+    var directoryHarnessFilter: DirectoryHarnessSelection = .all { didSet { if oldValue != directoryHarnessFilter { resetDirectoryActionContext() } } }
     var directoryHub = "" { didSet {
         if directoryHub != oldValue {
             resetDirectoryActionContext()
@@ -128,7 +128,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var directoryShortcutsLabel: NSTextField?
     var serverDirectoryQuery: String?
     var serverDirectoryScope = "all"
-    var serverDirectoryHarness = "all"
+    var serverDirectoryHarness: DirectoryHarnessSelection = .all
+
+    // Decode the optional directory-specific field alongside the shared frame.
+    private struct DirectoryReceipt: Decodable {
+        let harness_mode: String?
+    }
     var serverDirectoryHub = ""
     struct ActivityClearConfirmation {
         let snapshot: String
@@ -753,6 +758,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             return nil
         }
+        if let track = view as? SegmentedPillStrip,
+           let control = track.subviews.first(where: { !$0.isHidden && $0.identifier?.rawValue == id }) as? T {
+            return control
+        }
         let children = (view as? NSScrollView)?.documentView.map { [$0] } ?? view.subviews
         return children.lazy.compactMap { self.findView(in: $0, id: id, as: type) }.first
     }
@@ -1296,7 +1305,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         } else if frame.op == "directory", let peers = frame.peers {
             let hub = frame.hub ?? ""
             guard frame.request_id == directoryRequestId, hub == directoryHub,
-                  frame.query == directoryQuery, frame.scope == directoryScopeFilter, frame.harness == directoryHarnessFilter else { return }
+                  frame.query == directoryQuery, frame.scope == directoryScopeFilter,
+                  frame.harness == directoryHarnessFilter.wireHarness,
+                  let receipt = try? JSONDecoder().decode(DirectoryReceipt.self, from: data) else { return }
+            // Older receipts have no mode. Their reserved strings cannot identify a plugin.
+            let mode = receipt.harness_mode ?? (frame.harness == "all" || frame.harness == "human" ? frame.harness : "plugin")
+            guard mode == directoryHarnessFilter.wireMode else { return }
             if let hasAny = frame.activity_has_any { activityHasAny = hasAny }
             let online = frame.online_count ?? peers.count
             let menuChanged = activityPresenceChanged || (frame.unread_count ?? unreadCount) != unreadCount

@@ -939,21 +939,17 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    let mut cfg = settings();
-    cfg["apps"][0]["display_name"] = json!("Pi Coding Agent");
-    cfg["apps"][2]["id"] = json!("claude");
-    cfg["apps"][2]["display_name"] = json!("Claude Code");
-    cfg["channels"][0]["id"] = json!("telegram");
-    cfg["channels"][0]["display_name"] = json!("Telegram");
-    cfg["channels"][0]["pairing_manual_disclosure"] = json!(true);
-    cfg["channels"][0]["fields"][0]["label"] = json!("Bot Token");
-    cfg["channels"][0]["fields"][1]["label"] = json!("Chat ID");
+    let inventory = builtin_inventory(&f);
+    let agent_id = inventory["harnesses"][0]["id"].as_str().unwrap();
+    let mut cfg = builtin_settings_fixture(&inventory);
+    let channel = &cfg["channels"][0];
+    let channel_id = channel["id"].as_str().unwrap();
+    let attachment = json!({"channel_id":format!("hub:{channel_id}"),"location":"hub","plugin_id":channel_id,"display_name":channel["display_name"],"availability":"ACTIVE","is_local":false});
     cfg["host_hub"] = json!({"enabled":true,"running":true,"port":4291,"endpoint_url":"http://192.0.2.10:4291","lan_url":"http://192.0.2.10:4291","token":"example-token","auth_mode":"token","invite_command":"cito setup --hub work --url http://192.0.2.10:4291 --default"});
-    frame["settings"] = cfg.clone();
-    frame["harnesses"][0]["id"] = json!("pi");
-    frame["harnesses"][0]["display_name"] = json!("Pi");
-    frame["listeners"][0]["harness"] = json!("pi");
-    frame["listeners"][0]["display_address"] = json!("alice/pi#abcd");
+    frame["settings"] = cfg;
+    frame["harnesses"] = inventory["harnesses"].clone();
+    frame["listeners"][0]["harness"] = json!(agent_id);
+    frame["listeners"][0]["display_address"] = json!(format!("alice/{agent_id}#abcd"));
     frame["listeners"][0]["title"] = json!("Release review");
     frame["listeners"][0]["listen_mode"] = json!("manual");
     frame["hubs"][0]["auto_listen"] = json!(true);
@@ -963,9 +959,9 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     frame["hubs"][0]["human_control_revision"] = json!(4);
     frame["hubs"][0]["human_state_status"] = json!("current");
     frame["hubs"][0]["human_paused"] = json!(false);
-    frame["hubs"][0]["attachments"] = json!([{"channel_id":"hub:telegram","location":"hub","plugin_id":"telegram","display_name":"Telegram","availability":"ACTIVE","is_local":false},{"channel_id":"here:human","location":"device","host_id":"here","display_name":"laptop","availability":"ACTIVE","is_local":true}]);
+    frame["hubs"][0]["attachments"] = json!([attachment,{"channel_id":"here:human","location":"device","host_id":"here","display_name":"laptop","availability":"ACTIVE","is_local":true}]);
     frame["unread_count"] = json!(2);
-    frame["activity"]=json!([("review","The review is ready. Can you check the final changes?",true,true),("build","Build passed. All checks are green.",false,false),("reply","Approved. Please continue with the next step.",true,true)].into_iter().map(|(id,message,unread,for_me)|json!({"hub":"personal","signal_id":id,"listener_id":"human-node","from_user":"bob","from_host_name":"desktop","from_harness":"pi","from_title":"Release review","from_scoped_id":"personal:sender","from_display_address":"bob/pi#abcd","target_harness":if for_me{"human"}else{"pi"},"target_title":"Build session","target_scoped_id":"personal:receiver","message":message,"created_at":"2030-01-01T00:00:00Z","unread":unread,"for_me":for_me,"can_reply":for_me})).collect::<Vec<_>>());
+    frame["activity"]=json!([("review","The review is ready. Can you check the final changes?",true,true),("build","Build passed. All checks are green.",false,false),("reply","Approved. Please continue with the next step.",true,true)].into_iter().map(|(id,message,unread,for_me)|json!({"hub":"personal","signal_id":id,"listener_id":"human-node","from_user":"bob","from_host_name":"desktop","from_harness":agent_id,"from_title":"Release review","from_scoped_id":"personal:sender","from_display_address":format!("bob/{agent_id}#abcd"),"target_harness":if for_me{"human"}else{agent_id},"target_title":"Build session","target_scoped_id":"personal:receiver","message":message,"created_at":"2030-01-01T00:00:00Z","unread":unread,"for_me":for_me,"can_reply":for_me})).collect::<Vec<_>>());
     let activity_items = frame["activity"].clone();
     frame["activity_filter"] = json!("all");
     frame["activity_total"] = json!(3);
@@ -980,11 +976,11 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
         .all(|child| child["tooltip"].as_str().unwrap_or("").is_empty()));
     control(&f, p, "open_directory");
     let mut schema = peer("schema");
-    schema["harness"] = json!("pi");
-    schema["display_address"] = json!("bob/pi#df0a");
+    schema["harness"] = json!(agent_id);
+    schema["display_address"] = json!(format!("bob/{agent_id}#df0a"));
     let mut review = peer("review");
-    review["harness"] = json!("pi");
-    review["display_address"] = json!("bob/pi#c97a");
+    review["harness"] = json!(agent_id);
+    review["display_address"] = json!(format!("bob/{agent_id}#c97a"));
     let mut inbox = peer("inbox");
     inbox["harness"] = json!("human");
     inbox["title"] = json!("Human");
@@ -992,7 +988,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     inbox["repo"] = Value::Null;
     inbox["branch"] = Value::Null;
     inbox["display_address"] = json!("@bob");
-    inbox["attachments"] = json!([{"channel_id":"hub:telegram","location":"hub","plugin_id":"telegram","display_name":"Telegram","availability":"ACTIVE","is_local":false}]);
+    inbox["attachments"] = json!([attachment]);
     send_fixture(
         &f,
         p,
@@ -1312,7 +1308,7 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
     );
     assert_eq!(
         search["x"].as_f64().unwrap() + search["width"].as_f64().unwrap(),
-        546.0
+        s.directory("directory_panel")["width"].as_f64().unwrap() - 14.0
     );
     assert_eq!(
         json!(&s["edit_menu"].as_array().unwrap()[..6]),
@@ -2755,32 +2751,178 @@ fn address_validation_and_activity_titles_use_projected_data() {
     }
 }
 
+fn builtin_inventory(f: &Fixture) -> Value {
+    let daemon = f.daemon(&[]);
+    let frame = f.snapshot();
+    f.stop(daemon);
+    let manifests = crate::distribution::bundled_manifests(&root().join("plugins"));
+    for (kind, rows) in [
+        ("agent-harness", &frame["harnesses"]),
+        ("agent-harness", &frame["settings"]["apps"]),
+        ("human-channel", &frame["settings"]["channels"]),
+    ] {
+        let rows = rows.as_array().unwrap();
+        let manifests: Vec<_> = manifests
+            .iter()
+            .filter(|(_, m)| m["kind"] == kind)
+            .collect();
+        assert_eq!(rows.len(), manifests.len(), "{kind}: {rows:?}");
+        for (dir, manifest) in manifests {
+            let row = rows.iter().find(|row| row["id"] == manifest["id"]).unwrap();
+            assert_eq!(row["display_name"], manifest["displayName"]);
+            if row.get("sf_symbol").is_some() {
+                assert_eq!(row["sf_symbol"], manifest["sfSymbol"]);
+                assert_eq!(row["tint"], manifest["tint"]);
+                let icon = dir.join("icon.png");
+                if icon.is_file() {
+                    let projected = std::path::Path::new(row["icon_path"].as_str().unwrap());
+                    assert!(projected.is_absolute());
+                    assert_eq!(
+                        projected.canonicalize().unwrap(),
+                        icon.canonicalize().unwrap()
+                    );
+                } else {
+                    assert!(row["icon_path"].is_null());
+                }
+            }
+        }
+    }
+    frame
+}
+
+fn builtin_settings_fixture(inventory: &Value) -> Value {
+    let mut cfg = settings();
+    cfg["apps"] = inventory["settings"]["apps"].clone();
+    for (index, app) in cfg["apps"].as_array_mut().unwrap().iter_mut().enumerate() {
+        app["installed"] = json!(true);
+        if index == 0 {
+            app["configured"] = json!(true);
+            app["status"] = json!("ready");
+            app["detail"] = json!("Connected");
+        }
+    }
+    cfg["channels"] = inventory["settings"]["channels"].clone();
+    for channel in cfg["channels"].as_array_mut().unwrap() {
+        for key in [
+            "enabled",
+            "hub_ready",
+            "can_clear_hub",
+            "can_pair",
+            "can_test",
+            "can_unpair",
+        ] {
+            channel[key] = json!(true);
+        }
+        channel["status"] = json!("hub_ready");
+    }
+    cfg
+}
+
 #[test]
-fn directory_builtin_display_names_fit_without_scrolling_on_one_hub() {
+fn projected_plugin_badges_fall_back_when_the_artwork_is_unavailable() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let plugin_root = f.state.join("plugins");
+    let agent = plugin_root.join("fixture");
+    let channel = plugin_root.join("sample-channel");
+    for (dir, kind) in [(&agent, "agent-harness"), (&channel, "human-channel")] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("plugin.json"), json!({"id":dir.file_name().unwrap().to_str().unwrap(),"kind":kind,"displayName":"Sample Plugin","command":["/usr/bin/false"]}).to_string()).unwrap();
+    }
+    let agent_icon = agent.join("icon.png");
+    let channel_icon = channel.join("icon.png");
+    fs::create_dir(&channel_icon).unwrap();
+    let daemon = f.daemon(&[]);
+    let project = || {
+        let inventory = f.snapshot();
+        let row = |rows: &Value, id: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        (
+            row(&inventory["harnesses"], "fixture"),
+            row(&inventory["settings"]["channels"], "sample-channel"),
+        )
+    };
+    let (harness, external_channel) = project();
+    assert!(harness["icon_path"].is_null(), "missing file");
+    assert!(
+        external_channel["icon_path"].is_null(),
+        "not a regular file"
+    );
+    fs::remove_dir(&channel_icon).unwrap();
+    for icon in [&agent_icon, &channel_icon] {
+        fs::copy(root().join("site/apple-touch-icon.png"), icon).unwrap();
+    }
+    let (harness, external_channel) = project();
+    assert_eq!(harness["icon_path"], json!(agent_icon));
+    assert_eq!(external_channel["icon_path"], json!(channel_icon));
+
+    let mut cfg = settings();
+    let mut external_channel = external_channel;
+    external_channel["hub_ready"] = json!(true);
+    cfg["channels"] = json!([external_channel]);
+    let mut frame = state_with_settings(cfg);
+    frame["harnesses"] = json!([harness]);
+    f.send(p, frame.clone());
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:channels");
+    let images = inspect(&f, p);
+    assert_eq!(images.menu("plugin_icon:fixture")["width"], 24);
+    assert_eq!(images.settings("plugin_icon:sample-channel")["width"], 24);
+
+    let corrupt = f.dir.join("not-an-image.png");
+    fs::write(&corrupt, "Not an image").unwrap();
+    frame["harnesses"][0]["icon_path"] = json!(corrupt);
+    frame["settings"]["channels"][0]["icon_path"] = json!(f.dir.join("missing.png"));
+    f.send(p, frame);
+    let fallback = inspect(&f, p);
+    assert_eq!(fallback.menu("plugin_symbol:fixture")["width"], 14);
+    assert!(fallback.menu("plugin_icon:fixture").is_null());
+    assert_eq!(
+        fallback.settings("plugin_symbol:sample-channel")["width"],
+        14
+    );
+    assert!(fallback.settings("plugin_icon:sample-channel").is_null());
+    f.stop(daemon);
+}
+
+#[test]
+fn directory_builtin_display_names_fit_every_pill_with_two_hubs() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    frame["hubs"] = json!([frame["hubs"][0].clone()]);
-    let apps = [
-        ("pi", "Pi"),
-        ("codex", "Codex"),
-        ("claude", "Claude Code"),
-        ("antigravity", "Antigravity"),
-    ];
-    frame["harnesses"] = json!(apps.map(|(id, title)| {
-        let manifest: Value = read_json(root().join("plugins").join(id).join("plugin.json"));
-        json!({"id":manifest["id"],"display_name":title,"kind":manifest["kind"],
-            "order":manifest["order"],"sf_symbol":manifest["sfSymbol"],"tint":manifest["tint"],"tier":manifest["tier"]})
-    }));
+    let inventory = builtin_inventory(&f);
+    let apps = inventory["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|app| {
+            (
+                app["id"].as_str().unwrap(),
+                app["display_name"].as_str().unwrap(),
+            )
+        });
+    frame["harnesses"] = inventory["harnesses"].clone();
     f.send(p, frame);
     control(&f, p, "open_directory");
+    const TRACK: &str = "directory_harness_scroll";
     for appearance in ["light", "dark"] {
+        control(&f, p, "dir_harness:all");
         let snapshot = inspect_as(&f, p, Some(appearance));
-        let track = snapshot.directory("directory_harness_scroll");
-        assert_eq!(track["document_width"], track["content_width"]);
+        let track = snapshot.directory(TRACK);
         assert_eq!(track["content_x"], 0);
         let mut right = 0.0;
-        for (id, title) in [("all", "All Apps")].into_iter().chain(apps) {
+        assert_eq!(track["content_width"], track["document_width"]);
+        assert!(track["overflow"].is_null());
+        for (id, title) in [("all", "All"), ("human", "People")]
+            .into_iter()
+            .chain(apps.clone())
+        {
             let pill = snapshot.directory(&format!("dir_harness:{id}"));
             assert_eq!(pill["text"], title);
             assert_eq!(pill["accessibility_label"], title);
@@ -2797,8 +2939,171 @@ fn directory_builtin_display_names_fit_without_scrolling_on_one_hub() {
                     <= label["label_width"].as_f64().unwrap()
             );
         }
-        assert_eq!(snapshot["clipped_views"], json!([]));
+        // A different selection must not hide any of the other default pills.
+        let (last, _) = apps.clone().next_back().unwrap();
+        let id = format!("dir_harness:{last}");
+        control(&f, p, &id);
+        let selected = inspect_as(&f, p, Some(appearance));
+        let track = selected.directory(TRACK);
+        let pill = selected.directory(&id);
+        let offset = track["content_x"].as_f64().unwrap();
+        let x = pill["x"].as_f64().unwrap();
+        assert_eq!(track["selected_id"], id);
+        assert_eq!(offset, 0.0);
+        assert!(
+            x >= offset
+                && x + pill["width"].as_f64().unwrap()
+                    <= offset + track["content_width"].as_f64().unwrap()
+        );
     }
+
+    // Force one unselected stock pill out of view without disturbing the selection.
+    control(&f, p, "dir_harness:all");
+    let before = inspect(&f, p).directory(TRACK);
+    let width = before["content_width"].as_f64().unwrap() - 14.0;
+    f.send(p, json!({"op":"test_resize_directory_strip","width":width}));
+    let clipped = inspect_unchecked(&f, p, None);
+    let (last, _) = apps.clone().next_back().unwrap();
+    assert_eq!(clipped.directory(TRACK)["selected_id"], "dir_harness:all");
+    assert!(clipped["clipped_views"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(format!(
+            "{TRACK}: pill is not fully visible: dir_harness:{last}"
+        ))));
+    assert!(!clipped["clipped_views"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(format!(
+            "{TRACK}: pill is not fully visible: dir_harness:all"
+        ))));
+}
+
+#[test]
+fn overflowing_directory_rail_reaches_unselected_pills() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["harnesses"] = json!((0..7).map(|i| json!({"id":format!("fixture-{i}"),
+        "display_name":format!("Workbench {i}"),"sf_symbol":"terminal","tint":"blue","tier":"stable","order":i}))
+        .collect::<Vec<_>>());
+    f.send(p, frame);
+    control(&f, p, "open_directory");
+    const TRACK: &str = "directory_harness_scroll";
+    let track = || inspect(&f, p).directory(TRACK);
+    let offset = |view: &Value| view["content_x"].as_f64().unwrap();
+    let initial = track();
+    assert_eq!(offset(&initial), 0.0);
+    assert_eq!(initial["overflow"]["thumb_visible"], true);
+    assert_eq!(initial["overflow"]["buttons"]["previous"]["enabled"], false);
+    assert_eq!(
+        initial["overflow"]["buttons"]["next"],
+        json!({"enabled":true,"hittable":true,"accessible":true,"focused":false})
+    );
+
+    f.send(
+        p,
+        json!({"op":"test_control","id":format!("{TRACK}:next"),"pointer":true}),
+    );
+    let advanced = track();
+    assert!(offset(&advanced) > 0.0);
+    assert_eq!(advanced["selected_id"], "dir_harness:all");
+    f.send(
+        p,
+        json!({"op":"test_control","id":format!("{TRACK}:next"),"focus_only":true}),
+    );
+    assert_eq!(track()["overflow"]["buttons"]["next"]["focused"], true);
+    f.send(
+        p,
+        json!({"op":"test_directory_key","key":"space","via":"responder"}),
+    );
+    let paged = track();
+    assert!(offset(&paged) > offset(&advanced));
+    // The usual test-control path invokes the actual accessibility press action.
+    control(&f, p, &format!("{TRACK}:previous"));
+    assert!(offset(&track()) < offset(&paged));
+
+    control(&f, p, "dir_harness:fixture-6");
+    let selected = inspect(&f, p);
+    let track = selected.directory(TRACK);
+    let pill = selected.directory("dir_harness:fixture-6");
+    let x = pill["x"].as_f64().unwrap();
+    assert!(
+        x >= offset(&track)
+            && x + pill["width"].as_f64().unwrap()
+                <= offset(&track) + track["content_width"].as_f64().unwrap()
+    );
+    assert_eq!(track["overflow"]["buttons"]["next"]["enabled"], false);
+}
+
+#[test]
+fn all_named_plugin_has_an_independent_selection_and_receipt() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let plugin = f.state.join("plugins/all");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.json"),
+        json!({"id":"all","kind":"agent-harness",
+        "displayName":"Build Studio","command":["/usr/bin/false"]})
+        .to_string(),
+    )
+    .unwrap();
+    let daemon = f.daemon(&[]);
+    let inventory = f.snapshot();
+    f.stop(daemon);
+    let mut frame = state();
+    frame["harnesses"] = inventory["harnesses"].clone();
+    f.send(p, frame.clone());
+    control(&f, p, "open_directory");
+    let track = "directory_harness_scroll";
+    let all = "dir_harness:all";
+    let plugin = "dir_harness:plugin:all";
+    let initial = inspect(&f, p);
+    assert_eq!(initial.directory(all)["text"], "All");
+    assert_eq!(initial.directory(plugin)["text"], "Build Studio");
+    assert_eq!(initial.directory(track)["selected_id"], all);
+    assert_eq!(initial["directory_harness_mode"], "all");
+    control(&f, p, plugin);
+    let selected = inspect(&f, p);
+    assert_eq!(selected.directory(track)["selected_id"], plugin);
+    assert_eq!(selected["directory_harness"], "all");
+    assert_eq!(selected["directory_harness_mode"], "plugin");
+    let request = f.frames_for(p, "query_directory").next_back().unwrap();
+    assert_eq!(request["harness"], "all");
+    assert_eq!(request["harness_mode"], "plugin");
+    let mut projected = peer("build");
+    projected["harness"] = json!("all");
+    projected["display_address"] = json!("bob/all#abcd");
+    let mut receipt = json!({"op":"directory", "request_id": request["request_id"], "hub":request["hub"],
+        "query":request["query"], "scope":request["scope"], "harness":"all", "harness_mode":"all", "peers":[projected]});
+    f.send(p, receipt.clone());
+    assert!(inspect(&f, p)
+        .directory("dir_peer:personal:build")
+        .is_null());
+    receipt["harness_mode"] = json!("plugin");
+    f.send(p, receipt);
+    assert!(inspect(&f, p)
+        .directory("dir_peer:personal:build")
+        .is_object());
+    control(&f, p, all);
+    assert_eq!(inspect(&f, p).directory(track)["selected_id"], all);
+    let unfiltered = f.frames_for(p, "query_directory").next_back().unwrap();
+    assert_eq!(unfiltered["harness"], "all");
+    assert_eq!(unfiltered["harness_mode"], "all");
+    control(&f, p, plugin);
+    frame["harnesses"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|app| app["id"] != "all");
+    f.send(p, frame);
+    let removed = inspect(&f, p);
+    assert!(removed.directory(plugin).is_null());
+    assert_eq!(removed.directory(track)["selected_id"], all);
+    assert_eq!(
+        f.frames_for(p, "query_directory").next_back().unwrap()["harness_mode"],
+        "all"
+    );
 }
 
 #[test]
@@ -2828,7 +3133,12 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
                     "directory_items",
                     "directory_harness_scroll",
                     4.0,
-                    544.0 - start - hub_allowance,
+                    snapshot.directory("directory_panel")["width"]
+                        .as_f64()
+                        .unwrap()
+                        - 16.0
+                        - start
+                        - hub_allowance,
                 ))
             }
             "settings" => snapshot.settings("settings_channel_hub_bar")["width"]
@@ -2901,21 +3211,13 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
             );
         }
     };
-    let mut cfg = settings();
-    cfg["apps"][2]["id"] = json!("claude");
-    cfg["apps"][2]["display_name"] = json!("Claude Code");
-    cfg["apps"][2]["installed"] = json!(true);
-    cfg["apps"][0]["display_name"] = json!("Pi Coding Agent");
-    cfg["apps"].as_array_mut().unwrap().push(json!({
-        "id":"antigravity","display_name":"Antigravity","tier":"stable","installed":true,
-        "configured":false,"status":"not_configured","detail":"Click Set Up to connect","paths":[]
-    }));
-    cfg["channels"][0]["id"] = json!("telegram");
-    cfg["channels"][0]["display_name"] = json!("Telegram");
-    cfg["channels"][0]["pairing_manual_disclosure"] = json!(true);
-    cfg["channels"][0]["pairing_open_url_label"] = json!("Open in Telegram ↗");
-    cfg["channels"][0]["fields"][1]["label"] = json!("Chat ID");
-    cfg["channels"][0]["fields"][1]["placeholder"] = json!("Paired via /start or enter Chat ID");
+    let inventory = builtin_inventory(&f);
+    let apps = inventory["harnesses"].as_array().unwrap();
+    let channels = inventory["settings"]["channels"].as_array().unwrap();
+    let agent_id = apps[0]["id"].as_str().unwrap();
+    let agent_icon = format!("plugin_icon:{agent_id}");
+    let agent_address = format!("bob/{agent_id}#8a4f");
+    let mut cfg = builtin_settings_fixture(&inventory);
     cfg["host_hub"]["enabled"] = json!(true);
     cfg["host_hub"]["running"] = json!(true);
     cfg["host_hub"]["endpoint_url"] = json!("http://Office-Mac.example.com:4291");
@@ -2936,16 +3238,11 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     frame["hubs"][0]["auth_mode"] = json!("none");
     frame["hubs"][1]["auth_mode"] = json!("oidc");
     frame["settings"] = cfg;
-    frame["harnesses"] = json!([
-        {"id":"pi","display_name":"Pi","kind":"agent","sf_symbol":"terminal","tint":"purple","tier":"stable","order":0},
-        {"id":"codex","display_name":"Codex","kind":"agent","sf_symbol":"terminal","tint":"blue","tier":"stable","order":1},
-        {"id":"claude","display_name":"Claude Code","kind":"agent","sf_symbol":"terminal","tint":"orange","tier":"experimental","order":2},
-        {"id":"antigravity","display_name":"Antigravity","kind":"agent","sf_symbol":"sparkles","tint":"indigo","tier":"stable","order":3}
-    ]);
+    frame["harnesses"] = inventory["harnesses"].clone();
     let mut agent = listener();
     agent["hub"] = json!("local");
-    agent["harness"] = json!("pi");
-    agent["display_address"] = json!("alice/pi#abcd");
+    agent["harness"] = json!(agent_id);
+    agent["display_address"] = json!(format!("alice/{agent_id}#abcd"));
     agent["title"] = json!("Release orchestration");
     agent["host_name"] = json!("Office-Mac.local");
     agent["cwd"] = json!("~/Projects/acme/service");
@@ -2967,14 +3264,14 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     frame["hubs"][0]["human_paused"] = json!(false);
     frame["hubs"][0]["human_control_revision"] = json!(1);
     frame["listeners"] = json!([agent, human]);
-    frame["available"] = json!([{"harness":"codex","session_id":"review","title":"api-server","cwd":"~/Projects/acme/service","branch":"main"}]);
+    frame["available"] = json!([{"harness":apps[1]["id"],"session_id":"review","title":"api-server","cwd":"~/Projects/acme/service","branch":"main"}]);
     frame["unread_count"] = json!(2);
     send_companion(&f, p, frame.clone());
     let s = inspect(&f, p);
     assert_eq!(s["count"], 1);
-    assert_eq!(s.menu("plugin_icon:pi")["tint"], json!([]));
-    assert_eq!(s.menu("plugin_icon:pi")["x"], 0);
-    assert_eq!(s.menu("plugin_icon:pi")["width"], 24);
+    assert_eq!(s.menu(&agent_icon)["tint"], json!([]));
+    assert_eq!(s.menu(&agent_icon)["x"], 0);
+    assert_eq!(s.menu(&agent_icon)["width"], 24);
     let copy = s.menu("copy:personal:repo-abcdefghijkl");
     assert!(nodes(&copy["children"])
         .iter()
@@ -3030,8 +3327,8 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     let mut remote_agent = peer("review");
     remote_agent["hub"] = json!("local");
     remote_agent["scoped_id"] = json!("local:review");
-    remote_agent["harness"] = json!("pi");
-    remote_agent["display_address"] = json!("bob/pi#8a4f");
+    remote_agent["harness"] = json!(agent_id);
+    remote_agent["display_address"] = json!(agent_address);
     remote_agent["title"] = json!("Review session");
     let mut remote_human = peer("human");
     remote_human["hub"] = json!("local");
@@ -3043,7 +3340,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     remote_human["repo"] = Value::Null;
     remote_human["branch"] = Value::Null;
     let peers = json!([remote_agent, remote_human]);
-    let short = json!({"hub":"local","signal_id":"local:short","listener_id":"c_76e846d115ce642f","from_user":"bob","from_host_name":"laptop","from_harness":"pi","from_title":"Review","from_scoped_id":"local:review","from_display_address":"bob/pi#8a4f","target_harness":"human","target_title":"Human","target_scoped_id":"local:alice-76e846d115ce642f","target_display_address":"@alice","message":"All checks passed on release branch. Ship v2.4 now or hold for docs?","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":true});
+    let short = json!({"hub":"local","signal_id":"local:short","listener_id":"c_76e846d115ce642f","from_user":"bob","from_host_name":"laptop","from_harness":agent_id,"from_title":"Review","from_scoped_id":"local:review","from_display_address":agent_address,"target_harness":"human","target_title":"Human","target_scoped_id":"local:alice-76e846d115ce642f","target_display_address":"@alice","message":"All checks passed on release branch. Ship v2.4 now or hold for docs?","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":true});
     let mut expanded = short.clone();
     expanded["signal_id"] = json!("local:expanded");
     expanded["message"] =
@@ -3072,8 +3369,8 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     );
     let s = inspect(&f, p);
     assert_eq!(s["directory_mode"], "directory");
-    assert_eq!(s.directory("plugin_icon:pi")["tint"], json!([]));
-    assert_eq!(s.directory("plugin_icon:pi")["width"], 28);
+    assert_eq!(s.directory(&agent_icon)["tint"], json!([]));
+    assert_eq!(s.directory(&agent_icon)["width"], 28);
     capture("directory", "directory");
     control(&f, p, "msg_dir:local:review");
     f.send(
@@ -3092,8 +3389,8 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     let s = inspect(&f, p);
     assert_eq!(s["directory_selected_id"], "local:short");
     assert_eq!(s.directory("activity_row:local:local:short")["height"], 60);
-    assert_eq!(s.directory("plugin_icon:pi")["tint"], json!([]));
-    assert_eq!(s.directory("plugin_icon:pi")["x"], 0);
+    assert_eq!(s.directory(&agent_icon)["tint"], json!([]));
+    assert_eq!(s.directory(&agent_icon)["x"], 0);
     let mut clean = activity.clone();
     clean[1].as_object_mut().unwrap().remove("held_reason");
     send_fixture(
@@ -3111,7 +3408,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(reply["composer_target"], "local:review");
     assert_eq!(
         reply.directory("composer_target")["text"],
-        "To: local: bob/pi#8a4f"
+        format!("To: local: {agent_address}")
     );
     assert_eq!(
         reply.directory("composer_input")["text"],
@@ -3169,7 +3466,8 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
             assert_eq!(scroll["content_height"], scroll["document_height"]);
             assert_eq!(scroll["content_y"], 0);
             assert_eq!(s["clipped_views"], json!([]));
-            for id in ["pi", "codex", "claude", "antigravity"] {
+            for app in apps {
+                let id = app["id"].as_str().unwrap();
                 let card = s.settings(&format!("settings_app:{id}"));
                 let y = card["y"].as_f64().unwrap();
                 assert!(y >= 0.0 && y + card["height"].as_f64().unwrap() <= 368.0);
@@ -3195,14 +3493,18 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
                     assert!(pill["height"].as_f64().unwrap() <= track["height"].as_f64().unwrap());
                 }
             }
-            assert_eq!(s.settings("plugin_icon:telegram")["tint"], json!([]));
-            assert_eq!(s.settings("plugin_icon:telegram")["width"], 24);
-            assert!(
-                s.settings("settings_channel:telegram")["height"]
-                    .as_f64()
-                    .unwrap()
-                    <= 254.0
-            );
+            for channel in channels {
+                let id = channel["id"].as_str().unwrap();
+                let icon = s.settings(&format!("plugin_icon:{id}"));
+                assert_eq!(icon["tint"], json!([]));
+                assert_eq!(icon["width"], 24);
+                assert!(
+                    s.settings(&format!("settings_channel:{id}"))["height"]
+                        .as_f64()
+                        .unwrap()
+                        <= 254.0
+                );
+            }
         } else {
             assert_eq!(s.settings("copy_hub_invite")["text"], "Copy Invite Code");
             assert!(s.settings("host_hub_guidance").is_null());
@@ -3330,6 +3632,259 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     control(&f, p, "cancel_uninstall_all");
     control(&f, p, "close_settings");
     assert_eq!(inspect(&f, p)["settings_open"], false);
+}
+
+// The default Cargo test runner clears the environment. For this fixture-only test, run
+// with CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env to forward the opt-in variables.
+#[test]
+fn generate_site_screenshots() {
+    if std::env::var("CITO_UPDATE_SCREENSHOTS").as_deref() != Ok("1") {
+        return;
+    }
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let inventory = builtin_inventory(&f);
+    let apps = inventory["harnesses"].as_array().unwrap();
+    assert_eq!(apps.len(), 4);
+    let mut by_id: Vec<_> = apps.iter().map(|app| app["id"].as_str().unwrap()).collect();
+    by_id.sort_unstable();
+    let [review, build, _, listening] = by_id[..] else {
+        unreachable!()
+    };
+    let assets = root().join("site/assets/screenshots");
+    let output = std::env::var_os("CITO_SCREENSHOT_DIR")
+        .map_or_else(|| assets.clone(), std::path::PathBuf::from);
+    let output = std::path::absolute(output).unwrap();
+    fs::create_dir_all(&output).unwrap();
+    let capture = |surface: &str, name: &str| {
+        let name = format!("{name}-dark.png");
+        let path = output.join(&name);
+        let reference = fs::read(assets.join(&name)).unwrap();
+        let menu_canvas_height = (surface == "menu")
+            .then(|| u32::from_be_bytes(reference[20..24].try_into().unwrap()) / 2);
+        f.send(p, json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark","menu_canvas_height":menu_canvas_height}));
+        wait(|| {
+            f.output(p, true)
+                .contains(&format!("rendered {}", path.display()))
+        });
+        let png = fs::read(&path).unwrap();
+        assert!(png.len() > 1000);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&png[16..24], &reference[16..24], "Retina size for {name}");
+    };
+
+    let mut cfg = builtin_settings_fixture(&inventory);
+    for app in cfg["apps"].as_array_mut().unwrap() {
+        if app["configured"] != true {
+            app["status"] = json!("not_configured");
+            app["detail"] = json!("Ready to connect");
+        }
+    }
+    cfg["hubs"][1]["user"] = json!("bob");
+    cfg["hubs"][1]["url"] = json!("https://hub.example.com");
+    cfg["hubs"][1]["auth_mode"] = json!("oidc");
+    cfg["hubs"][1]["issuer"] = json!("https://id.example.com");
+    cfg["hubs"][1]["client_id"] = json!("cito");
+    cfg["host_hub"]["enabled"] = json!(true);
+    cfg["host_hub"]["running"] = json!(true);
+    cfg["host_hub"]["endpoint_url"] = json!("http://studio.example.com:4291");
+    cfg["host_hub"]["invite_command"] =
+        json!("cito setup --hub personal --url http://studio.example.com:4291 --default");
+    let channels = cfg["channels"].as_array_mut().unwrap();
+    assert_eq!(channels.len(), 1);
+    for channel in channels {
+        assert_eq!(channel["supports_outbound_only"], true);
+        channel["can_configure_hub"] = json!(true);
+        channel["configured"] = json!(true);
+        channel["inbound_mode"] = json!("primary");
+        channel["status"] = json!("ready");
+        channel["display_label"] = json!("@alice");
+        channel["service_label"] = json!("@example_bot");
+    }
+    let mut frame = state_with_settings(cfg);
+    frame["hubs"][1]["user"] = json!("bob");
+    frame["hubs"][1]["auth_mode"] = json!("oidc");
+    frame["harnesses"] = inventory["harnesses"].clone();
+    frame["listeners"][0]["harness"] = json!(listening);
+    frame["listeners"][0]["display_address"] = json!(format!("alice/{listening}#abcd"));
+    frame["listeners"][0]["title"] = json!("Release review");
+    frame["listeners"][0]["cwd"] = json!("~/Projects/acme/service");
+    frame["listeners"][0]["host_name"] = json!("studio");
+    frame["unread_count"] = json!(2);
+    frame["directory_online_count"] = json!(5);
+    frame["available"] = json!([
+        {"harness":review,"session_id":"design","title":"Design review","cwd":"~/Projects/acme/service","endpoint_pid":1},
+        {"harness":build,"session_id":"build","title":"Build checks","cwd":"~/Projects/acme/service","endpoint_pid":1}
+    ]);
+    f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
+    send_companion(&f, p, frame);
+    control(&f, p, "toggle_available");
+    control(&f, p, &format!("toggle_group:{build}"));
+    let menu = inspect_as(&f, p, Some("dark"));
+    for id in [
+        "hub:personal",
+        "hub:work",
+        "copy:personal:repo-abcdefghijkl",
+        &format!("candidate_title:{review}:design"),
+        &format!("toggle_group:{build}"),
+    ] {
+        assert_eq!(menu.menu(id)["hidden"], false, "Menu: {id}");
+    }
+    capture("menu", "menu");
+
+    let peers: Vec<_> = [
+        ("personal", "alice", "human", "Inbox"),
+        ("work", "bob", "human", "Inbox"),
+        ("personal", "bob", review, "Design"),
+        ("work", "bob", build, "Build"),
+        ("work", "alice", listening, "Release"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (hub, user, harness, title))| {
+        let id = format!("example-{i}");
+        let mut row = peer(&id);
+        let address = if harness == "human" {
+            format!("@{user}")
+        } else {
+            format!("{user}/{harness}#{:04x}", i + 256)
+        };
+        let display = if hub == "personal" {
+            address.clone()
+        } else {
+            format!("{hub}:{address}")
+        };
+        row["hub"] = json!(hub);
+        row["user"] = json!(user);
+        row["harness"] = json!(harness);
+        row["scoped_id"] = json!(format!("{hub}:{id}"));
+        row["display_address"] = json!(display);
+        row["copy_address"] = json!(format!("{hub}:{address}"));
+        row["title"] = json!(title);
+        row["about"] = Value::String(String::new());
+        row["repo"] = if harness == "human" {
+            Value::Null
+        } else {
+            json!("acme/service")
+        };
+        row["branch"] = Value::Null;
+        row
+    })
+    .collect();
+    f.send(
+        p,
+        json!({"op":"test_open_panel","surface":"directory","compact":true}),
+    );
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":peers,"matched_count":5,"online_count":5}),
+    );
+    let directory = inspect_as(&f, p, Some("dark"));
+    assert_eq!(directory.directory("dir_hub_filter")["text"], "All Hubs ⌄");
+    assert_eq!(directory.directory("dir_harness:human")["text"], "People");
+    for app in apps {
+        let pill = directory.directory(&format!("dir_harness:{}", app["id"].as_str().unwrap()));
+        assert_eq!(pill["text"], app["display_name"]);
+    }
+    assert!(directory.directory("directory_harness_scroll")["overflow"].is_null());
+    for row in &peers {
+        assert_eq!(
+            directory.directory(&format!("dir_peer:{}", row["scoped_id"].as_str().unwrap()))
+                ["hidden"],
+            false
+        );
+    }
+    capture("directory", "directory");
+
+    control(&f, p, "dir_mode:activity");
+    control(&f, p, "act_filter:all");
+    let activity: Vec<_> = ["The design is ready for review.", "Build checks passed on main.", "Release notes are ready.", "Thanks! I will take a look."].into_iter().enumerate().map(|(i, message)| {
+        let row = &peers[i + 1];
+        json!({"hub":row["hub"],"signal_id":format!("example-{i}"),"listener_id":"c_inbox","from_user":row["user"],
+            "from_host_name":"","from_harness":row["harness"],"from_title":row["title"],"from_scoped_id":row["scoped_id"],
+            "from_display_address":row["display_address"],"target_harness":"human","target_title":"Inbox","target_display_address":"@alice",
+            "message":message,"created_at":"2099-01-01T00:00:00Z","unread":i < 2,"for_me":true,"can_reply":true})
+    }).collect();
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":peers,"activity":activity,"activity_filter":"all",
+        "activity_total":activity.len(),"activity_unread_count":2,"unread_count":2,"activity_snapshot":"1:example"}),
+    );
+    let stream = inspect_as(&f, p, Some("dark"));
+    for item in &activity {
+        let row = format!(
+            "{}:{}",
+            item["hub"].as_str().unwrap(),
+            item["signal_id"].as_str().unwrap()
+        );
+        for prefix in [
+            "act_title",
+            "act_msg",
+            "reply_activity",
+            "copy_activity_msg",
+        ] {
+            let view = stream.directory(&format!("{prefix}:{row}"));
+            assert_eq!(view["hidden"], false, "Activity: {prefix}:{row}");
+            if let (Some(needed), Some(width)) = (
+                view["label_measured_width"].as_f64(),
+                view["label_width"].as_f64(),
+            ) {
+                assert!(
+                    needed <= width,
+                    "Activity: {prefix}:{row} would truncate ({needed}pt > {width}pt): {}",
+                    view["text"]
+                );
+            }
+        }
+    }
+    capture("directory", "activity");
+    control(&f, p, "close_directory");
+    control(&f, p, "open_settings");
+    for tab in ["apps", "channels", "hubs"] {
+        control(&f, p, &format!("settings_tab:{tab}"));
+        let snapshot = inspect_as(&f, p, Some("dark"));
+        assert_eq!(snapshot["settings_tab"], tab);
+        assert_eq!(
+            snapshot.settings(&format!("settings_{tab}_tab"))["scroll_required"],
+            false,
+            "Settings {tab}"
+        );
+        match tab {
+            "apps" => {
+                for app in apps {
+                    assert_eq!(
+                        snapshot.settings(&format!("settings_app:{}", app["id"].as_str().unwrap()))
+                            ["hidden"],
+                        false
+                    );
+                }
+            }
+            "channels" => {
+                for channel in inventory["settings"]["channels"].as_array().unwrap() {
+                    assert_eq!(
+                        snapshot.settings(&format!(
+                            "toggle_channel_inbound_mode:{}",
+                            channel["id"].as_str().unwrap()
+                        ))["text"],
+                        "Use Outbound-Only"
+                    );
+                }
+            }
+            "hubs" => {
+                for id in [
+                    "host_hub_card",
+                    "settings_hub:personal",
+                    "settings_hub:work",
+                ] {
+                    assert_eq!(snapshot.settings(id)["hidden"], false);
+                }
+            }
+            _ => unreachable!(),
+        }
+        capture("settings", &format!("settings-{tab}"));
+    }
 }
 
 #[test]

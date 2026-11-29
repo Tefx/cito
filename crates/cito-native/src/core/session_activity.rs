@@ -9,7 +9,7 @@ use crate::plugins::{
     PluginDescriptor,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -90,6 +90,23 @@ struct Badge {
     worker: Option<Worker<Intent>>,
     attempted: Option<Intent>,
     failures: u32,
+}
+
+#[derive(Default)]
+pub(super) struct AvailableInventory<'a> {
+    pub(super) rows: Vec<Value>,
+    // Hubs with no live listeners share the same eligibility cohort (None).
+    reload_counts: HashMap<Option<&'a str>, usize>,
+}
+
+impl AvailableInventory<'_> {
+    pub(super) fn needs_reload_count(&self, hub: &str) -> usize {
+        self.reload_counts
+            .get(&Some(hub))
+            .or_else(|| self.reload_counts.get(&None))
+            .copied()
+            .unwrap_or_default()
+    }
 }
 
 /// Call `tick` after receiver reconciliation and after admission/ack/unlisten/
@@ -341,22 +358,34 @@ impl SessionActivity {
             })
     }
 
-    /// Read the cache only. Refilter against current live rows so a just-listened
-    /// session disappears immediately, even while a provider is still running.
+    /// Return the bounded display rows from the retained discovery inventory.
     pub fn available(&self, live_active: &[Value], total_hubs: usize) -> Vec<Value> {
-        // An enabled Hub without any live rows has the same eligible sessions
-        // as every other such Hub, so one shared quota represents that cohort.
-        let mut targets: HashSet<_> = live_active
+        self.available_inventory(live_active, total_hubs, &HashSet::new())
+            .rows
+    }
+
+    /// Refilter the retained cache against current live rows. Count every eligible
+    /// reload in the same pass that ranks the bounded display rows.
+    pub(super) fn available_inventory<'a>(
+        &self,
+        live_active: &'a [Value],
+        total_hubs: usize,
+        unconfigured_harnesses: &HashSet<&str>,
+    ) -> AvailableInventory<'a> {
+        let mut reload_counts: HashMap<_, _> = live_active
             .iter()
             .filter_map(|row| row["hub"].as_str())
-            .map(Some)
+            .map(|hub| (Some(hub), 0))
             .collect();
-        if targets.len() < total_hubs.max(1) {
-            targets.insert(None);
+        if reload_counts.len() < total_hubs.max(1) {
+            reload_counts.insert(None, 0);
         }
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         for provider in &self.discovery {
+            if unconfigured_harnesses.contains(provider.plugin.id.as_str()) {
+                continue;
+            }
             let mut group = Vec::new();
             for candidate in &provider.cached {
                 let mut hubs = Vec::new();
@@ -407,34 +436,45 @@ impl SessionActivity {
                         })
                 });
             }
-            let mut quotas: Vec<_> = targets.iter().map(|&hub| (hub, 8)).collect();
-            // Publish the union of each Hub's first eight eligible sessions,
-            // preserving discovery order and the real listening_hubs metadata.
+            let mut quotas: Vec<_> = reload_counts
+                .iter_mut()
+                .map(|(&hub, count)| (hub, 0, count))
+                .collect();
+            // Publish the union of each Hub's first eight eligible sessions.
+            // A candidate's best eligible round prevents sessions listening on
+            // one Hub from using up that Hub's turn for this provider.
+            let mut round_ties = [0; 8];
             for candidate in group {
-                let mut admitted = false;
-                for (hub, remaining) in &mut quotas {
-                    if *remaining > 0
-                        && hub.is_none_or(|name| {
-                            !candidate["listening_hubs"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|hub| hub == name)
-                        })
-                    {
-                        *remaining -= 1;
-                        admitted = true;
+                let needs_reload = usize::from(candidate["needs_reload"] == true);
+                let mut best = None;
+                for (hub, rank, count) in &mut quotas {
+                    if hub.is_none_or(|name| {
+                        !candidate["listening_hubs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|hub| hub == name)
+                    }) {
+                        **count += needs_reload;
+                        if *rank < round_ties.len() {
+                            best = Some(best.map_or(*rank, |old: usize| old.min(*rank)));
+                            *rank += 1;
+                        }
                     }
                 }
-                if admitted {
-                    result.push(candidate);
-                }
-                if quotas.iter().all(|(_, remaining)| *remaining == 0) {
-                    break;
+                if let Some(rank) = best {
+                    result.push(((rank, round_ties[rank]), candidate));
+                    round_ties[rank] += 1;
                 }
             }
         }
-        result
+        // Stable sorting interleaves providers while retaining discovery order
+        // for candidates with equal rank within a provider.
+        result.sort_by_key(|(rank, _)| *rank);
+        AvailableInventory {
+            rows: result.into_iter().map(|(_, candidate)| candidate).collect(),
+            reload_counts,
+        }
     }
 
     /// Returns whether a completed discovery changed the cache. DB reads and
@@ -588,8 +628,13 @@ impl SessionActivity {
                 "SELECT DISTINCT session_id FROM local_listeners WHERE harness=? AND user_stopped=0 AND (status='ACTIVE' OR retirement_reason IN ('hard_exit','disconnected'))",
                 &[json!(plugin.id)],
             )?.into_iter().map(|row| row["session_id"].clone()).collect();
+            let listening: std::collections::BTreeSet<_> = live_active
+                .iter()
+                .filter(|row| row["harness"] == plugin.id)
+                .filter_map(|row| row["session_id"].as_str())
+                .collect();
             let request = json!({"op":"discover_sessions","state_dir":self.state_dir,"env":self.env,
-                "retained_session_ids":retained,
+                "retained_session_ids":retained,"listening_session_ids":listening,
                 "recent_window_ms":plugin.auto_listen.recent_window_ms.unwrap_or(900_000),"plugin_dir":selected_plugin_dir(&self.state_dir, &plugin)});
             let stopping = self.stopping.clone();
             let cancelled = provider.cancelled.clone();
@@ -1648,6 +1693,53 @@ print(json.dumps(response), flush=True)
         }
         activity.shutdown()?;
         assert_reaped(&f);
+        Ok(())
+    }
+
+    #[test]
+    fn available_interleaves_configured_harnesses_after_hub_eligibility() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        for (harness, count) in [
+            ("editor", 16),
+            ("terminal", 16),
+            ("viewer", 1),
+            ("writer", 1),
+        ] {
+            let sessions: Vec<_> = (0..count).map(|i| json!({"harness":harness,"session_id":format!("s{i}"),"cwd":"/workspace","title":format!("Project {i}")})).collect();
+            f.provider(harness, json!({"sessions":sessions}))?;
+        }
+        let mut activity = SessionActivity::new(&f.config, &f.plugins);
+        activity.discovery_demand(
+            true,
+            ["editor", "terminal", "viewer", "writer"]
+                .map(str::to_owned)
+                .into(),
+        );
+        let listening: Vec<_> = (0..8)
+            .map(|i| json!({"harness":"terminal","session_id":format!("s{i}"),"hub":"east"}))
+            .collect();
+        pump(&mut activity, &f, &listening, |a| {
+            a.available(&listening, 2).len() == 26
+        })?;
+        let available = activity.available(&listening, 2);
+        for hub in ["east", "west"] {
+            let visible: Vec<_> = available
+                .iter()
+                .filter(|r| r["listening_hubs"] != json!([hub]))
+                .take(8)
+                .collect();
+            let choices: HashSet<_> = visible[..4].iter().map(|r| string(r, "harness")).collect();
+            assert_eq!(
+                choices,
+                HashSet::from(["editor", "terminal", "viewer", "writer"]),
+                "{hub}: {visible:?}"
+            );
+            let terminal = visible.iter().find(|r| r["harness"] == "terminal").unwrap();
+            assert_eq!(
+                terminal["session_id"],
+                if hub == "east" { "s8" } else { "s0" }
+            );
+        }
         Ok(())
     }
 

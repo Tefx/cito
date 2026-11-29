@@ -221,16 +221,16 @@ pub(super) fn dispatch_action(
     action: &Value,
     ui_generation: Option<u64>,
 ) -> Result<Value, String> {
-    if let Some(generation) = ui_generation
-        .filter(|_| matches!(string(action, "op"), "open_directory" | "query_directory"))
-    {
+    if let Some(generation) = ui_generation.filter(|_| {
+        matches!(string(action, "op"), "open_directory" | "query_directory")
+            && action["mode"] != "activity"
+    }) {
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         if let Err(error) = s.check_action(ui_generation) {
             s.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
             return Err(error);
         }
-        s.directory_open = true;
-        s.directory_request = s.directory_request.wrapping_add(1);
+        s.begin_directory_request();
         s.directory_pending = Some((generation, s.directory_request, action.clone()));
         if s.directory_worker
             .as_ref()
@@ -1629,28 +1629,29 @@ impl DaemonService {
         }
     }
 
-    fn prepare_directory(&mut self, action: &Value) -> Result<ToolCall, String> {
+    fn begin_directory_request(&mut self) {
         self.directory_open = true;
         self.directory_request = self.directory_request.wrapping_add(1);
         self.directory_pending = None;
+    }
+
+    fn prepare_directory(&mut self, action: &Value) -> Result<ToolCall, String> {
+        self.begin_directory_request();
         if action["op"] == "open_directory" {
             self.refresh_available()?;
         }
         self.prepare_directory_call(action)
     }
 
-    fn prepare_directory_call(&mut self, action: &Value) -> Result<ToolCall, String> {
-        let hub = match action.get("hub") {
-            None => "",
-            Some(value) => value
+    fn directory_hub(action: &Value) -> Result<&str, String> {
+        action.get("hub").map_or(Ok(""), |value| {
+            value
                 .as_str()
-                .ok_or("INVALID_INPUT: hub must be a string")?,
-        };
-        let mut args = json!({"query":string(action,"query"),"limit":50});
-        if !hub.is_empty() {
-            args["hub"] = json!(hub);
-        }
-        validate_tool_input("cito_find", &args)?;
+                .ok_or_else(|| "INVALID_INPUT: hub must be a string".into())
+        })
+    }
+
+    fn set_activity_selector(&mut self, action: &Value, hub: &str) {
         self.activity_hub = hub.into();
         self.activity_filter = action["filter"].as_str().unwrap_or("all").into();
         self.activity_query = if action["mode"] == "activity" {
@@ -1658,10 +1659,27 @@ impl DaemonService {
         } else {
             String::new()
         };
-        let harness = action["harness"]
-            .as_str()
-            .filter(|id| !id.is_empty() && *id != "all")
-            .map(str::to_owned);
+    }
+
+    fn prepare_directory_call(&mut self, action: &Value) -> Result<ToolCall, String> {
+        let hub = Self::directory_hub(action)?;
+        let mut args = json!({"query":string(action,"query"),"limit":50});
+        if !hub.is_empty() {
+            args["hub"] = json!(hub);
+        }
+        validate_tool_input("cito_find", &args)?;
+        let id = action["harness"].as_str();
+        let harness = match action.get("harness_mode").map(Value::as_str) {
+            Some(Some("plugin")) => Some(
+                id.filter(|id| crate::plugins::validate_harness_id(id))
+                    .ok_or("INVALID_INPUT: A valid plugin harness ID is required")?,
+            ),
+            Some(Some("human")) => Some("human"),
+            None | Some(Some("all")) => id.filter(|id| !id.is_empty() && *id != "all"),
+            _ => return Err("INVALID_INPUT: Unknown harness mode".into()),
+        }
+        .map(str::to_owned);
+        self.set_activity_selector(action, hub);
         Ok(ToolCall::Find {
             args,
             harness,
@@ -1674,14 +1692,19 @@ impl DaemonService {
         result: Result<Value, String>,
     ) -> Result<Value, String> {
         let hub = &self.activity_hub;
-        let result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
+        let mut result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
+        let shown =
+            super::projection::project_directory_peers(hub, result["listeners"].as_array_mut());
         let warnings: Vec<_> = result["warnings"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|w| format!("{}: {}", string(w, "hub"), string(w, "message")))
             .collect();
-        let mut frame = json!({"op":"directory","hub":hub,"request_id":action["request_id"],"query":string(action,"query"),"scope":action["scope"].as_str().unwrap_or("all"),"harness":action["harness"].as_str().unwrap_or("all"),"matched_count":result["matched_count"],"online_count":result["online_count"],"peers":result["listeners"],"warnings":warnings});
+        let mut frame = json!({"op":"directory","hub":hub,"request_id":action["request_id"],"query":string(action,"query"),"scope":action["scope"].as_str().unwrap_or("all"),"harness":action["harness"].as_str().unwrap_or("all"),"matched_count":result["matched_count"],"online_count":result["online_count"],"shown_count":shown,"peers":result["listeners"],"warnings":warnings});
+        if let Some(mode @ ("all" | "human" | "plugin")) = action["harness_mode"].as_str() {
+            frame["harness_mode"] = json!(mode);
+        }
         self.project_activity(&mut frame, &self.address_book())?;
         let mut projection = frame.clone();
         projection["warnings"] = json!(result["warnings"]
@@ -1761,6 +1784,18 @@ impl DaemonService {
                 } else {
                     Err("UNAVAILABLE: UI is not connected".into())
                 };
+            }
+            "open_directory" | "query_directory" if action["mode"] == "activity" => {
+                let hub = Self::directory_hub(action)?;
+                // Supersede queued/in-flight Directory work before publishing local Activity.
+                self.begin_directory_request();
+                self.set_activity_selector(action, hub);
+                return self
+                    .directory_result(
+                        action,
+                        Ok(json!({"listeners":[],"matched_count":0,"online_count":0})),
+                    )
+                    .map(ToolCall::Ready);
             }
             "quit" | "close_settings" | "close_directory" | "close_menu" => {
                 match op {

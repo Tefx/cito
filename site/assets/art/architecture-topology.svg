@@ -1,73 +1,96 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-labelledby="title desc">
-  <title id="title">Agent and Human Nodes connected through one Cito Hub</title>
-  <desc id="desc">Pi Coding Agent, Codex, and Claude Code use cito-mcp and a local daemon on port 4290 to reach the embedded or shared Cito Hub on port 4291. The HubEngine uses SQLite WAL, a Node registry with one to many Channels, durable signals, and atomic wake claims. A Human Node named alice attaches a MacBook menu bar and Activity inbox, a Mac Studio menu bar, and a Hub-hosted Telegram channel with an administrator bot service and personal pairing. signal_ack and on_acked synchronize read state through the Hub.</desc>
+  <title id="title">Cito topology: agents and people share one Hub</title>
+  <desc id="desc">Pi Coding Agent, Codex, Antigravity, and Claude Code reach the Cito Hub via cito-mcp and the local daemon on port 4290. The Hub is embedded locally or shared on port 4291. The Human Node alice connects a MacBook menu bar and Activity inbox, a Mac Studio menu bar, and Hub-hosted Telegram. Replies and read acknowledgments flow back through the same Hub.</desc>
   <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#273145"/>
+    </pattern>
+    <marker id="cobalt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M1 1L7 4L1 7" fill="none" stroke="#86ACFF" stroke-width="1.5"/>
+    </marker>
+    <marker id="sky-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M1 1L7 4L1 7" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+    </marker>
     <style>
-      text { font-family: ui-rounded, 'Trebuchet MS', Arial, sans-serif; fill: #23334b; text-anchor: middle; font-size: 13px; }
-      .heading { font-size: 15px; font-weight: 700; }
-      .small { font-size: 12px; }
-      .label { font-weight: 700; }
-      .paper { fill: #fffdf8; stroke: #596980; stroke-width: 1.6; stroke-linejoin: round; }
-      .card { fill: #ffffff; stroke: #9caac0; stroke-width: 1.3; }
-      .hub { fill: #eff5ff; stroke: #245dcc; stroke-width: 1.8; }
-      .flow { fill: none; stroke: #245dcc; stroke-width: 2; stroke-linecap: round;  }
+      text { font-family: system-ui, sans-serif; fill: #F3F4F6; font-size: 14px; }
+      .heading { font-size: 19px; font-weight: 700; }
+      .label { font-weight: 650; }
+      .muted { fill: #B4BFCE; font-size: 13px; }
+      .kicker { fill: #86ACFF; font-family: ui-monospace, monospace; font-size: 12px; font-weight: 700; letter-spacing: 1.5px; }
+      .panel { fill: #12151C; stroke: #394359; }
+      .card { fill: #171B24; stroke: #394359; }
+      .hub, .endpoint { stroke: #86ACFF; }
+      .cobalt, .sky { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .cobalt { stroke: #86ACFF; }
+      .sky { stroke: #7DD3FC; }
+      .center { text-anchor: middle; }
+      .apps text { font-size: 13px; }
     </style>
   </defs>
-  <rect width="960" height="420" rx="14" fill="#f7f8fc"/>
-  <!-- Slightly irregular paper outlines preserve the editable hand-drawn style. -->
-  <path class="paper" d="M20 14 Q12 14 12 23 L14 348 Q13 359 23 359 L240 358 Q250 358 250 348 L248 23 Q248 13 238 14 Z"/>
-  <path class="hub" d="M286 14 Q276 14 276 24 L278 349 Q277 360 287 360 L570 359 Q580 358 580 348 L578 24 Q578 13 568 14 Z"/>
-  <path class="paper" d="M616 14 Q606 15 606 25 L608 348 Q607 359 617 359 L936 358 Q946 357 946 347 L944 25 Q944 14 934 14 Z"/>
+  <rect width="960" height="420" rx="16" fill="#0C0E12"/>
+  <rect width="960" height="420" rx="16" fill="url(#dots)"/>
+  <text class="kicker" x="24" y="34">CITO / SIGNAL TOPOLOGY</text>
 
-  <text class="heading" x="131" y="37">Agent Session Nodes</text>
-  <text class="small" x="131" y="55">Mac / Workstation</text>
-  <rect class="card" x="28" y="77" width="205" height="32" rx="7" transform="rotate(-0.4 130 93)"/>
-  <text class="label" x="131" y="98">Pi Coding Agent</text>
-  <rect class="card" x="28" y="117" width="205" height="32" rx="7" transform="rotate(0.3 130 133)"/>
-  <text class="label" x="131" y="138">Codex</text>
-  <rect class="card" x="28" y="157" width="205" height="32" rx="7" transform="rotate(-0.3 130 173)"/>
-  <text class="label" x="131" y="178">Claude Code</text>
-  <path class="flow" d="M28 93 L21 93 L21 202 L131 202 L131 208 M28 133 L21 133 M28 173 L21 173"/>
-  <path class="flow" d="M127 203 L131 208 L135 203"/>
-  <rect class="card" x="42" y="213" width="177" height="32" rx="7"/>
-  <text class="label" x="131" y="234">cito-mcp</text>
-  <path class="flow" d="M131 247 Q132 252 131 260 M127 255 L131 260 L135 255"/>
-  <rect class="hub" x="28" y="266" width="205" height="45" rx="8"/>
-  <text class="label" x="131" y="293">cito daemon (:4290)</text>
-  <text class="small" x="131" y="336">Scope: self | workspace</text>
+  <g>
+    <rect class="panel" x="20" y="54" width="276" height="312" rx="14"/>
+    <text class="heading" x="36" y="84">Agent Session Nodes</text>
+    <text class="muted" x="36" y="105">Mac or workstation</text>
+    <rect class="card" x="36" y="124" width="116" height="34" rx="7"/>
+    <rect class="card" x="164" y="124" width="116" height="34" rx="7"/>
+    <rect class="card" x="36" y="167" width="116" height="34" rx="7"/>
+    <rect class="card" x="164" y="167" width="116" height="34" rx="7"/>
+    <g class="apps center label">
+      <text x="94" y="146">Pi Coding Agent</text>
+      <text x="222" y="146">Codex</text>
+      <text x="94" y="189">Antigravity</text>
+      <text x="222" y="189">Claude Code</text>
+    </g>
+    <path class="cobalt" d="M152 141H164 M152 184H164"/>
+    <path class="cobalt" d="M158 141V224" marker-end="url(#cobalt-arrow)"/>
+    <rect class="card" x="36" y="229" width="244" height="34" rx="7"/>
+    <text class="center label" x="158" y="251">cito-mcp</text>
+    <path class="cobalt" d="M158 263V283" marker-end="url(#cobalt-arrow)"/>
+    <rect class="card endpoint" x="36" y="287" width="244" height="34" rx="7"/>
+    <text class="center label" x="158" y="309">cito daemon (:4290)</text>
+    <text class="muted" x="36" y="346">Scope: self | workspace</text>
+  </g>
 
-  <text class="heading" x="428" y="37">Cito Hub</text>
-  <text class="small" x="428" y="55">Embedded local or Shared :4291</text>
-  <rect class="card" x="292" y="77" width="271" height="55" rx="8" transform="rotate(0.2 428 105)"/>
-  <text class="heading" x="428" y="100">HubEngine</text>
-  <text x="428" y="120">(SQLite WAL)</text>
-  <rect class="card" x="292" y="149" width="271" height="56" rx="8"/>
-  <text class="label" x="428" y="172">Node Registry &amp; Leases</text>
-  <text class="small" x="428" y="191">Node 1 ↔ Channels 1..K</text>
-  <rect class="card" x="292" y="222" width="271" height="56" rx="8" transform="rotate(-0.2 428 250)"/>
-  <text class="label" x="428" y="245">Durable Signals &amp;</text>
-  <text class="label" x="428" y="264">Atomic Wake Claims</text>
-  <text class="small" x="428" y="311">Auth: Trusted | Token | OIDC (PKCE)</text>
-  <text class="small" x="428" y="334">HTTP / SSE</text>
+  <g>
+    <rect class="panel hub" x="336" y="54" width="280" height="312" rx="14"/>
+    <text class="heading" x="352" y="84">Cito Hub</text>
+    <text class="muted" x="352" y="105">Embedded local or shared :4291</text>
+    <rect class="card" x="352" y="124" width="248" height="50" rx="7"/>
+    <text class="label" x="364" y="145">HubEngine</text>
+    <text class="muted" x="364" y="163">SQLite WAL</text>
+    <rect class="card" x="352" y="184" width="248" height="50" rx="7"/>
+    <text class="label" x="364" y="205">Node Registry &amp; Leases</text>
+    <text class="muted" x="364" y="223">Node 1 ↔ Channels 1..K</text>
+    <rect class="card" x="352" y="244" width="248" height="50" rx="7"/>
+    <text class="label" x="364" y="265">Durable Signals</text>
+    <text class="muted" x="364" y="283">Atomic wake claims</text>
+    <text class="muted" x="352" y="324">Auth: Trusted | Token | OIDC (PKCE)</text>
+    <text class="muted" x="352" y="346">HTTP / SSE</text>
+  </g>
 
-  <text class="heading" x="776" y="37">Human Node (@alice)</text>
-  <text class="small" x="776" y="55">Attached Channels (1..K)</text>
-  <rect class="card" x="623" y="77" width="305" height="62" rx="8" transform="rotate(-0.2 776 108)"/>
-  <text class="label" x="776" y="102">1 · MacBook Menu Bar</text>
-  <text x="776" y="123">&amp; Activity Inbox</text>
-  <rect class="card" x="623" y="157" width="305" height="52" rx="8"/>
-  <text class="label" x="776" y="188">2 · Mac Studio Menu Bar</text>
-  <rect class="hub" x="623" y="227" width="305" height="75" rx="8" transform="rotate(0.2 776 264)"/>
-  <text class="label" x="776" y="251">3 · Hub-Hosted Telegram Channel</text>
-  <text class="small" x="776" y="274">Admin Bot Service + User Pairing</text>
-  <text class="small" x="776" y="292">Replies travel through the Hub</text>
-  <text x="776" y="334">One inbox across attached channels</text>
+  <g>
+    <rect class="panel" x="656" y="54" width="284" height="312" rx="14"/>
+    <text class="heading" x="672" y="84">Human Node (@alice)</text>
+    <text class="muted" x="672" y="105">Attached Channels (1..K)</text>
+    <rect class="card" x="672" y="124" width="252" height="50" rx="7"/>
+    <text class="label" x="684" y="145">01 · MacBook Menu Bar</text>
+    <text class="muted" x="684" y="163">Activity inbox and replies</text>
+    <rect class="card" x="672" y="184" width="252" height="50" rx="7"/>
+    <text class="label" x="684" y="205">02 · Mac Studio Menu Bar</text>
+    <text class="muted" x="684" y="223">Same inbox, second Mac</text>
+    <rect class="card" x="672" y="244" width="252" height="50" rx="7"/>
+    <text class="label" x="684" y="265">03 · Hub-Hosted Telegram</text>
+    <text class="muted" x="684" y="283">Admin bot service + user pairing</text>
+    <text class="muted" x="672" y="346">One inbox across attached channels</text>
+  </g>
 
-  <!-- Text-free gutters keep arrows separate from card labels. -->
-  <path class="flow" d="M252 289 Q263 287 274 289 M257 285 L252 289 L257 293 M269 285 L274 289 L269 293"/>
-  <path class="flow" d="M582 264 Q594 262 604 264 M587 260 L582 264 L587 268 M599 260 L604 264 L599 268"/>
-  <path class="flow" stroke-dasharray="5 4" d="M428 361 L428 378 Q600 382 776 378 L776 361"/>
-  <path class="flow" d="M424 366 L428 361 L432 366 M772 366 L776 361 L780 366"/>
-  <text class="small" x="222" y="404">Signals and replies use the same Hub path</text>
-  <text class="label" x="680" y="404">Unified read-sync: signal_ack / on_acked</text>
+  <path class="cobalt" d="M285 304H331" marker-start="url(#cobalt-arrow)" marker-end="url(#cobalt-arrow)"/>
+  <path class="sky" d="M621 210H651" marker-start="url(#sky-arrow)" marker-end="url(#sky-arrow)"/>
+  <text class="muted" x="24" y="399">Signals and replies use the same Hub path</text>
+  <path class="sky" d="M666 394H694" stroke-dasharray="3 5"/>
+  <text class="muted" x="705" y="399">Read sync: signal_ack / on_acked</text>
 </svg>

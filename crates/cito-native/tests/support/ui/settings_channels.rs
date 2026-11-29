@@ -736,6 +736,199 @@ fn service_action_titles_follow_the_inventory_with_neutral_fallbacks() {
 }
 
 #[test]
+fn long_manifest_actions_fit_gateway_and_pairing_rows() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let long = |prefix: &str| format!("{prefix} {}", "Wide Service Name ".repeat(14).trim());
+    let change = long("Change");
+    let clear = long("Clear");
+    let save = long("Save");
+    let pair_label = long("Pair");
+    let open = long("Open");
+    let channel = &mut cfg["channels"][0];
+    channel["service_change_label"] = json!(change);
+    channel["service_clear_label"] = json!(clear);
+    channel["service_save_label"] = json!(save);
+    channel["supports_outbound_only"] = json!(true);
+    channel["inbound_mode"] = json!("primary");
+    channel["pairing_action_label"] = json!(pair_label);
+    channel["pairing_open_url_label"] = json!(open);
+    f.send(p, state_with_settings(cfg));
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:channels");
+
+    let num = |node: &Value, key: &str| {
+        node[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{key}: {node}"))
+    };
+    let bounds = |node: &Value| {
+        let (x, y) = (num(node, "x"), num(node, "y"));
+        (x, y, x + num(node, "width"), y + num(node, "height"))
+    };
+    let check_stratum = |snapshot: &Value, stratum: &str, ids: &[&str]| {
+        let container = snapshot.settings(stratum);
+        let card = snapshot.settings("settings_channel:channel");
+        let (x, y, right, top) = bounds(&container);
+        assert!(
+            x >= 0.0 && y >= 0.0 && right <= num(&card, "width") && top <= num(&card, "height")
+        );
+        let children = container["children"].as_array().unwrap();
+        for id in ids {
+            let control = snapshot.settings(id);
+            assert_eq!(control["hidden"], false, "{id}");
+            let (x, y, right, top) = bounds(&control);
+            assert!(
+                x >= 12.0
+                    && y >= 0.0
+                    && right <= num(&container, "width") - 12.0
+                    && top <= num(&container, "height"),
+                "{id}: {control}"
+            );
+            for other in children
+                .iter()
+                .filter(|node| node["id"] != *id && node["hidden"] != true)
+            {
+                let (ox, oy, oright, otop) = bounds(other);
+                assert!(
+                    right <= ox || oright <= x || top <= oy || otop <= y,
+                    "{id} overlaps {other}"
+                );
+            }
+        }
+    };
+    let check_long = |snapshot: &Value, id: &str, title: &str| {
+        let action = snapshot.settings(id);
+        assert_eq!(action["accessibility_label"], title);
+        assert_eq!(action["tooltip"], title);
+        assert!(
+            num(&action, "label_measured_width") > num(&action, "label_width"),
+            "{action}"
+        );
+    };
+    let ready = inspect_unchecked(&f, p, None);
+    let hub = "stratum_hub:channel";
+    let user = "stratum_user:channel";
+    let edit = "edit_hub_service:channel";
+    let clear_action = "clear_channel_service:channel";
+    let outbound = "toggle_channel_inbound_mode:channel";
+    let pair = "pair_channel:channel";
+    assert_eq!(ready.settings(outbound)["text"], "Use Outbound-Only");
+    check_stratum(&ready, hub, &[edit, clear_action, outbound]);
+    check_stratum(
+        &ready,
+        user,
+        &[pair, "save_channel:channel", "test_channel:channel"],
+    );
+    check_long(&ready, edit, &change);
+    check_long(&ready, clear_action, &clear);
+    check_long(&ready, pair, &pair_label);
+
+    control(&f, p, edit);
+    let expanded = inspect_unchecked(&f, p, None);
+    let save_action = "save_hub_service:channel";
+    let cancel = "cancel_edit_hub_service:channel";
+    check_stratum(&expanded, hub, &[clear_action, cancel, save_action]);
+    check_long(&expanded, save_action, &save);
+    control(&f, p, cancel);
+    control(&f, p, pair);
+    inspect_unchecked(&f, p, None);
+    let request = f.frames_for(p, "channel_pair").next_back().unwrap();
+    f.send(p, json!({"op":"pair_code","hub":"personal","channel_id":"channel","request_id":request["request_id"],"instruction":"Follow the pairing link","pairing_url":"https://example.com/pair"}));
+    let pairing = inspect_unchecked(&f, p, None);
+    let open_action = "open_pair_url:channel";
+    check_stratum(
+        &pairing,
+        user,
+        &[
+            open_action,
+            "copy_pair_command:channel",
+            "cancel_pair_channel:channel",
+        ],
+    );
+    check_long(&pairing, open_action, &open);
+}
+
+#[test]
+fn channel_hub_strip_keyboard_and_accessibility_reach_offscreen_hubs() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    open_settings(&f, p, &cfg, "channels");
+    let track = "channel_hub_strip";
+    let before = inspect(&f, p).settings(track);
+    assert_eq!(before["content_width"], before["document_width"]);
+    assert_eq!(before["content_x"], 0);
+
+    let names: Vec<_> = (0..9)
+        .map(|index| format!("workspace-{index:02}"))
+        .collect();
+    let mut hubs = cfg["hubs"].as_array().unwrap().clone();
+    hubs.extend(names.iter().map(|name| {
+        let mut hub = cfg["hubs"][1].clone();
+        hub["name"] = json!(name);
+        hub
+    }));
+    cfg["hubs"] = json!(hubs);
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    let start = inspect(&f, p);
+    let strip = start.settings(track);
+    let width = strip["content_width"].as_f64().unwrap();
+    assert_eq!(strip["content_width"], strip["width"]);
+    assert!(strip["document_width"].as_f64().unwrap() > width);
+    let last_id = format!("channel_hub_selector:{}", names.last().unwrap());
+    assert!(start.settings(&last_id)["x"].as_f64().unwrap() > width);
+
+    let first_id = "channel_hub_selector:personal";
+    f.send(p, json!({"op":"test_control","id":first_id,"pointer":true}));
+    assert_eq!(inspect(&f, p).settings(first_id)["focused"], true);
+    let assert_last_revealed = |snapshot: &Value| {
+        let strip = snapshot.settings(track);
+        assert_eq!(strip["selected_id"], last_id);
+        let offset = strip["content_x"].as_f64().unwrap();
+        let last = snapshot.settings(&last_id);
+        let x = last["x"].as_f64().unwrap();
+        assert!(
+            offset > 0.0 && x >= offset && x + last["width"].as_f64().unwrap() <= offset + width
+        );
+        assert_eq!(last["accessibility_role"], "AXRadioButton");
+        assert_eq!(snapshot["settings_channel_hub"], *names.last().unwrap());
+    };
+    f.send(
+        p,
+        json!({"op":"test_key_event","character":"\u{f702}","key_code":123}),
+    );
+    assert_last_revealed(&inspect(&f, p));
+    f.send(
+        p,
+        json!({"op":"test_key_event","character":"\u{f703}","key_code":124}),
+    );
+    let back = inspect(&f, p);
+    assert_eq!(back.settings(track)["selected_id"], first_id);
+    assert_eq!(back.settings(track)["content_x"], 0);
+    control(&f, p, &last_id);
+    assert_last_revealed(&inspect(&f, p));
+
+    // The overflow rail is also a keyboard target. It browses without
+    // activating a different hub, unlike the pill's Left/Right shortcuts.
+    f.send(p, json!({"op":"test_control","id":last_id,"pointer":true}));
+    let end = inspect(&f, p);
+    assert_eq!(end.settings(&last_id)["focused"], true);
+    f.send(p, json!({"op":"test_tab"}));
+    f.send(
+        p,
+        json!({"op":"test_settings_key","key":"space","via":"responder"}),
+    );
+    let paged = inspect_unchecked(&f, p, None);
+    assert_eq!(paged.settings(track)["selected_id"], last_id);
+    assert!(
+        paged.settings(track)["content_x"].as_f64().unwrap()
+            < end.settings(track)["content_x"].as_f64().unwrap()
+    );
+}
+
+#[test]
 fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     let _lock = serial();
     let (f, p) = ui_fixture();

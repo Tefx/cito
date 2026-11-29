@@ -930,6 +930,93 @@ fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
 }
 
 #[test]
+fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_rename() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    f.send(p, frame.clone());
+    f.send(p, json!({"op":"test_menu_open"}));
+    let two = inspect(&f, p).menu("header_hub_strip");
+    assert_eq!(two["document_width"], two["content_width"]);
+    assert!(two["overflow"].is_null());
+
+    let hubs = frame["hubs"].as_array_mut().unwrap();
+    let template = hubs[1].clone();
+    for index in 3..=8 {
+        let mut hub = template.clone();
+        hub["name"] = json!(format!("workspace-{index}"));
+        hubs.push(hub);
+    }
+    let ids: Vec<_> = hubs
+        .iter()
+        .map(|hub| format!("hub:{}", hub["name"].as_str().unwrap()))
+        .collect();
+    f.send(p, frame);
+    let initial = inspect(&f, p);
+    let track = initial.menu("header_hub_strip");
+    assert_eq!(track["selected_id"], ids[0]);
+    assert_eq!(track["content_x"], 0);
+    assert_eq!(track["overflow"]["thumb_visible"], true);
+    assert_eq!(track["overflow"]["buttons"]["previous"]["enabled"], false);
+    assert_eq!(track["overflow"]["buttons"]["next"]["hittable"], true);
+
+    let fully_visible = |track: &Value, pill: &Value| {
+        let x = pill["x"].as_f64().unwrap();
+        let offset = track["content_x"].as_f64().unwrap();
+        x >= offset
+            && x + pill["width"].as_f64().unwrap() <= offset + track["width"].as_f64().unwrap()
+    };
+    assert!(!fully_visible(&track, &initial.menu(&ids[7])));
+
+    let key = |character, key_code| {
+        f.send(
+            p,
+            json!({"op":"test_key_event","surface":"menu","character":character,
+                   "key_code":key_code,"modifiers":["command"]}),
+        );
+        inspect(&f, p) // Also checks clipped_views and address_mismatches.
+    };
+    let session = "personal:repo-abcdefghijkl";
+    control(&f, p, &format!("more:{session}"));
+    control(&f, p, &format!("rename:{session}"));
+    let editing = inspect(&f, p);
+    assert!(!editing.menu(&format!("rename_field:{session}")).is_null());
+    for (character, code) in [("[", 33), ("]", 30)] {
+        let after = key(character, code);
+        assert_eq!(after.menu("header_hub_strip")["selected_id"], ids[0]);
+        assert_eq!(
+            after["rename_field_identity"],
+            editing["rename_field_identity"]
+        );
+    }
+    f.send(p, json!({"op":"test_menu_key","key":"escape"}));
+
+    for id in &ids[1..] {
+        let after = key("]", 30);
+        let track = after.menu("header_hub_strip");
+        assert_eq!(track["selected_id"], *id);
+        assert!(fully_visible(&track, &after.menu(id)), "{id}");
+        assert_eq!(
+            after["tracking_cancellations"],
+            initial["tracking_cancellations"]
+        );
+        if *id == ids[7] {
+            assert!(track["content_x"].as_f64().unwrap() > 0.0);
+            assert_eq!(track["overflow"]["buttons"]["previous"]["hittable"], true);
+        }
+    }
+    let back = key("[", 33);
+    let track = back.menu("header_hub_strip");
+    assert_eq!(track["selected_id"], ids[6]);
+    assert!(fully_visible(&track, &back.menu(&ids[6])));
+    assert_eq!(
+        back["tracking_cancellations"],
+        initial["tracking_cancellations"]
+    );
+    assert_eq!(f.frames_for(p, "close_menu").count(), 0);
+}
+
+#[test]
 fn two_hub_pills_share_unused_width_in_either_order() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -1344,19 +1431,50 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         .any(|v| { v["op"] == "listen_session" && v["session_id"] == "candidate-2" }));
 }
 #[test]
-fn badge_artwork_uses_the_configured_plugin_directory() {
+fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
     let _lock = serial();
-    let mut f = Fixture::new(json!({}));
-    let plugins = f.home.join("custom plugins");
-    let icon = plugins.join("fixture/icon.png");
-    fs::create_dir_all(icon.parent().unwrap()).unwrap();
-    fs::copy(root().join("site/apple-touch-icon.png"), icon).unwrap();
-    f.env.insert(
-        "CITO_PLUGIN_DIR".into(),
-        plugins.to_string_lossy().into_owned(),
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    for (hub, count) in frame["hubs"].as_array_mut().unwrap().iter_mut().zip([9, 3]) {
+        hub["auto_listen"] = json!(true);
+        hub["needs_reload_count"] = json!(count);
+    }
+    // A legacy payload could only count the eight visible candidates.
+    frame["available"] = json!((0..9).map(|i| json!({"harness":"fixture","session_id":format!("session-{i}"),"title":"Pending","cwd":"/tmp","needs_reload":true})).collect::<Vec<_>>());
+    let caption = |snapshot: &Value| {
+        snapshot.menu("auto_listen_reload_status")["children"][0]["text"].clone()
+    };
+    f.send(p, frame.clone());
+    assert_eq!(
+        caption(&inspect(&f, p)),
+        "Run /reload in 9 sessions to finish connecting with Auto-Listen."
     );
-    let p = start(&f);
-    f.send(p, state());
+    control(&f, p, "hub:work");
+    assert_eq!(
+        caption(&inspect(&f, p)),
+        "Run /reload in 3 sessions to finish connecting with Auto-Listen."
+    );
+    frame["hubs"][1]["needs_reload_count"] = json!(0);
+    f.send(p, frame.clone());
+    assert!(inspect(&f, p).menu("auto_listen_reload_status").is_null());
+    frame["hubs"][1]["needs_reload_count"] = Value::Null;
+    f.send(p, frame);
+    assert_eq!(
+        caption(&inspect(&f, p)),
+        "Run /reload in 8 sessions to finish connecting with Auto-Listen."
+    );
+}
+
+#[test]
+fn badge_artwork_uses_projected_icon_path() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let icon = f.home.join("custom plugins/fixture/icon.png");
+    fs::create_dir_all(icon.parent().unwrap()).unwrap();
+    fs::copy(root().join("site/apple-touch-icon.png"), &icon).unwrap();
+    let mut frame = state();
+    frame["harnesses"][0]["icon_path"] = json!(icon);
+    f.send(p, frame);
     let snapshot = inspect(&f, p);
     assert!(!snapshot.menu("plugin_icon:fixture").is_null());
     assert!(snapshot.menu("plugin_symbol:fixture").is_null());
@@ -1365,14 +1483,12 @@ fn badge_artwork_uses_the_configured_plugin_directory() {
 #[test]
 fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     let _lock = serial();
-    let mut f = Fixture::new(json!({}));
-    let icon = f.home.join("second/fixture/icon.png");
+    let (f, p) = ui_fixture();
+    let icon = f.home.join("fixture/icon.png");
     fs::create_dir_all(icon.parent().unwrap()).unwrap();
-    fs::copy(root().join("plugins/pi/icon.png"), icon).unwrap();
-    f.env
-        .insert("CITO_PLUGIN_PATH".into(), " ~/first : ~/second ".into());
-    let p = start(&f);
+    fs::copy(root().join("site/apple-touch-icon.png"), &icon).unwrap();
     let mut initial = state();
+    initial["harnesses"][0]["icon_path"] = json!(icon);
     let mut other_network = peer("work-peer");
     other_network["hub"] = json!("work");
     other_network["scoped_id"] = json!("work:work-peer");
@@ -1905,7 +2021,7 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
     assert_eq!(filtered["directory_online_count"], 0);
     assert_eq!(
         filtered.directory("directory_summary")["text"],
-        "0 of 0 online"
+        "0 shown · 0 matched · 0 online"
     );
     assert_eq!(filtered.menu("directory_online_badge")["text"], "7 online");
 
@@ -1917,7 +2033,10 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
     assert_eq!(idle["button_accessibility_label"], idle["button_tooltip"]);
     assert!(idle["icon_alpha"]["core"].as_f64().unwrap() < 0.5);
     assert_eq!(idle.menu("directory_online_badge")["text"], "5 online");
-    assert_eq!(idle.directory("directory_summary")["text"], "0 of 0 online");
+    assert_eq!(
+        idle.directory("directory_summary")["text"],
+        "0 shown · 0 matched · 0 online"
+    );
 }
 
 #[test]

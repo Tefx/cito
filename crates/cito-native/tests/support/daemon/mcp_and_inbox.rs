@@ -474,6 +474,30 @@ fn antigravity_metadata_keeps_concurrent_sessions_distinct_and_fences_implicit_s
     );
     assert_ne!(sent[0].0, sent[1].0);
     assert_ne!(sent[0].1, sent[1].1);
+    wait(|| {
+        f.rows("SELECT * FROM local_signals WHERE message='Same content'")
+            .len()
+            == 2
+    });
+    let all = f.action_ok(json!({"op":"query_directory","mode":"activity","filter":"all"}));
+    let rows = all["activity"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{all}");
+    for row in rows {
+        assert_eq!(row["target_harness"], "fixture", "{row}");
+        assert!(row["from_scoped_id"].is_string(), "{row}");
+        assert_eq!(row["can_reply"], false, "{row}");
+    }
+    let row = &rows[0];
+    let rejected = send_human_result(
+        &f,
+        json!({"to":row["from_display_address"],"message":"Not a Human reply","in_reply_to":row["signal_id"]}),
+    );
+    assert!(
+        rejected["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("FORBIDDEN:")),
+        "{rejected}"
+    );
     let (error, closed) = call("cito_send", "closed", args.clone());
     assert!(error, "{closed}");
     let addressed = f.tool_result(
@@ -1646,6 +1670,44 @@ fn cli_formats_real_mcp_error_envelopes_without_json_or_internal_codes() {
     );
 }
 #[test]
+fn cli_inbox_scope_aliases_update_human_policy() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let run = |args: &[&str]| {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(ok && err.is_empty(), "{args:?}: {out} {err}");
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    run(&["listen", "--harness", "human", "--hub", "local", "--json"]);
+    for (only_me, everyone) in [
+        ("--only-me", "--everyone"),
+        ("--self", "--workspace"),
+        ("--scope=self", "--team"),
+    ] {
+        for (action, flag, scope, paused) in [
+            ("pause", only_me, "self", true),
+            ("", everyone, "workspace", true),
+            ("resume", only_me, "self", false),
+            ("pause", everyone, "workspace", true),
+            ("", only_me, "self", true),
+            ("resume", everyone, "workspace", false),
+        ] {
+            let mut args = vec!["inbox", "--hub", "local", flag, "--json"];
+            if !action.is_empty() {
+                args.push(action);
+            }
+            let receipt = run(&args);
+            assert_eq!(receipt["record"]["scope"], scope, "{args:?}: {receipt}");
+            assert_eq!(
+                receipt["record"]["human_paused"], paused,
+                "{args:?}: {receipt}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sqlite_pre_v4_and_additive_v7_upgrades_preserve_outbound_recovery_rows() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -2016,6 +2078,43 @@ fn v29_readable_aliases_reject_ambiguous_live_prefixes_even_for_one_principal() 
             && page["online_count"] == 1
             && page["listeners"].as_array().unwrap().len() == 1
     });
+    for hub in ["", "local"] {
+        let page = f.action_ok(json!({"op":"query_directory","hub":hub,"query":format!("#{duplicate}"),"harness":"fixture"}));
+        assert_eq!(page["matched_count"], 1, "{page}");
+        assert_eq!(page["shown_count"], 1, "{page}");
+        assert_eq!(page["online_count"], 0, "{page}");
+        let peer = &page["peers"][0];
+        let display = peer["display_address"].as_str().unwrap();
+        if hub.is_empty() {
+            assert_eq!(peer["copy_address"], format!("local:{display}"));
+        } else {
+            assert_eq!(peer["copy_address"], display);
+        }
+        assert_eq!(
+            send_human(
+                &f,
+                json!({"to":peer["copy_address"],"message":"Copied address routing"})
+            )["to"],
+            peer["public_id"]
+        );
+    }
+    // Keep one active match but exceed the Directory page cap with retained matches.
+    let now = cito_native::core::plugins::now_ms();
+    f.db("hub.sqlite").transaction(|db| {
+        for i in 0..50 {
+            let suffix = format!("{i:016x}");
+            let id = format!("c_{suffix}");
+            retained["listener_id"] = json!(id);
+            retained["public_id"] = json!(format!("alice-{suffix}"));
+            db.execute("INSERT INTO hub_kv(key,revision,created_ms,value,principal_id,scope) VALUES(?,1,?,CAST(? AS BLOB),'none#alice','workspace')", &[json!(id),json!(now),json!(retained.to_string())])?;
+        }
+        Ok(())
+    }).unwrap();
+    let page = f.action_ok(json!({"op":"query_directory","hub":"local","harness":"fixture"}));
+    assert_eq!(page["matched_count"], 52, "{page}");
+    assert_eq!(page["shown_count"], 50, "{page}");
+    assert_eq!(page["online_count"], 1, "{page}");
+    assert_eq!(page["peers"].as_array().unwrap().len(), 50);
 }
 
 #[test]
@@ -2125,6 +2224,13 @@ fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
     assert_eq!(sent["ok"], true, "{sent}");
     let sender = f.rows("SELECT * FROM local_listeners WHERE harness='fixture'")[0].clone();
     assert_eq!(sender["status"], "ACTIVE");
+    let private = f.tool(
+        "cito_listen",
+        json!({"about":"Private sender","scope":"self"}),
+        meta.clone(),
+    );
+    assert_eq!(private["scope"], "self", "{private}");
+    assert_eq!(private["canonical_listener_id"], sender["listener_id"]);
     wait(|| {
         f.rows("SELECT * FROM local_signals WHERE message='Agent initiated'")
             .len()
@@ -2138,9 +2244,12 @@ fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
             .contains("/fixture#"),
         "{early}"
     );
-    let (status, snapshot) = f.action(json!({"op":"query_directory","filter":"all"}));
+    let (status, snapshot) =
+        f.action(json!({"op":"query_directory","mode":"activity","filter":"all"}));
     assert_eq!(status, 200, "{snapshot}");
     let activity = &snapshot["activity"][0];
+    assert_eq!(activity["for_me"], true, "{activity}");
+    assert_eq!(activity["can_reply"], true, "{activity}");
     assert_eq!(activity["from_scoped_id"], sender["public_id"]);
     assert!(activity["from_display_address"]
         .as_str()
@@ -2153,6 +2262,30 @@ fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["to"], sender["public_id"]);
     wait(|| f.rows("SELECT * FROM local_signals").len() == 2);
+    // Prime the directory so the Activity query cannot rely on an empty cache.
+    let found = f.tool("cito_find", json!({"harness":"fixture"}), json!({}));
+    assert_eq!(found["online_count"], 1, "{found}");
+    let stopped = f.tool("cito_unlisten", json!({}), meta.clone());
+    assert_eq!(stopped["status"], "unlistened", "{stopped}");
+    let remote = f
+        .db("hub.sqlite")
+        .query(
+            "SELECT CAST(value AS TEXT) AS record FROM hub_kv WHERE key=?",
+            std::slice::from_ref(&sender["listener_id"]),
+        )
+        .unwrap();
+    let record: Value = serde_json::from_str(remote[0]["record"].as_str().unwrap()).unwrap();
+    assert_eq!(record["state"], "UNLISTENED", "{record}");
+    let refreshed = f.action_ok(json!({"op":"query_directory","mode":"activity","filter":"all"}));
+    let same_signal = refreshed["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["signal_id"] == activity["signal_id"])
+        .unwrap();
+    assert_eq!(same_signal["for_me"], true, "{same_signal}");
+    assert_eq!(same_signal["from_scoped_id"], activity["from_scoped_id"]);
+    assert_eq!(same_signal["can_reply"], false, "{same_signal}");
     // Clearing hides Activity rows without deleting the delivery ledger.
     f.action_ok(json!({"op":"clear_activity_history","hub":"local","signal_id":"missing","activity_snapshot":snapshot["activity_snapshot"]}));
     assert_eq!(f.rows("SELECT * FROM local_signals").len(), 2);
@@ -2168,7 +2301,6 @@ fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
         .rows("SELECT * FROM local_signals WHERE activity_hidden=0")
         .is_empty());
     assert_eq!(f.rows("SELECT * FROM local_signals").len(), 2);
-    f.tool("cito_unlisten", json!({}), meta.clone());
     assert_eq!(
         f.tool(
             "cito_send",
@@ -2181,6 +2313,365 @@ fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
         f.rows("SELECT status FROM local_listeners WHERE harness='fixture'")[0]["status"],
         "UNLISTENED"
     );
+}
+
+#[test]
+fn activity_reply_returns_when_the_sender_reenrolls_on_another_host() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let config = json!({"default_hub":"work","hubs":{
+        "work":{"url":format!("http://127.0.0.1:{port}")},
+        "local":{"url":"local://","enabled":false}
+    }});
+    let a = Fixture::new(config.clone());
+    let b = Fixture::new(config);
+    let meta_a = a.provider("delivered_unconfirmed");
+    let meta_b = b.provider("delivered_unconfirmed");
+    a.daemon(&[]);
+    let sender = enroll(&a, meta_a.clone());
+    assert_eq!(sender["binding_generation"], 1, "{sender}");
+    let sent = a.tool(
+        "cito_send",
+        json!({"to":"@self","message":"Reply after moving hosts"}),
+        meta_a.clone(),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    let signal_id = sent["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("work:")
+        .unwrap();
+    wait(|| {
+        a.rows("SELECT signal_id FROM local_signals")
+            .iter()
+            .any(|row| row["signal_id"] == signal_id)
+    });
+    let activity = || {
+        let page = a.action_ok(json!({"op":"query_directory","mode":"activity","filter":"me"}));
+        page["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["signal_id"] == signal_id)
+            .unwrap_or_else(|| panic!("Missing original signal: {page}"))
+            .clone()
+    };
+    let refresh = || {
+        a.tool(
+            "cito_find",
+            json!({"hub":"work","harness":"fixture"}),
+            json!({}),
+        )
+    };
+    assert_eq!(refresh()["online_count"], 1);
+    assert_eq!(activity()["can_reply"], true);
+
+    let stopped = a.tool("cito_unlisten", json!({"hub":"work"}), meta_a);
+    assert_eq!(stopped["status"], "unlistened", "{stopped}");
+    let db = host.db("hub/hub.sqlite");
+    let hub_sender = || -> Value {
+        let rows = db
+            .query(
+                "SELECT CAST(value AS TEXT) AS record FROM hub_kv WHERE key=?",
+                std::slice::from_ref(&sender["canonical_listener_id"]),
+            )
+            .unwrap();
+        serde_json::from_str(rows[0]["record"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(hub_sender()["state"], "UNLISTENED");
+    assert_eq!(activity()["can_reply"], false);
+
+    b.daemon(&[]);
+    let replacement = enroll(&b, meta_b);
+    assert_eq!(
+        replacement["canonical_listener_id"],
+        sender["canonical_listener_id"]
+    );
+    assert_ne!(replacement["host_id"], sender["host_id"]);
+    assert_eq!(replacement["binding_generation"], 2, "{replacement}");
+    assert_eq!(hub_sender()["state"], "ACTIVE");
+    assert_eq!(refresh()["online_count"], 1);
+    let retired =
+        &a.rows("SELECT status,binding_generation FROM local_listeners WHERE harness='fixture'")[0];
+    assert_eq!(
+        retired,
+        &json!({"status":"UNLISTENED","binding_generation":1})
+    );
+    let row = activity();
+    assert_eq!(row["can_reply"], true, "{row}");
+    let reply = send_human(
+        &a,
+        json!({"hub":"work","to":row["from_display_address"],"message":"Reply on the new host","in_reply_to":row["signal_id"]}),
+    );
+    let reply_id = reply["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("work:")
+        .unwrap();
+    let published = db
+        .query(
+            "SELECT subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id=?",
+            &[json!(reply_id)],
+        )
+        .unwrap();
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(
+        published[0]["subject"],
+        format!(
+            "cito.signal.{}",
+            replacement["canonical_listener_id"].as_str().unwrap()
+        )
+    );
+    let data: Value = serde_json::from_str(published[0]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data["message"], "Reply on the new host");
+    assert_eq!(data["in_reply_to"], signal_id);
+    assert_eq!(data["target_generation"], 2);
+}
+
+#[test]
+fn activity_reply_requires_a_bound_human_sender() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let config = |user| {
+        json!({"default_hub":"work","hubs":{
+            "work":{"url":format!("http://127.0.0.1:{port}"),"user":user},
+            "local":{"url":"local://","enabled":false}
+        }})
+    };
+    let alice = Fixture::new(config("alice"));
+    let mut bob = Fixture::new(config("bob"));
+    bob.env.insert("CITO_USER".into(), "bob".into());
+    alice.daemon(&[]);
+    bob.daemon(&[]);
+    let recipient = enroll(&alice, human());
+    let sender = enroll(&bob, human());
+    assert_eq!(recipient["scope"], "workspace", "{recipient}");
+    assert_eq!(sender["scope"], "workspace", "{sender}");
+    let recipient_id = recipient["canonical_listener_id"].as_str().unwrap();
+    let sender_id = sender["canonical_listener_id"].as_str().unwrap();
+    let sender_public = sender["listener_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("work:")
+        .unwrap();
+    assert_eq!(sender_public, format!("bob-{}", &sender_id[2..]));
+
+    let db = host.db("hub/hub.sqlite");
+    let signals = |subject: &str| {
+        db.query(
+            "SELECT signal_id,acked_at_ms,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? ORDER BY seq",
+            &[json!(subject)],
+        )
+        .unwrap()
+    };
+    let subject = format!("cito.signal.{recipient_id}");
+    let sender_scoped = format!("work:{sender_public}");
+    let sources = [
+        ("bound", json!(sender_public)),
+        ("bound-qualified", json!(sender_scoped)),
+        ("foreign-prefix", json!(format!("other:{sender_public}"))),
+        ("double-prefix", json!(format!("work:{sender_scoped}"))),
+        ("unbound-null", Value::Null),
+        ("unbound-handle", json!("@bob")),
+        ("unbound-qualified-handle", json!("work:@bob")),
+    ];
+    let source_count = sources.len();
+    for (id, from) in sources {
+        let data = json!({"signal_id":id,"to":recipient_id,
+            "target_generation":recipient["binding_generation"],"message":id,
+            "from":{"principal_id":"none#bob","user":"bob","host_name":"Bob's host",
+                "harness":"human","listener_id":from}});
+        let published = rpc(
+            port,
+            "js_publish",
+            json!({"subject":subject,"data_b64":B64.encode(data.to_string())}),
+        );
+        assert!(published["seq"].is_number(), "{published}");
+    }
+    wait(|| alice.rows("SELECT signal_id FROM local_signals").len() == source_count);
+    let found = alice.tool(
+        "cito_find",
+        json!({"hub":"work","harness":"human"}),
+        json!({}),
+    );
+    assert!(
+        found["listeners"].as_array().unwrap().iter().any(|row| {
+            row["public_id"] == sender_public
+                && row["addresses"][0]["availability"] == "ACTIVE"
+                && row["scope"] == "workspace"
+        }),
+        "{found}"
+    );
+
+    let page = alice.action_ok(json!({"op":"query_directory","mode":"activity","filter":"me"}));
+    let rows = page["activity"].as_array().unwrap();
+    assert_eq!(rows.len(), source_count, "{page}");
+    for row in rows {
+        assert_eq!(row["for_me"], true, "{row}");
+        let id = row["signal_id"].as_str().unwrap();
+        let bound = matches!(id, "bound" | "bound-qualified");
+        assert_eq!(row["can_reply"], bound, "{row}");
+        if bound {
+            assert_eq!(row["from_scoped_id"], sender_scoped, "{row}");
+        }
+        if !matches!(id, "foreign-prefix" | "double-prefix") {
+            assert_eq!(row["from_display_address"], "@bob", "{row}");
+        }
+    }
+    let activity = rows
+        .iter()
+        .find(|row| row["signal_id"] == "bound-qualified")
+        .unwrap();
+    // Desktop Activity replies submit the scoped ID, not the display address.
+    let reply = send_human(
+        &alice,
+        json!({"hub":"work","to":activity["from_scoped_id"],"message":"Reply to Bob",
+            "in_reply_to":activity["signal_id"]}),
+    );
+    let published = signals(&format!("cito.signal.{sender_id}"));
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(
+        reply["signal_id"],
+        format!("work:{}", published[0]["signal_id"].as_str().unwrap())
+    );
+    let data: Value = serde_json::from_str(published[0]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data["in_reply_to"], "bound-qualified");
+    assert_eq!(data["message"], "Reply to Bob");
+    let sources = signals(&subject);
+    assert_eq!(sources.len(), source_count, "{sources:?}");
+    for source in sources {
+        assert_eq!(
+            source["acked_at_ms"].is_number(),
+            source["signal_id"] == "bound-qualified",
+            "{source}"
+        );
+    }
+    let rows = alice
+        .rows("SELECT acknowledged_at_ms FROM local_signals WHERE signal_id='bound-qualified'");
+    assert!(rows[0]["acknowledged_at_ms"].is_number(), "{rows:?}");
+}
+
+#[test]
+fn activity_reply_tracks_the_senders_current_scope() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let config = |user| {
+        json!({"default_hub":"work","hubs":{
+            "work":{"url":format!("http://127.0.0.1:{port}"),"user":user},
+            "local":{"url":"local://","enabled":false}
+        }})
+    };
+    let alice = Fixture::new(config("alice"));
+    let mut bob = Fixture::new(config("bob"));
+    bob.env.insert("CITO_USER".into(), "bob".into());
+    let meta = bob.provider("delivered_unconfirmed");
+    alice.daemon(&[]);
+    let human = enroll(&alice, human());
+    bob.daemon(&[]);
+    let listen = |scope| {
+        bob.tool(
+            "cito_listen",
+            json!({"about":"Reply target","scope":scope}),
+            meta.clone(),
+        )
+    };
+    let sender = listen("workspace");
+    assert_eq!(sender["scope"], "workspace", "{sender}");
+    let sent = bob.tool(
+        "cito_send",
+        json!({"to":human["listener_id"],"message":"Check reply availability"}),
+        meta.clone(),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    let signal_id = sent["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("work:")
+        .unwrap();
+    wait(|| {
+        alice
+            .rows("SELECT signal_id FROM local_signals")
+            .iter()
+            .any(|row| row["signal_id"] == signal_id)
+    });
+    let check_reply = |scope, visible, matched_count| {
+        let found = alice.tool("cito_find", json!({"harness":"fixture"}), json!({}));
+        assert_eq!(found["matched_count"], matched_count, "{found}");
+        let page = alice.action_ok(json!({"op":"query_directory","mode":"activity","filter":"me"}));
+        let row = page["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["signal_id"] == signal_id)
+            .unwrap_or_else(|| panic!("Missing original signal: {page}"));
+        assert_eq!(row["for_me"], true, "{row}");
+        assert_eq!(row["can_reply"], visible, "{scope}: {row}");
+        row.clone()
+    };
+    for (scope, visible) in [("workspace", true), ("self", false), ("workspace", true)] {
+        let updated = listen(scope);
+        assert_eq!(updated["scope"], scope, "{updated}");
+        assert_eq!(
+            updated["canonical_listener_id"],
+            sender["canonical_listener_id"]
+        );
+        check_reply(scope, visible, usize::from(visible));
+    }
+
+    // A legacy registration with omitted scope is discoverable, but is not
+    // a valid reply target for another principal.
+    let key = &sender["canonical_listener_id"];
+    let get = || rpc(port, "kv_get", json!({"key":key}));
+    let entry = get();
+    let decode = |entry: &Value| -> Value {
+        serde_json::from_slice(&B64.decode(entry["value_b64"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let mut record = decode(&entry);
+    assert_eq!(record["scope"], "workspace");
+    record.as_object_mut().unwrap().remove("scope");
+    rpc(
+        port,
+        "kv_update",
+        json!({"key":key,"revision":entry["revision"],"data":record}),
+    );
+    let entry = get();
+    let mut record = decode(&entry);
+    assert!(record.get("scope").is_none(), "{record}");
+    check_reply("omitted", false, 1);
+
+    record["scope"] = json!("workspace");
+    rpc(
+        port,
+        "kv_update",
+        json!({"key":key,"revision":entry["revision"],"data":record}),
+    );
+    let row = check_reply("workspace restored", true, 1);
+    let reply = send_human(
+        &alice,
+        json!({"hub":"work","to":row["from_display_address"],"message":"Reply after scope restoration","in_reply_to":signal_id}),
+    );
+    let reply_id = reply["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("work:")
+        .unwrap();
+    let published = host
+        .db("hub/hub.sqlite")
+        .query(
+            "SELECT subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id=?",
+            &[json!(reply_id)],
+        )
+        .unwrap();
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(
+        published[0]["subject"],
+        format!("cito.signal.{}", key.as_str().unwrap())
+    );
+    let data: Value = serde_json::from_str(published[0]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data["in_reply_to"], signal_id);
 }
 
 #[test]
@@ -2554,6 +3045,246 @@ fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default(
     assert_eq!(find("hub:PRIMARY")["listeners"][0]["title"], "Retained");
     assert_eq!(find("primary")["listeners"][0]["title"], "Retained");
     assert_eq!(find("hub:second")["matched_count"], 0);
+}
+
+#[test]
+fn find_round_robins_distinct_nodes_on_their_selected_hubs() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let (_, primary) = a.hub();
+    let (_, secondary) = b.hub();
+    let f = Fixture::new(json!({"default_hub":"primary","hubs":{
+        "primary":{"url":format!("http://127.0.0.1:{primary}")},
+        "secondary":{"url":format!("http://127.0.0.1:{secondary}")}
+    }}));
+    f.daemon(&[]);
+    let now = cito_native::plugins::now_ms();
+    for (port, prefix, age) in [
+        (primary, "1000", 90_000),
+        (primary, "2000", 90_000),
+        (secondary, "1000", 0),
+        (secondary, "3000", 0),
+    ] {
+        let suffix = format!("{prefix}000000000000");
+        let id = format!("c_{suffix}");
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":id,"data":{
+                "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+                "owner_user":"bob","harness":"agent","session_id":prefix,"scope":"workspace",
+                "state":"ACTIVE","updated_at_ms":now-age
+            }}),
+        );
+    }
+    let found = f.tool("cito_find", json!({"harness":"agent","limit":2}), json!({}));
+    assert_eq!(found["matched_count"], 3, "{found}");
+    assert_eq!(found["online_count"], 2, "{found}");
+    let rows = found["listeners"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{found}");
+    assert_eq!(
+        rows[0]["scoped_id"], "primary:bob-2000000000000000",
+        "{found}"
+    );
+    assert_eq!(
+        rows[1]["scoped_id"], "secondary:bob-1000000000000000",
+        "{found}"
+    );
+    assert_eq!(
+        rows[1]["addresses"],
+        json!([
+            {"hub":"secondary","display_address":"secondary:bob/agent#1000","scoped_id":"secondary:bob-1000000000000000","availability":"ACTIVE"},
+            {"hub":"primary","display_address":"primary:bob/agent#1000","scoped_id":"primary:bob-1000000000000000","availability":"DISCONNECTED_RETAINED"}
+        ])
+    );
+}
+
+#[test]
+fn find_preserves_the_next_hubs_only_tied_best_route() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let (_, primary) = a.hub();
+    let (_, secondary) = b.hub();
+    let f = Fixture::new(json!({"default_hub":"primary","hubs":{
+        "primary":{"url":format!("http://127.0.0.1:{primary}")},
+        "secondary":{"url":format!("http://127.0.0.1:{secondary}")},
+        "local":{"url":"local://","enabled":false}
+    }}));
+    f.daemon(&[]);
+    let now = cito_native::plugins::now_ms();
+    for (port, prefix) in [(primary, "4100"), (primary, "4200"), (secondary, "4100")] {
+        let suffix = format!("{prefix}000000000000");
+        let id = format!("c_{suffix}");
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":id,"data":{
+                "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+                "owner_user":"bob","harness":"agent","session_id":prefix,"scope":"workspace",
+                "state":"ACTIVE","updated_at_ms":now
+            }}),
+        );
+    }
+    let find = |limit| {
+        f.tool(
+            "cito_find",
+            json!({"harness":"agent","limit":limit}),
+            json!({}),
+        )
+    };
+    let single = find(1);
+    assert_eq!(
+        single["listeners"][0]["scoped_id"], "primary:bob-4100000000000000",
+        "{single}"
+    );
+    let found = find(2);
+    assert_eq!(found["matched_count"], 2, "{found}");
+    assert_eq!(found["online_count"], 2, "{found}");
+    let rows = found["listeners"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{found}");
+    assert_eq!(
+        rows[0]["scoped_id"], "primary:bob-4200000000000000",
+        "{found}"
+    );
+    assert_eq!(
+        rows[1]["scoped_id"], "secondary:bob-4100000000000000",
+        "{found}"
+    );
+    assert_eq!(rows[1]["hubs"], json!(["primary", "secondary"]));
+    assert_eq!(
+        rows[1]["addresses"],
+        json!([
+            {"hub":"secondary","display_address":"secondary:bob/agent#4100","scoped_id":"secondary:bob-4100000000000000","availability":"ACTIVE"},
+            {"hub":"primary","display_address":"primary:bob/agent#4100","scoped_id":"primary:bob-4100000000000000","availability":"ACTIVE"}
+        ])
+    );
+}
+
+#[test]
+fn find_prioritizes_unserved_hubs_over_later_rounds() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let c = Fixture::new(json!({}));
+    let (_, primary) = a.hub();
+    let (_, secondary) = b.hub();
+    let (_, tertiary) = c.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"primary","hub_order":["primary","secondary","tertiary"],"hubs":{
+            "primary":{"url":format!("http://127.0.0.1:{primary}")},
+            "secondary":{"url":format!("http://127.0.0.1:{secondary}")},
+            "tertiary":{"url":format!("http://127.0.0.1:{tertiary}")},
+            "local":{"url":"local://","enabled":false}
+        }}),
+    );
+    f.daemon(&[]);
+    let now = cito_native::plugins::now_ms();
+    for (port, prefixes) in [
+        (primary, &["5100", "5200", "5300"][..]),
+        (secondary, &["5100", "5200"][..]),
+        (tertiary, &["5100"][..]),
+    ] {
+        for prefix in prefixes {
+            let suffix = format!("{prefix}000000000000");
+            let id = format!("c_{suffix}");
+            rpc(
+                port,
+                "kv_create",
+                json!({"key":id,"data":{
+                    "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+                    "owner_user":"bob","harness":"agent","session_id":prefix,"scope":"workspace",
+                    "state":"ACTIVE","updated_at_ms":now
+                }}),
+            );
+        }
+    }
+    for limit in [3, 4, 50] {
+        let found = f.tool(
+            "cito_find",
+            json!({"harness":"agent","limit":limit}),
+            json!({}),
+        );
+        assert_eq!(found["matched_count"], 3, "{found}");
+        assert_eq!(found["online_count"], 3, "{found}");
+        let ids = found["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["scoped_id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                "primary:bob-5300000000000000",
+                "secondary:bob-5200000000000000",
+                "tertiary:bob-5100000000000000",
+            ],
+            "limit {limit}: {found}"
+        );
+    }
+}
+
+#[test]
+fn find_looks_past_colliding_hubs_when_the_round_exceeds_the_limit() {
+    let _lock = serial();
+    let hubs = std::array::from_fn::<_, 4, _>(|_| Fixture::new(json!({})));
+    let [primary, secondary, tertiary, quaternary] = hubs.each_ref().map(|hub| hub.hub().1);
+    let f = Fixture::new(json!({
+        "default_hub":"primary","hub_order":["primary","secondary","tertiary","quaternary"],"hubs":{
+            "primary":{"url":format!("http://127.0.0.1:{primary}")},
+            "secondary":{"url":format!("http://127.0.0.1:{secondary}")},
+            "tertiary":{"url":format!("http://127.0.0.1:{tertiary}")},
+            "quaternary":{"url":format!("http://127.0.0.1:{quaternary}")},
+            "local":{"url":"local://","enabled":false}
+        }
+    }));
+    f.daemon(&[]);
+    let now = cito_native::plugins::now_ms();
+    for (port, prefix) in [
+        (primary, "6100"),
+        (primary, "6200"),
+        (secondary, "6300"),
+        (tertiary, "6300"),
+        (quaternary, "6100"),
+    ] {
+        let suffix = format!("{prefix}000000000000");
+        let id = format!("c_{suffix}");
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":id,"data":{
+                "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+                "owner_user":"bob","harness":"agent","session_id":prefix,"scope":"workspace",
+                "state":"ACTIVE","updated_at_ms":now
+            }}),
+        );
+    }
+    for limit in [3, 4, 50] {
+        let found = f.tool(
+            "cito_find",
+            json!({"harness":"agent","limit":limit}),
+            json!({}),
+        );
+        assert_eq!(found["matched_count"], 3, "{found}");
+        assert_eq!(found["online_count"], 3, "{found}");
+        let ids = found["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["scoped_id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                "primary:bob-6200000000000000",
+                "secondary:bob-6300000000000000",
+                "quaternary:bob-6100000000000000",
+            ],
+            "limit {limit}: {found}"
+        );
+    }
 }
 
 #[test]
@@ -3675,6 +4406,21 @@ fn implicit_send_fallback_requires_an_in_process_local_hub() {
     assert!(f
         .rows("SELECT 1 FROM local_signals WHERE message='Same-host only'")
         .is_empty());
+}
+
+#[test]
+fn bare_cli_with_piped_stdin_serves_mcp() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}
+    }});
+    let (ok, out, err) = f.command(NATIVE, &[], &format!("{initialize}\n"));
+    assert!(ok && err.is_empty(), "{out} {err}");
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["result"]["protocolVersion"], "2024-11-05");
 }
 
 #[test]

@@ -689,7 +689,7 @@ extension Companion: NSMenuDelegate {
                 emptyTarget.addSubview(label)
                 _ = host(emptyTarget, id: "available_empty_target")
             }
-            let reloadCount = visibleAvailable.count(where: { $0.needs_reload == true })
+            let reloadCount = targetHubObj?.needs_reload_count ?? visibleAvailable.count(where: { $0.needs_reload == true })
             if autoListen && reloadCount > 0 {
                 let feedback = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 38))
                 let sessions = reloadCount == 1 ? "1 session" : "\(reloadCount) sessions"
@@ -918,7 +918,21 @@ extension Companion: NSMenuDelegate {
         directoryShortcut.target = self; directoryShortcut.keyEquivalentModifierMask = [.command]
         directoryShortcut.isHidden = true; directoryShortcut.allowsKeyEquivalentWhenHidden = true
         menu.addItem(directoryShortcut)
+        if hubs.count > 1 {
+            for (title, action, key) in [("Previous Hub", #selector(selectPreviousHubShortcut), "["),
+                                         ("Next Hub", #selector(selectNextHubShortcut), "]")] {
+                let shortcut = NSMenuItem(title: title, action: action, keyEquivalent: key)
+                shortcut.target = self
+                shortcut.keyEquivalentModifierMask = [.command]
+                shortcut.isHidden = true
+                shortcut.allowsKeyEquivalentWhenHidden = true
+                shortcut.isEnabled = renamingSessionKey == nil
+                menu.addItem(shortcut)
+            }
+        }
     }
+    @objc func selectPreviousHubShortcut() { menuHubStrip?.selectAdjacent(-1) }
+    @objc func selectNextHubShortcut() { menuHubStrip?.selectAdjacent(1) }
     @objc func openDirectoryShortcut() {
         cardMenu.cancelTracking()
         if activeUninstallAlert == nil { openDirectoryPanel(mode:"directory") }

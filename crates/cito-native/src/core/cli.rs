@@ -2,6 +2,56 @@ use crate::plugins::{ensure_daemon, http_post_mcp, LoadedPlugins, NativeConfig};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
+pub const USAGE: &str = "Usage: cito <command> [options]
+       cito help [command]
+       cito --version | -v
+
+Commands:
+  status     Show listeners, available sessions, and Hubs
+  listen     Register a session or attach this Human device
+  unlisten   Unregister sessions or detach this Human device
+  rename     Rename the current session across its Hubs
+  find       Search for listeners
+  send       Send a signal to a listener
+  inbox      Read signals or update Human inbox policy
+  setup      Configure Cito, Hubs, and app integrations
+  hub        Run a standalone Hub
+  daemon     Run the local daemon
+  mcp-stdio  Serve MCP over standard input and output
+
+Use --help, -h, or help for usage. With no arguments and non-terminal
+standard input, cito runs mcp-stdio.";
+
+pub fn command_usage(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "status" => "Usage: cito status [--hub <hub>] [--json]",
+        "listen" => "Usage: cito listen [description] [--hub <hub>] [--harness <id> [--session <id>]]
+                   [--title <title> | -t <title>] [--tag <tag>] [--json]
+                   [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
+       cito listen --harness human [--hub <hub>] [--json]",
+        "unlisten" => "Usage: cito unlisten [--hub <hub>] [--json]
+                     [--all | --harness <id> [--session <id>]]
+Use --harness human to detach this Human device, or --all to unregister Agent sessions.",
+        "rename" => "Usage: cito rename <title> [--harness <id> [--session <id>]] [--json]",
+        "find" => "Usage: cito find [query] [--hub <hub>] [--harness <id>] [--json]
+                 [--user <user> | -u <user>] [--host <host>] [--repo <repo>]
+                 [--query <query> | -q <query>] [--limit <1-50>]",
+        "send" => "Usage: cito send --to <address> (--message <text> | -m <text>) [--hub <hub>]
+                 [--harness <id> [--session <id>]] [--json]
+                 [--reply-to <signal-id> | --in-reply-to <signal-id>] [--idempotency-key <key>]",
+        "inbox" => "Usage: cito inbox [--hub <hub>] [--harness <id> [--session <id>]] [--json]
+                  [--unread | --peek | --no-ack | --ack-all] [--ack <signal-id>]... [--limit <1-1000>]
+       cito inbox [pause|resume] [--hub <hub>] [--about <description>] [--json]
+                  [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
+Use a scope flag, --about, or pause/resume to update Human inbox policy.",
+        "setup" => super::setup::USAGE,
+        "hub" => super::hub::USAGE,
+        "daemon" => "Usage: cito daemon\nRun the local Cito daemon in the foreground.",
+        "mcp-stdio" => "Usage: cito mcp-stdio\nServe MCP over standard input and output.",
+        _ => return None,
+    })
+}
+
 fn read_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
     super::cli_value::read(args, i, flag, false).map(str::to_owned)
 }
@@ -18,10 +68,10 @@ pub fn parse_cli(
     while i < args.len() {
         let raw = &args[i];
         let flag = raw.split('=').next().unwrap_or(raw);
-        let listen_scope_alias = cmd == "listen"
+        let scope_alias = matches!(cmd, "listen" | "inbox")
             && matches!(flag, "--only-me" | "--everyone" | "--self" | "--workspace");
         if raw.contains('=')
-            && (listen_scope_alias
+            && (scope_alias
                 || matches!(
                     flag,
                     "--team"
@@ -37,7 +87,6 @@ pub fn parse_cli(
         }
         if let Some(plugin) = plugins.agent_plugins().into_iter().find(|p| {
             p.cli_flag
-                && !listen_scope_alias
                 && !super::plugins::reserved_cli_flag(flag.trim_start_matches('-'))
                 && flag == format!("--{}", p.id)
         }) {
@@ -86,7 +135,7 @@ pub fn parse_cli(
                 );
             }
             "--scope" | "--team" | "--only-me" | "--everyone" | "--self" | "--workspace"
-                if listen_scope_alias
+                if scope_alias
                     || (matches!(flag, "--scope" | "--team")
                         && matches!(cmd, "listen" | "unlisten" | "inbox")) =>
             {
@@ -192,11 +241,20 @@ pub fn parse_cli(
         }
         i += 1;
     }
-    if meta.contains_key("expected_session_id") && !meta.contains_key("expected_harness") {
-        return Err("--session requires --harness".into());
+    if meta.contains_key("expected_session_id") {
+        if cmd == "find" {
+            return Err("INVALID_INPUT: cito find does not accept session selectors; use --harness to filter by app".into());
+        }
+        if !meta.contains_key("expected_harness") {
+            return Err("--session requires --harness".into());
+        }
     }
     if let Some(h) = meta.get("expected_harness").and_then(Value::as_str) {
-        if h != "human" && plugins.find_by_id(h).is_none() {
+        if cmd == "find" {
+            if !super::plugins::validate_harness_id(h) {
+                return Err(format!("INVALID_INPUT: Invalid harness ID: {h}"));
+            }
+        } else if h != "human" && plugins.find_by_id(h).is_none() {
             return Err(format!("Unknown harness: {h}"));
         }
     }
@@ -251,7 +309,9 @@ pub fn parse_cli(
                 .keys()
                 .any(|key| !matches!(key.as_str(), "hub" | "scope" | "about" | "paused")))
     {
-        return Err("Inbox policy commands accept only --hub, --scope, --team and --about".into());
+        return Err(
+            "Inbox policy commands accept only --hub, --about, scope flags and --json".into(),
+        );
     }
     if let Some(title) = input.get("title").and_then(Value::as_str) {
         super::registration::validate_title(title)?;
@@ -720,12 +780,18 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
         "rename" => format!("Renamed session to {}\n", string("title")),
         "send" => format!("Sent to {} ({})\n", string("to"), string("signal_id")),
         "find" => {
-            let mut output = format!(
-                "{} listeners ({} online)\n",
-                count("matched_count"),
-                count("online_count")
-            );
-            for row in payload["listeners"].as_array().into_iter().flatten() {
+            let rows = payload["listeners"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            let shown = rows.len() as u64;
+            let matched = payload["matched_count"].as_u64().unwrap_or(shown);
+            let online = count("online_count");
+            let mut output = if shown < matched {
+                format!("Showing {shown} of {matched} listeners ({online} online)\n")
+            } else {
+                format!("{matched} listeners ({online} online)\n")
+            };
+            for row in rows {
                 if let Some(address) = row["display_address"].as_str() {
                     let _ = writeln!(output, "  {address}");
                 }
@@ -976,6 +1042,83 @@ mod tests {
         assert!(parse_cli("listen", &args, &plugins).is_ok());
     }
     #[test]
+    fn find_filters_remote_harnesses_without_binding_a_session() {
+        let editor = super::super::plugins::parse_manifest(
+            std::path::Path::new("/tmp/editor"),
+            false,
+            &json!({"id":"editor","displayName":"Editor","cliFlag":true,"command":["./driver"]}),
+        )
+        .unwrap();
+        let plugins = LoadedPlugins {
+            plugins: vec![editor],
+            rejected_ids: Default::default(),
+        };
+        let args = ["--harness", "remote_app-2"].map(str::to_owned);
+        let (input, meta) = parse_cli("find", &args, &plugins).unwrap();
+        assert_eq!(input, json!({"harness":"remote_app-2"}));
+        assert!(meta.get("expected_harness").is_none());
+        assert!(meta.get("expected_session_id").is_none());
+        for cmd in ["listen", "unlisten", "rename", "send", "inbox"] {
+            assert_eq!(
+                parse_cli(cmd, &args, &plugins).unwrap_err(),
+                "Unknown harness: remote_app-2"
+            );
+        }
+        for args in [
+            vec!["--session", "s"],
+            vec!["--harness=remote_app-2", "--session=s"],
+            vec!["--editor=s"],
+            vec!["--editor", "--session", "s"],
+            vec!["--editor", "01234567-89ab-cdef-0123-456789abcdef"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(
+                parse_cli("find", &args, &plugins)
+                    .unwrap_err()
+                    .starts_with("INVALID_INPUT: cito find does not accept session selectors"),
+                "{args:?}"
+            );
+        }
+        for bad in [
+            "-invalid",
+            "Editor",
+            "app/name",
+            "abcdefghijklmnopqrstuvwxyz1234567",
+        ] {
+            let error = parse_cli("find", &[format!("--harness={bad}")], &plugins).unwrap_err();
+            assert!(
+                error.starts_with("INVALID_INPUT: Invalid harness ID"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_scope_aliases_cannot_select_plugins_implicitly() {
+        for id in ["only-me", "everyone", "self", "workspace"] {
+            let dir = std::path::Path::new("/tmp").join(id);
+            let descriptor = super::super::plugins::parse_manifest(
+                &dir,
+                false,
+                &json!({"id":id,"displayName":"Editor","cliFlag":true,"command":["./driver"]}),
+            )
+            .unwrap();
+            assert!(!descriptor.cli_flag, "{id}");
+            let plugins = LoadedPlugins {
+                plugins: vec![descriptor],
+                rejected_ids: Default::default(),
+            };
+            let flag = format!("--{id}");
+            assert_eq!(
+                parse_cli("find", std::slice::from_ref(&flag), &plugins).unwrap_err(),
+                format!("Unknown flag: {flag}")
+            );
+            let (input, _) = parse_cli("find", &["--harness".into(), id.into()], &plugins).unwrap();
+            assert_eq!(input["harness"], id);
+        }
+    }
+
+    #[test]
     fn human_device_policy_rejection_distinguishes_generated_description() {
         let plugins = LoadedPlugins {
             plugins: vec![],
@@ -1084,6 +1227,10 @@ mod tests {
         }
         for (cmd, flag) in [
             ("inbox", "--team"),
+            ("inbox", "--only-me"),
+            ("inbox", "--everyone"),
+            ("inbox", "--self"),
+            ("inbox", "--workspace"),
             ("unlisten", "--all"),
             ("inbox", "--unread"),
             ("inbox", "--peek"),
@@ -1092,6 +1239,14 @@ mod tests {
             ("status", "--json"),
         ] {
             assert!(parse_cli(cmd, &[format!("{flag}=false")], &plugins).is_err());
+        }
+        for flags in [
+            ["--only-me", "--scope=workspace"],
+            ["--scope=self", "--everyone"],
+        ] {
+            assert!(parse_cli("inbox", &flags.map(str::to_owned), &plugins)
+                .unwrap_err()
+                .contains("Conflicting scope flags"));
         }
         let (input, _) = parse_cli(
             "send",
@@ -1144,7 +1299,7 @@ mod tests {
         ]});
         assert_eq!(
             format_receipt("find", &find),
-            "3 listeners (2 online)\n  alice/agent#review\n"
+            "Showing 1 of 3 listeners (2 online)\n  alice/agent#review\n"
         );
         assert_eq!(
             format_receipt("send", &json!({"to":"alice","signal_id":"signal-a"})),

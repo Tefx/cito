@@ -7,9 +7,13 @@ use super::{
     DaemonService, HubAccess,
 };
 use crate::core::{
+    auth::principal_ids_equal,
     config::ordered_hub_names,
     hub::{channel_display_label, configured_auth_mode, HubServer},
-    identity::{hash, iso, string},
+    identity::{canonical_node_id, hash, is_live_peer, iso, same_node_id, string},
+    lease::{attachment_availability, evaluate_node_lease, registration_now},
+    plugins::PluginDescriptor,
+    session_activity::AvailableInventory,
     state::LocalState,
     transport::HubClient,
 };
@@ -71,6 +75,15 @@ const ACTIVITY_FIELDS: &[&str] = &[
     "for_me",
     "can_reply",
 ];
+fn plugin_icon_path(plugin: &PluginDescriptor) -> Option<String> {
+    let path = std::path::absolute(plugin.plugin_dir.join("icon.png")).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    std::fs::File::open(&path).ok()?;
+    path.into_os_string().into_string().ok()
+}
+
 fn project_fields(row: &Value, fields: &[&str]) -> Value {
     Value::Object(
         fields
@@ -341,9 +354,15 @@ impl DaemonService {
             .cloned()
             .unwrap_or_default();
         for channel in &mut channels {
-            // Suggestions are computed here, not accepted from the target Hub.
+            // Suggestions and file paths belong to this daemon, not the target Hub.
+            let icon_path = self
+                .plugins
+                .find_by_id(string(channel, "id"))
+                .filter(|plugin| plugin.kind == "human-channel")
+                .and_then(plugin_icon_path);
             if let Some(fields) = channel.as_object_mut() {
                 fields.remove("reusable_binding");
+                fields.insert("icon_path".into(), json!(icon_path));
             }
             if let Some(inbox_paused) = paused {
                 super::channels::overlay_inbox_state(channel, inbox_paused);
@@ -522,57 +541,52 @@ impl DaemonService {
         rows: Vec<Value>,
         addresses: &HashMap<&str, Vec<Value>>,
     ) -> Vec<Value> {
+        let now = now_ms();
         rows.into_iter()
             .map(|mut row| {
+                let hub = string(&row, "hub").to_owned();
+                let hub = hub.as_str();
+                let peers = addresses.get(hub).map(Vec::as_slice).unwrap_or_default();
                 let target = self
                     .state
-                    .listener(string(&row, "hub"), string(&row, "listener_id"))
+                    .listener(hub, string(&row, "listener_id"))
                     .ok()
                     .flatten()
                     .unwrap_or(Value::Null);
                 row["unread"] = json!(row["acknowledged_at_ms"].is_null());
                 row["target_harness"] = json!(string(&target, "harness"));
                 row["target_title"] = json!(string(&target, "title"));
-                row["target_scoped_id"] =
-                    json!(self.scoped(string(&row, "hub"), string(&target, "public_id")));
+                row["target_scoped_id"] = json!(self.scoped(hub, string(&target, "public_id")));
                 row["target_display_address"] = if target.is_null() {
                     Value::Null
                 } else {
                     json!(crate::core::identity::display_address(
-                        string(&row, "hub"),
+                        hub,
                         &self.config.default_hub,
                         &target,
-                        addresses
-                            .get(string(&row, "hub"))
-                            .map(Vec::as_slice)
-                            .unwrap_or_default()
+                        peers
                     ))
                 };
                 let source = row["from_listener_id"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                row["from_scoped_id"] = source
+                let raw_id = source
                     .as_deref()
-                    .map(|id| json!(self.scoped(string(&row, "hub"), id)))
+                    .map(|id| id.strip_prefix(&format!("{hub}:")).unwrap_or(id));
+                row["from_scoped_id"] = raw_id
+                    .map(|id| json!(self.scoped(hub, id)))
                     .unwrap_or_else(|| {
-                        if row["from_harness"] == "human" {
-                            json!(self.scoped(
-                                string(&row, "hub"),
-                                &format!("@{}", string(&row, "from_user"))
-                            ))
+                        if row["from_harness"] == "human" && !string(&row, "from_user").is_empty() {
+                            json!(self.scoped(hub, &format!("@{}", string(&row, "from_user"))))
                         } else {
                             Value::Null
                         }
                     });
-                let peers = addresses
-                    .get(string(&row, "hub"))
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
                 row["from_display_address"] = json!(sender_display_address(
-                    string(&row, "hub"),
+                    hub,
                     &self.config.default_hub,
-                    source.as_deref(),
+                    raw_id,
                     string(&row, "from_user"),
                     string(&row, "from_harness"),
                     peers
@@ -591,14 +605,91 @@ impl DaemonService {
                 if let Some(preview) = preview {
                     row["message"] = json!(preview);
                 }
-                row["for_me"] = json!(target["harness"] == "human");
-                row["can_reply"] = json!(
-                    self.slots
-                        .get(string(&row, "hub"))
-                        .is_some_and(|slot| slot.capabilities()["auth_valid"] == true)
-                        && (row["from_scoped_id"].is_string()
-                            || row["from_display_address"].is_string())
-                );
+                let for_me = target["harness"] == "human";
+                let sender_id = raw_id.and_then(|id| canonical_node_id(id).ok());
+                let can_reply = for_me
+                    && self.slots.get(hub).is_some_and(|slot| {
+                        // A reply must target the retained signal's sender Node, not a handle.
+                        let Some(sender_id) = sender_id else {
+                            return false;
+                        };
+                        let same_human = same_node_id(&sender_id, string(&target, "listener_id"));
+                        let capabilities = slot.capabilities();
+                        if same_human || capabilities["auth_valid"] != true {
+                            return false;
+                        }
+                        let local_stopped = self
+                            .state
+                            .listener(hub, &sender_id)
+                            .ok()
+                            .flatten()
+                            .filter(|local| {
+                                local["status"] != "ACTIVE"
+                                    && local["status"] != "FENCED_INACTIVE"
+                                    && local["binding_generation"].as_u64().unwrap_or(0) > 0
+                                    && (string(local, "hub_url").is_empty()
+                                        || local["hub_url"] == slot.config["url"])
+                                    && principal_ids_equal(
+                                        string(local, "principal_id"),
+                                        string(&slot.identity, "principal_id"),
+                                    )
+                            });
+                        let is_sender =
+                            |peer: &Value| same_node_id(string(peer, "listener_id"), &sender_id);
+                        let scope_routable = |peer: &Value| {
+                            principal_ids_equal(
+                                string(peer, "principal_id"),
+                                string(&slot.identity, "principal_id"),
+                            ) || peer["scope"] == "workspace"
+                        };
+                        let Some(local) = local_stopped else {
+                            return capabilities["observation_current"] != true
+                                || peers.iter().any(|peer| {
+                                    is_sender(peer)
+                                        && scope_routable(peer)
+                                        && is_live_peer(peer, now)
+                                });
+                        };
+                        // Suppress only routes covered by this stop, not a fresh
+                        // incarnation or another host's still-routable attachment.
+                        let host = string(&local, "host_id");
+                        let stopped_channel = format!("{host}:{}", string(&local, "harness"));
+                        let stopped_gen = local["binding_generation"].as_u64().unwrap_or(0);
+                        peers.iter().any(|peer| {
+                            if !is_sender(peer)
+                                || !scope_routable(peer)
+                                || peer["human_paused"] == true
+                            {
+                                return false;
+                            }
+                            let node_gen = peer["binding_generation"].as_u64().unwrap_or(0);
+                            if let Some(channels) = peer["channels"].as_object() {
+                                let observed_now = registration_now(peer, now);
+                                channels.iter().any(|(id, channel)| {
+                                    let generation = if peer["harness"] == "human" {
+                                        channel["binding_generation"].as_u64().unwrap_or(0)
+                                    } else {
+                                        node_gen
+                                    };
+                                    (id != &stopped_channel || generation > stopped_gen)
+                                        && matches!(
+                                            attachment_availability(channel, observed_now),
+                                            "ACTIVE" | "DISCONNECTED_RETAINED"
+                                        )
+                                })
+                            } else {
+                                let peer_host = string(peer, "host_id");
+                                ((!peer_host.is_empty() && peer_host != host)
+                                    || node_gen > stopped_gen)
+                                    && matches!(
+                                        evaluate_node_lease(peer, now),
+                                        "ACTIVE" | "DISCONNECTED_RETAINED"
+                                    )
+                            }
+                        })
+                    });
+                row["for_me"] = json!(for_me);
+                row["can_reply"] = json!(can_reply);
                 project_fields(&row, ACTIVITY_FIELDS)
             })
             .collect()
@@ -666,17 +757,23 @@ impl DaemonService {
             self.settings_snapshot(self.selected_settings_hub(), samples, include_channels);
         let addresses = self.sample_addresses(samples);
         let sessions = self.local_sessions(samples, &addresses)?;
-        let (available, discovery) =
+        let (inventory, discovery) =
             self.discovery_rows(&sessions, settings["apps"].as_array().into_iter().flatten())?;
         let (remote, online) = self.remote_listeners(samples, &sessions, &addresses);
-        let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"tint":p.tint,"tier":p.tier,"order":order,"pid_bound":p.pid_bound,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
+        let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"icon_path":plugin_icon_path(p),"tint":p.tint,"tier":p.tier,"order":order,"pid_bound":p.pid_bound,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
         let enabled_hubs: Vec<_> = settings["hubs"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|hub| self.slots.contains_key(string(hub, "name")))
+            .cloned()
+            .map(|mut hub| {
+                hub["needs_reload_count"] =
+                    json!(inventory.needs_reload_count(string(&hub, "name")));
+                hub
+            })
             .collect();
-        let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":available,"discovery":discovery,"my_remote_listeners":remote,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
+        let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":inventory.rows,"discovery":discovery,"my_remote_listeners":remote,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
         self.project_activity(&mut frame, &addresses)?;
         Ok(frame)
     }
@@ -717,26 +814,25 @@ impl DaemonService {
         Ok(sessions)
     }
 
-    fn discovery_rows<'a>(
+    fn discovery_rows<'a, 'b>(
         &self,
-        sessions: &[Value],
-        apps: impl IntoIterator<Item = &'a Value>,
-    ) -> Result<(Vec<Value>, Vec<Value>), String> {
+        sessions: &'a [Value],
+        apps: impl IntoIterator<Item = &'b Value>,
+    ) -> Result<(AvailableInventory<'a>, Vec<Value>), String> {
         let unconfigured_harnesses: HashSet<_> = apps
             .into_iter()
             .filter(|app| app["configured"] == false && app["status"] != "error")
             .filter_map(|app| app["id"].as_str())
             .collect();
-        let mut available = self
+        let mut inventory = self
             .session_activity
             .as_ref()
-            .map(|activity| activity.available(sessions, self.slots.len()))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|session| !unconfigured_harnesses.contains(string(session, "harness")))
-            .collect::<Vec<_>>();
+            .map(|activity| {
+                activity.available_inventory(sessions, self.slots.len(), &unconfigured_harnesses)
+            })
+            .unwrap_or_default();
         // Discovery is cached; a rename must be visible before the next tick.
-        for row in &mut available {
+        for row in &mut inventory.rows {
             if let Some(title) = self
                 .state
                 .custom_title(string(row, "harness"), string(row, "session_id"))?
@@ -755,7 +851,7 @@ impl DaemonService {
                     .collect()
             })
             .unwrap_or_default();
-        Ok((available, discovery))
+        Ok((inventory, discovery))
     }
 
     fn sample_addresses(&self, samples: &HashMap<&str, HubSample>) -> HashMap<&str, Vec<Value>> {
@@ -901,6 +997,21 @@ impl super::HubAccess {
         json!({"human_can_set_scope":current && can_set_scope,"human_listener_id":record["listener_id"],"human_paused":record["human_paused"].as_bool().unwrap_or(false),"human_about":record["about"],"human_control_revision":record["human_control_revision"],"human_availability":crate::core::lease::evaluate_node_lease(record,now_ms()),"human_scope":record["scope"],"human_state_status":if current{"current"}else{"stale"}})
     }
 }
+/// Only an explicitly scoped Directory view can reuse the presentation address.
+pub(super) fn project_directory_peers(hub: &str, listeners: Option<&mut Vec<Value>>) -> usize {
+    let Some(listeners) = listeners else { return 0 };
+    for row in &mut *listeners {
+        let name = string(row, "hub");
+        let display = string(row, "display_address");
+        row["copy_address"] = if hub.is_empty() && !display.starts_with(&format!("{name}:")) {
+            json!(format!("{name}:{display}"))
+        } else {
+            json!(display)
+        };
+    }
+    listeners.len()
+}
+
 impl DaemonService {
     pub(super) fn emit(&self, mut frame: Value) -> bool {
         self.ui.as_ref().is_some_and(|ui| {
@@ -1013,12 +1124,15 @@ impl DaemonService {
         let samples = self.hub_samples();
         let addresses = self.sample_addresses(&samples);
         let sessions = self.local_sessions(&samples, &addresses)?;
-        if inspections_changed {
-            let (available, discovery) =
+        let inventory = if inspections_changed {
+            let (inventory, discovery) =
                 self.discovery_rows(&sessions, &self.app_settings_snapshot())?;
-            frame["available"] = json!(available);
+            frame["available"] = json!(inventory.rows);
             frame["discovery"] = json!(discovery);
-        }
+            Some(inventory)
+        } else {
+            None
+        };
         let (total, unread) = self.state.activity_counts()?;
         frame["unread_count"] = json!(unread);
         frame["activity_has_any"] = json!(total > 0);
@@ -1032,7 +1146,22 @@ impl DaemonService {
         frame["directory_online_count"] = json!(online);
         frame["listeners"] = json!(sessions);
         let (order, _, _) = self.hub_projection_config();
-        let hubs = self.enabled_hubs(&order, &samples);
+        let mut hubs = self.enabled_hubs(&order, &samples);
+        for hub in &mut hubs {
+            let name = string(hub, "name");
+            if let Some(inventory) = &inventory {
+                hub["needs_reload_count"] = json!(inventory.needs_reload_count(name));
+            } else if let Some(count) = frame["hubs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|cached| cached["name"] == name)
+                .and_then(|cached| cached.get("needs_reload_count"))
+            {
+                // Keep the count and its cached available slice on the same revision.
+                hub["needs_reload_count"] = count.clone();
+            }
+        }
         frame["hubs"] = json!(hubs);
         frame["hub"] = json!(self.config.default_hub);
         Ok(frame)

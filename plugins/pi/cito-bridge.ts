@@ -183,8 +183,10 @@ function toolSummary(body: string): string {
     return typeof address === "string" && address ? [address] : [];
   });
   const list = (rows: string[]) => [...rows.slice(0, 5), ...(rows.length > 5 ? [`And ${rows.length - 5} more`] : [])];
+  const shown = Array.isArray(receipt.listeners) ? receipt.listeners.length : 0;
+  const matched = typeof receipt.matched_count === "number" ? receipt.matched_count : shown;
   const summary = Array.isArray(receipt.listeners)
-    ? [`${receipt.matched_count ?? receipt.listeners.length} listeners · ${receipt.online_count ?? 0} online`, ...list(addresses(receipt.listeners))]
+    ? [`${shown < matched ? `Showing ${shown} of ${matched}` : matched} listeners · ${receipt.online_count ?? 0} online`, ...list(addresses(receipt.listeners))]
     : Array.isArray(receipt.signals) ? [`${receipt.signals.length} signals · ${receipt.acknowledged_count ?? 0} acknowledged`]
     : typeof receipt.registered === "boolean" ? [`${receipt.registered ? "Listening" : "Not listening"} · ${receipt.unread_count ?? 0} unread`, ...addresses([{ display_address: receipt.display_address ?? receipt.listener_id }])]
     : [receipt.signal_id ?? receipt.display_address ?? receipt.listener_id ?? receipt.status].filter((value): value is string => typeof value === "string");

@@ -1,5 +1,29 @@
 import AppKit
 
+enum DirectoryHarnessSelection: Equatable {
+    case all, human, plugin(String)
+
+    var wireHarness: String {
+        switch self {
+        case .all: return "all"
+        case .human: return "human"
+        case .plugin(let id): return id
+        }
+    }
+
+    var wireMode: String {
+        switch self {
+        case .all: return "all"
+        case .human: return "human"
+        case .plugin: return "plugin"
+        }
+    }
+
+    var controlID: String {
+        self == .plugin("all") ? "dir_harness:plugin:all" : "dir_harness:\(wireHarness)"
+    }
+}
+
 private final class DirectorySearchField: NSSearchField {
     func focusForSearch() {
         if window?.makeFirstResponder(self) == true { selectText(nil) }
@@ -98,7 +122,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
     func queryDirectory(op: String = "query_directory") {
         directoryRequestId = UUID().uuidString
-        emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":directoryScopeFilter,"harness":directoryHarnessFilter,"mode":directoryMode,"filter":activityFilter])
+        emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":directoryScopeFilter,"harness":directoryHarnessFilter.wireHarness,"harness_mode":directoryHarnessFilter.wireMode,"mode":directoryMode,"filter":activityFilter])
     }
 
     func updateDirectoryQuery(_ query: String) {
@@ -115,7 +139,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         cancel.frame.size.width=MenuControl.intrinsicWidth(cancel.label.stringValue)
         cancel.toolTip=composerReplySignalId == nil ? "Close draft (Esc)" : "Cancel reply (Esc)"
         layoutBar(in:bar,insetLeft:16,insetRight:12,y:composerError.isEmpty ? 10 : 26,height:24,spacing:6,leading:[target],flexible:input,trailing:[send,cancel])
-        composerErrorLabel?.frame=NSRect(x:16,y:6,width:528,height:15)
+        composerErrorLabel?.frame=NSRect(x:16,y:6,width:bar.bounds.width - 32,height:15)
     }
     func setComposerStatus(_ message: String) {
         composerError = message
@@ -142,15 +166,18 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    // MARK: - Surface 2: Network Directory & Activity Window (560 × 440 pt)
+    // MARK: - Surface 2: Network Directory & Activity Window
 
-    func ensureDirectoryPanel() {
+    private static let directoryWidth: CGFloat = 736
+    private static let facetRowHeight: CGFloat = 32
+
+    func ensureDirectoryPanel(width: CGFloat = Companion.directoryWidth) {
         ensureEditMainMenu()
         if directoryPanel != nil { return }
-        let window = makeKeyWindow(title: "Directory & Activity", width: 560, height: 440, headerHeight: 46, appearance: testAppearance)
+        let window = makeKeyWindow(title: "Directory & Activity", width: width, height: 440, headerHeight: 46, appearance: testAppearance)
         window.delegate = self
 
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 440))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 440))
         root.identifier = NSUserInterfaceItemIdentifier("directory_panel")
 
         let effect = NSVisualEffectView(frame: root.bounds)
@@ -162,10 +189,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         window.onKey = { [weak self] key in self?.handleDirectoryKey(key) }
         window.handlesNativeShortcuts = headless
 
-        // Top Search Bar (560 × 46 pt, y: 394)
-        let searchBar = NSView(frame: NSRect(x: 0, y: 394, width: 560, height: 46))
+        // Top Search Bar
+        let searchBar = NSView(frame: NSRect(x: 0, y: 394, width: width, height: 46))
         searchBar.identifier = NSUserInterfaceItemIdentifier("directory_search_bar")
-        let searchField = DirectorySearchField(frame: NSRect(x: 256, y: 9, width: 290, height: 28))
+        let searchField = DirectorySearchField(frame: NSRect(x: 256, y: 9, width: width - 270, height: 28))
         searchField.identifier = NSUserInterfaceItemIdentifier("directory_search")
         searchField.setAccessibilityLabel("Search directory and activity")
         searchField.placeholderString = "Search by user, repo, title, host, or #id…"
@@ -173,11 +200,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         searchBar.addSubview(searchField)
         directorySearchField = searchField
 
-        searchBar.addSubview(roundedView(NSRect(x: 0, y: 0, width: 560, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
+        searchBar.addSubview(roundedView(NSRect(x: 0, y: 0, width: width, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
         root.addSubview(searchBar)
 
-        // Facet Bar (560 × 32 pt, y: 362)
-        let facetBar = NSView(frame: NSRect(x: 0, y: 362, width: 560, height: 32))
+        // Facet Bar
+        let facetBar = NSView(frame: NSRect(x: 0, y: searchBar.frame.minY - Self.facetRowHeight,
+                                           width: width, height: Self.facetRowHeight))
         facetBar.identifier = NSUserInterfaceItemIdentifier("directory_facet_bar")
         let facetFrame = facetBar.bounds.insetBy(dx: 16, dy: 0)
         let geometry = Self.directoryFacetGeometry
@@ -241,14 +269,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         facetBar.addSubview(clear); directoryFacetControls["activity_clear"] = clear
 
-        facetBar.addSubview(roundedView(NSRect(x: 0, y: 0, width: 560, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
+        facetBar.addSubview(roundedView(NSRect(x: 0, y: 0, width: width, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
         directoryFacetBar = facetBar
         root.addSubview(facetBar)
         updateDirectoryModePills()
         rebuildDirectoryFacetBar()
 
-        // Virtualized Result List (560 × 334 pt, y: 28)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: 560, height: 334))
+        // Virtualized Result List
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: width, height: 334))
         scroll.identifier = NSUserInterfaceItemIdentifier("directory_scroll")
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -294,12 +322,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         warning.addSubview(retry)
         root.addSubview(warning)
 
-        // Bottom Single-Line ComposerBar (560 × 44 pt, y: 28)
-        let composer = roundedView(NSRect(x: 0, y: 28, width: 560, height: 44), radius: 0,
+        // Bottom Single-Line Composer Bar
+        let composer = roundedView(NSRect(x: 0, y: 28, width: width, height: 44), radius: 0,
             color: .windowBackgroundColor.withAppearanceAlpha(0.92))
         composer.identifier = NSUserInterfaceItemIdentifier("directory_composer")
         composer.isHidden = true
-        let divider=roundedView(NSRect(x:0,y:43,width:560,height:1),radius:0,color:.labelColor.withAppearanceAlpha(0.12))
+        let divider=roundedView(NSRect(x:0,y:43,width:width,height:1),radius:0,color:.labelColor.withAppearanceAlpha(0.12))
         divider.identifier=NSUserInterfaceItemIdentifier("composer_divider"); composer.addSubview(divider)
 
         let targetPill = roundedView(NSRect(x:12,y:10,width:120,height:24),radius:6,color:.labelColor.withAppearanceAlpha(0.08),border:.labelColor.withAppearanceAlpha(0.14))
@@ -333,7 +361,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         cancelComposerBtn.pressed = { [weak self] in self?.closeComposer() }
         composer.addSubview(cancelComposerBtn)
 
-        let composerError = textLabel("", NSRect(x: 16, y: 44, width: 528, height: 15), size: 10.5, color: CitoPalette.dangerText)
+        let composerError = textLabel("", NSRect(x: 16, y: 44, width: width - 32, height: 15), size: 10.5, color: CitoPalette.dangerText)
         composerError.identifier = NSUserInterfaceItemIdentifier("composer_error")
         composerError.lineBreakMode = .byTruncatingMiddle
         composer.addSubview(composerError)
@@ -341,16 +369,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryComposerBar = composer
         root.addSubview(composer)
 
-        // Footer Shortcut Bar (560 × 28 pt, y: 0)
-        let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 28))
+        // Footer Shortcut Bar
+        let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 28))
         footerBar.identifier = NSUserInterfaceItemIdentifier("directory_footer")
-        footerBar.addSubview(roundedView(NSRect(x: 0, y: 27, width: 560, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
+        footerBar.addSubview(roundedView(NSRect(x: 0, y: 27, width: width, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
         let shortcuts = textLabel("↵ Copy Address    ⎋ Close", NSRect(x: 16, y: 6, width: 260, height: 16), size: 11, color: CitoPalette.secondaryText)
         shortcuts.identifier = NSUserInterfaceItemIdentifier("directory_shortcuts")
         directoryShortcutsLabel = shortcuts
         footerBar.addSubview(shortcuts)
         updateDirectoryShortcuts()
-        let summary = textLabel("0 of 0 online", NSRect(x: 320, y: 6, width: 224, height: 16), size: 11, color: CitoPalette.secondaryText)
+        let summary = textLabel("", NSRect(x: 0, y: 6, width: 250, height: 16), size: 11, color: CitoPalette.secondaryText)
         summary.alignment = .right
         summary.identifier = NSUserInterfaceItemIdentifier("directory_summary")
         footerBar.addSubview(summary)
@@ -382,9 +410,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private static let directoryHubPillMaximumWidth: CGFloat = 106
 
     private func directoryPill(_ title: String, id: String, font: NSFont, geometry: PillTrackGeometry,
-                               action: @escaping () -> Void) -> MenuControl {
-        let width = MenuControl.intrinsicWidth(title, font: font)
-        let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: geometry.pillHeight), radius: geometry.pillRadius)
+                               paddingX: CGFloat = 11, action: @escaping () -> Void) -> MenuControl {
+        let width = MenuControl.intrinsicWidth(title, font: font, paddingX: paddingX)
+        let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: geometry.pillHeight), radius: geometry.pillRadius, paddingX: paddingX)
         pill.identifier = NSUserInterfaceItemIdentifier(id)
         pill.label.font = font
         pill.layoutContents()
@@ -394,7 +422,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private func directoryFacetPill(_ title: String, id: String, action: @escaping () -> Void) -> MenuControl {
         let pill = directoryPill(title, id: id, font: .systemFont(ofSize: 11, weight: .medium),
-                                 geometry: Self.directoryFacetGeometry, action: action)
+                                 geometry: Self.directoryFacetGeometry, paddingX: 8, action: action)
+        pill.toolTip = title
         directoryFacetControls[id] = pill
         return pill
     }
@@ -550,8 +579,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let signature = harnesses.filter { $0.id != "human" && ($0.kind == nil || $0.kind == "agent" || $0.kind == "agent-harness") }
             .sorted { ($0.order, $0.id) < ($1.order, $1.id) }
             .map { (id: $0.id, display_name: $0.display_name) }
-        if directoryHarnessFilter != "all" && !signature.contains(where: { $0.id == directoryHarnessFilter }) {
-            directoryHarnessFilter = "all"
+        if case .plugin(let id) = directoryHarnessFilter, !signature.contains(where: { $0.id == id }) {
+            directoryHarnessFilter = .all
             if directoryVisible { queryDirectory() }
         }
         if let lastDirectoryFacetSignature, signature.elementsEqual(lastDirectoryFacetSignature, by: ==) {
@@ -566,23 +595,22 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             directoryFacetControls.removeValue(forKey: key)
         }
 
-        let apps = [(id: "all", display_name: "All Apps")] + signature.map { app in
-            (id: app.id, display_name: app.display_name.replacingOccurrences(of: " (Experimental)", with: ""))
-        }
-        let pills = apps.map { app in
-            directoryFacetPill(app.display_name, id: "dir_harness:\(app.id)") { [weak self] in
+        let choices: [(DirectoryHarnessSelection, String)] = [(.all, "All"), (.human, "People")]
+            + signature.map { (.plugin($0.id), $0.display_name) }
+        let pills = choices.map { selection, title in
+            directoryFacetPill(title, id: selection.controlID) { [weak self] in
                 guard let self else { return }
-                self.directoryHarnessFilter = app.id
+                self.directoryHarnessFilter = selection
                 self.updateDirectoryFacetStyles()
                 self.updateDirectoryEmptyState()
                 self.queryDirectory()
             }
         }
-        let x = separator.frame.maxX + 6
-        let selected = directoryFacetControls["dir_harness:\(directoryHarnessFilter)"]
-        if pills.count == 1 { selected?.style = .prominent }
-        let hubAllowance = enabledDirectoryHubs.count > 1 ? Self.directoryHubPillMaximumWidth + 6 : 0
-        _ = SegmentedPillStrip.mount(in: facetBar, frame: NSRect(x: x, y: 0, width: max(0, facetBar.bounds.width - 16 - x - hubAllowance), height: facetBar.bounds.height),
+        let compact = facetBar.bounds.width < Self.directoryWidth
+        let x = compact ? 16 : separator.frame.maxX + 6
+        let selected = directoryFacetControls[directoryHarnessFilter.controlID]
+        let hubAllowance = !compact && enabledDirectoryHubs.count > 1 ? Self.directoryHubPillMaximumWidth + 6 : 0
+        _ = SegmentedPillStrip.mount(in: facetBar, frame: NSRect(x: x, y: 0, width: max(0, facetBar.bounds.width - 16 - x - hubAllowance), height: Self.facetRowHeight),
                                  id: "directory_harness_scroll", geometry: Self.directoryFacetGeometry, pills: pills, selected: selected, handoff: handoff)
         updateDirectoryFacetStyles()
     }
@@ -612,17 +640,28 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryFacetControls["activity_mark_all_read"]?.isEnabled = canReadAllActivity
         directoryFacetControls["activity_clear"]?.isEnabled = count > 0
         let isActivity = directoryMode == "activity"
-        directoryFacetBar?.subviews.first { $0.identifier?.rawValue == "directory_facet_separator" }?.isHidden = isActivity
+        guard let bar = directoryFacetBar else { return }
+        let compact = bar.bounds.width < Self.directoryWidth
+        // A compact panel gives harnesses their own row without narrowing the pills.
+        let scopeOffset: CGFloat = compact && !isActivity ? Self.facetRowHeight : 0
+        let barHeight = Self.facetRowHeight + scopeOffset
+        if compact, bar.frame.height != barHeight, let search = directorySearchField?.superview {
+            bar.frame = NSRect(x: bar.frame.minX, y: search.frame.minY - barHeight,
+                               width: bar.frame.width, height: barHeight)
+        }
+        bar.subviews.first { $0.identifier?.rawValue == "directory_facet_separator" }?.isHidden = isActivity || compact
         for (trackID, selectionID, hidden) in [
             ("directory_scope_track", "dir_scope:\(directoryScopeFilter)", isActivity),
-            ("directory_harness_scroll", "dir_harness:\(directoryHarnessFilter)", isActivity),
+            ("directory_harness_scroll", directoryHarnessFilter.controlID, isActivity),
             ("activity_filter_track", "act_filter:\(activityFilter)", !isActivity || activityClearConfirm)
         ] {
-            let strip = directoryFacetBar?.subviews.first { $0.identifier?.rawValue == trackID } as? SegmentedPillStrip
+            let strip = bar.subviews.first { $0.identifier?.rawValue == trackID } as? SegmentedPillStrip
             strip?.isHidden = hidden
+            if compact && trackID == "directory_scope_track" {
+                strip?.frame.origin.y = (Self.facetRowHeight - Self.directoryFacetGeometry.trackHeight) / 2 + scopeOffset
+            }
             if let selected = directoryFacetControls[selectionID] { strip?.select(selected) }
         }
-        guard let bar = directoryFacetBar else { return }
         if let hub = directoryFacetControls["dir_hub_filter"], let markRead = directoryFacetControls["activity_mark_all_read"], let clear = directoryFacetControls["activity_clear"] {
             let hubs = enabledDirectoryHubs
             hub.isHidden = hubs.count <= 1 || activityClearConfirm
@@ -645,7 +684,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             }
             markRead.isHidden = !isActivity || activityClearConfirm
             clear.isHidden = markRead.isHidden
-            layoutBar(in: bar, insetRight: 16, y: 5, height: 22, spacing: 4, trailing: [hub, markRead, clear])
+            layoutBar(in: bar, insetRight: 16, y: 5 + scopeOffset, height: 22, spacing: 4, trailing: [hub, markRead, clear])
         }
         if isActivity, let table = directoryTableView {
             let visible = table.rows(in: table.visibleRect)
@@ -685,7 +724,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         root.subviews.filter{$0.identifier?.rawValue=="directory_empty_state"}.forEach{$0.removeFromSuperview()}
         let empty=directoryMode=="directory" ? directoryFilteredPeers.isEmpty : activityFilteredItems.isEmpty
         directoryScrollView?.isHidden = empty
-        let box=NSView(frame:NSRect(x:20,y:110,width:520,height:140))
+        let box=NSView(frame:NSRect(x:root.bounds.midX - 260,y:110,width:520,height:140))
         box.identifier=NSUserInterfaceItemIdentifier("directory_empty_state")
         box.isHidden = !empty
         root.addSubview(box)
@@ -703,12 +742,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let title:String, subtitle:String, id:String, label:String
         let action:()->Void
         if directoryMode=="directory" {
-            if !directoryQuery.isEmpty || directoryScopeFilter != "all" || directoryHarnessFilter != "all" {
+            if !directoryQuery.isEmpty || directoryScopeFilter != "all" || directoryHarnessFilter != .all {
                 title="No matching sessions or people"; subtitle="No active listeners match your current search or filter."
                 id="directory_reset_filters"; label="Reset Filters"
                 action={ [weak self] in
                     guard let self=self else{return}
-                    self.directoryQuery=""; self.directoryScopeFilter="all"; self.directoryHarnessFilter="all"
+                    self.directoryQuery=""; self.directoryScopeFilter="all"; self.directoryHarnessFilter = .all
                     self.directorySearchField?.stringValue=""; self.rebuildDirectoryFacetBar()
                     self.updateDirectoryEmptyState()
                     self.queryDirectory()
@@ -819,7 +858,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let selectionChanged = selected?.hub != current?.hub || selected?.signal_id != current?.signal_id
         directoryDirty = false
         updateDirectoryEmptyState()
-        let count = serverActivityHub == directoryHub ? (activityTotal ?? activityFilteredItems.count) : 0
+        let shown = activityFilteredItems.count
+        let count = serverActivityHub == directoryHub ? max(shown, activityTotal ?? shown) : 0
         let unread = serverActivityHub == directoryHub ? activityUnreadCount : 0
         directorySummaryLabel?.stringValue = "\(count) message\(count == 1 ? "" : "s") · \(unread) unread"
         let returning = mountedDirectoryMode != directoryMode && viewport.offset != nil
@@ -830,9 +870,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func refreshDirectoryViews() {
-        updateDirectoryWarnings()
         updateDirectoryModePills()
         rebuildDirectoryFacetBar()
+        updateDirectoryWarnings()
         if directoryMode == "activity" { renderActivityRows() }
         else { renderDirectoryRows() }
     }
@@ -887,7 +927,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryEmptyState()
         let matched = serverDirectoryHub == directoryHub ? directoryMatchedCount : 0
         let online = serverDirectoryHub == directoryHub ? scopedDirectoryOnlineCount : 0
-        directorySummaryLabel?.stringValue = "\(matched) of \(online) online"
+        directorySummaryLabel?.stringValue = "\(directoryFilteredPeers.count) shown · \(matched) matched · \(online) online"
         let returning = mountedDirectoryMode != directoryMode && viewport.offset != nil
         updateTableRows(from: previous, to: directoryFilteredPeers, id: { $0.scoped_id },
             revealSelection: !returning && selectionChanged, offset: viewport.offset,
@@ -972,7 +1012,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func copyPeer(_ peer: RemotePeer, control: MenuControl?) {
-        copyText(peer.display_address, control: control, key: peer.copyFeedbackKey)
+        copyText(peer.directoryCopyAddress, control: control, key: peer.copyFeedbackKey)
     }
 
     func copyActivity(_ item: ActivityItem, control: MenuControl) {

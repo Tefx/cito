@@ -256,6 +256,36 @@ fn malformed_activity_selectors_cannot_clear_or_ack_the_unfiltered_history() -> 
 }
 
 #[test]
+fn bulk_clear_rejects_older_rows_that_enter_the_confirmed_search() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.seed("older", 1)?;
+    f.seed("selected", 2)?;
+    f.state.db.execute(
+        "UPDATE local_signals SET message='Review ready' WHERE signal_id='selected'",
+        &[],
+    )?;
+    let confirmed = f.state.query_activity("all", "local", "review")?;
+    assert_eq!(confirmed.total, 1);
+    assert_eq!(confirmed.rows[0]["signal_id"], "selected");
+    f.state.set_custom_title("agent", "s", "Review desk")?;
+    let clear = json!({"bulk":true,"hub":"local","filter":"all","query":"review","activity_snapshot":confirmed.snapshot});
+    assert_eq!(
+        f.state
+            .clear_activity_history(&clear, "all", "host")
+            .unwrap_err(),
+        "STALE_GENERATION: Activity selection has changed"
+    );
+    assert_eq!(f.state.activity_counts()?, (2, 2));
+    let refreshed = f.state.query_activity("all", "local", " Review ")?;
+    assert_eq!(refreshed.total, 2);
+    let mut clear = clear;
+    clear["activity_snapshot"] = json!(refreshed.snapshot);
+    f.state.clear_activity_history(&clear, "all", "host")?;
+    assert_eq!(f.state.activity_counts()?, (0, 0));
+    Ok(())
+}
+
+#[test]
 fn hub_clock_remaining_lifetime_survives_client_skew_at_admission() -> Result<(), String> {
     for skew in [-1_860_000i64, 1_860_000] {
         let f = Fixture::new()?;
@@ -707,15 +737,18 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
         false,
     )?;
     let batch = f.claim_wake_batch()?;
-    let snapshot = f.state.query_activity("all", "local", "")?.snapshot;
+    let query = "work:missing";
+    let snapshot = f.state.query_activity("all", "local", query)?.snapshot;
     f.state.clear_activity_history(
-        &json!({"hub":"local","query":"work:missing","bulk":true,"activity_snapshot":snapshot}),
+        &json!({"hub":"local","query":query,"bulk":true,"activity_snapshot":snapshot}),
         "all",
         "host",
     )?;
     assert_eq!(f.state.activity_counts()?, (1, 1));
+    let query = "local:alice-smith/fixture#abcd";
+    let snapshot = f.state.query_activity("all", "local", query)?.snapshot;
     f.state.clear_activity_history(
-        &json!({"hub":"local","query":"local:alice-smith/fixture#abcd","bulk":true,"activity_snapshot":snapshot}),
+        &json!({"hub":"local","query":query,"bulk":true,"activity_snapshot":snapshot}),
         "all",
         "host",
     )?;

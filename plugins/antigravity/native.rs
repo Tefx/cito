@@ -375,8 +375,7 @@ fn plugin_symlink(paths: [&Path; 3]) -> Result<Option<&Path>> {
 }
 
 fn owns_mcp_entry(entry: &Value, command: &str) -> bool {
-    raw_str_at(entry, "command")
-        .is_some_and(|cmd| cmd == command || cmd == "cito-mcp" || cmd.ends_with("/cito-mcp"))
+    raw_str_at(entry, "command").is_some_and(|cmd| cmd == command || is_cito_mcp_command(cmd, true))
 }
 
 fn inspect_setup(req: &Value, hub: Option<&Hub>) -> Result<Value> {
@@ -592,14 +591,13 @@ fn integer(value: &Value) -> Option<i64> {
 
 fn timestamp(raw: &Value) -> Option<u64> {
     if let Some(n) = raw.as_u64().or_else(|| raw.as_str()?.parse().ok()) {
-        return if n < 100_000_000_000 {
-            n.checked_mul(1000)
-        } else {
-            Some(n)
-        };
+        return Some(normalize_epoch_ms(n));
     }
     if let Some(seconds) = raw.get("seconds").and_then(integer) {
-        return u64::try_from(seconds).ok()?.checked_mul(1000)?.checked_add(
+        let millis = u64::try_from(seconds)
+            .ok()?
+            .checked_mul(MILLIS_PER_SECOND)?;
+        return millis.checked_add(
             raw["nanos"]
                 .as_u64()
                 .filter(|n| *n < 1_000_000_000)
@@ -607,78 +605,26 @@ fn timestamp(raw: &Value) -> Option<u64> {
                 / 1_000_000,
         );
     }
-    rfc3339_ms(raw.as_str()?)
-}
-
-fn rfc3339_ms(raw: &str) -> Option<u64> {
-    let number = |start, end| raw.get(start..end)?.parse::<i64>().ok();
-    let year = number(0, 4)?;
-    let month = number(5, 7)?;
-    let day = number(8, 10)?;
-    let hour = number(11, 13)?;
-    let minute = number(14, 16)?;
-    let second = number(17, 19)?;
-    let leap = |year| year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let months = [
-        31,
-        28 + i64::from(leap(year)),
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let index = usize::try_from(month - 1).ok()?;
-    if raw.get(4..5) != Some("-")
-        || raw.get(7..8) != Some("-")
-        || !matches!(raw.get(10..11), Some("T" | " "))
-        || raw.get(13..14) != Some(":")
-        || raw.get(16..17) != Some(":")
-        || !(1..=*months.get(index)?).contains(&day)
-        || !(0..24).contains(&hour)
-        || !(0..60).contains(&minute)
-        || !(0..60).contains(&second)
-    {
-        return None;
-    }
-    let mut rest = raw.get(19..)?;
-    let mut frac = 0;
-    if let Some(digits) = rest.strip_prefix('.') {
-        let n = digits.bytes().take_while(u8::is_ascii_digit).count();
-        if n == 0 {
+    let raw = raw.as_str()?;
+    parse_rfc3339_ms(raw).or_else(|| {
+        // Legacy SQLite values may use a space separator and omit the UTC zone.
+        let tail = raw.get(19..)?;
+        let implicit_utc = tail.is_empty()
+            || tail
+                .strip_prefix('.')
+                .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit()));
+        if raw.get(10..11) != Some(" ") && !implicit_utc {
             return None;
         }
-        let width = n.min(3);
-        frac = digits[..width].parse::<i64>().ok()? * [100, 10, 1][width - 1];
-        rest = &digits[n..];
-    }
-    let offset = match rest {
-        "Z" | "" => 0,
-        offset if offset.len() == 6 && offset.get(3..4) == Some(":") => {
-            let sign = match offset.get(..1)? {
-                "+" => 1,
-                "-" => -1,
-                _ => return None,
-            };
-            let h: i64 = offset.get(1..3)?.parse().ok()?;
-            let m: i64 = offset.get(4..6)?.parse().ok()?;
-            if !(0..24).contains(&h) || !(0..60).contains(&m) {
-                return None;
-            }
-            sign * (h * 3600 + m * 60)
+        let mut normalized = raw.to_owned();
+        if raw.get(10..11) == Some(" ") {
+            normalized.replace_range(10..11, "T");
         }
-        _ => return None,
-    };
-    let days_before_year = |y: i64| 365 * (y - 1) + (y - 1) / 4 - (y - 1) / 100 + (y - 1) / 400;
-    let days =
-        days_before_year(year) - days_before_year(1970) + months[..index].iter().sum::<i64>() + day
-            - 1;
-    u64::try_from((days * 86400 + hour * 3600 + minute * 60 + second - offset) * 1000 + frac).ok()
+        if implicit_utc {
+            normalized.push('Z');
+        }
+        parse_rfc3339_ms(&normalized)
+    })
 }
 
 #[derive(Default)]
@@ -1375,6 +1321,7 @@ mod tests {
         for (value, expected) in [
             (json!("2024-01-01T05:30:00.123456+05:30"), base + 123),
             (json!("2023-12-31 21:00:00.123-03:00"), base + 123),
+            (json!("2024-01-01 00:00:00.123"), base + 123),
             (
                 json!({"seconds":"1704067200","nanos":123_456_789}),
                 base + 123,
@@ -1390,7 +1337,7 @@ mod tests {
             "2024-01-01T00:00:00Zx",
             "2024-01-01T00:00:00.",
         ] {
-            assert_eq!(rfc3339_ms(invalid), None, "{invalid}");
+            assert_eq!(timestamp(&json!(invalid)), None, "{invalid}");
         }
     }
 

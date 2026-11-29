@@ -1,9 +1,9 @@
-use cito_native::{daemon, extract_jsonrpc_from_http_body, hub, plugins, setup};
+use cito_native::{core::cli, daemon, extract_jsonrpc_from_http_body, hub, plugins, setup};
 
 use plugins::{ensure_daemon, http_post_mcp, load_native_config, CITO_VERSION};
 use serde_json::{json, Value};
 use std::env;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -440,6 +440,31 @@ fn run_mcp_stdio() -> Result<(), String> {
     drop(sidecars);
     failure.try_recv().map_or(Ok(()), Err)
 }
+fn requested_usage(
+    argv0: &str,
+    args: &[String],
+    stdin_is_terminal: bool,
+) -> Result<Option<&'static str>, String> {
+    let is_help_flag = |arg: &String| matches!(arg.as_str(), "--help" | "-h");
+    let command = match args.split_first() {
+        None if stdin_is_terminal && !matches!(argv0, "Cito" | "cito-mcp") => {
+            return Ok(Some(cli::USAGE))
+        }
+        Some((arg, _)) if is_help_flag(arg) => return Ok(Some(cli::USAGE)),
+        Some((arg, rest)) if arg == "help" => match rest {
+            [] => return Ok(Some(cli::USAGE)),
+            [flag] if is_help_flag(flag) => return Ok(Some(cli::USAGE)),
+            [command] => command,
+            _ => return Err("Usage: cito help [command]".into()),
+        },
+        Some((command, rest)) if rest == ["help"] || rest.iter().any(is_help_flag) => command,
+        _ => return Ok(None),
+    };
+    cli::command_usage(command).map(Some).ok_or_else(|| {
+        format!("Unknown command '{command}'. Run cito help for available commands.")
+    })
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let argv0 = args
@@ -447,6 +472,14 @@ fn main() {
         .and_then(|s| Path::new(s).file_name())
         .and_then(|s| s.to_str())
         .unwrap_or("");
+    match requested_usage(argv0, &args[1..], std::io::stdin().is_terminal()) {
+        Ok(Some(usage)) => {
+            println!("{usage}");
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => plugins::exit_cli_error("cito", &error),
+    }
     match args.get(1).map(String::as_str) {
         Some("--version" | "-v") => println!("cito v{CITO_VERSION}"),
         Some("setup") => setup::run_setup_cli(&args[2..]),
@@ -472,6 +505,45 @@ fn main() {
         }
         Some(other) => {
             plugins::exit_cli_error("cito-native", &format!("unknown subcommand '{other}'"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn bare_cli_only_requests_usage_for_terminal_input() {
+        for launcher in ["cito", "cito-native", "cito-native-darwin-arm64"] {
+            assert_eq!(
+                requested_usage(launcher, &[], true).unwrap(),
+                Some(cli::USAGE)
+            );
+            assert_eq!(requested_usage(launcher, &[], false).unwrap(), None);
+        }
+        for launcher in ["cito-mcp", "Cito"] {
+            for terminal in [false, true] {
+                assert_eq!(requested_usage(launcher, &[], terminal).unwrap(), None);
+            }
+        }
+        assert_eq!(
+            requested_usage("cito", &["mcp-stdio".into()], true).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn help_does_not_consume_option_values_or_multiword_arguments() {
+        for args in [
+            ["send", "--message", "help"],
+            ["send", "--message=--help", "--to=alice"],
+            ["find", "help", "wanted"],
+        ] {
+            assert_eq!(
+                requested_usage("cito", &args.map(str::to_owned), true).unwrap(),
+                None
+            );
         }
     }
 }

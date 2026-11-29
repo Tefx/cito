@@ -873,10 +873,13 @@ impl HubClient {
         self.event_wait.1.notify_all();
     }
     fn observation_recent(&self, now: Instant) -> bool {
-        self.local.is_some()
-            || self.directory_observed_at.lock().is_ok_and(|at| {
-                at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60))
+        self.directory_observed_at.lock().is_ok_and(|at| {
+            // A local Hub is reachable immediately, but absence is not evidence
+            // until a complete directory snapshot has been observed.
+            at.is_some_and(|at| {
+                self.local.is_some() || now.duration_since(at) < Duration::from_secs(60)
             })
+        })
     }
     pub(super) fn human_observation_current(&self) -> bool {
         self.auth_valid()

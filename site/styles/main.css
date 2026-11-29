@@ -33,13 +33,13 @@ img {
   display: block;
 }
 
-code, pre {
+code, pre, kbd {
   font-family: var(--font-mono);
 }
 
 .docs-content p, .docs-content li { overflow-wrap: break-word; }
 .step-tab, .text-link,
-.nav-cta, .secondary-button, .eyebrow, .moment-index, .harness-tag,
+.nav-cta, .secondary-button,
 .copy-command-pill .copy-badge { white-space: nowrap; flex-shrink: 0; }
 .step-num { flex-shrink: 0; }
 .docs-content a.text-link code { color: var(--accent-primary); }
@@ -152,18 +152,61 @@ code, pre {
 
 /* Section 1: Hero */
 .hero-section {
-  padding-top: var(--space-2xl);
-  padding-bottom: var(--space-3xl);
-  text-align: center;
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr);
+  grid-template-areas: "copy stage" "install stage";
+  align-items: center;
+  gap: 1.25rem clamp(1.5rem, 4vw, 3.5rem);
+  padding-block: clamp(2rem, 5vw, 4.5rem);
 }
 
-.hero-copy {
-  max-width: 46rem;
-  margin: 0 auto var(--space-xl);
+.hero-copy { grid-area: copy; align-self: end; }
+.hero-install { grid-area: install; align-self: start; }
+.hero-install .install-actions { justify-content: flex-start; }
+
+.hero-stage {
+  grid-area: stage;
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: clamp(0.75rem, 1.6vw, 1.25rem);
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-lg);
+  background: radial-gradient(circle, var(--border-strong) 1px, transparent 1px) var(--bg-elevated) 0 0 / 16px 16px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+}
+
+.hero-stage img {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.hero-stage-label, .hero-stage figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
+.hero-stage-label span:first-child { color: var(--accent-primary); font-weight: 650; }
+
+.hero-stage kbd, .moment-card kbd {
+  display: inline-block;
+  padding: 0.05em 0.45em;
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--accent-primary);
+  white-space: nowrap;
 }
 
 .hero-title {
-  font-size: clamp(2.4rem, 4.8vw, 3.85rem);
+  font-size: clamp(2.4rem, 4.5vw, 3.35rem);
+  text-wrap: balance;
   font-weight: 660;
   letter-spacing: -0.032em;
   line-height: 1.1;
@@ -174,8 +217,7 @@ code, pre {
 .hero-lead {
   font-size: clamp(1.08rem, 1.6vw, 1.25rem);
   color: var(--text-secondary);
-  line-height: 1.68;
-  margin-bottom: var(--space-lg);
+  line-height: 1.6;
 }
 
 .install-actions {
@@ -254,7 +296,7 @@ code, pre {
 
 .moment-card {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
   gap: var(--space-lg);
   align-items: center;
   padding: var(--space-lg);
@@ -413,7 +455,7 @@ code, pre {
   justify-content: center;
   background-color: #090B0F;
   background-image:
-    radial-gradient(circle at 50% 35%, rgba(56, 189, 248, 0.08), transparent 70%),
+    radial-gradient(circle at 50% 35%, var(--accent-primary-soft), transparent 70%),
     radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
   background-size: 100% 100%, 20px 20px;
 }
@@ -508,12 +550,12 @@ code, pre {
 /* Section 3: Built for Your Favorite Harnesses */
 .harness-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.5rem), 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1.25rem;
 }
 
 .harness-card {
-  padding: 1.6rem;
+  padding: clamp(1rem, 2vw, 1.6rem);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
@@ -525,6 +567,13 @@ code, pre {
 
 .harness-card:hover {
   border-color: var(--border-strong);
+}
+
+.harness-card .text-link { white-space: normal; }
+
+.harness-card.channel-callout {
+  margin-top: 1.25rem;
+  border-inline-start: 3px solid var(--accent-primary);
 }
 
 .harness-tag {
@@ -641,6 +690,8 @@ code, pre {
   gap: var(--space-xl);
   align-items: start;
 }
+
+.toc-mobile { display: none; }
 
 .docs-sidebar {
   position: sticky;
@@ -785,15 +836,28 @@ code, pre {
   color: var(--text-secondary);
 }
 
+@media (max-width: 56rem) {
+  .hero-section, .moment-card { grid-template-columns: minmax(0, 1fr); }
+  .hero-section { grid-template-areas: "copy" "stage" "install"; }
+  .hero-copy, .hero-stage, .hero-install, .moment-stage-shell { width: 100%; max-width: 38rem; margin-inline: auto; }
+  .harness-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 640px) {
   #main-content, .docs-content [id] { scroll-margin-top: 12rem; }
   .nav-inner { flex-wrap: wrap; gap: 0.5rem; padding: 0.75rem 1rem; }
   .nav-links { width: 100%; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.85rem; }
   .nav-links a { min-height: 2.75rem; display: inline-flex; align-items: center; }
   .section { padding: 3rem 1rem; }
-  .moment-card { padding: 1.25rem; }
+  .hero-section { padding-block: 1.75rem; }
+  .hero-title { font-size: clamp(1.95rem, 6.5vw, 2.4rem); margin-bottom: var(--space-sm); }
+  .moment-card { padding: 1rem; }
+  .step-tab { white-space: normal; max-width: 100%; text-align: left; }
+  .harness-grid { grid-template-columns: minmax(0, 1fr); }
   .copy-command-pill { flex-wrap: wrap; justify-content: center; width: 100%; }
   .copy-command-pill code { font-size: 0.78rem; }
+  .secondary-button { max-width: 100%; white-space: normal; }
+  .cta-banner { padding-inline: 1rem; }
   .screenshot-stage-viewport,
   .docs-figure-stage { padding: 0.85rem; }
   .screenshot-stage-viewport { padding: calc(0.85rem * 460 / 560) 0.85rem; }
@@ -810,12 +874,32 @@ code, pre {
 
 @media (max-width: 52rem) {
   .docs-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: var(--space-md);
+    gap: var(--space-md);
   }
   .docs-sidebar {
     position: static;
-    border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
-    padding-bottom: 1rem;
+    padding: 0;
+    border: 0;
   }
+  .docs-sidebar > .docs-nav-group { display: none; }
+  .toc-mobile {
+    display: block;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+  }
+  .toc-mobile summary {
+    padding: 0.65rem 1rem;
+    min-height: 2.75rem;
+    color: var(--accent-primary);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .toc-mobile .docs-nav-group {
+    padding: 0.35rem 0.5rem 0.5rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .toc-mobile .docs-nav-link { display: block; padding-block: 0.65rem; }
 }

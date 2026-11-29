@@ -222,8 +222,10 @@ try {
  const found=renderTool('find',{matched_count:2,online_count:1,listeners:[{display_address:'alice/agent#review',listener_id:'opaque'},{display_address:'bob/agent#test'}]});
  assert.match(found,/2 listeners · 1 online[\s\S]*alice\/agent#review[\s\S]*bob\/agent#test/);
  assert.doesNotMatch(found,/opaque|display_address/);
- const status=renderTool('status',{registered:true,unread_count:2,display_address:'alice/agent#review',hubs:[{name:'work',status:'auth_required'},{name:'cloud',status:'disconnected'}]});
- assert.match(status,/Listening · 2 unread[\s\S]*alice\/agent#review[\s\S]*Warning: work: Sign in required[\s\S]*Warning: cloud: Disconnected/);
+ const retained=renderTool('find',{matched_count:3,online_count:0,listeners:[{hub:'work',display_address:'work:@alice'},{hub:'cloud',display_address:'cloud:bob/agent#test'}]});
+ assert.match(retained,/Showing 2 of 3 listeners · 0 online[\s\S]*work:@alice[\s\S]*cloud:bob\/agent#test/);
+ const status=renderTool('status',{registered:true,unread_count:2,display_address:'work:alice/agent#review',hubs:[{name:'work',status:'auth_required',is_default:true},{name:'cloud',status:'disconnected'}]});
+ assert.match(status,/Listening · 2 unread[\s\S]*work:alice\/agent#review[\s\S]*Warning: work: Sign in required[\s\S]*Warning: cloud: Disconnected/);
  assert.match(renderTool('status',{registered:true,display_address:null,listener_id:legacyAddress}),/alice-very-long-project-abcdefgh1234/);
  const inbox={signals:[{signal_id:'sig_1'}],warning:'Hub disconnected'};
  const renderedInbox=renderTool('inbox',inbox);

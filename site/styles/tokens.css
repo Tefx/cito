@@ -1,5 +1,7 @@
 :root {
-  /* Slate surfaces and accessible Cito Blue accents. */
+  color-scheme: dark;
+
+  /* Slate surfaces and a lighter cobalt for text and controls on dark backgrounds. */
   --bg-canvas: #0C0E12;
   --bg-elevated: #12151C;
   --bg-surface: #171B24;
@@ -8,13 +10,13 @@
 
   --border-subtle: rgba(255, 255, 255, 0.07);
   --border-strong: rgba(255, 255, 255, 0.14);
-  --border-accent: rgba(56, 189, 248, 0.45);
+  --border-accent: rgba(134, 172, 255, 0.45);
 
   --text-primary: #F3F4F6;
   --text-secondary: #9CA3AF;
 
-  --accent-primary: #38BDF8;
-  --accent-primary-soft: rgba(56, 189, 248, 0.14);
+  --accent-primary: #86ACFF;
+  --accent-primary-soft: rgba(134, 172, 255, 0.14);
 
   /* Typography */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
@@ -26,7 +28,6 @@
   --space-lg: 2.5rem;
   --space-xl: 4.5rem;
   --space-2xl: 7.5rem;
-  --space-3xl: 10rem;
 
   --radius-sm: 0.5rem;
   --radius-md: 0.75rem;

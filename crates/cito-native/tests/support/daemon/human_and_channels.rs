@@ -1492,7 +1492,9 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
         .is_empty());
     let directory = f.action_ok(json!({"op":"query_directory","mode":"activity","hub":""}));
     assert_eq!(directory["hub"], "");
-    let snapshot = directory["activity_snapshot"]
+    let local_directory =
+        f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"local","filter":"all"}));
+    let snapshot = local_directory["activity_snapshot"]
         .as_str()
         .expect("Activity snapshot");
     f.tool(
@@ -1504,6 +1506,12 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
         !f.rows("SELECT * FROM local_signals WHERE message='Arrived after confirmation opened'")
             .is_empty()
     });
+    let (status, result) = f.action(json!({"op":"clear_activity_history","bulk":true,"hub":"local","filter":"all","query":"","activity_snapshot":directory["activity_snapshot"]}));
+    assert_eq!(status, 400, "{result}");
+    assert_eq!(
+        result["error"],
+        "STALE_GENERATION: Activity selection has changed"
+    );
     f.action_ok(json!({"op":"clear_activity_history","bulk":true,"hub":"local","filter":"all","query":"","activity_snapshot":snapshot}));
     assert_eq!(
         f.rows("SELECT message FROM local_signals WHERE hub='local' AND activity_hidden=0"),

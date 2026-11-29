@@ -119,9 +119,7 @@ fn configured(doc: &DocumentMut, cmd: &str) -> bool {
                 && cito
                     .get("command")
                     .and_then(Item::as_str)
-                    .is_some_and(|entry| {
-                        entry == cmd || entry == "cito-mcp" || entry.ends_with("/cito-mcp")
-                    })
+                    .is_some_and(|entry| entry == cmd || is_cito_mcp_command(entry, true))
         })
 }
 fn setup(req: &Value) -> Result<Value> {
@@ -189,14 +187,7 @@ fn activity_at(row: &Value) -> Option<(u64, u64)> {
         .or_else(|| str_at(row, "updated_at"))?
         .parse::<u64>()
         .ok()?;
-    Some((
-        revision,
-        if revision < 100_000_000_000 {
-            revision.saturating_mul(1000)
-        } else {
-            revision
-        },
-    ))
+    Some((revision, normalize_epoch_ms(revision)))
 }
 fn effect_path(req: &Value, sid: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
@@ -427,8 +418,7 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                     if effect {
                         *consumed.entry(fingerprint()).or_default() += 1;
                         saw_effect = true;
-                    } else if let Some(at) =
-                        event["timestamp"].as_str().and_then(activity_timestamp)
+                    } else if let Some(at) = event["timestamp"].as_str().and_then(parse_rfc3339_ms)
                     {
                         latest = Some(latest.unwrap_or(0).max(at));
                     }
@@ -480,32 +470,6 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
         return Ok(json!({"revision":revision,"at_ms":recency,"kind":kind}));
     }
     Ok(json!({"revision":revision,"at_ms":recency,"kind":"unknown"}))
-}
-fn activity_timestamp(raw: &str) -> Option<u64> {
-    // SAFETY: libc::tm has valid zero-initialized fields before strptime fills them.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let input = std::ffi::CString::new(raw).ok()?;
-    // SAFETY: both C strings and tm remain live through strptime/timegm.
-    let rest = unsafe { libc::strptime(input.as_ptr(), c"%Y-%m-%dT%H:%M:%S".as_ptr(), &mut tm) };
-    if rest.is_null() {
-        return None;
-    }
-    let seconds = unsafe { libc::timegm(&mut tm) };
-    let fraction = raw
-        .get(19..)?
-        .strip_prefix('.')
-        .map(|s| {
-            s.chars()
-                .take_while(char::is_ascii_digit)
-                .take(3)
-                .collect::<String>()
-        })
-        .unwrap_or_default();
-    let ms = format!("{fraction:0<3}").parse::<u64>().ok()?;
-    u64::try_from(seconds)
-        .ok()?
-        .checked_mul(1000)?
-        .checked_add(ms)
 }
 fn row_for_id(req: &Value, id: &str) -> Result<Option<Value>> {
     let path = db(req);
@@ -577,13 +541,21 @@ fn try_rows(req: &Value) -> Result<Vec<Value>> {
     order.push("rowid DESC");
     let predicate = predicates.join(" AND ");
     let order = order.join(", ");
-    let retained = req["retained_session_ids"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>();
+    let mut params = Vec::new();
     let window = if req["op"] == "discover_sessions" {
+        let mut placeholders = |key: &str| {
+            let start = params.len();
+            params.extend(
+                req[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+            vec!["?"; params.len() - start].join(",")
+        };
+        let retained = placeholders("retained_session_ids");
+        let listening = placeholders("listening_session_ids");
         let recency = match (has("recency_at_ms"), has("updated_at")) {
             (true, true) => "COALESCE(recency_at_ms,updated_at,0)",
             (true, false) => "COALESCE(recency_at_ms,0)",
@@ -591,19 +563,15 @@ fn try_rows(req: &Value) -> Result<Vec<Value>> {
             (false, false) => "0",
         };
         let cutoff = now_ms().saturating_sub(req["recent_window_ms"].as_u64().unwrap_or(900_000));
-        let retained = vec!["?"; retained.len()].join(",");
         // One coherent snapshot covers display, recent enrollment and restoration.
-        format!(" AND (id IN ({retained}) OR rowid IN (SELECT rowid FROM threads WHERE {predicate} ORDER BY {order} LIMIT 8) OR CASE WHEN {recency}<100000000000 THEN {recency}*1000 ELSE {recency} END >= {cutoff})")
+        // Reserve the display slice for open threads that are not already listening.
+        format!(" AND (id IN ({retained}) OR rowid IN (SELECT rowid FROM threads WHERE {predicate} AND id NOT IN ({listening}) ORDER BY {order} LIMIT 8) OR CASE WHEN {recency}<{EPOCH_MILLIS_THRESHOLD} THEN {recency}*{MILLIS_PER_SECOND} ELSE {recency} END >= {cutoff})")
     } else {
         String::new()
     };
     connection.rows_params(
         &format!("SELECT {projection} FROM threads WHERE {predicate}{window} ORDER BY {order}"),
-        if req["op"] == "discover_sessions" {
-            &retained
-        } else {
-            &[]
-        },
+        &params,
     )
 }
 fn metadata_id(req: &Value) -> Result<Option<String>> {

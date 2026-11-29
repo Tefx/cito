@@ -187,6 +187,56 @@ fn u1_discovery_hides_unconfigured_apps_and_refreshes_setup_lifecycle() {
 }
 
 #[test]
+fn codex_discovery_keeps_old_open_threads_past_live_listeners() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let source =
+        cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
+    source
+        .execute(
+            "CREATE TABLE threads(id TEXT,cwd TEXT,archived INTEGER,recency_at_ms INTEGER)",
+            &[],
+        )
+        .unwrap();
+    let old = cito_native::plugins::now_ms() - 1_800_000;
+    let listening: Vec<_> = (0..8).map(|i| format!("listening-{i}")).collect();
+    let open: Vec<_> = (0..9).map(|i| format!("open-{i}")).collect();
+    let retained = "retained-past-both-slices";
+    for (i, id) in std::iter::once(retained)
+        .chain(open.iter().chain(&listening).map(String::as_str))
+        .enumerate()
+    {
+        source
+            .execute(
+                "INSERT INTO threads VALUES(?,'/repo',0,?)",
+                &[json!(id), json!(old + i as u64)],
+            )
+            .unwrap();
+    }
+    let app = f.dir.join("codex.mjs");
+    fs::write(&app, "console.log('ready'); setInterval(()=>{},1000);").unwrap();
+    let running = spawn_interactive(&f, "node", &[app.to_str().unwrap()], &[]);
+    wait(|| f.output(running, false).contains("ready"));
+    let mut retain = listening.clone();
+    retain.push(retained.into());
+    let receipt = f.plugin(CODEX, json!({"op":"discover_sessions","endpoint_pid":f.pid(running),"retained_session_ids":retain,"listening_session_ids":listening}));
+    let ids: Vec<_> = receipt["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["session_id"].as_str().unwrap())
+        .collect();
+    let expected: Vec<_> = listening
+        .iter()
+        .rev()
+        .chain(open[1..].iter().rev())
+        .map(String::as_str)
+        .chain(std::iter::once(retained))
+        .collect();
+    assert_eq!(ids, expected);
+}
+
+#[test]
 fn codex_reopen_restores_retained_sessions_outside_recent_and_menu_slices() {
     let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
@@ -1789,6 +1839,186 @@ fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
     assert_eq!(app["status"], "error", "{settings}");
     assert!(app["configured"].is_null());
     assert!(!app["detail"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn cli_help_precedes_config_and_state_access_for_every_command() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    fs::write(&f.config, "not valid JSON").unwrap();
+    let hub_dir = f.dir.join("unused-hub");
+    f.env
+        .insert("CITO_HUB_DATA_DIR".into(), hub_dir.display().to_string());
+    f.env.insert("CITO_HUB_PORT".into(), "0".into());
+    let commands = [
+        "status",
+        "listen",
+        "unlisten",
+        "rename",
+        "find",
+        "send",
+        "inbox",
+        "setup",
+        "hub",
+        "daemon",
+        "mcp-stdio",
+    ];
+    // A file in the parent position reliably blocks directory creation, even as root.
+    for state in [f.dir.join("unused-state"), f.config.join("unused-state")] {
+        f.env
+            .insert("CITO_STATE_DIR".into(), state.display().to_string());
+        let usage = |args: &[&str], prefix: &str| {
+            let (ok, out, err) = f.command(NATIVE, args, "");
+            assert!(
+                ok && err.is_empty() && out.starts_with(prefix),
+                "{args:?}: {out} {err}"
+            );
+            assert!(
+                !state.exists() && !hub_dir.exists(),
+                "{args:?} created state"
+            );
+            out
+        };
+        let top = usage(&["--help"], "Usage: cito <command>");
+        for flag in ["-h", "help"] {
+            assert_eq!(usage(&[flag], "Usage: cito <command>"), top);
+        }
+        for command in commands {
+            assert!(
+                top.lines()
+                    .any(|line| line.split_whitespace().next() == Some(command)),
+                "Missing {command} from top-level help"
+            );
+            let prefix = format!("Usage: cito {command}");
+            let expected = usage(&["help", command], &prefix);
+            for flag in ["--help", "-h", "help"] {
+                assert_eq!(usage(&[command, flag], &prefix), expected);
+            }
+        }
+        assert_eq!(fs::read_to_string(&f.config).unwrap(), "not valid JSON");
+    }
+}
+
+#[test]
+fn find_round_robins_hubs_and_ranks_visible_nodes_before_truncating() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let (_, primary) = a.hub();
+    let (_, secondary) = b.hub();
+    // Keep this a two-Hub ranking test: the implicit embedded Hub would add
+    // a third turn with another route for the automatically enrolled Human.
+    let f = Fixture::new(json!({"default_hub":"primary","hubs":{
+        "primary":{"url":format!("http://127.0.0.1:{primary}")},
+        "secondary":{"url":format!("http://127.0.0.1:{secondary}")},
+        "local":{"url":"local://","enabled":false}
+    }}));
+    let meta = f.provider("delivered");
+    let mut humans = Vec::new();
+    for user in ["alice", "bob"] {
+        let receipt: Value = ureq::post(&format!("http://127.0.0.1:{primary}/v1/rpc"))
+            .set("X-Cito-User", user)
+            .send_json(json!({"op":"human_device_attach","params":{
+                "channel_id":"test:human","host_id":"test","host_name":"Test device",
+                "binding_generation":1,"owner_token":"test"
+            }}))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        humans.push(
+            receipt["result"]["record"]["listener_id"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    // A canonical-ID-only sort would put the other Human and the retained Agent first.
+    assert!(humans[1] < humans[0]);
+    let now = cito_native::plugins::now_ms();
+    for (port, id, user, age) in [
+        (primary, "0000000000000000", "bob", 90_000),
+        (primary, "8000000000000000", "bob", 0),
+        (primary, "9000000000000000", "bob", 0),
+        (secondary, "9000000000000000", "bob", 0),
+        (secondary, "e000000000000000", "alice", 0),
+    ] {
+        let key = format!("c_{id}");
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":key,"data":{
+                "listener_id":key,"public_id":format!("{user}-{id}"),"principal_id":format!("none#{user}"),
+                "owner_user":user,"harness":"remote-editor","session_id":id,
+                "scope":"workspace","state":"ACTIVE","updated_at_ms":now-age,
+                "title":if age > 0 { "Reconnecting thread" } else { "Active thread" }
+            }}),
+        );
+    }
+    f.daemon(&[]);
+    let cli_find = |args: &[&str]| {
+        let (ok, out, err) = f.command(NATIVE, &[&["find"], args].concat(), "");
+        assert!(ok, "{out} {err}");
+        out
+    };
+    let first_page = cli_find(&["--limit=2"]);
+    assert_eq!(first_page, "Showing 2 of 6 listeners (5 online)\n  primary:@alice\n  secondary:bob/remote-editor#9000\n");
+    assert_eq!(cli_find(&["--limit=50"]), concat!(
+        "6 listeners (5 online)\n  primary:@alice\n  secondary:bob/remote-editor#9000\n  primary:@bob\n",
+        "  secondary:alice/remote-editor#e000\n  primary:bob/remote-editor#8000\n  primary:bob/remote-editor#0000\n"
+    ));
+    let page = f.tool("cito_find", json!({"limit":2}), json!({}));
+    assert_eq!(page["listeners"][1]["addresses"][0]["hub"], "secondary");
+    assert_eq!(page["listeners"][1]["addresses"][1]["hub"], "primary");
+    assert_eq!(
+        cli_find(&["--harness", "remote-editor", "--limit=1"]),
+        "Showing 1 of 4 listeners (3 online)\n  primary:bob/remote-editor#8000\n"
+    );
+    assert_eq!(
+        cli_find(&["Reconnecting thread"]),
+        "1 listeners (0 online)\n  primary:bob/remote-editor#0000\n"
+    );
+    let (ok, _, err) = f.command(
+        NATIVE,
+        &["find", "--harness=remote-editor", "--session=s", "--json"],
+        "",
+    );
+    assert!(
+        !ok && err.starts_with("INVALID_INPUT: cito find does not accept session selectors"),
+        "{err}"
+    );
+    for hub in ["primary", "secondary"] {
+        f.tool(
+            "cito_listen",
+            json!({"hub":hub,"about":"Peer review"}),
+            meta.clone(),
+        );
+        let status = f.tool("cito_status", json!({"hub":hub}), meta.clone());
+        assert_eq!(status["registered"], true);
+        assert!(
+            status["display_address"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{hub}:alice/fixture#")),
+            "{status}"
+        );
+    }
+    f.action_ok(json!({"op":"setup_set_default_hub","hub":"secondary"}));
+    let pasted = first_page.lines().nth(1).unwrap().trim();
+    for to in [pasted, "@alice"] {
+        assert_eq!(
+            f.tool(
+                "cito_send",
+                json!({"to":to,"message":"Peer review"}),
+                meta.clone()
+            )["ok"],
+            true
+        );
+    }
+    assert_eq!(
+        f.rows("SELECT hub FROM local_sent_idempotency ORDER BY hub"),
+        vec![json!({"hub":"primary"}), json!({"hub":"secondary"})]
+    );
 }
 
 #[test]

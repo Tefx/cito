@@ -74,6 +74,28 @@ func layoutBar(in container: NSView, insetLeft: CGFloat = CitoMetrics.cardInset,
     }
 }
 
+/// Fit a single action row before edge packing. Short actions keep their
+/// intrinsic widths; oversized actions share the remainder and retain full tooltips.
+func fitActionRow(_ controls: [MenuControl], width: CGFloat, spacing: CGFloat = CitoMetrics.gap) {
+    let visible = controls.filter { !$0.isHidden }.map { (control: $0, width: $0.reservedWidth) }
+        .sorted { $0.width < $1.width }
+    var remaining = max(0, width - CGFloat(max(0, visible.count - 1)) * spacing)
+    for (index, item) in visible.enumerated() {
+        let budget = remaining / CGFloat(visible.count - index)
+        let width = min(item.width, floor(budget))
+        if width < item.width {
+            item.control.maximumWidth = width
+            let title = item.control.label.stringValue
+            if let detail = item.control.toolTip, !detail.isEmpty, detail != title {
+                item.control.toolTip = title + " — " + detail
+            } else {
+                item.control.toolTip = title
+            }
+        }
+        remaining -= width
+    }
+}
+
 struct PillTrackGeometry {
     static let inset: CGFloat = 2
 
@@ -139,6 +161,8 @@ final class SegmentedPillStrip: NSScrollView {
     private(set) weak var selected: MenuControl?
     private var overlay: CALayer?
     private var motion: Motion?
+    private var overflowButtons: [MenuControl] = []
+    private let overflowThumb = CALayer()
     var isSliding: Bool { overlay != nil }
 
     private init(pills: [MenuControl], geometry: PillTrackGeometry) {
@@ -168,24 +192,17 @@ final class SegmentedPillStrip: NSScrollView {
         let strip = SegmentedPillStrip(pills: visible, geometry: geometry)
         placePillStrip(strip, in: container, frame: trackFrame, id: id, alignment: alignment,
                        spacing: spacing, trackRadius: geometry.trackRadius, pills: visible)
-        if visible.count > 1 {
-            for pill in visible {
-                let action = pill.pressed
-                pill.pressed = { [weak strip, weak pill] in
-                    if let pill { strip?.select(pill, userInitiated: true) }
-                    action?()
-                }
+        if visible.count > 1 { strip.installOverflowButtons(id: id) }
+        for pill in visible {
+            let action = pill.pressed
+            pill.pressed = { [weak strip, weak pill] in
+                if let pill { strip?.select(pill, userInitiated: true) }
+                action?()
+            }
+            if visible.count > 1 {
                 pill.segmentArrow = { [weak strip, weak pill] direction in
-                    guard let strip, let pill, let index = strip.pills.firstIndex(where: { $0 === pill }) else { return }
-                    let count = strip.pills.count
-                    for step in 1..<count {
-                        let next = strip.pills[(index + count + direction * step) % count]
-                        if next.isEnabled {
-                            next.window?.makeFirstResponder(next)
-                            next.performClick(nil)
-                            return
-                        }
-                    }
+                    guard let pill else { return }
+                    strip?.selectAdjacent(direction, from: pill)
                 }
             }
         }
@@ -224,18 +241,151 @@ final class SegmentedPillStrip: NSScrollView {
     }
 
     func select(_ pill: MenuControl, userInitiated: Bool = false) {
-        guard pills.contains(where: { $0 === pill }), selected !== pill else { return }
+        guard pills.contains(where: { $0 === pill }) else { return }
+        reveal(pill)
+        guard selected !== pill else { return }
         let previous = thumbRect
         finishSlide()
         selected = pill
         applySelection()
-        reveal(pill)
         if userInitiated, let previous {
             slide(Motion(from: previous, to: pill.frame, start: CACurrentMediaTime(), duration: CitoMetrics.segmentSlideDuration))
         }
     }
 
-    private func reveal(_ pill: MenuControl) {
+    @discardableResult
+    func selectAdjacent(_ direction: Int, from focused: MenuControl? = nil) -> Bool {
+        let count = pills.count
+        guard count > 0 else { return false }
+        let step = direction < 0 ? -1 : 1
+        let anchor = focused ?? selected
+        let index = pills.firstIndex { $0 === anchor }
+        let start = index ?? (step > 0 ? count - 1 : 0)
+        let limit = index == nil ? count : count - 1
+        for distance in 0..<limit {
+            let next = pills[(start + count + step * (distance + 1)) % count]
+            guard next.isEnabled else { continue }
+            if next.canBecomeKeyView { next.window?.makeFirstResponder(next) }
+            next.performClick(nil)
+            return true
+        }
+        return false
+    }
+
+    private func installOverflowButtons(id: String) {
+        overflowButtons = [-1, 1].map { direction in
+            let leading = direction < 0
+            let title = leading ? "Scroll to Previous Options" : "Scroll to More Options"
+            let button = MenuControl(title, frame: .zero, radius: 0)
+            button.label.isHidden = true
+            button.style = .subtleHeader
+            button.identifier = NSUserInterfaceItemIdentifier(id + (leading ? ":previous" : ":next"))
+            button.pressed = { [weak self] in self?.step(direction) }
+            addSubview(button, positioned: .above, relativeTo: nil)
+            return button
+        }
+        overflowThumb.zPosition = 1
+        overflowThumb.cornerRadius = 1
+        layer?.addSublayer(overflowThumb)
+        updateOverflowButtons()
+    }
+
+    override func tile() {
+        super.tile()
+        updateOverflowButtons()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateOverflowButtons()
+    }
+
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+        super.reflectScrolledClipView(clipView)
+        if clipView === contentView { updateOverflowButtons() }
+    }
+
+    private func updateOverflowButtons() {
+        guard overflowButtons.count == 2 else { return }
+        let viewport = documentVisibleRect
+        let documentWidth = documentView?.bounds.width ?? 0
+        let overflow = viewport.width > 0 && documentWidth > viewport.width + 0.5
+        let rail = bounds.insetBy(dx: geometry.trackRadius, dy: 0)
+        let half = max(0, floor(rail.width / 2))
+        let y = isFlipped ? bounds.maxY - CitoMetrics.segmentRailHitHeight : bounds.minY
+        for (index, button) in overflowButtons.enumerated() {
+            let hidden = !overflow || half == 0
+            let frame = NSRect(x: rail.minX + CGFloat(index) * half, y: y,
+                               width: half, height: CitoMetrics.segmentRailHitHeight)
+            let enabled = index == 0 ? viewport.minX > 0.5 : viewport.maxX < documentWidth - 0.5
+            if button.isHidden != hidden { button.isHidden = hidden }
+            if button.frame != frame { button.frame = frame }
+            if button.isEnabled != enabled { button.isEnabled = enabled }
+        }
+        // The rail lives below the label ink, so even a pill as wide as the
+        // viewport remains fully readable. Its thumb also tracks native pan.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        overflowThumb.isHidden = !overflow || half == 0
+        if !overflowThumb.isHidden {
+            let fraction = min(1, viewport.width / documentWidth)
+            let progress = max(0, min(1, viewport.minX / (documentWidth - viewport.width)))
+            let width = min(rail.width, max(CitoMetrics.segmentRailMinimumThumb, fraction * rail.width))
+            overflowThumb.frame = NSRect(x: rail.minX + progress * (rail.width - width),
+                                         y: isFlipped ? bounds.maxY - 2 : y, width: width, height: 2)
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                overflowThumb.backgroundColor = NSColor.secondaryLabelColor.cgColor
+            }
+        }
+        CATransaction.commit()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard !isHiddenOrHasHiddenAncestor, bounds.contains(local) else { return nil }
+        // Settings may replace the clip view after mounting. Keep the rail's
+        // hit targets above the document regardless of the clip's insertion order.
+        if let button = overflowButtons.first(where: { $0.isEnabled && $0.hitTest(local) != nil }) { return button }
+        return super.hitTest(point)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        // A conventional mouse wheel can browse the strip as well as a trackpad.
+        if event.scrollingDeltaX == 0, event.scrollingDeltaY != 0, overflowButtons.last?.isHidden == false {
+            if event.hasPreciseScrollingDeltas {
+                scrollHorizontally(to: contentView.bounds.minX - event.scrollingDeltaY)
+            } else {
+                step(event.scrollingDeltaY < 0 ? 1 : -1)
+            }
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+
+    private func step(_ direction: Int) {
+        guard let doc = documentView else { return }
+        let viewport = documentVisibleRect
+        let inset = PillTrackGeometry.inset
+        let target: CGFloat
+        if direction < 0 {
+            target = pills.last { $0.frame.minX - inset < viewport.minX - 0.5 }
+                .map { max(viewport.minX - viewport.width, $0.frame.minX - inset) } ?? doc.bounds.minX
+        } else {
+            target = pills.first { $0.frame.maxX + inset > viewport.maxX + 0.5 }
+                .map { min(viewport.maxX, $0.frame.maxX + inset - viewport.width) } ?? doc.bounds.maxX
+        }
+        scrollHorizontally(to: target)
+    }
+
+    private func scrollHorizontally(to x: CGFloat) {
+        let clip = contentView
+        var bounds = clip.bounds
+        bounds.origin.x = x
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        reflectScrolledClipView(clip)
+    }
+
+    fileprivate func reveal(_ pill: MenuControl) {
         guard let doc = documentView else { return }
         let target = pill.frame.insetBy(dx: -PillTrackGeometry.inset, dy: 0)
         doc.scrollToVisible(target)
@@ -394,38 +544,23 @@ func measureTextWidth(_ text: String, font: NSFont) -> CGFloat {
     return ceil((text as NSString).size(withAttributes: [.font: font]).width + 4)
 }
 
-private var pluginIconCache: [String: NSImage] = [:]
-func pluginIconImage(for id: String) -> NSImage? {
-    if let image = pluginIconCache[id] { return image }
-    let env = ProcessInfo.processInfo.environment
-    func rootURL(_ raw: String) -> URL? {
-        let path = raw.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !path.isEmpty else { return nil }
-        let home = env["HOME"] ?? NSHomeDirectory()
-        let expanded = path == "~" ? home : path.hasPrefix("~/") ? home + String(path.dropFirst()) : path
-        return URL(fileURLWithPath:expanded)
-    }
-    var roots = (env["CITO_PLUGIN_PATH"] ?? "").split(separator: ":").compactMap { rootURL(String($0)) }
-    if let override = env["CITO_PLUGIN_DIR"], !override.isEmpty { roots.append(URL(fileURLWithPath: override)) }
-    let state = rootURL(env["CITO_STATE_DIR"] ?? NSHomeDirectory()+"/.cito") ?? URL(fileURLWithPath:NSHomeDirectory()+"/.cito")
-    roots += [state.appendingPathComponent("plugins"),state.appendingPathComponent("runtime/plugins")]
-    if let builtin = env["CITO_BUILTIN_PLUGINS_DIR"].flatMap(rootURL) { roots.append(builtin) }
-    let executable = URL(fileURLWithPath:CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
-    if executable.deletingLastPathComponent().deletingLastPathComponent().pathExtension == "app" {
-        roots.append(executable.appendingPathComponent("../../../../Resources/plugins"))
-    }
-    roots += [executable.appendingPathComponent("../Resources/plugins"),executable.appendingPathComponent("../../plugins")]
-    for root in roots {
-        if let image = NSImage(contentsOf:root.appendingPathComponent(id).appendingPathComponent("icon.png")) {
-            pluginIconCache[id] = image
-            return image
-        }
-    }
-    return nil
+private let pluginIconCache: NSCache<NSString, NSImage> = {
+    let cache = NSCache<NSString, NSImage>()
+    cache.countLimit = 64
+    return cache
+}()
+
+private func pluginIconImage(at path: String?) -> NSImage? {
+    guard let path, FileManager.default.isReadableFile(atPath: path) else { return nil }
+    let key = path as NSString
+    if let image = pluginIconCache.object(forKey: key) { return image }
+    guard let image = NSImage(contentsOfFile: path), image.isValid else { return nil }
+    pluginIconCache.setObject(image, forKey: key)
+    return image
 }
 
-func configureBadge(_ badge: SurfaceView, icon: NSImageView, id: String, symbol: String, title: String, tint: NSColor, inset: CGFloat) {
-    if let image = pluginIconImage(for:id) {
+func configureBadge(_ badge: SurfaceView, icon: NSImageView, id: String, iconPath: String?, symbol: String, title: String, tint: NSColor, inset: CGFloat) {
+    if let image = pluginIconImage(at: iconPath) {
         badge.fillColor = .clear
         badge.strokeColor = nil
         badge.layer?.masksToBounds = true
@@ -437,7 +572,9 @@ func configureBadge(_ badge: SurfaceView, icon: NSImageView, id: String, symbol:
     } else {
         badge.fillColor = tint
         badge.strokeColor = .white.withAlphaComponent(0.18)
+        badge.layer?.masksToBounds = false
         icon.frame = badge.bounds.insetBy(dx:inset,dy:inset)
+        icon.imageScaling = .scaleProportionallyDown
         icon.image = NSImage(systemSymbolName:symbol,accessibilityDescription:title)
         icon.identifier = NSUserInterfaceItemIdentifier("plugin_symbol:\(id)")
         icon.contentTintColor = .white
@@ -449,7 +586,7 @@ func makeHarnessBadge(_ frame: NSRect, radius: CGFloat, iconInset: CGFloat, harn
     let badge = roundedView(frame, radius: radius, color: visual.tint,
         border: .white.withAlphaComponent(0.18))
     let icon = NSImageView(frame: badge.bounds.insetBy(dx: iconInset, dy: iconInset))
-    configureBadge(badge,icon:icon,id:harness,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:iconInset)
+    configureBadge(badge,icon:icon,id:harness,iconPath:visual.iconPath,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:iconInset)
     badge.addSubview(icon)
     return badge
 }
@@ -753,6 +890,11 @@ final class MenuControl: NSControl {
         enclosingMenuItem == nil && isEnabled && pressed != nil && !isHiddenOrHasHiddenAncestor
     }
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        if segmentArrow != nil { (enclosingScrollView as? SegmentedPillStrip)?.reveal(self) }
+        return true
+    }
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() {
         let radius = layer?.cornerRadius ?? 0

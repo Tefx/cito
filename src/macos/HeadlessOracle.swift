@@ -98,10 +98,13 @@ extension Companion {
                 let modifiers = object["modifiers"] as? [String] ?? []
                 var flags: NSEvent.ModifierFlags = []
                 for (name, flag) in [("command", NSEvent.ModifierFlags.command), ("shift", .shift), ("option", .option), ("control", .control), ("capsLock", .capsLock)] where modifiers.contains(name) { flags.insert(flag) }
-                let window = object["surface"] as? String == "directory" ? directoryPanel : nil
+                let surface = object["surface"] as? String
+                if surface == "menu" { flushDirtyViews() }
+                let window = surface == "directory" ? directoryPanel : nil
                 if let window { makeEventProbeKey(window) }
                 if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: object["repeat"] as? Bool == true, keyCode: (object["key_code"] as? UInt16) ?? UInt16.max) {
-                    NSApp.sendEvent(event)
+                    if surface == "menu" { _ = cardMenu.performKeyEquivalent(with: event) }
+                    else { NSApp.sendEvent(event) }
                 }
                 return true
             }
@@ -125,7 +128,10 @@ extension Companion {
             }
             if op == "test_open_panel" {
                 if object["surface"] as? String == "settings" { openSettingsPanel() }
-                else { openDirectoryPanel(mode: object["mode"] as? String ?? "directory") }
+                else {
+                    if object["compact"] as? Bool == true { ensureDirectoryPanel(width: 560) }
+                    openDirectoryPanel(mode: object["mode"] as? String ?? "directory")
+                }
                 return true
             }
             if op == "test_menu_tracking_probe" {
@@ -218,7 +224,8 @@ extension Companion {
             if op == "test_render_png", let surface = object["surface"] as? String, let path = object["path"] as? String {
                 let appearance = requestedAppearance()
                 observe(in: appearance) {
-                    renderPNG(surface: surface, path: path, appearance: appearance ?? testAppearance)
+                    renderPNG(surface: surface, path: path, appearance: appearance ?? testAppearance,
+                              menuCanvasHeight: object["menu_canvas_height"] as? CGFloat)
                 }
                 return true
             }
@@ -231,6 +238,14 @@ extension Companion {
                     for child in view.subviews { scroll(child) }
                 }
                 for root in cardMenu.items.compactMap({ $0.view }) + [directoryPanel?.contentView].compactMap({ $0 }) { scroll(root) }
+                return true
+            }
+            if op == "test_resize_directory_strip", let width = object["width"] as? CGFloat,
+               let root = directoryPanel?.contentView,
+               let track: SegmentedPillStrip = findView(in: root, id: "directory_harness_scroll"),
+               (0..<track.bounds.width).contains(width), width > 50 {
+                track.frame.size.width = width
+                track.layoutSubtreeIfNeeded()
                 return true
             }
             if op == "test_resize_settings_scroll", let width = object["width"] as? CGFloat,
@@ -538,12 +553,28 @@ extension Companion {
                     roots = cardMenu.items.compactMap { $0.view } + [directoryPanel?.contentView, settingsInteractionWindow?.contentView].compactMap { $0 }
                 }
                 if let control = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: NSControl.self) }).first {
+                    if object["focus_only"] as? Bool == true {
+                        if control.canBecomeKeyView { control.window?.makeFirstResponder(control) }
+                        return true
+                    }
                     if let control = control as? MenuControl {
                         if object["pointer"] as? Bool == true, let window = control.window, control.enclosingMenuItem == nil,
                            let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control) {
                             makeEventProbeKey(window)
-                            NSApp.postEvent(up, atStart: true)
-                            window.sendEvent(down)
+                            if control.superview is SegmentedPillStrip || control.enclosingScrollView is SegmentedPillStrip {
+                                // Drive the real content hit test and pointer tracker without relying on OS activation.
+                                if let root = window.contentView {
+                                    let point = root.convert(down.locationInWindow, from: nil)
+                                    if root.hitTest(root.convert(point, to: root.superview)) === control,
+                                       control.visibleRect.contains(control.convert(down.locationInWindow, from: nil)) {
+                                        var events = [up].makeIterator()
+                                        control.trackWindowPress { events.next() }
+                                    }
+                                }
+                            } else {
+                                NSApp.postEvent(up, atStart: true)
+                                window.sendEvent(down)
+                            }
                         } else if let drag = object["drag"] as? [Bool], let window = control.window, control.enclosingMenuItem == nil {
                             func mouse(_ type: NSEvent.EventType, inside: Bool) -> NSEvent? {
                                 let bounds = control.bounds
@@ -604,7 +635,7 @@ extension Companion {
     }
 
     // Headless inspection projects real AppKit objects; it does not synthesize a parallel menu model.
-    private func renderPNG(surface: String, path: String, appearance: NSAppearance?) {
+    private func renderPNG(surface: String, path: String, appearance: NSAppearance?, menuCanvasHeight: CGFloat?) {
         var restored: [(NSMenuItem, NSView, NSView?, NSRect)] = []
         let view: NSView
         var compositeWindow: NSPanel?
@@ -676,15 +707,22 @@ extension Companion {
         // Clip into a separate buffer: drawing a CGImage back into its own backing
         // store aliases pixels. The bitmap CGContext uses pixel coordinates, so
         // scale once to express the rounded path and image rectangle in points.
+        let canvas = NSRect(origin: .zero, size: NSSize(width: view.bounds.width,
+            height: compositeWindow != nil ? menuCanvasHeight ?? view.bounds.height : view.bounds.height))
+        // Preserve the full expanded menu in the site's fixed image slot, without cropping or stretching it.
+        let fit = min(1, canvas.height / view.bounds.height)
+        let imageRect = NSRect(x: (canvas.width - view.bounds.width * fit) / 2,
+                               y: (canvas.height - view.bounds.height * fit) / 2,
+                               width: view.bounds.width * fit, height: view.bounds.height * fit)
         guard let captured=bitmap.cgImage,
-              let outputBitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:bitmap.pixelsWide,pixelsHigh:bitmap.pixelsHigh,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),
+              let outputBitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:bitmap.pixelsWide,pixelsHigh:Int(canvas.height*2),bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),
               let context=NSGraphicsContext(bitmapImageRep:outputBitmap)?.cgContext else { diagnostic("render failed: output bitmap allocation"); return }
-        outputBitmap.size=view.bounds.size
+        outputBitmap.size=canvas.size
         context.clear(CGRect(x:0,y:0,width:outputBitmap.pixelsWide,height:outputBitmap.pixelsHigh))
         context.scaleBy(x:2,y:2)
-        let radius=view.layer?.cornerRadius ?? 10
-        context.addPath(CGPath(roundedRect:view.bounds,cornerWidth:radius,cornerHeight:radius,transform:nil)); context.clip()
-        context.draw(captured,in:view.bounds)
+        let radius=(view.layer?.cornerRadius ?? 10) * fit
+        context.addPath(CGPath(roundedRect:imageRect,cornerWidth:radius,cornerHeight:radius,transform:nil)); context.clip()
+        context.draw(captured,in:imageRect)
         guard let data=outputBitmap.representation(using:.png,properties:[:]) else { diagnostic("render failed: PNG encoding"); return }
         do { try data.write(to:URL(fileURLWithPath:path),options:.atomic); diagnostic("rendered " + path) }
         catch { diagnostic("render failed: " + error.localizedDescription) }
@@ -888,6 +926,7 @@ extension Companion {
                     let listener = prefix == "copy:" ? listeners.first { $0.scoped_id == scoped } : nil
                     let peer = (prefix == "copy_remote:" ? myRemote : directoryAllPeers).first { $0.scoped_id == scoped }
                     let address = listener?.display_address ?? peer?.display_address
+                    let copyAddress = prefix == "copy_dir:" ? peer?.directoryCopyAddress ?? address : address
                     let showingFeedback = control.feedbackKey.map(feedback.contains) == true
                     let label = showingFeedback ? (control.restingTitle ?? "") : control.label.stringValue
                     if showingFeedback && control.accessibilityLabel() != control.label.stringValue { addressMismatches.append(id + ": stale accessibility label") }
@@ -897,10 +936,10 @@ extension Companion {
                     let addressMatches = address.map { expected in
                         let presentation = prefix == "copy_dir:" ? expected : menuAddressLabel(expected,
                             hub: listener?.hub ?? effectiveTargetHub, fingerprintOnly: listener?.is_self_principal == true)
-                        return control.toolTip == expected && (label == presentation || label == compactAddressLabel(presentation,
+                        return control.toolTip == copyAddress && (label == presentation || label == compactAddressLabel(presentation,
                             maxWidth: control.frame.width, font: control.label.font ?? .systemFont(ofSize:11), paddingX: control.paddingX))
                     } ?? false
-                    let full = address ?? ""
+                    let full = copyAddress ?? ""
                     if label.isEmpty || !addressMatches || (harness == "human" && !full.contains("@")) || (!hub.isEmpty && hub != defaultHub && !full.hasPrefix("\(hub):")) { addressMismatches.append(id) }
                 }
             }
@@ -949,6 +988,7 @@ extension Companion {
             } else {
                 childViews = view.subviews.filter { !($0 is DirectoryActionHitView) }
             }
+            var overflowAffordances: [String: Any]?
             if visible {
                 let children = childViews.filter { !$0.isHidden && !($0 is NSVisualEffectView) }
                 let parentBounds = (view as? NSScrollView)?.documentView?.bounds ?? view.bounds
@@ -973,12 +1013,72 @@ extension Companion {
                         if !close(pills.map(\.frame.maxX).max() ?? 0, parentBounds.width - 2) {
                             clippedViews.append(id + ": trailing pills are not edge anchored")
                         }
-                        if let selected = track.selected {
-                            if !track.contentView.bounds.contains(selected.frame) {
-                                clippedViews.append(id + ": selected pill is not revealed")
+                        let viewport = track.contentView.bounds
+                        let overflowing = parentBounds.width > viewport.width + 0.5
+                        // Longer user-provided names can legitimately overflow even at low counts.
+                        let labelWidths = pills.map { $0.label.requiredSingleLineWidth }
+                        let mustFit: Bool
+                        switch id {
+                        case "directory_harness_scroll":
+                            mustFit = pills.count <= 6 && enabledDirectoryHubs.count <= 2 && labelWidths.allSatisfy { $0 <= 96 }
+                        case "header_hub_strip", "channel_hub_strip":
+                            mustFit = pills.count <= 2 && labelWidths.allSatisfy { $0 <= 64 }
+                        default: mustFit = true
+                        }
+                        if mustFit || !overflowing {
+                            for pill in pills where !viewport.contains(pill.frame) {
+                                clippedViews.append(id + ": pill is not fully visible: " + name(pill))
                             }
-                        } else if !pills.isEmpty {
+                        }
+                        if track.selected == nil && !pills.isEmpty {
                             clippedViews.append(id + ": missing selected pill")
+                        }
+                        let inMenu = track.enclosingMenuItem != nil
+                        if inMenu && pills.count > 1 {
+                            // Menu views are not key views. AppKit dispatches through the menu items.
+                            for (action, key) in [(#selector(selectPreviousHubShortcut), "["),
+                                                  (#selector(selectNextHubShortcut), "]")] {
+                                let valid = cardMenu.items.contains { item in
+                                    item.target === self && item.action == action && item.keyEquivalent == key &&
+                                        item.keyEquivalentModifierMask == [.command] && item.isHidden &&
+                                        item.allowsKeyEquivalentWhenHidden && item.isEnabled == (renamingSessionKey == nil)
+                                }
+                                if !valid { clippedViews.append(id + ": invalid Hub shortcut ⌘" + key) }
+                            }
+                        }
+                        if overflowing {
+                            let directions = [("previous", viewport.minX > parentBounds.minX + 0.5),
+                                              ("next", viewport.maxX < parentBounds.maxX - 0.5)]
+                            var buttons: [String: Any] = [:]
+                            var frames: [NSRect] = []
+                            for (direction, enabled) in directions {
+                                guard let button = track.subviews.compactMap({ $0 as? MenuControl }).first(where: { name($0) == id + ":" + direction }) else {
+                                    clippedViews.append(id + ": missing overflow " + direction + " button")
+                                    continue
+                                }
+                                let center = NSPoint(x: button.frame.midX, y: button.frame.midY)
+                                let hittable = track.hitTest(track.convert(center, to: track.superview)) === button
+                                let accessible = button.accessibilityRole() == .button && !(button.accessibilityLabel() ?? "").isEmpty
+                                if button.isHidden || button.frame.isEmpty || !track.bounds.contains(button.frame) ||
+                                    button.isEnabled != enabled || !accessible || (enabled && !hittable) ||
+                                    (enabled && !inMenu && !button.canBecomeKeyView) ||
+                                    frames.contains(where: { $0.intersects(button.frame) }) {
+                                    clippedViews.append(id + ": invalid overflow " + direction + " button")
+                                }
+                                frames.append(button.frame)
+                                buttons[direction] = ["enabled": button.isEnabled, "hittable": hittable, "accessible": accessible,
+                                                      "focused": button.window?.firstResponder === button]
+                            }
+                            // The rail thumb is the raised, standalone layer on the strip, not a view's backing layer.
+                            let thumb = track.layer?.sublayers?.first { $0.zPosition == 1 && $0.delegate == nil }
+                            let rail = track.bounds.insetBy(dx: trackRadius, dy: 0)
+                            let railY = track.isFlipped ? rail.maxY - CitoMetrics.segmentRailHitHeight : rail.minY
+                            let railBounds = NSRect(x: rail.minX, y: railY, width: rail.width, height: CitoMetrics.segmentRailHitHeight)
+                                .insetBy(dx: -0.5, dy: -0.5)
+                            let thumbVisible = thumb.map { !$0.isHidden && $0.opacity > 0 && ($0.backgroundColor?.alpha ?? 0) > 0 &&
+                                !$0.frame.isEmpty && railBounds.contains($0.frame) } ?? false
+                            if !thumbVisible { clippedViews.append(id + ": overflow thumb is missing or clipped") }
+                            overflowAffordances = ["buttons": buttons, "thumb_visible": thumbVisible]
                         }
                     } else {
                         clippedViews.append(id + ": missing segmented track")
@@ -1156,6 +1256,7 @@ extension Companion {
                 result["selected_id"] = track.selected?.identifier?.rawValue
                 result["sliding"] = track.isSliding
                 result["window_y"] = track.convert(track.bounds, to: nil).minY
+                result["overflow"] = overflowAffordances
             }
             if let table = view as? NSTableView, table === directoryTableView {
                 result["column_width"] = table.tableColumns.first?.width
@@ -1363,7 +1464,8 @@ extension Companion {
             } ?? [],
             "network_online_count": networkOnlineCount, "directory_online_count": scopedDirectoryOnlineCount,
             "directory_matched_count": directoryMatchedCount, "directory_query": directoryQuery,
-            "directory_scope": directoryScopeFilter, "directory_harness": directoryHarnessFilter,
+            "directory_scope": directoryScopeFilter, "directory_harness": directoryHarnessFilter.wireHarness,
+            "directory_harness_mode": directoryHarnessFilter.wireMode,
             "directory_selected_id": selectedId,
             "directory_selected_activity": selectedActivity.map { ["hub": $0.hub, "signal_id": $0.signal_id] } as Any? ?? NSNull(),
             "directory_selected_index": directorySelectedIndex, "directory_items": directoryItems,

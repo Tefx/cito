@@ -9,13 +9,52 @@ use crate::core::{
 use crate::plugins::{now_ms, random_uuid_v4};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) const STALE_HUB: &str = "STALE_GENERATION: Request authority changed";
+
+type DirectoryId = (String, String);
+type DirectoryRoute<'a> = ((u8, bool), &'a DirectoryId, &'a Value, &'a [(Value, bool)]);
+
+fn max_hub_coverage(upcoming: &[&VecDeque<DirectoryRoute<'_>>], excluded: &DirectoryId) -> usize {
+    fn augment<'a>(
+        hub: usize,
+        upcoming: &[&VecDeque<DirectoryRoute<'a>>],
+        excluded: &DirectoryId,
+        visited: &mut HashSet<&'a DirectoryId>,
+        owners: &mut HashMap<&'a DirectoryId, usize>,
+    ) -> bool {
+        // A later edge cannot be necessary: fewer than this many distinct
+        // IDs are occupied by other Hubs, so an earlier edge can replace it.
+        for id in upcoming[hub]
+            .iter()
+            .map(|(_, id, _, _)| *id)
+            .filter(|id| *id != excluded)
+            .take(upcoming.len() + 1)
+        {
+            if visited.insert(id)
+                && owners
+                    .get(id)
+                    .copied()
+                    .is_none_or(|other| augment(other, upcoming, excluded, visited, owners))
+            {
+                owners.insert(id, hub);
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut owners = HashMap::new();
+    for hub in 0..upcoming.len() {
+        augment(hub, upcoming, excluded, &mut HashSet::new(), &mut owners);
+    }
+    owners.len()
+}
 
 type DirectoryFlight = Arc<OnceLock<Result<Vec<Value>, String>>>;
 #[derive(Default)]
@@ -1152,7 +1191,7 @@ impl HubAccess {
             .split_whitespace()
             .filter_map(|token| token.strip_prefix("hub:").filter(|hub| !hub.is_empty()))
             .collect();
-        let mut groups = BTreeMap::new();
+        let mut groups = BTreeMap::<_, Vec<(Value, bool)>>::new();
         let mut warnings = Vec::new();
         let mut snapshots = thread::scope(|scope| {
             let workers: Vec<_> = self
@@ -1182,8 +1221,10 @@ impl HubAccess {
                 })
                 .collect::<Vec<_>>()
         });
-        // Hub priority breaks ties between rows with the same lease availability.
-        snapshots.sort_by_key(|(name, _, _)| (default_priority(name), hub_rank(name)));
+        let hub_order = |name: &str| (default_priority(name), hub_rank(name));
+        let qualify = ui_filters.is_none() && self.slots.len() > 1;
+        // Keep alternatives in Hub order before prioritizing reachable routes.
+        snapshots.sort_by_key(|(name, _, _)| hub_order(name));
         for (name, slot, snapshot) in snapshots {
             match snapshot {
                 Ok(directory) => {
@@ -1248,6 +1289,11 @@ impl HubAccess {
                             row,
                             &peers,
                         );
+                        let display_address = if qualify {
+                            crate::core::identity::qualify_address(&name, display_address)
+                        } else {
+                            display_address
+                        };
                         let full_alias = format!(
                             "{}/{}#{}",
                             normalize_slug(string(row, "owner_user")),
@@ -1333,85 +1379,155 @@ impl HubAccess {
                             continue;
                         }
                         let dto = self.peer_dto(&name, row, &display_address, &sample);
-                        if let Some((harness, mine)) = ui_filters {
-                            if harness.is_none_or(|h| dto["harness"] == h)
-                                && (!mine || dto["is_self_principal"] == true)
+                        let (hub, id) = directory_identity(&dto);
+                        let key = if let Some((harness, mine)) = ui_filters {
+                            if harness.is_some_and(|h| dto["harness"] != h)
+                                || (mine && dto["is_self_principal"] != true)
                             {
-                                groups.entry(directory_identity(&dto)).or_insert((
-                                    dto,
-                                    Vec::new(),
-                                    availability == "ACTIVE",
-                                ));
+                                continue;
+                            }
+                            (hub, id)
+                        } else {
+                            (String::new(), id)
+                        };
+                        let group = groups.entry(key).or_default();
+                        let active = availability == "ACTIVE";
+                        if let Some((previous, was_active)) = group
+                            .last_mut()
+                            .filter(|(previous, _)| previous["hub"] == name)
+                        {
+                            if active && !*was_active {
+                                *previous = dto;
+                                *was_active = true;
                             }
                         } else {
-                            let active = availability == "ACTIVE";
-                            let route = json!({
-                                "hub":name,
-                                "display_address":if name == self.config.default_hub {
-                                    format!("{name}:{display_address}")
-                                } else {
-                                    display_address
-                                },
-                                "scoped_id":format!("{name}:{}", string(row, "public_id")),
-                                "availability":availability
-                            });
-                            use std::collections::btree_map::Entry;
-                            match groups.entry((String::new(), string(row, "listener_id").into())) {
-                                Entry::Vacant(entry) => {
-                                    entry.insert((dto, vec![route], active));
-                                }
-                                Entry::Occupied(mut entry) => {
-                                    let (primary, routes, online) = entry.get_mut();
-                                    if active && !*online {
-                                        *primary = dto;
-                                        *online = true;
-                                    }
-                                    if let Some(last) =
-                                        routes.last_mut().filter(|last| last["hub"] == name)
-                                    {
-                                        if active {
-                                            *last = route;
-                                        }
-                                    } else {
-                                        routes.push(route);
-                                    }
-                                }
-                            }
+                            group.push((dto, active));
                         }
                     }
                 }
                 Err(e) => warnings.push(json!({"hub":name,"message":e})),
             }
         }
-        let online_count = groups.values().filter(|(_, _, online)| *online).count();
-        let mut rows: Vec<_> = groups
+        let matched_count = groups.len();
+        let mut online_count = 0;
+        let mut by_hub = BTreeMap::<_, Vec<DirectoryRoute<'_>>>::new();
+        for (id, group) in &groups {
+            online_count += usize::from(group.iter().any(|(_, active)| *active));
+            let routes = group.iter().map(|(row, active)| {
+                let name = string(row, "hub");
+                let rank = match (
+                    row["harness"] == "human",
+                    row["is_self_principal"] == true,
+                    active,
+                ) {
+                    (true, true, _) => (0, !active),
+                    (true, false, _) => (1, !active),
+                    (false, _, true) => (2, false),
+                    (false, _, false) => (3, false),
+                };
+                (rank, (hub_order(name), name), row)
+            });
+            // A Node may take a turn on any Hub tied for its best route rank.
+            if let Some(best_rank) = routes.clone().map(|(rank, _, _)| rank).min() {
+                for (rank, hub, row) in routes.filter(|(rank, _, _)| *rank == best_rank) {
+                    by_hub.entry(hub).or_default().push((rank, id, row, group));
+                }
+            }
+        }
+        let mut round_remaining: VecDeque<_> = by_hub
             .into_values()
-            .map(|(mut row, mut routes, _)| {
-                if ui_filters.is_none() {
-                    if args["hub"].is_null() {
-                        row["hubs"] =
-                            json!(routes.iter().map(|route| &route["hub"]).collect::<Vec<_>>());
+            .map(|mut group| {
+                group.sort_by_key(|(rank, id, _, _)| (*rank, *id));
+                VecDeque::from(group)
+            })
+            .collect();
+        let mut next_round = VecDeque::new();
+        let mut rows = Vec::new();
+        let mut seen = HashSet::new();
+        while rows.len() < limit as usize {
+            for queues in [&mut round_remaining, &mut next_round] {
+                queues.retain_mut(|queue| {
+                    queue.retain(|(_, id, _, _)| !seen.contains(id));
+                    !queue.is_empty()
+                });
+            }
+            if round_remaining.is_empty() {
+                round_remaining = std::mem::take(&mut next_round);
+            }
+            let Some(mut queue) = round_remaining.pop_front() else {
+                break;
+            };
+            let remaining_budget = limit as usize - rows.len() - 1;
+            let chosen = if remaining_budget == 0 || queue.len() == 1 {
+                queue.pop_front()
+            } else {
+                let unserved_target = remaining_budget.min(round_remaining.len());
+                let later_count = remaining_budget
+                    .saturating_sub(round_remaining.len())
+                    .min(next_round.len());
+                let upcoming: Vec<_> = round_remaining
+                    .iter()
+                    .chain(next_round.iter().take(later_count))
+                    .collect();
+                let unserved = &upcoming[..round_remaining.len()];
+                let total_target = remaining_budget.min(upcoming.len());
+                let mut best = (0, (0, 0));
+                // Protect this round's unserved Hubs before considering later turns.
+                // Keep route order among equally good choices.
+                for (idx, (_, id, _, _)) in queue.iter().take(upcoming.len() + 1).enumerate() {
+                    let unserved_cov = max_hub_coverage(unserved, id).min(remaining_budget);
+                    let total_cov = if later_count > 0 {
+                        max_hub_coverage(&upcoming, id).min(remaining_budget)
+                    } else {
+                        unserved_cov
+                    };
+                    let coverage = (unserved_cov, total_cov);
+                    if coverage > best.1 {
+                        best = (idx, coverage);
                     }
-                    routes.sort_by_key(|route| route["availability"] != "ACTIVE");
-                    row["addresses"] = json!(routes);
+                    if coverage == (unserved_target, total_target) {
+                        break;
+                    }
+                }
+                queue.remove(best.0)
+            };
+            if let Some((_, id, selected, group)) = chosen {
+                seen.insert(id);
+                let mut row = selected.clone();
+                if ui_filters.is_none() {
+                    let routes = group.iter().map(|(peer, active)| {
+                        let name = string(peer, "hub");
+                        (*active, peer["hub"] == selected["hub"], json!({
+                            "hub": name,
+                            "display_address": crate::core::identity::qualify_address(name, string(peer, "display_address").into()),
+                            "scoped_id": format!("{name}:{}", string(peer, "public_id")),
+                            "availability": if *active { "ACTIVE" } else { "DISCONNECTED_RETAINED" }
+                        }))
+                    });
+                    if args["hub"].is_null() {
+                        row["hubs"] = json!(group
+                            .iter()
+                            .map(|(peer, _)| &peer["hub"])
+                            .collect::<Vec<_>>());
+                    }
+                    let mut routes: Vec<_> = routes.collect();
+                    routes.sort_by_key(|(active, primary, _)| (!active, !primary));
+                    row["addresses"] = json!(routes
+                        .into_iter()
+                        .map(|(_, _, route)| route)
+                        .collect::<Vec<_>>());
                     if let Some(fields) = row.as_object_mut() {
                         fields.retain(|key, _| {
                             !key.starts_with("can_") && key != "human_can_set_scope"
                         });
                     }
                 }
-                row
-            })
-            .collect();
-        rows.sort_by_key(|r| {
-            (
-                default_priority(string(r, "hub")),
-                hub_rank(string(r, "hub")),
-                directory_identity(r),
-            )
-        });
-        let matched_count = rows.len();
-        rows.truncate(limit as usize);
+                rows.push(row);
+            }
+            if !queue.is_empty() {
+                next_round.push_back(queue);
+            }
+        }
         Ok(
             json!({"ok":true,"listeners":rows,"warnings":warnings,"matched_count":matched_count,"online_count":online_count}),
         )
@@ -1483,8 +1599,16 @@ impl DaemonService {
                 };
                 let mut hubs: Vec<_> = self.slots.iter().map(|(name, slot)|json!({"name":name,"status":wire_status(&slot.connection_status()),"is_default":name == &self.config.default_hub})).collect();
                 hubs.sort_by(|a, b| string(a, "name").cmp(string(b, "name")));
+                let address = row.as_ref().map(|r| {
+                    let address = self.display_address(&hub, r);
+                    if self.slots.len() > 1 {
+                        crate::core::identity::qualify_address(&hub, address)
+                    } else {
+                        address
+                    }
+                });
                 Ok(ToolCall::Ready(
-                    json!({"ok":true,"registered":row.is_some(),"display_address":row.as_ref().map(|r| self.display_address(&hub,r)),"title":row.as_ref().map(|r|r["title"].clone()),"about":row.as_ref().map(|r|r["about"].clone()),"scope":row.as_ref().map(|r|r["scope"].clone()),"unread_count":unread,"hubs":hubs}),
+                    json!({"ok":true,"registered":row.is_some(),"display_address":address,"title":row.as_ref().map(|r|r["title"].clone()),"about":row.as_ref().map(|r|r["about"].clone()),"scope":row.as_ref().map(|r|r["scope"].clone()),"unread_count":unread,"hubs":hubs}),
                 ))
             }
             "cito_unlisten" => {

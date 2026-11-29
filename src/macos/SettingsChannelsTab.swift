@@ -710,7 +710,7 @@ extension Companion {
             let chBadge = roundedView(NSRect(x: 12, y: cardHeight - 34, width: 24, height: 24), radius: 6,
                 color: CitoPalette.badgeFill(ch.tint), border: .white.withAlphaComponent(0.18))
             let chIcon = NSImageView(frame: NSRect(x: 5, y: 5, width: 14, height: 14))
-            configureBadge(chBadge,icon:chIcon,id:ch.id,symbol:ch.sf_symbol,title:ch.display_name,tint:CitoPalette.badgeFill(ch.tint),inset:5)
+            configureBadge(chBadge,icon:chIcon,id:ch.id,iconPath:ch.icon_path,symbol:ch.sf_symbol,title:ch.display_name,tint:CitoPalette.badgeFill(ch.tint),inset:5)
             chBadge.identifier = NSUserInterfaceItemIdentifier("settings_channel_badge:\(ch.id)")
             chBadge.addSubview(chIcon)
             chCard.addSubview(chBadge)
@@ -747,8 +747,8 @@ extension Companion {
                 color:.labelColor.withAppearanceAlpha(0.035),border:nil)
             hubStratum.autoresizingMask = [.width]
             hubStratum.identifier=NSUserInterfaceItemIdentifier("stratum_hub:\(ch.id)")
-            var gatewayTop: [NSView] = [], gatewayLeading: [NSView] = [], gatewayTrailing: [NSView] = []
-            var personalActions: [NSView] = [], pairingActions: [NSView] = []
+            var gatewayTop: [MenuControl] = [], gatewayLeading: [MenuControl] = [], gatewayTrailing: [MenuControl] = []
+            var personalActions: [MenuControl] = [], pairingActions: [MenuControl] = []
             let hubTitle=textLabel(hubTitleText,NSRect(x:CitoMetrics.cardInset,y:hubStratum.bounds.height-11-titleHeight,width:titleWidth,height:titleHeight),size:9.5,weight:.bold,color:CitoPalette.secondaryText)
             if separateTitle {
                 hubTitle.maximumNumberOfLines = 0; hubTitle.lineBreakMode = .byCharWrapping; hubTitle.cell?.wraps = true
@@ -995,8 +995,14 @@ extension Companion {
 
             layoutBar(in: hubStratum, y: hubStratumH-29, height: 22, flexible: separateTitle ? nil : hubTitle,
                       trailing: twoRowGatewayTop ? [gatewayStatus] : [gatewayStatus] + gatewayTop)
-            if twoRowGatewayTop { layoutBar(in: hubStratum, y: 7, height: 22, trailing: gatewayTop) }
-            if hubGatewayExpanded { layoutBar(in: hubStratum, y: 8, height: 24, leading: gatewayLeading, trailing: gatewayTrailing) }
+            if twoRowGatewayTop {
+                fitActionRow(gatewayTop, width: stratumTextWidth - allowance)
+                layoutBar(in: hubStratum, y: 7, height: 22, trailing: gatewayTop)
+            }
+            if hubGatewayExpanded {
+                fitActionRow(gatewayLeading + gatewayTrailing, width: stratumTextWidth - allowance)
+                layoutBar(in: hubStratum, y: 8, height: 24, leading: gatewayLeading, trailing: gatewayTrailing)
+            }
             if personalCollapsed {
                 let key = channelSaveFeedbackKey(channelKey, scope: "user")
                 let saved = feedback.deadline(key) != nil
@@ -1020,23 +1026,29 @@ extension Companion {
                 userStratum.addSubview(edit)
                 testBtn.label.font = .systemFont(ofSize: 10.5)
                 edit.label.font = .systemFont(ofSize: 10.5)
-                layoutBar(in:userStratum,y:7,height:24,spacing:8,trailing:[testBtn] + personalActions.dropLast() + [edit] + personalActions.suffix(1))
+                let actions = [testBtn] + personalActions.dropLast() + [edit] + personalActions.suffix(1)
+                fitActionRow(actions, width: stratumTextWidth - allowance, spacing: 8)
+                layoutBar(in:userStratum,y:7,height:24,spacing:8,trailing:actions)
             } else if gatewayActive {
-                var topActions: [NSView] = []
+                var topActions: [MenuControl] = []
                 if ch.configured {
                     topActions = personalActions.filter { $0.identifier?.rawValue.hasPrefix("toggle_channel:") == true || $0.identifier?.rawValue.hasPrefix("unpair_channel:") == true }
                     personalActions.removeAll { view in topActions.contains { $0 === view } }
                     layoutBar(in:userStratum,y:userStratumH-31,height:24,flexible:userTitle,trailing:topActions)
                 }
-                var trailing: [NSView] = [testBtn,saveBtn]
+                var trailing = [testBtn, saveBtn]
                 if channelUi.editingPersonal && ch.configured {
                     let cancel=MenuControl("Cancel",frame:NSRect(x:0,y:8,width:62,height:24))
                     cancel.identifier=NSUserInterfaceItemIdentifier("cancel_edit_user_channel:\(ch.id)")
                     cancel.pressed={ [weak self] in self?.clearChannelDrafts(ch,scope:"user",hub:renderedHub); self?.settingsChannels.editors[channelKey]?.resetPersonal(); self?.rebuildSettingsPanel() }
                     userStratum.addSubview(cancel); trailing.insert(cancel,at:0)
                 }
+                let actions = personalActions + trailing
+                let actionBudget = stratumTextWidth - allowance
                 if let reuse = reusableBinding, let serviceId = ch.service_identity, !serviceId.isEmpty {
-                    let actions = personalActions + trailing
+                    // Reserve a readable leading link even when the pairing title is long.
+                    let linkReserve = MenuControl.intrinsicWidth("Link…", leadingSymbol: "link") + CitoMetrics.gap
+                    fitActionRow(actions, width: actionBudget - linkReserve)
                     layoutBar(in:userStratum,y:8,height:24,trailing:actions)
                     let right = actions.filter { !$0.isHidden }.map { $0.frame.minX - CitoMetrics.gap }.min() ?? (userStratum.bounds.width - CitoMetrics.cardInset)
                     let title = "Link \(reuse.display_label) (from '\(reuse.source_hub)')"
@@ -1056,12 +1068,18 @@ extension Companion {
                     }
                     userStratum.addSubview(link)
                     layoutBar(in:userStratum,insetRight:userStratum.bounds.width-right,y:8,height:24,trailing:[link])
-                } else if !trailing.contains(where: { !$0.isHidden }) {
-                    layoutBar(in:userStratum,y:8,height:24,trailing:personalActions)
                 } else {
-                    layoutBar(in:userStratum,y:8,height:24,leading:personalActions,trailing:trailing)
+                    fitActionRow(actions, width: actionBudget)
+                    if trailing.allSatisfy(\.isHidden) {
+                        layoutBar(in:userStratum,y:8,height:24,trailing:personalActions)
+                    } else {
+                        layoutBar(in:userStratum,y:8,height:24,leading:personalActions,trailing:trailing)
+                    }
                 }
-                if !pairingActions.isEmpty { layoutBar(in: userStratum, y: 40, height: 22, trailing: pairingActions) }
+                if !pairingActions.isEmpty {
+                    fitActionRow(pairingActions, width: actionBudget)
+                    layoutBar(in: userStratum, y: 40, height: 22, trailing: pairingActions)
+                }
             }
             channelsView.addSubview(chCard)
             chCursorY -= 10

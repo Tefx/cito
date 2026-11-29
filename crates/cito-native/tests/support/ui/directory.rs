@@ -662,7 +662,27 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
         assert_eq!(inspect(&f, p)["composer_reply_signal_id"], id);
         control(&f, p, "composer_cancel");
     }
-    inspect(&f, p);
+    for (flag, sender) in [
+        (json!(false), json!("personal:sender")),
+        (json!(true), Value::Null),
+        (Value::Null, json!("personal:sender")),
+    ] {
+        let mut denied = item("denied", "human", true);
+        denied["can_reply"] = flag;
+        denied["from_scoped_id"] = sender;
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":[denied],"activity_filter":"all"}),
+        );
+        let reply = inspect(&f, p).directory("reply_activity:personal:denied");
+        assert!(reply.is_null() || reply["hidden"] == true);
+        f.send(p, json!({"op":"test_directory_key","key":"return"}));
+        assert_eq!(
+            inspect(&f, p).directory("directory_composer")["hidden"],
+            true
+        );
+    }
     let acks: Vec<_> = f.frames_for(p, "ack_signals").collect();
     assert_eq!(acks.len(), 1);
     assert_eq!(acks[0]["signal_id"], "human-unread");
@@ -1404,29 +1424,136 @@ fn directory_facets_distinguish_display_names_containing_separators() {
 }
 
 #[test]
-fn directory_keeps_display_names_in_an_overflowing_four_app_strip() {
+fn directory_stock_facets_fit_and_people_requests_human_rows() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["harnesses"] = stock_directory_harnesses();
+    f.send(p, frame.clone());
+    control(&f, p, "open_directory");
+    let initial = inspect(&f, p);
+    let track = initial.directory("directory_harness_scroll");
+    assert_eq!(track["content_x"], 0);
+    assert_eq!(track["document_width"], track["content_width"]);
+    let mut choices = vec![
+        ("dir_harness:all".to_owned(), "All"),
+        ("dir_harness:human".to_owned(), "People"),
+    ];
+    choices.extend(frame["harnesses"].as_array().unwrap().iter().map(|app| {
+        (
+            format!("dir_harness:{}", app["id"].as_str().unwrap()),
+            app["display_name"].as_str().unwrap(),
+        )
+    }));
+    for (id, title) in choices {
+        let pill = initial.directory(&id);
+        assert_eq!(pill["text"], title);
+        assert_eq!(pill["tooltip"], title);
+        assert!(
+            pill["x"].as_f64().unwrap() + pill["width"].as_f64().unwrap()
+                <= track["content_width"].as_f64().unwrap()
+        );
+        let label = &pill["children"][0];
+        assert!(
+            label["label_measured_width"].as_f64().unwrap()
+                <= label["label_width"].as_f64().unwrap()
+        );
+    }
+    let hub = initial.directory("dir_hub_filter");
+    assert_eq!(hub["text"], "All Hubs ⌄");
+    assert!(
+        track["x"].as_f64().unwrap() + track["width"].as_f64().unwrap()
+            < hub["x"].as_f64().unwrap()
+    );
+    control(&f, p, "dir_harness:human");
+    assert_eq!(
+        inspect(&f, p).directory("directory_harness_scroll")["selected_id"],
+        "dir_harness:human"
+    );
+    assert_eq!(
+        f.frames_for(p, "query_directory").next_back().unwrap()["harness"],
+        "human"
+    );
+    let mut person = peer("person");
+    person["harness"] = json!("human");
+    person["display_address"] = json!("@bob");
+    person["availability"] = json!("DISCONNECTED_RETAINED");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[person],"matched_count":2,"online_count":0}),
+    );
+    let result = inspect(&f, p);
+    assert!(result.directory("dir_peer:personal:person").is_object());
+    assert_eq!(
+        result.directory("directory_summary")["text"],
+        "1 shown · 2 matched · 0 online"
+    );
+}
+
+#[test]
+fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.send(p, state());
+    control(&f, p, "open_directory");
+    let mut row = peer("same-peer");
+    let display = row["display_address"].as_str().unwrap().to_owned();
+    let qualified = format!("personal:{display}");
+    row["copy_address"] = json!(qualified);
+    send_fixture(&f, p, json!({"op":"directory","peers":[row.clone()]}));
+    // Inspect both address roles explicitly: the legacy global oracle assumes one address per row.
+    let initial = inspect_unchecked(&f, p, None);
+    let id = "copy_dir:personal:same-peer";
+    let copy = initial.directory(id);
+    assert_eq!(copy["text"], display);
+    assert_eq!(copy["tooltip"], qualified);
+    assert_eq!(
+        copy["accessibility_label"],
+        format!("Copy address {qualified}")
+    );
+    control(&f, p, id);
+    assert_eq!(inspect_unchecked(&f, p, None)["clipboard"], qualified);
+
+    f.send(
+        p,
+        json!({"op":"test_select_directory_hub","value":"personal"}),
+    );
+    inspect(&f, p);
+    row.as_object_mut().unwrap().remove("copy_address");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","hub":"personal","peers":[row]}),
+    );
+    let scoped = inspect(&f, p).directory(id);
+    assert_eq!(scoped["text"], display);
+    assert_eq!(scoped["tooltip"], display);
+    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    assert_eq!(inspect(&f, p)["clipboard"], display);
+}
+
+#[test]
+fn directory_keeps_full_display_names_in_an_overflowing_app_strip() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let apps = [
-        ("review", "Review Studio", "Review Studio"),
-        ("build", "Build Workbench", "Build Workbench"),
-        ("write", "Writer Workspace", "Writer Workspace"),
-        (
-            "design",
-            "Design Workshop (Experimental)",
-            "Design Workshop",
-        ),
+        ("review", "Review Studio"),
+        ("build", "Build Workbench"),
+        ("write", "Writer Workspace"),
+        ("draft", "Drafting and Publishing"),
+        ("design", "Design Workshop (Experimental)"),
     ];
     frame["harnesses"] = json!(apps
         .iter()
         .enumerate()
-        .map(|(order, (id, display_name, _))| json!({"id":id,"display_name":display_name,"sf_symbol":"terminal","tint":"blue","tier":"stable","order":order}))
+        .map(|(order, (id, display_name))| json!({"id":id,"display_name":display_name,"sf_symbol":"terminal","tint":"blue","tier":"stable","order":order}))
         .collect::<Vec<_>>());
     f.send(p, frame);
     control(&f, p, "open_directory");
     let initial = inspect(&f, p);
-    for (id, _, display_name) in apps {
+    for (id, display_name) in apps {
         let pill = initial.directory(&format!("dir_harness:{id}"));
         assert_eq!(pill["text"], display_name);
         assert_eq!(pill["accessibility_label"], display_name);
@@ -1467,7 +1594,7 @@ fn directory_app_pill_fits_or_truncates_and_reveals_its_full_frame() {
         (9, "Wide Work"),
         (
             59,
-            "WIDE WEB WORKFLOW WORKSPACE WITH WORLDWIDE WORKER WORKBENCH",
+            "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
         ),
     ] {
         assert_eq!(title.len(), bytes);
@@ -1496,7 +1623,9 @@ fn directory_app_pill_fits_or_truncates_and_reveals_its_full_frame() {
         assert_eq!(pill["text"], title);
         assert_eq!(pill["tooltip"], title);
         assert_eq!(all["x"], 2);
-        assert_eq!(number(&pill, "x"), right(&all) + 4.0);
+        let people = selected.directory("dir_harness:human");
+        assert_eq!(number(&people, "x"), right(&all) + 4.0);
+        assert_eq!(number(&pill, "x"), right(&people) + 4.0);
         assert_eq!(right(&pill), doc_width - 2.0);
         assert!(number(&pill, "x") >= offset && right(&pill) <= offset + width);
         if bytes == 59 {
@@ -1531,7 +1660,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     assert_eq!(s.directory("dir_harness:fixture")["border_width"], 0);
     assert_eq!(s.directory("dir_user:personal:one")["tooltip"], "@bob");
     assert_eq!(s.directory("dir_scope:all")["border_width"], 1);
-    assert_eq!(s.directory("directory_panel")["width"], 560);
+    assert_eq!(s.directory("directory_panel")["width"], 736);
     for id in [
         "directory_scope_track",
         "directory_harness_scroll",
@@ -2043,15 +2172,18 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         message.trim(),
         "A hidden Activity row still completes its copy"
     );
-    let addresses: Vec<_> = nodes(&switched["directory_items"])
-        .into_iter()
-        .filter(|n| {
-            n["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("copy_dir:"))
-        })
-        .collect();
-    assert!(!addresses.is_empty());
+    let addresses = |s: &Value| {
+        nodes(&s["directory_items"])
+            .into_iter()
+            .filter(|n| {
+                n["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("copy_dir:"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let directory = l.until(|s| !addresses(s).is_empty());
+    let addresses = addresses(&directory);
     assert!(
         addresses.iter().all(|n| n["text"] != "✓ Copied"),
         "An Activity completion must not decorate reused Directory cells"
@@ -2146,7 +2278,11 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     for op in ["ack_signals", "clear_activity_history"] {
         let request = format!("round4-{op}");
         let action = if op == "clear_activity_history" {
-            let snapshot = f.snapshot()["activity_snapshot"].clone();
+            let (status, projection) = f.action(
+                json!({"op":"query_directory","mode":"activity","hub":"","filter":"all","query":""}),
+            );
+            assert_eq!(status, 200, "{projection}");
+            let snapshot = &projection["activity_snapshot"];
             assert!(snapshot.is_string());
             json!({"op":op,"request_id":request,"bulk":true,"hub":"","filter":"all","query":"","activity_snapshot":snapshot})
         } else {

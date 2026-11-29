@@ -198,6 +198,17 @@ pub fn display_address(hub: &str, default_hub: &str, row: &Value, peers: &[Value
     if hub == default_hub {
         address
     } else {
+        qualify_address(hub, address)
+    }
+}
+
+pub(super) fn qualify_address(hub: &str, address: String) -> String {
+    if address
+        .strip_prefix(hub)
+        .is_some_and(|rest| rest.starts_with(':'))
+    {
+        address
+    } else {
         format!("{hub}:{address}")
     }
 }
