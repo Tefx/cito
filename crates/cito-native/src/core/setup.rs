@@ -167,10 +167,16 @@ fn contains_plugin_files(source: &Path, target: &Path, compare_contents: bool) -
     };
     let mut count = 0;
     for entry in entries {
-        count += 1;
         let Ok(entry) = entry else { return false };
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        if plugin_source_only(&entry.file_name(), kind) {
+            continue;
+        }
+        count += 1;
         let staged = target.join(entry.file_name());
-        let (Ok(kind), Ok(meta)) = (entry.file_type(), fs::symlink_metadata(&staged)) else {
+        let Ok(meta) = fs::symlink_metadata(&staged) else {
             return false;
         };
         let path = entry.path();
@@ -255,7 +261,7 @@ fn ensure_plugins_staged<'a>(
     let _cleanup = Candidate(candidate.clone());
     let bin_dir = candidate.join("bin");
     if state_dir.join("bin").exists() {
-        copy_dir_recursive(&state_dir.join("bin"), &bin_dir)?;
+        copy_dir_recursive(&state_dir.join("bin"), &bin_dir, |_, _| false)?;
     }
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
@@ -285,7 +291,7 @@ fn ensure_plugins_staged<'a>(
             continue;
         }
         let staged = candidate.join(&plugin.id);
-        copy_dir_recursive(source, &staged)?;
+        copy_dir_recursive(source, &staged, plugin_source_only)?;
         let parsed = super::plugins::parse_manifest_dir(&staged, true)?;
         if !valid_plugin_command(&staged, &parsed.command[0]) {
             return Err(format!(
@@ -337,18 +343,30 @@ impl Drop for Candidate {
     }
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+fn plugin_source_only(name: &std::ffi::OsStr, kind: fs::FileType) -> bool {
+    !kind.is_dir() && (name == "README.md" || name.as_encoded_bytes().ends_with(b".rs"))
+}
+
+fn copy_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    skip: fn(&std::ffi::OsStr, fs::FileType) -> bool,
+) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if skip(&name, kind) {
+            continue;
+        }
         let path = entry.path();
-        let target = dst.join(entry.file_name());
-        let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if metadata.file_type().is_symlink() {
+        let target = dst.join(name);
+        if kind.is_symlink() {
             std::os::unix::fs::symlink(fs::read_link(&path).map_err(|e| e.to_string())?, &target)
                 .map_err(|e| e.to_string())?;
-        } else if metadata.is_dir() {
-            copy_dir_recursive(&path, &target)?;
+        } else if kind.is_dir() {
+            copy_dir_recursive(&path, &target, skip)?;
         } else {
             fs::copy(&path, &target).map_err(|e| e.to_string())?;
         }
@@ -2360,6 +2378,8 @@ mod tests {
         let (root, _) = fixture();
         let bundled = root.join("bundled/sample");
         fs::create_dir_all(bundled.join("bin")).unwrap();
+        fs::write(bundled.join("bin/source.rs"), "// Not a runtime resource").unwrap();
+        fs::write(bundled.join("README.md"), "Development notes").unwrap();
         fs::write(bundled.join("package.json"), "{}").unwrap();
         fs::set_permissions(
             bundled.join("package.json"),
@@ -2371,6 +2391,9 @@ mod tests {
         let output = cli_child(&root, &root, &["test-private-build-app"]);
         assert!(output.status.success(), "{output:?}");
         let app = root.join("Applications/Cito.app");
+        let shipped = app.join("Contents/Resources/plugins/sample");
+        assert!(!shipped.join("bin/source.rs").exists());
+        assert!(!shipped.join("README.md").exists());
         for (path, mode) in [
             ("", 0o755),
             ("Contents", 0o755),

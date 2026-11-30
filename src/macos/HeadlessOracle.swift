@@ -224,9 +224,14 @@ extension Companion {
             if op == "test_render_png", let surface = object["surface"] as? String, let path = object["path"] as? String {
                 let appearance = requestedAppearance()
                 observe(in: appearance) {
-                    renderPNG(surface: surface, path: path, appearance: appearance ?? testAppearance,
-                              menuCanvasHeight: object["menu_canvas_height"] as? CGFloat)
+                    renderPNG(surface: surface, path: path, appearance: appearance ?? testAppearance)
                 }
+                return true
+            }
+            if op == "test_render_social_card", let path = object["path"] as? String,
+               let menu = object["menu"] as? String, let activity = object["activity"] as? String,
+               let logo = object["logo"] as? String, let installCommand = object["install_command"] as? String {
+                renderSocialCard(path: path, menu: menu, activity: activity, logo: logo, installCommand: installCommand)
                 return true
             }
             if op == "test_scroll", let id = object["id"] as? String, let offset = object["offset"] as? Double {
@@ -635,7 +640,7 @@ extension Companion {
     }
 
     // Headless inspection projects real AppKit objects; it does not synthesize a parallel menu model.
-    private func renderPNG(surface: String, path: String, appearance: NSAppearance?, menuCanvasHeight: CGFloat?) {
+    private func renderPNG(surface: String, path: String, appearance: NSAppearance?) {
         var restored: [(NSMenuItem, NSView, NSView?, NSRect)] = []
         let view: NSView
         var compositeWindow: NSPanel?
@@ -707,23 +712,71 @@ extension Companion {
         // Clip into a separate buffer: drawing a CGImage back into its own backing
         // store aliases pixels. The bitmap CGContext uses pixel coordinates, so
         // scale once to express the rounded path and image rectangle in points.
-        let canvas = NSRect(origin: .zero, size: NSSize(width: view.bounds.width,
-            height: compositeWindow != nil ? menuCanvasHeight ?? view.bounds.height : view.bounds.height))
-        // Preserve the full expanded menu in the site's fixed image slot, without cropping or stretching it.
-        let fit = min(1, canvas.height / view.bounds.height)
-        let imageRect = NSRect(x: (canvas.width - view.bounds.width * fit) / 2,
-                               y: (canvas.height - view.bounds.height * fit) / 2,
-                               width: view.bounds.width * fit, height: view.bounds.height * fit)
+        let imageRect = NSRect(origin: .zero, size: view.bounds.size)
         guard let captured=bitmap.cgImage,
-              let outputBitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:bitmap.pixelsWide,pixelsHigh:Int(canvas.height*2),bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),
+              let outputBitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:bitmap.pixelsWide,pixelsHigh:bitmap.pixelsHigh,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),
               let context=NSGraphicsContext(bitmapImageRep:outputBitmap)?.cgContext else { diagnostic("render failed: output bitmap allocation"); return }
-        outputBitmap.size=canvas.size
+        outputBitmap.size=imageRect.size
         context.clear(CGRect(x:0,y:0,width:outputBitmap.pixelsWide,height:outputBitmap.pixelsHigh))
         context.scaleBy(x:2,y:2)
-        let radius=(view.layer?.cornerRadius ?? 10) * fit
+        let radius = view.layer?.cornerRadius ?? 10
         context.addPath(CGPath(roundedRect:imageRect,cornerWidth:radius,cornerHeight:radius,transform:nil)); context.clip()
         context.draw(captured,in:imageRect)
-        guard let data=outputBitmap.representation(using:.png,properties:[:]) else { diagnostic("render failed: PNG encoding"); return }
+        writePNG(outputBitmap, to: path)
+    }
+
+    private func renderSocialCard(path: String, menu: String, activity: String, logo: String, installCommand: String) {
+        let width = 1200, height = 630
+        guard let menuImage = NSImage(contentsOfFile: menu), let activityImage = NSImage(contentsOfFile: activity),
+              let logoImage = NSImage(contentsOfFile: logo),
+              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
+            diagnostic("render failed: social card inputs or bitmap allocation"); return
+        }
+        func rect(_ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect {
+            NSRect(x: x, y: CGFloat(height) - top - h, width: w, height: h)
+        }
+        func label(_ text: String, _ x: CGFloat, _ top: CGFloat, _ font: NSFont, _ color: NSColor) {
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            let string = text as NSString
+            string.draw(at: rect(x, top, 0, string.size(withAttributes: attributes).height).origin, withAttributes: attributes)
+        }
+        func capture(_ image: NSImage, _ x: CGFloat, _ top: CGFloat, _ w: CGFloat) {
+            let bounds = rect(x, top, w, w * image.size.height / image.size.width)
+            image.draw(in: bounds)
+            NSColor.white.withAlphaComponent(0.22).setStroke()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).stroke()
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        NSColor(srgbRed: 0.07, green: 0.08, blue: 0.11, alpha: 1).setFill()
+        rect(0, 0, CGFloat(width), CGFloat(height)).fill()
+        NSColor.white.withAlphaComponent(0.11).setFill()
+        for x in stride(from: 15, to: width, by: 18) {
+            for y in stride(from: 15, to: height, by: 18) { rect(CGFloat(x), CGFloat(y), 2, 2).fill() }
+        }
+        let accent = NSColor(srgbRed: 0.70, green: 0.80, blue: 1, alpha: 1)
+        logoImage.draw(in: rect(52, 53, 64, 64))
+        label("Cito", 131, 62, .systemFont(ofSize: 36, weight: .bold), .white)
+        label("Signals that wake", 52, 140, .systemFont(ofSize: 48, weight: .bold), .white)
+        label("the right session.", 52, 191, .systemFont(ofSize: 48, weight: .bold), .white)
+        label("One inbox. Every device. Your coding apps.", 54, 255, .systemFont(ofSize: 23), accent)
+        label("Menubar badge + Activity replies", 584, 69, .systemFont(ofSize: 21, weight: .semibold), accent)
+        capture(menuImage, 52, 289, 275)
+        capture(activityImage, 584, 109, 564)
+        NSColor(srgbRed: 0.03, green: 0.31, blue: 0.67, alpha: 1).setFill()
+        NSBezierPath(roundedRect: rect(52, 565, 400, 49), xRadius: 12, yRadius: 12).fill()
+        label(installCommand, 69, 577, .monospacedSystemFont(ofSize: 18, weight: .semibold), .white)
+        label("Human ↔ Hub ↔ Agent", 584, 577, .systemFont(ofSize: 19, weight: .semibold), accent)
+        NSGraphicsContext.restoreGraphicsState()
+        writePNG(bitmap, to: path)
+    }
+
+    private func writePNG(_ bitmap: NSBitmapImageRep, to path: String) {
+        guard let data=bitmap.representation(using:.png,properties:[:]) else { diagnostic("render failed: PNG encoding"); return }
         do { try data.write(to:URL(fileURLWithPath:path),options:.atomic); diagnostic("rendered " + path) }
         catch { diagnostic("render failed: " + error.localizedDescription) }
     }

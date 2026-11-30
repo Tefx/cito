@@ -2,16 +2,20 @@
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import plistlib
+import pty
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -41,10 +45,13 @@ def bundle_fixture(app, version, plugin_ids, *, nested=True):
         "Resources/plugins/pi/cito-bridge.ts": b"export {};",
         HOOK: b"hook",
         **{f"Resources/plugins/{name}": b"{}" for name in HOST_FILES},
+        **{f"Resources/plugins/{name}": json.dumps({"version": version}).encode()
+           for name in release.HOST_MANIFESTS},
     }
     if nested:
         nested_id, = nested_ids
         ui = "Helpers/Cito.app/Contents/MacOS/cito-ui"
+        files["Helpers/Cito.app/Contents/Resources/AppIcon.icns"] = b"icon"
         files["Helpers/Cito.app/Contents/Info.plist"] = plistlib.dumps({
             **info, "CFBundleIdentifier": nested_id, "CFBundleExecutable": "cito-ui",
         })
@@ -144,6 +151,45 @@ class BundleVerificationTests(unittest.TestCase):
             for path, data in originals.items():
                 path.write_bytes(data)
 
+    def test_nested_app_requires_both_versions_and_icon(self):
+        bundle_fixture(self.app, "1.2.3", self.plugin_ids)
+        contents = self.app / "Contents/Helpers/Cito.app/Contents"
+        plist = contents / "Info.plist"
+        original = plist.read_bytes()
+        with patch.object(release, "run") as native:
+            for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+                plist.write_bytes(plistlib.dumps({**plistlib.loads(original), key: "1.2.4"}))
+                with self.subTest(key=key), self.assertRaisesRegex(release.ReleaseError, "Nested Cito.app version"):
+                    release.verify_bundle(self.app, "1.2.3")
+            plist.write_bytes(original)
+            (contents / "Resources/AppIcon.icns").unlink()
+            with self.assertRaisesRegex(release.ReleaseError, "Nested Cito.app is missing Resources/AppIcon.icns"):
+                release.verify_bundle(self.app, "1.2.3")
+            native.assert_not_called()
+
+    def test_host_manifests_require_the_expected_version(self):
+        with patch.object(release, "run") as native:
+            for name in release.HOST_MANIFESTS:
+                manifest = self.plugin.parent / name
+                original = manifest.read_bytes()
+                for broken in ('{"version":"1.2.4"}', '{}', '{'):
+                    manifest.write_text(broken)
+                    with self.subTest(name=name, broken=broken), self.assertRaisesRegex(release.ReleaseError, name):
+                        release.verify_bundle(self.app, "1.2.3")
+                manifest.write_bytes(original)
+            native.assert_not_called()
+
+    def test_source_only_files_are_rejected_at_any_plugin_depth(self):
+        source = self.plugin / "nested/source"
+        source.mkdir(parents=True)
+        with patch.object(release, "run") as native:
+            for path in (source / "lib.rs", self.plugin / "README.md"):
+                path.write_text("source-only fixture")
+                with self.subTest(path=path), self.assertRaisesRegex(release.ReleaseError, "Source-only file"):
+                    release.verify_bundle(self.app, "1.2.3")
+                path.unlink()
+            native.assert_not_called()
+
     def test_private_directories_and_executables_fail_before_native_checks(self):
         with patch.object(release, "run") as native:
             for path in (self.app, self.plugin, self.driver, self.app / "Contents/Helpers/cito-ui"):
@@ -193,6 +239,95 @@ class BundleVerificationTests(unittest.TestCase):
             release.verify_bundle(self.app, "1.2.3")
 
 
+@unittest.skipUnless(sys.platform == "darwin", "The native test bundle requires macOS")
+class BundleLauncherTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.root = Path(directory.name).resolve()
+        # A debug build does not publish into the repository's bin directories.
+        build = subprocess.run(
+            ["cargo", "build", "--locked", "-p", "cito-native", "--bin", "cito-native", "--message-format=json"],
+            cwd=release.ROOT, text=True, stdout=subprocess.PIPE, check=True, timeout=900,
+        )
+        native, = (item["executable"] for item in map(json.loads, build.stdout.splitlines())
+                   if item["reason"] == "compiler-artifact" and item["target"]["name"] == "cito-native"
+                   and item.get("executable"))
+        home = cls.root / "home"
+        home.mkdir()
+        cls.env = release.isolated_env(home)
+        app = cls.root / "Cito.app"
+        subprocess.run([native, "setup", "--build-app", app, "--json"],
+                       env=cls.env, cwd=cls.root, check=True, stdout=subprocess.PIPE, timeout=60)
+        cls.launcher = cls.root / "cito"
+        cls.launcher.symlink_to(app / "Contents/MacOS/Cito")
+        cls.app = app
+
+    def test_symlinked_cito_without_args_prints_usage_on_a_terminal(self):
+        env = {**self.env, "CITO_CONFIG_PATH": str(self.root / "missing.json")}
+        master, slave = pty.openpty()
+        try:
+            result = subprocess.run([self.launcher], stdin=slave, env=env, cwd=self.root,
+                                    text=True, capture_output=True, timeout=10)
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_result = release.run([self.launcher, "--help"], env=env, cwd=self.root, timeout=10)
+        self.assertIn("Usage:", result.stdout)
+        self.assertEqual(result.stdout, help_result.stdout)
+
+    def test_symlinked_cito_without_args_initializes_mcp_and_exits_on_eof(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = {**self.env, "CITO_DAEMON_PORT": str(port)}
+        Path(env["CITO_CONFIG_PATH"]).write_text("{}\n")
+        # Own the daemon so MCP connects to it without leaving a background process behind.
+        with subprocess.Popen([self.launcher, "daemon"], env=env, cwd=self.root, stdin=subprocess.DEVNULL) as daemon:
+            try:
+                deadline = time.monotonic() + 10
+                while True:
+                    self.assertIsNone(daemon.poll(), "Test daemon exited before becoming healthy")
+                    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=0.1)) as connection:
+                        try:
+                            connection.request("GET", "/health")
+                            health = json.load(connection.getresponse())
+                        except (OSError, http.client.HTTPException):
+                            health = {}
+                    if health.get("pid") == daemon.pid and health.get("stateDir") == env["CITO_STATE_DIR"]:
+                        break
+                    self.assertLess(time.monotonic(), deadline, "Test daemon did not become healthy")
+                    time.sleep(0.05)
+                initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2024-11-05", "capabilities": {},
+                    "clientInfo": {"name": "bundle-fixture", "version": "1.0"},
+                }}
+                result = subprocess.run([self.launcher], input=json.dumps(initialize) + "\n",
+                                        env=env, cwd=self.root, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                response = json.loads(result.stdout)
+                self.assertEqual(response["id"], initialize["id"])
+                self.assertEqual(response["result"]["serverInfo"]["version"], release.version())
+            finally:
+                if daemon.poll() is None:
+                    daemon.terminate()
+                    try:
+                        daemon.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        daemon.kill()
+                        daemon.wait()
+
+    def test_generated_bundle_passes_release_verification(self):
+        release.verify_bundle(self.app, release.version())
+        staged = Path(self.env["CITO_STATE_DIR"]) / "runtime/plugins"
+        for manifest in (release.ROOT / "plugins").glob("*/plugin.json"):
+            self.assertEqual((staged / manifest.parent.name / "plugin.json").read_bytes(), manifest.read_bytes())
+        self.assertFalse(list(staged.rglob("*.rs")))
+        self.assertFalse(list(staged.rglob("README.md")))
+
+
 class CleanupTests(unittest.TestCase):
     def test_secondary_failure_does_not_skip_cleanup_or_mask_primary(self):
         observed = []
@@ -224,23 +359,33 @@ class MetadataTests(unittest.TestCase):
         crate.parent.mkdir(parents=True)
         crate.write_text('[package]\nname = "cito-native"\nversion = "1.2.3"\n')
         (self.root / "Cargo.lock").write_text('version = 4\n[[package]]\nname = "cito-native"\nversion = "1.2.3"\n')
-        for name in release.VERSION_FILES:
+        for name in (*release.VERSION_FILES, "plugins/sample/plugin.json"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             value = {"version": "1.2.3"}
             if name.endswith("marketplace.json"):
                 value["plugins"] = [{"version": "1.2.3"}]
             path.write_text(json.dumps(value))
-        (self.root / "site").mkdir()
-        (self.root / "site/index.html").write_text('<meta name="application-version" content="1.2.3" />')
+        (self.root / "site/docs").mkdir(parents=True)
+        for name in ("site/index.html", "site/docs/guide.html"):
+            (self.root / name).write_text('<meta name="application-version" content="1.2.3" />\n'
+                                          '<footer><strong>Cito v1.2.3</strong></footer>\n')
+        (self.root / "README.md").write_text('```sh\ncito --version\n# -> cito v1.2.3\n```\n')
+        (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.93.1"\n')
+        dockerfile = self.root / "deploy/hub/Dockerfile"
+        dockerfile.parent.mkdir(parents=True)
+        dockerfile.write_text('FROM rust:1.93.1-bookworm AS builder\nFROM debian:bookworm-slim\n')
 
     def test_all_metadata_matches_canonical_crate(self):
         self.assertEqual(release.check_metadata(self.root), "1.2.3")
 
+    def test_metadata_matches_all_five_repository_pages(self):
+        self.assertEqual(len(list((release.ROOT / "site").rglob("*.html"))), 5)
+        self.assertEqual(release.check_metadata(), release.version())
+
     def test_lock_plugin_marketplace_and_website_drift_are_rejected(self):
         for relative in (
-            "Cargo.lock", release.VERSION_FILES[2], release.VERSION_FILES[0],
-            "plugins/antigravity/plugin.json", "site/index.html",
+            "Cargo.lock", *release.VERSION_FILES, "plugins/sample/plugin.json", "site/index.html",
         ):
             with self.subTest(path=relative):
                 path = self.root / relative
@@ -249,6 +394,79 @@ class MetadataTests(unittest.TestCase):
                 with self.assertRaises(release.ReleaseError):
                     release.check_metadata(self.root)
                 path.write_text(original)
+
+    def test_missing_stale_and_nonvisible_footer_are_rejected_on_nested_pages(self):
+        page = self.root / "site/docs/guide.html"
+        original = page.read_text()
+        for footer in (
+            '', '<footer>Cito v1.2.4</footer>', '<footer><!-- Cito v1.2.3 --></footer>',
+            '<footer><span title="Cito v1.2.3"></span></footer>', '<p>Cito v1.2.3</p>',
+            '<footer><script>Cito v1.2.3</script><style>Cito v1.2.3</style></footer>',
+            '<footer><template><strong>Cito v1.2.3</strong></template></footer>',
+            '<footer><span hidden>Cito v1.2.3</span></footer>',
+            '<footer><span aria-hidden="true">Cito v1.2.3</span></footer>',
+            '<footer hidden>Cito v1.2.3</footer>',
+            '<div hidden><footer>Cito v1.2.3</footer></div>',
+            '<footer><span hidden>Cito v1.2.3</span><strong>Cito v1.2.4</strong></footer>',
+        ):
+            page.write_text(original.split('<footer>')[0] + footer)
+            with self.subTest(footer=footer), self.assertRaisesRegex(release.ReleaseError, "footer version.*site/docs/guide.html"):
+                release.check_metadata(self.root)
+
+    def test_nested_hidden_text_cannot_mask_a_visible_footer_version(self):
+        page = self.root / "site/docs/guide.html"
+        head = page.read_text().split('<footer>')[0]
+        page.write_text(head + '<footer><span aria-hidden="TRUE"><br><em>Cito v1.2.4</em>'
+                               '<strong>Cito v1.2.4</strong></span>'
+                               '<strong>Cito <span hidden>v1.2.4</span>v1.2.3</strong></footer>')
+        self.assertEqual(release.check_metadata(self.root), "1.2.3")
+
+    def test_inline_styles_on_or_around_the_footer_are_noncanonical(self):
+        page = self.root / "site/docs/guide.html"
+        meta = page.read_text().split('<footer>')[0]
+        footer = '<footer>Cito v1.2.3</footer>'
+        for markup in (
+            f'<html style=""><head>{meta}</head><body>{footer}</body></html>',
+            f'<html><head>{meta}</head><body style="color: red">{footer}</body></html>',
+            meta + f'<div style="display:none"><section>{footer}</section></div>',
+            meta + '<footer style>Cito v1.2.3</footer>',
+            meta + '<footer><span style="display: /* hide */ none">Cito v1.2.3</span></footer>',
+            meta + '<footer><span style="display:none;display:inline">Cito v1.2.3</span></footer>',
+            meta + '<footer><span style="display:none!important"></span>Cito v1.2.3</footer>',
+            meta + '<footer><span hidden style="color: red; VISIBILITY: HIDDEN !IMPORTANT;">'
+            'Ignored</span>Cito v1.2.3</footer>',
+            meta + '<footer><img style="--logical-w: 380;">Cito v1.2.3</footer>',
+            meta + '<footer><img style="">Cito v1.2.3</footer>',
+        ):
+            with self.subTest(markup=markup), self.assertRaisesRegex(
+                release.ReleaseError, "Website footer version.*site/docs/guide.html",
+            ):
+                page.write_text(markup)
+                release.check_metadata(self.root)
+
+    def test_inline_styles_outside_footer_do_not_affect_visible_footer_text(self):
+        page = self.root / "site/docs/guide.html"
+        meta = page.read_text().split('<footer>')[0]
+        page.write_text(meta + '<main style="color: red"><img style="--logical-w: 380;"></main>'
+                               '<img style="--logical-w: 380;">'
+                               '<footer><strong aria-hidden="false">Cito v1.2.3</strong></footer>')
+        self.assertEqual(release.check_metadata(self.root), "1.2.3")
+
+    def test_readme_cli_version_must_be_present_and_current(self):
+        for line in ('cito --version', '# -> cito v1.2.4'):
+            (self.root / "README.md").write_text(line + '\n')
+            with self.subTest(line=line), self.assertRaisesRegex(release.ReleaseError, "README.md CLI example"):
+                release.check_metadata(self.root)
+
+    def test_docker_builder_must_match_the_declared_toolchain(self):
+        dockerfile = self.root / "deploy/hub/Dockerfile"
+        for image in ("rust:1-bookworm", "rust:1.94.0-bookworm", "rust:1.93.1-slim-bookworm"):
+            dockerfile.write_text(f"FROM {image} AS builder\n")
+            with self.subTest(image=image), self.assertRaisesRegex(release.ReleaseError, "Rust builder"):
+                release.check_metadata(self.root)
+        dockerfile.write_text("FROM rust:1.94.0-bookworm AS builder\n")
+        (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.94.0"\n')
+        self.assertEqual(release.check_metadata(self.root), "1.2.3")
 
     def test_nested_marketplace_version_is_checked(self):
         path = self.root / release.VERSION_FILES[0]

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-labelledby="title desc">
   <title id="title">Cito topology: agents and people share one Hub</title>
-  <desc id="desc">Pi Coding Agent, Codex, Antigravity, and Claude Code reach the Cito Hub via cito-mcp and the local daemon on port 4290. The Hub is embedded locally or shared on port 4291. The Human Node alice connects a MacBook menu bar and Activity inbox, a Mac Studio menu bar, and Hub-hosted Telegram. Replies and read acknowledgments flow back through the same Hub.</desc>
+  <desc id="desc">Pi Coding Agent, Codex, Antigravity, and Claude Code send signals through cito-mcp to the local daemon on port 4290. The daemon delivers wakes back to agent sessions through harness plugins. The same Hub is embedded locally or shared on port 4291. Alice uses Activity on two Macs and Hub-hosted Telegram. Signals and replies travel through the Hub.</desc>
   <defs>
     <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
       <circle cx="2" cy="2" r="1" fill="#273145"/>
@@ -45,11 +45,17 @@
       <text x="94" y="189">Antigravity</text>
       <text x="222" y="189">Claude Code</text>
     </g>
-    <path class="cobalt" d="M152 141H164 M152 184H164"/>
-    <path class="cobalt" d="M158 141V224" marker-end="url(#cobalt-arrow)"/>
-    <rect class="card" x="36" y="229" width="244" height="34" rx="7"/>
-    <text class="center label" x="158" y="251">cito-mcp</text>
-    <path class="cobalt" d="M158 263V283" marker-end="url(#cobalt-arrow)"/>
+    <path class="cobalt" d="M152 141H164 M152 184H164 M158 141V212H94"/>
+    <path class="cobalt" d="M94 212V225" marker-end="url(#cobalt-arrow)"/>
+    <path class="cobalt" d="M94 269V286" marker-end="url(#cobalt-arrow)"/>
+    <path class="cobalt" d="M222 287V270" marker-end="url(#cobalt-arrow)"/>
+    <path class="cobalt" d="M222 226V212H159" marker-end="url(#cobalt-arrow)"/>
+    <rect class="card" x="36" y="226" width="116" height="43" rx="7"/>
+    <text class="center label" x="94" y="244">cito-mcp</text>
+    <text class="center muted" x="94" y="261">Send signals</text>
+    <rect class="card" x="164" y="226" width="116" height="43" rx="7"/>
+    <text class="center label" x="222" y="244">Harness plugins</text>
+    <text class="center muted" x="222" y="261">Deliver wakes</text>
     <rect class="card endpoint" x="36" y="287" width="244" height="34" rx="7"/>
     <text class="center label" x="158" y="309">cito daemon (:4290)</text>
     <text class="muted" x="36" y="346">Scope: self | workspace</text>
@@ -91,6 +97,4 @@
   <path class="cobalt" d="M285 304H331" marker-start="url(#cobalt-arrow)" marker-end="url(#cobalt-arrow)"/>
   <path class="sky" d="M621 210H651" marker-start="url(#sky-arrow)" marker-end="url(#sky-arrow)"/>
   <text class="muted" x="24" y="399">Signals and replies use the same Hub path</text>
-  <path class="sky" d="M666 394H694" stroke-dasharray="3 5"/>
-  <text class="muted" x="705" y="399">Read sync: signal_ack / on_acked</text>
 </svg>

@@ -1187,10 +1187,26 @@ impl HubAccess {
         let hub_rank = |name: &str| ranks.get(name).copied().unwrap_or(usize::MAX);
         let default_priority = |name: &str| ui_filters.is_none() && name != self.config.default_hub;
         let query = string(args, "query").to_lowercase();
-        let hub_filters: Vec<_> = query
-            .split_whitespace()
-            .filter_map(|token| token.strip_prefix("hub:").filter(|hub| !hub.is_empty()))
-            .collect();
+        // A pasted Directory address takes precedence over field syntax, even
+        // on a Hub named after a query field (for example, `hub:@alice`).
+        let copied_hub = ui_filters
+            .and_then(|_| query.trim().split_once(':'))
+            .filter(|(name, address)| {
+                self.slots.keys().any(|hub| hub.eq_ignore_ascii_case(name))
+                    && !address.contains(char::is_whitespace)
+                    && (address.starts_with('@')
+                        || crate::core::identity::readable_alias(address).is_some()
+                        || crate::core::identity::canonical_node_id(address).is_ok())
+            })
+            .map(|(name, _)| name);
+        let hub_filters: Vec<_> = if let Some(name) = copied_hub {
+            vec![name]
+        } else {
+            query
+                .split_whitespace()
+                .filter_map(|token| token.strip_prefix("hub:").filter(|hub| !hub.is_empty()))
+                .collect()
+        };
         let mut groups = BTreeMap::<_, Vec<(Value, bool)>>::new();
         let mut warnings = Vec::new();
         let mut snapshots = thread::scope(|scope| {
@@ -1289,10 +1305,12 @@ impl HubAccess {
                             row,
                             &peers,
                         );
+                        let qualified_address =
+                            crate::core::identity::qualify_address(&name, display_address.clone());
                         let display_address = if qualify {
-                            crate::core::identity::qualify_address(&name, display_address)
+                            &qualified_address
                         } else {
-                            display_address
+                            &display_address
                         };
                         let full_alias = format!(
                             "{}/{}#{}",
@@ -1332,7 +1350,8 @@ impl HubAccess {
                             string(row, "harness"),
                             string(row, "public_id"),
                             &scoped_id,
-                            &display_address,
+                            display_address,
+                            &qualified_address,
                             string(row, "listener_id"),
                         ]
                         .join(" ")
@@ -1340,7 +1359,11 @@ impl HubAccess {
                         if !query.split_whitespace().all(|token| {
                             let contains =
                                 |field, value| string(row, field).to_lowercase().contains(value);
-                            if let Some(user) = token.strip_prefix('@').filter(|s| !s.is_empty()) {
+                            if copied_hub.is_some() && qualified_address.to_lowercase() == token {
+                                true
+                            } else if let Some(user) =
+                                token.strip_prefix('@').filter(|s| !s.is_empty())
+                            {
                                 contains("owner_user", user)
                             } else if let Some(user) =
                                 token.strip_prefix("user:").filter(|s| !s.is_empty())
@@ -1378,7 +1401,7 @@ impl HubAccess {
                         }) {
                             continue;
                         }
-                        let dto = self.peer_dto(&name, row, &display_address, &sample);
+                        let dto = self.peer_dto(&name, row, display_address, &sample);
                         let (hub, id) = directory_identity(&dto);
                         let key = if let Some((harness, mine)) = ui_filters {
                             if harness.is_some_and(|h| dto["harness"] != h)

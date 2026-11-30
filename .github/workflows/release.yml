@@ -88,11 +88,12 @@ jobs:
       - name: Rebuild and check the same commit if its candidate is unavailable
         if: steps.assets.outputs.reused != 'true' && steps.candidate.outputs.reused != 'true'
         run: |
+          python3 packaging/release.py check
           python3 -m unittest discover -s packaging -p 'test_*.py' -v
           /usr/bin/ruby -c packaging/homebrew/cito.rb
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked -- --test-threads=4
+          cargo test --workspace --locked -- --test-threads=2
           RUSTFLAGS='-D warnings' cargo build --release --locked
           python3 packaging/release.py bundle build/candidate.zip
       - name: Sign, notarize, staple, and create the final ZIP

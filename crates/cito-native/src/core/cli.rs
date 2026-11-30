@@ -564,6 +564,30 @@ fn available_on(candidate: &Value, hub: &Value) -> bool {
         .is_some_and(|hubs| hubs.contains(hub))
 }
 
+fn project_status(mut payload: Value, hub: Option<&Value>) -> Result<Value, String> {
+    payload
+        .as_object_mut()
+        .ok_or("Invalid status receipt")?
+        .retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "op" | "status"
+                    | "hub"
+                    | "hubs"
+                    | "listeners"
+                    | "available"
+                    | "discovery"
+                    | "my_remote_listeners"
+                    | "directory_online_count"
+                    | "harnesses"
+            )
+        });
+    if let Some(hub) = hub {
+        scope_status(&mut payload, hub)?;
+    }
+    Ok(payload)
+}
+
 fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
     let hubs = payload["hubs"]
         .as_array_mut()
@@ -575,6 +599,9 @@ fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
             hub.as_str().unwrap_or("")
         ));
     }
+    payload
+        .as_object_mut()
+        .map(|m| m.remove("directory_online_count"));
     payload["hub"] = hub.clone();
     if let Some(listeners) = payload["listeners"].as_array_mut() {
         listeners.retain(|row| &row["hub"] == hub);
@@ -586,6 +613,13 @@ fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
     }
     if let Some(available) = payload["available"].as_array_mut() {
         available.retain(|row| available_on(row, hub));
+    }
+    if let Some(remote) = payload["my_remote_listeners"].as_array_mut() {
+        remote.retain(|row| &row["hub"] == hub);
+    }
+    if let Some(discovery) = payload["discovery"].as_array_mut() {
+        // Provider health is local to this daemon, not specific to a Hub.
+        discovery.retain(|row| row["hub"].is_null() || &row["hub"] == hub);
     }
     Ok(())
 }
@@ -934,11 +968,12 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
                     action
                 }
             };
-            let mut payload = control_request(config, &action)?;
-            if let Some(hub) = input.get("hub").filter(|_| cmd == "status") {
-                scope_status(&mut payload, hub)?;
+            let payload = control_request(config, &action)?;
+            if cmd == "status" {
+                project_status(payload, input.get("hub"))?
+            } else {
+                payload
             }
-            payload
         } else {
             let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":format!("cito_{cmd}"),"arguments":input,"_meta":meta}}).to_string();
             let response = http_post_mcp(config.daemon_port, &body, Duration::from_secs(30))?;
@@ -982,6 +1017,43 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_projects_only_cli_fields_and_scopes_hub_rows() {
+        let payload = json!({
+            "hub":"local", "status":"active",
+            "hubs":[{"name":"local"},{"name":"work"}],
+            "listeners":[{"hub":"local"}],
+            "available":[{"listening_hubs":["work"]},{"listening_hubs":["local"]}],
+            "my_remote_listeners":[{"hub":"local"},{"hub":"work"}],
+            "discovery":[{"harness":"editor","status":"scanning"},
+                         {"harness":"editor","hub":"local"},
+                         {"harness":"editor","hub":"work"}],
+            "settings":{"host_hub":{"token":"secret","invite_command":"join --token secret"}},
+            "activity":[{"message":"A private message"}], "activity_query":"private",
+            "directory_online_count":4
+        });
+        let unscoped = project_status(payload.clone(), None).unwrap();
+        assert!(unscoped.get("settings").is_none());
+        assert!(unscoped.get("activity").is_none());
+        assert!(unscoped.get("activity_query").is_none());
+        assert_eq!(unscoped["directory_online_count"], 4);
+        assert_eq!(
+            unscoped["my_remote_listeners"],
+            payload["my_remote_listeners"]
+        );
+        assert_eq!(unscoped["discovery"], payload["discovery"]);
+        assert_eq!(
+            project_status(payload, Some(&json!("work"))).unwrap(),
+            json!({
+                "hub":"work", "status":"idle", "hubs":[{"name":"work"}],
+                "listeners":[], "available":[{"listening_hubs":["local"]}],
+                "my_remote_listeners":[{"hub":"work"}],
+                "discovery":[{"harness":"editor","status":"scanning"},
+                             {"harness":"editor","hub":"work"}]
+            })
+        );
+    }
 
     #[test]
     fn status_formats_readable_available_sessions_for_the_selected_hub() {

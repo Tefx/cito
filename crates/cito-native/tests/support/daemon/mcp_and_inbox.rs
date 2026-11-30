@@ -807,6 +807,93 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 }
 
 #[test]
+fn cli_rename_targets_known_sessions_from_another_terminal_without_binding_it() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let plugin = install_provider_command(&f, "pi", json!([PI]));
+    assert_eq!(
+        f.plugin(PI, json!({"op":"setup_apply","plugin_dir":plugin}))["ok"],
+        true
+    );
+    let app = f.dir.join("pi.mjs");
+    fs::write(&app, r#"import fs from 'node:fs';import net from 'node:net';import readline from 'node:readline';import {execFile} from 'node:child_process';
+const dir=process.env.CITO_STATE_DIR+'/sockets';fs.mkdirSync(dir,{recursive:true});
+net.createServer(c=>c.once('data',()=>c.end(JSON.stringify({ok:true,session_id:process.argv[2],cwd:process.cwd(),pi_pid:process.pid})+'\n')))
+ .listen(dir+'/pi-pid-'+process.pid+'.sock',()=>console.log(JSON.stringify({op:'ready'})));
+readline.createInterface({input:process.stdin}).on('line',line=>{
+ const {bin,args}=JSON.parse(line);
+ execFile(bin,args,(error,stdout,stderr)=>console.log(JSON.stringify({op:'cli',status:error?.code ?? 0,stdout,stderr})));
+});
+"#).unwrap();
+    let app = app.to_str().unwrap();
+    let endpoint = f.spawn("node", &[app, "other-session"], &[]);
+    wait(|| f.frames_for(endpoint, "ready").next().is_some());
+    f.daemon(&[]);
+    let selector = "--pi=other-session";
+    wait(|| {
+        f.snapshot()["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["harness"] == "pi" && row["session_id"] == "other-session")
+    });
+    let rename = |title: &str| {
+        let (ok, out, err) = f.command(NATIVE, &["rename", title, selector, "--json"], "");
+        assert!(ok, "{out} {err}");
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(result["title"], title, "{result}");
+    };
+    // The CLI is a sibling of the endpoint, not a descendant. Rename the
+    // discovered session before enrollment, then verify the saved title is used.
+    rename("Discovered title");
+    let target = enroll(
+        &f,
+        json!({"expected_harness":"pi","expected_session_id":"other-session","endpoint_pid":f.pid(endpoint)}),
+    );
+    assert_eq!(target["title"], "Discovered title");
+    let foreign = f.spawn("node", &[app, "foreign-session"], &[]);
+    wait(|| f.frames_for(foreign, "ready").next().is_some());
+    f.send(
+        foreign,
+        json!({"bin":NATIVE,"args":["rename","Cross-terminal title",selector,"--json"]}),
+    );
+    wait(|| f.frames_for(foreign, "cli").next().is_some());
+    let reply = f.frames_for(foreign, "cli").next().unwrap();
+    assert_eq!(reply["status"], 0, "{reply}");
+    let snapshot = f.snapshot();
+    let row = snapshot["listeners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["listener_id"] == target["canonical_listener_id"])
+        .unwrap();
+    assert_eq!(row["title"], "Cross-terminal title");
+    for args in [
+        &["send", "--to", "@alice", "--message", "Must be rejected"][..],
+        &["inbox"],
+        &["listen", "Must be rejected"],
+        &["unlisten"],
+    ] {
+        let args = [args, &[selector, "--json"]].concat();
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(!ok && out.is_empty(), "{args:?}: {out} {err}");
+        assert!(
+            err.starts_with("BINDING_REQUIRED:") || err.starts_with("FORBIDDEN:"),
+            "{args:?}: {err}"
+        );
+    }
+    for (selectors, code) in [
+        (&[][..], "BINDING_REQUIRED:"),
+        (&["--pi=missing"][..], "BINDING_REQUIRED:"),
+        (&["--harness=human", "--session=default"][..], "FORBIDDEN:"),
+    ] {
+        let args = [&["rename", "Not applied", "--json"][..], selectors].concat();
+        let (ok, _, err) = f.command(NATIVE, &args, "");
+        assert!(!ok && err.starts_with(code), "{args:?}: {err}");
+    }
+}
+
+#[test]
 fn uncached_generic_session_fences_allow_disk_providers_to_continue() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -2028,6 +2115,23 @@ fn v29_readable_aliases_reject_ambiguous_live_prefixes_even_for_one_principal() 
     let target = enroll(&f, meta);
     let canonical = target["canonical_listener_id"].as_str().unwrap();
     let prefix = &canonical[2..6];
+    let page = f.action_ok(json!({"op":"query_directory","hub":""}));
+    for (harness, expected) in [
+        ("human", "local:@alice".to_owned()),
+        ("fixture", format!("local:alice/fixture#{prefix}")),
+    ] {
+        let peer = page["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["harness"] == harness)
+            .unwrap_or_else(|| panic!("{page}"));
+        assert_eq!(peer["copy_address"], expected);
+        let searched =
+            f.action_ok(json!({"op":"query_directory","hub":"","query":peer["copy_address"]}));
+        assert_eq!(searched["matched_count"], 1, "{searched}");
+        assert_eq!(searched["peers"][0]["listener_id"], peer["listener_id"]);
+    }
     for length in [8, 12, 16] {
         let query = format!("alice/fixture#{}", &canonical[2..2 + length]);
         let found = f.tool("cito_find", json!({"query":query}), json!({}));
@@ -3012,8 +3116,8 @@ fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default(
     let b = Fixture::new(json!({}));
     let (_, pa) = a.hub();
     let (_, pb) = b.hub();
-    let f = Fixture::new(json!({"default_hub":"primary","hubs":{
-        "primary":{"url":format!("http://127.0.0.1:{pa}")},
+    let f = Fixture::new(json!({"default_hub":"hub","hubs":{
+        "hub":{"url":format!("http://127.0.0.1:{pa}")},
         "secondary":{"url":format!("http://127.0.0.1:{pb}")}
     }}));
     f.daemon(&[]);
@@ -3044,14 +3148,17 @@ fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default(
     assert_eq!(row["display_address"], "secondary:bob/agent#0123");
     assert_eq!(row["addresses"][0]["hub"], "secondary");
     assert_eq!(row["addresses"][0]["availability"], "ACTIVE");
-    assert_eq!(
-        row["addresses"][1]["display_address"],
-        "primary:bob/agent#0123"
-    );
+    assert_eq!(row["addresses"][1]["display_address"], "hub:bob/agent#0123");
     assert_eq!(row["addresses"][1]["availability"], "DISCONNECTED_RETAINED");
-    assert_eq!(find("hub:PRIMARY")["listeners"][0]["title"], "Retained");
-    assert_eq!(find("primary")["listeners"][0]["title"], "Retained");
+    assert_eq!(find("hub:HUB")["listeners"][0]["title"], "Retained");
     assert_eq!(find("hub:second")["matched_count"], 0);
+
+    let copy = &f.action_ok(json!({"op":"query_directory","harness":"agent","query":"hub:hub"}))
+        ["peers"][0]["copy_address"];
+    assert_eq!(copy, "hub:bob/agent#0123");
+    let page = f.action_ok(json!({"op":"query_directory","harness":"agent","query":copy}));
+    assert_eq!(page["matched_count"], 1, "{page}");
+    assert_eq!(page["peers"][0]["hub"], "hub");
 }
 
 #[test]
@@ -3295,14 +3402,64 @@ fn find_looks_past_colliding_hubs_when_the_round_exceeds_the_limit() {
 }
 
 #[test]
+fn cli_status_only_reports_directory_online_count_without_a_hub_filter() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let (_, hub) = a.hub();
+    let (_, work) = b.hub();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "hub":{"url":format!("http://127.0.0.1:{hub}")},
+        "work":{"url":format!("http://127.0.0.1:{work}")},
+        "local":{"url":"local://","enabled":false}
+    }}));
+    let now = cito_native::plugins::now_ms();
+    // The daemon enrolls the same Human Node on both Hubs; only work has Agents.
+    for i in 0..3 {
+        let suffix = format!("{i:016x}");
+        let id = format!("c_{suffix}");
+        rpc(
+            work,
+            "kv_create",
+            json!({"key":id,"data":{
+                "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+                "owner_user":"bob","harness":"agent","session_id":format!("session-{i}"),
+                "scope":"workspace","state":"ACTIVE","updated_at_ms":now
+            }}),
+        );
+    }
+    f.daemon(&[]);
+    wait(|| f.snapshot()["directory_online_count"] == 4);
+    for (name, count) in [("hub", 1), ("work", 4)] {
+        let found = f.tool("cito_find", json!({"hub":name}), json!({}));
+        assert_eq!(found["online_count"], count, "{found}");
+    }
+
+    let status = |args: &[&str]| {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(ok, "{out} {err}");
+        let status: Value = serde_json::from_str(&out).unwrap();
+        assert!(status.get("settings").is_none(), "{status}");
+        assert!(status.get("activity").is_none(), "{status}");
+        status
+    };
+    let scoped = status(&["status", "--json", "--hub", "hub"]);
+    assert_eq!(scoped["hub"], "hub", "{scoped}");
+    assert!(scoped.get("directory_online_count").is_none(), "{scoped}");
+    let unscoped = status(&["status", "--json"]);
+    assert_eq!(unscoped["directory_online_count"], 4, "{unscoped}");
+}
+
+#[test]
 fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (ha, pa) = a.hub();
     let (hb, pb) = b.hub();
+    let token = "private-host-test-token";
     let f = Fixture::new(
-        json!({"hubs":{"local":{"url":"local://","user":"alice"},"personal":{"url":format!("http://127.0.0.1:{pa}"),"user":"alice"},"work":{"url":format!("http://127.0.0.1:{pb}"),"user":"alice"}},"defaultHub":"personal"}),
+        json!({"hubs":{"local":{"url":"local://","user":"alice"},"personal":{"url":format!("http://127.0.0.1:{pa}"),"user":"alice"},"work":{"url":format!("http://127.0.0.1:{pb}"),"user":"alice"}},"defaultHub":"personal","host_hub":{"auth_mode":"token","token":token}}),
     );
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -3343,18 +3500,55 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     f.action_ok(
         json!({"op":"rename_session","harness":"fixture","session_id":"session-1","title":"alice"}),
     );
+    let remote_id = "c_8a4f123456789abc";
+    rpc(
+        pb,
+        "kv_create",
+        json!({"key":remote_id,"data":{
+            "listener_id":remote_id,"public_id":"alice-8a4f123456789abc",
+            "principal_id":"none#alice","owner_user":"alice","harness":"agent",
+            "session_id":"other-device","scope":"workspace","state":"ACTIVE",
+            "updated_at_ms":cito_native::plugins::now_ms()
+        }}),
+    );
+    wait(|| {
+        f.snapshot()["my_remote_listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["listener_id"] == remote_id)
+    });
+    let snapshot = f.snapshot();
+    assert_eq!(snapshot["settings"]["host_hub"]["token"], token);
+    assert!(snapshot["settings"]["host_hub"]["invite_command"]
+        .as_str()
+        .unwrap()
+        .contains(token));
+    assert!(snapshot["activity"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty()));
     let status = |flags: &[&str]| {
         let mut args = vec!["status", "--json"];
         args.extend_from_slice(flags);
         let (ok, out, err) = f.command(NATIVE, &args, "");
         assert!(ok, "{out} {err}");
-        serde_json::from_str::<Value>(&out).unwrap()
+        assert!(!out.contains(token));
+        let status: Value = serde_json::from_str(&out).unwrap();
+        assert!(status.get("settings").is_none());
+        assert!(status.get("activity").is_none());
+        status
     };
     let unscoped = status(&[]);
     assert_eq!(unscoped["hub"], "personal");
     for hub in ["work", "local"] {
         let scoped = status(&["--hub", hub]);
         assert_eq!(scoped["hub"], hub);
+        let remote = scoped["my_remote_listeners"].as_array().unwrap();
+        assert!(remote.iter().all(|row| row["hub"] == hub));
+        assert_eq!(
+            remote.iter().any(|row| row["listener_id"] == remote_id),
+            hub == "work"
+        );
         let is_fixture =
             |row: &Value| row["harness"] == "fixture" && row["session_id"] == "session-1";
         assert!(unscoped["listeners"]

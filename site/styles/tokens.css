@@ -35,6 +35,7 @@
   --radius-xl: 1.5rem;
   --radius-pill: 999rem;
 
+  --sticky-header-clearance: 6rem;
   --container-max: 70rem;
   --container-narrow: 48rem;
   --docs-max: 74rem;

@@ -3648,6 +3648,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
 // The default Cargo test runner clears the environment. For this fixture-only test, run
 // with CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env to forward the opt-in variables.
 #[test]
+#[ignore = "writes website assets when CITO_UPDATE_SCREENSHOTS=1"]
 fn generate_site_screenshots() {
     if std::env::var("CITO_UPDATE_SCREENSHOTS").as_deref() != Ok("1") {
         return;
@@ -3659,37 +3660,72 @@ fn generate_site_screenshots() {
     assert_eq!(apps.len(), 4);
     let mut by_id: Vec<_> = apps.iter().map(|app| app["id"].as_str().unwrap()).collect();
     by_id.sort_unstable();
-    let [review, build, _, listening] = by_id[..] else {
+    let [build, review, listening, reload] = by_id[..] else {
         unreachable!()
     };
-    let assets = root().join("site/assets/screenshots");
-    let output = std::env::var_os("CITO_SCREENSHOT_DIR")
-        .map_or_else(|| assets.clone(), std::path::PathBuf::from);
-    let output = std::path::absolute(output).unwrap();
+    let site = root().join("site");
+    let assets = site.join("assets");
+    let (output, social_card) = match std::env::var_os("CITO_SCREENSHOT_DIR") {
+        Some(dir) => {
+            let dir = std::path::absolute(dir).unwrap();
+            (dir.clone(), dir.join("og-card.png"))
+        }
+        None => (assets.join("screenshots"), assets.join("og-card.png")),
+    };
     fs::create_dir_all(&output).unwrap();
-    let capture = |surface: &str, name: &str| {
-        let name = format!("{name}-dark.png");
-        let path = output.join(&name);
-        let reference = fs::read(assets.join(&name)).unwrap();
-        let menu_canvas_height = (surface == "menu")
-            .then(|| u32::from_be_bytes(reference[20..24].try_into().unwrap()) / 2);
-        f.send(p, json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark","menu_canvas_height":menu_canvas_height}));
+    let assert_rendered = |path: &std::path::Path, width: u32, height: Option<u32>| {
         wait(|| {
             f.output(p, true)
                 .contains(&format!("rendered {}", path.display()))
         });
-        let png = fs::read(&path).unwrap();
+        let png = fs::read(path).unwrap();
         assert!(png.len() > 1000);
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        assert_eq!(&png[16..24], &reference[16..24], "Retina size for {name}");
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), width);
+        if let Some(height) = height {
+            assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), height);
+        }
+    };
+    let capture = |surface: &str, name: &str| {
+        let path = output.join(format!("{name}-dark.png"));
+        f.send(
+            p,
+            json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark"}),
+        );
+        let (width, height) = match surface {
+            "menu" => (760, None), // Expanded native rows determine the height.
+            "directory" => (1120, Some(880)),
+            "settings" => (1040, Some(920)),
+            _ => unreachable!(),
+        };
+        assert_rendered(&path, width, height);
     };
 
+    let manifests = crate::distribution::bundled_manifests(&root().join("plugins"));
+    let manifest = |id: &str| {
+        manifests
+            .iter()
+            .find(|(_, m)| m["id"] == id)
+            .map(|(_, m)| m)
+            .unwrap()
+    };
+    let reload_hint = manifest(reload)["reloadHint"].as_str().unwrap();
     let mut cfg = builtin_settings_fixture(&inventory);
     for app in cfg["apps"].as_array_mut().unwrap() {
-        if app["configured"] != true {
-            app["status"] = json!("not_configured");
-            app["detail"] = json!("Ready to connect");
-        }
+        let id = app["id"].as_str().unwrap();
+        let configured = [review, listening, reload].contains(&id);
+        app["detail"] = if configured {
+            manifest(id)["postSetupHint"].clone()
+        } else {
+            json!("Click Set Up to connect")
+        };
+        assert!(app["detail"].is_string());
+        app["configured"] = json!(configured);
+        app["status"] = json!(if configured {
+            "ready"
+        } else {
+            "not_configured"
+        });
     }
     cfg["hubs"][0]["human_state_status"] = json!("current");
     cfg["hubs"][1]["user"] = json!("bob");
@@ -3702,19 +3738,23 @@ fn generate_site_screenshots() {
     cfg["host_hub"]["endpoint_url"] = json!("http://studio.example.com:4291");
     cfg["host_hub"]["invite_command"] =
         json!("cito setup --hub personal --url http://studio.example.com:4291 --default");
-    let channels = cfg["channels"].as_array_mut().unwrap();
-    assert_eq!(channels.len(), 1);
-    for channel in channels {
-        assert_eq!(channel["supports_outbound_only"], true);
-        channel["can_configure_hub"] = json!(true);
-        channel["configured"] = json!(true);
-        channel["inbound_mode"] = json!("primary");
-        channel["status"] = json!("ready");
-        channel["display_label"] = json!("@alice");
-        channel["service_label"] = json!("@example_bot");
-    }
+    let [channel] = cfg["channels"].as_array_mut().unwrap().as_mut_slice() else {
+        panic!("expected one bundled Human Channel");
+    };
+    assert_eq!(channel["supports_outbound_only"], true);
+    channel["can_configure_hub"] = json!(true);
+    channel["configured"] = json!(true);
+    channel["inbound_mode"] = json!("primary");
+    channel["status"] = json!("ready");
+    channel["display_label"] = json!("@alice");
+    channel["service_label"] = json!("@example_bot");
+    cfg["hubs"][0]["attachments"] = json!([{
+        "channel_id":format!("hub:{}", channel["id"].as_str().unwrap()), "location":"hub",
+        "display_name":channel["display_name"], "availability":"ACTIVE", "is_local":false
+    }]);
     let mut frame = state_with_settings(cfg);
     frame["hubs"][0]["human_state_status"] = json!("current");
+    frame["hubs"][0]["attachments"] = frame["settings"]["hubs"][0]["attachments"].clone();
     frame["hubs"][1]["user"] = json!("bob");
     frame["hubs"][1]["auth_mode"] = json!("oidc");
     frame["harnesses"] = inventory["harnesses"].clone();
@@ -3727,27 +3767,31 @@ fn generate_site_screenshots() {
     frame["directory_online_count"] = json!(5);
     frame["available"] = json!([
         {"harness":review,"session_id":"design","title":"Design review","cwd":"~/Projects/acme/service","endpoint_pid":1},
-        {"harness":build,"session_id":"build","title":"Build checks","cwd":"~/Projects/acme/service","endpoint_pid":1}
+        {"harness":reload,"session_id":"build","title":"Build checks","cwd":"~/Projects/acme/service","needs_reload":true,"reload_hint":reload_hint}
     ]);
     f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
     send_companion(&f, p, frame);
     control(&f, p, "toggle_available");
-    control(&f, p, &format!("toggle_group:{build}"));
     let menu = inspect_as(&f, p, Some("dark"));
     for id in [
         "hub:personal",
         "hub:work",
         "copy:personal:repo-abcdefghijkl",
         &format!("candidate_title:{review}:design"),
-        &format!("toggle_group:{build}"),
+        &format!("listen:{review}:design"),
+        &format!("reload:{reload}:build"),
     ] {
         assert_eq!(menu.menu(id)["hidden"], false, "Menu: {id}");
     }
+    assert_eq!(
+        menu.menu(&format!("candidate_hint:{reload}:build"))["text"],
+        reload_hint
+    );
     capture("menu", "menu");
 
     let peers: Vec<_> = [
         ("personal", "alice", "human", "Inbox"),
-        ("work", "bob", "human", "Inbox"),
+        ("work", "carol", "human", "Inbox"),
         ("personal", "bob", review, "Design"),
         ("work", "bob", build, "Build"),
         ("work", "alice", listening, "Release"),
@@ -3770,6 +3814,8 @@ fn generate_site_screenshots() {
         row["hub"] = json!(hub);
         row["user"] = json!(user);
         row["harness"] = json!(harness);
+        row["is_self_principal"] =
+            json!(hub == "personal" && user == "alice" && harness == "human");
         row["scoped_id"] = json!(format!("{hub}:{id}"));
         row["display_address"] = json!(display);
         row["copy_address"] = json!(format!("{hub}:{address}"));
@@ -3808,16 +3854,29 @@ fn generate_site_screenshots() {
             false
         );
     }
+    assert_eq!(
+        directory.directory("dir_title:personal:example-0")["text"],
+        "@alice (You)"
+    );
     capture("directory", "directory");
 
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
-    let activity: Vec<_> = ["The design is ready for review.", "Build checks passed on main.", "Release notes are ready.", "Thanks! I will take a look."].into_iter().enumerate().map(|(i, message)| {
-        let row = &peers[i + 1];
-        json!({"hub":row["hub"],"signal_id":format!("example-{i}"),"listener_id":"c_inbox","from_user":row["user"],
-            "from_host_name":"","from_harness":row["harness"],"from_title":row["title"],"from_scoped_id":row["scoped_id"],
-            "from_display_address":row["display_address"],"target_harness":"human","target_title":"Inbox","target_display_address":"@alice",
-            "message":message,"created_at":"2099-01-01T00:00:00Z","unread":i < 2,"for_me":true,"can_reply":true})
+    let activity: Vec<_> = [
+        (1, "The design is ready for review.", true, true),
+        (2, "Build checks passed on main.", true, true),
+        (3, "Release notes are ready.", true, false),
+        (4, "The build log is ready for the release review.", false, false),
+    ].into_iter().enumerate().map(|(i, (sender, message, for_me, unread))| {
+        let row = &peers[sender];
+        let human_target = if row["hub"] == "personal" { "@alice" } else { "@bob" };
+        json!({"hub":row["hub"],"signal_id":format!("example-{i}"),"listener_id":if for_me { "c_inbox" } else { "c_build" },
+            "from_user":row["user"],"from_host_name":"","from_harness":row["harness"],"from_title":row["title"],
+            "from_scoped_id":row["scoped_id"],"from_display_address":row["display_address"],
+            "target_harness":if for_me { "human" } else { build },"target_title":if for_me { "Inbox" } else { "Build" },
+            "target_display_address":if for_me { json!(human_target) } else { peers[3]["display_address"].clone() },
+            "acknowledged_at_ms":(!unread && for_me).then_some(4_070_908_800_000_u64),
+            "message":message,"created_at":"2099-01-01T00:00:00Z","unread":unread,"for_me":for_me,"can_reply":for_me})
     }).collect();
     send_fixture(
         &f,
@@ -3826,18 +3885,35 @@ fn generate_site_screenshots() {
         "activity_total":activity.len(),"activity_unread_count":2,"unread_count":2,"activity_snapshot":"1:example"}),
     );
     let stream = inspect_as(&f, p, Some("dark"));
+    assert_eq!(stream.menu("activity_unread_badge")["text"], "2 unread");
+    assert_eq!(
+        stream.directory("directory_summary")["text"],
+        "4 messages · 2 unread"
+    );
     for item in &activity {
         let row = format!(
             "{}:{}",
             item["hub"].as_str().unwrap(),
             item["signal_id"].as_str().unwrap()
         );
-        for prefix in [
-            "act_title",
-            "act_msg",
-            "reply_activity",
-            "copy_activity_msg",
-        ] {
+        let children = stream.directory(&format!("activity_row:{row}"))["children"].clone();
+        let unread_bar = children
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|child| child["id"] == "unread_accent_bar")
+            .unwrap();
+        assert_eq!(
+            unread_bar["hidden"],
+            item["unread"] == false,
+            "Unread bar: {row}"
+        );
+        assert_eq!(
+            stream.directory(&format!("reply_activity:{row}"))["hidden"],
+            item["can_reply"] == false,
+            "Reply: {row}"
+        );
+        for prefix in ["act_title", "act_msg", "copy_activity_msg"] {
             let view = stream.directory(&format!("{prefix}:{row}"));
             assert_eq!(view["hidden"], false, "Activity: {prefix}:{row}");
             if let (Some(needed), Some(width)) = (
@@ -3852,6 +3928,10 @@ fn generate_site_screenshots() {
             }
         }
     }
+    assert_eq!(
+        stream.directory("act_title:work:example-3")["text"],
+        "work · @alice (Release) → Build"
+    );
     capture("directory", "activity");
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
@@ -3875,14 +3955,29 @@ fn generate_site_screenshots() {
         match tab {
             "apps" => {
                 for app in apps {
+                    let id = app["id"].as_str().unwrap();
                     assert_eq!(
-                        snapshot.settings(&format!("settings_app:{}", app["id"].as_str().unwrap()))
-                            ["hidden"],
+                        snapshot.settings(&format!("settings_app:{id}"))["hidden"],
                         false
                     );
+                    if [review, listening, reload].contains(&id) {
+                        let hint = manifest(id)["postSetupHint"].as_str().unwrap();
+                        assert_eq!(
+                            snapshot.settings(&format!("settings_app_status:{id}"))["text"],
+                            hint
+                        );
+                    }
                 }
             }
             "channels" => {
+                assert_eq!(
+                    snapshot.settings("inbox_control_title")["text"],
+                    "Inbox · @alice"
+                );
+                assert_eq!(
+                    snapshot.settings("inbox_control_summary")["text"],
+                    "Telegram · Activity"
+                );
                 assert_eq!(snapshot.settings("toggle_inbox")["enabled"], true);
                 let ack = snapshot.settings("inbox_ack_on_delivery");
                 assert_eq!(ack["enabled"], true);
@@ -3910,6 +4005,10 @@ fn generate_site_screenshots() {
         }
         capture("settings", &format!("settings-{tab}"));
     }
+    f.send(p, json!({"op":"test_render_social_card","path":social_card,"menu":output.join("menu-dark.png"),
+        "activity":output.join("activity-dark.png"),"logo":site.join("apple-touch-icon.png"),
+        "install_command":"brew install --cask tefx/tap/cito"}));
+    assert_rendered(&social_card, 1200, Some(630));
 }
 
 #[test]

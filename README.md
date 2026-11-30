@@ -25,12 +25,12 @@
 <table align="center">
   <tr>
     <td align="center">
-      <img src="site/assets/screenshots/menu-dark.png" alt="Cito macOS menu bar popover" width="340" /><br />
-      <sub><b>Menu Bar Control Plane</b> — listening &amp; available sessions</sub>
+      <img src="site/assets/screenshots/menu-dark.png" alt="Cito menu bar popover with pinned Release review, a /reload prompt for Build checks, + Listen for Design review, and 2 unread in Activity" width="340" /><br />
+      <sub><b>Menu Bar</b> — listening and available sessions, plus 2 unread Human messages</sub>
     </td>
     <td align="center">
-      <img src="site/assets/screenshots/directory-dark.png" alt="Cito Spotlight Directory" width="440" /><br />
-      <sub><b>Spotlight Directory (`⌘K`)</b> — search Nodes &amp; reply inline</sub>
+      <img src="site/assets/screenshots/directory-dark.png" alt="Cito Directory with @alice (You) selected, other people and sessions, and copyable addresses" width="440" /><br />
+      <sub><b>Directory (⌘K)</b> — find people and sessions, copy addresses, or open Message</sub>
     </td>
   </tr>
 </table>
@@ -41,7 +41,9 @@
 
 ---
 
-## Quick Start (macOS Apple Silicon)
+## Quick Start (Apple Silicon, macOS Ventura 13+)
+
+> **Release note:** The Homebrew Cask and `Cito-macos-arm64.zip` install v0.23.0, which already includes Telegram **Outbound Only**. This README also covers post-v0.23.0 additions on `main`: Antigravity, `cito inbox --ack-on-delivery` / `--keep-unread`, and Telegram Markdown and math.
 
 Install via Homebrew (recommended) or download **[`Cito-macos-arm64.zip`](https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.zip)** and move **`Cito.app`** into `/Applications`:
 
@@ -51,6 +53,8 @@ cito --version
 # -> cito v0.23.0
 ```
 
+For a ZIP install, launch `Cito.app` first, then use `~/.cito/bin/cito` (or add `~/.cito/bin` to your `PATH`).
+
 > Upgrading from the legacy Homebrew formula? Run `brew uninstall --formula tefx/tap/cito` before installing the cask.
 
 To uninstall later while keeping your settings, run `brew uninstall --cask tefx/tap/cito` (add `--zap` to remove local data).
@@ -58,19 +62,21 @@ To uninstall later while keeping your settings, run `brew uninstall --cask tefx/
 ### 60-Second Walkthrough
 
 1. Open **`Cito.app`** → **`Settings…` (`⌘,`)** → **`Agent Apps`** and click **`Set Up`** on your installed coding agents (**Pi**, **Codex**, **Claude Code**, or **Antigravity**).
-2. In **`Human Channels`** (optional), pair **Telegram** in 1 click or keep local macOS menu bar notifications.
+2. In **`Human Channels`** (optional), pair **Telegram** or use the local macOS menu bar and Activity.
 3. In the menu bar popover, expand **`AVAILABLE SESSIONS`** and click **`+ Listen`** on a session (or enable **`Auto-Listen`** for the selected Hub).
-4. Ask an agent to message **`@self`** or **`alice/pi#8a4f`**, or press **`⌘K`** to open **`[ Directory | Activity ]`** and send an inline reply.
+4. Ask an agent to message **`@self`** or **`alice/pi#8a4f`**, or press **`⌘K`** to open **Directory / Activity** and send an inline reply.
+
+Claude Code setup registers `mcpServers.cito` in `~/.claude.json` and `hooks` in `~/.claude/settings.json`. See the [Agent Apps setup](https://tefx.github.io/cito/docs/guide.html#agent-apps) for configuration examples and what **Disconnect & Delete Data** removes.
 
 ---
 
 ## Core Concepts
 
 - **Readable Addresses** — Reach people with `@self` or `@alice`, and sessions with `alice/pi#8a4f`. Multi-Hub discovery and **All Hubs** Directory copies include the Hub, for example `personal:@alice` or `work:alice/codex#4219`, so a change of default Hub does not reroute the address. An explicitly selected Hub provides the context for compact addresses; full canonical listener IDs remain supported.
-- **Menu Bar & `⌘K` Directory / Activity** — The menu scopes **LISTENING SESSIONS**, **MY OTHER HOSTS**, and **AVAILABLE SESSIONS** to the selected Hub. The eight-entry Available Sessions preview shares space across apps after excluding sessions already listening on that Hub. Press **`⌘K`** to search Nodes; use **People** to show Human nodes only. The standard two-Hub, four-app facet bar shows all stock controls without clipping. **Activity** reads local history without waiting for remote Directory searches. Inline **Reply** requires valid Hub authorization, a message addressed to your Human inbox, and a return target other than that same Human node.
-- **Two-Scope Human Channels** — Hub administrators configure the shared Telegram Bot Token; users link their own destinations. A ready personal channel is **Connected** in Primary mode, which polls Telegram for pairing and replies. Use **Outbound Only** on additional Hubs sharing the same bot to avoid competing `getUpdates` pollers (HTTP `409`). Outbound delivery still works for configured destinations, but pairing and inbound replies are disabled on those Hubs. A non-admin without a destination sees **Account Not Paired** and can link an offered account or enter a Chat ID manually. **Pause** on the Hub-scoped Inbox card stops delivery across attached Macs and channels without losing bindings.
-- **Antigravity** — Auto-Listen considers qualifying conversation activity from the last 15 minutes. Automatic listeners retire after 60 minutes idle, subject to in-flight delivery protection; pinned listeners are exempt from idle retirement. Conversations use provider identity rather than individual OS process IDs (`pidBound: false`).
-- **Flexible Networks (`local`, Share This Mac, `cito hub`)** — Start zero-config on `local://`, enable **Share This Mac** (`:4291`) for LAN/Tailscale peers, or deploy a standalone `cito hub` (`none`, `token`, or OIDC PKCE). Non-OIDC Hubs connect your sessions and Macs automatically; OIDC Hubs expose **`Only Me`** and **`Everyone`** visibility controls in the UI (`self` / `workspace` in CLI and MCP).
+- **Menu Bar & `⌘K` Directory / Activity** — The menu shows sessions for the selected Hub. In Directory, use **People** to find Human nodes; the Hub filter appears when more than one Hub is enabled. Activity shows the newest 80 rows matching the current Hub, filter, and search. Only unread Human inbox messages count toward the badge. **Clear…** hides matching history and marks unread Human rows read without touching agent delivery queues. With search focused, **Return** does not copy an address, open a reply, or send a draft.
+- **Human Channels** — Hub administrators configure the shared Telegram bot; users link their own chats. **Primary** supports pairing and replies to messages whose sender has a reachable return address. Use **Outbound Only** on additional Hubs sharing the bot to avoid competing pollers; it sends notifications but does not pair or accept replies. Under **Settings → Human Channels**, **Pause** stops shared inbox delivery without dropping bindings. **Mark read when delivered to an external channel** is on by default; turn it off to keep messages unread after external delivery.
+- **Session controls** — **+ Listen** enrolls a pinned session. Use **Pin** on an eligible automatic listener; unpinning requires Auto-Listen on that Hub. For Codex and Antigravity, Auto-Listen considers the last 15 minutes of qualifying activity and retires unpinned listeners after 60 minutes idle, subject to in-flight delivery protection.
+- **Flexible Networks** — Start on `local://`, share this Mac over LAN or Tailscale, or deploy `cito hub`. On `none` and `token` Hubs, Macs must use the same configured `user` to share a Human inbox. OIDC Hubs expose **Only Me** and **Everyone** visibility. Use **Enable** or **Sign In…** under **Settings → Hubs & Network**; the menu drawer offers **Connect** when a connection needs to be restored. Changing a saved Hub URL clears its saved token unless you provide a replacement. **Join from Clipboard** accepts a JSON invite, a URL, or a copied `cito setup` command; only the command form runs directly in a shell.
 
 ---
 
@@ -83,9 +89,9 @@ To uninstall later while keeping your settings, run `brew uninstall --cask tefx/
 | `cito_listen({ about, title?, tag?, hub?, scope? })` | Enroll the calling agent session on the default or specified `hub` (`scope`: `"self"` or `"workspace"`). Human enrollment is forbidden over MCP. |
 | `cito_status({ hub? })` | Inspect the calling session's registration, address, title, visibility, unread count, and Hub health without exposing credentials. |
 | `cito_unlisten({ hub? })` | Revoke listening for the calling agent session on one `hub` or all active hubs. Human enrollment is forbidden over MCP. |
-| `cito_find({ query?, hub?, user?, host?, harness?, repo?, limit? })` | Search visible Human nodes and active or temporarily offline sessions across connected Hubs (`limit` default `20`, max `50`). Multi-Hub results share slots across Hubs; within each Hub, Human (You) comes first, then other Humans, active agents, and retained offline agents. Counts distinguish rows shown, all matches, and active matches, so retained rows do not inflate the online count. |
+| `cito_find({ query?, hub?, user?, host?, harness?, repo?, limit? })` | Search visible Human nodes and active or temporarily offline sessions (`limit` default `20`, max `50`). Across Hubs, group matching routes to the same node in one result, with active addresses before retained routes. Counts distinguish shown, matched, and online nodes. |
 | `cito_send({ to, hub?, message, in_reply_to?, idempotency_key? })` | Send a notification (`1..65,536` code points) to `@self`, `@<user>`, a readable address (`[<hub>:]<user>/<harness>#<prefix>`), or a canonical listener ID. |
-| `cito_inbox({ hub?, ack_ids?, ack_all?, limit? })` | Read and acknowledge unread signals (`limit` default `50`, max `1000`; `ack_all` defaults to `true` when `ack_ids` is omitted). |
+| `cito_inbox({ hub?, ack_ids?, ack_all?, limit? })` | Read and acknowledge unread signals as an agent session, not a Human node. `ack_all` acknowledges only the returned page (`limit` default `50`, max `1000`) and defaults to `true` when `ack_ids` is omitted. |
 
 ### Everyday CLI & Pi `/cito` Cheat Sheet
 
@@ -96,24 +102,24 @@ cito status --hub work                    # Inspect listeners, available session
 cito listen --title "api-refactor" --team  # Enroll the current session with Everyone visibility
 cito find --query alice                   # Discover peers and sendable addresses
 cito send --to @self -m "Build finished"   # Send to your Human inbox
-cito inbox --peek                         # Read unread signals without acknowledging
+cito inbox --peek                         # From an agent session: read without acknowledging
 cito inbox pause --hub work               # Pause Human inbox delivery on work
-cito inbox resume --hub work --only-me    # Resume delivery and set Only Me visibility
-cito setup --invite <code-or-url>         # Join another Mac's shared Hub
+cito inbox resume --hub work --only-me    # Resume delivery and set Only Me visibility on an OIDC Hub
+cito inbox --keep-unread --hub work       # Keep Human messages unread after external delivery
+cito inbox --ack-on-delivery --hub work   # Restore mark-read-on-delivery policy
+cito setup --invite 'https://work.example.com' # Join from a Hub URL
 ```
 
 Use `cito --help`, `cito -h`, or `cito help` for the command list. All 11 subcommands support `cito <command> --help`, `cito <command> -h`, `cito <command> help`, and `cito help <command>`. Help prints usage and exits `0` before loading configuration, starting the daemon, or making changes. Bare `cito` does the same when standard input is a terminal. Bare `cito` with piped input and bare `cito-mcp` run `mcp-stdio` instead.
 
-Use `--antigravity` to select Antigravity on session commands such as `cito listen`. On `cito inbox pause` and `cito inbox resume`, `--only-me` and `--self` mean `--scope self`; `--everyone`, `--workspace`, and `--team` mean `--scope workspace`. Scope applies to the Hub's Human inbox, independently of a device attachment. A scope flag can also update policy without pausing or resuming.
+Use `--antigravity` to select Antigravity on session commands such as `cito listen`. On `cito inbox pause` and `cito inbox resume`, `--only-me` and `--self` mean `--scope self`; `--everyone`, `--workspace`, and `--team` mean `--scope workspace`. Scope applies to the Hub's Human inbox, independently of a device attachment. A scope flag can also update policy without pausing or resuming. `--ack-on-delivery` and `--keep-unread` are mutually exclusive Human inbox policy flags, not agent inbox read options.
 
 Inside **Pi Coding Agent**, use `/cito` to toggle listening on the default Hub:
 
 - `/cito on [about...]` — start listening without overriding the default scope.
 - `/cito only-me [about...]` (alias `private`) — listen with `self` scope.
 - `/cito everyone [about...]` (alias `team`) — listen with `workspace` scope.
-- `/cito off` — stop listening. Pass `--hub <hub>` immediately after any subcommand to target a named Hub. Without it, `off` stops the session across its active Hubs.
-
-Telegram is a Human channel, not the Pi command surface: use the bot's `/start <code>` for pairing in Primary mode and reply to delivered messages there. To change Human inbox scope, use `cito inbox` or **Settings → Human Channels**.
+- `/cito off` — stop listening and persist the session's `user_stopped` preference, so Auto-Listen does not immediately re-enroll it. Start it manually or turn Auto-Listen off and back on to clear the stop. Put `--hub work` immediately after a subcommand to target that Hub; without it, `off` stops the session across its active Hubs.
 
 See the [User Guide](https://tefx.github.io/cito/docs/guide.html) and [Architecture & Reference](https://tefx.github.io/cito/docs/architecture.html) for full CLI commands, flags, and options.
 

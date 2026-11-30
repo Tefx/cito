@@ -1,18 +1,19 @@
 (() => {
   // Copy the visible code text, preserving whitespace and decoded HTML entities.
-  const copyButtons = document.querySelectorAll("[data-copy-command], [data-copy-code]");
+  const copyButtons = document.querySelectorAll(".copy-command-pill, [data-copy-code]");
   for (const btn of copyButtons) {
     let resetTimer;
     btn.addEventListener("click", async () => {
-      const command = btn.hasAttribute("data-copy-code")
-        ? btn.closest(".code-block").querySelector("pre code").textContent
-        : btn.getAttribute("data-copy-command") || "brew install --cask tefx/tap/cito";
-      const badge = btn.querySelector("[data-copy-badge]");
       if (btn.disabled) return;
+      const badge = btn.querySelector("[data-copy-badge]");
       clearTimeout(resetTimer);
       btn.disabled = true;
       if (badge) badge.setAttribute("aria-live", "polite");
       try {
+        const command = btn.hasAttribute("data-copy-code")
+          ? btn.closest(".code-block")?.querySelector("pre code")?.textContent
+          : btn.querySelector("code")?.textContent;
+        if (command == null) throw new Error("Copy source unavailable");
         if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
         await navigator.clipboard.writeText(command);
         if (badge) badge.textContent = "Copied ✓";
@@ -29,18 +30,18 @@
 
   // Tabbed workflow step previews (Moments 01-03)
   for (const preview of document.querySelectorAll("[data-surface-preview]")) {
-    const tabs = Array.from(preview.querySelectorAll("[data-preview-tab]"));
-    const panels = Array.from(preview.querySelectorAll("[data-preview-panel]"));
+    const tabs = Array.from(preview.querySelectorAll('[role="tab"][aria-controls]'));
+    const panels = Array.from(preview.querySelectorAll('[role="tabpanel"][id]'));
 
     function activateStep(tab) {
-      const target = tab.getAttribute("data-preview-tab");
+      const target = tab.getAttribute("aria-controls");
       for (const item of tabs) {
         const selected = item === tab;
         item.setAttribute("aria-selected", String(selected));
         item.tabIndex = selected ? 0 : -1;
       }
       for (const panel of panels) {
-        panel.hidden = panel.getAttribute("data-preview-panel") !== target;
+        panel.hidden = panel.id !== target;
       }
     }
 

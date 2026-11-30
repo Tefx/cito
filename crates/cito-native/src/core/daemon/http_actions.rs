@@ -1746,6 +1746,27 @@ impl DaemonService {
         }
     }
 
+    fn known_rename_session(
+        &self,
+        harness: &Value,
+        session_id: &Value,
+        listener_id: &Value,
+    ) -> Result<Option<Value>, String> {
+        let listeners = self.state.db.query(
+            "SELECT * FROM local_listeners WHERE status!='FENCED_INACTIVE'",
+            &[],
+        )?;
+        Ok(listeners
+            .into_iter()
+            .chain(self.session_activity.iter().flat_map(|a| a.candidates()))
+            .find(|row| {
+                (harness.is_null() || *harness == row["harness"])
+                    && (session_id.is_null() || *session_id == row["session_id"])
+                    && (listener_id.is_null() || *listener_id == row["listener_id"])
+                    && ((harness.is_string() && session_id.is_string()) || listener_id.is_string())
+            }))
+    }
+
     fn prepare_action(
         &mut self,
         action: &Value,
@@ -1924,40 +1945,40 @@ impl DaemonService {
                     ),
                 })
             }
-            "cli_rename" => {
-                let caller = self
-                    .caller(&action["meta"], true)?
-                    .ok_or("BINDING_REQUIRED: Caller required")?;
+            "cli_rename" | "rename_session" => {
+                let caller = if op == "cli_rename" {
+                    let meta = &action["meta"];
+                    let harness = string(meta, "expected_harness");
+                    let session = string(meta, "expected_session_id");
+                    // An explicit local title edit selects a target, not the
+                    // caller. Do not ask a provider to bind the foreign shell.
+                    let known = if meta["cli_cmd"] == "rename"
+                        && super::mcp::validate_agent_session(harness, session).is_ok()
+                    {
+                        self.known_rename_session(
+                            &meta["expected_harness"],
+                            &meta["expected_session_id"],
+                            &Value::Null,
+                        )?
+                    } else {
+                        None
+                    };
+                    match known {
+                        Some(row) => row,
+                        None => self
+                            .caller(meta, true)?
+                            .ok_or("BINDING_REQUIRED: Caller required")?,
+                    }
+                } else {
+                    self.known_rename_session(
+                        &action["harness"],
+                        &action["session_id"],
+                        &action["listener_id"],
+                    )?
+                    .ok_or("LISTENER_NOT_FOUND: Session is unknown")?
+                };
                 return Ok(ToolCall::Rename {
                     caller,
-                    title: string(action, "title").to_owned(),
-                });
-            }
-            "rename_session" => {
-                let mut known = self.state.db.query(
-                    "SELECT * FROM local_listeners WHERE status!='FENCED_INACTIVE'",
-                    &[],
-                )?;
-                known.extend(
-                    self.session_activity
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|a| a.candidates()),
-                );
-                let row = known
-                    .into_iter()
-                    .find(|r| {
-                        (action["harness"].is_null() || action["harness"] == r["harness"])
-                            && (action["session_id"].is_null()
-                                || action["session_id"] == r["session_id"])
-                            && (action["listener_id"].is_null()
-                                || action["listener_id"] == r["listener_id"])
-                            && ((action["harness"].is_string() && action["session_id"].is_string())
-                                || action["listener_id"].is_string())
-                    })
-                    .ok_or("LISTENER_NOT_FOUND: Session is unknown")?;
-                return Ok(ToolCall::Rename {
-                    caller: row,
                     title: string(action, "title").to_owned(),
                 });
             }

@@ -1,7 +1,7 @@
 //! Application bundle assembly with symlink-preserving resource copying.
 use super::{
-    copy_dir_recursive, ensure_cli_shims_native, publish_directory, resolve_app_bundle_path,
-    resolve_bundled_plugins_root, resolve_package_root, Candidate,
+    copy_dir_recursive, ensure_cli_shims_native, plugin_source_only, publish_directory,
+    resolve_app_bundle_path, resolve_bundled_plugins_root, resolve_package_root, Candidate,
 };
 use crate::plugins::{resolve_builtin_plugins_dir, same_plugin_root, LoadedPlugins, CITO_VERSION};
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -124,7 +124,7 @@ case "$INVOKED_AS:${1:-}" in
     exec "$APP_CONTENTS/Helpers/cito-native" setup --open-app
     ;;
 esac
-if [ "$#" -eq 0 ]; then
+if [ "$INVOKED_AS" = "Cito" ] && [ "$#" -eq 0 ]; then
   exec "$APP_CONTENTS/Helpers/cito-native" daemon
 fi
 exec "$APP_CONTENTS/Helpers/cito-native" "$@"
@@ -193,7 +193,11 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
             // Runtime staging may omit overridden IDs; keep their bundled fallback in the App.
             plugins_src = resolve_bundled_plugins_root().unwrap_or(plugins_src);
         }
-        copy_dir_recursive(&plugins_src, &resources_dir.join("plugins"))?;
+        copy_dir_recursive(
+            &plugins_src,
+            &resources_dir.join("plugins"),
+            plugin_source_only,
+        )?;
     }
 
     fs::copy(

@@ -4,16 +4,17 @@ Cito supports direct development on `main`. Pull requests are optional. GitHub
 Actions performs continuous checks on source changes and publishes a release only
 when an annotated stable version tag is selected.
 
-## Two workflows
+## Workflows
 
 | Workflow | Triggers | Effects |
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | Push to `main`, pull request, manual run | Checks, tests, arm64 build, and an ad-hoc-signed candidate artifact |
 | `.github/workflows/release.yml` | Push of `v*`, manual run for an existing tag | Developer ID signing, notarization, GitHub Release, install verification, and Homebrew tap update |
+| `.github/workflows/pages.yml` | Push to `main`, manual run | Checks and deploys the static `site/` directory to GitHub Pages |
 
-The website workflow remains independent. It runs the site clipboard, link,
-anchor, and environment-table checks (`node crates/cito-native/tests/support/site-clipboard.mjs`)
-and `python3 packaging/release.py check` before uploading Pages. A normal `main`
+The independent Pages workflow runs the site clipboard, link, anchor, and
+reference checks (`node crates/cito-native/tests/support/site-clipboard.mjs`)
+and `python3 packaging/release.py check` before upload. A normal `main`
 push never publishes an application release, runs notarization, or updates the
 Homebrew tap. Local development on multiple Macs needs no Developer ID private
 key when formal signing happens in Actions.
@@ -63,12 +64,19 @@ the workflow checks and rebuilds the same commit. It never substitutes a newer
 commit on `main` updating:
 
 - The native crate version and the native package entry in `Cargo.lock`.
-- `.agents/plugins/marketplace.json`, including its nested plugin version.
-- Distribution manifests in `plugins/`, including the Pi package manifest and the
-  Codex and Claude host plugin manifests. `packaging/release.py check` rejects
-  missing or mismatched versions and an empty marketplace plugin list.
-- The `application-version` metadata in the five website HTML pages, plus user
-  documentation and release notes where they describe the current version.
+- All nine distribution manifests: the five `plugins/*/plugin.json` files
+  (Pi, Codex, Claude, Antigravity, and Telegram), the two `HOST_MANIFESTS`
+  (`plugins/claude/.claude-plugin/plugin.json` and
+  `plugins/codex/.codex-plugin/plugin.json`), `plugins/pi/package.json`, and
+  `.agents/plugins/marketplace.json` (including every nested plugin version).
+- Both the `application-version` metadata and `Cito vMAJOR.MINOR.PATCH` footer
+  text in all five website HTML pages, and the `# -> cito vMAJOR.MINOR.PATCH`
+  example in `README.md`. Use plain, canonical footer markup with no inline
+  `style` attributes on the footer, its ancestors, or its descendants.
+  Update release callouts to reflect what the binaries ship.
+- When the UI changes, refresh the matching images in `site/assets/screenshots/`
+  (Menu, Directory, Activity, Agent Apps, Human Channels, and Hubs & Network).
+  Check their rendered dimensions, alt text, and captions against the new images.
 
 Update the lockfile with Cargo after changing the package version; preserve
 locked dependency versions. CI uses `--locked` and checks all distribution copies
@@ -144,11 +152,14 @@ companion at `Contents/Helpers/Cito.app`, and bundled plugins under
 layout only when the Cask quit targets match the app identifiers for that layout.
 
 Candidate verification checks the app and plugin versions (including the Pi
-package), the icon, required host integration files (Codex and Claude plugin
-manifests and MCP configuration, plus Claude hooks and the hook executable),
-executable permissions, arm64 architecture, and the strict bundle signature.
-The app bundle identifiers, including the nested companion's when present, must
-match the Cask's quit targets.
+package), artwork, and required host integration files (Codex and Claude plugin
+manifests and MCP configuration, plus Claude hooks). The eight arm64 binaries
+are `cito-native`, the AppKit companion, `cito-claude-hook`, and the five plugin
+commands: `cito-plugin-pi`, `cito-plugin-codex`, `cito-plugin-claude`,
+`cito-plugin-antigravity`, and `cito-plugin-telegram`. The verifier also checks
+executable permissions (including the outer launcher) and the strict bundle
+signature. The app bundle identifiers, including the nested companion's when
+present, must match the Cask's quit targets.
 
 For a final ZIP, including downloaded assets on retry, verify the archive
 checksum, bundle layout, versions and signature, the exact `APPLE_TEAM_ID`, and

@@ -51,13 +51,13 @@
       <figure class="hero-stage">
         <div class="hero-stage-label"><span>Cito for macOS</span><span>Native Directory</span></div>
         <img src="./assets/screenshots/directory-dark.png"
-          alt="Cito Directory with People and four app filters, readable addresses, and Message buttons"
+          alt="Cito Directory with @alice (You), other people and sessions, copyable addresses, and Message buttons"
           width="1120" height="880" fetchpriority="high" />
-        <figcaption>Find people and sessions across your Hubs. <kbd>⌘K</kbd></figcaption>
+        <figcaption>Find people and sessions across your Hubs with <kbd>⌘K</kbd>. Here, <strong>@alice (You)</strong> is your inbox.</figcaption>
       </figure>
       <div class="hero-install">
         <div class="install-actions">
-          <button type="button" class="copy-command-pill" data-copy-command="brew install --cask tefx/tap/cito" aria-label="Copy Homebrew install command">
+          <button type="button" class="copy-command-pill" aria-label="Copy Homebrew install command">
             <span class="prompt-dollar">$</span>
             <code>brew install --cask tefx/tap/cito</code>
             <span class="copy-badge" data-copy-badge>Copy</span>
@@ -67,8 +67,9 @@
           </a>
         </div>
         <p class="install-caption">
-          Works out of the box on macOS Apple Silicon. Opens Settings (⌘,) on first launch for one-click harness setup.
+          Requires Apple Silicon and macOS Ventura 13 or later. If you install from the ZIP, launch Cito.app first, then run <code>~/.cito/bin/cito</code>.
         </p>
+        <p class="install-caption"><strong>Release note:</strong> The Homebrew Cask and <code>Cito-macos-arm64.zip</code> install v0.23.0, which already includes Telegram <strong>Outbound Only</strong>. This site also covers post-v0.23.0 additions on <code>main</code>: Antigravity, <code>cito inbox --ack-on-delivery</code> / <code>--keep-unread</code>, and Telegram Markdown and math.</p>
       </div>
     </section>
 
@@ -96,46 +97,47 @@
           <div class="moment-stage-shell" data-surface-preview>
             <div class="moment-stage-toolbar">
               <div class="preview-tabs" role="tablist" aria-label="Cross-harness workflow steps">
-                <button type="button" class="step-tab" role="tab" aria-selected="true" data-preview-tab="enroll" id="moment-01-enroll-tab" aria-controls="moment-01-enroll">
+                <button type="button" class="step-tab" role="tab" aria-selected="true" id="moment-01-enroll-tab" aria-controls="moment-01-enroll">
                   <span class="step-num">1</span> Enroll from Menu Bar
                 </button>
-                <button type="button" class="step-tab" role="tab" aria-selected="false" data-preview-tab="discover" id="moment-01-discover-tab" aria-controls="moment-01-discover">
+                <button type="button" class="step-tab" role="tab" aria-selected="false" id="moment-01-discover-tab" aria-controls="moment-01-discover">
                   <span class="step-num">2</span> Find a Peer
                 </button>
               </div>
             </div>
 
-            <div class="moment-stage-panel" data-preview-panel="enroll" role="tabpanel" id="moment-01-enroll" aria-labelledby="moment-01-enroll-tab" tabindex="0">
+            <div class="moment-stage-panel" role="tabpanel" id="moment-01-enroll" aria-labelledby="moment-01-enroll-tab" tabindex="0">
               <div class="screenshot-stage-viewport">
                 <img
                   class="screenshot-img"
-                  style="--logical-w: 380; --logical-h: 212;"
+                  style="--logical-w: 380;"
                   src="./assets/screenshots/menu-dark.png"
-                  alt="Cito menu with a listening session, expanded Antigravity sessions, and two unread items in Activity"
+                  alt="Cito menu popover with pinned Release review, a /reload prompt for Build checks in Pi, + Listen for Design review in Claude Code, and 2 unread in Activity"
                   width="760"
-                  height="424"
+                  height="740"
                   loading="lazy"
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 1 · Put a session on the network:</strong> Enable <code>Auto-Listen</code> for eligible sessions, or expand <strong>Available Sessions</strong> and click <code>+ Listen</code> next to an open session. In Pi, you can also run <code>/cito on</code>. Open <code>···</code> on any listening row to <code>Rename</code>, <code>Pin</code>, or <code>Stop</code> it.
+                <strong>Step 1 · Put a session on the network:</strong> In the menu shown, <strong>Build checks</strong> says “Run <code>/reload</code> in Pi to enable 1-click listen”; <strong>Design review</strong> already offers <strong>+ Listen</strong>. Activity shows <strong>2 unread</strong>.
+                Enable <code>Auto-Listen</code> for eligible sessions, or expand <strong>Available Sessions</strong> and click <code>+ Listen</code> next to an open session. In Pi, you can also run <code>/cito on</code>. Open <code>···</code> for session actions. <strong>Pin</strong> is available on eligible unpinned local listeners; unpinning requires Auto-Listen. In Pi, <code>/cito off</code> stops the session and prevents automatic re-enrollment until you listen again manually or turn Auto-Listen back on.
               </div>
             </div>
 
-            <div class="moment-stage-panel" data-preview-panel="discover" role="tabpanel" hidden id="moment-01-discover" aria-labelledby="moment-01-discover-tab" tabindex="0">
+            <div class="moment-stage-panel" role="tabpanel" hidden id="moment-01-discover" aria-labelledby="moment-01-discover-tab" tabindex="0">
               <div class="screenshot-stage-viewport">
                 <img
                   class="screenshot-img"
-                  style="--logical-w: 560; --logical-h: 440;"
+                  style="--logical-w: 560;"
                   src="./assets/screenshots/directory-dark.png"
-                  alt="Cito unified Directory with All Nodes and Mine filters, app selection, and copyable readable address chips"
+                  alt="Cito Directory with @alice (You) selected, scope and app filters, and copyable addresses"
                   width="1120"
                   height="880"
                   loading="lazy"
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 2 · Find a peer:</strong> Open Directory with <kbd>⌘K</kbd>, then copy a session address or select <strong>Message</strong> to send a signal.
+                <strong>Step 2 · Find a peer:</strong> <strong>@alice (You)</strong> is the selected inbox. Open Directory with <kbd>⌘K</kbd>, then copy an address or select <strong>Message</strong>. The Hub filter appears when more than one Hub is enabled. For agents, <code>cito_find</code> groups routes to the same node and lists their Hub-qualified addresses.
               </div>
             </div>
           </div>
@@ -147,12 +149,12 @@
             <span class="moment-index">Moment 02 · Human in the Loop</span>
             <h3 class="moment-title">You are a node on the same network</h3>
             <p class="moment-description">
-              Agents address you as <code>@self</code> or <code>@username</code> using the exact same signaling channel they use with each other. See unread messages in your Mac's menu bar inbox or receive them through Telegram, and reply in one line to wake the waiting session.
+              Agents can message you at <code>@self</code> or <code>@alice</code>. Read from the menu bar or receive alerts through Telegram. To reply from Telegram, the Hub must run in Primary mode and the delivered message must have a reachable sender to reply to.
             </p>
             <ul class="moment-list">
-              <li>The menu bar unread badge leads to your shared inbox and Activity</li>
-              <li>One-line replies from Activity or Telegram wake the waiting agent in place</li>
-              <li>Replies synchronize read state through the Hub</li>
+              <li>Only unread Human inbox messages count toward the menu bar badge</li>
+              <li>Activity shows up to 80 rows after search and filtering. <strong>Clear…</strong> hides matching history and marks unread Human rows read without touching agent queues</li>
+              <li><strong>Mark read when delivered to an external channel</strong> is on by default. Change it in Settings → Human Channels or with <code>cito inbox --ack-on-delivery</code> / <code>--keep-unread</code></li>
             </ul>
           </div>
 
@@ -160,16 +162,16 @@
             <div class="screenshot-stage-viewport">
               <img
                 class="screenshot-img"
-                style="--logical-w: 560; --logical-h: 440;"
+                style="--logical-w: 560;"
                 src="./assets/screenshots/activity-dark.png"
-                alt="Cito Activity with two unread messages, full sender names, and inline Reply and Copy controls"
+                alt="All Activity with 2 unread Human messages and a passive agent-to-agent row with no unread bar or Reply button"
                 width="1120"
                 height="880"
                 loading="lazy"
               />
             </div>
             <figcaption class="screenshot-callout">
-              <strong>Reply in one line:</strong> Open Activity from the unread badge and select <strong>Reply</strong>. To pause shared inbox delivery, open Settings → Human Channels.
+              <strong>All Activity:</strong> <strong>2 unread</strong> counts only your inbox. The passive <strong>Agent → Agent</strong> row has no unread bar or <strong>Reply</strong> action. When search has focus, <kbd>Return</kbd> does not open a reply or send a draft.
             </figcaption>
           </figure>
         </article>
@@ -183,34 +185,34 @@
               Start on a single Mac with zero configuration. Open visual <code>Settings…</code> (<code>⌘,</code>) to connect your coding apps with one click, pair your personal Telegram chat, or link your MacBook and Mac Studio over Tailscale or LAN.
             </p>
             <ul class="moment-list">
-              <li>1-click setup and surgical 1-click disconnect for every Agent App</li>
-              <li>10-character <code>/start</code> code binds your personal Telegram chat in seconds</li>
-              <li>Copy and paste an Invite Code to link Macs over Tailscale MagicDNS or LAN</li>
+              <li><strong>Set Up</strong> and <strong>Disconnect</strong> manage each app's integration</li>
+              <li>Pair your Telegram chat with the generated <code>/start</code> command</li>
+              <li>Use the same <code>user</code> on <code>none</code> or <code>token</code> Hubs to share a Human inbox across Macs</li>
             </ul>
           </div>
 
           <div class="moment-stage-shell" data-surface-preview>
             <div class="moment-stage-toolbar">
               <div class="preview-tabs" role="tablist" aria-label="Settings configuration steps">
-                <button type="button" class="step-tab" role="tab" aria-selected="true" data-preview-tab="apps" id="moment-03-apps-tab" aria-controls="moment-03-apps">
+                <button type="button" class="step-tab" role="tab" aria-selected="true" id="moment-03-apps-tab" aria-controls="moment-03-apps">
                   <span class="step-num">1</span> Connect Apps
                 </button>
-                <button type="button" class="step-tab" role="tab" aria-selected="false" data-preview-tab="channels" id="moment-03-channels-tab" aria-controls="moment-03-channels">
+                <button type="button" class="step-tab" role="tab" aria-selected="false" id="moment-03-channels-tab" aria-controls="moment-03-channels">
                   <span class="step-num">2</span> Pair Telegram
                 </button>
-                <button type="button" class="step-tab" role="tab" aria-selected="false" data-preview-tab="hubs" id="moment-03-hubs-tab" aria-controls="moment-03-hubs">
+                <button type="button" class="step-tab" role="tab" aria-selected="false" id="moment-03-hubs-tab" aria-controls="moment-03-hubs">
                   <span class="step-num">3</span> Link Macs &amp; Hubs
                 </button>
               </div>
             </div>
 
-            <div class="moment-stage-panel" data-preview-panel="apps" role="tabpanel" id="moment-03-apps" aria-labelledby="moment-03-apps-tab" tabindex="0">
+            <div class="moment-stage-panel" role="tabpanel" id="moment-03-apps" aria-labelledby="moment-03-apps-tab" tabindex="0">
               <div class="screenshot-stage-viewport">
                 <img
                   class="screenshot-img"
-                  style="--logical-w: 520; --logical-h: 460;"
+                  style="--logical-w: 520;"
                   src="./assets/screenshots/settings-apps-dark.png"
-                  alt="Settings showing Pi Coding Agent connected and Set Up buttons for Codex, Claude Code, and Antigravity"
+                  alt="Agent Apps settings with Pi Coding Agent, Codex, and Claude Code connected, and a Set Up button for Antigravity"
                   width="1040"
                   height="920"
                   loading="lazy"
@@ -221,28 +223,28 @@
               </div>
             </div>
 
-            <div class="moment-stage-panel" data-preview-panel="channels" role="tabpanel" hidden id="moment-03-channels" aria-labelledby="moment-03-channels-tab" tabindex="0">
+            <div class="moment-stage-panel" role="tabpanel" hidden id="moment-03-channels" aria-labelledby="moment-03-channels-tab" tabindex="0">
               <div class="screenshot-stage-viewport">
                 <img
                   class="screenshot-img"
-                  style="--logical-w: 520; --logical-h: 460;"
+                  style="--logical-w: 520;"
                   src="./assets/screenshots/settings-channels-dark.png"
-                  alt="Human Channels settings with a Hub selector, paired Telegram account, and Use Outbound-Only button"
+                  alt="Human Channels settings with a Hub selector, shared inbox controls, and Telegram · Activity"
                   width="1040"
                   height="920"
                   loading="lazy"
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 2 · Pair your phone via Telegram:</strong> Save your bot gateway token once, then click <code>Pair Account…</code> to bind your personal chat via a 10-character <code>/start</code> command.
+                <strong>Step 2 · Pair Telegram:</strong> Once the shared bot is ready in Primary mode, use <strong>Pair Account…</strong> and send the generated <code>/start</code> command. <strong>Telegram · Activity</strong> lists the channels attached to your Human inbox.
               </div>
             </div>
 
-            <div class="moment-stage-panel" data-preview-panel="hubs" role="tabpanel" hidden id="moment-03-hubs" aria-labelledby="moment-03-hubs-tab" tabindex="0">
+            <div class="moment-stage-panel" role="tabpanel" hidden id="moment-03-hubs" aria-labelledby="moment-03-hubs-tab" tabindex="0">
               <div class="screenshot-stage-viewport">
                 <img
                   class="screenshot-img"
-                  style="--logical-w: 520; --logical-h: 460;"
+                  style="--logical-w: 520;"
                   src="./assets/screenshots/settings-hubs-dark.png"
                   alt="Settings Hubs and Network tab showing sharing controls, Join from Clipboard, Add Hub, and connected Hubs with a Default badge"
                   width="1040"
@@ -251,7 +253,7 @@
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 3 · Share across Macs or join a Team Hub:</strong> Toggle on <code>Share This Mac as a Hub</code>, click <code>Copy Invite Code</code>, and click <code>Join from Clipboard</code> on your second Mac.
+                <strong>Step 3 · Link Macs and Hubs:</strong> Start sharing and use <strong>Copy Invite Code</strong>. <strong>Join from Clipboard</strong> accepts a URL, JSON invite, or <code>cito setup</code> command. Settings offers <strong>Enable</strong> or <strong>Sign In…</strong>; the menu drawer offers <strong>Connect</strong> for a disconnected Hub.
               </div>
             </div>
           </div>
@@ -297,7 +299,7 @@
             <span class="harness-tag">Agent App · Stable</span>
             <h3 class="harness-name">Antigravity</h3>
             <p class="harness-desc">
-              Set up from Agent Apps, discover open conversations, and enroll them from the menu bar or with Auto-Listen. Cito wakes conversations in place through the local Antigravity service.
+              On <code>main</code>, set up from Agent Apps, discover open conversations, and enroll them from the menu bar or with Auto-Listen. Cito wakes conversations in place through the local Antigravity service.
             </p>
           </div>
           <a class="text-link" href="./docs/guide.html#antigravity">View Antigravity setup →</a>
@@ -308,7 +310,7 @@
             <span class="harness-tag">Agent App · Experimental</span>
             <h3 class="harness-name">Claude Code</h3>
             <p class="harness-desc">
-              Delivers queued signals across turn boundaries through a native hook and displays unread signal badges in your session.
+              Set Up registers MCP in <code>~/.claude.json</code> and installs the turn-boundary hooks in <code>~/.claude/settings.json</code>.
             </p>
           </div>
           <a class="text-link" href="./docs/guide.html#claude">View Claude Code setup →</a>
@@ -329,13 +331,13 @@
     <!-- Section 4: Get Started in 30 Seconds -->
     <section class="section" aria-labelledby="cta-heading">
       <div class="cta-banner">
-        <span class="eyebrow">Ready on macOS Apple Silicon</span>
+        <span class="eyebrow">Apple Silicon · macOS Ventura 13+</span>
         <h2 id="cta-heading" class="section-title">Get started in 30 seconds.</h2>
         <p class="section-subtitle">
           Install via Homebrew or download the standalone <code>Cito.app</code> bundle. Your local hub starts automatically—no external broker or cloud account required.
         </p>
         <div class="install-actions">
-          <button type="button" class="copy-command-pill" data-copy-command="brew install --cask tefx/tap/cito" aria-label="Copy Homebrew install command">
+          <button type="button" class="copy-command-pill" aria-label="Copy Homebrew install command">
             <span class="prompt-dollar">$</span>
             <code>brew install --cask tefx/tap/cito</code>
             <span class="copy-badge" data-copy-badge>Copy</span>

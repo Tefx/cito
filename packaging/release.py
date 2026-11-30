@@ -5,6 +5,7 @@ import argparse
 import base64
 import contextlib
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -20,16 +21,14 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = "Cito-macos-arm64.zip"
 CI_JOB = "Check and build arm64 candidate"
+HOST_MANIFESTS = (
+    "claude/.claude-plugin/plugin.json",
+    "codex/.codex-plugin/plugin.json",
+)
 VERSION_FILES = (
     ".agents/plugins/marketplace.json",
-    "plugins/codex/.codex-plugin/plugin.json",
-    "plugins/claude/.claude-plugin/plugin.json",
     "plugins/pi/package.json",
-    "plugins/pi/plugin.json",
-    "plugins/codex/plugin.json",
-    "plugins/claude/plugin.json",
-    "plugins/antigravity/plugin.json",
-    "plugins/telegram/plugin.json",
+    *(f"plugins/{name}" for name in HOST_MANIFESTS),
 )
 MACHO_MAGIC = {
     b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
@@ -55,25 +54,82 @@ def version(root=ROOT):
     return value
 
 
+class _FooterVersions(HTMLParser):
+    """Read static footer text and reject inline styles in its element tree."""
+
+    _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+
+    def __init__(self):
+        super().__init__()
+        self.elements = []
+        self.text = []
+        self.canonical = True
+
+    def handle_starttag(self, tag, attrs):
+        _, hidden, in_footer, styled = self.elements[-1] if self.elements else (None, False, False, False)
+        attrs = dict(attrs)
+        in_footer = in_footer or tag == "footer"
+        styled = styled or "style" in attrs
+        if in_footer and styled:
+            self.canonical = False
+        hidden = (hidden or tag in {"script", "style", "template"} or "hidden" in attrs
+                  or (attrs.get("aria-hidden") or "").strip().lower() == "true")
+        if not hidden and in_footer and tag in {"footer", "br"}:
+            self.text.append(" ")
+        if tag not in self._VOID:
+            self.elements.append((tag, hidden, in_footer, styled))
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.elements) - 1, -1, -1):
+            if self.elements[index][0] == tag:
+                del self.elements[index:]
+                break
+
+    def handle_data(self, data):
+        if self.elements:
+            _, hidden, in_footer, _ = self.elements[-1]
+            if in_footer and not hidden:
+                self.text.append(data)
+
+    def versions(self):
+        return re.findall(r"\bCito\s+v(\S+)", "".join(self.text))
+
+
 def check_metadata(root=ROOT):
     expected = version(root)
     packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
     if [p["version"] for p in packages if p["name"] == "cito-native"] != [expected]:
         raise ReleaseError("Cargo.lock does not match the native crate version.")
-    for name in VERSION_FILES:
-        data = json.loads((root / name).read_text())
+    manifests = [root / name for name in VERSION_FILES]
+    manifests.extend(sorted((root / "plugins").glob("*/plugin.json")))
+    for manifest in manifests:
+        data = json.loads(manifest.read_text())
         versions = [data.get("version")]
-        if name.endswith("marketplace.json"):
+        name = manifest.relative_to(root)
+        if manifest.name == "marketplace.json":
             plugins = data.get("plugins")
             if not isinstance(plugins, list) or not plugins:
                 raise ReleaseError(f"Marketplace must list at least one plugin: {name}")
             versions += [p.get("version") for p in plugins]
         if any(v != expected for v in versions):
             raise ReleaseError(f"Distribution version mismatch: {name}")
-    for page in (root / "site").rglob("*.html"):
-        values = re.findall(r'<meta name="application-version" content="([^"]+)"', page.read_text())
+    for page in sorted((root / "site").rglob("*.html")):
+        html = page.read_text()
+        values = re.findall(r'<meta name="application-version" content="([^"]+)"', html)
         if values != [expected]:
             raise ReleaseError(f"Website version missing or mismatched: {page.relative_to(root)}")
+        footer = _FooterVersions()
+        footer.feed(html)
+        footer.close()
+        if not footer.canonical or footer.versions() != [expected]:
+            raise ReleaseError(f"Website footer version missing or mismatched: {page.relative_to(root)}")
+    if re.findall(r"^# -> cito v(\S+)[ \t]*$", (root / "README.md").read_text(), re.M) != [expected]:
+        raise ReleaseError("README.md CLI example version missing or mismatched.")
+    toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    dockerfile = (root / "deploy/hub/Dockerfile").read_text()
+    builder = re.match(r"FROM rust:(\S+)-bookworm AS builder[ \t]*(?:\n|$)", dockerfile)
+    if not builder or builder[1] != toolchain:
+        raise ReleaseError("deploy/hub/Dockerfile Rust builder does not match rust-toolchain.toml.")
     return expected
 
 
@@ -134,6 +190,10 @@ def verify_bundle(app, expected):
     if nested.exists() or nested.is_symlink():
         with (nested / "Contents/Info.plist").open("rb") as stream:
             info = plistlib.load(stream)
+        if any(info.get(key) != expected for key in ("CFBundleShortVersionString", "CFBundleVersion")):
+            raise ReleaseError("Nested Cito.app version does not match the release version.")
+        if not (nested / "Contents/Resources/AppIcon.icns").is_file():
+            raise ReleaseError("Nested Cito.app is missing Resources/AppIcon.icns.")
         bundle_ids.append(info.get("CFBundleIdentifier"))
         executable = info.get("CFBundleExecutable")
         if not isinstance(executable, str) or not executable or executable in (".", "..") or "/" in executable:
@@ -155,6 +215,9 @@ def verify_bundle(app, expected):
     plugins = app / "Contents/Resources/plugins"
     if not plugins.is_dir():
         raise ReleaseError("App bundle is missing its bundled plugins.")
+    for path in plugins.rglob("*"):
+        if (path.is_symlink() or not path.is_dir()) and (path.name == "README.md" or path.name.endswith(".rs")):
+            raise ReleaseError(f"Source-only file in bundled plugins: {path.relative_to(plugins)}")
     for manifest in sorted((ROOT / "plugins").glob("*/plugin.json")):
         bundled = plugins / manifest.parent.name / "plugin.json"
         try:
@@ -169,13 +232,19 @@ def verify_bundle(app, expected):
     required_files = (
         launcher, *sorted(executables), app / "Contents/Resources/AppIcon.icns", package,
         package.with_name("cito-bridge.ts"),
-        plugins / "claude/.claude-plugin/plugin.json", plugins / "claude/.mcp.json",
-        plugins / "claude/hooks/hooks.json",
-        plugins / "codex/.codex-plugin/plugin.json", plugins / "codex/.mcp.json",
+        *(plugins / name for name in HOST_MANIFESTS),
+        plugins / "claude/.mcp.json", plugins / "claude/hooks/hooks.json", plugins / "codex/.mcp.json",
     )
     for path in required_files:
         if not path.is_file():
             raise ReleaseError(f"App bundle is missing a required release component: {path.relative_to(app)}")
+    for name in HOST_MANIFESTS:
+        try:
+            data = json.loads((plugins / name).read_text())
+        except (OSError, ValueError) as error:
+            raise ReleaseError(f"Invalid bundled host manifest: {name}") from error
+        if not isinstance(data, dict) or data.get("version") != expected:
+            raise ReleaseError(f"Bundled host manifest version missing or mismatched: {name}")
     try:
         manifest_data = json.loads(package.read_text())
         extensions = manifest_data["pi"]["extensions"]
