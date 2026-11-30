@@ -1,6 +1,6 @@
 {
   "id": "claude",
-  "order": 2,
+  "order": 3,
   "kind": "agent-harness",
   "displayName": "Claude Code",
   "tier": "experimental",
@@ -14,6 +14,7 @@
   ],
   "channelEnv": "CITO_CLAUDE_CHANNEL",
   "version": "0.24.0",
-  "postSetupHint": "Connected · Restart open Claude Code sessions, then click + Listen",
+  "surfaces": "Terminal CLI · Claude.app (Code tab only)",
+  "postSetupHint": "Connected · Restart open sessions, then click + Listen",
   "postDisconnectHint": "Disconnected · Active Claude Code listeners stopped"
 }

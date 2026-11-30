@@ -22,6 +22,7 @@ pub struct PluginDescriptor {
     pub id: String,
     pub kind: String,
     pub display_name: String,
+    pub surfaces: Option<String>,
     pub tier: String,
     pub order: i64,
     pub sf_symbol: String,
@@ -416,6 +417,19 @@ pub(super) fn parse_manifest(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Invalid displayName".to_string())?
         .to_string();
+    let surfaces = match map.get("surfaces") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let raw = value
+                .as_str()
+                .ok_or("Invalid surfaces: expected a string or null")?;
+            let trimmed = raw.trim();
+            if raw.chars().any(char::is_control) || !(1..=120).contains(&trimmed.chars().count()) {
+                return Err("Invalid surfaces: expected 1 to 120 characters after trimming, with no control characters".into());
+            }
+            Some(trimmed.to_owned())
+        }
+    };
     let kind = match map
         .get("kind")
         .and_then(Value::as_str)
@@ -498,6 +512,7 @@ pub(super) fn parse_manifest(
         id,
         kind,
         display_name,
+        surfaces,
         order: map.get("order").and_then(Value::as_i64).unwrap_or(i64::MAX),
         tier,
         sf_symbol,
@@ -953,7 +968,8 @@ pub fn plugin_command(plugin: &PluginDescriptor) -> Result<Command, String> {
     // Session identity belongs to each request, never to the daemon's launcher.
     for (key, _) in env::vars_os() {
         let name = key.to_string_lossy();
-        if name.ends_with("_SESSION_ID")
+        if crate::support::CALLER_ENV_KEYS.contains(&name.as_ref())
+            || name.ends_with("_SESSION_ID")
             || name.ends_with("_SESSION_FILE")
             || name.ends_with("_SESSION_PATH")
             || name.ends_with("_THREAD_ID")
@@ -1571,15 +1587,23 @@ mod tests {
     fn upgrades_remove_only_unmodified_builtin_manifests() {
         let state = env::temp_dir().join(format!("cito-plugin-upgrade-{}", random_hex(8)));
         let root = state.join("plugins");
-        let dir = root.join("pi");
+        let bundled = load_plugins_readonly(&state);
+        let descriptor = bundled
+            .agent_plugins()
+            .into_iter()
+            .find(|p| p.is_builtin)
+            .unwrap();
+        let id = &descriptor.id;
+        let dir = root.join(id);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("plugin.json");
-        let mut legacy: Value =
-            serde_json::from_str(include_str!("../../../../plugins/pi/plugin.json")).unwrap();
+        let mut legacy = super::read_manifest(&descriptor.plugin_dir).unwrap();
         legacy["version"] = json!("0.0.0");
+        let mut extended_command = descriptor.command.clone();
+        extended_command.push("custom".into());
         for (field, value) in [
             ("command", json!(["./bin/cito-custom"])),
-            ("command", json!(["./bin/cito-plugin-pi", "custom"])),
+            ("command", json!(extended_command)),
             ("postSetupHint", json!("Custom hint")),
             ("extra", json!(true)),
         ] {
@@ -1587,7 +1611,7 @@ mod tests {
             custom[field] = value;
             fs::write(&path, custom.to_string()).unwrap();
             let loaded = load_plugins(&state);
-            let plugin = loaded.find_by_id("pi").unwrap();
+            let plugin = loaded.find_by_id(id).unwrap();
             assert!(!plugin.is_builtin);
             assert_eq!(plugin.plugin_dir, dir);
             assert_eq!(fs::read_to_string(&path).unwrap(), custom.to_string());
@@ -1595,12 +1619,12 @@ mod tests {
         fs::write(&path, legacy.to_string()).unwrap();
         assert!(
             load_plugins_readonly(&state)
-                .find_by_id("pi")
+                .find_by_id(id)
                 .unwrap()
                 .is_builtin
         );
         assert!(path.is_file());
-        assert!(load_plugins(&state).find_by_id("pi").unwrap().is_builtin);
+        assert!(load_plugins(&state).find_by_id(id).unwrap().is_builtin);
         assert!(!dir.exists());
         fs::remove_dir_all(state).unwrap();
     }
@@ -1779,6 +1803,34 @@ mod tests {
             .unwrap();
         assert!(!crate::support::alive(pid));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manifest_surfaces_is_optional_and_validated_in_characters() {
+        let mut manifest = json!({"id":"sample","displayName":"Sample","command":["sample"]});
+        let parse = |manifest: &Value| {
+            super::parse_manifest(std::path::Path::new("sample"), false, manifest)
+        };
+        assert_eq!(parse(&manifest).unwrap().surfaces, None);
+        manifest["surfaces"] = Value::Null;
+        assert_eq!(parse(&manifest).unwrap().surfaces, None);
+        let label = "é".repeat(120);
+        manifest["surfaces"] = json!(format!("  {label}  "));
+        assert_eq!(
+            parse(&manifest).unwrap().surfaces.as_deref(),
+            Some(label.as_str())
+        );
+        for invalid in [
+            json!(42),
+            json!(""),
+            json!("  "),
+            json!("CLI\nApp"),
+            json!("CLI\t"),
+            json!("é".repeat(121)),
+        ] {
+            manifest["surfaces"] = invalid;
+            assert!(parse(&manifest).unwrap_err().contains("Invalid surfaces"));
+        }
     }
 
     #[test]

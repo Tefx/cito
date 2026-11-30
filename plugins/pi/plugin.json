@@ -4,6 +4,7 @@
   "kind": "agent-harness",
   "displayName": "Pi Coding Agent",
   "tier": "stable",
+  "surfaces": "Terminal CLI",
   "scope": "hub",
   "sfSymbol": "terminal.fill",
   "tint": "amber",

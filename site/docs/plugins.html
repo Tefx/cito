@@ -75,7 +75,7 @@
       </p>
       <ol>
         <li><code>CITO_PLUGIN_PATH</code>: colon-separated plugin-root directories, searched left-to-right.</li>
-        <li><code>${CITO_STATE_DIR}/plugins/&lt;id&gt;/</code> (default <code>~/.cito/plugins/&lt;id&gt;/</code>): reserved exclusively for user-authored plugins and same-ID overrides of built-in <code>pi</code>, <code>codex</code>, <code>claude</code>, <code>antigravity</code>, or <code>telegram</code> plugins. Deleting an override falls back to the built-in plugin automatically.</li>
+        <li><code>${CITO_STATE_DIR}/plugins/&lt;id&gt;/</code> (default <code>~/.cito/plugins/&lt;id&gt;/</code>): reserved exclusively for user-authored plugins and same-ID overrides of built-in <code>pi</code>, <code>codex</code>, <code>antigravity</code>, <code>claude</code>, or <code>telegram</code> plugins. Deleting an override falls back to the built-in plugin automatically.</li>
         <li>Bundled defaults in <code>Cito.app/Contents/Resources/plugins/&lt;id&gt;/</code>, with internal CLI staging isolated under <code>~/.cito/runtime/plugins/&lt;id&gt;/</code>. Runtime staging never overwrites the user-plugin directory. During upgrade, Cito recognizes an old staged copy by comparing its manifest with the bundled manifest, ignoring only the version field. A different command, field, or other customization in the manifest preserves the override.</li>
       </ol>
       <p>
@@ -89,6 +89,8 @@
         <li><code>serviceIdentity</code>: optional human-channel descriptor naming a Hub configuration <code>field</code> and optional <code>separator</code>. Telegram uses the bot ID before the colon in <code>botToken</code>: rotating credentials for the same bot preserves its polling cursor, while switching bots resets it.</li>
         <li><code>pairing.privateIdentityField</code>: optional user field identifying the private account for pairing.</li>
         <li><code>tier</code>: <code>stable</code> or <code>experimental</code> (default <code>stable</code>).</li>
+        <li><code>order</code>: optional integer; within a plugin kind, lower values sort first, then stable before experimental and finally by display name. Omit it to sort after explicitly ordered built-ins.</li>
+        <li><code>surfaces</code>: optional string or <code>null</code>. After trimming, the string must contain 1–120 characters and no control characters. Agent Apps displays it as a label; the field does not grant discovery or wake capabilities. If omitted or <code>null</code>, no surfaces row appears.</li>
         <li><code>command</code>: a non-empty array of <code>[executable, ...args]</code>. Executables starting with <code>./</code> or <code>../</code> resolve relative to the plugin directory.</li>
         <li><code>sfSymbol</code> and <code>tint</code> control presentation; an agent manifest with <code>cliFlag: true</code> exposes a selector such as <code>--antigravity</code>. See the <a class="text-link" href="./architecture.html#cli-commands">CLI reference</a> for supported commands. <code>scope</code> defaults to <code>hub</code>; <code>fields</code> and <code>pairing</code> declare configuration and account binding.</li>
       </ul>
@@ -104,6 +106,7 @@
   "id": "sample-agent",
   "kind": "agent-harness",
   "displayName": "Sample Agent",
+  "surfaces": "Terminal CLI",
   "tier": "experimental",
   "sfSymbol": "terminal",
   "tint": "purple",
@@ -137,6 +140,19 @@
       <p>
         Single-step wake plugins can ignore <code>checkpoint_only</code> and return <code>{"ok":true,"outcome":"delivered"}</code> directly. Two-step wake plugins (which write to a local queue before triggering an external resume command) can return an intermediate checkpoint response with <code>queue_written: true</code>, <code>queue_confirmed: true</code>, and <code>continue_wake: true</code>, then complete the resume command on the follow-up invocation (returning <code>open_confirmed: true</code> or <code>insertion_unknown: true</code> when applicable).
       </p>
+      <h3>Bundled agent surfaces</h3>
+      <div class="docs-table-wrap" role="region" aria-label="Bundled agent surfaces" tabindex="0">
+        <table class="docs-table">
+          <thead><tr><th scope="col">Order</th><th scope="col">Agent app</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
+          <tbody>
+            <tr><td>0</td><th scope="row">Pi Coding Agent</th><td>Terminal CLI</td><td>—</td></tr>
+            <tr><td>1</td><th scope="row">Codex</th><td>Terminal CLI</td><td><code>Codex.app</code>, <code>ChatGPT.app</code></td></tr>
+            <tr><td>2</td><th scope="row">Antigravity</th><td><code>agy</code> CLI</td><td><code>Antigravity.app</code></td></tr>
+            <tr><td>3</td><th scope="row">Claude Code (Experimental)</th><td>Terminal CLI</td><td><code>Claude.app</code> <strong>Code</strong> tab only; <strong>Chat</strong> and <strong>Cowork</strong> do not support inbound wake.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Codex uses <code>CODEX_THREAD_ID</code> for caller resolution when available and queues CLI wakes without opening a desktop app. Antigravity registers <code>--hook</code> in <code>hooks.json</code> for CLI discovery. Claude Code can deliver through the host's <code>CLAUDE_CODE_MESSAGING_SOCKET</code> Unix domain socket. See the <a class="text-link" href="./guide.html#agent-apps">User Guide</a> for setup.</p>
       <h3>Bundled listener lifecycles</h3>
       <p>Antigravity and Codex use <code>pidBound: false</code> and <code>autoListen.mode: "activity"</code>. The recent window is 15 minutes (<code>recentWindowMs: 900000</code>); unpinned idle retirement is after 60 minutes (<code>idleTimeoutMs: 3600000</code>). Pi and Claude use endpoint mode with <code>idleTimeoutMs: null</code>; they do not have a timer-based idle retirement. See the <a class="text-link" href="./guide.html#agent-apps">User Guide</a> for enrollment, including Pi's <code>/cito</code> command.</p>
       <h3>Optional streaming sidecar</h3>

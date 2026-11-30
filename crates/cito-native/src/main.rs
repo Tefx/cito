@@ -370,6 +370,8 @@ fn run_mcp_stdio() -> Result<(), String> {
             Err(e) => eprintln!("cito-mcp sidecar {}: {e}", plugin.id),
         }
     }
+    let stdio_meta =
+        json!({"endpoint_pid":endpoint,"caller_env":cito_native::support::capture_caller_env()});
     let mut pending = Vec::new();
     while let Some(line) = read_stdio_line(&mut pending, wake.read_fd())? {
         let mut req = match serde_json::from_str::<Value>(&line) {
@@ -400,7 +402,7 @@ fn run_mcp_stdio() -> Result<(), String> {
             if !req["params"]["_meta"].is_object() {
                 req["params"]["_meta"] = json!({})
             }
-            req["params"]["_meta"]["_stdio"] = json!({"endpoint_pid":endpoint});
+            req["params"]["_meta"]["_stdio"] = stdio_meta.clone();
         }
         // Probe each subsequent request before forwarding. A failed mutating
         // request is reported once and is never replayed after uncertain delivery.

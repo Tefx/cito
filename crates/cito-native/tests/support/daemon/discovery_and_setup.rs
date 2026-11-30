@@ -1332,7 +1332,7 @@ fn legacy_staged_plugins_migrate_without_discarding_custom_overrides() {
         use cito_native::{core::hub_plugins, plugins};
         let state = std::path::PathBuf::from(std::env::var("CITO_STATE_DIR").unwrap());
         let user_root = state.join("plugins");
-        let ids = ["pi", "codex", "claude", "antigravity", "telegram", "human"];
+        let ids = ["pi", "codex", "antigravity", "claude", "telegram", "human"];
         if mode == "native" {
             let config_path = std::path::PathBuf::from(std::env::var("CITO_CONFIG_PATH").unwrap());
             let original_config = fs::read(&config_path).unwrap();
@@ -1461,7 +1461,7 @@ fn legacy_staged_plugins_migrate_without_discarding_custom_overrides() {
     let _lock = serial();
     for mode in ["native", "hub"] {
         let mut f = Fixture::new(json!({}));
-        for id in ["pi", "codex", "claude", "antigravity", "telegram"] {
+        for id in ["pi", "codex", "antigravity", "claude", "telegram"] {
             let dir = f.state.join("plugins").join(id);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("plugin.json"), legacy_manifest(id)).unwrap();
@@ -2024,7 +2024,7 @@ fn find_round_robins_hubs_and_ranks_visible_nodes_before_truncating() {
 #[test]
 fn cli_validation_dry_run_and_selective_harness_configuration() {
     let _lock = serial();
-    let ids = ["pi", "codex", "claude", "antigravity"];
+    let ids = ["pi", "codex", "antigravity", "claude"];
     let plugins = cito_native::plugins::LoadedPlugins {
         plugins: ids
             .into_iter()

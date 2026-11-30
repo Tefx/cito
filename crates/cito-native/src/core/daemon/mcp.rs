@@ -776,6 +776,11 @@ impl HubAccess {
         {
             return Err("UNSUPPORTED_HARNESS: Unknown harness".into());
         }
+        let caller_env = crate::support::filter_caller_env(&meta["_stdio"]["caller_env"]);
+        let mut plugin_meta = meta.clone();
+        if let Some(stdio) = plugin_meta.get_mut("_stdio").and_then(Value::as_object_mut) {
+            stdio.remove("caller_env");
+        }
         let mut failures = Vec::new();
         let mut plugins = self.plugins.agent_plugins();
         if expected.is_empty() && explicit_pid {
@@ -788,7 +793,7 @@ impl HubAccess {
             if Instant::now() >= deadline {
                 return Err("TOOL_TIMEOUT: Caller resolution exceeded 1500ms budget".into());
             }
-            let mut request = json!({"op":"resolve_caller","meta":meta,"headers":meta["headers"],"cwd":meta["cwd"],"http_transport":true,"http_client_pid":requested_pid,"require_open":required,"explicit_session_id":if expected == plugin.id { meta["expected_session_id"].clone() } else { Value::Null },"cli_cmd":meta["cli_cmd"],"state_dir":self.config.state_dir,"env":{}});
+            let mut request = json!({"op":"resolve_caller","meta":plugin_meta,"headers":meta["headers"],"cwd":meta["cwd"],"http_transport":true,"http_client_pid":requested_pid,"require_open":required,"explicit_session_id":if expected == plugin.id { meta["expected_session_id"].clone() } else { Value::Null },"cli_cmd":meta["cli_cmd"],"state_dir":self.config.state_dir,"env":caller_env});
             if !required {
                 if let Some(cached) = requested_pid.and_then(|pid| {
                     self.caller_cache.lock().ok().and_then(|cache| {

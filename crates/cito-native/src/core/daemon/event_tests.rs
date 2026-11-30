@@ -27,7 +27,9 @@ if request['op'] in ('discover_sessions', 'resolve_caller') and (root/'delay').e
     import time
     time.sleep(json.loads((root/'delay').read_text())[request['op']])
 result = dict(ok=True)
-if request['op'] == 'setup_inspect': result.update(installed=True, configured=harness=='agent' and not (root/'unconfigured').exists(), paths=[])
+if request['op'] == 'setup_inspect':
+    if harness == 'agent' and (root/'inspect-error').exists(): result.update(ok=False, message='Inspection failed')
+    else: result.update(installed=True, configured=harness=='agent' and not (root/'unconfigured').exists(), paths=[])
 elif request['op'] == 'discover_sessions':
     result['sessions'] = [dict(harness=harness, session_id=(root/'session').read_text(), cwd='/workspace', title='Work')]
 elif request['op'] == 'resolve_caller': result['caller'] = dict(harness=harness, session_id='initial', cwd='/workspace')
@@ -51,6 +53,7 @@ print(json.dumps(result))
                 id: id.into(),
                 kind: "agent-harness".into(),
                 display_name: id.into(),
+                surfaces: (id == "agent").then(|| "CLI and desktop".into()),
                 tier: "test".into(),
                 order: 0,
                 sf_symbol: "terminal".into(),
@@ -125,6 +128,36 @@ impl Drop for Fixture {
         }
         self.service.shutdown();
     }
+}
+
+#[test]
+fn surfaces_are_projected_in_app_settings_and_harnesses() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let check = |service: &DaemonService, status| -> Result<(), String> {
+        let snapshot = service.snapshot_from(&service.hub_samples(), false)?;
+        for (list, app_settings) in [
+            (&snapshot["settings"]["apps"], true),
+            (&snapshot["harnesses"], false),
+        ] {
+            let rows = list.as_array().unwrap();
+            let agent = rows.iter().find(|row| row["id"] == "agent").unwrap();
+            let disabled = rows.iter().find(|row| row["id"] == "disabled").unwrap();
+            assert_eq!(agent["surfaces"], "CLI and desktop");
+            assert_eq!(disabled.get("surfaces"), Some(&Value::Null));
+            if app_settings {
+                assert_eq!(agent["status"], status);
+                assert_eq!(disabled["status"], "not_configured");
+            }
+        }
+        Ok(())
+    };
+    check(&f.service, "ready")?;
+    fs::remove_file(f.service.config.state_dir.join("bin/cito-mcp")).map_err(|e| e.to_string())?;
+    check(&f.service, "repair_needed")?;
+    fs::write(f.root.join("inspect-error"), []).map_err(|e| e.to_string())?;
+    f.service.invalidate_setup("agent");
+    super::tests::settle_setup_inspections(&mut f.service);
+    check(&f.service, "error")
 }
 
 #[test]

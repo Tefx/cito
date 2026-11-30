@@ -265,7 +265,8 @@ sqlite3 /srv/backups/cito-hub.sqlite 'PRAGMA integrity_check;'</code></pre>
 <tr><th scope="row"><code>CITO_CLAUDE_HOME</code></th><td><code>~/.claude</code>; Claude configuration and transcript root.</td></tr>
 <tr><th scope="row"><code>CITO_ANTIGRAVITY_HOME</code></th><td><code>~/.gemini</code>; Antigravity configuration and conversation state root.</td></tr>
 <tr><th scope="row"><code>CITO_CODEX_BIN</code></th><td>Overrides Codex executable discovery for wake delivery.</td></tr>
-<tr><th scope="row"><code>CITO_OPEN_BIN</code></th><td>Overrides <code>/usr/bin/open</code> for the Codex macOS open action.</td></tr>
+<tr><th scope="row"><code>CITO_OPEN_BIN</code></th><td>Overrides <code>/usr/bin/open</code> for the Codex desktop wake action. CLI wakes do not use it.</td></tr>
+<tr><th scope="row"><code>CITO_ANTIGRAVITY_BIN</code></th><td>Overrides <code>agy</code> executable discovery during Antigravity setup inspection.</td></tr>
 <tr><th scope="row"><code>CITO_CLAUDE_CHANNEL</code></th><td>Set <code>1</code> or <code>true</code> in Claude's MCP environment to enable its streaming wake sidecar; setup writes this automatically.</td></tr>
 <tr><th scope="row"><code>CITO_ENDPOINT_PID</code></th><td>Endpoint attribution hint set by MCP launch shims; live ancestry checks determine the enclosing harness. Do not set a global unrelated PID.</td></tr>
 <tr><th scope="row"><code>CITO_PI_PROCESS_DISCOVERY</code></th><td><code>0</code> disables process-only hints; <code>1</code> permits process-only resolution when the bridge is not required. Normal discovery still prefers live bridges.</td></tr>

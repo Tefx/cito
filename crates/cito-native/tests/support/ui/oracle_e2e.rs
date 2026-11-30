@@ -2778,6 +2778,27 @@ fn builtin_inventory(f: &Fixture) -> Value {
             .filter(|(_, m)| m["kind"] == kind)
             .collect();
         assert_eq!(rows.len(), manifests.len(), "{kind}: {rows:?}");
+        if kind == "agent-harness" {
+            for (order, (row, (id, tier))) in rows
+                .iter()
+                .zip([
+                    ("pi", "stable"),
+                    ("codex", "stable"),
+                    ("antigravity", "stable"),
+                    ("claude", "experimental"),
+                ])
+                .enumerate()
+            {
+                let (_, manifest) = manifests.iter().find(|(_, m)| m["id"] == id).unwrap();
+                assert_eq!(manifest["order"], order, "{id}");
+                assert_eq!(row["id"], id);
+                assert_eq!(row["tier"], tier, "{id}");
+                assert_eq!(row["surfaces"], manifest["surfaces"], "{id}");
+                if row.get("sf_symbol").is_some() {
+                    assert_eq!(row["order"], order, "{id}");
+                }
+            }
+        }
         for (dir, manifest) in manifests {
             let row = rows.iter().find(|row| row["id"] == manifest["id"]).unwrap();
             assert_eq!(row["display_name"], manifest["displayName"]);
@@ -3658,11 +3679,8 @@ fn generate_site_screenshots() {
     let inventory = builtin_inventory(&f);
     let apps = inventory["harnesses"].as_array().unwrap();
     assert_eq!(apps.len(), 4);
-    let mut by_id: Vec<_> = apps.iter().map(|app| app["id"].as_str().unwrap()).collect();
-    by_id.sort_unstable();
-    let [build, review, listening, reload] = by_id[..] else {
-        unreachable!()
-    };
+    // Keep these example session roles independent of display order.
+    let (build, review, listening, reload) = ("antigravity", "claude", "codex", "pi");
     let site = root().join("site");
     let assets = site.join("assets");
     let (output, social_card) = match std::env::var_os("CITO_SCREENSHOT_DIR") {
@@ -3959,6 +3977,11 @@ fn generate_site_screenshots() {
                     assert_eq!(
                         snapshot.settings(&format!("settings_app:{id}"))["hidden"],
                         false
+                    );
+                    assert_eq!(
+                        snapshot.settings(&format!("settings_app_surfaces:{id}"))["text"],
+                        manifest(id)["surfaces"],
+                        "Agent Apps surfaces: {id}"
                     );
                     if [review, listening, reload].contains(&id) {
                         let hint = manifest(id)["postSetupHint"].as_str().unwrap();

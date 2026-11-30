@@ -5,7 +5,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Result<T> = std::result::Result<T, String>;
 pub fn now_ms() -> u64 {
@@ -122,6 +122,36 @@ pub fn env_value(req: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
         .or_else(|| std::env::var(key).ok())
 }
+pub(crate) const CALLER_ENV_KEYS: [&str; 4] = [
+    "CODEX_THREAD_ID",
+    "CLAUDE_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
+];
+
+/// Capture session hints from the immediate transport, not the daemon launcher.
+pub fn capture_caller_env() -> Value {
+    Value::Object(
+        CALLER_ENV_KEYS
+            .into_iter()
+            .filter_map(|key| {
+                let value = std::env::var(key).ok()?;
+                (!value.trim().is_empty()).then(|| (key.into(), Value::String(value)))
+            })
+            .collect(),
+    )
+}
+
+/// Admit only flat, allowlisted non-blank strings; retain opaque value bytes.
+pub fn filter_caller_env(env: &Value) -> Value {
+    Value::Object(
+        CALLER_ENV_KEYS
+            .into_iter()
+            .filter_map(|key| Some((key.into(), Value::String(raw_str_at(env, key)?.into()))))
+            .collect(),
+    )
+}
+
 pub const DEFAULT_DAEMON_PORT: u16 = 4290;
 
 pub fn resolve_daemon_port(env: Option<&str>, configured: Option<&Value>) -> Result<u16> {
@@ -790,16 +820,29 @@ pub fn socket_call(path: &Path, req: &Value) -> Result<Value> {
     socket_call_observe_connect(path, req, |_| {})
 }
 
+/// Use one timeout budget for connect, write, and reply.
+pub fn socket_call_with_timeout(path: &Path, req: &Value, timeout: Duration) -> Result<Value> {
+    socket_call_observe_connect_with_timeout(path, req, timeout, |_| {})
+}
+
 /// Report connect failures separately from protocol failures or timeouts after connecting.
 pub fn socket_call_observe_connect(
     path: &Path,
     req: &Value,
+    connect_failed: impl FnMut(std::io::ErrorKind),
+) -> Result<Value> {
+    socket_call_observe_connect_with_timeout(path, req, Duration::from_millis(750), connect_failed)
+}
+
+fn socket_call_observe_connect_with_timeout(
+    path: &Path,
+    req: &Value,
+    timeout: Duration,
     mut connect_failed: impl FnMut(std::io::ErrorKind),
 ) -> Result<Value> {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
-    use std::time::Instant;
-    let deadline = Instant::now() + Duration::from_millis(750);
+    let deadline = Instant::now() + timeout;
     // SAFETY: sockaddr_un contains only integer fields. Reserve the trailing NUL.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let bytes = path.as_os_str().as_bytes();
@@ -828,22 +871,7 @@ pub fn socket_call_observe_connect(
         return Err(std::io::Error::last_os_error().to_string());
     }
     s.set_nonblocking(true).map_err(socket_io_error)?;
-    let ready = |events| {
-        if Instant::now() < deadline
-            && poll_until(
-                &mut [libc::pollfd {
-                    fd,
-                    events,
-                    revents: 0,
-                }],
-                Some(deadline),
-            )?
-        {
-            Ok(())
-        } else {
-            Err("Socket request timed out".to_string())
-        }
-    };
+    let ready = |events| bridge_ready(fd, events, deadline);
     // SAFETY: addr holds len initialized bytes and a terminated pathname.
     if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
         let error = std::io::Error::last_os_error();
@@ -876,13 +904,38 @@ pub fn socket_call_observe_connect(
             Err(e) => return Err(socket_io_error(e)),
         }
     }
-    frame.clear();
+    drop(frame);
+    read_bridge_frame(&mut s, deadline)
+}
+
+fn bridge_ready(fd: std::os::fd::RawFd, events: libc::c_short, deadline: Instant) -> Result<()> {
+    if Instant::now() < deadline
+        && poll_until(
+            &mut [libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            }],
+            Some(deadline),
+        )?
+    {
+        Ok(())
+    } else {
+        Err("Socket request timed out".into())
+    }
+}
+
+/// Read a single newline-terminated JSON frame from a nonblocking bridge stream.
+pub fn read_bridge_frame(stream: &mut UnixStream, deadline: Instant) -> Result<Value> {
+    const FRAME_LIMIT: usize = 4 * 1024 * 1024;
+    let mut frame = Vec::new();
     let mut chunk = [0; 8192];
-    while frame.len() < 4 * 1024 * 1024 {
-        ready(libc::POLLIN)?;
-        let cap = chunk.len().min(4 * 1024 * 1024 - frame.len());
-        match s.read(&mut chunk[..cap]) {
-            Ok(0) => break,
+    while frame.len() < FRAME_LIMIT {
+        // A hangup can accompany readable data; let read drain it before declaring EOF.
+        bridge_ready(stream.as_raw_fd(), libc::POLLIN, deadline)?;
+        let cap = chunk.len().min(FRAME_LIMIT - frame.len());
+        match stream.read(&mut chunk[..cap]) {
+            Ok(0) => return Err("Socket closed before newline".into()),
             Ok(n) => {
                 if let Some(end) = chunk[..n].iter().position(|&b| b == b'\n') {
                     frame.extend_from_slice(&chunk[..end]);
@@ -901,7 +954,7 @@ pub fn socket_call_observe_connect(
             Err(e) => return Err(socket_io_error(e)),
         }
     }
-    Err("Socket closed before newline".into())
+    Err("Socket frame exceeds 4 MiB".into())
 }
 // Inspect sibling bridges with at most eight workers sharing a dynamic queue.
 // Return completed results in PID order within the provider's discovery budget;
@@ -1042,6 +1095,10 @@ pub fn caller_pid_hint(meta: &Value, include_transport: bool) -> Result<Option<u
         match value {
             Value::Object(fields) => {
                 for (key, value) in fields {
+                    // The environment envelope is data, not a source of PID claims.
+                    if stdio && key == "caller_env" {
+                        continue;
+                    }
                     if pid_key(key)
                         && !matches!(key.as_str(), "http_client_pid" | "parent_pid")
                         && !value.is_null()
@@ -1327,6 +1384,85 @@ pub fn agent_harness(command: &str) -> Option<&'static str> {
 }
 pub fn is_agent_harness(command: &str) -> bool {
     agent_harness(command).is_some()
+}
+
+/// Resolve a provider CLI even when launched with the minimal LaunchServices PATH.
+pub fn resolve_cli_binary(
+    req: &Value,
+    override_env: &str,
+    bin_name: &str,
+    extra_candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    fn executable(path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+
+    if let Some(path) = env_value(req, override_env).filter(|s| !s.trim().is_empty()) {
+        let path = expand(req, &path);
+        return executable(&path).then_some(path);
+    }
+    if let Some(harness) = agent_harness(bin_name) {
+        for pid in user_processes().unwrap_or_default() {
+            let Ok(command) = process_command(pid) else {
+                continue;
+            };
+            if agent_harness(&command) != Some(harness) {
+                continue;
+            }
+            let Some((program, script)) = process_entrypoint(&command) else {
+                continue;
+            };
+            if Path::new(script.unwrap_or(program)).file_name() != Some(bin_name.as_ref()) {
+                continue;
+            }
+            let path = match script {
+                Some(script) if Path::new(script).is_absolute() => Some(PathBuf::from(script)),
+                Some(script) => process_cwd(pid)
+                    .ok()
+                    .map(|cwd| Path::new(&cwd).join(script)),
+                None => process_executable_path(pid),
+            };
+            if let Some(path) = path.filter(|p| executable(p)) {
+                return Some(path);
+            }
+        }
+    }
+    if let Some(path) = extra_candidates.iter().find(|path| executable(path)) {
+        return Some(path.clone());
+    }
+    let path = env_value(req, "PATH");
+    let home = home(req);
+    path.iter()
+        .flat_map(std::env::split_paths)
+        .chain([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            home.join(".local/bin"),
+            home.join(".cargo/bin"),
+            home.join(".bun/bin"),
+        ])
+        .map(|dir| dir.join(bin_name))
+        .find(|path| executable(path))
+}
+
+fn process_executable_path(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+        let mut bytes = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: libproc writes at most the supplied capacity into a live buffer.
+        if unsafe { libc::proc_pidpath(pid as i32, bytes.as_mut_ptr().cast(), bytes.len() as u32) }
+            <= 0
+        {
+            return None;
+        }
+        let path = CStr::from_bytes_until_nul(&bytes).ok()?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
 }
 
 /// Ignore inherited endpoint hints that cross a nearer harness boundary.
@@ -2250,6 +2386,89 @@ impl Drop for ReadOnlySqlite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_harness_distinguishes_clis_from_the_claude_app() {
+        assert_eq!(
+            agent_harness("/Applications/Claude.app/Contents/MacOS/Claude"),
+            None
+        );
+        for (bin, harness) in [
+            ("claude", "claude"),
+            ("codex", "codex"),
+            ("agy", "antigravity"),
+            ("pi", "pi"),
+        ] {
+            assert_eq!(agent_harness(bin), Some(harness));
+        }
+    }
+
+    #[test]
+    fn caller_env_keeps_only_flat_nonblank_allowlisted_strings() {
+        let env = json!({"CODEX_THREAD_ID":" thread ","CLAUDE_SESSION_ID":" ","ANTIGRAVITY_CONVERSATION_ID":{"id":"nested"},"CLAUDE_CODE_ENTRYPOINT":42,"OTHER_TOKEN":"sentinel","OTHER_KEY":"sentinel","OTHER_SECRET":"sentinel"});
+        assert_eq!(
+            filter_caller_env(&env),
+            json!({"CODEX_THREAD_ID":" thread "})
+        );
+        assert_eq!(filter_caller_env(&json!([env])), json!({}));
+    }
+
+    #[test]
+    fn cli_binary_explicit_override_is_fail_closed_and_fallbacks_are_ordered() {
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        let bin = "sample-cli";
+        let extra = root.join("extra");
+        let path = root.join("path").join(bin);
+        let user = root.join(".cargo/bin").join(bin);
+        for file in [&extra, &path, &user] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut req =
+            json!({"env":{"SAMPLE_OVERRIDE":user,"PATH":path.parent(),"HOME":root.to_path_buf()}});
+        let lookup = |req: &Value| {
+            resolve_cli_binary(req, "SAMPLE_OVERRIDE", bin, std::slice::from_ref(&extra))
+        };
+        assert_eq!(lookup(&req), Some(user.clone()));
+        req["env"]["SAMPLE_OVERRIDE"] = json!(root.join("missing"));
+        assert_eq!(lookup(&req), None);
+        fs::set_permissions(&user, fs::Permissions::from_mode(0o600)).unwrap();
+        req["env"]["SAMPLE_OVERRIDE"] = json!(user);
+        assert_eq!(lookup(&req), None);
+        fs::set_permissions(&user, fs::Permissions::from_mode(0o700)).unwrap();
+        req["env"]["SAMPLE_OVERRIDE"] = json!(" ");
+        assert_eq!(lookup(&req), Some(extra.clone()));
+        fs::remove_file(&extra).unwrap();
+        assert_eq!(lookup(&req), Some(path.clone()));
+        fs::remove_file(path).unwrap();
+        assert_eq!(lookup(&req), Some(user));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cli_binary_tilde_override_is_expanded_and_fail_closed() {
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        fs::create_dir(&root).unwrap();
+        let bin = root.join("sample-cli");
+        let fallback = root.join("fallback");
+        for path in [&bin, &fallback] {
+            fs::write(path, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut req = json!({"env":{"HOME":root,"SAMPLE_OVERRIDE":"~/sample-cli"}});
+        let lookup = |req: &Value| {
+            resolve_cli_binary(req, "SAMPLE_OVERRIDE", "sample-cli", std::slice::from_ref(&fallback))
+        };
+        assert_eq!(lookup(&req), Some(bin.clone()));
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(lookup(&req), None);
+        req["env"]["SAMPLE_OVERRIDE"] = json!("~/missing");
+        assert_eq!(lookup(&req), None);
+        req["env"]["SAMPLE_OVERRIDE"] = json!("~");
+        assert_eq!(lookup(&req), None); // HOME is a directory, not an executable file.
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn rfc3339_timestamps_apply_offsets_and_truncate_submilliseconds() {

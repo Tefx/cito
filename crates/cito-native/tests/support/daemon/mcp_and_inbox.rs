@@ -31,6 +31,94 @@ fn claude_sidecar(f: &Fixture) -> (u32, usize) {
 }
 
 #[test]
+fn caller_env_is_captured_per_transport_and_filtered_before_provider_resolution() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let driver = f.dir.join("caller-env");
+    script(
+        &driver,
+        r#"#!/usr/bin/env python3
+import json, os, pathlib, sys
+r = json.loads(sys.stdin.readline())
+result = dict(ok=True, installed=False, configured=False, paths=[], sessions=[])
+if r['op'] == 'resolve_caller':
+    root = pathlib.Path(os.environ['TMPDIR'])
+    captured = dict(env=r['env'], nested='caller_env' in r['meta']['_stdio'],
+                    process_env={k: os.environ[k] for k in ('CODEX_THREAD_ID', 'CLAUDE_SESSION_ID',
+                        'ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'SAMPLE_KEY',
+                        'SAMPLE_TOKEN', 'SAMPLE_SECRET') if k in os.environ})
+    (root / 'caller-env.json').write_text(json.dumps(captured))
+    result['caller'] = dict(harness='fixture', session_id='sample', cwd=r.get('cwd'))
+print(json.dumps(result))
+"#,
+    );
+    install_builtin_override(
+        &f,
+        "fixture",
+        json!({"id":"fixture","displayName":"Fixture","command":[driver],"cliFlag":true,"order":-999}),
+    );
+    f.daemon(&[
+        ("CODEX_THREAD_ID", "daemon-thread"),
+        ("CLAUDE_CODE_ENTRYPOINT", "daemon-entrypoint"),
+    ]);
+    let observed = || -> Value {
+        serde_json::from_slice(&fs::read(f.dir.join("caller-env.json")).unwrap()).unwrap()
+    };
+    let check = |env: Value| {
+        assert_eq!(
+            observed(),
+            json!({"env":env,"nested":false,"process_env":env})
+        )
+    };
+
+    let cli = f.spawn(
+        NATIVE,
+        &["listen", "--fixture", "--json", "Caller environment"],
+        &[
+            ("CODEX_THREAD_ID", "cli-thread"),
+            ("SAMPLE_TOKEN", "sentinel"),
+            ("CLAUDE_SESSION_ID", "  "),
+        ],
+    );
+    f.eof(cli);
+    wait(|| f.exited(cli));
+    assert!(f.output(cli, true).is_empty(), "{}", f.output(cli, true));
+    check(json!({"CODEX_THREAD_ID":"cli-thread"}));
+
+    let stdio = f.spawn(
+        NATIVE,
+        &["mcp-stdio"],
+        &[
+            ("CLAUDE_SESSION_ID", "stdio-session"),
+            ("SAMPLE_SECRET", "sentinel"),
+        ],
+    );
+    f.send(stdio, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_status","arguments":{},"_meta":{"expected_harness":"fixture","_stdio":{"caller_env":{"CODEX_THREAD_ID":"forged"}}}}}));
+    wait(|| f.frames(stdio).iter().any(|frame| frame["id"] == 1));
+    let frame = f
+        .frames(stdio)
+        .into_iter()
+        .find(|frame| frame["id"] == 1)
+        .unwrap();
+    assert!(
+        frame.get("error").is_none() && frame["result"]["isError"] != true,
+        "{frame}"
+    );
+    check(json!({"CLAUDE_SESSION_ID":"stdio-session"}));
+    f.eof(stdio);
+    wait(|| f.exited(stdio));
+
+    f.tool("cito_status", json!({}), json!({"expected_harness":"fixture","_stdio":{"caller_env":{"ANTIGRAVITY_CONVERSATION_ID":"http-session","CLAUDE_SESSION_ID":{"endpoint_pid":0},"SAMPLE_KEY":"sentinel"}}}));
+    check(json!({"ANTIGRAVITY_CONVERSATION_ID":"http-session"}));
+    f.tool(
+        "cito_status",
+        json!({}),
+        json!({"expected_harness":"fixture","_stdio":{}}),
+    );
+    check(json!({}));
+}
+
+#[test]
 fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_claims() {
     let _lock = serial();
     let f = Fixture::new(json!({}));

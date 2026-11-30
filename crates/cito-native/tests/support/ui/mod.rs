@@ -153,15 +153,14 @@ fn state() -> Value {
     json!({"op":"state","hubs":hubs(),"listeners":[listener()],"harnesses":[{"id":"fixture","display_name":"Fixture","sf_symbol":"terminal","tint":"purple","tier":"stable","order":0}],"unread_count":0,"directory_online_count":2})
 }
 fn stock_directory_harnesses() -> Value {
-    json!(["pi", "claude", "codex", "antigravity"]
+    json!(["pi", "codex", "antigravity", "claude"]
         .into_iter()
-        .enumerate()
-        .map(|(order, id)| {
+        .map(|id| {
             let app =
                 cito_native::plugins::parse_manifest_dir(&root().join("plugins").join(id), true)
                     .unwrap();
             json!({"id":app.id,"display_name":app.display_name,"sf_symbol":app.sf_symbol,
-                "tint":app.tint,"tier":app.tier,"order":order,"kind":"agent-harness"})
+                "tint":app.tint,"tier":app.tier,"order":app.order,"kind":"agent-harness"})
         })
         .collect::<Vec<_>>())
 }

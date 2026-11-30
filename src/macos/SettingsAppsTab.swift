@@ -4,7 +4,7 @@ extension Companion {
     var resolvedSettingsApps: [AppSetupItem] {
         settings?.apps ?? harnesses.map { h in
             AppSetupItem(id: h.id, display_name: h.display_name, tier: h.tier,
-                configured: false, status: "not_configured", detail: "Click Set Up to connect", paths: [])
+                configured: false, status: "not_configured", detail: "Click Set Up to connect", paths: [], surfaces: h.surfaces)
         }
     }
 
@@ -15,14 +15,16 @@ extension Companion {
         appsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.apps.scrollId)
         appsView.isHidden = settingsActiveTab != "apps"
 
-        appsView.addSubview(textLabel("AGENT APPS", NSRect(x:16,y:338,width:240,height:14),size:10,weight:.semibold,color:CitoPalette.secondaryText))
+        appsView.addSubview(textLabel("AGENT APPS", NSRect(x:16,y:342,width:240,height:14),size:10,weight:.semibold,color:CitoPalette.secondaryText))
         let map = harnessMap
-        let intro = textLabel("Connect your coding apps, then choose sessions to listen.",NSRect(x:16,y:316,width:cardWidth,height:16),size:11,color:CitoPalette.secondaryText)
+        let intro = textLabel("Connect your coding apps, then choose sessions to listen.",NSRect(x:16,y:320,width:cardWidth,height:16),size:11,color:CitoPalette.secondaryText)
         intro.autoresizingMask = [.width]
         appsView.addSubview(intro)
-        let cardHeight: CGFloat = 68
-        var appTop: CGFloat = 304
+        let cardGap: CGFloat = 5
+        var appTop = intro.frame.minY - cardGap
         for app in resolvedSettingsApps {
+            let surfaces = app.surfaces.flatMap { $0.isEmpty ? nil : $0 }
+            let cardHeight: CGFloat = surfaces == nil ? 68 : 73
             appTop -= cardHeight
             let card = roundedView(NSRect(x:16,y:appTop,width:cardWidth,height:cardHeight),radius:10,
                 color:.labelColor.withAppearanceAlpha(0.045),border:.labelColor.withAppearanceAlpha(0.08))
@@ -39,12 +41,21 @@ extension Companion {
                 let badge = makePillBadge("Experimental", id: "settings_app_tier:\(app.id)", textColor: CitoPalette.warningText, fill: CitoPalette.warningSurface, border: CitoPalette.warningBorder, minWidth:0)
                 card.addSubview(badge); tier = badge
             } else { tier = nil }
+            if let surfaces {
+                let label = textLabel(surfaces, NSRect(x:50,y:23,width:cardWidth-62,height:14), size:10.5, color:CitoPalette.secondaryText)
+                label.identifier = NSUserInterfaceItemIdentifier("settings_app_surfaces:\(app.id)")
+                label.autoresizingMask = [.width]
+                label.toolTip = surfaces
+                card.addSubview(label)
+            }
             let statusText = app.isConfigured ? "Connected" : (app.status == "error" ? "Inspection failed" : (app.status == "repair_needed" ? "Repair Needed" : "Not Set Up"))
             let statusColor = app.status == "error" ? CitoPalette.dangerText : app.isConfigured ? CitoPalette.successText : CitoPalette.warningText
-            let dot=roundedView(NSRect(x:50,y:16,width:6,height:6),radius:3,color:statusColor)
+            let statusY: CGFloat = surfaces == nil ? 10 : 6
+            let statusHeight: CGFloat = surfaces == nil ? 18 : 16
+            let dot=roundedView(NSRect(x:50,y:statusY+(statusHeight-6)/2,width:6,height:6),radius:3,color:statusColor)
             dot.identifier=NSUserInterfaceItemIdentifier("settings_app_status_dot:\(app.id)"); card.addSubview(dot)
             let detailText = app.detail.replacingOccurrences(of:"^(Connected|Disconnected) · ",with:"",options:.regularExpression)
-            let status=textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),NSRect(x:62,y:10,width:cardWidth-74,height:18),size:11,color:statusColor)
+            let status=textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),NSRect(x:62,y:statusY,width:cardWidth-74,height:statusHeight),size:11,color:statusColor)
             status.autoresizingMask = [.width]
             status.identifier=NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)"); status.lineBreakMode = .byTruncatingMiddle
             status.toolTip=([detailText]+app.paths).filter { !$0.isEmpty }.joined(separator:"\n"); card.addSubview(status)
@@ -79,7 +90,7 @@ extension Companion {
             let tierWidth = tier.map { $0.frame.width + barSpacing } ?? 0
             title.frame.size.width = max(0,min(titleW,right - title.frame.minX - tierWidth))
             if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
-            appsView.addSubview(card); appTop -= CitoMetrics.gap
+            appsView.addSubview(card); appTop -= cardGap
         }
         mountSettingsCards(appsView, on: scroll)
 

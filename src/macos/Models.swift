@@ -11,6 +11,7 @@ struct HarnessMeta: Decodable, Equatable {
     let kind: String?
     let pid_bound: Bool?
     let idle_timeout_ms: UInt64?
+    var surfaces: String? = nil
 }
 struct HarnessVisual {
     let name: String
@@ -233,6 +234,7 @@ struct AppSetupItem: Decodable, Equatable {
     let status: String
     let detail: String
     let paths: [String]
+    var surfaces: String? = nil
 }
 struct HostHubSummary: Decodable, Equatable {
     let enabled: Bool

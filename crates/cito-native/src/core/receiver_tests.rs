@@ -125,6 +125,7 @@ impl Fixture {
             id: "fixture".into(),
             kind: "agent-harness".into(),
             display_name: "Fixture".into(),
+            surfaces: None,
             tier: "test".into(),
             order: i64::MAX,
             sf_symbol: String::new(),

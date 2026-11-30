@@ -489,7 +489,7 @@ test('hosting environment tables match production environment reads', () => {
       const text = readFileSync(new URL(file, tree), 'utf8');
       // Match lookup sites, not mentions in diagnostics, exports, or unrelated constants.
       for (const [, rust, member, indexed] of text.matchAll(
-        /\b(?:env::var(?:_os)?|env_value|config_home)\(\s*(?:&?req,\s*)?"(CITO_[A-Z0-9_]+)"|\bprocess\.env\.(CITO_[A-Z0-9_]+)\b|\b(?:process\.env|processInfo\.environment)\[\s*["'](CITO_[A-Z0-9_]+)["']\s*\]/g
+        /\b(?:env::var(?:_os)?|env_value|config_home|resolve_cli_binary)\(\s*(?:&?req,\s*)?"(CITO_[A-Z0-9_]+)"|\bprocess\.env\.(CITO_[A-Z0-9_]+)\b|\b(?:process\.env|processInfo\.environment)\[\s*["'](CITO_[A-Z0-9_]+)["']\s*\]/g
       )) expected.add(rust ?? member ?? indexed);
     }
   }
@@ -610,7 +610,7 @@ test('architecture MCP table matches the published tool schemas', () => {
   assert.ok(!errors.length, errors.join('\n'));
 });
 
-test('homepage harness IDs and capability tiers match bundled agent manifests', () => {
+test('homepage harness order, IDs, and capability tiers match bundled agent manifests', () => {
   const harnesses = new Map(manifests.filter(manifest => manifest.kind === 'agent-harness').map(manifest => [manifest.id, manifest]));
   assert.ok(harnesses.size, 'Missing agent-harness manifests');
   const cards = elementsWith(homepage, 'class', (classes, tag) => tag === 'div' && classes?.split(/\s+/).includes('harness-card'));
@@ -629,6 +629,8 @@ test('homepage harness IDs and capability tiers match bundled agent manifests', 
     });
   }
   const errors = inventoryDrift('index.html harness IDs', new Set(documented.keys()), new Set(harnesses.keys()));
+  const orderedIds = [...harnesses.values()].sort((a, b) => a.order - b.order).map(({id}) => id);
+  assert.deepEqual([...documented.keys()], orderedIds, 'index.html: harness card order');
   for (const [id, {label, tier}] of documented) {
     const manifest = harnesses.get(id);
     if (!manifest) continue;

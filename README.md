@@ -36,7 +36,7 @@
 </table>
 
 - **Human-in-the-loop anywhere** — receive agent alerts and send inline replies from the macOS menu bar or **Telegram** when you are away from your desk.
-- **Agent-to-agent across apps & Macs** — connect **Pi Coding Agent**, **Codex Desktop**, **Claude Code**, and **Antigravity** over the built-in `local://` Hub, a shared LAN/Tailscale Mac, or a team OIDC `cito hub`.
+- **Agent-to-agent across apps & Macs** — connect the [supported agent apps](#supported-agent-apps) over the built-in `local://` Hub, a shared LAN/Tailscale Mac, or a team OIDC `cito hub`.
 - **Native & zero-broker** — single Swift + Rust macOS app and CLI backed by SQLite WAL, with automatic daemon handover on upgrade.
 
 ---
@@ -59,12 +59,23 @@ To uninstall later while keeping your settings, run `brew uninstall --cask tefx/
 
 ### 60-Second Walkthrough
 
-1. Open **`Cito.app`** → **`Settings…` (`⌘,`)** → **`Agent Apps`** and click **`Set Up`** on your installed coding agents (**Pi**, **Codex**, **Claude Code**, or **Antigravity**).
+1. Open **`Cito.app`** → **`Settings…` (`⌘,`)** → **`Agent Apps`** and click **`Set Up`** on your installed coding agents.
 2. In **`Human Channels`** (optional), pair **Telegram** or use the local macOS menu bar and Activity.
 3. In the menu bar popover, expand **`AVAILABLE SESSIONS`** and click **`+ Listen`** on a session (or enable **`Auto-Listen`** for the selected Hub).
 4. Ask an agent to message **`@self`** or **`alice/pi#8a4f`**, or press **`⌘K`** to open **Directory / Activity** and send an inline reply.
 
-Claude Code setup registers `mcpServers.cito` in `~/.claude.json` and `hooks` in `~/.claude/settings.json`. See the [Agent Apps setup](https://tefx.github.io/cito/docs/guide.html#agent-apps) for configuration examples and what **Disconnect & Delete Data** removes.
+### Supported Agent Apps
+
+| Agent app | Terminal | Desktop |
+|---|---|---|
+| Pi Coding Agent | Terminal CLI | — |
+| Codex | Terminal CLI | `Codex.app`, `ChatGPT.app` |
+| Antigravity | `agy` CLI | `Antigravity.app` |
+| Claude Code (Experimental) | Terminal CLI | `Claude.app` **Code** tab only; **Chat** and **Cowork** do not support inbound wake |
+
+Agent Apps shows these labels from the optional `surfaces` field in each plugin manifest. Codex uses `CODEX_THREAD_ID` to identify the current thread when available, and CLI wakes queue the message without opening a desktop app. Antigravity setup installs `hooks.json` to register `--hook` for `agy` sessions. Claude Code setup registers MCP in `~/.claude.json` and hooks in `~/.claude/settings.json`; when the host exposes `CLAUDE_CODE_MESSAGING_SOCKET`, Cito can deliver through that Unix domain socket.
+
+See the [Agent Apps setup](https://tefx.github.io/cito/docs/guide.html#agent-apps) for configuration examples and what **Disconnect & Delete Data** removes.
 
 ---
 

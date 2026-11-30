@@ -2,7 +2,7 @@
 mod daemon;
 #[path = "support/distribution.rs"]
 mod distribution;
-#[path = "support/plugins.rs"]
+#[path = "support/plugins/mod.rs"]
 mod plugins;
 mod support;
 #[path = "support/ui/mod.rs"]

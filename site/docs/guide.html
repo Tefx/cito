@@ -99,16 +99,28 @@
             class="screenshot-img"
             style="--logical-w: 520;"
             src="../assets/screenshots/settings-apps-dark.png"
-            alt="Agent Apps settings with Pi Coding Agent, Codex, and Claude Code connected, and Antigravity not set up"
+            alt="Agent Apps settings showing supported surfaces for Pi Coding Agent, Codex, Antigravity, and Experimental Claude Code, with Set Up for Antigravity"
             width="1040"
             height="920"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          <strong><code>Settings… (⌘,) → Agent Apps</code>:</strong> In this example, Antigravity offers <code>Set Up</code>. The three connected apps offer <code>Check &amp; Repair</code> and <code>Disconnect</code>.
+          <strong><code>Settings… (⌘,) → Agent Apps</code>:</strong> Each card lists the supported CLI and desktop surfaces. In this example, Antigravity offers <code>Set Up</code>; Pi, Codex, and Experimental Claude Code offer <code>Check &amp; Repair</code> and <code>Disconnect</code>.
         </figcaption>
       </figure>
+      <div class="docs-table-wrap" role="region" aria-label="Supported agent apps" tabindex="0">
+        <table class="docs-table">
+          <thead><tr><th scope="col">Agent app</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><a class="text-link" href="#pi">Pi Coding Agent</a></th><td>Terminal CLI</td><td>—</td></tr>
+            <tr><th scope="row"><a class="text-link" href="#codex">Codex</a></th><td>Terminal CLI</td><td><code>Codex.app</code>, <code>ChatGPT.app</code></td></tr>
+            <tr><th scope="row"><a class="text-link" href="#antigravity">Antigravity</a></th><td><code>agy</code> CLI</td><td><code>Antigravity.app</code></td></tr>
+            <tr><th scope="row"><a class="text-link" href="#claude">Claude Code</a> (Experimental)</th><td>Terminal CLI</td><td><code>Claude.app</code> <strong>Code</strong> tab only; <strong>Chat</strong> and <strong>Cowork</strong> do not support inbound wake.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Agent Apps displays these labels from the optional <a class="text-link" href="./plugins.html#overview"><code>surfaces</code> manifest field</a>.</p>
       <p><strong>Repair</strong> restores missing staged files. In the Settings footer, <strong>Disconnect Agent Apps… → Disconnect Apps</strong> stops local agent listeners and removes their integrations without stopping Human delivery or changing <strong>Start Cito at Login</strong>.</p>
       <p>Choose <strong>Also delete local data and Hub settings</strong> to confirm <strong>Disconnect &amp; Delete Data</strong>. This also detaches this Mac's Human listeners, disables launch at login and Hub sharing, removes configured remote Hubs and cached OIDC tokens, and clears local messages, listener records, custom titles, session activity, and pending delivery and acknowledgment state. It resets the embedded Hub: local registrations, signal history, channel credentials, personal bindings, and pairing codes are deleted and local channel services stop. It does not erase a standalone remote Hub's data.</p>
       <p>Cito writes expanded absolute paths for your account. The examples below show the resulting configuration for <code>alice</code>.</p>
@@ -124,7 +136,8 @@
         The Pi package registers <code>/Users/alice/.cito/bin/cito-mcp</code> and the wake bridge on load. Inside Pi, <code>/cito on</code> listens; <code>/cito only-me</code> and <code>/cito everyone</code> also set visibility on an OIDC Hub. <code>/cito off</code> stops the session across its active Hubs and persists <code>user_stopped</code>, preventing Auto-Listen from re-enrolling it until you manually listen again or turn Auto-Listen back on. Bare <code>/cito</code> toggles the default Hub; put <code>--hub work</code> immediately after a subcommand to target that Hub.
       </p>
 
-      <h3 id="codex">Codex Desktop (<code>~/.codex/config.toml</code>)</h3>
+      <h3 id="codex">Codex (<code>~/.codex/config.toml</code>)</h3>
+      <p>The Terminal CLI and both desktop apps use this MCP registration. Cito uses <code>CODEX_THREAD_ID</code> to identify the calling thread when available. A CLI wake queues the message for that thread without opening a desktop app.</p>
       <div class="code-block">
         <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>[mcp_servers.cito]
@@ -133,7 +146,12 @@ args = []
 enabled = true</code></pre>
       </div>
 
-      <h3 id="claude">Claude Code</h3>
+      <h3 id="antigravity">Antigravity</h3>
+      <p>In <code>Settings…</code> → <code>Agent Apps</code>, click <strong><code>Set Up</code></strong> next to <strong>Antigravity</strong>. Cito registers MCP in <code>~/.gemini/config/plugins/cito/mcp_config.json</code> and adds permission grants without overriding explicit denies. In the same directory, <code>hooks.json</code> registers <code>cito-plugin-antigravity --hook</code> for <code>SessionStart</code> and <code>PreInvocation</code>, allowing Cito to identify live <code>agy</code> sessions. Set <code>CITO_ANTIGRAVITY_HOME</code> for a non-default state root or <code>CITO_ANTIGRAVITY_BIN</code> to override <code>agy</code> executable discovery during setup inspection.</p>
+      <p>Enroll an open conversation from <strong>Available Sessions</strong> or use <code>cito_listen</code> from the conversation. The CLI selector is <code>--antigravity</code>. With Auto-Listen, Codex and Antigravity enroll sessions with eligible activity in the last 15 minutes and retire unpinned listeners after 60 minutes idle. See the <a class="text-link" href="./plugins.html#agent-plugins">plugin lifecycle contract</a> for PID handling. <strong>Disconnect</strong> removes the integration and stops its active listeners.</p>
+
+      <h3 id="claude">Claude Code (Experimental)</h3>
+      <p>On desktop, Cito admits live Code sessions in <code>Claude.app</code>, not Chat or Cowork sessions. When the host supplies <code>CLAUDE_CODE_MESSAGING_SOCKET</code>, Cito can deliver through that Unix domain socket.</p>
       <p><strong>Set Up</strong> registers the MCP server under <code>mcpServers.cito</code> in <code>~/.claude.json</code>:</p>
       <div class="code-block">
         <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
@@ -161,10 +179,6 @@ enabled = true</code></pre>
       </div>
 
       <p>Run <code>cito-claude-hook</code> directly from the Claude Code process or through one shell (<code>sh</code>, <code>bash</code>, <code>zsh</code>, <code>dash</code>, or <code>fish</code>). Hooks launched through helper programs, nested shells, or child agent sessions are rejected with <code>SESSION_MISMATCH</code> before they can change the parent session binding.</p>
-
-      <h3 id="antigravity">Antigravity</h3>
-      <p>In <code>Settings…</code> → <code>Agent Apps</code>, click <strong><code>Set Up</code></strong> next to <strong>Antigravity</strong>. Cito registers its MCP server in <code>~/.gemini/config/plugins/cito/mcp_config.json</code> and adds the required permission grants without overriding explicit denies. Set <code>CITO_ANTIGRAVITY_HOME</code> if your Antigravity state lives outside <code>~/.gemini</code>.</p>
-      <p>Enroll an open conversation from <strong>Available Sessions</strong> or use <code>cito_listen</code> from the conversation. The CLI selector is <code>--antigravity</code>. With Auto-Listen, Antigravity and Codex enroll sessions with eligible activity in the last 15 minutes and retire unpinned listeners after 60 minutes idle. See the <a class="text-link" href="./plugins.html#agent-plugins">plugin lifecycle contract</a> for PID handling. <strong>Disconnect</strong> removes the integration and stops its active listeners.</p>
 
       <h2 id="settings-walkthrough">3. Daily Workflow: Menu Bar, Directory &amp; Activity</h2>
       <h3>Enroll from the menu bar</h3>

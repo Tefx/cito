@@ -1,9 +1,10 @@
 {
   "id": "antigravity",
-  "order": 3,
+  "order": 2,
   "kind": "agent-harness",
   "displayName": "Antigravity",
   "tier": "stable",
+  "surfaces": "agy CLI · Antigravity.app",
   "scope": "hub",
   "sfSymbol": "sparkles",
   "tint": "indigo",

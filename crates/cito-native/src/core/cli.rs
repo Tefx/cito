@@ -355,7 +355,8 @@ pub fn parse_cli(
         json!({"endpoint_pid":crate::support::enclosing_endpoint_pid(
             std::env::var("CITO_ENDPOINT_PID").ok().and_then(|s|s.parse().ok()),
             // SAFETY: getppid only reads the process parent.
-            unsafe { libc::getppid() as u32 })}),
+            unsafe { libc::getppid() as u32 }),
+            "caller_env":crate::support::capture_caller_env()}),
     );
     meta.insert("cli_cmd".into(), json!(cmd));
     meta.insert(

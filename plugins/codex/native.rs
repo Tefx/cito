@@ -1,10 +1,7 @@
 use crate::support::*;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::{
-    fs::{MetadataExt, PermissionsExt},
-    net::UnixStream,
-};
+use std::os::unix::{fs::MetadataExt, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -18,12 +15,17 @@ fn interactive_process(p: u32, command: &str) -> bool {
     {
         return false;
     }
-    if process_entrypoint(command)
+    is_desktop_process(command) || (process_has_tty(p) && interactive_command(command))
+}
+fn is_desktop_process(command: &str) -> bool {
+    process_entrypoint(command)
         .is_some_and(|(entry, script)| script.is_none() && desktop_command(entry))
-    {
-        return true;
-    }
-    process_has_tty(p) && interactive_command(command)
+}
+fn desktop_app_running() -> bool {
+    user_processes().is_ok_and(|pids| {
+        pids.into_iter()
+            .any(|pid| process_command(pid).is_ok_and(|command| is_desktop_process(&command)))
+    })
 }
 fn interactive_command(command: &str) -> bool {
     let mut args = process_arguments(command);
@@ -72,11 +74,10 @@ fn interactive_command(command: &str) -> bool {
     }
     true
 }
-fn desktop_running(req: &Value) -> Result<bool> {
+fn interactive_running(req: &Value) -> Result<bool> {
     if let Some(p) = pid(req) {
         let identity = process_identity(p)?;
-        let command =
-            str_at(&identity, "command").ok_or("Desktop process command is unavailable")?;
+        let command = str_at(&identity, "command").ok_or("Codex process command is unavailable")?;
         return Ok(interactive_process(p, command));
     }
     Ok(user_processes()?
@@ -87,24 +88,24 @@ fn db(req: &Value) -> PathBuf {
     config_home(req, "CITO_CODEX_HOME", "~/.codex").join("state_5.sqlite")
 }
 fn binary(req: &Value) -> Option<PathBuf> {
-    let mut candidates = vec![];
-    if let Some(p) = env_value(req, "CITO_CODEX_BIN").filter(|s| !s.trim().is_empty()) {
-        let p = expand(req, &p);
-        return p
-            .metadata()
-            .ok()
-            .filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            .map(|_| p);
-    }
-    candidates.extend([PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),home(req).join("Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),home(req).join("Applications/Codex.app/Contents/Resources/codex")]);
-    for d in env_value(req, "PATH").unwrap_or_default().split(':') {
-        candidates.push(Path::new(d).join("codex"));
-    }
-    candidates.into_iter().find(|p| {
-        p.metadata()
-            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    })
+    let home = home(req);
+    resolve_cli_binary(
+        req,
+        "CITO_CODEX_BIN",
+        "codex",
+        &[
+            PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+            PathBuf::from(
+                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            ),
+            PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
+            home.join("Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+            home.join(
+                "Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            ),
+            home.join("Applications/Codex.app/Contents/Resources/codex"),
+        ],
+    )
 }
 fn parse(s: Option<&str>) -> Result<DocumentMut> {
     s.unwrap_or("")
@@ -206,51 +207,137 @@ fn settle_effects(ledger: &mut Value, revision: u64, at: u64) {
     }
     ledger["fallback"] = json!({"revision":revision,"at_ms":at});
 }
-fn record_effect(
-    req: &Value,
-    sid: &str,
-    text: Option<&str>,
-    activity: Option<(u64, u64)>,
+const MAX_WAKE_BATCHES: usize = 128;
+
+enum QueuePlan {
+    Replay {
+        confirmed: bool,
+    },
+    Submit {
+        bin: PathBuf,
+        evicted: Option<(usize, Value)>,
+    },
+}
+
+// Called with wake.lock held. Reserve the batch and its activity attribution
+// in the same fsynced atomic write, before making any external queue call.
+fn prepare_queue(req: &Value, path: &Path, batch: Option<&str>, text: &str) -> Result<QueuePlan> {
+    use sha2::{Digest, Sha256};
+    let _lock = FileLock::acquire(&path.with_extension("lock"))?;
+    let mut ledger = read_json(path)?;
+    if let Some(entry) = batch.and_then(|batch| {
+        ledger["wake_batches"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry[0] == batch)
+    }) {
+        return Ok(QueuePlan::Replay {
+            confirmed: entry[1] == "confirmed",
+        });
+    }
+    let bin = binary(req).ok_or("Codex binary was not found")?;
+    let mut evicted = None;
+    if let Some(batch) = batch {
+        if ledger["wake_batches"].is_null() {
+            ledger["wake_batches"] = json!([]);
+        }
+        let entries = ledger["wake_batches"]
+            .as_array_mut()
+            .ok_or("Invalid wake batch ledger")?;
+        if entries.len() >= MAX_WAKE_BATCHES {
+            // An unconfirmed reservation may be the only receipt for an insertion.
+            let index = entries
+                .iter()
+                .position(|entry| entry[1] == "confirmed")
+                .ok_or("Codex wake batch ledger is full of unconfirmed sends")?;
+            evicted = Some((index, entries.remove(index)));
+        }
+        entries.push(json!([batch, "in_flight"]));
+    }
+    let hash = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
+    let mut effects = ledger["effects"].as_array().cloned().unwrap_or_default();
+    effects.push(json!({"pending":hash}));
+    let overflow = effects.len().saturating_sub(256);
+    if overflow > 0 {
+        // Reserve the evicted prefix before matching any retained (possibly
+        // identical) hashes. Stay conservative until the retained tail is seen.
+        ledger["unscanned_prefix"] = json!(ledger["unscanned_prefix"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(overflow as u64));
+        effects.drain(..overflow);
+    }
+    ledger["effects"] = json!(effects);
+    atomic_write(path, ledger.to_string().as_bytes())?;
+    Ok(QueuePlan::Submit { bin, evicted })
+}
+
+fn record_effect(path: &Path, revision: u64, at: u64) -> Result<()> {
+    let _lock = FileLock::acquire(&path.with_extension("lock"))?;
+    let mut ledger = read_json(path)?;
+    settle_effects(&mut ledger, revision, at);
+    atomic_write(path, ledger.to_string().as_bytes())
+}
+
+fn confirm_batch(path: &Path, batch: &str) -> Result<()> {
+    let _lock = FileLock::acquire(&path.with_extension("lock"))?;
+    let mut ledger = read_json(path)?;
+    let entry = ledger["wake_batches"]
+        .as_array_mut()
+        .and_then(|entries| entries.iter_mut().find(|entry| entry[0] == batch))
+        .ok_or("Cannot find wake batch reservation")?;
+    entry[1] = json!("confirmed");
+    atomic_write(path, ledger.to_string().as_bytes())
+}
+
+fn abandon_effect(
+    path: &Path,
+    batch: Option<&str>,
+    evicted: Option<(usize, Value)>,
+    text: &str,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
-    let path = effect_path(req, sid);
-    std::fs::create_dir_all(path.parent().ok_or("Invalid activity path")?)
-        .map_err(|_| "Cannot save activity attribution")?;
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
-    let mut ledger = read_json(&path)?;
-    if let Some(text) = text {
-        let hash = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
-        let mut effects = ledger["effects"].as_array().cloned().unwrap_or_default();
-        effects.push(json!({"pending":hash}));
-        let overflow = effects.len().saturating_sub(256);
-        if overflow > 0 {
-            // Reserve the evicted prefix before matching any retained (possibly
-            // identical) hashes. Stay conservative until the retained tail is seen.
-            ledger["unscanned_prefix"] = json!(ledger["unscanned_prefix"]
-                .as_u64()
-                .unwrap_or(0)
-                .saturating_add(overflow as u64));
-            effects.drain(..overflow);
-        }
-        ledger["effects"] = json!(effects);
-    }
-    if let Some((revision, at)) = activity {
-        settle_effects(&mut ledger, revision, at);
-    }
-    atomic_write(&path, ledger.to_string().as_bytes())
-}
-fn abandon_effect(req: &Value, sid: &str, text: &str) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    let path = effect_path(req, sid);
-    let _lock = FileLock::acquire(&path.with_extension("lock"))?;
-    let mut ledger = read_json(&path)?;
+    let mut ledger = read_json(path)?;
     let hash = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
     if let Some(effects) = ledger["effects"].as_array_mut() {
         if let Some(index) = effects.iter().rposition(|value| value["pending"] == hash) {
             effects.remove(index);
         }
     }
-    atomic_write(&path, ledger.to_string().as_bytes())
+    if let Some(batch) = batch {
+        if let Some(entries) = ledger["wake_batches"].as_array_mut() {
+            entries.retain(|entry| entry[0] != batch);
+            if let Some((index, evicted)) = evicted.filter(|(_, evicted)| {
+                entries.len() < MAX_WAKE_BATCHES && !entries.iter().any(|e| e[0] == evicted[0])
+            }) {
+                entries.insert(index.min(entries.len()), evicted);
+            }
+        }
+    }
+    atomic_write(path, ledger.to_string().as_bytes())
+}
+
+fn observe_source(req: &Value, row: &Value) -> Result<()> {
+    let Some(sid) = raw_str_at(row, "id") else {
+        return Ok(());
+    };
+    let path = effect_path(req, sid);
+    let _lock = FileLock::acquire(&path.with_extension("lock"))?;
+    let mut ledger = read_json(&path)?;
+    let cli = row["source"] == "cli";
+    if ledger["cli"] != cli {
+        ledger["cli"] = json!(cli);
+        atomic_write(&path, ledger.to_string().as_bytes())?;
+    }
+    Ok(())
+}
+
+fn transient_database_error(error: &str) -> bool {
+    matches!(
+        error,
+        "Session database is busy" | "Session database deadline exceeded"
+    )
 }
 fn idle_wake_guard(path: &Path) -> Result<Option<FileLock>> {
     FileLock::try_acquire_shared(path).map_err(|_| "Cannot inspect in-flight wake".into())
@@ -480,10 +567,16 @@ fn row_for_id(req: &Value, id: &str) -> Result<Option<Value>> {
     if connection.rows("PRAGMA table_info(threads)")?.is_empty() {
         return Ok(None);
     }
-    Ok(connection
+    let row = connection
         .rows_params("SELECT * FROM threads WHERE id = ?", &[id])?
         .into_iter()
-        .next())
+        .next();
+    drop(connection);
+    if let Some(row) = &row {
+        // A ledger write failure must not discard an authoritative SQLite row.
+        let _ = observe_source(req, row);
+    }
+    Ok(row)
 }
 fn try_rows(req: &Value) -> Result<Vec<Value>> {
     let path = db(req);
@@ -569,10 +662,15 @@ fn try_rows(req: &Value) -> Result<Vec<Value>> {
     } else {
         String::new()
     };
-    connection.rows_params(
+    let rows = connection.rows_params(
         &format!("SELECT {projection} FROM threads WHERE {predicate}{window} ORDER BY {order}"),
         &params,
-    )
+    )?;
+    drop(connection);
+    for row in &rows {
+        let _ = observe_source(req, row);
+    }
+    Ok(rows)
 }
 fn metadata_id(req: &Value) -> Result<Option<String>> {
     let mut ids = vec![];
@@ -946,6 +1044,60 @@ fn queue_over_stdio(req: &Value, bin: &Path, sid: &str, text: &str) -> Result<Op
     result
 }
 
+fn submit_queue(
+    req: &Value,
+    bin: &Path,
+    sid: &str,
+    text: &str,
+    batch: Option<&str>,
+) -> Result<bool> {
+    use std::os::unix::process::CommandExt;
+    let mut stream = text.len() >= 64 * 1024 || text.contains('\0');
+    let mut attempt = 0;
+    loop {
+        let receipt = if stream {
+            queue_over_stdio(req, bin, sid, text)
+        } else {
+            let mut command = wake_command(req, bin);
+            command.args(["queue", "--resume", "--thread", sid, "--message", text]);
+            let timeout = Duration::from_secs(10);
+            if batch.is_some() {
+                match command.process_group(0).spawn() {
+                    Err(error) => Err(error.to_string()),
+                    Ok(mut child) => {
+                        let exited = matches!(wait_child_exit(&child, timeout), Ok(true));
+                        let status = teardown_child_group(&mut child);
+                        // Once exec succeeds, a failed or missing receipt does not
+                        // prove that the queue write (before --resume) was rejected.
+                        Ok((exited && status.is_ok_and(|s| s.success())).then_some(true))
+                    }
+                }
+            } else {
+                run_command_with_timeout(command, timeout)
+                    .map(|output| output.map(|o| o.status.success()))
+            }
+        };
+        let failure = match receipt {
+            Ok(Some(true)) => return Ok(true),
+            // A lost receipt can hide a committed insertion. Never submit it again.
+            Ok(None) => return Ok(false),
+            Ok(Some(false)) => "Codex queue command failed".to_string(),
+            Err(error)
+                if !stream && error == io::Error::from_raw_os_error(libc::E2BIG).to_string() =>
+            {
+                stream = true;
+                continue; // Spawn failed; no queue submission took place.
+            }
+            Err(error) => error,
+        };
+        attempt += 1;
+        if stream || attempt >= 3 {
+            return Err(failure);
+        }
+        thread::sleep(Duration::from_secs(attempt));
+    }
+}
+
 pub fn handle(req: &Value) -> Result<Value> {
     let op = str_at(req, "op").unwrap_or("");
     if matches!(op, "setup_inspect" | "setup_apply" | "setup_remove") {
@@ -958,7 +1110,7 @@ pub fn handle(req: &Value) -> Result<Value> {
     }
     match op {
         "discover_sessions" => {
-            let running = desktop_running(req)?;
+            let running = interactive_running(req)?;
             let sessions = if running {
                 try_rows(req)?
                     .iter()
@@ -1102,12 +1254,7 @@ pub fn handle(req: &Value) -> Result<Value> {
             let id = raw_str_at(req, "session_id").unwrap_or("");
             let archived = match row_for_id(req, id) {
                 Ok(row) => row.and_then(|r| r["archived"].as_str().map(|s| s != "0")),
-                Err(error)
-                    if matches!(
-                        error.as_str(),
-                        "Session database is busy" | "Session database deadline exceeded"
-                    ) =>
-                {
+                Err(error) if transient_database_error(&error) => {
                     return Ok(json!({"ok":true,"status":"transient_error","reason":error}));
                 }
                 Err(error) => return Err(error),
@@ -1116,8 +1263,8 @@ pub fn handle(req: &Value) -> Result<Value> {
                 "closed_definitive"
             } else {
                 // Thread metadata is authoritative; the MCP endpoint may be a
-                // forwarder rather than Desktop. Liveness belongs to the app.
-                match desktop_running(&json!({})) {
+                // forwarder rather than the interactive CLI or desktop app.
+                match interactive_running(&json!({})) {
                     Ok(true) => "alive",
                     Ok(false) => "closed_definitive",
                     Err(_) => "transient_error",
@@ -1129,90 +1276,82 @@ pub fn handle(req: &Value) -> Result<Value> {
         "wake" => {
             let sid = raw_str_at(req, "session_id").ok_or("Session ID is required")?;
             let text = req["text"].as_str().ok_or("Wake text is required")?;
-            let run = |command: Command, timeout: Duration| {
-                run_command_with_timeout(command, timeout)
-                    .map(|output| output.map(|o| o.status.success()))
-            };
-            let already_queued = req["queue_written"] == true;
+            let path = effect_path(req, sid);
+            let batch = str_at(req, "batch_id");
+            let host_queued = req["queue_written"] == true;
+            let unavailable = |reason: &str| json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"reason":reason});
+            let mut batch_error = None;
             let mut wake_guard = None;
-            let queue_confirmed = if already_queued {
-                req["queue_confirmed"] == true
+            let (submitted, queue_confirmed) = if host_queued {
+                (false, req["queue_confirmed"] == true)
             } else {
-                let Some(bin) = binary(req) else {
-                    return Ok(
-                        json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"reason":"Codex binary was not found"}),
-                    );
-                };
-                // Serialize deliveries and exclude source qualification until the
-                // confirmed effect is durable. OS locks need no stale-PID recovery.
-                wake_guard = match FileLock::acquire(
-                    &effect_path(req, sid).with_extension("wake.lock"),
-                ) {
+                // Serialize reservation, submission and attribution against other wakes.
+                wake_guard = match FileLock::acquire(&path.with_extension("wake.lock")) {
                     Ok(guard) => Some(guard),
-                    Err(_) => {
-                        return Ok(
-                            json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"reason":"Cannot guard wake attribution"}),
-                        )
-                    }
+                    Err(_) => return Ok(unavailable("Cannot guard wake attribution")),
                 };
-                if let Err(error) = record_effect(req, sid, Some(text), None) {
-                    return Ok(
-                        json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"reason":error}),
-                    );
-                }
-                let mut stream = text.len() >= 64 * 1024 || text.contains('\0');
-                let mut attempt = 0;
-                loop {
-                    let receipt = if stream {
-                        queue_over_stdio(req, &bin, sid, text)
-                    } else {
-                        let mut command = wake_command(req, &bin);
-                        command.args(["queue", "--resume", "--thread", sid, "--message", text]);
-                        run(command, Duration::from_secs(10))
-                    };
-                    let failure = match receipt {
-                        Ok(Some(true)) => break true,
-                        // A timed-out insertion may have committed. Never submit it again.
-                        Ok(None) => break false,
-                        Ok(Some(false)) => "Codex queue command failed".to_string(),
-                        Err(error)
-                            if !stream
-                                && error
-                                    == std::io::Error::from_raw_os_error(libc::E2BIG)
-                                        .to_string() =>
-                        {
-                            stream = true;
-                            continue; // Spawn failed; no queue submission took place.
+                match prepare_queue(req, &path, batch, text) {
+                    Ok(QueuePlan::Replay { confirmed }) => (false, confirmed),
+                    Ok(QueuePlan::Submit { bin, evicted }) => {
+                        match submit_queue(req, &bin, sid, text, batch) {
+                            Ok(confirmed) => {
+                                if let Some(batch) = batch.filter(|_| confirmed) {
+                                    batch_error = confirm_batch(&path, batch).err();
+                                }
+                                (true, confirmed)
+                            }
+                            Err(failure) => {
+                                let reason = if abandon_effect(&path, batch, evicted, text).is_ok()
+                                {
+                                    failure
+                                } else {
+                                    format!("{failure}; Cannot clear failed wake attribution")
+                                };
+                                return Ok(unavailable(&reason));
+                            }
                         }
-                        Err(error) => error,
-                    };
-                    attempt += 1;
-                    if stream || attempt >= 3 {
-                        let cleanup = abandon_effect(req, sid, text);
-                        let reason = match cleanup {
-                            Ok(()) => failure,
-                            Err(_) => format!("{failure}; Cannot clear failed wake attribution"),
-                        };
-                        return Ok(
-                            json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"reason":reason}),
-                        );
                     }
-                    thread::sleep(Duration::from_secs(attempt));
+                    Err(error) => return Ok(unavailable(&error)),
                 }
             };
-            // Attribution failure must not erase a confirmed insertion checkpoint:
-            // the host would otherwise retry a queue command that already committed.
-            let attribution_error = if !already_queued {
-                row_for_id(req, sid)
-                    .and_then(|row| {
-                        record_effect(req, sid, None, row.as_ref().and_then(activity_at))
-                    })
-                    .err()
-            } else {
-                None
+            // Neither an attribution error nor a lost confirmation write can erase
+            // the live insertion receipt. An absent row cannot disprove a known CLI.
+            let row = row_for_id(req, sid);
+            let cli_thread = match &row {
+                Ok(Some(row)) => row["source"] == "cli",
+                _ => read_json(&path).is_ok_and(|ledger| ledger["cli"] == true),
             };
+            let retry_routing = !cli_thread
+                && row
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| transient_database_error(error));
+            let attribution_error = row
+                .and_then(|row| {
+                    if let Some((revision, at)) =
+                        row.as_ref().and_then(activity_at).filter(|_| submitted)
+                    {
+                        record_effect(&path, revision, at)
+                            .map_err(|e| format!("Cannot save activity attribution: {e}"))?;
+                    }
+                    Ok(())
+                })
+                .err()
+                .or(batch_error);
             drop(wake_guard);
-            if !already_queued && req["checkpoint_only"] == true {
+            if retry_routing {
+                // The receiver preserves the insertion checkpoint and retries only
+                // routing when delivered is explicitly false.
+                return Ok(
+                    json!({"ok":true,"outcome":"delivered_unconfirmed","delivered":false,"queue_written":true,"queue_confirmed":queue_confirmed,"insertion_unknown":!queue_confirmed,"reason":attribution_error}),
+                );
+            }
+            if cli_thread || (batch.is_some() && !queue_confirmed) || !desktop_app_running() {
+                return Ok(
+                    json!({"ok":true,"outcome":if queue_confirmed {"delivered"} else {"delivered_unconfirmed"},"queue_written":true,"queue_confirmed":queue_confirmed,"insertion_unknown":!queue_confirmed,"reason":attribution_error}),
+                );
+            }
+            if !host_queued && req["checkpoint_only"] == true {
                 // Return the insertion checkpoint before requesting a separately
                 // fenced open. The host rechecks unreadness and binding ownership.
                 return Ok(
@@ -1234,7 +1373,9 @@ pub fn handle(req: &Value) -> Result<Value> {
                             .replace('+', "%20")
                     ),
                 ]);
-                if matches!(run(command, Duration::from_secs(3)), Ok(Some(true))) {
+                if run_command_with_timeout(command, Duration::from_secs(3))
+                    .is_ok_and(|output| output.is_some_and(|o| o.status.success()))
+                {
                     opened = true;
                     break;
                 }

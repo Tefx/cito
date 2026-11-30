@@ -1,0 +1,1244 @@
+use super::*;
+use std::path::PathBuf;
+
+pub const ANTIGRAVITY: &str = env!("CARGO_BIN_EXE_cito-plugin-antigravity");
+
+pub struct AntigravityMock {
+    pub port: u16,
+    pub process: usize,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+pub enum ConnectReply {
+    Json(u16, Value),
+    Frame(u8, Value),
+    Disconnect,
+}
+
+impl AntigravityMock {
+    pub fn new(f: &Fixture, reply: impl Fn(&str, Value) -> ConnectReply + Send + 'static) -> Self {
+        Self::start(reply, |port| {
+            let process = f.spawn(
+                "/bin/bash",
+                &[
+                    "-c",
+                    "exec -a /opt/antigravity/language_server_macos_arm64 /bin/cat",
+                ],
+                &[],
+            );
+            let pid = f.pid(process);
+            wait(|| {
+                cito_native::support::process_command(pid).is_ok_and(|cmd| {
+                    cito_native::support::agent_harness(&cmd) == Some("antigravity")
+                })
+            });
+            let dir = f.home.join(".gemini/antigravity/daemon");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("hub_mock.json"), json!({"pid":pid,"httpPort":port,"httpsPort":0,"lsVersion":"1","csrfToken":"test-token"}).to_string()).unwrap();
+            process
+        })
+    }
+
+    fn start(
+        reply: impl Fn(&str, Value) -> ConnectReply + Send + 'static,
+        launch: impl FnOnce(u16) -> usize,
+    ) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let process = launch(port);
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let worker = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut words = line.split_ascii_whitespace();
+                assert_eq!(words.next(), Some("POST"));
+                let path = words.next().unwrap().to_owned();
+                assert_eq!(words.next(), Some("HTTP/1.1"));
+                let (service, method) = path.trim_start_matches('/').split_once('/').unwrap();
+                assert_eq!(
+                    service,
+                    if matches!(method, "GetConversation" | "ListConversations") {
+                        "product.v1.ConversationService"
+                    } else {
+                        "exa.language_server_pb.LanguageServerService"
+                    }
+                );
+                let mut headers = std::collections::BTreeMap::new();
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (key, val) = line.split_once(':').unwrap();
+                    headers.insert(key.to_ascii_lowercase(), val.trim().to_owned());
+                }
+                assert_eq!(headers["connect-protocol-version"], "1");
+                assert_eq!(headers["x-codeium-csrf-token"], "test-token");
+                assert_eq!(headers["x-antigravity-csrf-token"], "test-token");
+                let mut bytes = vec![0; headers["content-length"].parse().unwrap()];
+                std::io::Read::read_exact(&mut reader, &mut bytes).unwrap();
+                let request = if method == "JetboxSubscribeToState" {
+                    assert_eq!(headers["content-type"], "application/connect+json");
+                    assert_eq!(bytes, b"\x00\x00\x00\x00\x02{}");
+                    json!({})
+                } else {
+                    assert_eq!(headers["content-type"], "application/json");
+                    serde_json::from_slice(&bytes).unwrap()
+                };
+                let (status, mime, body) = match reply(method, request) {
+                    ConnectReply::Json(status, body) => {
+                        (status, "application/json", body.to_string().into_bytes())
+                    }
+                    ConnectReply::Frame(flags, body) => {
+                        let body = body.to_string();
+                        let mut framed = vec![flags];
+                        framed.extend((body.len() as u32).to_be_bytes());
+                        framed.extend(body.as_bytes());
+                        (200, "application/connect+json", framed)
+                    }
+                    ConnectReply::Disconnect => continue,
+                };
+                write!(stream, "HTTP/1.1 {status} Response\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        Self {
+            port,
+            process,
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for AntigravityMock {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(worker) = self.worker.take() {
+            let result = worker.join();
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+pub fn antigravity_db(f: &Fixture) -> cito_native::database::Database {
+    summary_db(f, "antigravity")
+}
+
+fn summary_db(f: &Fixture, surface: &str) -> cito_native::database::Database {
+    let dir = f.home.join(".gemini").join(surface);
+    fs::create_dir_all(&dir).unwrap();
+    let db = cito_native::database::Database::open(&dir.join("conversation_summaries.db")).unwrap();
+    db.execute("CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY,title TEXT,preview TEXT,step_count INTEGER,last_modified_time INTEGER,workspace_uris TEXT,status TEXT,parent_conversation_id TEXT DEFAULT '',nesting_depth INTEGER DEFAULT 0,killed INTEGER DEFAULT 0,last_user_input_time INTEGER); CREATE TABLE conversations_fts(conversation_id TEXT,chunk_index INTEGER,archived INTEGER)", &[]).unwrap();
+    db
+}
+
+pub fn antigravity_insert(
+    db: &cito_native::database::Database,
+    sid: &str,
+    workspace: Value,
+    at: u64,
+) {
+    db.execute("INSERT INTO conversation_summaries(conversation_id,title,preview,step_count,last_modified_time,workspace_uris,last_user_input_time) VALUES(?1,'Database title','Database preview',1,?2,?3,?2)", &[json!(sid),json!(at),json!(workspace.to_string())]).unwrap();
+}
+
+#[test]
+fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let dir = f.home.join(".gemini/config");
+    let config = dir.join("config.json");
+    let lock = dir.join("config.json.lock");
+    let plugin = dir.join("plugins/cito");
+    let apply = |force, dry_run| {
+        f.plugin(
+            ANTIGRAVITY,
+            json!({"op":"setup_apply","force":force,"dry_run":dry_run}),
+        )
+    };
+    assert_eq!(apply(false, true)["ok"], true);
+    assert!(!dir.exists());
+    fs::create_dir_all(&plugin).unwrap();
+    let original = json!({"unrelated":true,"plugins":{"cito":{"enabled":false}},"userSettings":{"globalPermissionGrants":{"allow":["unrelated"],"deny":["mcp(cito_cito/cito_send)","other"]}}});
+    fs::write(&config, original.to_string()).unwrap();
+    let denied = apply(true, false);
+    assert_eq!(denied["actions"][0]["status"], "conflict", "{denied}");
+    assert!(denied["actions"][0]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("cito_send"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), original.to_string());
+    assert!(!lock.exists());
+    let mut allowed = original;
+    allowed["userSettings"]["globalPermissionGrants"]["deny"] = json!(["other"]);
+    fs::write(&config, allowed.to_string()).unwrap();
+    let manifest = plugin.join("plugin.json");
+    let mcp = plugin.join("mcp_config.json");
+    fs::write(&manifest, r#"{"name":"foreign"}"#).unwrap();
+    assert_eq!(apply(false, false)["actions"][0]["path"], json!(manifest));
+    fs::remove_file(&manifest).unwrap();
+    fs::write(
+        &mcp,
+        r#"{"mcpServers":{"cito":{"command":"/opt/bin/not-cito-mcp"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(apply(false, false)["actions"][0]["path"], json!(mcp));
+    assert!(!lock.exists());
+    assert!(!manifest.exists());
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+    let hooks = plugin.join("hooks.json");
+    let unrelated = f.home.join("unrelated.json");
+    fs::write(&unrelated, b"unchanged").unwrap();
+    std::os::unix::fs::symlink(&unrelated, &hooks).unwrap();
+    assert_eq!(apply(true, false)["actions"][0]["path"], json!(hooks));
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_remove"}))["actions"][0]["path"],
+        json!(hooks)
+    );
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_inspect"}))["configured"],
+        false
+    );
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unchanged");
+    assert!(!lock.exists());
+    fs::remove_file(&hooks).unwrap();
+    let driver_dir = f.home.join("Cito's plugins/antigravity");
+    let applied = f.plugin(
+        ANTIGRAVITY,
+        json!({"op":"setup_apply","force":true,"plugin_dir":driver_dir}),
+    );
+    assert_eq!(applied["ok"], true, "{applied}");
+    let hook = json!({"type":"command","command":format!("'{}/Cito'\\''s plugins/antigravity/bin/cito-plugin-antigravity' --hook",f.home.display()),"timeout":5});
+    assert_eq!(
+        read_json(&hooks),
+        json!({"cito":{"SessionStart":[hook],"PreInvocation":[hook]}})
+    );
+    assert_eq!(
+        f.plugin(
+            ANTIGRAVITY,
+            json!({"op":"setup_inspect","plugin_dir":driver_dir})
+        )["configured"],
+        true
+    );
+    fs::remove_file(&hooks).unwrap();
+    assert_eq!(
+        f.plugin(
+            ANTIGRAVITY,
+            json!({"op":"setup_inspect","plugin_dir":driver_dir})
+        )["configured"],
+        false
+    );
+    assert_eq!(apply(false, false)["ok"], true);
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
+    let stored = cito_native::support::read_json(&config).unwrap();
+    assert_eq!(
+        stored["userSettings"]["globalPermissionGrants"]["allow"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(stored["plugins"]["cito"]["enabled"], true);
+    fs::write(
+        &mcp,
+        r#"{"mcpServers":{"cito":{"command":"/opt/bin/cito-mcp"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
+    let mut denied = stored.clone();
+    denied["userSettings"]["globalPermissionGrants"]["deny"] =
+        json!(["other", "mcp(cito_cito/cito_status)"]);
+    fs::write(&config, denied.to_string()).unwrap();
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_inspect"}))["configured"],
+        false
+    );
+    let activity = f.state.join("activity/antigravity");
+    fs::create_dir_all(&activity).unwrap();
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_remove","dry_run":true}))["ok"],
+        true
+    );
+    assert!(activity.exists() && plugin.exists());
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_remove"}))["ok"],
+        true
+    );
+    assert!(!activity.exists() && !plugin.exists() && !hooks.exists());
+    denied["userSettings"]["globalPermissionGrants"]["allow"] = json!(["unrelated"]);
+    assert_eq!(cito_native::support::read_json(&config).unwrap(), denied);
+}
+
+#[test]
+fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_failure() {
+    use std::sync::{Arc, Mutex};
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let config_path = f.home.join(".gemini/config/config.json");
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    fs::write(&config_path, r#"{"diskOnly":true}"#).unwrap();
+    let online = json!({"plugins":{"cito":{"enabled":false}},"userSettings":{"globalPermissionGrants":{"allow":["other"],"deny":["preserve"]}}});
+    let state = Arc::new(Mutex::new((online.clone(), Vec::new(), 2u8, true)));
+    enum Handoff {
+        None,
+        Remove,
+        Replace(u16),
+        Reply(u16),
+    }
+    let record = f.home.join(".gemini/antigravity/daemon/hub_mock.json");
+    let aside = record.with_extension("aside");
+    let next = record.with_extension("next");
+    let handoff = Arc::new(Mutex::new(Handoff::None));
+    let observed = state.clone();
+    let (record_rpc, aside_rpc, next_rpc, handoff_rpc) =
+        (record.clone(), aside.clone(), next.clone(), handoff.clone());
+    let mock = AntigravityMock::new(&f, move |method, req| {
+        let mut handoff = handoff_rpc.lock().unwrap();
+        let (config, calls, flags, fail) = &mut *observed.lock().unwrap();
+        calls.push(method.to_owned());
+        match *handoff {
+            Handoff::Remove if method == "JetboxSubscribeToState" => {
+                fs::rename(&record_rpc, &aside_rpc).unwrap();
+                *handoff = Handoff::None;
+            }
+            Handoff::Replace(status)
+                if matches!(method, "JetboxSubscribeToState" | "GetConversation") =>
+            {
+                fs::rename(&next_rpc, &record_rpc).unwrap();
+                *handoff = Handoff::Reply(status);
+            }
+            _ => {}
+        }
+        match method {
+            "JetboxSubscribeToState" => {
+                ConnectReply::Frame(*flags, json!({"appState":{},"userConfig":config}))
+            }
+            "JetboxWriteState" if *fail => ConnectReply::Json(500, json!({"code":"internal"})),
+            "JetboxWriteState" => {
+                *config = req["userConfig"].clone();
+                ConnectReply::Json(200, json!({}))
+            }
+            "RefreshMcpServers" => {
+                assert_eq!(req, json!({}));
+                ConnectReply::Json(200, json!({}))
+            }
+            "GetConversation" => {
+                assert_eq!(req, json!({"conversationId":"open"}));
+                match *handoff {
+                    Handoff::Reply(status) if status != 200 => {
+                        ConnectReply::Json(status, json!({}))
+                    }
+                    _ => ConnectReply::Json(
+                        200,
+                        json!({"conversationId":"open","state":{"stepCount":1}}),
+                    ),
+                }
+            }
+            _ => panic!("Unexpected RPC {method}"),
+        }
+    });
+    let call = |op, dry_run| f.plugin(ANTIGRAVITY, json!({"op":op,"dry_run":dry_run}));
+    let failed = call("setup_apply", false);
+    assert!(
+        failed["message"].as_str().unwrap().contains("state frame"),
+        "{failed}"
+    );
+    state.lock().unwrap().2 = 0;
+    let failed = call("setup_apply", false);
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("state write failed"),
+        "{failed}"
+    );
+    let plugin = config_path.parent().unwrap().join("plugins/cito");
+    assert!(!plugin.exists());
+    assert!(!config_path.with_file_name("config.json.lock").exists());
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        r#"{"diskOnly":true}"#
+    );
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(
+            state.1,
+            [
+                "JetboxSubscribeToState",
+                "JetboxSubscribeToState",
+                "JetboxWriteState"
+            ]
+        );
+        state.1.clear();
+        state.3 = false;
+    }
+    assert_eq!(call("setup_apply", true)["ok"], true);
+    assert!(!plugin.exists());
+    assert_eq!(call("setup_apply", false)["ok"], true);
+    assert!(plugin.join("mcp_config.json").exists());
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(
+            state.1,
+            [
+                "JetboxSubscribeToState",
+                "JetboxSubscribeToState",
+                "JetboxWriteState",
+                "RefreshMcpServers"
+            ]
+        );
+        assert_eq!(state.0["plugins"]["cito"]["enabled"], true);
+        assert_eq!(
+            state.0["userSettings"]["globalPermissionGrants"]["allow"]
+                .as_array()
+                .unwrap()
+                .len(),
+            7
+        );
+        state.1.clear();
+    }
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        r#"{"diskOnly":true}"#
+    );
+    assert_eq!(call("setup_inspect", false)["configured"], true);
+    let probe = || f.plugin(ANTIGRAVITY, json!({"op":"probe","session_id":"open"}));
+    assert_eq!(probe()["status"], "alive");
+    state.lock().unwrap().2 = 2;
+    let failed = call("setup_inspect", false);
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert!(failed["message"].as_str().unwrap().contains("state frame"));
+    assert_eq!(probe()["status"], "transient_error");
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(
+            state.1,
+            [
+                "JetboxSubscribeToState",
+                "JetboxSubscribeToState",
+                "GetConversation",
+                "JetboxSubscribeToState",
+                "JetboxSubscribeToState"
+            ]
+        );
+        state.1.clear();
+        state.2 = 0;
+    }
+    *handoff.lock().unwrap() = Handoff::Remove;
+    assert_eq!(probe()["status"], "transient_error");
+    assert!(!record.exists());
+    assert_eq!(state.lock().unwrap().1, ["JetboxSubscribeToState"]);
+    assert_eq!(probe()["status"], "transient_error");
+    let verify = || {
+        f.plugin(
+            ANTIGRAVITY,
+            json!({"op":"verify","meta":{"antigravity.google/conversation_id":"open"}}),
+        )
+    };
+    let verified = verify();
+    assert_eq!(verified["error_code"], "BINDING_REQUIRED", "{verified}");
+    // No live Desktop record: disk setup is allowed, but a dry run cannot write.
+    let offline = call("setup_apply", true);
+    assert_eq!(offline["actions"][0]["status"], "updated", "{offline}");
+    assert!(!config_path.with_file_name("config.json.lock").exists());
+    assert_eq!(fs::read(&config_path).unwrap(), br#"{"diskOnly":true}"#);
+    assert!(plugin.join("hooks.json").exists());
+    fs::rename(&aside, &record).unwrap();
+    assert_eq!(probe()["status"], "alive");
+
+    let configured = state.lock().unwrap().0.clone();
+    let original_record = fs::read(&record).unwrap();
+    let replacement = AntigravityMock::new(&f, move |method, req| match method {
+        "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":configured})),
+        "GetConversation" => {
+            assert_eq!(req, json!({"conversationId":"open"}));
+            ConnectReply::Json(
+                200,
+                json!({"conversationId":"open","state":{"stepCount":1}}),
+            )
+        }
+        _ => panic!("Unexpected RPC {method}"),
+    });
+    let restore_original = || {
+        fs::rename(&record, &next).unwrap();
+        fs::write(&record, &original_record).unwrap();
+    };
+    restore_original();
+    *handoff.lock().unwrap() = Handoff::Reply(404);
+    let closed = probe();
+    assert_eq!(closed["status"], "closed_definitive", "{closed}");
+    assert_eq!(closed["reason"], "Antigravity conversation is closed");
+    assert_eq!(verify()["error_code"], "SESSION_NOT_OPEN");
+
+    for status in [503, 404] {
+        *handoff.lock().unwrap() = Handoff::Replace(status);
+        let observed = probe();
+        assert_eq!(
+            observed["status"], "transient_error",
+            "RPC {status}: {observed}"
+        );
+        assert_eq!(probe()["status"], "alive");
+        restore_original();
+    }
+    *handoff.lock().unwrap() = Handoff::Replace(404);
+    let verified = verify();
+    assert_eq!(verified["error_code"], "BINDING_REQUIRED", "{verified}");
+    assert_eq!(verify()["ok"], true);
+    f.stop(replacement.process);
+    fs::write(&record, &original_record).unwrap();
+
+    // Neither a successful result nor a missing result survives replacement,
+    // even if the new registration has the same credentials and mtime.
+    for status in [200, 404] {
+        fs::write(&next, &original_record).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .unwrap()
+            .set_modified(fs::metadata(&record).unwrap().modified().unwrap())
+            .unwrap();
+        *handoff.lock().unwrap() = Handoff::Replace(status);
+        let observed = probe();
+        assert_eq!(
+            observed["status"], "transient_error",
+            "RPC {status}: {observed}"
+        );
+    }
+    *handoff.lock().unwrap() = Handoff::None;
+    assert_eq!(probe()["status"], "alive");
+    state.lock().unwrap().1.clear();
+
+    assert_eq!(call("setup_remove", false)["ok"], true);
+    assert!(!plugin.exists());
+    assert_eq!(call("setup_inspect", false)["configured"], false);
+    let (config, calls, ..) = &*state.lock().unwrap();
+    assert_eq!(
+        calls,
+        &[
+            "JetboxSubscribeToState",
+            "JetboxWriteState",
+            "RefreshMcpServers",
+            "JetboxSubscribeToState"
+        ]
+    );
+    assert_eq!(
+        config["userSettings"]["globalPermissionGrants"],
+        online["userSettings"]["globalPermissionGrants"]
+    );
+    assert_eq!(
+        fs::read_to_string(config_path).unwrap(),
+        r#"{"diskOnly":true}"#
+    );
+    f.stop(mock.process);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn antigravity_desktop_registration_must_belong_to_the_current_incarnation() {
+    use std::sync::{Arc, Mutex};
+    use std::time::UNIX_EPOCH;
+
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let config = Mutex::new(json!({}));
+    let sid = "desktop-open";
+    let mock = AntigravityMock::new(&f, move |method, req| {
+        observed.lock().unwrap().push(method.to_owned());
+        let row = json!({"conversationId":sid,"state":{"stepCount":1}});
+        match method {
+            "ListConversations" => ConnectReply::Json(200, json!({"conversations":[row]})),
+            "GetConversation" => {
+                assert_eq!(req["conversationId"], sid);
+                ConnectReply::Json(200, row)
+            }
+            "JetboxSubscribeToState" => {
+                ConnectReply::Frame(0, json!({"userConfig":*config.lock().unwrap()}))
+            }
+            "JetboxWriteState" => {
+                *config.lock().unwrap() = req["userConfig"].clone();
+                ConnectReply::Json(200, json!({}))
+            }
+            "RefreshMcpServers" | "SendAgentMessage" => ConnectReply::Json(200, json!({})),
+            _ => panic!("Unexpected RPC {method}"),
+        }
+    });
+    let path = f.home.join(".gemini/antigravity/daemon/hub_mock.json");
+    let mut record = read_json(&path);
+    let start = cito_native::support::process_start(f.pid(mock.process)).unwrap();
+    let (seconds, micros) = start.split_once(':').unwrap();
+    let started = UNIX_EPOCH
+        + Duration::new(
+            seconds.parse().unwrap(),
+            micros.parse::<u32>().unwrap() * 1_000,
+        );
+    let set_mtime = |at| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), at);
+    };
+    let call = |req| f.plugin(ANTIGRAVITY, req);
+    let check_excluded = |batch| {
+        assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
+        assert_eq!(
+            call(json!({"op":"discover_sessions"}))["sessions"],
+            json!([])
+        );
+        let probe = call(json!({"op":"probe","session_id":sid}));
+        assert_eq!(probe["status"], "transient_error", "{probe}");
+        let wake = call(json!({"op":"wake","session_id":sid,"batch_id":batch,"text":"Wake"}));
+        assert_eq!(wake["outcome"], "driver_unavailable", "{wake}");
+        assert_eq!(wake["queue_written"], false);
+        assert!(calls.lock().unwrap().is_empty(), "The record received RPCs");
+    };
+
+    set_mtime(started - Duration::from_micros(1));
+    check_excluded("pre-incarnation");
+    record["started_at"] = json!("0:0");
+    fs::write(&path, record.to_string()).unwrap();
+    set_mtime(started);
+    check_excluded("wrong-start");
+
+    record["started_at"] = json!(start);
+    fs::write(&path, record.to_string()).unwrap();
+    set_mtime(started);
+    assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
+    assert_eq!(
+        call(json!({"op":"discover_sessions"}))["sessions"][0]["session_id"],
+        sid
+    );
+    assert_eq!(
+        call(json!({"op":"probe","session_id":sid}))["status"],
+        "alive"
+    );
+    assert_eq!(
+        call(json!({"op":"wake","session_id":sid,"batch_id":"current","text":"Wake"}))["outcome"],
+        "delivered"
+    );
+    assert!(calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|method| method == "RefreshMcpServers"));
+    f.stop(mock.process);
+}
+
+#[test]
+fn antigravity_without_hub_distinguishes_cli_from_language_server() {
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let call = |req| f.plugin(ANTIGRAVITY, req);
+    assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
+    let probe = || call(json!({"op":"probe","session_id":"unobserved"}));
+    let agy = f.spawn("/bin/bash", &["-c", "exec -a agy /bin/cat"], &[]);
+    wait(|| {
+        cito_native::support::process_command(f.pid(agy))
+            .is_ok_and(|cmd| cito_native::support::agent_harness(&cmd) == Some("antigravity"))
+    });
+    let observed = probe();
+    assert_eq!(observed["status"], "closed_definitive", "{observed}");
+    assert_eq!(observed["reason"], "Antigravity conversation is not open");
+    let verified =
+        call(json!({"op":"verify","meta":{"antigravity.google/conversation_id":"unobserved"}}));
+    assert_eq!(verified["error_code"], "SESSION_NOT_OPEN", "{verified}");
+    fs::create_dir_all(f.home.join(".gemini/antigravity")).unwrap();
+    let db = antigravity_db(&f);
+    antigravity_insert(&db, "unique", json!([]), 1_704_067_200_000);
+    let cli =
+        json!({"op":"resolve_caller","http_client_pid":f.pid(agy),"cli_cmd":"listen","cwd":f.home});
+    assert_eq!(call(cli.clone())["caller"]["session_id"], "unique");
+
+    // Exercise the script entrypoint recognized by agent_harness, not argv[0].
+    let script = f.home.join("language_server_antigravity.js");
+    fs::write(&script, b"read -r line\n").unwrap();
+    let ls = f.spawn(
+        "/bin/bash",
+        &[
+            "-c",
+            "exec -a node /bin/bash \"$1\"",
+            "launch",
+            script.to_str().unwrap(),
+        ],
+        &[],
+    );
+    wait(|| {
+        cito_native::support::process_command(f.pid(ls))
+            .is_ok_and(|cmd| cito_native::support::agent_harness(&cmd) == Some("antigravity"))
+    });
+    let inspected = call(json!({"op":"setup_inspect"}));
+    assert_eq!(inspected["configured"], true, "{inspected}");
+    assert_eq!(probe()["status"], "transient_error");
+    let result = call(cli);
+    assert_eq!(result["error_code"], "BINDING_REQUIRED", "{result}");
+    assert_eq!(
+        result["message"],
+        "Antigravity conversation listing is unavailable"
+    );
+    let rows = call(json!({"op":"discover_sessions"}));
+    assert_eq!(rows["sessions"][0]["session_id"], "unique", "{rows}");
+    f.stop(ls);
+    f.stop(agy);
+}
+
+fn run_agy_hook(f: &Fixture, port: u16, headless: bool) -> usize {
+    let command = r#"printf '%s\n' '{"hook_event_name":"SessionStart"}' | "$1" --hook || exit $?; printf 'hook ok\n'; read -r line"#;
+    let mut args = vec![
+        "-c",
+        "exec -a agy /bin/bash -c \"$1\" agy \"${@:2}\"",
+        "launch",
+        command,
+        ANTIGRAVITY,
+    ];
+    if headless {
+        args.extend(["-p", "Summarize"]);
+    }
+    let address = format!("localhost:{port}");
+    let agy = f.spawn(
+        "/bin/bash",
+        &args,
+        &[
+            ("ANTIGRAVITY_LS_ADDRESS", &address),
+            ("ANTIGRAVITY_CSRF_TOKEN", "test-token"),
+        ],
+    );
+    wait(|| f.output(agy, false).contains("hook ok"));
+    assert_eq!(f.output(agy, false), "{}\nhook ok\n");
+    assert_eq!(f.output(agy, true), "");
+    agy
+}
+
+fn endpoint_path(f: &Fixture, pid: u32) -> PathBuf {
+    f.state
+        .join(format!("activity/antigravity/endpoints/{pid}.json"))
+}
+
+#[test]
+fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let received = sends.clone();
+    let cli_refreshes = Arc::new(AtomicUsize::new(0));
+    let cli_refresh = cli_refreshes.clone();
+    let cli = AntigravityMock::start(
+        move |method, req| {
+            let open = json!({"conversationId":"cli-open","state":{"stepCount":1}});
+            match method {
+                "JetboxSubscribeToState" => ConnectReply::Json(501, json!({})),
+                "RefreshMcpServers" => {
+                    cli_refresh.fetch_add(1, Ordering::Relaxed);
+                    ConnectReply::Json(501, json!({}))
+                }
+                "ListConversations" => ConnectReply::Json(200, json!({"conversations":[open]})),
+                "GetConversation" => match req["conversationId"].as_str().unwrap() {
+                    "cli-open" => ConnectReply::Json(200, open),
+                    "uncertain" => ConnectReply::Json(503, json!({})),
+                    _ => ConnectReply::Json(404, json!({})),
+                },
+                "SendAgentMessage" => {
+                    received.lock().unwrap().push(req);
+                    ConnectReply::Json(200, json!({}))
+                }
+                _ => panic!("Unexpected RPC {method}"),
+            }
+        },
+        |port| run_agy_hook(&f, port, false),
+    );
+    let pid = f.pid(cli.process);
+    let endpoint = endpoint_path(&f, pid);
+    let start = cito_native::support::process_start(pid).unwrap();
+    assert_eq!(
+        read_json(&endpoint),
+        json!({"pid":pid,"started_at":start,"port":cli.port,"token":"test-token"})
+    );
+    assert_eq!(
+        fs::metadata(&endpoint).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!f.home.join(".gemini/antigravity/daemon").exists());
+    let call = |req| f.plugin(ANTIGRAVITY, req);
+    assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
+    let config_path = f.home.join(".gemini/config/config.json");
+    assert_eq!(
+        fs::metadata(&config_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let discover = || call(json!({"op":"discover_sessions"}))["sessions"].clone();
+    assert_eq!(discover()[0]["session_id"], "cli-open");
+    let mut resolve =
+        json!({"op":"resolve_caller","state_dir":f.state,"http_client_pid":pid,"env":f.env});
+    resolve["env"]["ANTIGRAVITY_CONVERSATION_ID"] = json!("cli-open");
+    let (ok, stdout, stderr) = f.command(ANTIGRAVITY, &[], &format!("{resolve}\n"));
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout).unwrap()["caller"]["session_id"],
+        "cli-open"
+    );
+    let probe = |sid| call(json!({"op":"probe","session_id":sid}));
+    let wake = |batch| {
+        call(json!({"op":"wake","session_id":"cli-open","text":"Wake CLI","batch_id":batch}))
+    };
+    assert_eq!(probe("cli-open")["status"], "alive");
+    assert_eq!(wake("standalone")["outcome"], "delivered");
+
+    let old = 1_704_067_200_000u64;
+    let db = antigravity_db(&f);
+    antigravity_insert(&db, "db-only", json!([]), old);
+    let db = summary_db(&f, "antigravity-cli");
+    antigravity_insert(&db, "db-only", json!([]), old + 1);
+    db.execute(
+        "UPDATE conversation_summaries SET title='Newer CLI title' WHERE conversation_id='db-only'",
+        &[],
+    )
+    .unwrap();
+    let config = read_json(config_path);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let observed = requests.clone();
+    let desktop_refreshes = Arc::new(AtomicUsize::new(0));
+    let desktop_refresh = desktop_refreshes.clone();
+    let desktop = AntigravityMock::new(&f, move |method, req| match method {
+        "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":config})),
+        "RefreshMcpServers" => {
+            desktop_refresh.fetch_add(1, Ordering::Relaxed);
+            ConnectReply::Json(200, json!({}))
+        }
+        "ListConversations" => ConnectReply::Json(
+            200,
+            json!({"conversations":[{"conversationId":"desktop-open","state":{"stepCount":1}}]}),
+        ),
+        "GetConversation" => {
+            observed
+                .lock()
+                .unwrap()
+                .push(req["conversationId"].as_str().unwrap().to_owned());
+            ConnectReply::Json(404, json!({}))
+        }
+        _ => panic!("Unexpected Desktop RPC {method}"),
+    });
+    // Neither a pre-incarnation Desktop record nor an older current record
+    // may replace the CLI token or cause a second RPC to the same endpoint.
+    let duplicate = f.home.join(".gemini/antigravity/daemon/hub_duplicate.json");
+    fs::write(
+        &duplicate,
+        json!({"pid":pid,"httpPort":cli.port,"csrfToken":"stale-token"}).to_string(),
+    )
+    .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&duplicate)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_704_067_200))
+        .unwrap();
+    #[cfg(target_os = "macos")]
+    let current_duplicate = {
+        let path = duplicate.with_file_name("hub_current_duplicate.json");
+        fs::copy(&duplicate, &path).unwrap();
+        let (seconds, micros) = start.split_once(':').unwrap();
+        let started = std::time::UNIX_EPOCH
+            + Duration::new(
+                seconds.parse().unwrap(),
+                micros.parse::<u32>().unwrap() * 1_000,
+            );
+        assert!(fs::metadata(&endpoint).unwrap().modified().unwrap() > started);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(started)
+            .unwrap();
+        path
+    };
+    assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
+    assert_eq!(cli_refreshes.load(Ordering::Relaxed), 2);
+    assert_eq!(desktop_refreshes.load(Ordering::Relaxed), 1);
+    let sessions = discover();
+    let sessions = sessions.as_array().unwrap();
+    assert_eq!(sessions.len(), 3);
+    assert!(sessions.iter().any(|s| s["session_id"] == "desktop-open"));
+    assert!(sessions.iter().any(|s| s["session_id"] == "cli-open"));
+    let merged = sessions
+        .iter()
+        .find(|s| s["session_id"] == "db-only")
+        .unwrap();
+    assert_eq!(merged["title"], "Newer CLI title");
+    assert_eq!(merged["updated_at_ms"], old + 1);
+    assert_eq!(probe("cli-open")["status"], "alive");
+    assert_eq!(wake("coexistence")["outcome"], "delivered");
+    assert_eq!(probe("uncertain")["status"], "transient_error");
+    assert_eq!(probe("missing")["status"], "closed_definitive");
+    assert_eq!(
+        &*requests.lock().unwrap(),
+        &["cli-open", "cli-open", "uncertain", "missing"]
+    );
+    let expected = json!({"recipient":"cli-open","content":"Wake CLI","displayTitle":"Cito Wake"});
+    assert_eq!(&*sends.lock().unwrap(), &[expected.clone(), expected]);
+
+    fs::remove_file(&duplicate).unwrap();
+    #[cfg(target_os = "macos")]
+    fs::remove_file(current_duplicate).unwrap();
+    let mut stale = read_json(&endpoint);
+    stale["started_at"] = json!("old-process");
+    fs::write(&endpoint, stale.to_string()).unwrap();
+    assert_eq!(probe("cli-open")["status"], "closed_definitive");
+    assert!(
+        !endpoint.exists(),
+        "The stale process identity was not pruned"
+    );
+    f.stop(desktop.process);
+    f.stop(cli.process);
+}
+
+#[test]
+fn antigravity_agy_headless_is_neither_registered_nor_discovered() {
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let agy = AntigravityMock::start(
+        |method, _| panic!("Headless RPC {method}"),
+        |port| run_agy_hook(&f, port, true),
+    );
+    let pid = f.pid(agy.process);
+    let endpoint = endpoint_path(&f, pid);
+    assert!(!endpoint.exists());
+    // Even an existing identity-matched record cannot make a headless process eligible.
+    fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
+    let start = cito_native::support::process_start(pid).unwrap();
+    fs::write(
+        &endpoint,
+        json!({"pid":pid,"started_at":start,"port":agy.port,"token":"test-token"}).to_string(),
+    )
+    .unwrap();
+    let call = |req| f.plugin(ANTIGRAVITY, req);
+    assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
+    assert_eq!(
+        call(json!({"op":"discover_sessions"}))["sessions"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            json!({"op":"wake","session_id":"headless","batch_id":"ignored","text":"Do not send"})
+        )["outcome"],
+        "driver_unavailable"
+    );
+    f.stop(agy.process);
+    call(json!({"op":"discover_sessions"}));
+    assert!(!endpoint.exists(), "The dead process record was not pruned");
+}
+
+#[test]
+fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
+    use std::sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    };
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_apply"}))["ok"],
+        true
+    );
+    let initial = cito_native::support::now_ms() - 1000;
+    let workspace = f.home.join("my project");
+    fs::create_dir(&workspace).unwrap();
+    let uri = url::Url::from_file_path(&workspace).unwrap();
+    let db = antigravity_db(&f);
+    for sid in [
+        "open",
+        "outside",
+        "child",
+        "nested",
+        "killed",
+        "archived",
+        "empty",
+        "not-flushed",
+        "rpc-child",
+        "rpc-archived",
+    ] {
+        antigravity_insert(
+            &db,
+            sid,
+            if sid == "open" {
+                json!(["https://example.com", uri.as_str()])
+            } else {
+                json!([])
+            },
+            initial,
+        );
+    }
+    db.execute("UPDATE conversation_summaries SET parent_conversation_id='open' WHERE conversation_id='child'; UPDATE conversation_summaries SET nesting_depth=1 WHERE conversation_id='nested'; UPDATE conversation_summaries SET killed=1 WHERE conversation_id='killed'; UPDATE conversation_summaries SET step_count=0 WHERE conversation_id IN ('empty','not-flushed'); UPDATE conversation_summaries SET title='',preview='  Clean\npreview  ' WHERE conversation_id='outside'; INSERT INTO conversations_fts VALUES('archived',-1,1),('open',4,1)", &[]).unwrap();
+    drop(db);
+    let database = f.home.join(".gemini/antigravity/conversation_summaries.db");
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let observed = sent.clone();
+    // Keep the RPC clock above the provider's wall-clock wake acknowledgment.
+    let clockless_at = Arc::new(AtomicU64::new(initial + 120_000));
+    let rpc_at = clockless_at.clone();
+    let config = read_json(f.home.join(".gemini/config/config.json"));
+    let mock = AntigravityMock::new(&f, move |method, req| match method {
+        "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":config})),
+        "ListConversations" => {
+            assert_eq!(req, json!({"pageSize":100,"includeArchived":false}));
+            ConnectReply::Json(
+                200,
+                json!({"conversations":[
+                    {"conversationId":"open","annotations":{"title":"Live title"},"state":{"summary":"Live summary"},"updateTime":initial+1},
+                    {"conversationId":"not-flushed","state":{"summary":"First turn"}},
+                    {"conversationId":"rpc-child","metadata":{"parentConversationId":"open"}},
+                    {"conversationId":"rpc-archived","annotations":{"archived":true}}
+                ]}),
+            )
+        }
+        "GetConversation" => match req["conversationId"].as_str().unwrap() {
+            "missing" => ConnectReply::Json(404, json!({})),
+            "missing-code" => ConnectReply::Json(500, json!({"code":"not_found"})),
+            "transient" => ConnectReply::Json(503, json!({"code":"unavailable"})),
+            "rpc-archived" => ConnectReply::Json(
+                200,
+                json!({"conversationId":"rpc-archived","annotations":{"archived":true}}),
+            ),
+            "open" => ConnectReply::Json(
+                200,
+                json!({"conversation":{"conversationId":"open","annotations":{"title":"Live title"},"state":{"stepCount":1},"updateTime":initial+1}}),
+            ),
+            "rpc-clockless" => ConnectReply::Json(
+                200,
+                json!({"conversationId":"rpc-clockless","state":{"stepCount":1},"updateTime":rpc_at.load(Ordering::Relaxed)}),
+            ),
+            "empty" => ConnectReply::Json(200, json!({"conversationId":"empty"})),
+            other => panic!("Unexpected conversation {other}"),
+        },
+        "SendAgentMessage" => {
+            let recipient = req["recipient"].as_str().unwrap();
+            assert!(matches!(recipient, "open" | "rpc-clockless"));
+            assert_eq!(req["displayTitle"], "Cito Wake");
+            let text = req["content"].as_str().unwrap();
+            observed
+                .lock()
+                .unwrap()
+                .push((recipient.to_owned(), text.to_owned()));
+            match text {
+                "Uncertain delivery" => ConnectReply::Disconnect,
+                "Rejected delivery" => ConnectReply::Json(400, json!({"code":"invalid_argument"})),
+                _ => ConnectReply::Json(200, json!({})),
+            }
+        }
+        _ => panic!("Unexpected RPC {method}"),
+    });
+    let discovery = || f.plugin(ANTIGRAVITY, json!({"op":"discover_sessions"}));
+    let rows = discovery();
+    let rows = rows["sessions"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["session_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["open", "not-flushed", "outside"]
+    );
+    assert_eq!(rows[0]["cwd"], json!(workspace));
+    assert_eq!(rows[0]["title"], "Live title");
+    assert_eq!(rows[0]["activity"]["revision"], initial + 1);
+    assert_eq!(rows[1]["title"], "Database title");
+    assert_eq!(rows[2]["cwd"], json!(f.home));
+    assert_eq!(rows[2]["title"], "Clean preview");
+    let known_pid = f.pid(mock.process);
+    let cli = json!({"op":"resolve_caller","http_client_pid":known_pid,"cli_cmd":"listen","cwd":workspace});
+    let bound = f.plugin(ANTIGRAVITY, cli.clone());
+    assert_eq!(bound["caller"]["session_id"], "open", "{bound}");
+    assert!(bound["caller"]["endpoint_pid"].is_null());
+    let mut ambiguous = cli.clone();
+    ambiguous["cwd"] = json!(f.home);
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, ambiguous)["error_code"],
+        "BINDING_REQUIRED"
+    );
+    let foreign = f.spawn("/bin/bash", &["-c", "exec -a codex /bin/cat"], &[]);
+    let foreign_pid = f.pid(foreign);
+    wait(|| {
+        cito_native::support::process_command(foreign_pid)
+            .is_ok_and(|cmd| cito_native::support::agent_harness(&cmd) == Some("codex"))
+    });
+    let provider_key = "antigravity.google/conversation_id";
+    let request = |value: Value| f.plugin(ANTIGRAVITY, value);
+    for (metadata, code) in [
+        (
+            json!({"meta":{provider_key:"open","_stdio":{"pid":foreign_pid}}}),
+            "BINDING_REQUIRED",
+        ),
+        (
+            json!({"meta":{provider_key:"open","endpoint_pid":known_pid}}),
+            "INVALID_INPUT",
+        ),
+        (
+            json!({"meta":{provider_key:"open"},"_meta":{provider_key:"outside"}}),
+            "INVALID_INPUT",
+        ),
+        (json!({"_meta":{provider_key:"killed"}}), "SESSION_NOT_OPEN"),
+    ] {
+        let mut req = metadata;
+        req["op"] = json!("verify");
+        let result = request(req);
+        assert_eq!(result["error_code"], code, "{result}");
+    }
+    f.stop(foreign);
+    for (sid, status) in [
+        ("open", "alive"),
+        ("missing", "closed_definitive"),
+        ("missing-code", "closed_definitive"),
+        ("killed", "closed_definitive"),
+        ("rpc-archived", "closed_definitive"),
+        ("transient", "transient_error"),
+    ] {
+        let result = request(json!({"op":"probe","session_id":sid}));
+        assert_eq!(result["status"], status, "{result}");
+    }
+    let wake = |sid, batch, text| {
+        request(json!({"op":"wake","session_id":sid,"batch_id":batch,"text":text}))
+    };
+    let activity = |sid| request(json!({"op":"activity","session_id":sid}))["activity"].clone();
+    assert_eq!(
+        wake("open", "confirmed", "Wake content")["outcome"],
+        "delivered"
+    );
+    assert_eq!(
+        wake("open", "confirmed", "Do not replay")["queue_confirmed"],
+        true
+    );
+    assert_eq!(
+        discovery()["sessions"][0]["activity"]["kind"],
+        "cito_effect"
+    );
+    let aside = database.with_extension("aside");
+    let wake_during_gap = |batch, text| {
+        let original = fs::read(&database).unwrap();
+        fs::rename(&database, &aside).unwrap();
+        let reply = wake("open", batch, text);
+        assert!(
+            !database.exists(),
+            "The driver must not create a summary database"
+        );
+        fs::rename(&aside, &database).unwrap();
+        assert_eq!(fs::read(&database).unwrap(), original);
+        assert_eq!(reply["outcome"], "delivered", "{reply}");
+    };
+    let delayed = cito_native::support::now_ms() + 60_000;
+    for (batch, text, at) in [
+        ("active-gap", "Active fence wake", delayed),
+        ("cleared-gap", "Cleared fence wake", delayed + 1),
+    ] {
+        wake_during_gap(batch, text);
+        let db = cito_native::database::Database::open(&database).unwrap();
+        // New agent output is not a user turn when the original DB clock returns.
+        db.execute(
+            "UPDATE conversation_summaries SET last_modified_time=? WHERE conversation_id='open'",
+            &[json!(at)],
+        )
+        .unwrap();
+        assert_eq!(
+            activity("open"),
+            json!({"kind":"cito_effect","revision":at,"at_ms":at})
+        );
+        db.execute("UPDATE conversation_summaries SET last_user_input_time=last_user_input_time+1 WHERE conversation_id='open'", &[]).unwrap();
+        assert_eq!(
+            activity("open"),
+            json!({"kind":"user_turn","revision":at,"at_ms":at})
+        );
+    }
+    assert_eq!(
+        wake("open", "retry", "Rejected delivery")["queue_written"],
+        false
+    );
+    assert_eq!(
+        wake("open", "retry", "Second attempt")["queue_confirmed"],
+        true
+    );
+
+    let sid = "rpc-clockless";
+    assert_eq!(
+        wake(sid, "confirmed", "Clockless wake")["queue_confirmed"],
+        true
+    );
+    let at = clockless_at.load(Ordering::Relaxed);
+    assert_eq!(
+        activity(sid),
+        json!({"kind":"cito_effect","revision":at,"at_ms":at})
+    );
+    assert_eq!(
+        wake(sid, "confirmed", "Do not replay")["queue_confirmed"],
+        true
+    );
+    clockless_at.store(at + 1, Ordering::Relaxed);
+    assert_eq!(
+        activity(sid),
+        json!({"kind":"user_turn","revision":at+1,"at_ms":at+1})
+    );
+    let unknown = wake(sid, "interrupted", "Uncertain delivery");
+    assert_eq!(unknown["insertion_unknown"], true, "{unknown}");
+    assert_eq!(wake(sid, "interrupted", "Do not replay"), unknown);
+    assert_eq!(
+        sent.lock()
+            .unwrap()
+            .iter()
+            .map(|(sid, text)| (sid.as_str(), text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("open", "Wake content"),
+            ("open", "Active fence wake"),
+            ("open", "Cleared fence wake"),
+            ("open", "Rejected delivery"),
+            ("open", "Second attempt"),
+            ("rpc-clockless", "Clockless wake"),
+            ("rpc-clockless", "Uncertain delivery"),
+        ]
+    );
+    let empty =
+        request(json!({"op":"wake","session_id":"empty","batch_id":"empty","text":"Do not send"}));
+    assert_eq!(empty["outcome"], "driver_unavailable");
+    f.stop(mock.process);
+    assert_eq!(discovery()["sessions"], json!([]));
+    assert_eq!(
+        request(json!({"op":"probe","session_id":"open"}))["status"],
+        "closed_definitive"
+    );
+}

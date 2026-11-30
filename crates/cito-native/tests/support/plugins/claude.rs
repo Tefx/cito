@@ -1,0 +1,1976 @@
+use super::*;
+use std::path::PathBuf;
+
+#[test]
+fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
+    let _lock = serial();
+    for mode in ["mismatch", "io", "rejected"] {
+        let f = Fixture::new(json!({}));
+        fs::create_dir_all(f.state.join("sockets")).unwrap();
+        let pid = f.pid(spawn_hook_parent(&f, &[]));
+        let path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            for op in ["identify", "deliver"] {
+                wait_for_connection(&listener);
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["op"], op);
+                let reply = if op == "identify" {
+                    json!({"ok":true,"session_id":"session-a"})
+                } else if mode == "io" {
+                    continue;
+                } else if mode == "mismatch" {
+                    json!({"ok":false,"error":"SESSION_MISMATCH"})
+                } else {
+                    json!({"ok":false,"error":"UNAVAILABLE","message":"Try later"})
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let reply = f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":"session-a","batch_id":"batch-a","text":"Wake content"}));
+        server.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            reply["outcome"],
+            match mode {
+                "mismatch" => "session_switched",
+                "io" => "delivered_unconfirmed",
+                _ => "driver_unavailable",
+            },
+            "{reply}"
+        );
+        let queue = f.state.join("claude/wakes/session-a.jsonl");
+        if mode == "io" {
+            let queued: Value =
+                serde_json::from_str(fs::read_to_string(queue).unwrap().trim()).unwrap();
+            assert_eq!(queued["batch_id"], "batch-a");
+            assert_eq!(queued["content"], "Wake content");
+        } else {
+            assert!(!queue.exists());
+        }
+    }
+}
+
+#[test]
+fn claude_uds_wake_reads_fragmented_reply_when_sidecar_closes() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let pid = f.pid(spawn_hook_parent(&f, &[]));
+    fs::create_dir_all(f.state.join("sockets")).unwrap();
+    let listener =
+        UnixListener::bind(f.state.join(format!("sockets/claude-pid-{pid}.sock"))).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, request) = bridge_request(&listener);
+        assert_eq!(request["op"], "identify");
+        stream
+            .write_all(b"{\"ok\":true,\"session_id\":\"session-a\",\"uds\":true}\n")
+            .unwrap();
+        drop(stream);
+
+        let (mut stream, request) = bridge_request(&listener);
+        assert_eq!(request["op"], "deliver_uds");
+        assert_eq!(request["batch_id"], "batch-a");
+        // Force multiple reads even if the kernel coalesces the writes.
+        stream.write_all(&[b' '; 8192]).unwrap();
+        stream
+            .write_all(b"{\"ok\":true,\"delivered\":true,\"via\":\"uds\"}\n")
+            .unwrap();
+    });
+    let reply = f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":"session-a","batch_id":"batch-a","text":"Wake content"}));
+    server.join().unwrap();
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert!(!f.state.join("claude/wakes/session-a.jsonl").exists());
+}
+
+#[test]
+fn claude_desktop_wakes_over_uds_without_hook_replay() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let app = f.dir.join("claude.mjs");
+    fs::write(
+        &app,
+        r#"import {spawnSync} from 'node:child_process';
+import {createInterface} from 'node:readline';
+console.log(JSON.stringify({ready:true,tty:!!process.stdin.isTTY}));
+for await (const input of createInterface({input:process.stdin})) {
+  const result=spawnSync(process.env.TEST_HOOK,[],{input,encoding:'utf8'});
+  console.log(JSON.stringify({hook:JSON.parse(result.stdout),err:result.stderr}));
+}
+"#,
+    )
+    .unwrap();
+    let messaging = f.dir.join("messaging.sock");
+    let listener = UnixListener::bind(&messaging).unwrap();
+    let token = "test-only-messaging-secret";
+    let sid = "desktop-session";
+    let cwd = f.dir.to_str().unwrap();
+    let owner = f.spawn(
+        "node",
+        &[app.to_str().unwrap(), "--output-format", "stream-json"],
+        &[
+            ("TEST_HOOK", HOOK),
+            ("CLAUDE_CODE_ENTRYPOINT", "claude-desktop"),
+            ("CLAUDE_CODE_MESSAGING_SOCKET", messaging.to_str().unwrap()),
+            ("CLAUDE_CODE_MESSAGING_TOKEN", token),
+        ],
+    );
+    let pid = f.pid(owner);
+    let hook = |event| {
+        let before = f.frames(owner).len();
+        f.send(
+            owner,
+            json!({"hook_event_name":event,"session_id":sid,"cwd":cwd}),
+        );
+        wait(|| f.frames(owner).len() > before);
+        let result = &f.frames(owner)[before];
+        assert_eq!(result["err"], "");
+        result["hook"].clone()
+    };
+    wait(|| !f.frames(owner).is_empty());
+    assert_eq!(f.frames(owner)[0]["tty"], false);
+    assert_eq!(hook("SessionStart"), json!({}));
+    let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
+    assert_eq!(
+        fs::metadata(&binding).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(read_json(&binding)["messaging_token"] == token);
+
+    let verify = || {
+        let sessions = f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
+        let rows = sessions["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{sessions}");
+        assert_eq!(rows[0]["endpoint_pid"], pid);
+        assert_eq!(rows[0]["session_id"], sid);
+        let caller = f.plugin(
+            CLAUDE,
+            json!({"op":"resolve_caller","endpoint_pid":pid,"cwd":cwd,"require_open":true}),
+        );
+        assert_eq!(caller["caller"]["session_id"], sid, "{caller}");
+        for public in [sessions, caller] {
+            assert!(!public.to_string().contains("messaging_token"));
+            assert!(!public.to_string().contains(token));
+        }
+        let status = f.plugin(
+            CLAUDE,
+            json!({"op":"probe","endpoint_pid":pid,"session_id":sid,"cwd":cwd}),
+        );
+        assert_eq!(status["status"], "alive", "{status}");
+    };
+    verify(); // Hook-bound discovery works before MCP starts.
+
+    let sidecar = f.spawn(CLAUDE, &[], &[]);
+    let mut env = json!(f.env);
+    env["CLAUDE_CODE_ENTRYPOINT"] = json!("claude-desktop");
+    env["CLAUDE_CODE_MESSAGING_SOCKET"] = json!(messaging);
+    env["CLAUDE_CODE_MESSAGING_TOKEN"] = json!(token);
+    f.send(
+        sidecar,
+        json!({"op":"stdio_sidecar","state_dir":f.state,"env":env,"endpoint_pid":pid,"cwd":cwd}),
+    );
+    wait(|| {
+        assert!(!f.exited(sidecar), "{}", f.output(sidecar, true));
+        f.frames_for(sidecar, "ready").next().is_some()
+    });
+    verify(); // The sidecar and hook record describe one endpoint.
+
+    let badge = f.state.join("claude/badges").join(sid);
+    fs::create_dir_all(badge.parent().unwrap()).unwrap();
+    let queue = f.state.join("claude/wakes").join(format!("{sid}.jsonl"));
+    let wake = |batch, content| {
+        f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":sid,"cwd":cwd,"batch_id":batch,"text":content}))
+    };
+    let server = |content: &'static str, clean: bool| {
+        let listener = listener.try_clone().unwrap();
+        std::thread::spawn(move || {
+            wait_for_connection(&listener);
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut frame = String::new();
+            stream.read_to_string(&mut frame).unwrap(); // Observe client's write half-close.
+            assert!(frame.ends_with('\n'));
+            let rows: Vec<Value> = frame
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert!(rows[0] == json!({"type":"auth","token":token}));
+            assert_eq!(
+                rows[1],
+                json!({"type":"user","session_id":sid,"message":{"role":"user","content":content}})
+            );
+            if !clean {
+                stream.write_all(b"unexpected response").unwrap();
+            }
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+        })
+    };
+    fs::write(&badge, "Working (2)\n").unwrap();
+    let receive = server("Hello\nfrom the sidecar", true);
+    let reply = wake("sidecar-batch", "Hello\nfrom the sidecar");
+    assert!(
+        receive.join().is_ok(),
+        "Provider did not observe the expected frame: {reply}"
+    );
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(fs::read_to_string(&badge).unwrap(), "Working\n");
+    assert!(!f
+        .output(sidecar, false)
+        .contains("notifications/claude/channel"));
+    assert!(!f.output(sidecar, true).contains(token));
+    assert!(!queue.exists());
+    assert_eq!(hook("Stop"), json!({}));
+
+    f.eof(sidecar);
+    wait(|| f.exited(sidecar));
+    assert!(!f
+        .state
+        .join(format!("sockets/claude-pid-{pid}.sock"))
+        .exists());
+    assert_eq!(
+        wake("sidecar-batch", "must not be posted twice")["outcome"],
+        "delivered"
+    );
+    fs::write(&badge, "Working (10)\n").unwrap();
+    let receive = server("Direct message", true);
+    assert_eq!(
+        wake("direct-batch", "Direct message")["outcome"],
+        "delivered"
+    );
+    receive.join().unwrap();
+    assert_eq!(fs::read_to_string(&badge).unwrap(), "Working\n");
+    let receive = server("Unconfirmed message", false);
+    assert_eq!(
+        wake("unknown-batch", "Unconfirmed message")["outcome"],
+        "driver_unavailable"
+    );
+    receive.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(listener); // The socket inode remains, but connect now returns ConnectionRefused.
+    assert_eq!(
+        wake("direct-batch", "still not reposted")["outcome"],
+        "delivered"
+    );
+    assert_eq!(
+        wake("unknown-batch", "must not fall back")["outcome"],
+        "driver_unavailable"
+    );
+    assert!(!queue.exists());
+    assert_eq!(hook("Stop"), json!({}));
+    assert_eq!(
+        wake("fallback-batch", "Legacy after refusal")["outcome"],
+        "delivered_unconfirmed"
+    );
+    assert_eq!(hook("Stop")["reason"], "Legacy after refusal");
+}
+
+#[test]
+fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
+    use std::io::ErrorKind;
+
+    let _lock = serial();
+    for args in [
+        &["-p", "--output-format", "stream-json"][..],
+        &["--bare"][..],
+        &["--output-format", "stream-json"][..],
+    ] {
+        let f = Fixture::new(json!({}));
+        let prepared = spawn_hook_parent(&f, &[]);
+        f.stop(prepared);
+        let app = f.dir.join("claude.mjs");
+        let mut command = vec![app.to_str().unwrap()];
+        command.extend_from_slice(args);
+        // Give all three processes a TTY so only the flags/provenance exclude them.
+        let owner = spawn_interactive(&f, "node", &command, &[("TEST_HOOK", HOOK)]);
+        wait(|| f.output(owner, false).contains("ready"));
+        let pid = f.pid(owner);
+        assert!(cito_native::support::process_has_tty(pid));
+        let sid = "noninteractive-session";
+        let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
+        let queue = f.state.join(format!("claude/wakes/{sid}.jsonl"));
+        let badge = f.state.join("claude/badges").join(sid);
+        fs::create_dir_all(badge.parent().unwrap()).unwrap();
+        fs::write(&badge, "Working (2)\n").unwrap();
+        let queued = f.plugin(
+            CLAUDE,
+            json!({"op":"wake","session_id":sid,"batch_id":"existing","text":"Do not drain"}),
+        );
+        assert_eq!(queued["outcome"], "delivered_unconfirmed", "{queued}");
+        let before = fs::read(&queue).unwrap();
+        let hook = parent_hook(
+            &f,
+            owner,
+            json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"cwd":"/repo"}),
+        );
+        assert_eq!(hook, json!({}), "{args:?}");
+        assert!(!binding.exists(), "{args:?}");
+        assert!(!f.state.join("claude/aliases").exists());
+        assert_eq!(fs::read(&queue).unwrap(), before);
+        assert_eq!(fs::read_to_string(&badge).unwrap(), "Working (2)\n");
+        fs::remove_file(&queue).unwrap();
+        let discover = || f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
+        assert_eq!(discover()["sessions"], json!([]), "{args:?}");
+
+        // An identity-matched record that predates this admission rule must not
+        // revive the endpoint, even with a usable messaging socket and token.
+        let messaging = f.dir.join("messaging.sock");
+        let direct = UnixListener::bind(&messaging).unwrap();
+        direct.set_nonblocking(true).unwrap();
+        let identity = cito_native::support::process_identity(pid).unwrap();
+        fs::create_dir_all(binding.parent().unwrap()).unwrap();
+        fs::write(&binding,json!({"session_id":sid,"cwd":"/repo","source":"hook","start":identity["started_at"],"process_identity":identity,"messaging_socket":messaging,"messaging_token":"test-only-token"}).to_string()).unwrap();
+        assert_eq!(discover()["sessions"], json!([]), "{args:?}");
+        for (op, require_open, code) in [
+            ("resolve_caller", false, "BINDING_REQUIRED"),
+            ("verify", true, "SESSION_NOT_OPEN"),
+        ] {
+            let reply = f.plugin(CLAUDE, json!({"op":op,"require_open":require_open,"endpoint_pid":pid,"explicit_session_id":sid,"cwd":"/repo"}));
+            assert_eq!(reply["error_code"], code, "{args:?}: {reply}");
+        }
+        let probe = f.plugin(
+            CLAUDE,
+            json!({"op":"probe","endpoint_pid":pid,"session_id":sid,"cwd":"/repo"}),
+        );
+        assert_eq!(probe["status"], "closed_definitive", "{args:?}: {probe}");
+        let wake = || {
+            f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":sid,"batch_id":"new","text":"Do not deliver"}))
+        };
+        assert_eq!(wake()["outcome"], "driver_unavailable", "{args:?}");
+        assert_eq!(direct.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(!queue.exists());
+
+        let bridge_path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+        fs::create_dir_all(bridge_path.parent().unwrap()).unwrap();
+        let sidecar = UnixListener::bind(&bridge_path).unwrap();
+        sidecar.set_nonblocking(true).unwrap();
+        assert_eq!(wake()["outcome"], "driver_unavailable", "{args:?}");
+        assert_eq!(sidecar.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(!queue.exists());
+    }
+}
+
+#[test]
+fn claude_desktop_native_files_require_setup_and_interactive_provenance() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let app = f.dir.join("claude.mjs");
+    fs::write(&app, "console.log('ready');process.stdin.resume();").unwrap();
+    let app = app.to_str().unwrap();
+    let sessions = f.home.join(".claude/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let processes = [
+        (
+            &[app, "--output-format", "stream-json"][..],
+            "claude-desktop",
+            false,
+            true,
+        ),
+        (
+            &[app, "--output-format=stream-json"][..],
+            "claude-desktop",
+            true,
+            true,
+        ),
+        (
+            &[app, "--output-format=stream-json"][..],
+            "claude-desktop",
+            false,
+            false,
+        ),
+        (
+            &[app, "--output-format=stream-json"][..],
+            "cli",
+            false,
+            true,
+        ),
+        (
+            &[app, "-p", "--output-format=stream-json"][..],
+            "claude-desktop",
+            false,
+            true,
+        ),
+        (
+            &[app, "--bare", "--output-format=stream-json"][..],
+            "claude-desktop",
+            false,
+            true,
+        ),
+    ];
+    let mut desktop = 0;
+    for (i, (args, entrypoint, spare, pid_matches)) in processes.into_iter().enumerate() {
+        let owner = f.spawn("node", args, &[]);
+        wait(|| f.output(owner, false).contains("ready"));
+        let pid = f.pid(owner);
+        if i == 0 {
+            desktop = pid;
+        }
+        fs::write(sessions.join(format!("{pid}.json")), json!({"pid":if pid_matches {pid} else {1},"sessionId":format!("session-{i}"),"cwd":f.dir,"entrypoint":entrypoint,"spare":spare}).to_string()).unwrap();
+    }
+    let discover = || f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
+    assert_eq!(discover()["sessions"], json!([]));
+    assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_apply"}))["ok"], true);
+    assert_eq!(
+        f.plugin(CLAUDE, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
+    let result = discover();
+    let rows = result["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{result}");
+    assert_eq!(rows[0]["endpoint_pid"], desktop);
+    assert_eq!(rows[0]["session_id"], "session-0");
+    assert!(rows[0]["process_identity"].is_object());
+}
+
+// Run hooks from their actual endpoint parent, including intermediary regressions.
+
+#[test]
+fn two_unhooked_claude_endpoints_never_adopt_a_shared_workspace_transcript() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let app = f.dir.join("claude.mjs");
+    fs::write(&app, "console.log('ready');setInterval(()=>{},1000)").unwrap();
+    let owners = [
+        spawn_interactive(&f, "node", &[app.to_str().unwrap()], &[]),
+        spawn_interactive(&f, "node", &[app.to_str().unwrap()], &[]),
+    ];
+    for owner in owners {
+        wait(|| f.output(owner, false).contains("ready"));
+    }
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    let slug: String = cwd
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect();
+    let transcripts = f.home.join(".claude/projects").join(slug);
+    fs::create_dir_all(&transcripts).unwrap();
+    let first = "11111111-1111-4111-8111-111111111111";
+    fs::write(transcripts.join(format!("{first}.jsonl")), "{}\n").unwrap();
+    let sidecars: Vec<_> = owners.iter().map(|owner| {
+        let sidecar = f.spawn(CLAUDE, &[], &[]);
+        f.send(sidecar, json!({"op":"stdio_sidecar","endpoint_pid":f.pid(*owner),"cwd":cwd,"state_dir":f.state,"env":f.env}));
+        wait(|| {
+            assert!(!f.exited(sidecar), "Sidecar rejected endpoint: {}", f.output(sidecar, true));
+            f.frames_for(sidecar, "ready").next().is_some()
+        });
+        // The second owner is already live, even before its bridge is started.
+        let pid = f.pid(*owner);
+        let identity = socket(&f.state.join(format!("sockets/claude-pid-{pid}.sock")),json!({"op":"identify"}));
+        assert_eq!(identity["session_id"], format!("claude-{pid}"));
+        assert!(!f.state.join("claude/aliases").join(first).exists());
+        sidecar
+    }).collect();
+    for transcript in [first, "22222222-2222-4222-8222-222222222222"] {
+        fs::write(transcripts.join(format!("{transcript}.jsonl")), "{}\n").unwrap();
+        for owner in owners {
+            let pid = f.pid(owner);
+            let fallback = format!("claude-{pid}");
+            let identified = socket(
+                &f.state.join(format!("sockets/claude-pid-{pid}.sock")),
+                json!({"op":"identify"}),
+            );
+            assert_eq!(identified["session_id"], fallback, "{identified}");
+            let resolved = f.plugin(
+                CLAUDE,
+                json!({"op":"resolve_caller","endpoint_pid":pid,"cwd":cwd}),
+            );
+            assert_eq!(resolved["caller"]["session_id"], fallback, "{resolved}");
+            assert_eq!(
+                f.plugin(
+                    CLAUDE,
+                    json!({"op":"probe","endpoint_pid":pid,"session_id":fallback,"cwd":cwd})
+                )["status"],
+                "alive"
+            );
+            let binding: Value = serde_json::from_slice(
+                &fs::read(f.state.join(format!("claude/endpoints/{pid}.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(binding["session_id"], fallback);
+            assert_eq!(binding["source"], "channel");
+        }
+        assert!(!f.state.join("claude/aliases").join(transcript).exists());
+    }
+    let sessions = f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
+    for owner in owners {
+        assert!(
+            sessions["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["endpoint_pid"] == f.pid(owner)
+                    && row["session_id"] == format!("claude-{}", f.pid(owner))),
+            "{sessions}"
+        );
+    }
+    for sidecar in sidecars {
+        f.eof(sidecar);
+        wait(|| f.exited(sidecar));
+    }
+}
+
+#[test]
+fn claude_fallback_hook_handoff_and_descendant_session_fence() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let ack_server = r#"import http.server,json,socketserver
+class Handler(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args): pass
+ def do_POST(self):
+  req=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+  print(json.dumps({'ack':req}),flush=True)
+  raw=json.dumps({'result':{'content':[{'text':json.dumps({'ok':True,'acknowledged_count':1})}]}}).encode()
+  self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+s=socketserver.TCPServer(('127.0.0.1',0),Handler)
+print(json.dumps({'port':s.server_address[1]}),flush=True);s.serve_forever()
+"#;
+    let server = f.spawn("python3", &["-c", ack_server], &[]);
+    wait(|| !f.frames(server).is_empty());
+    let port = f.frames(server)[0]["port"].as_u64().unwrap().to_string();
+    let owner = spawn_hook_parent(&f, &[("CITO_DAEMON_PORT", &port)]);
+    let pid = f.pid(owner);
+    let sidecar = f.spawn(CLAUDE, &[], &[]);
+    f.send(sidecar,json!({"op":"stdio_sidecar","state_dir":f.state,"env":f.env,"endpoint_pid":pid,"cwd":"/repo"}));
+    wait(|| f.frames_for(sidecar, "ready").next().is_some());
+    let path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+    let fallback = format!("claude-{pid}");
+    assert_eq!(
+        socket(&path, json!({"op":"identify"}))["session_id"],
+        fallback
+    );
+    assert_eq!(
+        socket(
+            &path,
+            json!({"op":"deliver","session_id":fallback,"batch_id":"handoff","content":"Wake from fallback","wake":true})
+        )["ok"],
+        true
+    );
+    let hook = |sid: &str, mode: &str| {
+        hook_from_parent(
+            &f,
+            owner,
+            json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":"/repo"}),
+            mode,
+        )
+    };
+    let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
+    let session = || read_json(&binding)["session_id"].clone();
+    for mode in ["helper", "deep", "nested-shell"] {
+        let sid = format!("early-{mode}-session");
+        let rejected = hook(&sid, mode);
+        assert_eq!(rejected["out"], "{}\n", "{mode}: {rejected}");
+        if mode == "deep" {
+            assert_eq!(rejected["err"], "", "{mode}: {rejected}");
+        } else {
+            assert!(
+                rejected["err"]
+                    .as_str()
+                    .unwrap()
+                    .contains("SESSION_MISMATCH"),
+                "{mode}: {rejected}"
+            );
+        }
+        assert_eq!(session(), fallback);
+        assert!(!f.state.join("claude/aliases").join(sid).exists());
+    }
+    let first = hook("real-session", "direct");
+    assert!(
+        first["out"]
+            .as_str()
+            .unwrap()
+            .contains("Wake from fallback"),
+        "{first}"
+    );
+    assert_eq!(first["err"], "");
+    assert!(f
+        .frames(server)
+        .iter()
+        .any(
+            |row| row["ack"]["params"]["_meta"]["claudeSessionId"] == fallback
+                && row["ack"]["params"]["arguments"]["ack_ids"] == json!(["handoff"])
+        ));
+    assert_eq!(session(), "real-session");
+    assert_eq!(
+        socket(&path, json!({"op":"identify"}))["session_id"],
+        fallback
+    );
+    let probe = f.plugin(
+        CLAUDE,
+        json!({"op":"probe","endpoint_pid":pid,"session_id":fallback,"cwd":"/repo"}),
+    );
+    assert_eq!(probe["status"], "alive", "{probe}");
+    let transcripts = f.home.join(".claude/projects/-repo");
+    fs::create_dir_all(&transcripts).unwrap();
+    fs::write(
+        transcripts.join("real-session.jsonl"),
+        b"{\"type\":\"custom-title\",\"customTitle\":\"Live title\"}\n",
+    )
+    .unwrap();
+    let resolved = f.plugin(
+        CLAUDE,
+        json!({"op":"resolve_caller","endpoint_pid":pid,"cwd":"/repo","explicit_session_id":"real-session","meta":{"expected_session_id":fallback,"expected_harness":"claude"}}),
+    );
+    assert_eq!(resolved["caller"]["session_id"], fallback, "{resolved}");
+    for (claim, accepted) in [("real-session", true), ("unrelated-session", false)] {
+        let verified = f.plugin(
+            CLAUDE,
+            json!({"op":"verify","endpoint_pid":pid,"_meta":{"expected_session_id":claim}}),
+        );
+        assert_eq!(verified["ok"], accepted, "{verified}");
+        if accepted {
+            assert_eq!(verified["caller"]["session_id"], fallback);
+        }
+    }
+    assert_eq!(resolved["caller"]["title"], "Live title", "{resolved}");
+    assert_eq!(session(), "real-session");
+    assert!(!f
+        .state
+        .join(format!("claude/wakes/{fallback}.jsonl"))
+        .exists());
+    for mode in ["helper", "deep", "nested-shell"] {
+        let sid = format!("descendant-{mode}-session");
+        let descendant = hook(&sid, mode);
+        assert_eq!(descendant["out"], "{}\n", "{mode}: {descendant}");
+        if mode == "deep" {
+            assert_eq!(descendant["err"], "", "{mode}: {descendant}");
+        } else {
+            assert!(
+                descendant["err"]
+                    .as_str()
+                    .unwrap()
+                    .contains("SESSION_MISMATCH"),
+                "{mode}: {descendant}"
+            );
+        }
+        assert_eq!(session(), "real-session");
+        assert!(!f.state.join("claude/aliases").join(sid).exists());
+    }
+    let endpoints = binding.parent().unwrap();
+    let permissions = fs::metadata(endpoints).unwrap().permissions();
+    fs::set_permissions(endpoints, fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = hook("failed-switch", "direct");
+    fs::set_permissions(endpoints, permissions).unwrap();
+    assert_ne!(failed["err"], "");
+    assert_eq!(session(), "real-session");
+    assert_eq!(
+        fs::read_to_string(f.state.join("claude/aliases/real-session"))
+            .unwrap()
+            .trim_end(),
+        fallback
+    );
+    let cleared = hook("cleared-session", "shell");
+    assert_eq!(cleared["err"], "");
+    assert_eq!(session(), "cleared-session");
+    let stale = f.plugin(
+        CLAUDE,
+        json!({"op":"verify","endpoint_pid":pid,"meta":{"claudeSessionId":"real-session"}}),
+    );
+    assert_eq!(stale["error_code"], "INVALID_INPUT", "{stale}");
+    let resumed = hook("resumed-session", "direct");
+    assert_eq!(resumed["err"], "");
+    assert_eq!(session(), "resumed-session");
+    assert_eq!(hook("real-session", "direct")["err"], "");
+    assert_eq!(
+        socket(&path, json!({"op":"identify"}))["session_id"],
+        "real-session"
+    );
+    f.eof(sidecar);
+    wait(|| f.exited(sidecar));
+    let resumed = f.plugin(
+        CLAUDE,
+        json!({"op":"probe","endpoint_pid":pid,"session_id":"real-session","cwd":"/repo"}),
+    );
+    assert_eq!(resumed["status"], "alive", "{resumed}");
+}
+
+#[test]
+fn claude_endpoint_writers_reread_under_the_shared_lock() {
+    use cito_native::support::{atomic_write, FileLock};
+    use std::time::Duration;
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let parent = spawn_hook_parent(&f, &[]);
+    let pid = f.pid(parent);
+    let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
+    let lock_path = binding.with_extension("lock");
+    let result = f.state.join(format!("hook-result-{pid}"));
+    let request = f.state.join(format!("hook-request-{pid}"));
+
+    // A real parent hook must wait for the same lock as channel and discovery writers.
+    let lock = FileLock::acquire(&lock_path).unwrap();
+    atomic_write(&request, json!({"mode":"direct","input":{"hook_event_name":"SessionStart","session_id":"canonical-session","cwd":"/repo-b"}}).to_string().as_bytes()).unwrap();
+    wait(|| !request.exists());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!result.exists(), "Hook bypassed the endpoint lock");
+    assert!(!binding.exists());
+    drop(lock);
+    wait(|| result.exists());
+    let hook: Value = read_json(result);
+    assert_eq!(hook["err"], "", "{hook}");
+    let canonical = fs::read(&binding).unwrap();
+    let canonical_value: Value = serde_json::from_slice(&canonical).unwrap();
+    assert_eq!(canonical_value["source"], "hook");
+    let dir = f.home.join(".claude/projects/-repo-b");
+    fs::create_dir_all(&dir).unwrap();
+    let title = b"\n{\"type\":\"custom-title\",\"customTitle\":\"Canonical title\"}\n";
+    let mut bytes = "é".as_bytes().to_vec();
+    bytes.resize(128 * 1024 + 1 - title.len(), b'x');
+    bytes.extend_from_slice(title);
+    fs::write(dir.join("canonical-session.jsonl"), bytes).unwrap();
+
+    // Let an initial channel request see no binding, then publish the canonical
+    // hook while owning the lock. The channel must re-read it after acquisition.
+    let lock = FileLock::acquire(&lock_path).unwrap();
+    fs::remove_file(&binding).unwrap();
+    let sidecar = f.spawn(CLAUDE, &[], &[]);
+    f.send(sidecar, json!({"op":"stdio_sidecar","state_dir":f.state,"env":f.env,"endpoint_pid":pid,"cwd":"/repo-a"}));
+    wait(|| f.frames_for(sidecar, "ready").next().is_some());
+    let socket_path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+    let client = f.spawn("python3", &["-c", r#"import socket,sys,json
+s=socket.socket(socket.AF_UNIX);s.settimeout(.15);s.connect(sys.argv[1]);s.sendall(b'{"op":"identify"}\n')
+try: print(json.dumps({'early':s.recv(4096).decode()}),flush=True)
+except socket.timeout: print(json.dumps({'blocked':True}),flush=True)
+s.settimeout(2);print(s.makefile().readline(),flush=True)
+"#, socket_path.to_str().unwrap()], &[]);
+    wait(|| !f.frames(client).is_empty());
+    assert_eq!(
+        f.frames(client)[0]["blocked"],
+        true,
+        "{}",
+        f.output(client, false)
+    );
+    atomic_write(&binding, &canonical).unwrap();
+    drop(lock);
+    wait(|| f.frames(client).len() >= 2);
+    wait(|| f.exited(client));
+    assert!(
+        f.frames(client).len() >= 2,
+        "Client: {} / {}; sidecar: {} / {}",
+        f.output(client, false),
+        f.output(client, true),
+        f.output(sidecar, false),
+        f.output(sidecar, true)
+    );
+    assert_eq!(fs::read(&binding).unwrap(), canonical);
+    assert_eq!(f.frames(client).last().unwrap()["cwd"], "/repo-b");
+    assert_eq!(
+        f.frames(client).last().unwrap()["session_name"],
+        "Canonical title"
+    );
+    assert_eq!(
+        f.frames(client).last().unwrap()["session_id"],
+        "canonical-session"
+    );
+    assert_eq!(
+        socket(&socket_path, json!({"op":"identify"}))["session_id"],
+        "canonical-session"
+    );
+    assert_eq!(fs::read(&binding).unwrap(), canonical);
+    f.eof(sidecar);
+    wait(|| f.exited(sidecar));
+
+    // A channel starting after the hook must also adopt the canonical identity,
+    // without inventing a fallback alias because its working directory differs.
+    let sidecar = f.spawn(CLAUDE, &[], &[]);
+    f.send(sidecar, json!({"op":"stdio_sidecar","state_dir":f.state,"env":f.env,"endpoint_pid":pid,"cwd":"/repo-a"}));
+    wait(|| f.frames_for(sidecar, "ready").next().is_some());
+    assert_eq!(
+        socket(&socket_path, json!({"op":"identify"}))["session_id"],
+        "canonical-session"
+    );
+    assert_eq!(fs::read(&binding).unwrap(), canonical);
+    assert_eq!(
+        socket(&socket_path, json!({"op":"identify"}))["cwd"],
+        "/repo-b"
+    );
+    assert!(!f.state.join("claude/aliases/canonical-session").exists());
+    parent_hook(
+        &f,
+        parent,
+        json!({"hook_event_name":"SessionStart","session_id":"adopted-session","cwd":"/repo-b"}),
+    );
+    let stamp = std::time::SystemTime::now() + Duration::from_secs(3600);
+    let entry = fs::File::create(dir.join("adopted-session.jsonl")).unwrap();
+    entry.set_modified(stamp).unwrap();
+    fs::File::create(dir.join("12345678-1234-1234-1234-123456789abc.jsonl"))
+        .unwrap()
+        .set_modified(stamp + Duration::from_secs(3600))
+        .unwrap();
+    let adopted = socket(&socket_path, json!({"op":"identify"}));
+    assert_eq!(adopted["session_id"], "adopted-session");
+    assert_eq!(
+        adopted["updated_at_ms"],
+        entry
+            .metadata()
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    );
+    // Passive identification and discovery must not renew activity.
+    std::thread::sleep(Duration::from_millis(5));
+    let identified = socket(&socket_path, json!({"op":"identify"}));
+    let discovered = f.plugin(CLAUDE, json!({"op":"discover_sessions","endpoint_pid":pid}));
+    assert_eq!(discovered["sessions"].as_array().unwrap().len(), 1);
+    for row in [&identified, &discovered["sessions"][0]] {
+        assert_eq!(row["session_id"], "adopted-session");
+        assert_eq!(row["updated_at_ms"], adopted["updated_at_ms"]);
+    }
+    f.eof(sidecar);
+    wait(|| f.exited(sidecar));
+
+    // A discovery response from the old session may arrive before a newer hook
+    // commits. Hold discovery at the lock, then commit the hook before it reads.
+    let mut stale = canonical_value.clone();
+    stale["session_id"] = json!(format!("claude-{pid}"));
+    stale["source"] = json!("channel");
+    let lock = FileLock::acquire(&lock_path).unwrap();
+    atomic_write(&binding, stale.to_string().as_bytes()).unwrap();
+    let response = json!({"ok":true,"session_id":stale["session_id"],"cwd":"/repo","updated_at_ms":1,"session_name":"Stale title"}).to_string();
+    let server = f.spawn("python3", &["-c", r#"import socket,sys,json
+s=socket.socket(socket.AF_UNIX);s.settimeout(2);s.bind(sys.argv[1]);s.listen();print(json.dumps({'ready':True}),flush=True)
+c,_=s.accept();c.settimeout(2);c.recv(4096);c.sendall((sys.argv[2]+'\n').encode());c.close();s.close()
+"#, socket_path.to_str().unwrap(), &response], &[]);
+    wait(|| !f.frames(server).is_empty());
+    let discovery = f.spawn(CLAUDE, &[], &[]);
+    f.send(discovery, json!({"op":"discover_sessions","state_dir":f.state,"env":f.env,"endpoint_pid":pid,"cwd":"/repo"}));
+    f.eof(discovery);
+    wait(|| f.exited(server));
+    assert_eq!(f.output(server, true), "");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !f.exited(discovery),
+        "Discovery bypassed the endpoint lock: {}",
+        f.output(discovery, false)
+    );
+    atomic_write(&binding, &canonical).unwrap();
+    drop(lock);
+    wait(|| f.exited(discovery));
+    wait(|| !f.frames(discovery).is_empty());
+    let fresh = &f.frames(discovery)[0]["sessions"][0];
+    assert_eq!(fresh["session_id"], "canonical-session");
+    assert_eq!(fresh["cwd"], "/repo-b");
+    assert_eq!(fresh["title"], "Canonical title");
+    assert_eq!(
+        fresh["process_identity"],
+        canonical_value["process_identity"]
+    );
+    assert_eq!(fs::read(&binding).unwrap(), canonical);
+
+    // With no competing hook, the same refresh still updates metadata normally.
+    atomic_write(&binding, stale.to_string().as_bytes()).unwrap();
+    fs::remove_file(&socket_path).unwrap();
+    let server = f.spawn("python3", &["-c", r#"import socket,sys,json
+s=socket.socket(socket.AF_UNIX);s.settimeout(2);s.bind(sys.argv[1]);s.listen();print(json.dumps({'ready':True}),flush=True)
+c,_=s.accept();c.settimeout(2);c.recv(4096);c.sendall((sys.argv[2]+'\n').encode());c.close();s.close()
+"#, socket_path.to_str().unwrap(), &response], &[]);
+    wait(|| !f.frames(server).is_empty());
+    assert_eq!(
+        f.plugin(CLAUDE, json!({"op":"discover_sessions","endpoint_pid":pid}))["ok"],
+        true
+    );
+    let refreshed: Value = read_json(&binding);
+    assert_eq!(refreshed["session_name"], "Stale title");
+    assert_eq!(refreshed["updated_at_ms"], 1);
+    wait(|| f.exited(server));
+}
+
+#[test]
+fn claude_rejection_preserves_a_hook_committed_during_bridge_io() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let _serial = serial();
+    for (op, replacement) in ["discover_sessions", "probe"]
+        .into_iter()
+        .flat_map(|op| [(op, "new-session"), (op, "old-session")])
+    {
+        let f = Fixture::new(json!({}));
+        let parent = spawn_hook_parent(&f, &[]);
+        let pid = f.pid(parent);
+        parent_hook(
+            &f,
+            parent,
+            json!({"hook_event_name":"SessionStart","session_id":"old-session","cwd":"/repo"}),
+        );
+        let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
+        let path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let (received_tx, received_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            wait_for_connection(&listener);
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream).read_line(&mut line).unwrap();
+            received_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            stream
+                .write_all(b"{\"ok\":false,\"error\":\"SESSION_MISMATCH\"}\n")
+                .unwrap();
+        });
+        let client = f.spawn(CLAUDE, &[], &[]);
+        f.send(client, json!({"op":op,"state_dir":f.state,"env":f.env,"endpoint_pid":pid,"session_id":"old-session","cwd":"/repo"}));
+        f.eof(client);
+        received_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        parent_hook(
+            &f,
+            parent,
+            json!({"hook_event_name":"SessionStart","session_id":replacement,"cwd":if replacement == "old-session" {"/repo"} else {"/repo-b"}}),
+        );
+        let canonical = fs::read(&binding).unwrap();
+        release_tx.send(()).unwrap();
+        wait(|| f.exited(client));
+        server.join().unwrap();
+        let reply = &f.frames(client)[0];
+        if op == "probe" {
+            assert_eq!(reply["status"], "transient_error", "{reply}");
+            assert!(reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("SESSION_MISMATCH"));
+        } else {
+            assert_eq!(reply["sessions"], json!([]), "{reply}");
+        }
+        assert_eq!(fs::read(&binding).unwrap(), canonical, "{op}");
+        let canonical: Value = serde_json::from_slice(&canonical).unwrap();
+        assert_eq!(canonical["session_id"], replacement);
+        assert_eq!(
+            canonical["cwd"],
+            if replacement == "old-session" {
+                "/repo"
+            } else {
+                "/repo-b"
+            }
+        );
+        assert_eq!(canonical["source"], "hook");
+    }
+}
+
+#[test]
+fn claude_hook_only_http_ack_and_shell_cli_keep_transport_pids_out_of_identity() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    f.env.insert("TEST_CITO".into(), NATIVE.into());
+    let plugin = f.state.join("plugins/claude");
+    fs::create_dir_all(&plugin).unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(root().join("plugins/claude/plugin.json")).unwrap())
+            .unwrap();
+    manifest["command"] = json!([CLAUDE]);
+    fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+    assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_apply"}))["ok"], true);
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    let slug: String = cwd
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcripts = f.home.join(".claude/projects").join(slug);
+    fs::create_dir_all(&transcripts).unwrap();
+    fs::write(
+        transcripts.join("11111111-1111-4111-8111-111111111111.jsonl"),
+        "{}\n",
+    )
+    .unwrap();
+    f.daemon(&[]);
+    let shell = |command: &str| {
+        let (ok, out, err) = f.command("/bin/sh", &["-c", command], "");
+        assert!(ok, "{out}: {err}");
+    };
+    shell(
+        r#""$TEST_CITO" listen --claude 11111111-1111-4111-8111-111111111111; status=$?; exit "$status""#,
+    );
+    let listener = f
+        .rows("SELECT * FROM local_listeners WHERE harness='claude'")
+        .remove(0);
+    assert_eq!(
+        listener["session_id"],
+        "11111111-1111-4111-8111-111111111111"
+    );
+    assert!(listener["endpoint_pid"].is_null(), "{listener}");
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":listener["public_id"],"message":"Hook-only delivery"}),
+        json!({}),
+    );
+    let id = sent["signal_id"].as_str().unwrap();
+    let queue = f
+        .state
+        .join("claude/wakes/11111111-1111-4111-8111-111111111111.jsonl");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    wait(|| {
+        assert!(
+            std::time::Instant::now() < until,
+            "No hook queue: sent={sent}, signals={:?}, listeners={:?}",
+            f.rows("SELECT * FROM local_signals"),
+            f.rows("SELECT * FROM local_listeners")
+        );
+        fs::read_to_string(&queue).is_ok_and(|text| !text.is_empty())
+    });
+    // Observe the actual hook HTTP exchange without replacing the daemon ACK path.
+    let proxy = f.spawn("python3", &["-c", r#"import http.server,http.client,json,socketserver,sys
+class Proxy(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args): pass
+ def do_POST(self):
+  body=self.rfile.read(int(self.headers['Content-Length']))
+  conn=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=2)
+  conn.request('POST',self.path,body,{'Content-Type':'application/json'})
+  response=conn.getresponse();data=response.read();conn.close()
+  print(json.dumps({'path':self.path,'request':json.loads(body),'status':response.status,'response':json.loads(data)}),flush=True)
+  self.send_response(response.status);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(data)
+server=socketserver.TCPServer(('127.0.0.1',0),Proxy)
+print(json.dumps({'port':server.server_address[1]}),flush=True);server.serve_forever()
+"#, &f.port.to_string()], &[]);
+    wait(|| !f.frames(proxy).is_empty());
+    let proxy_port = f.frames(proxy)[0]["port"].as_u64().unwrap().to_string();
+    let parent = spawn_hook_parent(&f, &[("CITO_DAEMON_PORT", &proxy_port)]);
+    let output = parent_hook(
+        &f,
+        parent,
+        json!({"hook_event_name":"Stop","session_id":"11111111-1111-4111-8111-111111111111","cwd":"/repo"}),
+    );
+    assert_eq!(output["decision"], "block", "{output}");
+    wait(|| f.frames(proxy).len() >= 2);
+    let exchange = f.frames(proxy).remove(1);
+    assert_eq!(exchange["path"], "/mcp", "{exchange}");
+    assert_eq!(
+        exchange["request"]["params"]["name"], "cito_inbox",
+        "{exchange}"
+    );
+    assert_eq!(exchange["status"], 200, "{exchange}");
+    let response = &exchange["response"];
+    assert!(response.get("error").is_none(), "{exchange}");
+    assert_ne!(response["result"]["isError"], true, "{exchange}");
+    let ack: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ack["ok"], true, "{exchange}");
+    assert_eq!(ack["acknowledged_count"], 1, "{exchange}");
+    assert!(
+        output.to_string().contains("Hook-only delivery"),
+        "{output}"
+    );
+    // The real HTTP ACK must commit now; a durable fallback alone cannot satisfy this.
+    assert_eq!(
+        f.rows(&format!(
+            "SELECT * FROM local_signals WHERE signal_id='{id}' AND acknowledged_at_ms IS NOT NULL"
+        ))
+        .len(),
+        1
+    );
+    assert!(!queue.exists());
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":listener["public_id"],"message":"Already read through the inbox"}),
+        json!({}),
+    );
+    wait(|| queue.exists() && fs::read(&queue).is_ok_and(|bytes| bytes.ends_with(b"\n")));
+    let ack = f.tool(
+        "cito_inbox",
+        json!({"ack_ids":[sent["signal_id"]],"ack_all":false}),
+        json!({"claudeSessionId":"11111111-1111-4111-8111-111111111111","cwd":"/repo"}),
+    );
+    assert_eq!(ack["acknowledged_count"], 1, "{ack}");
+    let output = parent_hook(
+        &f,
+        parent,
+        json!({"hook_event_name":"Stop","session_id":"11111111-1111-4111-8111-111111111111","cwd":"/repo"}),
+    );
+    assert_eq!(output, json!({}), "An ACKed card cannot block Stop");
+    assert!(!queue.exists());
+    let caller = f.tool(
+        "cito_status",
+        json!({}),
+        json!({"claudeSessionId":"11111111-1111-4111-8111-111111111111","cwd":"/repo"}),
+    );
+    assert_eq!(caller["ok"], true, "{caller}");
+    shell(
+        r#""$TEST_CITO" unlisten --claude 11111111-1111-4111-8111-111111111111; status=$?; exit "$status""#,
+    );
+    assert!(f
+        .rows("SELECT * FROM local_listeners WHERE harness='claude' AND status='ACTIVE'")
+        .is_empty());
+}
+
+#[test]
+fn cross_harness_ancestor_rejects_hook_before_the_endpoint_lock() {
+    use cito_native::support::FileLock;
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    // Prepare the normal hook-parent fixture, then launch it below another harness.
+    let prepared = spawn_hook_parent(&f, &[]);
+    f.stop(prepared);
+    let app = f.dir.join("pi.mjs");
+    fs::write(
+        &app,
+        r#"import {spawn} from 'node:child_process';
+const child=spawn(process.execPath,[process.argv[2]],{stdio:['inherit','inherit','inherit']});
+console.log(JSON.stringify({child:child.pid}));
+process.on('SIGTERM',()=>{child.kill();process.exit()});
+setInterval(()=>{},1000);
+"#,
+    )
+    .unwrap();
+    let parent = spawn_interactive(
+        &f,
+        "node",
+        &[
+            app.to_str().unwrap(),
+            f.dir.join("claude.mjs").to_str().unwrap(),
+        ],
+        &[("TEST_HOOK", HOOK)],
+    );
+    wait(|| f.output(parent, false).contains("ready"));
+    let pid = f
+        .frames(parent)
+        .into_iter()
+        .find_map(|v| v["child"].as_u64())
+        .unwrap();
+    let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
+    let lock = FileLock::acquire(&binding.with_extension("lock")).unwrap();
+    cito_native::support::atomic_write(&f.state.join(format!("hook-request-{pid}")), json!({"mode":"direct","input":{"hook_event_name":"SessionStart","session_id":"descendant-session","cwd":"/repo"}}).to_string().as_bytes()).unwrap();
+    let result = f.state.join(format!("hook-result-{pid}"));
+    wait(|| result.exists());
+    let result: Value = read_json(result);
+    assert_eq!(result, json!({"out":"{}\n","err":""}));
+    assert!(!binding.exists());
+    assert!(!f.state.join("claude/aliases").exists());
+    drop(lock);
+    f.stop(parent);
+}
+
+#[test]
+fn claude_probe_rejection_supersedes_a_valid_cached_binding() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let process = spawn_hook_parent(&f, &[]);
+    let pid = f.pid(process);
+    parent_hook(
+        &f,
+        process,
+        json!({"hook_event_name":"SessionStart","session_id":"live-session","cwd":"/repo"}),
+    );
+    let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
+    assert!(binding.exists());
+    let request =
+        json!({"op":"probe","endpoint_pid":pid,"session_id":"live-session","cwd":"/repo"});
+    // No bridge: prove the binding really is sufficient for the old fallback.
+    assert_eq!(f.plugin(CLAUDE, request.clone())["status"], "alive");
+    fs::create_dir_all(f.state.join("sockets")).unwrap();
+    let listener =
+        UnixListener::bind(f.state.join(format!("sockets/claude-pid-{pid}.sock"))).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = bridge_request(&listener);
+        writeln!(
+            stream,
+            "{}",
+            json!({"ok":false,"error":"DELIVERY_FAILED","message":"Cannot persist bridge identity"})
+        )
+        .unwrap();
+        let (mut stream, _) = bridge_request(&listener);
+        writeln!(stream, "{}", json!({"ok":false,"message":"Session closed"})).unwrap();
+    });
+    let transient = f.plugin(CLAUDE, request.clone());
+    assert_eq!(transient["status"], "transient_error", "{transient}");
+    assert!(
+        binding.exists(),
+        "Transient bridge I/O failure erased the hook binding"
+    );
+    let rejected = f.plugin(CLAUDE, request);
+    server.join().unwrap();
+    assert_eq!(rejected["status"], "transient_error", "{rejected}");
+    assert_eq!(rejected["reason"], "Session closed", "{rejected}");
+    assert!(!binding.exists());
+    let stale = f.plugin(
+        CLAUDE,
+        json!({"op":"probe","endpoint_pid":pid,"process_identity":{"started_at":"previous"}}),
+    );
+    assert_eq!(stale["status"], "closed_definitive", "{stale}");
+}
+
+fn socket(path: &std::path::Path, request: Value) -> Value {
+    let mut stream = UnixStream::connect(path).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    writeln!(stream, "{request}").unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn claude_transcript_fallback_requires_uuid_separator_positions() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let project = f.home.join(".claude/projects/-example-workspace");
+    fs::create_dir_all(&project).unwrap();
+    let invalid = project.join(format!("{}.jsonl", "f".repeat(36)));
+    fs::write(&invalid, "").unwrap();
+    let request = json!({"op":"resolve_caller","cwd":"/example-workspace","cli_cmd":"listen","http_transport":true});
+    assert_eq!(f.plugin(CLAUDE, request.clone())["ok"], false);
+    let sid = "11111111-1111-1111-1111-111111111111";
+    fs::rename(invalid, project.join(format!("{sid}.jsonl"))).unwrap();
+    assert_eq!(f.plugin(CLAUDE, request)["caller"]["session_id"], sid);
+}
+
+#[test]
+fn claude_hook_special_path_runs_as_one_shell_word_and_is_removed() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let dir = f.dir.join("Alice's $(echo example) plugin");
+    script(
+        &dir.join("bin/cito-claude-hook"),
+        "#!/bin/sh\nprintf 'hook invoked\\n'\n",
+    );
+    let call = |op| f.plugin(CLAUDE, json!({"op":op,"plugin_dir":dir}));
+    assert_eq!(call("setup_apply")["ok"], true);
+    let settings = f.home.join(".claude/settings.json");
+    let read = || read_json(&settings);
+    let configured = read();
+    let cmd = configured["hooks"]["Stop"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let (ok, out, err) = f.command("/bin/sh", &["-c", cmd], "");
+    assert!(ok, "{err}");
+    assert_eq!(out, "hook invoked\n");
+    assert_eq!(call("setup_inspect")["configured"], true);
+    assert_eq!(call("setup_apply")["ok"], true);
+    assert_eq!(read(), configured);
+    assert_eq!(call("setup_remove")["ok"], true);
+    assert!(read().get("hooks").is_none());
+}
+
+#[test]
+fn claude_probe_resolves_hook_only_sessions_and_drain_read_failure_preserves_alias() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let endpoint = spawn_hook_parent(&f, &[]);
+    let transcripts = f.home.join(".claude/projects/-repo");
+    fs::create_dir_all(&transcripts).unwrap();
+    let sid = "11111111-1111-1111-1111-111111111111";
+    fs::write(
+        transcripts.join(format!("{sid}.jsonl")),
+        b"{\"type\":\"custom-title\",\"customTitle\":\"Hook transcript title\"}\n",
+    )
+    .unwrap();
+    parent_hook(
+        &f,
+        endpoint,
+        json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":"/repo"}),
+    );
+    assert!(!f
+        .state
+        .join(format!("sockets/claude-pid-{}.sock", f.pid(endpoint)))
+        .exists());
+    for (expected, status) in [(sid, "alive"), ("old-session", "switched")] {
+        let result = f.plugin(
+            CLAUDE,
+            json!({"op":"probe","session_id":expected,"cwd":"/repo","endpoint_pid":f.pid(endpoint)}),
+        );
+        assert_eq!(result["status"], status, "{result}");
+    }
+    let wakes = f.state.join("claude/wakes");
+    fs::create_dir_all(&wakes).unwrap();
+    fs::create_dir_all(f.state.join("claude/aliases")).unwrap();
+    fs::write(f.state.join("claude/aliases").join(sid), b"claude-123").unwrap();
+    let stale = f.plugin(CLAUDE, json!({"op":"probe","session_id":"claude-123","cwd":"/repo","endpoint_pid":f.pid(endpoint)}));
+    assert_eq!(stale["current_session_id"], sid, "{stale}");
+    let fallback = format!("claude-{}", f.pid(endpoint));
+    fs::write(f.state.join("claude/aliases").join(sid), &fallback).unwrap();
+    let aliased = f.plugin(
+        CLAUDE,
+        json!({"op":"probe","session_id":fallback,"cwd":"/repo","endpoint_pid":f.pid(endpoint)}),
+    );
+    assert_eq!(aliased["status"], "alive", "{aliased}");
+    let mut request = json!({"op":"resolve_caller","require_open":false,"endpoint_pid":f.pid(endpoint),"cwd":"/repo","explicit_session_id":sid,"meta":{"expected_harness":"claude","expected_session_id":fallback}});
+    let resolved = f.plugin(CLAUDE, request.clone());
+    assert_eq!(resolved["caller"]["session_id"], fallback, "{resolved}");
+    assert_eq!(resolved["caller"]["title"], "Hook transcript title");
+    request["cached_caller"] = resolved["caller"].clone();
+    // A fresh resolution would now observe a different title.
+    fs::remove_file(transcripts.join(format!("{sid}.jsonl"))).unwrap();
+    request["meta"] = json!({"expected_session_id":sid});
+    assert_eq!(
+        f.plugin(CLAUDE, request.clone())["caller"],
+        resolved["caller"]
+    );
+    request["meta"]["expected_session_id"] = json!("different-session");
+    assert_eq!(f.plugin(CLAUDE, request)["error_code"], "INVALID_INPUT");
+    let alias = wakes.join(format!("{fallback}.jsonl"));
+    fs::write(
+        &alias,
+        "{\"batch_id\":\"alias\",\"content\":\"keep alias\"}\n",
+    )
+    .unwrap();
+    let broken = wakes.join(format!("{sid}.jsonl.draining-0"));
+    fs::create_dir(&broken).unwrap();
+    let failed = hook_from_parent(
+        &f,
+        endpoint,
+        json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"cwd":"/repo"}),
+        "direct",
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(failed["out"].as_str().unwrap()).unwrap(),
+        json!({})
+    );
+    assert!(
+        failed["err"]
+            .as_str()
+            .unwrap()
+            .starts_with("cito-claude-hook:"),
+        "{failed}"
+    );
+    assert!(alias.exists());
+    assert!(broken.exists());
+    fs::remove_dir(broken).unwrap();
+    let result = parent_hook(
+        &f,
+        endpoint,
+        json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"cwd":"/repo"}),
+    );
+    assert_eq!(
+        result["hookSpecificOutput"]["additionalContext"],
+        "keep alias"
+    );
+    assert!(
+        alias.exists(),
+        "Unconfirmed ACK continuation keeps the durable entry"
+    );
+    let row: Value = serde_json::from_str(fs::read_to_string(&alias).unwrap().trim()).unwrap();
+    assert_eq!(row["output_delivered"], true);
+    assert_eq!(
+        parent_hook(
+            &f,
+            endpoint,
+            json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"cwd":"/repo"})
+        ),
+        json!({})
+    );
+}
+#[test]
+fn claude_setup_preserves_foreign_hooks_and_installs_absolute_paths() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let path = f.home.join(".claude/settings.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path,json!({"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"/old/cito-claude-hook"},{"type":"command","command":"keep"}]}]},"mcpServers":{"cito":{"command":"/old/cito-mcp","env":{"CITO_CLAUDE_CHANNEL":"1"}}}}).to_string()).unwrap();
+    let registration = f.home.join(".claude.json");
+    let foreign = json!({"projects":{"/repo":{"mcpServers":{"other":{"command":"project-server"}}}},"mcpServers":{"other":{"command":"user-server"}}});
+    fs::write(&registration, foreign.to_string()).unwrap();
+    assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_apply"}))["ok"], true);
+    let v: Value = read_json(&path);
+    assert!(
+        v.get("mcpServers").is_none(),
+        "Legacy registration must be removed"
+    );
+    let mut servers = read_json(&registration);
+    assert_eq!(
+        servers["mcpServers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cito")
+            .unwrap()["command"],
+        json!(f.state.join("bin/cito-mcp"))
+    );
+    assert_eq!(servers, foreign);
+    assert!(v.to_string().contains(
+        f.state
+            .join("runtime/plugins/claude/bin/cito-claude-hook")
+            .to_str()
+            .unwrap()
+    ));
+    assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_remove"}))["ok"], true);
+    let v: Value = read_json(path);
+    assert_eq!(
+        v,
+        json!({"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep"}]}]}})
+    );
+    assert_eq!(read_json(&registration), foreign);
+    let mut conflict = foreign;
+    conflict["mcpServers"]["cito"] = json!({"command":"/opt/sample/cito-mcp"});
+    fs::write(&registration, conflict.to_string()).unwrap();
+    assert_eq!(
+        f.plugin(CLAUDE, json!({"op":"setup_apply"}))["actions"][0]["status"],
+        "conflict"
+    );
+    assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_remove"}))["ok"], true);
+    assert_eq!(read_json(registration), conflict);
+}
+#[test]
+fn claude_flock_torn_lines_concurrent_drain_and_passive_stop() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let queue = f.state.join("claude/wakes/session-a.jsonl");
+    fs::create_dir_all(queue.parent().unwrap()).unwrap();
+    fs::write(&queue, b"{\"batch_id\":\"torn\",\"content\":\"\xe2\x82").unwrap();
+    // Bounded four-way concurrency exercises the file lock without creating a process storm.
+    let parent = spawn_hook_parent(&f, &[]);
+    let hook = |event| {
+        parent_hook(
+            &f,
+            parent,
+            json!({"hook_event_name":event,"session_id":"session-a","cwd":"/repo"}),
+        )
+    };
+    let mut contexts = String::new();
+    for chunk in 0..6 {
+        let mut children = Vec::new();
+        for i in chunk * 4..chunk * 4 + 4 {
+            let p = f.spawn(CLAUDE, &[], &[]);
+            f.send(p,json!({"op":"wake","state_dir":f.state,"env":f.env,"session_id":"session-a","batch_id":format!("b-{i}"),"text":format!("token-{i:03}"),"wake":false}));
+            f.eof(p);
+            children.push(p);
+        }
+        let result = hook("UserPromptSubmit");
+        contexts.push_str(
+            result["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap_or(""),
+        );
+        for p in children {
+            wait(|| f.exited(p));
+            f.stop(p);
+        }
+    }
+    let result = hook("Stop");
+    assert_eq!(
+        result,
+        json!({}),
+        "Passive entries must be invisible on Stop"
+    );
+    let result = hook("UserPromptSubmit");
+    contexts.push_str(
+        result["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap_or(""),
+    );
+    for i in 0..24 {
+        assert_eq!(
+            contexts.matches(&format!("token-{i:03}")).count(),
+            1,
+            "{contexts}"
+        );
+    }
+    f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"passive","text":"next prompt","wake":false}));
+    f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"wake","text":"continue","wake":true}));
+    assert_eq!(
+        hook("Stop"),
+        json!({"decision":"block","reason":"continue"})
+    );
+    assert_eq!(
+        hook("UserPromptSubmit")["hookSpecificOutput"]["additionalContext"],
+        "next prompt"
+    );
+    assert_eq!(hook("Stop"), json!({}));
+}
+#[test]
+fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let local = cito_native::core::state::LocalState::open(&f.state).unwrap();
+    local.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url) VALUES('work','c_offline','none#alice','alice','host','laptop','claude','session-a','/repo','Work','','workspace','ACTIVE','https://hub.example.com'); INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,batch_id,queue_written,queue_confirmed,hub_url,principal_id) VALUES('work','offline-signal','c_offline',1,1,'bob','desktop','','Delivered exactly once','now',9999999999999,'DISPATCHED','offline-batch',1,1,'https://hub.example.com','none#alice')",&[]).unwrap();
+    local
+        .db
+        .execute("UPDATE local_listeners SET session_id='session-b'", &[])
+        .unwrap();
+    f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"offline-batch","text":"Delivered exactly once","wake":false}));
+    let parent = spawn_hook_parent(&f, &[]);
+    let hook = || {
+        parent_hook(
+            &f,
+            parent,
+            json!({"hook_event_name":"UserPromptSubmit","session_id":"session-a","cwd":"/repo"}),
+        )
+    };
+    let output = hook();
+    assert_eq!(
+        output["hookSpecificOutput"]["additionalContext"],
+        "Delivered exactly once"
+    );
+    assert!(local
+        .db
+        .query("SELECT * FROM pending_hub_acks", &[])
+        .unwrap()
+        .is_empty());
+    let queue = f.state.join("claude/wakes/session-a.jsonl");
+    assert_eq!(read_json(&queue)["output_delivered"], true);
+    local
+        .db
+        .execute("UPDATE local_listeners SET session_id='session-a'", &[])
+        .unwrap();
+    assert_eq!(hook(), json!({}));
+    let acks = local
+        .db
+        .query("SELECT * FROM pending_hub_acks", &[])
+        .unwrap();
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acks[0]["hub_url"], "https://hub.example.com");
+    assert_eq!(acks[0]["principal_id"], "none#alice");
+    assert_eq!(acks[0]["signal_id"], "offline-signal");
+    assert!(!queue.exists());
+    assert_eq!(hook(), json!({}));
+}
+
+// Submit without waiting so the test can service the hook's ACK connections.
+fn submit_ack_hook(f: &Fixture, parent: usize) -> PathBuf {
+    let pid = f.pid(parent);
+    let result = f.state.join(format!("hook-result-{pid}"));
+    let _ = fs::remove_file(&result);
+    cito_native::support::atomic_write(
+        &f.state.join(format!("hook-request-{pid}")),
+        json!({"mode":"direct","input":{"hook_event_name":"UserPromptSubmit","session_id":"session-a","cwd":"/repo"}}).to_string().as_bytes(),
+    )
+    .unwrap();
+    result
+}
+
+#[test]
+fn claude_hook_routes_alias_and_session_acks_and_requires_confirmed_counts() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    f.env.insert(
+        "CITO_DAEMON_PORT".into(),
+        listener.local_addr().unwrap().port().to_string(),
+    );
+    fs::create_dir_all(f.state.join("claude/aliases")).unwrap();
+    fs::write(f.state.join("claude/aliases/session-a"), "claude-42\n").unwrap();
+    for (sid, batch, text) in [
+        ("claude-42", "alias-batch", "alias wake"),
+        ("session-a", "sid-batch", "session wake"),
+    ] {
+        f.plugin(
+            CLAUDE,
+            json!({"op":"wake","session_id":sid,"batch_id":batch,"text":text,"wake":false,"signals":[{"signal_id":"first"},{"signal_id":"second"}]}),
+        );
+    }
+    let parent = spawn_hook_parent(&f, &[]);
+    for confirmed in [false, true] {
+        let result = submit_ack_hook(&f, parent);
+        for (sid, batch) in [("claude-42", "alias-batch"), ("session-a", "sid-batch")] {
+            wait_for_connection(&listener);
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':') {
+                    if key.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse::<u64>().unwrap();
+                    }
+                }
+            }
+            let request: Value = serde_json::from_reader(reader.by_ref().take(length)).unwrap();
+            assert_eq!(request["params"]["_meta"]["claudeSessionId"], sid);
+            assert_eq!(request["params"]["arguments"]["ack_ids"], json!([batch]));
+            let response = json!({"jsonrpc":"2.0","id":1,"result":{"isError":false,"content":[{"type":"text","text":json!({"ok":true,"acknowledged_count":if confirmed{2}else{1}}).to_string()}]}}).to_string();
+            write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
+        }
+        wait(|| result.exists());
+        assert_eq!(read_json(result)["err"], "");
+        for sid in ["claude-42", "session-a"] {
+            let path = f.state.join(format!("claude/wakes/{sid}.jsonl"));
+            assert_eq!(path.exists(), !confirmed);
+            if !confirmed {
+                assert!(fs::read_to_string(path)
+                    .unwrap()
+                    .contains("\"output_delivered\":true"));
+            }
+        }
+    }
+}
+#[test]
+fn claude_hook_ack_prefers_environment_daemon_port_over_config() {
+    use std::{io::Read, net::TcpListener, time::Duration};
+
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let environment = TcpListener::bind("127.0.0.1:0").unwrap();
+    let configured = TcpListener::bind("127.0.0.1:0").unwrap();
+    environment.set_nonblocking(true).unwrap();
+    configured.set_nonblocking(true).unwrap();
+    f.env.insert(
+        "CITO_DAEMON_PORT".into(),
+        format!(" {} ", environment.local_addr().unwrap().port()),
+    );
+    fs::write(
+        &f.config,
+        json!({"daemonPort":configured.local_addr().unwrap().port()}).to_string(),
+    )
+    .unwrap();
+    f.plugin(CLAUDE, json!({"op":"wake","session_id":"session-a","batch_id":"ack-port","text":"pending","wake":false}));
+    let parent = spawn_hook_parent(&f, &[]);
+    let result = submit_ack_hook(&f, parent);
+    let mut connection = None;
+    wait(|| match environment.accept() {
+        Ok((stream, _)) => {
+            connection = Some(stream);
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            assert!(
+                !result.exists(),
+                "hook exited without acknowledging to CITO_DAEMON_PORT: {:?}",
+                fs::read_to_string(&result)
+            );
+            false
+        }
+        Err(e) => panic!("environment listener: {e}"),
+    });
+    let stream = connection.unwrap();
+    // Darwin inherits O_NONBLOCK from the listener; accept can precede the HTTP bytes.
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "POST /mcp HTTP/1.1\r\n");
+    let mut length = None;
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = Some(value.trim().parse::<u64>().unwrap());
+            }
+        }
+    }
+    let ack: Value = serde_json::from_reader(reader.by_ref().take(length.unwrap())).unwrap();
+    assert_eq!(
+        ack,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_inbox","arguments":{"ack_all":false,"ack_ids":["ack-port"]},"_meta":{"claudeSessionId":"session-a","cwd":"/repo"}}})
+    );
+    reader
+        .get_mut()
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        .unwrap();
+    wait(|| result.exists());
+    let hook = read_json(result);
+    assert_eq!(
+        serde_json::from_str::<Value>(hook["out"].as_str().unwrap()).unwrap(),
+        json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"pending"}})
+    );
+    assert_eq!(hook["err"], "");
+    assert!(matches!(configured.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+}
+#[test]
+fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let endpoint_script = f.dir.join("claude.mjs");
+    fs::write(
+        &endpoint_script,
+        "console.log('ready'); setInterval(()=>{},1000)",
+    )
+    .unwrap();
+    let endpoint_process = spawn_interactive(&f, "node", &[endpoint_script.to_str().unwrap()], &[]);
+    wait(|| f.output(endpoint_process, false).contains("ready"));
+    let endpoint = f.pid(endpoint_process);
+    let path = f.state.join(format!("sockets/claude-pid-{endpoint}.sock"));
+    let invalid = f.spawn(CLAUDE, &[], &[]);
+    f.send(invalid,json!({"op":"stdio_sidecar","state_dir":f.state,"endpoint_pid":endpoint,"explicit_session_id":"bad/id","cwd":"/repo"}));
+    wait(|| f.exited(invalid));
+    assert!(f
+        .output(invalid, true)
+        .contains("Invalid session identifier"));
+    assert!(!path.exists());
+    let p = f.spawn(CLAUDE, &[], &[]);
+    let mut env = f.env.clone();
+    env.insert("CLAUDE_SESSION_ID".into(), "session-a".into());
+    f.send(p,json!({"op":"stdio_sidecar","state_dir":f.state,"env":env,"endpoint_pid":endpoint,"cwd":"/repo"}));
+    wait(|| f.frames_for(p, "ready").next().is_some());
+    assert_eq!(
+        f.frames(p)[0]["capabilities_patch"]["experimental"]["claude/channel"],
+        json!({})
+    );
+    let mut partial = UnixStream::connect(&path).unwrap();
+    partial.write_all(b"{\"op\":").unwrap();
+    assert_eq!(
+        cito_native::support::socket_call(&path, &json!({"op":"identify"})).unwrap()["session_id"],
+        "session-a",
+        "An incomplete peer frame must not delay identify past its deadline"
+    );
+    drop(partial);
+
+    let mut fragmented = UnixStream::connect(&path).unwrap();
+    fragmented
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    fragmented
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    fragmented.write_all(&[b' '; 8192]).unwrap();
+    fragmented
+        .write_all(b"{\"op\":\"ping\",\"id\":1}\n")
+        .unwrap();
+    fragmented.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut response = String::new();
+    BufReader::new(fragmented).read_line(&mut response).unwrap();
+    assert!(response.ends_with('\n'));
+    assert_eq!(
+        serde_json::from_str::<Value>(&response).unwrap(),
+        json!({"ok":true,"id":1})
+    );
+
+    socket(
+        &path,
+        json!({"op":"status","session_id":"session-a","badge":"badge"}),
+    );
+    let frame = json!({"op":"deliver","session_id":"session-a","batch_id":"batch","content":"literal <card>","wake":true,"signals":[{"signal_id":"a"},{"signal_id":"b"}]});
+    assert_eq!(socket(&path, frame.clone())["deduplicated"], false);
+    assert_eq!(socket(&path, frame)["deduplicated"], true);
+    let queued: Value = serde_json::from_str(
+        fs::read_to_string(f.state.join("claude/wakes/session-a.jsonl"))
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(queued["expected_ack_count"], 2);
+    let wake=f.plugin(CLAUDE,json!({"op":"wake","endpoint_pid":endpoint,"session_id":"session-a","batch_id":"host-batch","text":"Host batch","signals":[{"signal_id":"c"},{"signal_id":"d"},{"signal_id":"e"}]}));
+    assert_eq!(wake["outcome"], "delivered_unconfirmed", "{wake}");
+    let queued: Value = serde_json::from_str(
+        fs::read_to_string(f.state.join("claude/wakes/session-a.jsonl"))
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(queued["expected_ack_count"], 3);
+    assert_eq!(
+        socket(
+            &path,
+            json!({"op":"deliver","session_id":"other","batch_id":"batch","content":"stale","wake":true})
+        )["error"],
+        "SESSION_MISMATCH"
+    );
+    assert_eq!(
+        fs::read_to_string(f.state.join("claude/wakes/session-a.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    // Escapes put the serialized frame over 1 MiB, though the content alone fits.
+    let content = "a".repeat(1_048_300) + &"\"".repeat(200);
+    let deliver = |batch, text: &str| {
+        socket(
+            &path,
+            json!({"op":"deliver","session_id":"session-a","batch_id":batch,"content":text}),
+        )
+    };
+    assert_eq!(deliver("large", &content)["delivered"], true);
+    assert_eq!(deliver("sentinel", "after large wake")["delivered"], true);
+    wait(|| {
+        f.frames(p)
+            .iter()
+            .any(|v| v["params"]["meta"]["batch_id"] == "sentinel")
+    });
+    assert!(f
+        .output(p, false)
+        .lines()
+        .all(|line| line.len() < 1_048_576));
+    assert!(
+        fs::read_to_string(f.state.join("claude/wakes/session-a.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|v| v["batch_id"] == "large" && v["content"] == content)
+    );
+    // Cleanup cannot remove a badge generation published by a different writer.
+    let badge = f.state.join("claude/badges/session-a");
+    fs::write(badge.with_extension("replacement"), "new badge").unwrap();
+    fs::rename(badge.with_extension("replacement"), &badge).unwrap();
+    f.eof(p);
+    wait(|| f.exited(p));
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(&badge).unwrap(), "new badge");
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let p = f.spawn(CLAUDE, &[], &[]);
+        let mut env = f.env.clone();
+        env.insert("CLAUDE_SESSION_ID".into(), "signal-session".into());
+        f.send(p,json!({"op":"stdio_sidecar","state_dir":f.state,"env":env,"endpoint_pid":endpoint,"cwd":"/repo"}));
+        wait(|| f.frames_for(p, "ready").next().is_some());
+        socket(
+            &path,
+            json!({"op":"status","session_id":"signal-session","badge":"owned"}),
+        );
+        let owned = f.state.join("claude/badges/signal-session");
+        assert!(owned.exists());
+        let started = std::time::Instant::now();
+        f.signal(p, signal);
+        wait(|| f.exited(p));
+        assert!(started.elapsed() < std::time::Duration::from_millis(250));
+        assert!(!path.exists());
+        assert!(!owned.exists());
+        assert_eq!(fs::read_to_string(&badge).unwrap(), "new badge");
+    }
+}
+
+#[test]
+fn claude_channel_requires_initialized_and_framing_failure_leaves_mcp_alive() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let driver = f.dir.join("sidecar");
+    script(
+        &driver,
+        r#"#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+root = pathlib.Path(os.environ['TMPDIR'])
+assert json.loads(input())['op'] == 'stdio_sidecar'
+def emit(frame):
+    print(json.dumps(frame), flush=True)
+def notice(method, label):
+    emit({'jsonrpc': '2.0', 'method': method, 'params': {'label': label}})
+emit({'op': 'ready', 'capabilities_patch': {'experimental': {'claude/channel': {}}}})
+notice('notifications/claude/channel', 'before')
+notice('notifications/message', 'barrier')
+end = time.monotonic() + 10
+while not (root / 'send-after').exists() and time.monotonic() < end:
+    time.sleep(0.01)
+notice('notifications/claude/channel', 'after')
+sys.stdout.buffer.write(b'\xff\n')
+sys.stdout.buffer.flush()
+if sys.stdin.read() == '':
+    (root / 'sidecar-settled').touch()
+"#,
+    );
+    install_provider_command(&f, "claude", json!([driver]));
+    let mcp = f.spawn(NATIVE, &["mcp-stdio"], &[("CITO_CLAUDE_CHANNEL", "1")]);
+    let request = |id, method| {
+        f.send(
+            mcp,
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}}),
+        )
+    };
+    request(1, "initialize");
+    wait(|| {
+        f.frames(mcp)
+            .iter()
+            .any(|v| v["params"]["label"] == "barrier")
+    });
+    assert!(f
+        .frames(mcp)
+        .iter()
+        .all(|v| v["params"]["label"] != "before"));
+    wait(|| {
+        f.frames(mcp).iter().any(|v| {
+            v["id"] == 1
+                && v["result"]["capabilities"]["experimental"]["claude/channel"].is_object()
+        })
+    });
+    f.send(
+        mcp,
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    );
+    request(2, "tools/list");
+    wait(|| {
+        f.frames(mcp)
+            .iter()
+            .any(|v| v["id"] == 2 && v["result"]["tools"].is_array())
+    });
+    fs::write(f.dir.join("send-after"), []).unwrap();
+    wait(|| f.dir.join("sidecar-settled").exists());
+    assert!(f
+        .frames(mcp)
+        .iter()
+        .any(|v| v["params"]["label"] == "after"));
+    assert!(f.output(mcp, true).contains("sidecar framing"));
+    request(3, "tools/list");
+    wait(|| {
+        f.frames(mcp)
+            .iter()
+            .any(|v| v["id"] == 3 && v["result"]["tools"].is_array())
+    });
+    f.eof(mcp);
+    wait(|| f.exited(mcp));
+}
+
+#[test]
+fn staging_repairs_secondary_executables_without_content_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let plugin =
+        cito_native::plugins::parse_manifest_dir(&root().join("plugins/claude"), true).unwrap();
+    let stage = || cito_native::setup::ensure_single_plugin_staged(&f.state, &plugin).unwrap();
+    stage();
+    let helper = f.state.join("runtime/plugins/claude/bin/cito-claude-hook");
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!cito_native::setup::is_staged_plugin_intact(
+        &f.state, &plugin
+    ));
+    stage();
+    assert_ne!(
+        fs::metadata(helper).unwrap().permissions().mode() & 0o111,
+        0
+    );
+    assert!(cito_native::setup::is_staged_plugin_intact(
+        &f.state, &plugin
+    ));
+}
+
+#[test]
+fn empty_and_unbound_hooks_are_silent_and_malformed_input_preserves_queue() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    for input in ["", "{\"hook_event_name\":\"Stop\",\"cwd\":\"/repo\"}\n"] {
+        let (ok, out, err) = f.command(HOOK, &[], input);
+        assert!(ok);
+        assert_eq!(out, "{}\n");
+        assert_eq!(err, "");
+    }
+    f.plugin(CLAUDE, json!({"op":"wake","session_id":"session-a","batch_id":"preserve","text":"pending","wake":true}));
+    let queue = f.state.join("claude/wakes/session-a.jsonl");
+    let before = fs::read(&queue).unwrap();
+    let (ok, out, err) = f.command(HOOK, &[], "not-json\n");
+    assert!(ok);
+    assert_eq!(out, "{}\n");
+    assert!(err.starts_with("cito-claude-hook:"));
+    assert_eq!(fs::read(queue).unwrap(), before);
+}

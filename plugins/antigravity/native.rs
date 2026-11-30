@@ -4,9 +4,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const ID: &str = "antigravity";
 const ACTIVITY: &str = "activity/antigravity";
@@ -15,6 +15,7 @@ const LS: &str = "exa.language_server_pb.LanguageServerService";
 const CONVERSATIONS: &str = "product.v1.ConversationService";
 const RPC_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_FRAME: usize = 4 * 1024 * 1024;
+const MAX_HOOK_INPUT: u64 = 1024 * 1024;
 const GRANTS: [&str; 6] = [
     "mcp(cito_cito/cito_status)",
     "mcp(cito_cito/cito_listen)",
@@ -25,21 +26,51 @@ const GRANTS: [&str; 6] = [
 ];
 
 fn root(req: &Value) -> PathBuf {
-    config_home(req, "CITO_ANTIGRAVITY_HOME", "~/.gemini")
+    let root =
+        env_value(req, "CITO_ANTIGRAVITY_HOME").or_else(|| env_value(req, "ANTIGRAVITY_HOME"));
+    expand(req, root.as_deref().unwrap_or("~/.gemini"))
 }
 
 fn matches_process(cmd: &str) -> bool {
     agent_harness(cmd) == Some(ID)
 }
 
+fn headless(cmd: &str) -> bool {
+    process_arguments(cmd).skip(1).any(|arg| {
+        matches!(
+            arg.split_once('=').map_or(arg, |(flag, _)| flag),
+            "-p" | "--print" | "--prompt"
+        )
+    })
+}
+
 fn own_process(p: u32) -> bool {
-    alive(p) && process_command(p).is_ok_and(|cmd| matches_process(&cmd))
+    alive(p) && process_command(p).is_ok_and(|cmd| matches_process(&cmd) && !headless(&cmd))
+}
+
+#[derive(PartialEq, Eq)]
+struct DesktopRecord {
+    path: PathBuf,
+    mtime: SystemTime,
+    file_id: (u64, u64),
+}
+
+impl DesktopRecord {
+    fn unchanged(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
+            metadata.is_file()
+                && (metadata.dev(), metadata.ino()) == self.file_id
+                && metadata.modified().ok() == Some(self.mtime)
+        })
+    }
 }
 
 struct Hub {
     pid: u32,
+    started_at: String,
     port: u16,
     token: String,
+    desktop: Option<DesktopRecord>,
     agent: ureq::Agent,
 }
 
@@ -51,6 +82,12 @@ enum RpcFailure {
 }
 
 impl Hub {
+    fn is_live(&self) -> bool {
+        own_process(self.pid)
+            && process_start(self.pid).as_ref() == Some(&self.started_at)
+            && self.desktop.as_ref().is_none_or(DesktopRecord::unchanged)
+    }
+
     fn request(
         &self,
         service: &str,
@@ -76,6 +113,9 @@ impl Hub {
         method: &str,
         body: Value,
     ) -> std::result::Result<Value, RpcFailure> {
+        if !self.is_live() {
+            return Err(RpcFailure::Rejected);
+        }
         let send = method == "SendAgentMessage";
         let timeout = if send {
             Duration::from_secs(10)
@@ -135,6 +175,9 @@ impl Hub {
     }
 
     fn user_config(&self) -> Result<Value> {
+        if !self.is_live() {
+            return Err("Antigravity endpoint is no longer live".into());
+        }
         let response = self
             .request(
                 LS,
@@ -205,54 +248,171 @@ fn read_rpc_body(response: ureq::Response) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn find_hub(req: &Value) -> Option<Hub> {
-    let entries = fs::read_dir(root(req).join("antigravity/daemon")).ok()?;
-    // The shared enumerator applies both same-user and launcher scope fences.
-    let scoped = user_processes().ok()?;
-    entries
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            if !name.starts_with("hub_")
-                || !name.ends_with(".json")
-                || !entry.file_type().ok()?.is_file()
-            {
-                return None;
-            }
-            let metadata = entry.metadata().ok()?;
-            if metadata.len() > MAX_FRAME as u64 {
-                return None;
-            }
-            let record = read_json(&path).ok()?;
-            let pid = u32::try_from(record["pid"].as_u64()?).ok()?;
-            let port = u16::try_from(record["httpPort"].as_u64()?)
-                .ok()
-                .filter(|&p| p != 0)?;
-            let token = str_at(&record, "csrfToken")?.to_owned();
-            if !token.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
-                || !scoped.contains(&pid)
-                || !own_process(pid)
-            {
-                return None;
-            }
-            Some((metadata.modified().ok()?, path, pid, port, token))
-        })
-        .max_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)))
-        .map(|(_, _, pid, port, token)| Hub {
-            pid,
-            port,
-            token,
-            agent: ureq::AgentBuilder::new()
-                .max_idle_connections(0)
-                .redirects(0)
-                .try_proxy_from_env(false)
-                .build(),
-        })
+fn endpoint_dir(req: &Value) -> PathBuf {
+    state(req).join(ACTIVITY).join("endpoints")
 }
 
-fn antigravity_running(hub: Option<&Hub>) -> Result<bool> {
-    Ok(hub.is_some_and(|h| own_process(h.pid)) || user_processes()?.into_iter().any(own_process))
+fn valid_token(token: &str) -> bool {
+    !token.trim().is_empty() && token.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
+}
+
+fn endpoint_record(path: &Path) -> Option<(fs::Metadata, Value)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_FRAME as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FRAME as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_FRAME {
+        return None;
+    }
+    Some((metadata, serde_json::from_slice(&bytes).ok()?))
+}
+
+#[cfg(target_os = "macos")]
+fn process_start_time(started_at: &str) -> Option<SystemTime> {
+    let (seconds, micros) = started_at.split_once(':')?;
+    let micros = micros.parse::<u32>().ok().filter(|n| *n < 1_000_000)?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds.parse().ok()?, micros * 1_000))
+}
+
+fn stale_endpoint(pid: u32, started_at: &str) -> bool {
+    !alive(pid) || process_start(pid).is_some_and(|current| current != started_at)
+}
+
+fn find_endpoints(req: &Value) -> Vec<Hub> {
+    // The shared enumerator applies both same-user and launcher scope fences.
+    let Ok(scoped) = user_processes() else {
+        return vec![];
+    };
+    let agent = ureq::AgentBuilder::new()
+        .max_idle_connections(0)
+        .redirects(0)
+        .try_proxy_from_env(false)
+        .build();
+    let sources = [
+        (root(req).join("antigravity/daemon"), true),
+        (endpoint_dir(req), false),
+    ];
+    let mut records = BTreeMap::<_, (SystemTime, PathBuf, Hub)>::new();
+    for (dir, desktop) in sources {
+        if !desktop && dir.is_symlink() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let candidates = entries.flatten().filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if !name.ends_with(".json") || (desktop && !name.starts_with("hub_")) {
+                return None;
+            }
+            let (metadata, record) = endpoint_record(&path)?;
+            let mtime = metadata.modified().ok()?;
+            let pid = u32::try_from(record["pid"].as_u64()?)
+                .ok()
+                .filter(|p| *p > 0 && *p <= i32::MAX as u32)?;
+            if !desktop {
+                let started_at = raw_str_at(&record, "started_at")?;
+                if name != format!("{pid}.json") {
+                    return None;
+                }
+                if stale_endpoint(pid, started_at) {
+                    // Serialize with the hook and re-read before unlinking.
+                    if let Ok(_lock) = FileLock::acquire(&dir.join(".lock")) {
+                        if endpoint_record(&path).is_some_and(|(_, current)| {
+                            current["pid"].as_u64() == Some(u64::from(pid))
+                                && raw_str_at(&current, "started_at")
+                                    .is_some_and(|start| stale_endpoint(pid, start))
+                        }) {
+                            let _ = fs::remove_file(&path);
+                        }
+                    }
+                    return None;
+                }
+            }
+            if !scoped.contains(&pid) || !own_process(pid) {
+                return None;
+            }
+            let started_at = process_start(pid)?;
+            if desktop {
+                if record
+                    .get("started_at")
+                    .is_some_and(|value| value.as_str() != Some(started_at.as_str()))
+                {
+                    return None;
+                }
+                #[cfg(target_os = "macos")]
+                if mtime < process_start_time(&started_at)? {
+                    return None;
+                }
+            } else if record["started_at"].as_str() != Some(started_at.as_str()) {
+                return None;
+            }
+            let port = u16::try_from(record[if desktop { "httpPort" } else { "port" }].as_u64()?)
+                .ok()
+                .filter(|p| *p != 0)?;
+            let token = raw_str_at(&record, if desktop { "csrfToken" } else { "token" })
+                .filter(|s| valid_token(s))?;
+            let desktop = desktop.then(|| DesktopRecord {
+                path: path.clone(),
+                mtime,
+                file_id: (metadata.dev(), metadata.ino()),
+            });
+            Some((
+                mtime,
+                path,
+                Hub {
+                    pid,
+                    started_at,
+                    port,
+                    token: token.to_owned(),
+                    desktop,
+                    agent: agent.clone(),
+                },
+            ))
+        });
+        for (mtime, path, mut hub) in candidates {
+            match records.entry((hub.pid, hub.port)) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert((mtime, path, hub));
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let current = slot.get_mut();
+                    // Keep the freshest credentials, retaining Desktop provenance
+                    // only if both records belong to the same process incarnation.
+                    let same_incarnation = hub.started_at == current.2.started_at;
+                    if (&mtime, &path) > (&current.0, &current.1) {
+                        if same_incarnation && hub.desktop.is_none() {
+                            hub.desktop = current.2.desktop.take();
+                        }
+                        *current = (mtime, path, hub);
+                    } else if same_incarnation && current.2.desktop.is_none() {
+                        current.2.desktop = hub.desktop;
+                    }
+                }
+            }
+        }
+    }
+    let mut records: Vec<_> = records.into_values().collect();
+    // Retain Desktop precedence; within each surface prefer fresher records.
+    records.sort_by(|a, b| {
+        (b.2.desktop.is_some(), &b.0, &b.1).cmp(&(a.2.desktop.is_some(), &a.0, &a.1))
+    });
+    records.into_iter().map(|(_, _, hub)| hub).collect()
+}
+
+fn antigravity_running(endpoints: &[Hub]) -> Result<bool> {
+    Ok(endpoints.iter().any(Hub::is_live) || user_processes()?.into_iter().any(own_process))
 }
 
 fn language_server_running() -> Result<bool> {
@@ -260,6 +420,7 @@ fn language_server_running() -> Result<bool> {
         alive(p)
             && process_command(p).is_ok_and(|cmd| {
                 matches_process(&cmd)
+                    && !headless(&cmd)
                     && process_entrypoint(&cmd).is_some_and(|(program, script)| {
                         Path::new(script.unwrap_or(program))
                             .file_name()
@@ -362,7 +523,7 @@ fn publish_setup(
     Ok(action(path, status, "Antigravity integration settings"))
 }
 
-fn plugin_symlink(paths: [&Path; 3]) -> Result<Option<&Path>> {
+fn plugin_symlink(paths: [&Path; 4]) -> Result<Option<&Path>> {
     for path in paths {
         match fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_symlink() => return Ok(Some(path)),
@@ -378,7 +539,34 @@ fn owns_mcp_entry(entry: &Value, command: &str) -> bool {
     raw_str_at(entry, "command").is_some_and(|cmd| cmd == command || is_cito_mcp_command(cmd, true))
 }
 
-fn inspect_setup(req: &Value, hub: Option<&Hub>) -> Result<Value> {
+fn desired_hooks(req: &Value) -> Result<Value> {
+    let bin = raw_str_at(req, "plugin_dir")
+        .map(|s| expand(req, s))
+        .unwrap_or_else(|| state(req).join("runtime/plugins/antigravity"))
+        .join("bin/cito-plugin-antigravity");
+    let bin = bin.to_str().ok_or("Hook path must be valid UTF-8")?;
+    let hook = json!({"type":"command","command":format!("'{}' --hook", bin.replace('\'', "'\\''")),"timeout":5});
+    Ok(json!({"cito":{"SessionStart":[hook],"PreInvocation":[hook]}}))
+}
+
+fn setup_config<'a>(endpoints: &'a [Hub], path: &Path) -> Result<(Option<&'a Hub>, Value)> {
+    let mut desktop_error = None;
+    for hub in endpoints {
+        match hub.user_config() {
+            Ok(config) if hub.is_live() => return Ok((Some(hub), config)),
+            Err(error) if hub.desktop.is_some() && hub.is_live() => {
+                desktop_error.get_or_insert(error);
+            }
+            _ => {}
+        }
+    }
+    if let Some(error) = desktop_error {
+        return Err(error);
+    }
+    Ok((None, read_json(path)?))
+}
+
+fn inspect_setup(req: &Value, endpoints: &[Hub]) -> Result<Value> {
     let root = root(req);
     let config_dir = root.join("config");
     let dir = config_dir.join("plugins/cito");
@@ -389,56 +577,40 @@ fn inspect_setup(req: &Value, hub: Option<&Hub>) -> Result<Value> {
     let command = mcp_command
         .to_str()
         .ok_or("MCP command must be valid UTF-8")?;
-    let live_config = match hub {
-        Some(hub) => Some(hub.user_config()?),
-        None if language_server_running()? => {
-            return Err(
-                "Antigravity language server is running without a usable Hub record".into(),
-            );
-        }
-        None => None,
-    };
-    let paths = [&manifest_path, &mcp_path, &config_path];
-    if plugin_symlink([&dir, &manifest_path, &mcp_path])?.is_some() {
+    let hooks_path = dir.join("hooks.json");
+    let paths = [&manifest_path, &mcp_path, &hooks_path, &config_path];
+    if plugin_symlink([&dir, &manifest_path, &mcp_path, &hooks_path])?.is_some() {
         return Ok(json!({"ok":true,"installed":true,"configured":false,"paths":paths}));
     }
     let manifest = read_json(&manifest_path)?;
     let mcp = read_json(&mcp_path)?;
-    let config = match live_config {
-        Some(config) => config,
-        None => read_json(&config_path)?,
-    };
+    let hooks = read_json(&hooks_path)?;
+    let (_, config) = setup_config(endpoints, &config_path)?;
     let configured = manifest["name"] == "cito"
         && owns_mcp_entry(&mcp["mcpServers"]["cito"], command)
+        && hooks == desired_hooks(req)?
         && config["plugins"]["cito"]["enabled"] != false
         && denied(&config).is_none()
         && grants(&config, "allow")
             .is_some_and(|allow| GRANTS.iter().all(|g| allow.iter().any(|v| v == g)));
     let installed = configured
         || root.join("antigravity").exists()
+        || root.join("antigravity-cli").exists()
+        || home(req).join(".gemini/antigravity-cli").exists()
         || Path::new("/Applications/Antigravity.app").exists()
-        || env_value(req, "PATH")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|p| !p.is_empty())
-            .any(|p| {
-                Path::new(p)
-                    .join("agy")
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            });
+        || resolve_cli_binary(req, "CITO_ANTIGRAVITY_BIN", "agy", &[]).is_some();
     Ok(json!({"ok":true,"installed":installed,"configured":configured,"paths":paths}))
 }
 
 fn setup(req: &Value) -> Result<Value> {
     if req["op"] == "setup_inspect" {
-        let hub = find_hub(req);
-        return inspect_setup(req, hub.as_ref());
+        return inspect_setup(req, &find_endpoints(req));
     }
     let config_dir = root(req).join("config");
     let dir = config_dir.join("plugins/cito");
     let manifest_path = dir.join("plugin.json");
     let mcp_path = dir.join("mcp_config.json");
+    let hooks_path = dir.join("hooks.json");
     let config_path = config_dir.join("config.json");
     let mcp_command = state(req).join("bin/cito-mcp");
     let command = mcp_command
@@ -447,7 +619,7 @@ fn setup(req: &Value) -> Result<Value> {
     let remove = req["op"] == "setup_remove";
     let force = !remove && req["force"] == true;
     let dry_run = req["dry_run"] == true;
-    if let Some(path) = plugin_symlink([&dir, &manifest_path, &mcp_path])? {
+    if let Some(path) = plugin_symlink([&dir, &manifest_path, &mcp_path, &hooks_path])? {
         return Ok(conflict(
             path,
             "Antigravity Cito plugin path is a symbolic link",
@@ -475,16 +647,14 @@ fn setup(req: &Value) -> Result<Value> {
         object_field(&mut desired_mcp, "mcpServers")?
             .insert("cito".into(), json!({"command":command,"args":[]}));
     }
-    let read_config = |hub: Option<&Hub>| {
-        match hub {
-        Some(hub) => hub.user_config(),
-        None if language_server_running()? => Err("Antigravity language server is running without a usable Hub record; configuration was not written".into()),
-        None => read_json(&config_path),
-    }
+    let hooks = if remove {
+        None
+    } else {
+        Some((read_json(&hooks_path)?, desired_hooks(req)?))
     };
-    let mut hub = find_hub(req);
+    let mut endpoints = find_endpoints(req);
     // Inspect before taking the offline lock: a conflict and a preview must not create files.
-    let mut old = read_config(hub.as_ref())?;
+    let (mut hub, mut old) = setup_config(&endpoints, &config_path)?;
     let change = |old: &Value| -> Result<std::result::Result<Value, Value>> {
         if let Some(grant) = denied(old).filter(|_| !remove) {
             return Ok(Err(conflict(
@@ -500,10 +670,10 @@ fn setup(req: &Value) -> Result<Value> {
         Ok(next) => next,
         Err(conflict) => return Ok(conflict),
     };
-    let _lock = if !dry_run && hub.is_none() {
+    let lock = if !dry_run && hub.is_none() {
         let lock = FileLock::acquire(&config_dir.join("config.json.lock"))?;
-        hub = find_hub(req);
-        old = read_config(hub.as_ref())?;
+        endpoints = find_endpoints(req);
+        (hub, old) = setup_config(&endpoints, &config_path)?;
         next = match change(&old)? {
             Ok(next) => next,
             Err(conflict) => return Ok(conflict),
@@ -541,7 +711,7 @@ fn setup(req: &Value) -> Result<Value> {
             "Antigravity Cito plugin",
         ));
         remove_setup_runtime(req, ACTIVITY, None)?;
-    } else {
+    } else if let Some((hooks, desired)) = hooks {
         actions.push(publish_setup(
             &manifest_path,
             &manifest,
@@ -550,10 +720,13 @@ fn setup(req: &Value) -> Result<Value> {
             None,
         )?);
         actions.push(publish_setup(&mcp_path, &mcp, &desired_mcp, dry_run, None)?);
+        actions.push(publish_setup(&hooks_path, &hooks, &desired, dry_run, None)?);
     }
-    if let Some(hub) = hub.filter(|_| !dry_run) {
-        hub.unary(LS, "RefreshMcpServers", json!({}))
-            .map_err(|_| "Antigravity configuration committed, but MCP refresh failed")?;
+    drop(lock);
+    if !dry_run {
+        for hub in &endpoints {
+            let _ = hub.unary(LS, "RefreshMcpServers", json!({}));
+        }
     }
     Ok(json!({"ok":true,"actions":actions}))
 }
@@ -564,19 +737,47 @@ const SUMMARY_QUERY: &str = "SELECT s.conversation_id, s.title, s.preview, s.ste
     (SELECT f.archived FROM conversations_fts f WHERE f.conversation_id = s.conversation_id \
     AND f.chunk_index = -1 LIMIT 1) AS archived FROM conversation_summaries s";
 
-fn summaries(req: &Value, sid: Option<&str>) -> Result<Vec<Value>> {
-    let path = root(req).join("antigravity/conversation_summaries.db");
-    if !path.try_exists().map_err(|e| e.to_string())? {
-        return Ok(vec![]);
+fn summaries(req: &Value, sid: Option<&str>) -> (BTreeMap<String, Value>, Option<String>) {
+    let root = root(req);
+    let mut merged = BTreeMap::new();
+    let mut error = None;
+    for surface in ["antigravity", "antigravity-cli"] {
+        let path = root.join(surface).join("conversation_summaries.db");
+        let rows = (|| -> Result<_> {
+            if !path.try_exists().map_err(|e| e.to_string())? {
+                return Ok(vec![]);
+            }
+            let db = ReadOnlySqlite::open(&path, Duration::from_millis(500))?;
+            match sid {
+                Some(sid) => db.rows_params(
+                    &format!("{SUMMARY_QUERY} WHERE s.conversation_id = ?"),
+                    &[sid],
+                ),
+                None => db.rows(SUMMARY_QUERY),
+            }
+        })();
+        match rows {
+            Ok(rows) => {
+                for row in rows {
+                    if let Some(id) =
+                        raw_str_at(&row, "conversation_id").and_then(|s| validate_session(s).ok())
+                    {
+                        let target: &mut Value = merged.entry(id).or_default();
+                        if target.is_null()
+                            || timestamp(&row["last_modified_time"])
+                                > timestamp(&target["last_modified_time"])
+                        {
+                            *target = row;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                error.get_or_insert(e);
+            }
+        }
     }
-    let db = ReadOnlySqlite::open(&path, Duration::from_millis(500))?;
-    match sid {
-        Some(sid) => db.rows_params(
-            &format!("{SUMMARY_QUERY} WHERE s.conversation_id = ?"),
-            &[sid],
-        ),
-        None => db.rows(SUMMARY_QUERY),
-    }
+    (merged, error)
 }
 
 fn rpc_id(row: &Value) -> Option<&str> {
@@ -627,6 +828,13 @@ fn timestamp(raw: &Value) -> Option<u64> {
     })
 }
 
+fn rpc_modified(row: &Value) -> Option<u64> {
+    [&row["updateTime"], &row["metadata"]["updateTime"]]
+        .into_iter()
+        .filter_map(timestamp)
+        .max()
+}
+
 #[derive(Default)]
 struct Conversation {
     rpc: Value,
@@ -661,15 +869,9 @@ impl Conversation {
     }
 
     fn at_ms(&self) -> u64 {
-        [
-            &self.rpc["updateTime"],
-            &self.rpc["metadata"]["updateTime"],
-            &self.db["last_modified_time"],
-        ]
-        .into_iter()
-        .filter_map(timestamp)
-        .max()
-        .unwrap_or(0)
+        rpc_modified(&self.rpc)
+            .max(timestamp(&self.db["last_modified_time"]))
+            .unwrap_or(0)
     }
 
     fn user_ms(&self) -> u64 {
@@ -722,106 +924,127 @@ impl Conversation {
 }
 
 #[derive(Default)]
-struct Lookup {
+struct Lookup<'a> {
     conversation: Conversation,
+    hub: Option<&'a Hub>,
     not_found: bool,
     transient: bool,
 }
 
-impl Lookup {
+impl Lookup<'_> {
     fn closed(&self) -> bool {
         self.not_found || self.conversation.closed()
     }
 }
 
-fn lookup(req: &Value, hub: Option<&Hub>, sid: &str) -> Lookup {
-    let mut result = Lookup::default();
-    match summaries(req, Some(sid)) {
-        Ok(mut rows) => result.conversation.db = rows.pop().unwrap_or_default(),
-        Err(_) => result.transient = true,
+fn lookup<'a>(req: &Value, endpoints: &'a [Hub], sid: &str) -> Lookup<'a> {
+    let (mut rows, error) = summaries(req, Some(sid));
+    let mut result = Lookup {
+        conversation: Conversation {
+            db: rows.remove(sid).unwrap_or_default(),
+            rpc: Value::Null,
+        },
+        transient: error.is_some(),
+        ..Lookup::default()
+    };
+    if result.conversation.closed() {
+        return result;
     }
-    if !result.conversation.closed() {
-        match hub {
-            Some(hub) => match hub.get(sid) {
-                Ok(row) if own_process(hub.pid) => result.conversation.rpc = row,
-                Err(RpcFailure::NotFound)
-                    if own_process(hub.pid)
-                        && find_hub(req).is_some_and(|current| {
-                            (current.pid, current.port, &current.token)
-                                == (hub.pid, hub.port, &hub.token)
-                        }) =>
-                {
-                    result.not_found = true;
-                }
-                _ => result.transient = true,
-            },
-            None if !result.conversation.eligible()
-                && language_server_running().unwrap_or(true) =>
-            {
-                result.transient = true;
+    if endpoints.is_empty() {
+        result.transient |=
+            !result.conversation.eligible() && language_server_running().unwrap_or(true);
+        return result;
+    }
+
+    let mut all_missing = true;
+    for hub in endpoints {
+        match hub.get(sid) {
+            Ok(row) if hub.is_live() => {
+                result.conversation.rpc = row;
+                result.hub = Some(hub);
+                return result;
             }
-            None => {}
+            Err(RpcFailure::NotFound) if hub.is_live() => {}
+            _ => all_missing = false,
         }
     }
+    if all_missing {
+        // A replaced or newly registered endpoint has not answered this lookup.
+        let current = find_endpoints(req);
+        result.not_found = endpoints.len() == current.len()
+            && endpoints.iter().all(|hub| {
+                current.iter().any(|now| {
+                    now.pid == hub.pid
+                        && now.port == hub.port
+                        && now.started_at == hub.started_at
+                        && now.token == hub.token
+                        && now.desktop == hub.desktop
+                        && now.is_live()
+                })
+            });
+    }
+    result.transient |= !result.not_found;
     result
 }
 
 fn discover(
     req: &Value,
-    hub: Option<&Hub>,
+    endpoints: &[Hub],
     require_complete: bool,
 ) -> Result<BTreeMap<String, Conversation>> {
-    let mut entries = BTreeMap::<String, Conversation>::new();
-    if require_complete && hub.is_none() && language_server_running()? {
+    if require_complete && endpoints.is_empty() && language_server_running()? {
         return Err("Antigravity conversation listing is unavailable".into());
     }
-    if !antigravity_running(hub)? {
-        return Ok(entries);
+    if !antigravity_running(endpoints)? {
+        return Ok(BTreeMap::new());
     }
-    let rpc = hub.map(|hub| {
-        hub.unary(
+    let (db, db_error) = summaries(req, None);
+    let mut entries: BTreeMap<_, _> = db
+        .into_iter()
+        .map(|(sid, db)| {
+            (
+                sid,
+                Conversation {
+                    db,
+                    rpc: Value::Null,
+                },
+            )
+        })
+        .collect();
+    let mut rpc_ok = false;
+    for hub in endpoints {
+        let response = hub.unary(
             CONVERSATIONS,
             "ListConversations",
             json!({"pageSize":100,"includeArchived":false}),
-        )
-    });
-    let db = summaries(req, None);
-    match db {
-        Ok(rows) => {
-            for row in rows {
-                if let Some(sid) =
-                    raw_str_at(&row, "conversation_id").and_then(|s| validate_session(s).ok())
-                {
-                    entries.entry(sid).or_default().db = row;
-                }
-            }
-        }
-        Err(e) if require_complete || !matches!(rpc, Some(Ok(_))) => return Err(e),
-        Err(_) => {}
-    }
-    match rpc {
-        Some(Ok(mut response)) => {
-            if require_complete && str_at(&response, "nextPageToken").is_some() {
-                return Err("Antigravity conversation listing is incomplete".into());
-            }
-            match response.get_mut("conversations").map(Value::take) {
-                Some(Value::Array(rows)) => {
-                    for row in rows {
-                        if let Some(sid) = rpc_id(&row).and_then(|s| validate_session(s).ok()) {
-                            entries.entry(sid).or_default().rpc = row;
+        );
+        let issue = match response {
+            Ok(mut response) if hub.is_live() => {
+                let incomplete = str_at(&response, "nextPageToken").is_some();
+                match response["conversations"].take() {
+                    Value::Array(rows) => {
+                        rpc_ok = true;
+                        for row in rows {
+                            if let Some(sid) = rpc_id(&row).and_then(|s| validate_session(s).ok()) {
+                                let current = &mut entries.entry(sid).or_default().rpc;
+                                if current.is_null() || rpc_modified(&row) > rpc_modified(current) {
+                                    *current = row;
+                                }
+                            }
                         }
+                        incomplete.then_some("Antigravity conversation listing is incomplete")
                     }
+                    _ => Some("Antigravity conversation listing is invalid"),
                 }
-                _ if require_complete => {
-                    return Err("Antigravity conversation listing is invalid".into())
-                }
-                _ => {}
             }
+            _ => Some("Antigravity conversation listing is unavailable"),
+        };
+        if let Some(issue) = issue.filter(|_| require_complete) {
+            return Err(issue.into());
         }
-        Some(Err(_)) if require_complete => {
-            return Err("Antigravity conversation listing is unavailable".into())
-        }
-        _ => {}
+    }
+    if let Some(error) = db_error.filter(|_| require_complete || (!rpc_ok && entries.is_empty())) {
+        return Err(error);
     }
     entries.retain(|_, c| c.eligible());
     Ok(entries)
@@ -1012,7 +1235,15 @@ fn metadata_id(req: &Value) -> Result<Option<String>> {
 }
 
 fn resolve(req: &Value) -> Result<Value> {
-    let claims = (|| -> Result<_> { Ok((metadata_id(req)?, caller_supplied_pid(req)?)) })();
+    let claims = (|| -> Result<_> {
+        let explicit = match metadata_id(req)? {
+            Some(id) => Some(id),
+            None => raw_str_at(&req["env"], "ANTIGRAVITY_CONVERSATION_ID")
+                .map(validate_session)
+                .transpose()?,
+        };
+        Ok((explicit, caller_supplied_pid(req)?))
+    })();
     let (explicit, caller_pid) = match claims {
         Ok(claims) => claims,
         Err(e) => return Ok(error("INVALID_INPUT", e)),
@@ -1027,15 +1258,17 @@ fn resolve(req: &Value) -> Result<Value> {
         };
     }
     let transport = pid(req);
-    if transport
-        .and_then(|p| process_command(p).ok())
-        .is_some_and(|cmd| is_agent_harness(&cmd) && !matches_process(&cmd))
-    {
-        return binding("Transport belongs to another harness");
+    if let Some(cmd) = transport.and_then(|p| process_command(p).ok()) {
+        if is_agent_harness(&cmd) && !matches_process(&cmd) {
+            return binding("Transport belongs to another harness");
+        }
+        if matches_process(&cmd) && headless(&cmd) {
+            return binding("Transport is not an interactive Antigravity session");
+        }
     }
+    let endpoints = find_endpoints(req);
     let (sid, row) = if let Some(sid) = explicit {
-        let hub = find_hub(req);
-        let lookup = lookup(req, hub.as_ref(), &sid);
+        let lookup = lookup(req, &endpoints, &sid);
         if req["require_open"] != false {
             if lookup.closed() {
                 return Ok(error(
@@ -1046,7 +1279,7 @@ fn resolve(req: &Value) -> Result<Value> {
             if lookup.transient {
                 return binding("Antigravity conversation state is unavailable");
             }
-            if !lookup.conversation.eligible() || !antigravity_running(hub.as_ref())? {
+            if !lookup.conversation.eligible() || !antigravity_running(&endpoints)? {
                 return Ok(error(
                     "SESSION_NOT_OPEN",
                     "Antigravity conversation is not open",
@@ -1065,8 +1298,7 @@ fn resolve(req: &Value) -> Result<Value> {
         let Some(cwd) = raw_str_at(req, "cwd").and_then(|cwd| fs::canonicalize(cwd).ok()) else {
             return binding("Antigravity CLI workspace is unavailable");
         };
-        let hub = find_hub(req);
-        let Ok(rows) = discover(req, hub.as_ref(), true) else {
+        let Ok(rows) = discover(req, &endpoints, true) else {
             return binding("Antigravity conversation listing is unavailable");
         };
         let mut matching = rows
@@ -1074,7 +1306,7 @@ fn resolve(req: &Value) -> Result<Value> {
             .filter(|(_, row)| fs::canonicalize(row.cwd(req)).is_ok_and(|dir| dir == cwd));
         match (matching.next(), matching.next()) {
             (Some(found), None) => {
-                let current = lookup(req, hub.as_ref(), &found.0);
+                let current = lookup(req, &endpoints, &found.0);
                 if current.closed() || current.transient || !current.conversation.eligible() {
                     return binding("Antigravity workspace has no unique open conversation");
                 }
@@ -1092,28 +1324,34 @@ fn resolve(req: &Value) -> Result<Value> {
 
 fn probe(req: &Value) -> Result<Value> {
     let sid = session_id(req)?;
-    let hub = find_hub(req);
+    let endpoints = find_endpoints(req);
     let status = |status, reason| {
         Ok(json!({"ok":true,"status":status,"current_session_id":sid,"reason":reason}))
     };
-    match inspect_setup(req, hub.as_ref()) {
+    match inspect_setup(req, &endpoints) {
         Ok(value) if value["configured"] == true => {}
+        Ok(_) if !endpoints.iter().any(Hub::is_live) && language_server_running()? => {
+            return status(
+                "transient_error",
+                "Antigravity language server has no usable endpoint",
+            );
+        }
         Ok(_) => return status("closed_definitive", "Integration is disconnected"),
-        Err(reason) if antigravity_running(hub.as_ref())? => {
+        Err(reason) if antigravity_running(&endpoints)? => {
             return status("transient_error", &reason);
         }
-        Err(_) if hub.is_some() => {
+        Err(_) if !endpoints.is_empty() => {
             return status("closed_definitive", "Antigravity is no longer running");
         }
         Err(reason) => return Err(reason),
     }
-    if !antigravity_running(hub.as_ref())? {
+    if !antigravity_running(&endpoints)? {
         return status("closed_definitive", "Antigravity is no longer running");
     }
-    let current = lookup(req, hub.as_ref(), &sid);
+    let current = lookup(req, &endpoints, &sid);
     if current.closed() {
         status("closed_definitive", "Antigravity conversation is closed")
-    } else if !antigravity_running(hub.as_ref())? {
+    } else if !antigravity_running(&endpoints)? {
         status("closed_definitive", "Antigravity is no longer running")
     } else if current.transient {
         status(
@@ -1162,15 +1400,15 @@ fn wake(req: &Value) -> Result<Value> {
             json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"queue_confirmed":false,"reason":reason}),
         )
     };
-    let Some(hub) = find_hub(req) else {
+    let endpoints = find_endpoints(req);
+    if endpoints.is_empty() {
         return unavailable("Antigravity Hub is not running");
+    }
+    let current = lookup(req, &endpoints, &sid);
+    let Some(hub) = current.hub else {
+        return unavailable("Antigravity conversation is not open or its state is unavailable");
     };
-    let current = lookup(req, Some(&hub), &sid);
-    if current.closed()
-        || current.transient
-        || !current.conversation.eligible()
-        || !own_process(hub.pid)
-    {
+    if current.closed() || current.transient || !current.conversation.eligible() {
         return unavailable("Antigravity conversation is not open or its state is unavailable");
     }
     let cursor = path.with_extension("lock");
@@ -1241,8 +1479,8 @@ fn handle(req: &Value) -> Result<Value> {
         "wake" => wake(req),
         "update_badge" => Ok(json!({"ok":true})),
         "discover_sessions" => {
-            let hub = find_hub(req);
-            let rows = discover(req, hub.as_ref(), false)?;
+            let endpoints = find_endpoints(req);
+            let rows = discover(req, &endpoints, false)?;
             let mut sessions = rows
                 .iter()
                 .map(|(sid, row)| {
@@ -1256,9 +1494,9 @@ fn handle(req: &Value) -> Result<Value> {
         }
         "activity" => {
             let sid = session_id(req)?;
-            let hub = find_hub(req);
-            let event = if antigravity_running(hub.as_ref())? {
-                let current = lookup(req, hub.as_ref(), &sid);
+            let endpoints = find_endpoints(req);
+            let event = if antigravity_running(&endpoints)? {
+                let current = lookup(req, &endpoints, &sid);
                 if !current.closed() && current.conversation.eligible() {
                     activity(req, &sid, &current.conversation)?
                 } else {
@@ -1276,8 +1514,61 @@ fn handle(req: &Value) -> Result<Value> {
     }
 }
 
+fn register_hook() -> Option<()> {
+    let mut input = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_HOOK_INPUT + 1)
+        .read_to_end(&mut input)
+        .ok()?;
+    if input.len() as u64 > MAX_HOOK_INPUT
+        || !serde_json::from_slice::<Value>(&input).ok()?.is_object()
+    {
+        return None;
+    }
+    let address = std::env::var("ANTIGRAVITY_LS_ADDRESS").ok()?;
+    let (host, port) = address.split_once(':')?;
+    let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+    if !matches!(host, "127.0.0.1" | "localhost") {
+        return None;
+    }
+    let token = std::env::var("ANTIGRAVITY_CSRF_TOKEN").ok()?;
+    if !valid_token(&token) {
+        return None;
+    }
+    let parent = process_parent(std::process::id())?;
+    // Select the nearest provider process even if it is headless: never skip
+    // that boundary to register an outer interactive session with its token.
+    let pid = enclosing_endpoint_pid_with(None, parent, |pid| {
+        process_command(pid).is_ok_and(|cmd| matches_process(&cmd))
+    });
+    if !own_process(pid) || !user_processes().ok()?.contains(&pid) {
+        return None;
+    }
+    let started_at = process_start(pid)?;
+    let dir = endpoint_dir(&Value::Null);
+    if dir.is_symlink() {
+        return None;
+    }
+    let path = dir.join(format!("{pid}.json"));
+    let _lock = FileLock::acquire(&dir.join(".lock")).ok()?;
+    if path.is_symlink() || process_start(pid).as_ref() != Some(&started_at) {
+        return None;
+    }
+    let record = json!({"pid":pid,"started_at":started_at,"port":port,"token":token});
+    atomic_write_with_mode(&path, record.to_string().as_bytes(), Some(0o600)).ok()
+}
+
 pub fn main() {
-    one_shot(handle);
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--hook")
+    {
+        let _ = register_hook();
+        emit(&json!({}));
+    } else {
+        one_shot(handle);
+    }
 }
 
 #[cfg(test)]

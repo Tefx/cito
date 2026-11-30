@@ -4,6 +4,7 @@
   "kind": "agent-harness",
   "displayName": "Codex",
   "tier": "stable",
+  "surfaces": "Terminal CLI · Codex.app · ChatGPT.app",
   "scope": "hub",
   "sfSymbol": "terminal.fill",
   "tint": "blue",
@@ -14,6 +15,6 @@
     "./bin/cito-plugin-codex"
   ],
   "version": "0.24.0",
-  "postSetupHint": "Connected · Start a new Codex session, then click + Listen",
+  "postSetupHint": "Connected · Active and new Codex sessions can listen",
   "postDisconnectHint": "Disconnected · Active Codex listeners stopped"
 }

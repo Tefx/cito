@@ -291,7 +291,7 @@ impl DaemonService {
         self.plugins.agent_plugins().into_iter().map(|p| {
             let inspection = self.inspect_setup(p);
             if let Err(error) = &inspection {
-                return json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"installed":false,"paths":[],"configured":Value::Null,"status":"error","detail":error});
+                return json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"surfaces":p.surfaces,"installed":false,"paths":[],"configured":Value::Null,"status":"error","detail":error});
             }
             let (installed,configured_in_host,paths)=inspection.unwrap_or_default();
             let repair=configured_in_host && (!self.config.state_dir.join("bin/cito-mcp").is_file() || !crate::core::setup::is_staged_plugin_intact(&self.config.state_dir, p));
@@ -299,7 +299,7 @@ impl DaemonService {
             let detail=if repair { "Staged Cito files missing — click Repair to restore" }
                 else if configured { p.post_setup_hint.as_deref().unwrap_or("Connected and ready") }
                 else if installed { "Click Set Up to connect" } else { "Not detected; Set Up to pre-configure" };
-            json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"installed":installed,"configured":configured,"paths":paths,
+            json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"surfaces":p.surfaces,"installed":installed,"configured":configured,"paths":paths,
                 "status":if repair{"repair_needed"}else if configured{"ready"}else{"not_configured"},"detail":detail})
         }).collect()
     }
@@ -760,7 +760,7 @@ impl DaemonService {
         let (inventory, discovery) =
             self.discovery_rows(&sessions, settings["apps"].as_array().into_iter().flatten())?;
         let (remote, online) = self.remote_listeners(samples, &sessions, &addresses);
-        let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"icon_path":plugin_icon_path(p),"tint":p.tint,"tier":p.tier,"order":order,"pid_bound":p.pid_bound,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
+        let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"icon_path":plugin_icon_path(p),"tint":p.tint,"tier":p.tier,"surfaces":p.surfaces,"order":order,"pid_bound":p.pid_bound,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
         let enabled_hubs: Vec<_> = settings["hubs"]
             .as_array()
             .into_iter()

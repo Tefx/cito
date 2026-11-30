@@ -45,6 +45,7 @@ fn script_plugin(
         id: "fixture".into(),
         kind: "agent".into(),
         display_name: "Fixture".into(),
+        surfaces: None,
         tier: "test".into(),
         order: 0,
         sf_symbol: "terminal".into(),

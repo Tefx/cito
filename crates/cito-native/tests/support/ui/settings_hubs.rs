@@ -1061,42 +1061,173 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
 fn settings_four_agent_apps_fit_without_scrolling() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    let mut payload = settings();
-    let apps = payload["apps"].as_array_mut().unwrap();
-    apps.push(json!({"id":"workbench","display_name":"Workbench","tier":"experimental","configured":true,"status":"configured","detail":"Connected","paths":[]}));
-    f.send(p, state_with_settings(payload));
+    let apps = [
+        ("pi", "Pi Coding Agent", "stable", "Terminal CLI"),
+        (
+            "codex",
+            "Codex",
+            "stable",
+            "Terminal CLI · Codex.app · ChatGPT.app",
+        ),
+        (
+            "antigravity",
+            "Antigravity",
+            "stable",
+            "agy CLI · Antigravity.app",
+        ),
+        (
+            "claude",
+            "Claude Code",
+            "experimental",
+            "Terminal CLI · Claude.app (Code tab only)",
+        ),
+    ];
+    let mut frame = state();
+    frame["harnesses"] = json!(apps
+        .iter()
+        .enumerate()
+        .map(|(order, (id, name, tier, surfaces))| {
+            json!({"id":id,"display_name":name,"tier":tier,"surfaces":surfaces,
+               "sf_symbol":"terminal","tint":"blue","order":order})
+        })
+        .collect::<Vec<_>>());
+    f.send(p, frame);
+    f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
     f.send(p, json!({"op":"test_settings_key","key":"command-comma"}));
 
-    for style in ["legacy", "overlay"] {
-        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
-        // Try to scroll away from the resting position; there should be no range.
-        f.send(p, json!({"op":"test_settings_scroll","offset":100}));
-        let snapshot = inspect(&f, p);
-        let scroll = snapshot.settings("settings_apps_tab");
-        assert_eq!(scroll["hidden"], false);
-        assert_eq!(scroll["content_height"], 368);
-        assert_eq!(scroll["document_height"], 368);
-        assert_eq!(scroll["content_y"], 0);
-        assert_eq!(scroll["scroll_required"], false);
-        for (id, y) in [
-            ("pi", 236),
-            ("codex", 162),
-            ("cursor", 88),
-            ("workbench", 14),
-        ] {
-            let card = snapshot.settings(&format!("settings_app:{id}"));
-            assert_eq!(card["height"], 68);
-            assert_eq!(card["y"], y);
+    let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
+    let top = |view: &Value| number(view, "y") + number(view, "height");
+    let mid_y = |view: &Value| number(view, "y") + number(view, "height") / 2.0;
+    for ready in [false, true] {
+        if ready {
+            // Before the settings payload arrives, the not-configured cards use harness metadata.
+            let mut payload = settings();
+            payload["apps"] = json!(apps
+                .iter()
+                .map(|(id, name, tier, surfaces)| {
+                    json!({"id":id,"display_name":name,"tier":tier,"surfaces":surfaces,
+                       "configured":true,"status":"ready","detail":"Connected","paths":[]})
+                })
+                .collect::<Vec<_>>());
+            f.send(p, json!({"op":"settings","settings":payload}));
         }
+        for (style, style_value) in [("legacy", 0), ("overlay", 1)] {
+            f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+            // Try to scroll away from the resting position; there should be no range.
+            f.send(p, json!({"op":"test_settings_scroll","offset":100}));
+            for appearance in ["light", "dark"] {
+                let snapshot = inspect_as(&f, p, Some(appearance));
+                let panel = snapshot.settings("settings_panel");
+                assert_eq!(panel["width"], 520);
+                assert_eq!(panel["height"], 460);
+                let scroll = snapshot.settings("settings_apps_tab");
+                assert_eq!(scroll["hidden"], false);
+                assert_eq!(scroll["scroller_style"], style_value);
+                assert_eq!(scroll["content_height"], 368);
+                assert_eq!(scroll["document_height"], 368);
+                assert_eq!(scroll["content_y"], 0);
+                assert_eq!(scroll["scroll_required"], false);
+                let mut previous_y = None;
+                for (id, name, tier, surfaces) in apps {
+                    let card = snapshot.settings(&format!("settings_app:{id}"));
+                    assert_eq!(card["hidden"], false);
+                    assert_eq!(card["height"], 73);
+                    let y = number(&card, "y");
+                    assert!(y >= 8.0 && top(&card) <= 368.0);
+                    if let Some(previous_y) = previous_y {
+                        assert_eq!(previous_y - top(&card), 5.0);
+                    }
+                    previous_y = Some(y);
+
+                    let label = snapshot.settings(&format!("settings_app_surfaces:{id}"));
+                    assert_eq!(label["hidden"], false);
+                    assert_eq!(label["text"], surfaces);
+                    assert_eq!(label["tooltip"], surfaces);
+                    assert_eq!(label["truncates_tail"], true);
+                    assert_eq!(label["maximum_lines"], 1);
+                    assert_eq!(label["x"], 50);
+                    assert_eq!(number(&label, "width"), number(&card, "width") - 62.0);
+                    assert!(
+                        number(&label, "label_measured_width") <= number(&label, "label_width")
+                    );
+                    let status = snapshot.settings(&format!("settings_app_status:{id}"));
+                    let dot = snapshot.settings(&format!("settings_app_status_dot:{id}"));
+                    assert!(top(&status) <= number(&label, "y"));
+                    assert_eq!(mid_y(&status), mid_y(&dot));
+                    assert!(status["text"].as_str().unwrap().starts_with(if ready {
+                        "Connected"
+                    } else {
+                        "Not Set Up"
+                    }));
+
+                    let title = card["children"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|child| child["text"] == name)
+                        .unwrap();
+                    let setup = snapshot.settings(&format!("setup_app:{id}"));
+                    assert_eq!(
+                        setup["text"],
+                        if ready { "Check & Repair" } else { "Set Up" }
+                    );
+                    let mut header = vec![title, &setup];
+                    let pill = snapshot.settings(&format!("settings_app_tier:{id}"));
+                    if tier == "experimental" {
+                        assert_eq!(pill["text"], "Experimental");
+                        header.push(&pill);
+                    } else {
+                        assert!(pill.is_null());
+                    }
+                    let disconnect = snapshot.settings(&format!("remove_app:{id}"));
+                    if ready {
+                        assert_eq!(disconnect["text"], "Disconnect");
+                        header.push(&disconnect);
+                    } else {
+                        assert!(disconnect.is_null());
+                    }
+                    let mut mids: Vec<_> = header.iter().map(|view| mid_y(view)).collect();
+                    mids.sort_by(f64::total_cmp);
+                    assert!(mids.last().unwrap() - mids[0] <= 1.5);
+                    for view in header {
+                        assert_eq!(view["hidden"], false);
+                        assert!(top(&label) <= number(view, "y"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_external_agent_apps_without_surfaces_keep_two_rows() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut payload = settings();
+    payload["apps"] = json!(["missing", "null", "empty"].map(|id| {
+        let mut app = json!({"id":id,"display_name":"External App","tier":"stable",
+                             "configured":false,"status":"not_configured","detail":"","paths":[]});
+        if id == "null" {
+            app["surfaces"] = Value::Null;
+        } else if id == "empty" {
+            app["surfaces"] = json!("");
+        }
+        app
+    }));
+    open_settings(&f, p, &payload, "apps");
+    let snapshot = inspect(&f, p);
+    for id in ["missing", "null", "empty"] {
         assert_eq!(
-            snapshot.settings("setup_app:workbench")["text"],
-            "Check & Repair"
+            snapshot.settings(&format!("settings_app:{id}"))["height"],
+            68
         );
+        assert!(snapshot
+            .settings(&format!("settings_app_surfaces:{id}"))
+            .is_null());
         assert_eq!(
-            snapshot.settings("remove_app:workbench")["text"],
-            "Disconnect"
+            snapshot.settings(&format!("settings_app_status:{id}"))["text"],
+            "Not Set Up"
         );
-        assert!(!snapshot.settings("settings_app_tier:workbench").is_null());
     }
 }
 
