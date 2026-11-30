@@ -22,7 +22,16 @@ final class SettingsCheckbox: NSButton {
 }
 
 private final class SettingsScrollView: NSScrollView {
+    weak var companion: Companion?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let style = companion?.testScrollerStyleOverride, scrollerStyle != style { scrollerStyle = style }
+    }
+
     override func tile() {
+        // AppKit can restore the system scroller style during initial mount.
+        if let style = companion?.testScrollerStyleOverride, scrollerStyle != style { scrollerStyle = style }
         super.tile()
         // Resize the existing document, including while its field editor is mounted.
         if let document = documentView {
@@ -217,11 +226,16 @@ extension Companion {
 
     private func makeSettingsScroll(in root: NSView) -> NSScrollView {
         let scroll = SettingsScrollView(frame: NSRect(x: 0, y: 44, width: root.bounds.width, height: settingsContentTop - 44))
-        if let style = testScrollerStyleOverride { scroll.scrollerStyle = style }
+        scroll.companion = self
         scroll.autoresizingMask = [.width]
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         root.addSubview(scroll)
+        if let style = testScrollerStyleOverride {
+            scroll.scrollerStyle = style
+            // Tab builders measure contentSize before mounting their documents.
+            scroll.tile()
+        }
         return scroll
     }
 
@@ -246,9 +260,16 @@ extension Companion {
         scroll.isHidden = content.isHidden
         content.isHidden = false
         scroll.documentView = content
+        if let style = testScrollerStyleOverride { retileSettingsScroll(scroll, style: style) }
         let top = max(0, content.frame.height - scroll.contentSize.height)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: top - min(top, settingsScrollOffsets[settingsScrollKey(for: content)] ?? 0)))
         scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func retileSettingsScroll(_ scroll: NSScrollView, style: NSScroller.Style) {
+        if scroll.scrollerStyle != style { scroll.scrollerStyle = style }
+        scroll.tile()
+        scroll.layoutSubtreeIfNeeded()
     }
 
     func flushDeferredSettings() {
@@ -260,8 +281,7 @@ extension Companion {
         if let scrollerStyle {
             // A style notification changes geometry, not the mounted Settings state.
             for case let scroll as SettingsScrollView in settingsPanel?.contentView?.subviews ?? [] {
-                scroll.scrollerStyle = testScrollerStyleOverride ?? scrollerStyle
-                scroll.tile()
+                retileSettingsScroll(scroll, style: testScrollerStyleOverride ?? scrollerStyle)
             }
             return
         }
@@ -350,6 +370,7 @@ extension Companion {
             case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub)
             case .hubs: buildHubsTab(in: scroll, handoffs: handoffs)
             }
+            if let style = testScrollerStyleOverride { retileSettingsScroll(scroll, style: style) }
         }
         if chromeChanged {
             for case let scroll as SettingsScrollView in root.subviews {

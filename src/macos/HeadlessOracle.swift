@@ -216,6 +216,22 @@ extension Companion {
                 (object["surface"] as? String == "directory" ? directoryPanel : settingsPanel)?.resignKey()
                 return true
             }
+            if op == "test_tile_scroll_views" {
+                let style: NSScroller.Style = object["style"] as? String == "overlay" ? .overlay : .legacy
+                // Save the override before any dirty or not-yet-open surface mounts.
+                testScrollerStyleOverride = style
+                flushDirtyViews()
+                if let scroll = directoryScrollView {
+                    scroll.scrollerStyle = style
+                    scroll.tile()
+                    scroll.layoutSubtreeIfNeeded()
+                }
+                rebuildSettingsPanel(preservingEditor: true, scrollerStyle: style)
+                renderingForInspection = true
+                defer { renderingForInspection = false }
+                rebuild(preservingEditor: true, scrollerStyle: style)
+                return true
+            }
             if op.hasPrefix("test_"), !["test_menu_open", "test_menu_close"].contains(op) { flushDirtyViews() }
             if op == "test_inspect" || op == "test_inspect_menu" {
                 observe(in: requestedAppearance()) { inspectMenu() }
@@ -259,20 +275,6 @@ extension Companion {
                     scroll.setFrameSize(NSSize(width: width, height: scroll.frame.height))
                     scroll.layoutSubtreeIfNeeded()
                 }
-                return true
-            }
-            if op == "test_tile_scroll_views" {
-                let style: NSScroller.Style = object["style"] as? String == "overlay" ? .overlay : .legacy
-                testScrollerStyleOverride = style
-                if let scroll = directoryScrollView {
-                    scroll.scrollerStyle = style
-                    scroll.tile()
-                    scroll.layoutSubtreeIfNeeded()
-                }
-                renderingForInspection = true
-                defer { renderingForInspection = false }
-                rebuildSettingsPanel(preservingEditor: true, scrollerStyle: style)
-                rebuild(preservingEditor: true, scrollerStyle: style)
                 return true
             }
             if op == "test_restore_placement", let surface = object["surface"] as? String,

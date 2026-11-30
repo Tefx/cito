@@ -6216,7 +6216,7 @@ fn telegram_token_rotation_discards_pending_updates_and_restarts_offset_zero() {
     );
     f.send(
         p,
-        json!({"op":"reply_ack","update_id":"15","ok":true,"target_display":"sender"}),
+        json!({"op":"reply_ack","update_id":"15","ok":false,"error":"Target unavailable"}),
     );
     f.send(p,json!({"op":"format_pair","req_id":"barrier","code":"cito-new","hub_config":config("rotated")}));
     wait(|| f.frames(p).iter().any(|v| v["req_id"] == "barrier"));
@@ -6529,6 +6529,101 @@ fn telegram_control_and_eof_stay_responsive_during_outbound_http() {
     );
 }
 #[test]
+fn telegram_private_updates_send_only_attachment_and_reply_errors() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let server_code = r#"
+import http.server, json, socketserver, sys
+updates = json.loads(sys.argv[1])
+class Handler(http.server.BaseHTTPRequestHandler):
+ def log_message(self, *args): pass
+ def do_POST(self):
+  body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+  method = self.path.rsplit('/', 1)[-1]
+  if method == 'getUpdates':
+   result = [row for row in updates if row['update_id'] >= body.get('offset', 0)]
+  elif method == 'getMe':
+   result = {'username': 'example_bot'}
+  elif method == 'sendMessage':
+   print(json.dumps(body), flush=True)
+   result = {'message_id': 42}
+  else:
+   raise ValueError(method)
+  response = json.dumps({'ok': True, 'result': result}).encode()
+  self.send_response(200)
+  self.send_header('Content-Length', str(len(response)))
+  self.end_headers()
+  self.wfile.write(response)
+server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Handler)
+server.daemon_threads = True
+print(json.dumps({'port': server.server_address[1]}), flush=True)
+server.serve_forever()
+"#;
+    let updates = json!([
+        {"update_id":1,"message":{"chat":{"type":"group","id":9},"from":{"id":9},"text":"/start"}},
+        {"update_id":2,"message":{"chat":{"type":"private","id":9},"from":{"id":10},"photo":[]}},
+        {"update_id":3,"message":{"chat":{"type":"private","id":9},"caption":"Not an identified reply"}},
+        {"update_id":4,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/start"}},
+        {"update_id":5,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"photo":[],"caption":"/start cito-caption","reply_to_message":{"message_id":101}}},
+        {"update_id":6,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"photo":[]}},
+        {"update_id":7,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/start@example_bot"}},
+        {"update_id":8,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Another reply"}}
+    ]);
+    let server = f.spawn("python3", &["-c", server_code, &updates.to_string()], &[]);
+    wait(|| !f.frames(server).is_empty());
+    let port = f.frames(server)[0]["port"].as_u64().unwrap();
+    let config = json!({"botToken":"test","apiBaseUrl":format!("http://127.0.0.1:{port}")});
+    let p = f.spawn(TELEGRAM, &[], &[]);
+    f.send(p, json!({"op":"configure","hub_config":config}));
+    wait(|| {
+        f.frames_for(p, "cursor_save")
+            .any(|row| row["cursor"] == "4")
+    });
+    assert_eq!(
+        f.frames_for(p, "chat_started").collect::<Vec<_>>(),
+        ["4", "7"].map(|key| json!({"op":"chat_started","update_id":key,"external_chat_id":"9","external_user_id":"9"}))
+    );
+    assert_eq!(
+        f.frames_for(p, "inbound_reply").collect::<Vec<_>>(),
+        [
+            json!({"op":"inbound_reply","update_id":"5","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/start cito-caption"}),
+            json!({"op":"inbound_reply","update_id":"8","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Another reply"})
+        ]
+    );
+    assert!(f.frames_for(p, "pair_redeem").next().is_none());
+
+    for ack in [
+        json!({"op":"reply_ack","update_id":"4","ok":true}),
+        json!({"op":"reply_ack","update_id":"5","ok":true,"signal_id":"signal-a","error":null}),
+        json!({"op":"reply_ack","update_id":"7","ok":false,"duplicate":true}),
+        json!({"op":"reply_ack","update_id":"8","ok":false,"error":"Target unavailable"}),
+    ] {
+        f.send(p, ack);
+    }
+    // Drain the FIFO control worker before asserting that success and duplicates sent nothing.
+    f.send(
+        p,
+        json!({"op":"format_pair","req_id":"barrier","code":"cito-test","hub_config":config}),
+    );
+    wait(|| {
+        f.frames_for(p, "rpc_result")
+            .any(|row| row["req_id"] == "barrier")
+    });
+    assert!(f
+        .frames_for(p, "cursor_save")
+        .any(|row| row["cursor"] == "9"));
+    assert_eq!(
+        f.frames(server).into_iter().skip(1).collect::<Vec<_>>(),
+        [
+            json!({"chat_id":"9","text":"Reply failed: Attachments without text are not supported; send a text message or add a caption."}),
+            json!({"chat_id":"9","text":"Reply failed: Target unavailable"})
+        ]
+    );
+    f.eof(p);
+    wait(|| f.exited(p));
+}
+
+#[test]
 fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -6573,7 +6668,7 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
     );
     f.send(
         p,
-        json!({"op":"reply_ack","update_id":"15","ok":true,"target_display":"alice-agent"}),
+        json!({"op":"reply_ack","update_id":"15","ok":true,"signal_id":"signal-a","error":null}),
     );
     wait(|| {
         f.frames(p)

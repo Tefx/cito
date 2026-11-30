@@ -30,17 +30,39 @@ fn bot_identity(config: &Value) -> Option<String> {
 fn clean_inline(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-fn format_sender(from: &Value) -> String {
-    if let Some(title) = str_at(from, "title") {
-        let cleaned = clean_inline(title);
-        if !cleaned.is_empty() {
-            return cleaned;
-        }
+#[derive(PartialEq)]
+enum SenderLayout {
+    Current,
+    Legacy,
+}
+
+fn format_sender(from: &Value, layout: SenderLayout) -> String {
+    let host = str_at(from, "host_name").map(clean_inline);
+    let host = match layout {
+        SenderLayout::Legacy => host,
+        SenderLayout::Current => host
+            .map(|mut host| {
+                if host.len() > 6 && host.to_ascii_lowercase().ends_with(".local") {
+                    host.truncate(host.len() - 6);
+                }
+                host
+            })
+            .filter(|host| {
+                !host.is_empty()
+                    && !["hub", "local", "mac"]
+                        .iter()
+                        .any(|placeholder| host.eq_ignore_ascii_case(placeholder))
+            }),
+    };
+    if let Some(cleaned) = str_at(from, "title").map(clean_inline) {
+        return match host {
+            Some(h) if layout == SenderLayout::Current && !cleaned.contains(&h) => {
+                format!("{cleaned} · {h}")
+            }
+            _ => cleaned,
+        };
     }
     let harness = str_at(from, "harness")
-        .map(clean_inline)
-        .filter(|s| !s.is_empty());
-    let host = str_at(from, "host_name")
         .map(clean_inline)
         .filter(|s| !s.is_empty());
     let user = str_at(from, "user")
@@ -1726,7 +1748,6 @@ fn delivery_with_emit(
         .collect();
     let bot_id = bot_identity(config);
     let chat_opt = str_at(&req["config"], "chatId").map(str::to_owned);
-    let mut delivery_unverified = false;
     let mut pending = None;
     let claim_until = req["claim_until_ms"].as_u64();
     let budget_ms = || {
@@ -1742,7 +1763,7 @@ fn delivery_with_emit(
             return Err("Delivery reservation deadline is required".into());
         }
         let signal = &req["signal"];
-        let from = format_sender(&signal["from"]);
+        let from = format_sender(&signal["from"], SenderLayout::Current);
         let message = signal["message"].as_str().unwrap_or("");
         let signal_id = signal["signal_id"].as_str().unwrap_or("");
         let bot = bot_id.as_deref().unwrap_or("");
@@ -1800,7 +1821,8 @@ fn delivery_with_emit(
         let (rendered_text, rendered_entities) = if rendered {
             render_message(&from, message)
         } else {
-            // Existing IDs without a pending entry use the pre-rendering layout.
+            // Existing IDs without a pending entry use the pre-rendering header and layout.
+            let from = format_sender(&signal["from"], SenderLayout::Legacy);
             (format!("Cito · {from}\n\n{message}"), Vec::new())
         };
         let chunks = if rendered {
@@ -1933,7 +1955,6 @@ fn delivery_with_emit(
                         let _ = checkpoint(&ids, false, None);
                     }
                     if unstarted_chat_error(&e) {
-                        delivery_unverified = true;
                         let target = state
                             .zip(bot_id.as_deref())
                             .and_then(|(state, bot)| {
@@ -1944,7 +1965,7 @@ fn delivery_with_emit(
                                     .map(|name| format!("@{name}"))
                             })
                             .unwrap_or_else(|| "the bot".into());
-                        e.message.push_str(&format!(" Delivery unverified: send /start to {target} or re-pair your account."));
+                        e.message.push_str(&format!(" Delivery unverified: send /start to {target} or click Send Test to verify delivery."));
                     }
                     return Err(e);
                 }
@@ -1983,10 +2004,7 @@ fn delivery_with_emit(
             e.retry_after,
         ),
     };
-    let mut frame = json!({"op":"delivered","delivery_id":req["delivery_id"],"ok":ok,"retryable":retryable,"effect_unknown":effect_unknown,"external_msg_id":ids.last(),"external_msg_ids":ids,"error":error,"retry_after":retry_after});
-    if delivery_unverified {
-        frame["delivery_unverified"] = json!(true);
-    }
+    let frame = json!({"op":"delivered","delivery_id":req["delivery_id"],"ok":ok,"retryable":retryable,"effect_unknown":effect_unknown,"external_msg_id":ids.last(),"external_msg_ids":ids,"error":error,"retry_after":retry_after});
     let retire = || {
         if let Some((state, fingerprint)) = pending {
             if let Err(error) = with_pending_multipart(state, lock_deadline(), |journal| {
@@ -2431,19 +2449,24 @@ impl Runtime {
     }
     fn update(&mut self, u: &Value, n: u64) -> Result<Option<String>> {
         let m = &u["message"];
-        let Some(text) = str_at(m, "text") else {
+        let (Some(chat), Some(user)) = (id(&m["chat"]["id"]), id(&m["from"]["id"])) else {
             return Ok(None);
         };
-        let chat = id(&m["chat"]["id"]).ok_or("Missing chat identity")?;
-        let user = id(&m["from"]["id"]).ok_or("Missing sender identity")?;
         if m["chat"]["type"] != "private" || chat != user {
             return Ok(None);
         }
-        let mut words = text.split_whitespace();
-        let first = words.next().unwrap_or("");
+        let text_field = str_at(m, "text");
+        let caption_field = str_at(m, "caption");
+        let mut words = text_field.unwrap_or_default().split_whitespace();
+        let first = words.next().unwrap_or_default();
         if first.split('@').next() == Some("/start") {
             let Some(code) = words.next() else {
-                return Ok(None);
+                let key = n.to_string();
+                self.reply_chats.insert(key.clone(), chat.clone());
+                emit(
+                    &json!({"op":"chat_started","update_id":key,"external_chat_id":chat,"external_user_id":user}),
+                );
+                return Ok(Some(key));
             };
             if !code.starts_with("cito-") || words.next().is_some() {
                 return Ok(None);
@@ -2472,12 +2495,32 @@ impl Runtime {
             );
             return Ok(Some(key));
         }
-        let key = n.to_string();
-        self.reply_chats.insert(key.clone(), chat.clone());
-        emit(
-            &json!({"op":"inbound_reply","update_id":key,"external_chat_id":chat,"external_user_id":user,"reply_to_external_msg_id":id(&m["reply_to_message"]["message_id"]),"text":text}),
-        );
-        Ok(Some(key))
+        if let Some(body) = text_field.or(caption_field) {
+            let key = n.to_string();
+            self.reply_chats.insert(key.clone(), chat.clone());
+            emit(
+                &json!({"op":"inbound_reply","update_id":key,"external_chat_id":chat,"external_user_id":user,"reply_to_external_msg_id":id(&m["reply_to_message"]["message_id"]),"text":body}),
+            );
+            return Ok(Some(key));
+        }
+        if [
+            "photo",
+            "document",
+            "voice",
+            "audio",
+            "video",
+            "video_note",
+            "sticker",
+        ]
+        .iter()
+        .any(|key| !m[*key].is_null())
+        {
+            self.outbound.submit(
+                &self.config,
+                json!({"op":"_send","chat":chat,"text":"Reply failed: Attachments without text are not supported; send a text message or add a caption."}),
+            );
+        }
+        Ok(None)
     }
     fn request(&mut self, r: Value) -> bool {
         match str_at(&r, "op").unwrap_or("") {
@@ -2515,18 +2558,11 @@ impl Runtime {
             "reply_ack" => {
                 if let Some(key) = id(&r["update_id"]) {
                     if let Some(chat) = self.reply_chats.remove(&key) {
-                        if r["duplicate"] != true {
-                            let text = if r["ok"] == true {
-                                format!(
-                                    "↩ Replied to {}",
-                                    str_at(&r, "target_display").unwrap_or("sender")
-                                )
-                            } else {
-                                format!(
-                                    "Reply failed: {}",
-                                    str_at(&r, "error").unwrap_or("Target unavailable")
-                                )
-                            };
+                        if r["ok"] != true && r["duplicate"] != true {
+                            let text = format!(
+                                "Reply failed: {}",
+                                str_at(&r, "error").unwrap_or("Target unavailable")
+                            );
                             self.outbound.submit(
                                 &self.config,
                                 json!({"op":"_send","chat":chat,"text":text}),
@@ -2673,9 +2709,6 @@ pub fn main() {
                             json!({"op":"health","service_label":label,"bot_username":username});
                         if switched {
                             health["delivery_unverified"] = json!(true);
-                            health["delivery_guidance"] = json!(format!(
-                                "Switched to @{username}. Send /start to @{username} or re-pair your account to verify delivery."
-                            ));
                         }
                         // Credential lookup cannot prove that inbound polling is healthy.
                         if runtime.inbound_mode == "outbound_only" {
@@ -3235,14 +3268,14 @@ mod tests {
                 }
                 let result = client.join().unwrap();
                 assert_eq!(result["ok"], success);
-                assert_eq!(
-                    result["delivery_unverified"],
-                    if unverified { json!(true) } else { Value::Null }
-                );
+                assert!(result.get("delivery_unverified").is_none());
                 if success {
                     assert_eq!(result["external_msg_ids"], json!(["42"]));
                 } else if unverified {
-                    assert!(result["error"].as_str().unwrap().contains("chat not found"));
+                    assert_eq!(
+                        result["error"],
+                        "Telegram sendMessage HTTP 400: Bad Request: chat not found Delivery unverified: send /start to the bot or click Send Test to verify delivery."
+                    );
                 } else {
                     assert!(result["error"].as_str().unwrap().contains("after fallback"));
                 }
@@ -4799,12 +4832,12 @@ mod tests {
     }
 
     #[test]
-    fn delivery_resumes_legacy_chunks_without_reparsing_markdown() {
+    fn delivery_resumes_legacy_chunks_without_reformatting_the_sender_or_body() {
         for (body, suffix) in [
-            (format!("**{}**", "a".repeat(4081)), "aa**".into()),
+            (format!("**{}**", "a".repeat(4081)), "**".into()),
             (
                 format!("{}\n{}", "a".repeat(2100), "b".repeat(4500)),
-                "b".repeat(2520),
+                "b".repeat(2518),
             ),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4815,6 +4848,7 @@ mod tests {
                 journal.clone(),
             ))));
             let mut request = mock_delivery(&body);
+            request["signal"]["from"] = json!({"title":"work","host_name":"desk.local"});
             request["already_sent_ids"] = json!(["101"]);
             std::thread::scope(|scope| {
                 let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
@@ -5374,65 +5408,55 @@ mod tests {
         assert_eq!(runtime.cursor, 101);
     }
     #[test]
-    fn sender_identity_and_bot_switch_unverified_guidance() {
-        assert_eq!(format_sender(&json!({"title":"work"})), "work");
+    fn sender_title_is_disambiguated_by_meaningful_host() {
+        let sender = |from| format_sender(&from, SenderLayout::Current);
+        assert_eq!(sender(json!({"title":"work"})), "work");
         assert_eq!(
-            format_sender(&json!({"title":"  alice\nspoof  "})),
-            "alice spoof"
+            sender(json!({"title":"  work\nreview  ","host_name":"  desk.LoCaL  "})),
+            "work review · desk"
         );
         assert_eq!(
-            format_sender(
-                &json!({"harness":"pi","host_name":"mac","listener_id":"none#alice:pi:mac:1"})
-            ),
-            "pi@mac"
+            sender(json!({"title":"work at desk","host_name":"desk.local"})),
+            "work at desk"
         );
-        assert_eq!(format_sender(&json!({})), "sender");
+        for host in [" ", "HUB.local", "local", "MAC"] {
+            assert_eq!(sender(json!({"title":"work","host_name":host})), "work");
+        }
+        assert_eq!(
+            sender(json!({"harness":"assistant","host_name":"desk.local"})),
+            "assistant@desk"
+        );
+        assert_eq!(
+            sender(json!({"harness":"assistant","host_name":"mac"})),
+            "assistant"
+        );
+        assert_eq!(sender(json!({})), "sender");
+    }
 
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
+    #[test]
+    fn delivery_error_names_the_bot_without_an_unverified_field() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = json!({"botToken":"222:new","apiBaseUrl":format!("http://{}",listener.local_addr().unwrap())});
-        let worker = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            let mut line = String::new();
-            let mut len = 0usize;
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                if let Some((k, v)) = line.split_once(':') {
-                    if k.eq_ignore_ascii_case("content-length") {
-                        len = v.trim().parse().unwrap_or(0);
-                    }
-                }
-            }
-            reader.read_exact(&mut vec![0; len]).unwrap();
-            let body = json!({"ok":false,"error_code":403,"description":"Forbidden: bot can't initiate conversation with a user"}).to_string();
-            let _ = write!(
-                stream,
-                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        });
+        let config = mock_config(&listener);
         let state = Arc::new(Mutex::new(OutboundState::default()));
         state
             .lock()
             .unwrap()
-            .set_bot_username("222".into(), "new_bot".into());
-        let res = delivery(
-            &config,
-            &json!({"delivery_id":"d-switch","claim_until_ms":now_ms()+10_000,"config":{"chatId":"9"},"signal":{"message":"hello"}}),
-            Some(&state),
-        );
-        worker.join().unwrap();
-        assert_eq!(res["ok"], false);
-        assert_eq!(res["delivery_unverified"], true);
-        let err = res["error"].as_str().unwrap();
-        assert!(err.contains("/start"));
-        assert!(err.contains("@new_bot"));
-        assert!(err.contains("re-pair"));
+            .set_bot_username("testing".into(), "example_bot".into());
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| delivery(&config, &mock_delivery("hello"), Some(&state)));
+            let (stream, _) = mock_request(&listener);
+            mock_reply(
+                stream,
+                "403 Forbidden",
+                json!({"ok":false,"description":"Forbidden: bot can't initiate conversation with a user"}),
+            );
+            let result = client.join().unwrap();
+            assert_eq!(result["ok"], false);
+            assert!(result.get("delivery_unverified").is_none());
+            assert!(result["error"].as_str().unwrap().ends_with(
+                "Delivery unverified: send /start to @example_bot or click Send Test to verify delivery."
+            ));
+        });
     }
     #[test]
     fn configure_retains_monotonic_cursor_and_ack_without_keyboard_is_noop() {

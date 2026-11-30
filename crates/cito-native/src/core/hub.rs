@@ -2280,6 +2280,7 @@ impl HubEngine {
         "delivered"=>self.delivery_result(id,frame),
         "pair_redeem"=>self.redeem(id,frame),
         "inbound_reply"=>self.inbound_reply(id,frame),
+        "chat_started"=>self.chat_started(id,frame),
         _=>Ok(Value::Null),
     };
         self.wake_worker();
@@ -2292,7 +2293,7 @@ impl HubEngine {
                     "pair_redeem" => {
                         Some(json!({"op":"pair_ack","code":frame["code"],"ok":false,"error":err}))
                     }
-                    "inbound_reply" => Some(
+                    "inbound_reply" | "chat_started" => Some(
                         json!({"op":"reply_ack","update_id":frame["update_id"],"ok":false,"error":err}),
                     ),
                     _ => None,
@@ -2540,6 +2541,42 @@ impl HubEngine {
         }
         first_error.map_or(Ok(()), Err)
     }
+    fn chat_started(&self, id: &str, frame: &Value) -> Result<Value, String> {
+        let update = required(frame, "update_id")?;
+        let (duplicate, matched) = self.inner.db.transaction(|c| {
+            let (_, state) = service(c, id)?;
+            if reply_already_processed(c, id, update, &state)? {
+                return Ok((true, false));
+            }
+            let mut matched = false;
+            if inbound_mode(&state) != "outbound_only" {
+                let chat = required(frame, "external_chat_id")?;
+                let user = required(frame, "external_user_id")?;
+                for binding in c.query(
+                    "SELECT principal_id,user_config_json FROM hub_human_channels WHERE plugin_id=?",
+                    &[json!(id)],
+                )? {
+                    let cfg = parse(&binding, "user_config_json");
+                    if (s(&cfg, "_external_chat_id") == chat && s(&cfg, "_external_user_id") == user)
+                        || (s(&cfg, "chatId") == chat && chat == user)
+                    {
+                        let pid = s(&binding, "principal_id");
+                        verify_delivery(c, id, pid, next_outcome_ms(c, id, pid)?)?;
+                        retire_channel_warnings(c, id, pid, None)?;
+                        matched = true;
+                    }
+                }
+            }
+            record_processed_reply(c, id, update)?;
+            Ok((false, matched))
+        })?;
+        if matched {
+            self.emit(json!({"type":"kv"}));
+        }
+        Ok(
+            json!({"op":"reply_ack","update_id":update,"ok":true,"duplicate":duplicate,"error":null}),
+        )
+    }
     fn inbound_reply(&self, id: &str, f: &Value) -> Result<Value, String> {
         let mut events = Vec::new();
         let mut ack_frames = Vec::new();
@@ -2547,8 +2584,9 @@ impl HubEngine {
         let update=required(f,"update_id")?;
         let (_,state) = service(c,id)?;
         if inbound_mode(&state) == "outbound_only" { return Err("INVALID_INPUT: Replies are disabled for this channel".into()); }
-        if update.parse::<u64>().ok().is_some_and(|n|n < state["reply_floor"].as_u64().unwrap_or(0)) { return Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"duplicate":true,"error":null})); }
-        if one(c,"SELECT 1 AS n FROM hub_processed_replies WHERE plugin_id=? AND update_id=?",&[json!(id),json!(update)])?.is_some(){return Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"duplicate":true,"error":null}))}
+        if reply_already_processed(c, id, update, &state)? {
+            return Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"duplicate":true,"error":null}));
+        }
         let chat=required(f,"external_chat_id")?;let user=required(f,"external_user_id")?;
         let bindings=c.query("SELECT * FROM hub_human_channels WHERE plugin_id=?",&[json!(id)])?;
         let matches: Vec<_> = bindings.into_iter().filter(|b|{let cfg=parse(b,"user_config_json");s(&cfg,"_external_chat_id")==chat&&s(&cfg,"_external_user_id")==user}).collect();
@@ -2563,17 +2601,19 @@ impl HubEngine {
         } else {
             if matches.len()!=1 { return Err("AMBIGUOUS_REPLY: External account has duplicate bindings; reply to the specific message to choose its sender".into()); }
             let binding=&matches[0];
-            let recent=c.query("SELECT signal_id,from_listener_id FROM hub_channel_deliveries WHERE plugin_id=? AND principal_id=? AND status='delivered' AND delivered_ms>=? AND from_listener_id IS NOT NULL AND from_listener_id!='' ORDER BY delivered_ms DESC,seq DESC",&[json!(id),binding["principal_id"].clone(),json!(now_ms()-604_800_000)])?;
-            if recent.is_empty() { return Err("LISTENER_NOT_FOUND: No recent sender; reply to a specific message".into()); }
-            if recent.iter().map(|r| s(r,"from_listener_id")).collect::<std::collections::HashSet<_>>().len()!=1 { return Err("AMBIGUOUS_REPLY: Reply to the specific message to choose its sender".into()); }
-            (binding,recent.into_iter().next().ok_or("LISTENER_NOT_FOUND: no recent sender to reply to")?)
+            let latest=one(c,"SELECT signal_id, from_listener_id FROM hub_channel_deliveries WHERE plugin_id=? AND principal_id=? AND status='delivered' AND delivered_ms>=? ORDER BY delivered_ms DESC, rowid DESC, seq DESC LIMIT 1",&[json!(id),binding["principal_id"].clone(),json!(now_ms()-604_800_000)])?
+                .ok_or("LISTENER_NOT_FOUND: No recent sender; reply to a specific message")?;
+            if s(&latest, "from_listener_id").is_empty() {
+                return Err("LISTENER_NOT_FOUND: Latest notification has no return address; reply to a specific message".into());
+            }
+            (binding,latest)
         };
         if n(binding,"enabled")!=1 { return Err("FORBIDDEN: external account is paused".into()); }
         let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"]});
         let (reply, request)=publish_human_reply(c,binding,id,&request,&mut events)?;
         if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
-        c.execute("INSERT INTO hub_processed_replies(plugin_id,update_id,processed_at_ms) VALUES(?,?,?)",&[json!(id),json!(update),json!(now_ms())])?;
-        Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"signal_id":reply["signal_id"],"target_display":reply["target_display"],"error":null}))
+        record_processed_reply(c, id, update)?;
+        Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"signal_id":reply["signal_id"],"error":null}))
         })?;
         self.publish_post_commit(events, ack_frames);
         Ok(result)
@@ -2671,7 +2711,7 @@ fn publish_human_reply(
         &payload,
         None,
         msg_id.as_deref().or(Some(&sig)),
-        None,
+        Some(sender),
         events,
     )?;
     // A retry must return the committed signal ID, not the newly generated candidate.
@@ -2697,7 +2737,8 @@ fn publish_human_reply(
     let (ack_request, acked_at_ms) = if let Some(source) = in_reply_to {
         let request = json!({"node_id":human,"signal_ids":[source],"channel_id":format!("{host_id}:{channel}")});
         if source_retained {
-            let acked = ack(c, &request, None, events)?;
+            // The retained source was already checked against this human inbox and target.
+            let acked = ack_with_audit(c, &request, None, pid, events)?;
             (Some(request), acked["acked_at_ms"].clone())
         } else {
             (None, json!(now_ms()))
@@ -2706,7 +2747,7 @@ fn publish_human_reply(
         (None, Value::Null)
     };
     Ok((
-        json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"target_display":registration["public_id"],"acked_at_ms":acked_at_ms,"error":null}),
+        json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"acked_at_ms":acked_at_ms,"error":null}),
         ack_request,
     ))
 }
@@ -3135,6 +3176,16 @@ fn ack(
     caller: Option<&Value>,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
+    ack_with_audit(c, p, caller, principal_id(caller), events)
+}
+
+fn ack_with_audit(
+    c: &Connection,
+    p: &Value,
+    caller: Option<&Value>,
+    audit_pid: &str,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
     let node = required(p, "node_id")?;
     own(c, node, caller)?;
     let ids = ids(p)?;
@@ -3143,13 +3194,7 @@ fn ack(
     for id in &ids {
         count+=c.execute("UPDATE hub_signals SET acked_at_ms=COALESCE(acked_at_ms,?),claimed_by_channel=NULL,claim_until_ms=NULL WHERE subject=? AND signal_id=?",&[json!(now),json!(format!("cito.signal.{node}")),json!(id)])?;
     }
-    audit(
-        c,
-        principal_id(caller),
-        "ack",
-        node,
-        &json!({"acked_count":count}),
-    )?;
+    audit(c, audit_pid, "ack", node, &json!({"acked_count":count}))?;
     let data = json!({"type":"node_ack","node_id":node,"signal_ids":ids,"acked_at_ms":now,"channel_id":p["channel_id"]});
     events
         .push(json!({"type":"nc","subject":format!("cito.ack.{node}"),"data_b64":encoded(&data)}));
@@ -3240,6 +3285,35 @@ fn public_service_identity(plugin: &ChannelPlugin, cfg: &Value) -> Value {
         (!prefix.is_empty() && !rest.is_empty()).then_some(prefix)
     });
     json!(prefix)
+}
+
+fn reply_already_processed(
+    c: &Connection,
+    id: &str,
+    update: &str,
+    state: &Value,
+) -> Result<bool, String> {
+    if update
+        .parse::<u64>()
+        .ok()
+        .is_some_and(|n| n < state["reply_floor"].as_u64().unwrap_or(0))
+    {
+        return Ok(true);
+    }
+    Ok(one(
+        c,
+        "SELECT 1 FROM hub_processed_replies WHERE plugin_id=? AND update_id=?",
+        &[json!(id), json!(update)],
+    )?
+    .is_some())
+}
+
+fn record_processed_reply(c: &Connection, id: &str, update: &str) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO hub_processed_replies(plugin_id,update_id,processed_at_ms) VALUES(?,?,?)",
+        &[json!(id), json!(update), json!(now_ms())],
+    )?;
+    Ok(())
 }
 
 fn inbound_mode(state: &Value) -> &str {

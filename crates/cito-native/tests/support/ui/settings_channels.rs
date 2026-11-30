@@ -1113,6 +1113,9 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
         ch["pairing_manual_disclosure"] = json!(!can_pair);
         ch["service_label"] = json!(service);
         ch["reusable_binding"] = json!({"source_hub":source,"display_label":account,"values":{"account":"subscriber-42"}});
+        if style == "overlay" {
+            f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
+        }
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
         open_settings(&f, p, &cfg, "channels");
         input(&f, p, "channel_field:channel:account", "typed-account");
@@ -1127,18 +1130,38 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
             format!("1. Shared Hub Service · {service}")
         );
         assert_eq!(s.settings("pair_channel:channel").is_null(), !can_pair);
+        for tab in ["apps", "channels", "hubs"] {
+            let scroll = s.settings(&format!("settings_{tab}_tab"));
+            assert_eq!(scroll["scroller_style"], raw_style, "{style}/{mode}/{tab}");
+            let width = scroll["width"].as_f64().unwrap();
+            let content_width = scroll["content_width"].as_f64().unwrap();
+            if style == "overlay" {
+                assert_eq!(content_width, width, "{style}/{mode}/{tab}");
+            } else {
+                assert!(content_width < width, "{style}/{mode}/{tab}");
+            }
+            assert_eq!(
+                scroll["document_width"], content_width,
+                "{style}/{mode}/{tab}"
+            );
+        }
         let viewport = s.settings("settings_channels_tab");
-        assert_eq!(viewport["scroller_style"], raw_style, "{style}/{mode}");
         assert_eq!(viewport["height"], 330, "{style}/{mode}");
         let card = s.settings("settings_channel:channel");
+        assert_eq!(
+            card["width"],
+            viewport["content_width"].as_f64().unwrap() - 32.0,
+            "{style}/{mode}"
+        );
         let bar = s.settings("stratum_user:channel");
         for id in [link, "test_channel:channel", "save_channel:channel"] {
             let control = s.settings(id);
             assert_eq!(control["hidden"], false, "{style}/{mode}: {id}");
             assert_eq!(control["enabled"], true, "{style}/{mode}: {id}");
-            for (axis, extent, origin) in
-                [("x", "width", "content_x"), ("y", "height", "content_y")]
-            {
+            for (axis, extent, origin, viewport_extent) in [
+                ("x", "width", "content_x", "content_width"),
+                ("y", "height", "content_y", "content_height"),
+            ] {
                 let start = card[axis].as_f64().unwrap()
                     + bar[axis].as_f64().unwrap()
                     + control[axis].as_f64().unwrap()
@@ -1146,9 +1169,9 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
                 assert!(
                     start >= 0.
                         && start + control[extent].as_f64().unwrap()
-                            <= viewport[extent].as_f64().unwrap(),
+                            <= viewport[viewport_extent].as_f64().unwrap(),
                     "{style}/{mode}: {id} starts at {start} outside {axis} viewport ({}pt)",
-                    viewport[extent]
+                    viewport[viewport_extent]
                 );
             }
         }

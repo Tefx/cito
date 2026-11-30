@@ -920,7 +920,8 @@ fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
         raw_host
     };
     let raw_id = string(signal, "from_listener_id");
-    let scoped = scoped_reply_id(hub, raw_id, qualify_ids);
+    let clean_id = raw_id.strip_prefix(&format!("{hub}:")).unwrap_or(raw_id);
+    let scoped = scoped_reply_id(hub, clean_id, qualify_ids);
     let title = string(signal, "from_title").trim();
     // Match the baseline public-ID title suppression, including legacy base32 IDs.
     let id = raw_id.rsplit(':').next().unwrap_or(raw_id);

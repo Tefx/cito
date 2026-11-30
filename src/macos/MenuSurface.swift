@@ -226,9 +226,13 @@ extension Companion: NSMenuDelegate {
         renderedScrollHub = targetHub
         func makeMenuScroll(height: CGFloat) -> NSScrollView {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
-            if let style = scrollerStyle ?? testScrollerStyleOverride { scroll.scrollerStyle = style }
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
+            if let style = scrollerStyle ?? testScrollerStyleOverride {
+                scroll.scrollerStyle = style
+                // Rows are measured against the viewport before the document is mounted.
+                scroll.tile()
+            }
             return scroll
         }
         func host(_ view: NSView, id: String) -> NSMenuItem {
@@ -241,9 +245,14 @@ extension Companion: NSMenuDelegate {
                 root.addSubview(view); item.view = root
             } else { view.appearance = testAppearance; item.view = view }
             menu.addItem(item)
+            guard let scroll = view as? NSScrollView else { return item }
+            if let style = scrollerStyle ?? testScrollerStyleOverride, scroll.scrollerStyle != style {
+                scroll.scrollerStyle = style
+                scroll.tile()
+            }
+            scroll.layoutSubtreeIfNeeded()
             let key = "\(id):\(targetHub)"
-            if let scroll = view as? NSScrollView, let offset = menuScrollOffsets[key], let doc = scroll.documentView {
-                scroll.layoutSubtreeIfNeeded()
+            if let offset = menuScrollOffsets[key], let doc = scroll.documentView {
                 let anchoredY = menuScrollAnchors[key].flatMap { anchor in doc.subviews.first { $0.identifier?.rawValue == anchor.rowId }.map { $0.frame.minY + anchor.deltaY } } ?? offset.y
                 scroll.contentView.scroll(to:NSPoint(x:max(0,min(offset.x,doc.frame.width-scroll.contentSize.width)),y:max(0,min(anchoredY,doc.frame.height-scroll.contentSize.height))))
                 scroll.reflectScrolledClipView(scroll.contentView)

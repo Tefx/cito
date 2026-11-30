@@ -1514,6 +1514,16 @@ fn native_card_preserves_plain_text_sender_and_multi_signal_layout() {
         format_wake_card(&target, std::slice::from_ref(&one), "cloud", true),
         "Cito · alice@host [↩ cloud:alice-smith-abcdefghijkl] [signal_id: cloud:s:123]\n\n<x> & hello"
     );
+    let mut qualified = one.clone();
+    qualified["from_listener_id"] = json!("cloud:alice-smith-abcdefghijkl");
+    assert_eq!(
+        format_sender(&qualified, "cloud", true),
+        "alice@host [↩ cloud:alice-smith-abcdefghijkl] [signal_id: cloud:s:123]"
+    );
+    assert_eq!(
+        format_sender(&qualified, "cloud", false),
+        "alice@host [↩ alice-smith-abcdefghijkl] [signal_id: cloud:s:123]"
+    );
     for suffix in ["abcdefghijkl", "0123456789abcdef"] {
         let mut sender = one.clone();
         sender["from_listener_id"] = json!(format!("alice-smith-{suffix}"));

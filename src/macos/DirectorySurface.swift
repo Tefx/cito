@@ -278,7 +278,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         // Virtualized Result List
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: width, height: 334))
         scroll.identifier = NSUserInterfaceItemIdentifier("directory_scroll")
-        if let style = testScrollerStyleOverride { scroll.scrollerStyle = style }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         let table = NSTableView(frame: NSRect(origin: .zero, size: scroll.contentSize))
@@ -388,6 +387,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         root.addSubview(footerBar)
 
         window.contentView = root
+        if let style = testScrollerStyleOverride, scroll.scrollerStyle != style {
+            scroll.scrollerStyle = style
+            scroll.tile()
+        }
         if !headless { window.restorePlacement(named: "CitoDirectoryWindow") }
         window.layoutWindowButtons()
         directoryPanel = window
