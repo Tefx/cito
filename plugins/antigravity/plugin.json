@@ -11,7 +11,7 @@
   "autoListen": {"mode": "activity", "recentWindowMs": 900000, "idleTimeoutMs": 3600000},
   "pidBound": false,
   "command": ["./bin/cito-plugin-antigravity"],
-  "version": "0.23.0",
+  "version": "0.24.0",
   "postSetupHint": "Connected · Active and new Antigravity conversations can listen immediately",
   "postDisconnectHint": "Disconnected · Active Antigravity listeners stopped"
 }

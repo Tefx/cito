@@ -43,14 +43,12 @@
 
 ## Quick Start (Apple Silicon, macOS Ventura 13+)
 
-> **Release note:** The Homebrew Cask and `Cito-macos-arm64.zip` install v0.23.0, which already includes Telegram **Outbound Only**. This README also covers post-v0.23.0 additions on `main`: Antigravity, `cito inbox --ack-on-delivery` / `--keep-unread`, and Telegram Markdown and math.
-
 Install via Homebrew (recommended) or download **[`Cito-macos-arm64.zip`](https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.zip)** and move **`Cito.app`** into `/Applications`:
 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.23.0
+# -> cito v0.24.0
 ```
 
 For a ZIP install, launch `Cito.app` first, then use `~/.cito/bin/cito` (or add `~/.cito/bin` to your `PATH`).

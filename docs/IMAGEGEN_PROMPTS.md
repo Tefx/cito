@@ -36,7 +36,7 @@ Do not generate mock UI artwork or modify labels in an image editor. Screenshot 
 
 ## Social preview
 
-`site/assets/og-card.png` is 1200 × 630. Use a neutral slate dot-grid, cobalt Cito lockup, the headline “Signals that wake the right session.”, the subtitle “One inbox. Every device. Your coding apps.”, a cobalt `brew install --cask tefx/tap/cito` pill, and the labels “Menubar badge + Activity replies” and “Human ↔ Hub ↔ Agent”. Composite the current menu and Activity captures with AppKit/CoreGraphics at their original aspect ratios, and export an RGBA PNG. Stack the menu in front of the lower part of Activity without obscuring the unread rows. Keep the install command readable at social-preview scale.
+`site/assets/og-card.png` is 1200 × 630. Use a neutral slate dot-grid, cobalt Cito lockup, the headline “Signals that wake the right session.”, the subtitle “One inbox. Every device. Your coding apps.”, a cobalt `brew install --cask tefx/tap/cito` pill, and the labels “Menubar badge + Activity replies” and “Human ↔ Hub ↔ Agent”. Composite the current menu and Activity captures with AppKit/CoreGraphics at their original aspect ratios, and export an RGBA PNG. Place the menu and Activity captures side by side with crisp rounded frames without overlapping or obscuring unread rows. Keep the install command readable at social-preview scale.
 
 ## Architecture diagram
 
