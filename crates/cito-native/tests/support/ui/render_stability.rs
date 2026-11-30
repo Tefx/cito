@@ -550,10 +550,25 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
         .unwrap();
     assert!(remaining > 0.0);
     // The peer was copied last. After its deadline both caches should release their IDs.
-    std::thread::sleep(std::time::Duration::from_secs_f64(remaining));
-    let expired = inspect(&f, p);
-    assert_eq!(expired["directory_copy_remaining"], json!({}));
-    assert_eq!(expired["activity_copy_remaining"], json!({}));
+    use std::time::{Duration, Instant};
+    std::thread::sleep(Duration::from_secs_f64(remaining));
+    // A busy main run loop may deliver the timer after its scheduled deadline.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let empty = json!({});
+    loop {
+        let expired = inspect(&f, p);
+        if expired["directory_copy_remaining"] == empty
+            && expired["activity_copy_remaining"] == empty
+        {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "Copy feedback did not expire; last snapshot: {expired}"
+        );
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
 }
 
 #[test]

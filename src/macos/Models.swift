@@ -421,6 +421,7 @@ final class TransientFeedbackStore {
         timer = nil
         guard let next else { return }
         let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in self?.expireDue() }
+        timer.tolerance = 0
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
         RunLoop.main.add(timer, forMode: .eventTracking)
