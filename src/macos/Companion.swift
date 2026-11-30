@@ -1288,7 +1288,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 queryDirectory()
             }
             if !hasCheckedFirstLaunchOnboarding, let s = settings, !s.apps.isEmpty,
-               !s.apps.contains(where: { $0.status == "error" && $0.detail == "Setup inspection pending" }) {
+               !s.apps.contains(where: { $0.status == "checking" }) {
                 hasCheckedFirstLaunchOnboarding = true
                 if !headless && !s.apps.contains(where: { $0.isConfigured || $0.status == "error" }) {
                     let rawStateDir = ProcessInfo.processInfo.environment["CITO_STATE_DIR"] ?? (NSHomeDirectory() + "/.cito")

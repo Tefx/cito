@@ -186,8 +186,8 @@ function toolSummary(body: string): string {
   const shown = Array.isArray(receipt.listeners) ? receipt.listeners.length : 0;
   const matched = typeof receipt.matched_count === "number" ? receipt.matched_count : shown;
   const summary = Array.isArray(receipt.listeners)
-    ? [`${shown < matched ? `Showing ${shown} of ${matched}` : matched} listeners · ${receipt.online_count ?? 0} online`, ...list(addresses(receipt.listeners))]
-    : Array.isArray(receipt.signals) ? [`${receipt.signals.length} signals · ${receipt.acknowledged_count ?? 0} acknowledged`]
+    ? [`${shown < matched ? `Showing ${shown} of ${matched}` : matched} listener${matched === 1 ? "" : "s"} · ${receipt.online_count ?? 0} online`, ...list(addresses(receipt.listeners))]
+    : Array.isArray(receipt.signals) ? [`${receipt.signals.length} signal${receipt.signals.length === 1 ? "" : "s"} · ${receipt.acknowledged_count ?? 0} acknowledged`]
     : typeof receipt.registered === "boolean" ? [`${receipt.registered ? "Listening" : "Not listening"} · ${receipt.unread_count ?? 0} unread`, ...addresses([{ display_address: receipt.display_address ?? receipt.listener_id }])]
     : [receipt.signal_id ?? receipt.display_address ?? receipt.listener_id ?? receipt.status].filter((value): value is string => typeof value === "string");
   const warnings = new Set<string>();

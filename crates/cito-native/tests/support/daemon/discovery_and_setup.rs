@@ -501,6 +501,45 @@ fn assert_initial_fixture_setup(f: &Fixture, configured: bool) {
 }
 
 #[test]
+fn cold_setup_inspection_projects_checking_before_ready() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.provider("delivered");
+    let options_path = f.state.join("plugins/fixture/options.json");
+    let gate = f.dir.join("release-initial-inspection");
+    let mut options: Value = read_json(&options_path);
+    options["setup_gate"] = json!(gate);
+    options["setup_gate_timeout_ms"] = json!(5000);
+    fs::write(&options_path, options.to_string()).unwrap();
+    f.recording_daemon();
+    let app = |frame: &Value| {
+        frame["settings"]["apps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|app| app["id"] == "fixture")
+            .cloned()
+            .unwrap_or_default()
+    };
+    let pending = app(&f.snapshot());
+    fs::write(&gate, "").unwrap();
+    assert_eq!(pending["status"], "checking", "{pending}");
+    assert_eq!(pending["detail"], "Checking setup…");
+    assert_eq!(pending.get("configured"), Some(&Value::Null));
+    assert_eq!(pending["installed"], false);
+    assert_eq!(pending["paths"], json!([]));
+    wait(|| {
+        ui_frames(&f)
+            .iter()
+            .any(|frame| app(frame)["status"] == "ready")
+    });
+    let ready = app(&f.snapshot());
+    assert_eq!(ready["status"], "ready", "{ready}");
+    assert_eq!(ready["configured"], true);
+    assert_eq!(ready["detail"], "");
+}
+
+#[test]
 fn setup_inspection_cache_and_hub_rename_migrate_persistent_state() {
     let _lock = serial();
     let f = Fixture::new(
@@ -1976,7 +2015,7 @@ fn find_round_robins_hubs_and_ranks_visible_nodes_before_truncating() {
     );
     assert_eq!(
         cli_find(&["Reconnecting thread"]),
-        "1 listeners (0 online)\n  primary:bob/remote-editor#0000\n"
+        "1 listener (0 online)\n  primary:bob/remote-editor#0000\n"
     );
     let (ok, _, err) = f.command(
         NATIVE,

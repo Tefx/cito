@@ -1062,12 +1062,12 @@ fn settings_four_agent_apps_fit_without_scrolling() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let apps = [
-        ("pi", "Pi Coding Agent", "stable", "Terminal CLI"),
+        ("pi", "Pi Coding Agent", "stable", "pi CLI"),
         (
             "codex",
             "Codex",
             "stable",
-            "Terminal CLI · Codex.app · ChatGPT.app",
+            "codex CLI · Codex.app · ChatGPT.app",
         ),
         (
             "antigravity",
@@ -1079,7 +1079,7 @@ fn settings_four_agent_apps_fit_without_scrolling() {
             "claude",
             "Claude Code",
             "experimental",
-            "Terminal CLI · Claude.app (Code tab only)",
+            "claude CLI · Claude.app",
         ),
     ];
     let mut frame = state();
@@ -1196,6 +1196,61 @@ fn settings_four_agent_apps_fit_without_scrolling() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn settings_app_inspection_and_repair_settle_to_connected_without_a_hint() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["apps"] = json!([{
+        "id":"fixture", "display_name":"External App", "tier":"stable", "configured":null,
+        "status":"checking", "detail":"Checking setup…", "paths":[]
+    }]);
+    open_settings(&f, p, &cfg, "apps");
+    let status = "settings_app_status:fixture";
+    let setup = "setup_app:fixture";
+    for appearance in ["light", "dark"] {
+        let snapshot = inspect_as(&f, p, Some(appearance));
+        assert_eq!(snapshot.settings(status)["text"], "Checking…");
+        assert_eq!(snapshot.settings(setup)["text"], "Checking…");
+        assert_eq!(snapshot.settings(setup)["enabled"], false);
+    }
+    control(&f, p, setup);
+    inspect(&f, p);
+    assert!(f.frames_for(p, "setup_apply").next().is_none());
+
+    cfg["apps"][0]["configured"] = json!(false);
+    cfg["apps"][0]["status"] = json!("repair_needed");
+    cfg["apps"][0]["detail"] = json!("Staged Cito files missing — click Repair to restore");
+    f.send(p, json!({"op":"settings", "settings":cfg}));
+    let repair = inspect(&f, p).settings(setup);
+    assert_eq!(repair["text"], "Repair");
+    assert_eq!(repair["enabled"], true);
+    control(&f, p, setup);
+    let action = latest(&f, p, "setup_apply");
+    assert_eq!(action["harness"], "fixture");
+    for appearance in ["light", "dark"] {
+        let button = inspect_as(&f, p, Some(appearance)).settings(setup);
+        assert_eq!(button["text"], "Repairing…");
+        assert_eq!(button["enabled"], false);
+        assert_eq!(button["width"], repair["width"]);
+    }
+
+    cfg["apps"][0]["configured"] = json!(true);
+    cfg["apps"][0]["status"] = json!("ready");
+    cfg["apps"][0]["detail"] = json!("");
+    f.send(
+        p,
+        json!({"op":"settings", "settings":cfg, "ok":true,
+        "request_id":action["request_id"], "source_op":"setup_apply"}),
+    );
+    for appearance in ["light", "dark"] {
+        let snapshot = inspect_as(&f, p, Some(appearance));
+        assert_eq!(snapshot.settings(status)["text"], "Connected");
+        assert_eq!(snapshot.settings(setup)["text"], "Check & Repair");
+        assert_eq!(snapshot.settings(setup)["enabled"], true);
     }
 }
 

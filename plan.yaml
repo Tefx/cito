@@ -44258,3 +44258,1020 @@ phases:
       -- --test-threads=1: 8/8 passed
 
       - python3 packaging/release.py check: exit 0 (0.24.0)'
+- id: v84
+  name: Shared Substrate Debloat, Plugin & UI Reliability Hardening, Docs & Staging
+    (v0.24.0)
+  status: done
+  gate: 'v84.gate_final PASS (gate.report.v2 bound to review.report.binding.v1): [S-01]..[S-07]
+    and [B-01]..[B-08] verified; version stays 0.24.0 across Cargo.toml/Cargo.lock/plugins/*/plugin.json;
+    zero hardcoded integration names in core/** and src/macos/*.swift; English-only
+    UI/docs/comments and zero private/company names; all 8 staged Darwin arm64 binaries
+    stripped/signed/clean; packaging/release.py check & bundle, unittest, site-clipboard.mjs,
+    pi-bridge.mjs, cargo fmt, clippy -D warnings, swiftc -O -warnings-as-errors, cargo
+    test --workspace --offline --locked -- --test-threads=2, and 20x determinism loops
+    all green.'
+  context: '[REQUIRES_SKILL: contract-and-simplicity]
+
+    Baseline: clean HEAD e35e5d2e315d94da4cb57f8a8ca1e46817840241 (version 0.24.0).
+
+    Global v84 invariants:
+
+    - Keep crates/cito-native/Cargo.toml, Cargo.lock, and all plugins/*/plugin.json
+    at "0.24.0" (never bump version or create a Git tag).
+
+    - Zero hardcoded integration names (pi, codex, claude, antigravity, telegram,
+    "Code tab only") in crates/cito-native/src/core/** and src/macos/*.swift; English-only
+    UI/docs/comments; zero private/company names.
+
+    - All implementation steps block plan.yaml, crates/cito-native/Cargo.toml, Cargo.lock,
+    ~/.pi/**, and keep bin/** + plugins/*/bin/** blocked until v84.w3_docs_screenshots_staging.
+
+    - Wave 1 (shared substrate) -> 3 file-disjoint parallel Wave 2 tracks (A: antigravity/codex,
+    B: claude/pi/telegram/daemon-tests, C: UI/daemon-projection) -> Wave 3 (docs/screenshots/staging)
+    -> FULL v84.gate_final.'
+  depends_on:
+  - v83
+  steps:
+  - id: v84.w1_substrate_debloat
+    name: 'Wave 1: Shared Substrate Primitives, Manifest Normalization, Grammar &
+      Test Helpers'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [S-04] crates/cito-native/src/plugin_support.rs: implement unified bounded
+      WakeReceiptLedger (MAX_WAKE_RECEIPTS = 128, InFlight vs Confirmed, lookup, reserve,
+      confirm, rollback). reserve(batch_id) MUST evict only the oldest Confirmed entry
+      at capacity (128), returning evicted (index, entry) so pre-submission/rejected-submission
+      rollback restores it; if all 128 are InFlight, fail closed with Err("<Driver>
+      wake receipt ledger is full of unconfirmed sends"). Export schema-preserving
+      serde/JSON conversion helpers for codex (wake_batches: [[id, "in_flight"|"confirmed"]]),
+      claude ([[id, bool]]), and antigravity (batch_order + batches map).
+
+      - [S-06] crates/cito-native/src/plugin_support.rs & core/setup.rs: export #[cfg(target_os
+      = "macos")] pub fn process_start_time(started_at: &str) -> Option<SystemTime>
+      alongside process_start; export pub fn shell_quote(raw: &str) -> String (POSIX
+      single-quote escaping) and replace core/setup.rs:305 private shell_quote; export
+      pub fn activity_ledger_path(req: &Value, harness: &str, sid: &str) -> PathBuf
+      (state(req).join("activity").join(harness).join(format!("{:x}.json", Sha256::digest(sid.as_bytes()))))
+      and pub fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>> (Ok(None)
+      on NotFound).
+
+      - [S-02] crates/cito-native/src/core/plugins.rs::parse_manifest (around line
+      553): strip optional leading "Connected · " from postSetupHint when parsing
+      plugin.json so detail-only and legacy manifests yield identical detail-only
+      strings.
+
+      - [S-03] crates/cito-native/src/core/cli.rs::format_receipt (lines 839-875)
+      & plugins/pi/cito-bridge.ts::toolSummary (lines 186-191): format singular count
+      == 1 as "1 listener" and "1 signal" (preserving plural otherwise) in cito find,
+      cito inbox, and Pi tool summaries; update affected assertions in cli.rs (lines
+      1117, 1510), tests/support/pi-bridge.mjs (line 232), and tests/support/daemon/discovery_and_setup.rs
+      (line 1979).
+
+      - [S-07] crates/cito-native/tests/support/plugins/mod.rs: export shared spawn_ready_harness,
+      spawn_named_cat, and read_http_json helpers for Wave 2 plugin tests.
+
+
+      Implementation Notes:
+
+      - Cut-set seam for Wave 2: keep WakeReceiptLedger driver label parameterized
+      so codex/claude/antigravity preserve exact driver names and on-disk JSON schemas;
+      keep parse_manifest stripping strictly optional leading "Connected · " without
+      rejecting empty hints after trim.
+
+      - Add unit tests in plugin_support.rs and core/plugins.rs covering WakeReceiptLedger
+      capacity/eviction/rollback/all-InFlight fail-closed, JSON schema round-trips,
+      shell_quote, process_start_time, activity_ledger_path, read_optional_bytes,
+      and postSetupHint prefix normalization.
+
+
+      Boundary:
+
+      - Owner: software-engineer. Modifies repo only; no version bump or Git tag (stay
+      0.24.0). Zero hardcoded integration names in core/**; English-only code/comments.
+
+      - scope.allowed_paths: crates/cito-native/src/plugin_support.rs, crates/cito-native/src/core/plugins.rs,
+      crates/cito-native/src/core/setup.rs, crates/cito-native/src/core/cli.rs, plugins/pi/cito-bridge.ts,
+      crates/cito-native/tests/support/plugins/mod.rs, crates/cito-native/tests/support/pi-bridge.mjs,
+      crates/cito-native/tests/support/daemon/discovery_and_setup.rs.
+
+      - scope.blocked_paths: plan.yaml, crates/cito-native/Cargo.toml, Cargo.lock,
+      bin/**, plugins/*/bin/**, ~/.pi/**.
+
+
+      Admit:
+
+      - Unit and integration tests pass with zero warnings; Wave 2 contracts locked.
+
+
+      Recovery:
+
+      - Revert partial substrate edits if compilation breaks; stop on unresolved seam
+      conflict.'
+    verification: cargo test --offline --locked -p cito-native --lib -- plugin_support
+      core::plugins core::setup core::cli && cargo test --offline --locked -p cito-native
+      --test native -- daemon::discovery_and_setup && node --test crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: '- Symbols & seam contracts delivered ([S-02], [S-03], [S-04],
+      [S-06], [S-07]):
+
+      - Commands run & exact pass/fail counts (cargo test unit/integration, node pi-bridge.mjs,
+      cargo clippy):
+
+      - Residual gaps or follow-ups for Wave 2:'
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/cli.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-30T16:04:39.072206Z'
+    done_at: '2026-11-30T16:18:26.174294+00:00'
+    evidence: 'Fast-forwarded f544ba45a03c09c3f68a7e5bbf7f2de0d4fffd6e onto main and
+      removed/pruned .vectl/worktrees/v84.w1_substrate_debloat.
+
+
+      Symbols & seam contracts delivered:
+
+      - [S-04] `crates/cito-native/src/plugin_support.rs`: `MAX_WAKE_RECEIPTS = 128`,
+      `WakeReceipt::{InFlight, Confirmed}`, `EvictedWakeReceipt`, `WakeReceiptLedger::{lookup,
+      reserve, confirm, rollback, from_string_rows, to_string_rows, from_bool_rows,
+      to_bool_rows, from_ordered_object, write_ordered_object}`.
+
+      - [S-06] `crates/cito-native/src/plugin_support.rs` & `core/setup.rs`: exported
+      `process_start_time`, `shell_quote` (replacing setup.rs private copy), `activity_ledger_path`,
+      and `read_optional_bytes`.
+
+      - [S-02] `crates/cito-native/src/core/plugins.rs::parse_manifest`: strips optional
+      leading `"Connected · "` from `postSetupHint`.
+
+      - [S-03] `crates/cito-native/src/core/cli.rs::format_receipt` & `plugins/pi/cito-bridge.ts::toolSummary`:
+      singular `"1 listener"` / `"1 signal"` formatting + updated assertions in `cli.rs`,
+      `tests/support/pi-bridge.mjs`, and `tests/support/daemon/discovery_and_setup.rs`.
+
+      - [S-07] `crates/cito-native/tests/support/plugins/mod.rs`: exported `spawn_ready_harness`,
+      `spawn_named_cat`, and `read_http_json`.
+
+
+      Verification (Rust 1.93.1, Node 24, all exit 0):
+
+      - cargo fmt --all -- --check: passed
+
+      - cargo clippy --workspace --all-targets --offline --locked -- -D warnings:
+      passed
+
+      - cargo test --offline --locked -p cito-native --lib -- --test-threads=1: 538
+      passed, 4 ignored
+
+      - cargo test --offline --locked -p cito-native --test native daemon::discovery_and_setup
+      -- --test-threads=1: 24 passed
+
+      - cargo test --offline --locked -p cito-native --test native plugins:: -- --test-threads=1:
+      100 passed
+
+      - TMPDIR=/tmp node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs:
+      1 passed
+
+
+      Residual gaps: none (Wave 2 tracks adopt the exported substrate primitives and
+      helpers).'
+  - id: v84.w2_antigravity_codex
+    name: 'Wave 2A: Antigravity & Codex Manifests, Ledger/Deadline/Hook Hardening'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [S-01]/[S-02] Manifests (keep version\
+      \ \"0.24.0\"):\n  - plugins/codex/plugin.json: \"surfaces\": \"codex CLI · Codex.app\
+      \ · ChatGPT.app\", \"postSetupHint\": \"Active and new Codex sessions can listen\"\
+      .\n  - plugins/antigravity/plugin.json: \"surfaces\": \"agy CLI · Antigravity.app\"\
+      , \"postSetupHint\": \"Active and new Antigravity conversations can listen\"\
+      .\n- [S-04]/[S-06]/[B-01] plugins/codex/native.rs & plugins/antigravity/native.rs:\
+      \ adopt plugin_support::WakeReceiptLedger and activity_ledger_path, preserving\
+      \ codex wake_batches and antigravity batch_order+batches on-disk JSON schemas.\
+      \ Close [B-01]: antigravity Ledger::record MUST never evict InFlight entries\
+      \ and MUST fail closed when all 128 are InFlight, restoring evicted Confirmed\
+      \ entries on pre-submission rollback. Adopt plugin_support::process_start_time\
+      \ and shell_quote in antigravity/native.rs (deleting local copies) and adopt\
+      \ tests/support/plugins/mod.rs helpers where clean.\n- [B-02] plugins/antigravity/native.rs\
+      \ (lookup, discover, probe, resolve_caller, wake): bound multi-endpoint RPC\
+      \ queries under one shared total deadline (<= 1200ms for discover_sessions /\
+      \ resolve_caller / probe, querying endpoints concurrently or bounding per-endpoint\
+      \ timeout to remaining budget) so a stalled Antigravity.app endpoint cannot\
+      \ starve a healthy agy CLI endpoint inside the daemon's 1500ms budget. In lookup,\
+      \ when a live owning Hub succeeds on GetConversation (Ok(row)), clear result.transient\
+      \ = false so a locked/busy sibling SQLite conversation_summaries.db never vetoes\
+      \ resolve/probe/wake for an open conversation. In discover, when require_complete\
+      \ == true, follow nextPageToken up to a bounded cap (e.g. 5 pages) before reporting\
+      \ incompleteness.\n- [B-03] plugins/antigravity/native.rs (desired_hooks, setup_inspect,\
+      \ setup_apply, register_hook): pass shell-quoted --state-dir <state_dir> in\
+      \ desired_hooks(req) (matching state(req) in setup_inspect after setup_apply);\
+      \ parse optional --state-dir <dir> in register_hook (defaulting to state(&Value::Null));\
+      \ under endpoints/.lock before writing endpoints/<pid>.json, verify ${ANTIGRAVITY_HOME}/config/plugins/cito/hooks.json\
+      \ (respecting ANTIGRAVITY_HOME / CITO_ANTIGRAVITY_HOME) still exists on disk\
+      \ and owns Cito's hook so a post-Disconnect PreInvocation hook is a clean no-op.\n\
+      - Discriminating tests in tests/support/plugins/antigravity.rs and tests/support/plugins/codex.rs\
+      \ (plus unit tests in native.rs) covering [B-01], [B-02] (stalled endpoint +\
+      \ healthy sibling within shared deadline, locked sibling SQLite DB cleared by\
+      \ live GetConversation, multi-page nextPageToken cap), and [B-03] (--state-dir\
+      \ hook binding and post-Disconnect no-op fence).\n\nImplementation Notes:\n\
+      - Zero overlap with Wave 2 Tracks B and C. Do not edit plugin_support.rs or\
+      \ core/** in this track.\n- Verify existing antigravity wake_ledger unit tests\
+      \ (native.rs:1636, 1654) remain green and extend them for 128-InFlight fail-closed\
+      \ and rollback restoration.\n\nBoundary:\n- Owner: software-engineer. Stay at\
+      \ version 0.24.0; English-only comments/strings; zero private/company names.\n\
+      - scope.allowed_paths: plugins/antigravity/plugin.json, plugins/antigravity/native.rs,\
+      \ plugins/codex/plugin.json, plugins/codex/native.rs, crates/cito-native/tests/support/plugins/antigravity.rs,\
+      \ crates/cito-native/tests/support/plugins/codex.rs.\n- scope.blocked_paths:\
+      \ plan.yaml, crates/cito-native/Cargo.toml, Cargo.lock, bin/**, plugins/*/bin/**,\
+      \ ~/.pi/**.\n\nAdmit:\n- Unit and integration tests for antigravity and codex\
+      \ pass cleanly with zero compiler warnings.\n\nRecovery:\n- Preserve worktree\
+      \ and stop if an upstream plugin_support.rs signature mismatch prevents clean\
+      \ adoption."
+    verification: cargo test --offline --locked -p cito-native --bin cito-plugin-antigravity
+      --bin cito-plugin-codex && cargo test --offline --locked -p cito-native --test
+      native -- plugins::antigravity plugins::codex
+    evidence_template: '- Deliverables closed ([S-01], [S-02], [S-04], [S-06], [B-01],
+      [B-02], [B-03]):
+
+      - Commands run & exact pass/fail counts (antigravity/codex bin unit tests +
+      native integration tests):
+
+      - Residual gaps:'
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - plugins/antigravity/plugin.json
+    - plugins/antigravity/native.rs
+    - plugins/codex/plugin.json
+    - plugins/codex/native.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    - crates/cito-native/tests/support/plugins/codex.rs
+    depends_on:
+    - v84.w1_substrate_debloat
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-30T16:18:34.330639Z'
+    done_at: '2026-11-30T16:38:03.407860+00:00'
+    evidence: 'Fast-forwarded 3e5acfdefce344056347efba05192d5855c65685 onto main and
+      removed/pruned .vectl/worktrees/v84.w2_antigravity_codex.
+
+
+      Deliverables closed:
+
+      - [S-01]/[S-02] `plugins/codex/plugin.json` (`"surfaces": "codex CLI · Codex.app
+      · ChatGPT.app"`, `"postSetupHint": "Active and new Codex sessions can listen"`)
+      & `plugins/antigravity/plugin.json` (`"surfaces": "agy CLI · Antigravity.app"`,
+      `"postSetupHint": "Active and new Antigravity conversations can listen"`), both
+      at `0.24.0`.
+
+      - [S-04]/[S-06]/[B-01] `plugins/codex/native.rs` & `plugins/antigravity/native.rs`
+      adopted `plugin_support::{WakeReceiptLedger, activity_ledger_path, process_start_time,
+      shell_quote}`; Antigravity ledger never evicts `InFlight` entries, fails closed
+      at 128 unconfirmed sends, and restores evicted `Confirmed` entries on rollback.
+
+      - [B-02] `plugins/antigravity/native.rs`: concurrent multi-endpoint queries
+      (`query_endpoints`) under shared 1200ms `QUERY_BUDGET` (`setup_deadline` + `lookup`),
+      live owning `GetConversation` clears `result.transient = false`, and `list_conversations`
+      follows up to 5 `nextPageToken` pages when `require_complete == true`.
+
+      - [B-03] `plugins/antigravity/native.rs`: `desired_hooks`/`hook_command` binds
+      `--state-dir` with `shell_quote`; `register_hook` parses `--state-dir` and verifies
+      `${ANTIGRAVITY_HOME}/config/plugins/cito/hooks.json` existence/ownership under
+      `endpoints/.lock` before writing `endpoints/<pid>.json`.
+
+      - `crates/cito-native/tests/support/plugins/{antigravity,codex}.rs` & unit tests
+      cover `[B-01]`–`[B-03]`.
+
+
+      Verification (Rust 1.93.1, all exit 0):
+
+      - cargo fmt --all -- --check: passed
+
+      - cargo clippy --workspace --all-targets --offline --locked -- -D warnings:
+      passed
+
+      - cargo test --offline --locked -p cito-native --bin cito-plugin-antigravity
+      --bin cito-plugin-codex -- --test-threads=1: 8 passed, 0 failed
+
+      - cargo test --offline --locked -p cito-native --test native -- plugins::antigravity
+      plugins::codex --test-threads=1: 26 passed, 0 failed
+
+
+      Residual gaps:
+
+      - Checked-in pre-v84 `plugins/antigravity/bin/cito-plugin-antigravity` rejects
+      the updated `--state-dir` hook signature until Wave 3 (`v84.w3_docs_screenshots_staging`)
+      rebuilds and re-stages the 8 release binaries.'
+  - id: v84.w2_claude_pi_telegram_ci
+    name: 'Wave 2B: Claude, Pi & Telegram Reliability, Dedup & Deterministic CI Fixes'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [S-01]/[S-02] Manifests (keep version\
+      \ \"0.24.0\"):\n  - plugins/pi/plugin.json: \"surfaces\": \"pi CLI\", \"postSetupHint\"\
+      : \"Run /reload in open Pi sessions, then click + Listen\".\n  - plugins/claude/plugin.json:\
+      \ keep \"tier\": \"experimental\", set \"surfaces\": \"claude CLI · Claude.app\
+      \ (Code tab only)\", \"postSetupHint\": \"Restart open Claude Code sessions,\
+      \ then click + Listen\".\n- [S-04]/[S-05]/[S-06] plugins/claude/native.rs: adopt\
+      \ plugin_support::{WakeReceiptLedger, process_start_time, shell_quote, read_optional_bytes}\
+      \ (preserving claude [[id, bool]] receipt JSON and setup_inspect quote compatibility).\
+      \ In append_wake (under queue_lock), inspect wake_queue_paths(req, sid) for\
+      \ an existing batch_id and return Ok(WakeRoute::Queued) if already queued, making\
+      \ the durable queue the single deduplication authority and deleting sidecar's\
+      \ in-memory delivered: VecDeque<String> ([S-05]).\n- [B-04] plugins/claude/native.rs::resolve_caller\
+      \ (around line 1335): when cached_caller observes c[\"session_id\"] != *published\
+      \ against a verified current binding or latest endpoint binding, return Ok(None)\
+      \ (cache miss) instead of Err(BINDING_REQUIRED) so same-PID session switches\
+      \ resolve the new valid binding.\n- [B-05] plugins/claude/native.rs (bridge,\
+      \ wake, sidecar): distinguish definite dead-socket connect failures (NotFound,\
+      \ ConnectionRefused, ENOTSOCK) from post-connect timeouts/rejections in bridge(req);\
+      \ when bridge(req) fails with definite dead-socket absence/refusal (even if\
+      \ a stale sockets/claude-pid-<p>.sock inode remains after SIGKILL), wake(req)\
+      \ MUST attempt direct authenticated deliver_uds via claude/endpoints/<p>.json\
+      \ (never falling back after an uncertain timeout). Include \"deadline_ms\" in\
+      \ sidecar deliver_uds/deliver requests and verify now_ms() < deadline_ms immediately\
+      \ before executing the UDS/queue effect in sidecar.\n- [B-06] plugins/claude/native.rs::check_stop_wakes\
+      \ & hook dispatch (lines 1496, 1653): run check_stop_wakes (SQLite unreadness,\
+      \ binding_generation, principal_id check, retiring stale entries) for all three\
+      \ hook events (Stop, SessionStart, UserPromptSubmit), keeping wakes.retain(|wake|\
+      \ wake[\"wake\"] != false) restricted to event == \"Stop\".\n- [B-07]/[B-08]\
+      \ plugins/telegram/native.rs, core/daemon/tests.rs, tests/support/plugins/claude.rs:\n\
+      \  - telegram/native.rs:2101: change Send Test outbound message from \"Cito\
+      \ channel connected for @{user}\" to \"Cito test message for @{user}\" (update\
+      \ matching test).\n  - telegram/native.rs::control_tests::rpc_shares_one_deadline_and_skips_expired_queue_work\
+      \ (line 2128): eliminate the 150ms jitter race by synchronizing on getMe arrival\
+      \ so getMe deterministically exhausts the shared budget and assert sendMessage\
+      \ is not attempted after expiry (generous fixture socket timeouts).\n  - tests/support/plugins/claude.rs:\
+      \ replace the two 2s Python socket listeners (lines 849, 882) with Rust UnixListener\
+      \ + generous timeouts (adopt mod.rs helpers where clean).\n  - core/daemon/tests.rs::mcp_http_releases_service_for_directory_enrollment_publication_and_retirement\
+      \ (lines 582, 839): fix the cli_human_device STALE_GENERATION race by proving\
+      \ service.lock() is released while blocked in gate, sending release.send(()),\
+      \ and ensuring the RPC worker receives 200 OK before dispatch_action(&disable)\
+      \ closes the old slot (matching cito_send while keeping query_directory/uncommitted\
+      \ tools testing STALE_GENERATION).\n- Add discriminating tests covering [B-04],\
+      \ [B-05], [B-06], [B-07], and [B-08].\n\nImplementation Notes:\n- Zero overlap\
+      \ with Wave 2 Tracks A and C. Do not edit core/daemon/{mod.rs,projection.rs}\
+      \ or plugin_support.rs here.\n\nBoundary:\n- Owner: software-engineer. Stay\
+      \ at version 0.24.0; English-only; zero private/company names.\n- scope.allowed_paths:\
+      \ plugins/claude/plugin.json, plugins/claude/native.rs, plugins/pi/plugin.json,\
+      \ plugins/telegram/native.rs, crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/plugins/claude.rs.\n\
+      - scope.blocked_paths: plan.yaml, crates/cito-native/Cargo.toml, Cargo.lock,\
+      \ bin/**, plugins/*/bin/**, ~/.pi/**.\n\nAdmit:\n- Targeted claude/telegram/daemon\
+      \ tests pass cleanly, including repeated runs of both deterministic CI fixes.\n\
+      \nRecovery:\n- Preserve worktree and stop if an upstream plugin_support.rs signature\
+      \ mismatch prevents clean adoption."
+    verification: cargo test --offline --locked -p cito-native --bin cito-plugin-claude
+      --bin cito-plugin-telegram && cargo test --offline --locked -p cito-native --test
+      native -- plugins::claude && cargo test --offline --locked -p cito-native --lib
+      -- core::daemon::tests::mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
+    evidence_template: '- Deliverables closed ([S-01], [S-02], [S-04], [S-05], [S-06],
+      [B-04], [B-05], [B-06], [B-07], [B-08]):
+
+      - Commands run & exact pass/fail counts (including repeated runs of rpc_shares_one_deadline
+      and mcp_http_releases_service):
+
+      - Residual gaps:'
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - plugins/claude/plugin.json
+    - plugins/claude/native.rs
+    - plugins/pi/plugin.json
+    - plugins/telegram/native.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    depends_on:
+    - v84.w1_substrate_debloat
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-30T16:18:34.330905Z'
+    done_at: '2026-11-30T16:42:22.530808+00:00'
+    evidence: 'Rebased Track B onto main (after Tracks A and C), fast-forwarded onto
+      main, and removed/pruned .vectl/worktrees/v84.w2_claude_pi_telegram_ci.
+
+
+      Deliverables closed:
+
+      - [S-01]/[S-02] `plugins/pi/plugin.json` (`"surfaces": "pi CLI"`, `"postSetupHint":
+      "Run /reload in open Pi sessions, then click + Listen"`) & `plugins/claude/plugin.json`
+      (`"tier": "experimental"`, `"surfaces": "claude CLI · Claude.app (Code tab only)"`,
+      `"postSetupHint": "Restart open Claude Code sessions, then click + Listen"`),
+      both at `0.24.0`.
+
+      - [S-04]/[S-05]/[S-06] `plugins/claude/native.rs`: adopted `plugin_support::{WakeReceiptLedger,
+      process_start_time, shell_quote, read_optional_bytes}`; `append_wake` deduplicates
+      against `wake_queue_paths` under `queue_lock` and deleted sidecar''s in-memory
+      `delivered: VecDeque<String>`.
+
+      - [B-04] `plugins/claude/native.rs::resolve_caller`: same-PID session switch
+      (`c["session_id"] != *published`) short-circuits with `SESSION_SWITCHED` to
+      cache-miss instead of returning `Err(BINDING_REQUIRED)`.
+
+      - [B-05] `plugins/claude/native.rs`: `bridge_call` separates `BridgeFailure::DeadSocket`
+      (`NotFound`/`ConnectionRefused`/`ENOTSOCK`) from `Uncertain`; `wake` attempts
+      direct `deliver_uds` on definite dead sockets (including stale socket inodes)
+      and passes `deadline_ms` verified right before UDS/queue mutation in `sidecar`.
+
+      - [B-06] `plugins/claude/native.rs`: `check_hook_wakes` runs SQLite unreadness/generation/principal
+      retirement on `Stop`, `SessionStart`, and `UserPromptSubmit`, keeping `wake
+      != false` filter `Stop`-only.
+
+      - [B-07]/[B-08] `plugins/telegram/native.rs`: `"Cito test message for @{user}"`
+      + deterministic `getMe` synchronization in `rpc_shares_one_deadline_and_skips_expired_queue_work`;
+      `tests/support/plugins/claude.rs`: Rust `UnixListener` replacing 2s Python scripts;
+      `core/daemon/tests.rs`: `mcp_http_releases_service_for_directory_enrollment_publication_and_retirement`
+      synchronizes `cli_human_device` 200 OK before `disable`.
+
+
+      Verification (Rust 1.93.1, all exit 0; pre-rebase commit f5afa62df0e490091825d471b9e5e56a7efce162,
+      strictly disjoint from Tracks A and C):
+
+      - cargo fmt --all -- --check: passed
+
+      - cargo clippy --workspace --all-targets --offline --locked -- -D warnings:
+      passed
+
+      - cargo test --offline --locked -p cito-native --bin cito-plugin-claude --bin
+      cito-plugin-telegram -- --test-threads=1: claude 2 passed, telegram 49 passed
+
+      - cargo test --offline --locked -p cito-native --test native -- plugins::claude
+      --test-threads=1: 26 passed
+
+      - cargo test --offline --locked -p cito-native --lib -- core::daemon::tests::mcp_http_releases_service_for_directory_enrollment_publication_and_retirement:
+      1 passed
+
+      - 3 additional discriminating tests (bridge rejection, PID identity, Telegram
+      expiry): 3 passed
+
+      - 20-iteration stress loops: `rpc_shares_one_deadline_and_skips_expired_queue_work`
+      20/20 passed; `mcp_http_releases_service_for_directory_enrollment_publication_and_retirement`
+      20/20 passed.
+
+
+      Residual gaps: none (Wave 3 rebuilds staged binaries and Final Gate re-runs
+      the full workspace suite).'
+  - id: v84.w2_ui_and_daemon_projection
+    name: 'Wave 2C: Cold-Start Checking State, UI Copy Unification & Dead Swift DTO
+      Removal'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [B-07] Cold-start SetupInspection\
+      \ Checking state & Repairing… button (DESIGN.md:221):\n  - crates/cito-native/src/core/daemon/mod.rs\
+      \ (SetupInspection lines 112-138, inspect_setup lines 592-600, callers lines\
+      \ 1915 & 2136) & projection.rs (app_settings_snapshot lines 291-303, ui_revision\
+      \ line 1081): replace overloaded Err(\"Setup inspection pending\") with an explicit\
+      \ pending state (e.g. Option<SetupResult> = None) projecting {\"status\": \"\
+      checking\", \"detail\": \"Checking setup…\", \"configured\": null, \"installed\"\
+      : false, \"paths\": []}, reserving \"status\": \"error\" strictly for genuine\
+      \ inspection failures. Keep pending treated as not configured in mod.rs auto-listen/discovery\
+      \ checks.\n  - src/macos/Companion.swift:1291: update first-launch onboarding\
+      \ gate from status == \"error\" && detail == \"Setup inspection pending\" to\
+      \ status == \"checking\" so onboarding does not settle while any app is checking.\n\
+      \  - src/macos/SettingsAppsTab.swift (lines 51-75): render app.status == \"\
+      checking\" with status text \"Checking…\" (suppressing duplicated detail), CitoPalette.secondaryText\
+      \ dot color, and a disabled \"Checking…\" action button; when actionTitle ==\
+      \ \"Repair\" is pending (applying), display \"Repairing…\" (included in reservedTitles).\n\
+      - [S-02] Remove prefix regex & tautological fallback:\n  - core/daemon/projection.rs:300:\
+      \ change post_setup_hint fallback from \"Connected and ready\" to \"\" so plugins\
+      \ without postSetupHint render \"Connected\" cleanly.\n  - src/macos/SettingsAppsTab.swift:57:\
+      \ delete replacingOccurrences(of: \"^(Connected|Disconnected) · \", ...).\n\
+      - [S-03]/[B-07] Homologous UI copy & tooltip fixes:\n  - src/macos/MenuSurface.swift:\
+      \ \"Offline · Disconnected\" -> \"Offline\" (line 352); unify auth_required\
+      \ labels (\"Sign in required\" line 293, \"Authentication required\" line 351)\
+      \ -> \"Sign-in required\"; update stop_all tooltip (line 895) to \"Stop this\
+      \ Mac's agent listeners on \\(targetHub) and disable Auto-Listen\".\n  - src/macos/DirectorySurface.swift:705:\
+      \ singular/plural count grammar for both filter and search-query branches (\"\
+      Clear \\(count) \\(...) \\(count == 1 ? \"message\" : \"messages\")?\" and \"\
+      Clear \\(count) matching \\(count == 1 ? \"message\" : \"messages\")?\").\n\
+      \  - Keep intentional DESIGN.md button titles (\"Use Outbound-Only\", \"Copy\
+      \ Invite Code\", \"MY OTHER HOSTS · N\", \"✓ Read All\", \"CONNECTED HUBS\"\
+      ) unchanged.\n- [S-07] src/macos/Models.swift (lines 86-152): delete the 7 zero-read\
+      \ decoded properties: Listener.{public_id, user, owner_user}, RemotePeer.public_id,\
+      \ ActivityItem.{from_title, target_display_address, from_listener_id}. Do NOT\
+      \ merge Hub and HubConfigItem.\n- Update affected UI/daemon tests (tests/support/ui/{menu.rs,directory.rs,settlement.rs,settings_hubs.rs,oidc_settlement.rs,oracle_e2e.rs},\
+      \ tests/support/daemon/discovery_and_setup.rs) and add HeadlessOracle tests\
+      \ covering checking, Repairing…, empty postSetupHint, and unified labels in\
+      \ Light & Dark modes.\n\nImplementation Notes:\n- Parallel cut-set seam with\
+      \ Wave 2A/2B: in oracle_e2e.rs (lines 3736, 3987), strip optional leading \"\
+      Connected · \" from raw manifest(id)[\"postSetupHint\"] when feeding mock app[\"\
+      detail\"] and asserting settings_app_status:{id} == format!(\"Connected · {detail}\"\
+      ), so oracle_e2e passes both before and after Wave 2A/2B manifests merge. In\
+      \ settings_hubs.rs:1065-1085 update synthetic fixture surfaces to the new <cmd>\
+      \ CLI strings.\n- Zero overlap with Wave 2A/2B (do NOT touch core/daemon/tests.rs\
+      \ or plugins/**).\n- Zero hardcoded integration names in core/** and src/macos/*.swift.\n\
+      \nBoundary:\n- Owner: frontend-engineer. Stay at version 0.24.0; English-only\
+      \ UI/code; zero private/company names.\n- scope.allowed_paths: crates/cito-native/src/core/daemon/mod.rs,\
+      \ crates/cito-native/src/core/daemon/projection.rs, src/macos/Models.swift,\
+      \ src/macos/SettingsAppsTab.swift, src/macos/SettingsHubsTab.swift, src/macos/MenuSurface.swift,\
+      \ src/macos/DirectorySurface.swift, src/macos/Companion.swift, crates/cito-native/tests/support/ui/**,\
+      \ crates/cito-native/tests/support/daemon/discovery_and_setup.rs.\n- scope.blocked_paths:\
+      \ plan.yaml, crates/cito-native/Cargo.toml, Cargo.lock, bin/**, plugins/*/bin/**,\
+      \ ~/.pi/**.\n\nAdmit:\n- Swift builds cleanly with warnings-as-errors; affected\
+      \ UI and daemon-projection tests pass in Light & Dark modes.\n\nRecovery:\n\
+      - Revert partial UI/projection changes if HeadlessOracle regressions cannot\
+      \ be reconciled cleanly."
+    verification: cargo test --offline --locked -p cito-native --test native -- ui::menu
+      ui::directory ui::settlement ui::settings_hubs ui::oidc_settlement ui::render_stability
+      daemon::discovery_and_setup
+    evidence_template: '- Deliverables closed ([B-07], [S-02], [S-03], [S-07], Companion.swift
+      onboarding seam):
+
+      - Commands run & exact pass/fail counts (swift build/warnings, ui::* tests,
+      daemon::discovery_and_setup):
+
+      - Residual gaps:'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/Models.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/oidc_settlement.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v84.w1_substrate_debloat
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-11-30T16:18:34.331120Z'
+    done_at: '2026-11-30T16:38:49.358497+00:00'
+    evidence: "Rebased Track C onto main (after Track A), fast-forwarded onto main,\
+      \ and removed/pruned .vectl/worktrees/v84.w2_ui_and_daemon_projection.\n\nDeliverables\
+      \ closed:\n- [B-07] Cold-start `SetupInspection` `Checking` state & `Repairing…`\
+      \ button:\n  - `crates/cito-native/src/core/daemon/mod.rs` (`SetupInspection::value:\
+      \ Option<SetupResult>`, `inspect_setup -> Option<&SetupResult>`) & `projection.rs`\
+      \ (`app_settings_snapshot` emits `{\"status\":\"checking\",\"detail\":\"Checking\
+      \ setup…\",\"configured\":null,\"installed\":false,\"paths\":[]}`, reserving\
+      \ `\"error\"` for genuine inspection failures).\n  - `src/macos/Companion.swift:1291`:\
+      \ first-launch onboarding gate waits on `status == \"checking\"`.\n  - `src/macos/SettingsAppsTab.swift`:\
+      \ renders `\"checking\"` with `\"Checking…\"` status, secondary dot color, disabled\
+      \ `\"Checking…\"` button, and `\"Repairing…\"` pending title on `\"Repair\"\
+      `.\n- [S-02] `projection.rs`: empty `post_setup_hint` fallback `\"\"` (renders\
+      \ plain `\"Connected\"`); `SettingsAppsTab.swift`: deleted redundant `\"^(Connected|Disconnected)\
+      \ · \"` regex.\n- [S-03]/[B-07] `src/macos/MenuSurface.swift`: unified `\"Offline\"\
+      ` and `\"Sign-in required\"` labels, updated `stop_all` tooltip to `\"Stop this\
+      \ Mac's agent listeners on \\(targetHub) and disable Auto-Listen\"`; `src/macos/DirectorySurface.swift`:\
+      \ singular/plural `\"message\"`/`\"messages\"` grammar across both filter and\
+      \ search-query branches.\n- [S-07] `src/macos/Models.swift`: deleted 7 zero-read\
+      \ DTO properties (`Listener.{public_id, user, owner_user}`, `RemotePeer.public_id`,\
+      \ `ActivityItem.{from_title, target_display_address, from_listener_id}`).\n\
+      - `crates/cito-native/tests/support/{ui/**,daemon/discovery_and_setup.rs}`:\
+      \ updated fixtures/assertions and added HeadlessOracle tests for `checking`,\
+      \ `Repairing…`, empty `postSetupHint`, and unified labels in Light & Dark modes.\n\
+      \nVerification (Rust 1.93.1 + Swift, all exit 0; pre-rebase commit 469d43aea1f0f7d74c0e4933e00ac0e1b4bc7c0f,\
+      \ strictly disjoint from Track A):\n- cargo fmt --all -- --check: passed\n-\
+      \ swiftc -O -warnings-as-errors src/macos/*.swift -o /tmp/v84-ui-check: passed\
+      \ (temp binary removed)\n- cargo clippy --workspace --all-targets --offline\
+      \ --locked -- -D warnings: passed\n- cargo test --offline --locked -p cito-native\
+      \ --lib -- core::daemon:: --test-threads=1: 105 passed, 0 failed\n- cargo test\
+      \ --offline --locked -p cito-native --test native -- daemon::discovery_and_setup\
+      \ ui:: --test-threads=1: 226 passed, 0 failed, 1 ignored (opt-in screenshot\
+      \ generator)\n\nResidual gaps: none (integrated `ui::` + `plugins::` suite re-verified\
+      \ in Wave 3 / Final Gate)."
+  - id: v84.w3_docs_screenshots_staging
+    name: 'Wave 3: Docs & Website Sync, Screenshot Refresh & Release Binary Staging'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [S-01] Docs & Website sync (README.md,\
+      \ docs/DESIGN.md, site/index.html, site/docs/guide.html, site/docs/plugins.html):\n\
+      \  - Replace all \"Terminal CLI\" occurrences: use `pi` CLI, `codex` CLI, `agy`\
+      \ CLI, `claude` CLI in tables; set \"surfaces\": \"sample-agent CLI\" in site/docs/plugins.html\
+      \ (line 109); prose uses `pi` CLI, `codex` CLI / Codex CLI, `claude` CLI / Claude\
+      \ Code CLI (never \"Terminal CLI\" or \"The Terminal CLI\").\n  - Document status:\
+      \ \"checking\" (detail: \"Checking setup…\", configured: null, installed: false)\
+      \ for pending Agent Apps inspection in docs/DESIGN.md (around line 221).\n-\
+      \ Screenshot refresh: regenerate screenshots via CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env\
+      \ CITO_UPDATE_SCREENSHOTS=1 cargo test --offline --locked -p cito-native --test\
+      \ native -- ui::oracle_e2e::generate_site_screenshots --ignored --test-threads=1\
+      \ so site/assets/screenshots/settings-apps-dark.png (and any regenerated shots)\
+      \ reflects the updated <cmd> CLI surface labels and Claude Code hint.\n- Release\
+      \ binary staging: build stripped release outputs with RUSTFLAGS=\"-D warnings\
+      \ --remap-path-prefix $HOME=/home/builder --remap-path-prefix $HOME/.cargo/registry=/cargo-registry\
+      \ --remap-path-prefix $(pwd)=.\" cargo build --release --offline --locked so\
+      \ all 8 staged Darwin arm64 binaries (bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64,\
+      \ plugins/antigravity/bin/cito-plugin-antigravity, plugins/claude/bin/cito-plugin-claude,\
+      \ plugins/claude/bin/cito-claude-hook, plugins/codex/bin/cito-plugin-codex,\
+      \ plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram)\
+      \ match Cargo's final stripped outputs (0 __DWARF sections, codesign --force\
+      \ --sign -, codesign --verify --strict, 0-0-0-0-0 host-path/private-string scan,\
+      \ cito v0.24.0).\n- Verify python3 packaging/release.py check passes at 0.24.0\
+      \ and node --test crates/cito-native/tests/support/site-clipboard.mjs passes.\n\
+      \nImplementation Notes:\n- Confirm grep for \"Terminal CLI\" across README.md,\
+      \ docs/, site/, plugins/*/plugin.json returns zero hits.\n- Do not bump version\
+      \ from 0.24.0 or create a Git tag.\n\nBoundary:\n- Owner: software-engineer.\
+      \ English-only docs/site; zero private/company names.\n- scope.allowed_paths:\
+      \ README.md, docs/DESIGN.md, site/index.html, site/docs/guide.html, site/docs/plugins.html,\
+      \ site/assets/screenshots/**, bin/**, plugins/*/bin/**, crates/cito-native/tests/support/site-clipboard.mjs,\
+      \ crates/cito-native/tests/support/ui/oracle_e2e.rs.\n- scope.blocked_paths:\
+      \ plan.yaml, crates/cito-native/Cargo.toml, Cargo.lock, ~/.pi/**.\n\nAdmit:\n\
+      - All 8 staged binaries verified stripped/signed/clean/0.24.0; screenshots regenerated\
+      \ and validated; packaging/release.py check and site tests pass.\n\nRecovery:\n\
+      - Re-stage from clean release build if any binary retains __DWARF, fails codesign\
+      \ --verify --strict, or leaks host paths."
+    verification: CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env CITO_UPDATE_SCREENSHOTS=1
+      cargo test --offline --locked -p cito-native --test native -- ui::oracle_e2e::generate_site_screenshots
+      --ignored --test-threads=1 && RUSTFLAGS="-D warnings --remap-path-prefix $HOME=/home/builder
+      --remap-path-prefix $HOME/.cargo/registry=/cargo-registry --remap-path-prefix
+      $(pwd)=." cargo build --release --offline --locked && python3 packaging/release.py
+      check && node --test crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: '- Docs/site "Terminal CLI" grep result & DESIGN.md status=checking
+      update:
+
+      - Screenshot regeneration command & updated files:
+
+      - 8 staged binary checks (__DWARF=0, codesign --verify --strict, host-path/private-string
+      scan, cito --version=0.24.0):
+
+      - packaging/release.py check & site-clipboard.mjs results:'
+    refs:
+    - README.md
+    - docs/DESIGN.md
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/plugins.html
+    - site/assets/screenshots/settings-apps-dark.png
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - packaging/release.py
+    depends_on:
+    - v84.w2_antigravity_codex
+    - v84.w2_claude_pi_telegram_ci
+    - v84.w2_ui_and_daemon_projection
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-30T16:42:27.842023Z'
+    done_at: '2026-11-30T17:01:56.621028+00:00'
+    evidence: 'Fast-forwarded 21189cc6b438e66fbaab836a36b1998ea18d5297 onto main and
+      removed/pruned .vectl/worktrees/v84.w3_docs_screenshots_staging.
+
+
+      Deliverables closed:
+
+      - [S-01] Replaced all "Terminal CLI" occurrences across `README.md`, `docs/DESIGN.md`,
+      `site/index.html`, `site/docs/guide.html`, and `site/docs/plugins.html` (`grep
+      -rn "Terminal CLI" README.md docs site plugins` returns 0 hits); documented
+      `status: "checking"` (`detail: "Checking setup…"`, `configured: null`, `installed:
+      false`, `paths: []`) in `docs/DESIGN.md`.
+
+      - Regenerated website screenshots via `CITO_UPDATE_SCREENSHOTS=1` (`site/assets/screenshots/settings-apps-dark.png`
+      updated; deterministic across two runs).
+
+      - Rebuilt and re-staged all 8 stripped/signed Darwin arm64 binaries at `0.24.0`
+      (`bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/cito-plugin-claude`, `plugins/claude/bin/cito-claude-hook`,
+      `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`):
+      0 `__DWARF`, `codesign --verify --strict` exit 0, 0 forbidden host-path/private-string
+      hits, `cito v0.24.0`.
+
+
+      Verification (Rust 1.93.1, Python 3.14, Node 24, all required checks exit 0):
+
+      - python3 packaging/release.py check: passed (0.24.0)
+
+      - python3 -m unittest discover -s packaging -p ''test_*.py'': 48 passed
+
+      - env -u NODE_OPTIONS node --test crates/cito-native/tests/support/site-clipboard.mjs:
+      14 passed
+
+      - TMPDIR=/tmp node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs:
+      1 passed
+
+      - cargo test --offline --locked -p cito-native --test native -- daemon::discovery_and_setup
+      --test-threads=1: 25 passed
+
+      - cargo test --offline --locked -p cito-native --test native -- distribution::distribution_versions_native_manifests_cask_and_signed_ui
+      --test-threads=1: 1 passed
+
+      - cargo fmt --all -- --check & git diff --check: passed
+
+
+      Residual gaps:
+
+      - In broader `cargo test --workspace`, `daemon::mcp_and_inbox::cached_generic_session_fences_allow_all_providers_to_continue`
+      failed at `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:402` because
+      it still asserted the pre-[B-04] `BINDING_REQUIRED` response instead of resolving
+      `resumed-session`; tracked for Tier 1 test contract alignment before `v84.gate_final`.'
+  - id: v84.gate_final
+    name: Phase v84 FULL Gate Verification
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Produce DELTA re-check Phase v84 Gate verdict using gate.report.v2 bound to\
+      \ review.report.binding.v1 verifying `v84.gate_fix_1` and closure of the 3 previously\
+      \ disproven findings (`v84-B02-probe-starvation` / `B-02`, `v84-B05-dead-after-identify`\
+      \ / `B-05`, `v84-B08-shared-deadline-oracle` / `B-08`), confirming no regression\
+      \ across `[S-01]..[S-07]` / `[B-01]..[B-08]`, clean git tree, and all invariants\
+      \ below.\n\nAdmit:\n- Closure of `v84.gate_fix_1` findings:\n  - `v84-B02-probe-starvation`\
+      \ (`B-02`): parallel `lookup` (`summaries` + `query_endpoints`) and parallel\
+      \ `summaries` (`[\"antigravity\", \"antigravity-cli\"]`) with discriminating\
+      \ locked-DB + stalled-Desktop probe tests passing.\n  - `v84-B05-dead-after-identify`\
+      \ (`B-05`): `pub fn socket_call_observe_connect_with_timeout`, `bridge_call_with_timeout`\
+      \ on `deliver_uds`, shared `dead_socket_fallback` on `bridge`/`deliver_uds`\
+      \ `DeadSocket` (preserving `Uncertain -> WakeRoute::Unknown`), and discriminating\
+      \ post-identify stale-inode fallback test passing.\n  - `v84-B08-shared-deadline-oracle`\
+      \ (`B-08`): synchronized `1500ms` `getMe` + `2000ms` `sendMessage` under `+3000ms`\
+      \ shared deadline + expired `now_ms() - 1` `assert_no_sends` check passing 20/20.\n\
+      - Version & Boundary invariants:\n  - crates/cito-native/Cargo.toml, Cargo.lock,\
+      \ and all plugins/*/plugin.json stay at \"0.24.0\" (no new Git tag).\n  - Zero\
+      \ hardcoded integration names (pi, codex, claude, antigravity, telegram, \"\
+      Code tab only\") in crates/cito-native/src/core/** and src/macos/*.swift.\n\
+      \  - Zero \"Terminal CLI\" hits in README.md, docs/DESIGN.md, site/**, plugins/*/plugin.json;\
+      \ English-only UI/docs/comments; zero private/company names.\n- All 8 staged\
+      \ Darwin arm64 binaries match Cargo outputs and pass checks (0 __DWARF, codesign\
+      \ --verify --strict, 0-0-0-0-0 host-path/private-string scan, cito v0.24.0).\n\
+      - All verification commands pass with zero warnings:\n  1. python3 packaging/release.py\
+      \ check\n  2. python3 -m unittest discover -s packaging -p 'test_*.py'\n  3.\
+      \ node --test crates/cito-native/tests/support/site-clipboard.mjs\n  4. node\
+      \ --test crates/cito-native/tests/support/pi-bridge.mjs\n  5. cargo fmt --all\
+      \ -- --check\n  6. cargo clippy --workspace --all-targets --offline --locked\
+      \ -- -D warnings\n  7. cargo test --workspace --offline --locked -- --test-threads=2\n\
+      \  8. 20-iteration determinism loop: rpc_shares_one_deadline_and_skips_expired_queue_work\
+      \ (20/20 PASS)\n  9. 20-iteration determinism loop: mcp_http_releases_service_for_directory_enrollment_publication_and_retirement\
+      \ (20/20 PASS)\n  10. swiftc -O -warnings-as-errors compile verification of\
+      \ src/macos/*.swift\n  11. python3 packaging/release.py bundle in a fresh tmpdir\
+      \ (cleaned up after verification)\n\nBoundary:\n- Owner: gate-reviewer. Read-only\
+      \ (no repo edits; tmpdir scratch cleaned immediately).\n\nRecovery:\n- On any\
+      \ failure, report exact failing requirement/command/counterexample in gate.report.v2\
+      \ with verdict FAIL; do not modify repo files."
+    verification: python3 packaging/release.py check && python3 -m unittest discover
+      -s packaging -p 'test_*.py' && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo fmt --all
+      -- --check && cargo clippy --workspace --all-targets --offline --locked -- -D
+      warnings && cargo test --workspace --offline --locked -- --test-threads=2
+    evidence_template: '- gate.report.v2 bound to review.report.binding.v1 (verdict,
+      HEAD SHA, [S-01]..[S-07] & [B-01]..[B-08] audit):
+
+      - Boundary/version/privacy/8-binary receipts:
+
+      - Exact command receipts (packaging check/unittest/bundle, node tests, fmt,
+      clippy, cargo test, 20x determinism loops, swiftc -O -warnings-as-errors):'
+    refs:
+    - docs/DESIGN.md
+    - README.md
+    - packaging/release.py
+    - packaging/test_release.py
+    - crates/cito-native/Cargo.toml
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - plugins/antigravity/native.rs
+    - plugins/claude/native.rs
+    - plugins/telegram/native.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    depends_on:
+    - v84.w3_docs_screenshots_staging
+    - v84.gate_fix_1
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-11-30T17:46:55.264735Z'
+    done_at: '2026-11-30T18:00:48.187308+00:00'
+    evidence: 'Validated Phase v84 DELTA Gate PASS (POSITIVE_GATE_EVIDENCE) at git:d6ec7cc2d645cab44f4307f980608b03a4107459
+      (report /tmp/v84-gate-delta-report.json verified against /tmp/v84-gate-delta-binding.json
+      via review_report_validator.py exit 0, valid=true, binding_checked=true, all
+      15 bound requirements S-01..S-07 & B-01..B-08 PROVEN, 0 findings).
+
+
+      Closed prior FULL-gate findings (`4c314e29`):
+
+      - [B-02] `v84-B02-probe-starvation`: live staged Antigravity probe with stalled
+      Desktop + 1 locked DB (240ms CLI) and 2 locked DBs (immediate CLI) both reached
+      healthy CLI and returned `alive` inside 1200ms query budget; SQLite tombstones
+      still return `closed_definitive`.
+
+      - [B-05] `v84-B05-dead-after-identify`: staged Claude plugin delivered once
+      via authenticated direct UDS when bridge closed (`ECONNREFUSED`) after `identify`;
+      replay did not resend; post-connect timeout triggered neither direct UDS nor
+      queue fallback.
+
+      - [B-08] `v84-B08-shared-deadline-oracle`: `rpc_shares_one_deadline_and_skips_expired_queue_work`
+      exercises synchronized `getMe` (1500ms) + `sendMessage` (2000ms) under 3000ms
+      budget + `now_ms() - 1` `assert_no_sends`, passing 20/20 iterations plus live
+      staged Telegram probe.
+
+
+      Verification (Rust 1.93.1, Swift, Python 3.14, Node 24, all exit 0):
+
+      - cargo fmt --all -- --check: passed
+
+      - cargo clippy --workspace --all-targets --offline --locked -- -D warnings:
+      passed
+
+      - cargo test --workspace --offline --locked -- --test-threads=2: 1043 passed,
+      0 failed, 6 ignored
+
+      - rpc_shares_one_deadline_and_skips_expired_queue_work: 20/20 passed
+
+      - mcp_http_releases_service_for_directory_enrollment_publication_and_retirement:
+      20/20 passed (carried from 4c314e29, untouched source)
+
+      - swiftc -O -warnings-as-errors src/macos/*.swift: passed (carried from 4c314e29,
+      untouched source)
+
+      - python3 packaging/release.py check: passed (0.24.0)
+
+      - python3 packaging/release.py bundle (fresh mktemp dir, removed): passed
+
+      - python3 -m unittest discover -s packaging -p ''test_*.py'': 48 passed (carried
+      from 4c314e29, untouched source)
+
+      - site-clipboard.mjs (14 passed) & pi-bridge.mjs (1 passed) (carried from 4c314e29,
+      untouched source)
+
+      - All 8 staged Darwin arm64 binaries: 0 __DWARF, codesign --verify --strict
+      exit 0, 0-0-0-0-0 forbidden-string scan, cito v0.24.0; versions at 0.24.0; zero
+      hardcoded integrations in core/** & src/macos/*.swift; zero "Terminal CLI" hits.
+
+
+      Residual gaps: none (live third-party vendor app GUIs outside controlled loopback/UDS/SQLite
+      fixtures not run).'
+  - id: v84.gate_fix_1
+    name: 'Gate Fix 1: Antigravity Parallel Lookup, Claude Post-Identify Dead-Socket
+      Fallback, Telegram Shared-Deadline Test & Re-Stage (v84)'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [v84-B02-probe-starvation] plugins/antigravity/native.rs (lookup, summaries,
+      query_endpoints) + crates/cito-native/tests/support/plugins/antigravity.rs:
+      In `lookup`, run `summaries(req, Some(sid), deadline)` and `query_endpoints(endpoints,
+      |hub| hub.get(sid, deadline))` concurrently inside `std::thread::scope` (matching
+      `discover`), and in `summaries` query `["antigravity", "antigravity-cli"]` concurrently
+      so locked sibling SQLite DBs never starve a healthy `GetConversation` inside
+      `QUERY_BUDGET` (`1200ms`). Add discriminating `probe` tests for: (a) stalled
+      Desktop + valid CLI registration + 1 locked summary DB + 240ms CLI `GetConversation`
+      -> `alive`; (b) stalled Desktop + 2 locked summary DBs + immediate CLI `GetConversation`
+      -> reaches CLI and returns `alive` inside the shared budget, preserving closed
+      and incomplete-enumeration cases.
+
+      - [v84-B05-dead-after-identify] crates/cito-native/src/plugin_support.rs (socket_call_observe_connect_with_timeout,
+      socket_call_observe_connect) + plugins/claude/native.rs (bridge_call_with_timeout,
+      wake) + crates/cito-native/tests/support/plugins/claude.rs: Expose `pub fn socket_call_observe_connect_with_timeout`
+      in `plugin_support.rs` (shared by `socket_call_observe_connect` with zero duplicate
+      connect code). Add `bridge_call_with_timeout` in `plugins/claude/native.rs`
+      and use it on the `deliver_uds` bridge hop in `wake(req)`. Factor one `dead_socket_fallback`
+      helper invoked when either `bridge(req)` (`identify`) or `deliver_uds` returns
+      `Err(BridgeFailure::DeadSocket)` (keeping `Err(BridgeFailure::Uncertain)` ->
+      `WakeRoute::Unknown` with no fallback). Add a discriminating test where `identify`
+      succeeds, the bridge listener closes leaving a stale inode (`ECONNREFUSED`),
+      and `wake` falls back once to the authenticated direct provider UDS socket (`outcome:
+      "delivered"`).
+
+      - [v84-B08-shared-deadline-oracle] plugins/telegram/native.rs (control_tests::rpc_shares_one_deadline_and_skips_expired_queue_work):
+      Synchronize on `getMe` arrival, hold `1500ms` then return `200 OK` (`sample_bot`),
+      synchronize on `sendMessage` arrival, hold `2000ms` then return `200 OK` (`message_id:
+      42`) under `control_deadline_ms: now_ms() + 3000` (so `3500ms > 3000ms` fails
+      under shared deadline while `2000ms < 3000ms` would pass if `sendMessage` reset
+      its budget); preserve the already-expired (`now_ms() - 1`) + `assert_no_sends`
+      case and run 20/20 iterations.
+
+      - [v84-restage] bin/** + plugins/*/bin/**: Rebuild stripped release binaries
+      (`RUSTFLAGS="-D warnings --remap-path-prefix $HOME=/home/builder --remap-path-prefix
+      $HOME/.cargo/registry=/cargo-registry --remap-path-prefix $(pwd)=." cargo build
+      --release --offline --locked`) so all 8 staged binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/*/bin/*`) match Cargo outputs with `0`
+      `__DWARF`, `codesign --verify --strict`, `0-0-0-0-0`, and `cito v0.24.0`, and
+      verify `python3 packaging/release.py check`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - In `plugins/claude/native.rs:wake`, verify the sibling `Err(BridgeFailure::DeadSocket)`
+      arm on the trailing `deliver` hop (do not retry UDS if `deliver_uds` already
+      returned `unavailable == true`).
+
+      - Keep `crates/cito-native/Cargo.toml`, `Cargo.lock`, and `plugins/*/plugin.json`
+      unchanged at `0.24.0`.
+
+
+      Boundary:
+
+      - Owner: software-engineer.
+
+      - scope.allowed_paths: crates/cito-native/src/plugin_support.rs, plugins/antigravity/native.rs,
+      plugins/claude/native.rs, plugins/telegram/native.rs, crates/cito-native/tests/support/plugins/antigravity.rs,
+      crates/cito-native/tests/support/plugins/claude.rs, bin/**, plugins/*/bin/**.
+
+      - scope.blocked_paths: plan.yaml, crates/cito-native/Cargo.toml, Cargo.lock,
+      ~/.pi/**.
+
+
+      Admit:
+
+      - Targeted plugin tests for Antigravity, Claude, and Telegram (20/20 determinism
+      loop for `rpc_shares_one_deadline_and_skips_expired_queue_work`), `cargo fmt
+      --all -- --check`, `cargo clippy --workspace --all-targets --offline --locked
+      -- -D warnings`, stripped release build matching all 8 staged binaries (`0`
+      `__DWARF`, `codesign --verify --strict`, `0-0-0-0-0`, `cito v0.24.0`), and `python3
+      packaging/release.py check` all pass cleanly.
+
+
+      Recovery:
+
+      - Keep all edits within `scope.allowed_paths`; on failure, diagnose and fix
+      in place without touching blocked manifests.'
+    verification: cargo test --workspace --offline --locked antigravity -- --test-threads=2
+      && cargo test --workspace --offline --locked claude -- --test-threads=2 && for
+      i in $(seq 1 20); do cargo test --offline --locked -p cito-native --bin cito-telegram-plugin
+      rpc_shares_one_deadline_and_skips_expired_queue_work -- --exact || exit 1; done
+      && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --offline
+      --locked -- -D warnings && python3 packaging/release.py check
+    evidence_template: Tests run + exit codes (antigravity probe tests, claude post-identify
+      dead-socket fallback test, 20/20 telegram shared-deadline loop, fmt, clippy),
+      stripped release build + 8-binary parity/DWARF/codesign/0-0-0-0-0/version receipt,
+      packaging/release.py check, and gaps (none).
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - plugins/antigravity/native.rs
+    - plugins/claude/native.rs
+    - plugins/telegram/native.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    - packaging/release.py
+    depends_on:
+    - v84.w3_docs_screenshots_staging
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-11-30T17:27:44.219291Z'
+    done_at: '2026-11-30T17:46:41.258711+00:00'
+    evidence: 'Fast-forwarded a2fbe70bc7789f8ebdc3deb027f8dd9202d23171 onto main and
+      removed/pruned .vectl/worktrees/v84.gate_fix_1.
+
+
+      Gate findings closed:
+
+      - [v84-B02-probe-starvation] `plugins/antigravity/native.rs`: `summaries` queries
+      `["antigravity", "antigravity-cli"]` concurrently and `lookup` runs `summaries`
+      + `query_endpoints` concurrently inside `std::thread::scope`, so locked sibling
+      SQLite DBs never starve a healthy `GetConversation` inside `QUERY_BUDGET` (1200ms);
+      added 1-locked-DB + 240ms CLI and 2-locked-DB + immediate CLI `probe` tests
+      in `tests/support/plugins/antigravity.rs`.
+
+      - [v84-B05-dead-after-identify] `crates/cito-native/src/plugin_support.rs`:
+      exported `socket_call_observe_connect_with_timeout`; `plugins/claude/native.rs`:
+      added `bridge_call_with_timeout` on `deliver_uds` hop and unified `dead_socket_fallback`
+      across both `identify` and `deliver_uds` `DeadSocket` failures (preserving `Uncertain
+      -> WakeRoute::Unknown`); added post-identify stale-inode fallback test in `tests/support/plugins/claude.rs`.
+
+      - [v84-B08-shared-deadline-oracle] `plugins/telegram/native.rs`: `rpc` preserves
+      `"Control request deadline exceeded"` when shared budget expires during `sendMessage`,
+      and `rpc_shares_one_deadline_and_skips_expired_queue_work` synchronizes `getMe`
+      (1500ms -> 200 OK) + `sendMessage` (2000ms -> misses +3000ms shared budget while
+      fitting a reset 3000ms budget) + `now_ms() - 1` `assert_no_sends` (20/20 passed).
+
+      - Rebuilt and re-staged all 8 stripped/signed Darwin arm64 binaries at `0.24.0`
+      (0 `__DWARF`, `codesign --verify --strict` exit 0, `0-0-0-0-0`, `cito v0.24.0`).
+
+
+      Verification (Rust 1.93.1, Python 3.14, all exit 0):
+
+      - cargo fmt --all -- --check: passed
+
+      - cargo clippy --workspace --all-targets --offline --locked -- -D warnings:
+      passed
+
+      - cargo test --offline --locked -p cito-native --lib -- --test-threads=1: 538
+      passed, 4 ignored
+
+      - cargo test --offline --locked -p cito-native --bin cito-plugin-antigravity
+      --bin cito-plugin-claude --bin cito-plugin-telegram -- --test-threads=1: 8 /
+      2 / 49 passed
+
+      - cargo test --offline --locked -p cito-native --test native -- plugins::antigravity
+      plugins::claude daemon::discovery_and_setup --test-threads=1: 63 passed
+
+      - rpc_shares_one_deadline_and_skips_expired_queue_work: 20/20 passed
+
+      - python3 packaging/release.py check: passed (0.24.0)
+
+
+      Residual gaps: none (ready for `v84.gate_final` DELTA re-check).'

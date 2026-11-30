@@ -1080,9 +1080,9 @@ fn attention_drawers_identify_the_hub_only_in_multi_hub_menus() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     for (mode, status, detail) in [
-        ("none", "disconnected", "Offline · Disconnected"),
-        ("token", "disconnected", "Offline · Disconnected"),
-        ("oidc", "auth_required", "Authentication required"),
+        ("none", "disconnected", "Offline"),
+        ("token", "disconnected", "Offline"),
+        ("oidc", "auth_required", "Sign-in required"),
     ] {
         for multiple in [true, false] {
             let mut frame = state();
@@ -1092,16 +1092,25 @@ fn attention_drawers_identify_the_hub_only_in_multi_hub_menus() {
                 frame["hubs"].as_array_mut().unwrap().truncate(1);
             }
             f.send(p, frame);
-            let drawer = inspect(&f, p).menu("drawer:personal");
-            assert_eq!(drawer["hidden"], false);
+            if multiple && status == "auth_required" {
+                control(&f, p, "hub:personal");
+            }
             let expected = if multiple {
                 format!("personal · {detail}")
             } else {
                 detail.into()
             };
-            assert!(nodes(&drawer["children"])
-                .iter()
-                .any(|node| node["text"] == expected));
+            for appearance in ["light", "dark"] {
+                let snapshot = inspect_as(&f, p, Some(appearance));
+                let drawer = snapshot.menu("drawer:personal");
+                assert_eq!(drawer["hidden"], false);
+                assert!(nodes(&drawer["children"])
+                    .iter()
+                    .any(|node| node["text"] == expected));
+                if status == "auth_required" {
+                    assert_eq!(snapshot.menu("header_subtitle")["text"], detail);
+                }
+            }
         }
     }
 }
@@ -2052,6 +2061,10 @@ fn stop_all_disables_auto_listen_even_without_agent_sessions() {
     let enabled = inspect(&f, p);
     assert_eq!(enabled.menu("stop_all")["text"], "Stop All");
     assert_eq!(enabled.menu("stop_all")["enabled"], true);
+    assert_eq!(
+        enabled.menu("stop_all")["tooltip"],
+        "Stop this Mac's agent listeners on work and disable Auto-Listen"
+    );
     control(&f, p, "stop_all");
     let action = latest(&f, p, "unlisten_all");
     assert_eq!(action["hub"], "work");

@@ -605,7 +605,7 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
         (
             "cli_human_device",
             json!({"hub":"work","attach":true}),
-            "kv_snapshot",
+            "human_device_attach",
         ),
         ("unlisten_all", json!({"hub":"work"}), "kv_get"),
         (
@@ -808,8 +808,29 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                     assert_eq!(frame["warnings"], json!([]), "{frame}");
                 }
             }
+            // The response is still gated: acquiring the service here proves the
+            // request is not holding it across the remote RPC.
+            drop(
+                service
+                    .try_lock()
+                    .map_err(|_| format!("{tool} held service across {gate}"))?,
+            );
             http_actions::dispatch_action(&service, &json!({"op":"close_menu"}), None)?;
             let disable = json!({"op":"setup_toggle_hub","hub":"work","enabled":false});
+            if tool == "cli_human_device" {
+                // Attaching the Human device is not committed just because the mock
+                // Hub has its response ready. Wait for the HTTP worker to finish.
+                release.send(()).map_err(|e| e.to_string())?;
+                server.join().unwrap()?;
+                worker.join().unwrap();
+                let raw = crate::plugins::read_http_response(&mut client)?;
+                assert_eq!(raw.status, 200, "{}", raw.body);
+                let result: Value = serde_json::from_str(&raw.body).unwrap();
+                assert_eq!(result["status"], "listening", "{result}");
+                assert_eq!(result["harness"], "human", "{result}");
+                http_actions::dispatch_action(&service, &disable, None)?;
+                return Ok(());
+            }
             if matches!(tool, "cito_send" | "send_signal") {
                 // Return the committed publication, then switch authority before
                 // the request can re-enter the service to project that result.
@@ -836,7 +857,7 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
             } else {
                 rpc
             };
-            if matches!(tool, "cito_listen" | "cli_human_device") {
+            if tool == "cito_listen" {
                 assert_eq!(result["committed"], true, "{result}");
                 assert_eq!(
                     string(&result, "warning")

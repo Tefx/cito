@@ -83,13 +83,12 @@ struct Hub: Decodable, Equatable {
     var can_login: Bool? = nil
 }
 struct Listener: Decodable, Equatable {
-    let hub: String, listener_id: String, public_id: String, scoped_id: String
+    let hub: String, listener_id: String, scoped_id: String
     let harness: String, session_id: String, title: String, cwd: String, scope: String
     let about: String?, repo: String?, branch: String?
     let custom_title: Bool?
     let listen_mode: String?
     let display_address: String
-    let user: String?, owner_user: String?
     let host_name: String?
     let channels: [String]?
     let attachments: [ChannelAttachment]?
@@ -114,7 +113,7 @@ struct Candidate: Decodable, Equatable {
 }
 struct RemotePeer: Decodable, Equatable {
     let hub: String?
-    let listener_id: String, public_id: String, scoped_id: String
+    let listener_id: String, scoped_id: String
     let user: String, host_name: String, harness: String
     let display_address: String
     var copy_address: String? = nil
@@ -136,10 +135,8 @@ struct ActivityItem: Decodable, Equatable {
     let from_user: String
     let from_host_name: String
     let from_harness: String?
-    let from_title: String
     let from_scoped_id: String?
     let from_display_address: String?
-    let target_display_address: String?
     let message_truncated: Bool?
     let target_harness: String
     let target_title: String
@@ -147,7 +144,6 @@ struct ActivityItem: Decodable, Equatable {
     let held_reason: String?
     let created_at: String
     var unread: Bool
-    var from_listener_id: String? = nil
     var can_reply: Bool? = nil
     var display_from_title: String? = nil
 }

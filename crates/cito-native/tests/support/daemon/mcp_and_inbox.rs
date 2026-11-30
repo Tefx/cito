@@ -399,7 +399,11 @@ fn cached_generic_session_fences_allow_all_providers_to_continue() {
             changed["session_id"] = json!("resumed-session");
             fs::write(&binding, changed.to_string()).unwrap();
             let switched = f.plugin(bin, req.clone());
-            assert_eq!(switched["error_code"], "BINDING_REQUIRED", "{switched}");
+            assert_eq!(switched["ok"], true, "{switched}");
+            assert_eq!(
+                switched["caller"]["session_id"], "resumed-session",
+                "{switched}"
+            );
             for key in ["meta", "_meta"] {
                 for metadata in [
                     json!({"claudeSessionId":"resumed-session"}),
@@ -408,9 +412,9 @@ fn cached_generic_session_fences_allow_all_providers_to_continue() {
                     let mut fenced = req.clone();
                     fenced[key] = metadata;
                     let switched = f.plugin(bin, fenced.clone());
-                    assert_eq!(switched["error_code"], "BINDING_REQUIRED", "{switched}");
+                    assert_eq!(switched["ok"], true, "{switched}");
                     assert_eq!(
-                        switched["message"], "Endpoint session binding changed",
+                        switched["caller"]["session_id"], "resumed-session",
                         "{switched}"
                     );
                     let mut malformed = fenced.clone();
@@ -432,6 +436,25 @@ fn cached_generic_session_fences_allow_all_providers_to_continue() {
                         resolved["caller"]["session_id"], "resumed-session",
                         "{resolved}"
                     );
+                }
+            }
+            for key in ["meta", "_meta"] {
+                for (metadata, code) in [
+                    (json!({"claudeSessionId":"cached-session"}), "INVALID_INPUT"),
+                    (
+                        json!({"expected_harness":"claude","expected_session_id":"cached-session"}),
+                        "INVALID_INPUT",
+                    ),
+                    (
+                        json!({"expected_session_id":"cached-session"}),
+                        "BINDING_REQUIRED",
+                    ),
+                ] {
+                    let mut fenced = req.clone();
+                    fenced[key] = metadata;
+                    let rejected = f.plugin(bin, fenced);
+                    assert_eq!(rejected["ok"], false, "{key}: {rejected}");
+                    assert_eq!(rejected["error_code"], code, "{key}: {rejected}");
                 }
             }
             changed["start"] = json!("old-invocation");

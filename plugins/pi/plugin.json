@@ -4,7 +4,7 @@
   "kind": "agent-harness",
   "displayName": "Pi Coding Agent",
   "tier": "stable",
-  "surfaces": "Terminal CLI",
+  "surfaces": "pi CLI",
   "scope": "hub",
   "sfSymbol": "terminal.fill",
   "tint": "amber",
@@ -15,6 +15,6 @@
   ],
   "version": "0.24.0",
   "reloadHint": "Run /reload in Pi to enable 1-click listen",
-  "postSetupHint": "Connected · Run /reload in open Pi sessions, then click + Listen",
+  "postSetupHint": "Run /reload in open Pi sessions, then click + Listen",
   "postDisconnectHint": "Disconnected · Active Pi listeners stopped"
 }

@@ -112,7 +112,7 @@ fn setup(req: &Value) -> Result<Value> {
     {
         hook.to_owned()
     } else {
-        format!("'{}'", hook.replace('\'', "'\\''"))
+        shell_quote(hook)
     };
     let desired =
         json!({"type":"stdio","command":command,"args":[],"env":{"CITO_CLAUDE_CHANNEL":"1"}});
@@ -216,12 +216,18 @@ fn queue_lock(req: &Value, sid: &str) -> Result<FileLock> {
     let path = queue(req, sid)?.with_extension("lock");
     FileLock::acquire(&path)
 }
-fn append_wake(req: &Value, sid: &str) -> Result<WakeRoute> {
-    let batch = str_at(req, "batch_id").ok_or("Batch ID is required")?;
-    req["text"].as_str().ok_or("Wake text is required")?;
+fn append_wake(req: &Value, sid: &str, wake: &Value, deadline: Option<u64>) -> Result<WakeRoute> {
+    let batch = str_at(wake, "batch_id").ok_or("Batch ID is required")?;
+    wake["text"].as_str().ok_or("Wake text is required")?;
     let _lock = queue_lock(req, sid)?;
     if let Some(route) = receipt_route(&receipts(req, sid)?.1, batch) {
         return Ok(route);
+    }
+    if already_queued(req, sid, batch)? {
+        return Ok(WakeRoute::Queued { appended: false });
+    }
+    if expired(deadline) {
+        return Ok(WakeRoute::Expired);
     }
     let path = queue(req, sid)?;
     let mut f = OpenOptions::new()
@@ -231,21 +237,26 @@ fn append_wake(req: &Value, sid: &str) -> Result<WakeRoute> {
         .mode(0o600)
         .open(path)
         .map_err(|e| e.to_string())?;
+    let mut separator = "";
     if f.metadata().map_err(|e| e.to_string())?.len() > 0 {
         f.seek(SeekFrom::End(-1)).map_err(|e| e.to_string())?;
         let mut b = [0];
         f.read_exact(&mut b).map_err(|e| e.to_string())?;
         if b[0] != b'\n' {
-            f.write_all(b"\n").map_err(|e| e.to_string())?;
+            separator = "\n";
         }
     }
-    let signals = req["signals"].as_array();
+    let signals = wake["signals"].as_array();
     let tracked =
         signals.is_some_and(|signals| signals.iter().any(|s| raw_str_at(s, "hub").is_some()));
-    let row = json!({"batch_id":req["batch_id"],"content":req["text"],"wake":req["wake"]!=false,"created_at_ms":now_ms(),"expected_ack_count":signals.map_or(1, |signals| signals.len().max(1)),"tracked":tracked});
-    writeln!(f, "{row}").map_err(|e| e.to_string())?;
+    let row = json!({"batch_id":wake["batch_id"],"content":wake["text"],"wake":wake["wake"]!=false,"created_at_ms":now_ms(),"expected_ack_count":signals.map_or(1, |signals| signals.len().max(1)),"tracked":tracked});
+    let row = format!("{separator}{row}\n");
+    if expired(deadline) {
+        return Ok(WakeRoute::Expired);
+    }
+    f.write_all(row.as_bytes()).map_err(|e| e.to_string())?;
     f.sync_all().map_err(|e| e.to_string())?;
-    Ok(WakeRoute::Queued)
+    Ok(WakeRoute::Queued { appended: true })
 }
 fn wake_queue_paths(req: &Value, sid: &str) -> Result<Vec<PathBuf>> {
     let path = queue(req, sid)?;
@@ -268,6 +279,20 @@ fn wake_queue_paths(req: &Value, sid: &str) -> Result<Vec<PathBuf>> {
     paths.push(path);
     Ok(paths)
 }
+fn already_queued(req: &Value, sid: &str, batch: &str) -> Result<bool> {
+    for path in wake_queue_paths(req, sid)? {
+        if read_optional_bytes(&path)?.is_some_and(|bytes| {
+            bytes
+                .split_inclusive(|&b| b == b'\n')
+                .filter(|line| line.ends_with(b"\n"))
+                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+                .any(|row| str_at(&row, "batch_id") == Some(batch))
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 fn drain_wakes(req: &Value, sessions: &[&str]) -> Result<Vec<Value>> {
     // Snapshot under both identity locks; output and ACK continuation retire rows later.
     let mut lock_sessions = sessions.to_vec();
@@ -288,7 +313,7 @@ fn drain_wakes(req: &Value, sessions: &[&str]) -> Result<Vec<Value>> {
     let mut rows = vec![];
     let mut seen = HashSet::new();
     for (source_session, p) in paths {
-        let Some(bytes) = read_queue(&p)? else {
+        let Some(bytes) = read_optional_bytes(&p)? else {
             continue;
         };
         for line in bytes.split_inclusive(|&byte| byte == b'\n') {
@@ -307,13 +332,6 @@ fn drain_wakes(req: &Value, sessions: &[&str]) -> Result<Vec<Value>> {
     }
     Ok(rows)
 }
-fn read_queue(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
-    }
-}
 fn settle_wakes(req: &Value, sessions: &[String], wakes: &[Value], retire: bool) -> Result<()> {
     let ids: HashSet<_> = wakes
         .iter()
@@ -328,7 +346,7 @@ fn settle_wakes(req: &Value, sessions: &[String], wakes: &[Value], retire: bool)
         .collect::<Result<Vec<_>>>()?;
     for sid in sessions {
         for path in wake_queue_paths(req, &sid)? {
-            let Some(content) = read_queue(&path)? else {
+            let Some(content) = read_optional_bytes(&path)? else {
                 continue;
             };
             let mut retained = Vec::new();
@@ -391,18 +409,8 @@ fn desktop_session(req: &Value, p: u32) -> Option<Value> {
     let path = desktop_sessions_dir(req).join(format!("{p}.json"));
     #[cfg(target_os = "macos")]
     {
-        let start = process_start(p)?;
-        let (seconds, micros) = start.split_once(':')?;
-        let started = Duration::from_secs(seconds.parse().ok()?)
-            + Duration::from_micros(micros.parse().ok()?);
-        if fs::metadata(&path)
-            .ok()?
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            < started
-        {
+        let started = process_start_time(&process_start(p)?)?;
+        if fs::metadata(&path).ok()?.modified().ok()? < started {
             return None;
         }
     }
@@ -846,9 +854,10 @@ fn badge(req: &Value, sid: &str) -> Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WakeRoute {
     Unavailable,
-    Queued,
+    Queued { appended: bool },
     Delivered,
     Unknown,
+    Expired,
 }
 impl WakeRoute {
     fn response(self) -> Value {
@@ -856,45 +865,38 @@ impl WakeRoute {
             Self::Unavailable => {
                 json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude messaging socket is unavailable"})
             }
-            Self::Queued => {
+            Self::Queued { .. } => {
                 json!({"ok":true,"outcome":"delivered_unconfirmed","reason":"Queued for the next hook event"})
             }
             Self::Delivered => json!({"ok":true,"outcome":"delivered"}),
+            Self::Expired => {
+                json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude bridge delivery deadline expired"})
+            }
             Self::Unknown => {
                 json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude messaging delivery could not be confirmed; not replayed"})
             }
         }
     }
 }
-// Entries are stored as [batch_id, confirmed] to distinguish an in-flight send
-// from a confirmed receipt without keeping a second ledger.
-type UdsReceipt = (String, bool);
-fn receipt_route(rows: &[UdsReceipt], batch: &str) -> Option<WakeRoute> {
-    rows.iter()
-        .find(|(id, _)| id == batch)
-        .map(|(_, confirmed)| {
-            if *confirmed {
-                WakeRoute::Delivered
-            } else {
-                WakeRoute::Unknown
-            }
-        })
+fn receipt_route(ledger: &WakeReceiptLedger, batch: &str) -> Option<WakeRoute> {
+    ledger.lookup(batch).map(|receipt| match receipt {
+        WakeReceipt::InFlight => WakeRoute::Unknown,
+        WakeReceipt::Confirmed => WakeRoute::Delivered,
+    })
 }
-const MAX_UDS_RECEIPTS: usize = 128;
-fn receipts(req: &Value, sid: &str) -> Result<(PathBuf, Vec<UdsReceipt>)> {
+fn receipts(req: &Value, sid: &str) -> Result<(PathBuf, WakeReceiptLedger)> {
     let path = state(req)
         .join("claude/uds-receipts")
         .join(format!("{}.json", validate_session(sid)?));
-    let rows: Vec<UdsReceipt> = match read_queue(&path)? {
-        Some(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|_| "Invalid Claude UDS receipt ledger")?
-        }
-        None => Vec::new(),
+    let ledger = match read_optional_bytes(&path)? {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .ok()
+            .as_ref()
+            .and_then(WakeReceiptLedger::from_bool_rows)
+            .ok_or("Invalid Claude UDS receipt ledger")?,
+        None => WakeReceiptLedger::default(),
     };
-    if rows.len() > MAX_UDS_RECEIPTS {
-        return Err("Invalid Claude UDS receipt ledger".into());
-    }
-    Ok((path, rows))
+    Ok((path, ledger))
 }
 fn clear_unread_badge(req: &Value, sid: &str) {
     let path = state(req).join("claude/badges").join(sid);
@@ -915,34 +917,30 @@ fn unavailable(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
         ErrorKind::NotFound | ErrorKind::ConnectionRefused
-    )
+    ) || error.raw_os_error() == Some(libc::ENOTSOCK)
+}
+fn expired(deadline: Option<u64>) -> bool {
+    deadline.is_some_and(|deadline| now_ms() >= deadline)
 }
 fn deliver_uds(
     req: &Value,
     sid: &str,
     wire_sid: &str,
-    batch: &str,
-    content: &str,
+    wake: &Value,
     socket: &str,
     token: Option<&str>,
+    deadline: Option<u64>,
 ) -> Result<WakeRoute> {
+    let batch = str_at(wake, "batch_id").ok_or("Batch ID is required")?;
+    let content = wake["text"].as_str().ok_or("Wake text is required")?;
     let _lock = queue_lock(req, sid)?;
-    let (ledger, mut rows) = receipts(req, sid)?;
-    if let Some(route) = receipt_route(&rows, batch) {
+    let (path, mut ledger) = receipts(req, sid)?;
+    if let Some(route) = receipt_route(&ledger, batch) {
         return Ok(route);
     }
     // A retry must not promote an existing legacy hook delivery into a second route.
-    for path in wake_queue_paths(req, sid)? {
-        if let Some(bytes) = read_queue(&path)? {
-            if bytes
-                .split_inclusive(|&b| b == b'\n')
-                .filter(|line| line.ends_with(b"\n"))
-                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-                .any(|row| str_at(&row, "batch_id") == Some(batch))
-            {
-                return Ok(WakeRoute::Queued);
-            }
-        }
+    if already_queued(req, sid, batch)? {
+        return Ok(WakeRoute::Queued { appended: false });
     }
     let metadata = match fs::symlink_metadata(socket) {
         Ok(metadata) => metadata,
@@ -953,25 +951,29 @@ fn deliver_uds(
     if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
         return Err("Invalid Claude messaging socket owner or type".into());
     }
+    if expired(deadline) {
+        return Ok(WakeRoute::Expired);
+    }
     let mut stream = match UnixStream::connect(socket) {
         Ok(stream) => stream,
         Err(error) if unavailable(&error) => return Ok(WakeRoute::Unavailable),
         Err(_) => return Err("Cannot connect to Claude messaging socket".into()),
     };
-    if rows.len() == MAX_UDS_RECEIPTS {
-        let index = rows
-            .iter()
-            .position(|(_, confirmed)| *confirmed)
-            .ok_or("Claude UDS receipt ledger is full of unconfirmed sends")?;
-        rows.remove(index);
-    }
+    let timeout = Duration::from_secs(2);
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
     // After any bytes may have been sent, neither a lost reply nor a process crash
     // licenses replay. Persist the reservation before exposing bytes to Claude.
-    let dir = ledger.parent().ok_or("Invalid Claude UDS receipts path")?;
-    let persist = |rows: &[UdsReceipt]| -> Result<()> {
+    let dir = path.parent().ok_or("Invalid Claude UDS receipts path")?;
+    let persist = |ledger: &WakeReceiptLedger| -> Result<()> {
         let directory_existed = dir.is_dir();
-        let bytes = serde_json::to_vec(rows).map_err(|_| "Cannot encode Claude UDS receipts")?;
-        atomic_write_with_mode(&ledger, &bytes, Some(0o600))?;
+        let bytes = serde_json::to_vec(&ledger.to_bool_rows())
+            .map_err(|_| "Cannot encode Claude UDS receipts")?;
+        atomic_write_with_mode(&path, &bytes, Some(0o600))?;
         let sync = |path: &Path| {
             fs::File::open(path)
                 .and_then(|file| file.sync_all())
@@ -983,18 +985,20 @@ fn deliver_uds(
         }
         Ok(())
     };
-    rows.push((batch.into(), false));
-    persist(&rows)?;
+    let evicted = ledger.reserve(batch, "Claude UDS receipt ledger")?;
+    persist(&ledger)?;
     let message =
         json!({"type":"user","session_id":wire_sid,"message":{"role":"user","content":content}});
     let frame = match token.filter(|s| !s.is_empty()) {
         Some(token) => format!("{}\n{message}\n", json!({"type":"auth","token":token})),
         None => format!("{message}\n"),
     };
-    let timeout = Duration::from_secs(2);
+    if expired(deadline) {
+        ledger.rollback(batch, evicted);
+        persist(&ledger)?;
+        return Ok(WakeRoute::Expired);
+    }
     let clean_eof = (|| -> std::io::Result<bool> {
-        stream.set_write_timeout(Some(timeout))?;
-        stream.set_read_timeout(Some(timeout))?;
         stream.write_all(frame.as_bytes())?;
         stream.shutdown(Shutdown::Write)?;
         Ok(stream.read(&mut [0u8; 1])? == 0)
@@ -1002,36 +1006,62 @@ fn deliver_uds(
     if !matches!(clean_eof, Ok(true)) {
         return Ok(WakeRoute::Unknown);
     }
-    if let Some((_, confirmed)) = rows.last_mut() {
-        *confirmed = true;
-    }
+    ledger.confirm(batch);
     // If settlement fails, the persisted reservation still prevents replay.
-    let _ = persist(&rows);
+    let _ = persist(&ledger);
     clear_unread_badge(req, sid);
     if sid != wire_sid {
         clear_unread_badge(req, wire_sid);
     }
     Ok(WakeRoute::Delivered)
 }
-fn bridge(req: &Value) -> Result<Value> {
-    let p = pid(req).ok_or("Endpoint PID is required")?;
+enum BridgeFailure {
+    DeadSocket,
+    Uncertain,
+}
+
+fn bridge_call(path: &Path, req: &Value) -> std::result::Result<Value, BridgeFailure> {
+    bridge_call_with_timeout(path, req, Duration::from_millis(750))
+}
+
+fn bridge_call_with_timeout(
+    path: &Path,
+    req: &Value,
+    timeout: Duration,
+) -> std::result::Result<Value, BridgeFailure> {
+    let mut failure = BridgeFailure::Uncertain;
+    socket_call_observe_connect_with_timeout(path, req, timeout, |kind| {
+        if matches!(kind, ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+            // The observer exposes ErrorKind, which does not uniquely represent ENOTSOCK.
+            || (kind == std::io::Error::from_raw_os_error(libc::ENOTSOCK).kind()
+                && fs::metadata(path).is_ok_and(|m| !m.file_type().is_socket()))
+        {
+            failure = BridgeFailure::DeadSocket;
+        }
+    })
+    .map_err(|_| failure)
+}
+
+fn bridge(req: &Value) -> std::result::Result<Value, BridgeFailure> {
+    let p = pid(req).ok_or(BridgeFailure::Uncertain)?;
     let resolve = matches!(str_at(req, "op"), Some("resolve_caller" | "verify"));
     for p in endpoint_pid_walk(
         vec![p],
         if resolve { usize::MAX } else { 0 },
         matches_process,
     ) {
-        if let Ok(response) = socket_call(
-            &state(req).join(format!("sockets/claude-pid-{p}.sock")),
-            &json!({"op":"identify"}),
-        ) {
-            // A live responder's rejection is authoritative, unlike no response.
-            let mut response = response;
-            response["endpoint_pid"] = json!(p);
-            return Ok(response);
+        let path = state(req).join(format!("sockets/claude-pid-{p}.sock"));
+        match bridge_call(&path, &json!({"op":"identify"})) {
+            Ok(mut response) => {
+                // A live responder's rejection is authoritative, unlike no response.
+                response["endpoint_pid"] = json!(p);
+                return Ok(response);
+            }
+            Err(failure) if !resolve => return Err(failure),
+            Err(_) => continue,
         }
     }
-    Err("Endpoint bridge is unavailable".into())
+    Err(BridgeFailure::Uncertain)
 }
 fn wake(req: &Value) -> Result<Value> {
     let endpoint = pid(req);
@@ -1049,7 +1079,7 @@ fn wake(req: &Value) -> Result<Value> {
             return Ok(route.response());
         }
     }
-    let fallback = || Ok(append_wake(req, &sid)?.response());
+    let fallback = || Ok(append_wake(req, &sid, req, None)?.response());
     let Some(p) = endpoint else { return fallback() };
     let path = state(req).join(format!("sockets/claude-pid-{p}.sock"));
     let binding = || -> Result<Option<(Value, String)>> {
@@ -1060,27 +1090,29 @@ fn wake(req: &Value) -> Result<Value> {
         Ok((!binding_identity_changed(req, &binding.0, &identity)).then_some(binding))
     };
     let switched = || json!({"ok":true,"outcome":"session_switched","reason":null});
-    let Ok(endpoint) = bridge(req) else {
-        if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-            if let Some((record, published)) = binding()? {
-                if published != sid {
-                    return Ok(switched());
-                }
-                if let (true, Some(socket), Some(token), Some(wire_sid)) = (
-                    record["source"] == "hook",
-                    raw_str_at(&record, "messaging_socket"),
-                    raw_str_at(&record, "messaging_token"),
-                    raw_str_at(&record, "session_id"),
-                ) {
-                    let route =
-                        deliver_uds(req, &sid, wire_sid, batch, content, socket, Some(token))?;
-                    if route != WakeRoute::Unavailable {
-                        return Ok(route.response());
-                    }
+    let dead_socket_fallback = || {
+        if let Some((record, published)) = binding()? {
+            if published != sid {
+                return Ok(switched());
+            }
+            if let (true, Some(socket), Some(token), Some(wire_sid)) = (
+                record["source"] == "hook",
+                raw_str_at(&record, "messaging_socket"),
+                raw_str_at(&record, "messaging_token"),
+                raw_str_at(&record, "session_id"),
+            ) {
+                let route = deliver_uds(req, &sid, wire_sid, req, socket, Some(token), None)?;
+                if route != WakeRoute::Unavailable {
+                    return Ok(route.response());
                 }
             }
         }
-        return fallback();
+        fallback()
+    };
+    let endpoint = match bridge(req) {
+        Ok(endpoint) => endpoint,
+        Err(BridgeFailure::Uncertain) => return Ok(WakeRoute::Unknown.response()),
+        Err(BridgeFailure::DeadSocket) => return dead_socket_fallback(),
     };
     if endpoint["ok"] != true {
         return Ok(
@@ -1102,7 +1134,9 @@ fn wake(req: &Value) -> Result<Value> {
     if endpoint["uds"] == true || socket.is_some() {
         request["messaging_socket"] = json!(socket);
         // The provider is allowed two seconds to close; the ordinary bridge budget is 750 ms.
-        match socket_call_with_timeout(&path, &request, Duration::from_secs(5)) {
+        let timeout = Duration::from_secs(5);
+        request["deadline_ms"] = json!(now_ms() + timeout.as_millis() as u64);
+        match bridge_call_with_timeout(&path, &request, timeout) {
             Ok(reply) if reply["error"] == "SESSION_MISMATCH" => return Ok(switched()),
             Ok(reply)
                 if reply["ok"] == true && reply["via"] == "uds" && reply["delivered"] == true =>
@@ -1110,9 +1144,10 @@ fn wake(req: &Value) -> Result<Value> {
                 return Ok(WakeRoute::Delivered.response())
             }
             Ok(reply) if reply["ok"] == true && reply["queued"] == true => {
-                return Ok(WakeRoute::Queued.response())
+                return Ok(WakeRoute::Queued { appended: false }.response());
             }
             Ok(reply) if reply["ok"] == true && reply["unavailable"] == true => {}
+            Err(BridgeFailure::DeadSocket) => return dead_socket_fallback(),
             // A lost bridge reply may hide a submitted UDS send; never enqueue over it.
             _ => return Ok(WakeRoute::Unknown.response()),
         }
@@ -1121,8 +1156,9 @@ fn wake(req: &Value) -> Result<Value> {
             .map(|v| v.remove("messaging_socket"));
     }
     request["op"] = json!("deliver");
+    request["deadline_ms"] = json!(now_ms() + 750);
     request["signals"] = req["signals"].clone();
-    match socket_call(&path, &request) {
+    match bridge_call(&path, &request) {
         Ok(reply) if reply["error"] == "SESSION_MISMATCH" => Ok(switched()),
         Ok(reply) if reply["via"] == "uds" && reply["ok"] == true => {
             Ok(WakeRoute::Delivered.response())
@@ -1133,7 +1169,8 @@ fn wake(req: &Value) -> Result<Value> {
         Ok(reply) => Ok(
             json!({"ok":true,"outcome":"driver_unavailable","reason":response_diagnostic(&reply,"Claude bridge rejected delivery")}),
         ),
-        Err(_) => fallback(),
+        Err(BridgeFailure::DeadSocket) => fallback(),
+        Err(BridgeFailure::Uncertain) => Ok(WakeRoute::Unknown.response()),
     }
 }
 fn binding_projection(req: &Value, p: u32, binding: &Value, identity: &Value) -> Result<Value> {
@@ -1350,22 +1387,27 @@ pub fn handle(req: &Value) -> Result<Value> {
                         } else {
                             None
                         };
-                        if binding
-                            .as_ref()
-                            .or(latest.as_ref())
-                            .is_some_and(|(_, published)| c["session_id"] != *published)
-                        {
-                            return Err(error(
-                                "BINDING_REQUIRED",
-                                "Endpoint session binding changed",
-                            ));
+                        if let Some((record, published)) = binding.as_ref().or(latest.as_ref()) {
+                            if binding_identity_changed(req, record, &c["process_identity"]) {
+                                return Err(error(
+                                    "BINDING_REQUIRED",
+                                    "Endpoint process identity changed",
+                                ));
+                            }
+                            if c["session_id"] != *published {
+                                // Short-circuit the shared validator's fences on the obsolete ID.
+                                return Err(error(
+                                    "SESSION_SWITCHED",
+                                    "Endpoint session binding changed",
+                                ));
+                            }
                         }
                         Ok(())
                     },
                 ) {
                     Ok(Some(c)) => return Ok(json!({"ok":true,"caller":c})),
-                    Err(e) => return Ok(e),
-                    Ok(None) => {}
+                    Err(e) if e["error_code"] != "SESSION_SWITCHED" => return Ok(e),
+                    Err(_) | Ok(None) => {}
                 }
             }
             if live_sid.is_none()
@@ -1493,7 +1535,7 @@ pub fn handle(req: &Value) -> Result<Value> {
         _ => Ok(error("INVALID_INPUT", "Unknown plugin operation")),
     }
 }
-fn check_stop_wakes(req: &Value, wakes: Vec<Value>) -> Result<(Vec<Value>, Vec<Value>)> {
+fn check_hook_wakes(req: &Value, wakes: Vec<Value>) -> Result<(Vec<Value>, Vec<Value>)> {
     let batches = wakes
         .iter()
         .filter(|wake| wake["output_delivered"] != true)
@@ -1649,13 +1691,10 @@ pub fn hook_main() {
         let owned_sessions = sessions.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         if event == "Stop" {
             wakes.retain(|wake| wake["wake"] != false);
-            if !wakes.is_empty() {
-                let (current, stale) = check_stop_wakes(&req, wakes)?;
-                if !stale.is_empty() {
-                    settle_wakes(&req, &owned_sessions, &stale, true)?;
-                }
-                wakes = current;
-            }
+        }
+        let (wakes, stale) = check_hook_wakes(&req, wakes)?;
+        if !stale.is_empty() {
+            settle_wakes(&req, &owned_sessions, &stale, true)?;
         }
         if wakes.is_empty() {
             return Ok(json!({}));
@@ -1929,11 +1968,7 @@ fn sidecar(req: Value) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             match UnixStream::connect(&path) {
                 Ok(_) => return Err("A live bridge already owns the socket".into()),
-                Err(probe)
-                    if matches!(
-                        probe.kind(),
-                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                    ) || probe.raw_os_error() == Some(libc::ENOTSOCK) => {}
+                Err(probe) if unavailable(&probe) => {}
                 Err(_) => return Err("An existing endpoint already owns the socket".into()),
             }
             fs::remove_file(&path).map_err(|e| e.to_string())?;
@@ -1957,7 +1992,6 @@ fn sidecar(req: Value) -> Result<()> {
         record_binding(&channel_req, p, &current, cwd)?;
     }
     let mut last_active = now_ms();
-    let mut delivered = std::collections::VecDeque::<String>::new();
     sidecar_watchdog(cleanup.clone());
     emit(&json!({"op":"ready","capabilities_patch":{"experimental":{"claude/channel":{}}}}));
     // Channel notifications are hints. Allow a healthy writer to submit the hint
@@ -2125,9 +2159,19 @@ fn sidecar(req: Value) -> Result<()> {
             let Some(batch) = str_at(&v, "batch_id") else {
                 return Ok(json!({"ok":false,"error":"INVALID_REQUEST"}));
             };
-            let Some(content) = v["content"].as_str() else {
+            if !v["content"].is_string()
+                || !matches!(v["op"].as_str(), Some("deliver" | "deliver_uds"))
+            {
+                return Ok(json!({"ok":false,"error":"INVALID_REQUEST"}));
+            }
+            let Some(deadline) = v["deadline_ms"].as_u64() else {
                 return Ok(json!({"ok":false,"error":"INVALID_REQUEST"}));
             };
+            let expired_reply = || json!({"ok":false,"error":"DEADLINE_EXPIRED"});
+            if expired(Some(deadline)) {
+                return Ok(expired_reply());
+            }
+            let wake = json!({"batch_id":v["batch_id"],"text":v["content"],"wake":v["wake"],"signals":v["signals"]});
             if v["op"] == "deliver_uds" {
                 if transcript == fallback {
                     // A PID alias without its canonical session is not a Claude wire ID.
@@ -2153,40 +2197,34 @@ fn sidecar(req: Value) -> Result<()> {
                     None
                 };
                 // The bridge may publish a PID alias; Claude expects its real session ID.
-                let route = deliver_uds(&req, &current, transcript, batch, content, socket, token)?;
+                let route = deliver_uds(
+                    &req,
+                    &current,
+                    transcript,
+                    &wake,
+                    socket,
+                    token,
+                    Some(deadline),
+                )?;
                 return Ok(match route {
                     WakeRoute::Unavailable => json!({"ok":true,"unavailable":true}),
-                    WakeRoute::Queued => json!({"ok":true,"queued":true}),
+                    WakeRoute::Queued { .. } => json!({"ok":true,"queued":true}),
                     WakeRoute::Unknown => json!({"ok":false,"error":"DELIVERY_UNKNOWN"}),
+                    WakeRoute::Expired => expired_reply(),
                     WakeRoute::Delivered => {
                         last_active = now_ms();
                         json!({"ok":true,"delivered":true,"via":"uds"})
                     }
                 });
             }
-            if v["op"] != "deliver" {
-                return Ok(json!({"ok":false,"error":"INVALID_REQUEST"}));
-            }
-            let deduplicated = delivered.iter().any(|id| id == batch);
-            if !deduplicated {
-                let mut wake = req.clone();
-                wake["batch_id"] = v["batch_id"].clone();
-                wake["text"] = v["content"].clone();
-                wake["wake"] = v["wake"].clone();
-                wake["signals"] = v["signals"].clone();
-                match append_wake(&wake, &current)? {
-                    WakeRoute::Delivered => {
-                        return Ok(json!({"ok":true,"delivered":true,"via":"uds"}))
-                    }
-                    WakeRoute::Unknown => {
-                        return Ok(json!({"ok":false,"error":"DELIVERY_UNKNOWN"}))
-                    }
-                    _ => {}
-                }
-                delivered.push_back(batch.into());
-                if delivered.len() > 200 {
-                    delivered.pop_front();
-                }
+            let appended = match append_wake(&req, &current, &wake, Some(deadline))? {
+                WakeRoute::Queued { appended } => appended,
+                WakeRoute::Delivered => return Ok(json!({"ok":true,"delivered":true,"via":"uds"})),
+                WakeRoute::Unknown => return Ok(json!({"ok":false,"error":"DELIVERY_UNKNOWN"})),
+                WakeRoute::Expired => return Ok(expired_reply()),
+                WakeRoute::Unavailable => return Ok(json!({"ok":true,"unavailable":true})),
+            };
+            if appended {
                 last_active = now_ms();
                 let (submitted_tx, submitted_rx) = std::sync::mpsc::sync_channel(1);
                 let message = json!({"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":v["content"],"meta":{"origin":"cito","batch_id":batch}}}).to_string();
@@ -2196,7 +2234,7 @@ fn sidecar(req: Value) -> Result<()> {
                     let _ = submitted_rx.recv_timeout(Duration::from_millis(10));
                 }
             }
-            Ok(json!({"ok":true,"delivered":true,"deduplicated":deduplicated}))
+            Ok(json!({"ok":true,"delivered":true,"deduplicated":!appended}))
         })();
         let mut response =
             result.unwrap_or_else(|e| json!({"ok":false,"error":"DELIVERY_FAILED","message":e}));

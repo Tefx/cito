@@ -2079,10 +2079,10 @@ fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -
     } else {
         config
     };
+    let deadline = req["control_deadline_ms"]
+        .as_u64()
+        .unwrap_or_else(|| now_ms() + 8000);
     let result = (|| -> std::result::Result<Value, ApiFailure> {
-        let deadline = req["control_deadline_ms"]
-            .as_u64()
-            .unwrap_or_else(|| now_ms() + 8000);
         let me = api_with_timeout(c, "getMe", json!({}), control_budget(deadline)?)?;
         let username = str_at(&me, "username").ok_or("Bot username is unavailable")?;
         if req["op"] == "format_pair" {
@@ -2098,7 +2098,7 @@ fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -
             send(
                 c,
                 chat,
-                &format!("Cito channel connected for @{user}"),
+                &format!("Cito test message for @{user}"),
                 deadline,
                 state,
             )?;
@@ -2117,7 +2117,12 @@ fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -
             v
         }
         Err(e) => {
-            json!({"op":"rpc_result","req_id":req["req_id"],"ok":false,"error":e.message,"effect_unknown":e.effect_unknown,"retry_after":e.retry_after})
+            let error = if e.status.is_none() && control_budget(deadline).is_err() {
+                "Control request deadline exceeded"
+            } else {
+                &e.message
+            };
+            json!({"op":"rpc_result","req_id":req["req_id"],"ok":false,"error":error,"effect_unknown":e.effect_unknown,"retry_after":e.retry_after})
         }
     }
 }
@@ -2126,81 +2131,83 @@ mod control_tests {
     use super::*;
     #[test]
     fn rpc_shares_one_deadline_and_skips_expired_queue_work() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = json!({"botToken":"test-token","apiBaseUrl":format!("http://{}",listener.local_addr().unwrap())});
-        let worker = std::thread::spawn(move || {
-            use std::os::fd::AsRawFd;
-            for method in ["getMe", "sendMessage"] {
-                assert!(crate::support::poll_until(
-                    &mut [libc::pollfd {
-                        fd: listener.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0
-                    }],
-                    Some(std::time::Instant::now() + Duration::from_secs(2))
-                )
-                .unwrap());
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                let mut reader = BufReader::new(&mut stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                assert!(line.contains(method));
-                let mut length = 0;
-                loop {
-                    line.clear();
-                    assert!(reader.read_line(&mut line).unwrap() > 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((key, value)) = line.split_once(':') {
-                        if key.eq_ignore_ascii_case("content-length") {
-                            length = value.trim().parse::<usize>().unwrap();
-                        }
-                    }
-                }
-                reader.read_exact(&mut vec![0; length]).unwrap();
-                // Each call fits the original budget on its own; together they
-                // exceed it. A per-call reset would incorrectly report success.
-                std::thread::sleep(Duration::from_millis(if method == "getMe" {
-                    350
-                } else {
-                    300
-                }));
-                let body = if method == "getMe" {
-                    json!({"ok":true,"result":{"username":"sample_bot"}})
-                } else {
-                    json!({"ok":true,"result":{"message_id":42}})
-                }
-                .to_string();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+        let config = super::tests::mock_config(&listener);
+        let reply = std::thread::scope(|threads| {
+            let client = threads.spawn(|| {
+                let req = json!({"op":"test","req_id":"bounded","user_config":{"chatId":"123"},"control_deadline_ms":now_ms()+3000});
+                rpc(&config, &req, None)
+            });
+            let (get_me, _) = super::tests::mock_method(&listener, "getMe");
+            std::thread::sleep(Duration::from_millis(1500));
+            super::tests::mock_reply(
+                get_me,
+                "200 OK",
+                json!({"ok":true,"result":{"username":"sample_bot"}}),
+            );
+            let (mut send_message, _) = super::tests::mock_method(&listener, "sendMessage");
+            // The reply misses the shared deadline but would fit a fresh 3 s budget.
+            std::thread::sleep(Duration::from_millis(2000));
+            let body = json!({"ok":true,"result":{"message_id":42}}).to_string();
+            if let Err(error) = write!(
+                send_message,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ) {
+                assert!(
+                    matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                    ),
+                    "{error}"
                 );
             }
+            client.join().unwrap()
         });
-        let started = std::time::Instant::now();
-        let reply = rpc(
-            &config,
-            &json!({"op":"test","req_id":"bounded","user_config":{"chatId":"123"},"control_deadline_ms":now_ms()+500}),
-            None,
-        );
-        worker.join().unwrap();
-        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["ok"], false, "{reply}");
         assert_eq!(reply["req_id"], "bounded");
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(reply["error"], "Control request deadline exceeded");
+        assert_eq!(reply["effect_unknown"], true);
         let expired = rpc(
             &config,
-            &json!({"op":"test","control_deadline_ms":now_ms()-1}),
+            &json!({"op":"test","user_config":{"chatId":"123"},"control_deadline_ms":now_ms()-1}),
             None,
         );
         assert_eq!(expired["ok"], false);
         assert_eq!(expired["error"], "Control request deadline exceeded");
+        super::tests::assert_no_sends(&listener);
+    }
+
+    #[test]
+    fn rpc_sends_test_message_copy() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = super::tests::mock_config(&listener);
+        std::thread::scope(|threads| {
+            let worker = threads.spawn(|| {
+                let (stream, _) = super::tests::mock_method(&listener, "getMe");
+                super::tests::mock_reply(
+                    stream,
+                    "200 OK",
+                    json!({"ok":true,"result":{"username":"sample_bot"}}),
+                );
+                let (stream, body) = super::tests::mock_method(&listener, "sendMessage");
+                assert_eq!(body["text"], "Cito test message for @alice");
+                super::tests::mock_reply(
+                    stream,
+                    "200 OK",
+                    json!({"ok":true,"result":{"message_id":42}}),
+                );
+            });
+            let reply = rpc(
+                &config,
+                &json!({"op":"test","user":"@alice","user_config":{"chatId":"123"}}),
+                None,
+            );
+            worker.join().unwrap();
+            assert_eq!(reply["ok"], true, "{reply}");
+        });
     }
 }
 
@@ -3160,23 +3167,30 @@ mod tests {
     use std::os::fd::AsRawFd;
 
     fn mock_request(listener: &TcpListener) -> (TcpStream, Value) {
+        mock_method(listener, "sendMessage")
+    }
+
+    pub(super) fn mock_method(listener: &TcpListener, method: &str) -> (TcpStream, Value) {
         assert!(crate::support::poll_until(
             &mut [libc::pollfd {
                 fd: listener.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0
             }],
-            Some(Instant::now() + Duration::from_secs(2)),
+            Some(Instant::now() + Duration::from_secs(10)),
         )
         .unwrap());
         let (stream, _) = listener.accept().unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        assert!(line.starts_with("POST /bottesting/sendMessage "));
+        assert!(
+            line.starts_with(&format!("POST /bottesting/{method} ")),
+            "{line}"
+        );
         let mut length = None;
         loop {
             line.clear();
@@ -3195,7 +3209,7 @@ mod tests {
         (reader.into_inner(), serde_json::from_slice(&body).unwrap())
     }
 
-    fn mock_reply(mut stream: TcpStream, status: &str, body: Value) {
+    pub(super) fn mock_reply(mut stream: TcpStream, status: &str, body: Value) {
         let body = body.to_string();
         write!(
             stream,
@@ -3205,7 +3219,7 @@ mod tests {
         .unwrap();
     }
 
-    fn mock_config(listener: &TcpListener) -> Value {
+    pub(super) fn mock_config(listener: &TcpListener) -> Value {
         json!({"botToken":"testing","apiBaseUrl":format!("http://{}",listener.local_addr().unwrap())})
     }
 
@@ -3350,7 +3364,7 @@ mod tests {
         }
     }
 
-    fn assert_no_sends(listener: &TcpListener) {
+    pub(super) fn assert_no_sends(listener: &TcpListener) {
         listener.set_nonblocking(true).unwrap();
         assert_eq!(
             listener.accept().unwrap_err().kind(),

@@ -280,6 +280,7 @@ extension Companion: NSMenuDelegate {
         let header = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 40))
         header.addSubview(textLabel("Cito", NSRect(x: 12, y: 12, width: 32, height: 18), size: 13, weight: .bold))
         let humanHub = hubs.first { $0.name == targetHub }
+        let signInRequired = "Sign-in required", offline = "Offline"
         let compactHeader = hubs.count > 1 && humanHub?.status == "connected" && humanHub?.human_paused != true && humanHub?.error == nil
         let hubGap: CGFloat = 4
         func hubPillWidth(_ title: String) -> CGFloat { measureTextWidth(title, font: btnFont) + 24 }
@@ -290,7 +291,7 @@ extension Companion: NSMenuDelegate {
             subWidth = 0
         } else {
             let subtitleText: String
-            if humanHub?.status == "auth_required" { subtitleText = "Sign in required" }
+            if humanHub?.status == "auth_required" { subtitleText = signInRequired }
             else if ["unreachable","error","disconnected"].contains(humanHub?.status ?? "") { subtitleText = "Hub unavailable" }
             else if humanHub?.status != "connected" { subtitleText = "Connecting…" }
             else if humanHub?.human_paused == true { subtitleText = "Inbox paused" }
@@ -348,8 +349,8 @@ extension Companion: NSMenuDelegate {
             if let error = hub.error { status = error }
             else if hub.status == "connected" { status = hub.auth_mode == "oidc" ? "Connected as \(hub.user ?? "user")" : "Connected · \(hub.user ?? "local")" }
             else if hub.status == "connecting" { status = "Connecting to hub…" }
-            else if hub.status == "auth_required" { status = "Authentication required" }
-            else { status = "Offline · Disconnected" }
+            else if hub.status == "auth_required" { status = signInRequired }
+            else { status = offline }
             let statusText = hubs.count > 1 && autoExpand ? "\(hub.name) · \(status)" : status
             let detail = textLabel(statusText, NSRect(x: 12, y: 8, width: 40, height: 16),
                 color: hub.error != nil || hub.status == "auth_required" ? .labelColor : CitoPalette.secondaryText)
@@ -387,7 +388,7 @@ extension Companion: NSMenuDelegate {
                 case "connected": title = hub.user ?? "Connected"
                 case "connecting": title = "Connecting…"
                 case "auth_required": title = "Sign In"
-                default: title = "Offline"
+                default: title = offline
                 }
             } else {
                 title = hub.name
@@ -410,7 +411,7 @@ extension Companion: NSMenuDelegate {
             let dot = roundedView(.zero, radius: 3, color: pill.segmentIndicatorColor)
             pill.addSubview(dot)
             pill.segmentIndicator = dot
-            pill.toolTip = isSingleDefault ? (hub.status == "connected" ? "Connected · \(hub.user ?? "local")" : title) : "\(hub.name) · \(["connected":"Connected", "auth_required":"Sign-in required", "disconnected":"Offline", "connecting":"Connecting…"][hub.status] ?? "Unavailable")"
+            pill.toolTip = isSingleDefault ? (hub.status == "connected" ? "Connected · \(hub.user ?? "local")" : title) : "\(hub.name) · \(["connected":"Connected", "auth_required":signInRequired, "disconnected":offline, "connecting":"Connecting…"][hub.status] ?? "Unavailable")"
             pill.setAccessibilityLabel(pill.toolTip ?? hub.name)
             pill.pressed = { [weak self, weak menu] in
                 guard let self = self, let drawer = drawerItems[hub.name] else { return }
@@ -892,7 +893,7 @@ extension Companion: NSMenuDelegate {
             stopAll.identifier = NSUserInterfaceItemIdentifier("stop_all")
             stopAll.reservedTitles = [("Stop All", "stop.fill"), ("Stopping…", nil)]
             stopAll.style = .subtleHeader
-            stopAll.toolTip = "Stop all agent sessions on \(targetHub) and disable Auto-Listen"
+            stopAll.toolTip = "Stop this Mac's agent listeners on \(targetHub) and disable Auto-Listen"
             if isPending("unlisten_all", hub: targetHub) { stopAll.setPending("Stopping…") }
             stopAll.pressed = { self.emit(["op": "unlisten_all", "hub":targetHub]) }
             footer.addSubview(stopAll)

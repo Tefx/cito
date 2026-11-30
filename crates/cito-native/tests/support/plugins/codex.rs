@@ -989,23 +989,13 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
     }
 }
 fn spawn_codex_desktop(f: &Fixture) -> usize {
-    // Give a signed system executable the desktop argv without starting a GUI.
-    let app = f.spawn(
-        "/bin/bash",
-        &[
-            "-c",
-            "exec -a \"$1\" /bin/cat",
-            "desktop-fixture",
-            f.dir
-                .join("Codex.app/Contents/MacOS/Codex")
-                .to_str()
-                .unwrap(),
-        ],
-        &[],
-    );
-    f.send_raw(app, b"ready\n");
-    wait(|| f.output(app, false).contains("ready"));
-    app
+    spawn_named_cat(
+        f,
+        f.dir
+            .join("Codex.app/Contents/MacOS/Codex")
+            .to_str()
+            .unwrap(),
+    )
 }
 
 #[test]
@@ -1021,8 +1011,7 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
     .unwrap();
     let cli = f.dir.join("codex.js");
     fs::write(&cli, "console.log('ready'); setInterval(()=>{},1000);").unwrap();
-    let cli = spawn_interactive(&f, "node", &[cli.to_str().unwrap()], &[]);
-    wait(|| f.output(cli, false).contains("ready"));
+    let cli = spawn_ready_harness(&f, "node", &[cli.to_str().unwrap()], &[]);
     let discovered = f.plugin(CODEX, json!({"op":"discover_sessions"}));
     assert_eq!(
         discovered["sessions"][1]["session_id"], "terminal",
@@ -1308,11 +1297,22 @@ fn codex_full_unconfirmed_wake_ledger_rejects_new_batches_without_submission() {
     );
     assert_eq!(read_json(&path), ledger);
     request["batch_id"] = json!("batch-0");
-    let replay = f.plugin(CODEX, request);
+    let replay = f.plugin(CODEX, request.clone());
     assert_eq!(replay["queue_written"], true, "{replay}");
     assert_eq!(replay["queue_confirmed"], false, "{replay}");
     assert_eq!(replay["insertion_unknown"], true, "{replay}");
     assert_eq!(read_json(&path), ledger);
+
+    let mut invalid = ledger;
+    invalid["wake_batches"][0][1] = json!("unknown");
+    fs::write(&path, invalid.to_string()).unwrap();
+    let rejected = f.plugin(CODEX, request);
+    assert_eq!(
+        rejected["reason"], "Invalid wake batch ledger",
+        "{rejected}"
+    );
+    assert_eq!(rejected["queue_written"], false, "{rejected}");
+    assert_eq!(read_json(&path), invalid);
     assert!(!f.home.join("queue-calls").exists());
 }
 

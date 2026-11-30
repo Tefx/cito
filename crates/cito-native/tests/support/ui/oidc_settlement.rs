@@ -19,7 +19,7 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
     assert_eq!(initial.menu("listen:fixture:open")["enabled"], true);
     assert!(nodes(&initial.menu("drawer:work")["children"])
         .iter()
-        .any(|node| node["text"] == "work · Authentication required"));
+        .any(|node| node["text"] == "work · Sign-in required"));
 
     control(&f, p, "hub:work");
     let selected = inspect(&f, p);

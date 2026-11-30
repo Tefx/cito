@@ -842,10 +842,15 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
             let shown = rows.len() as u64;
             let matched = payload["matched_count"].as_u64().unwrap_or(shown);
             let online = count("online_count");
-            let mut output = if shown < matched {
-                format!("Showing {shown} of {matched} listeners ({online} online)\n")
+            let noun = if matched == 1 {
+                "listener"
             } else {
-                format!("{matched} listeners ({online} online)\n")
+                "listeners"
+            };
+            let mut output = if shown < matched {
+                format!("Showing {shown} of {matched} {noun} ({online} online)\n")
+            } else {
+                format!("{matched} {noun} ({online} online)\n")
             };
             for row in rows {
                 if let Some(address) = row["display_address"].as_str() {
@@ -856,9 +861,10 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
         }
         "inbox" => {
             if let Some(signals) = payload["signals"].as_array() {
+                let total = signals.len();
+                let noun = if total == 1 { "signal" } else { "signals" };
                 let mut output = format!(
-                    "{} signals ({} acknowledged)\n",
-                    signals.len(),
+                    "{total} {noun} ({} acknowledged)\n",
                     count("acknowledged_count")
                 );
                 for signal in signals {
@@ -1114,7 +1120,7 @@ mod tests {
         let formatted = format_receipt("inbox", &payload);
         assert_eq!(
             formatted,
-            "1 signals (0 acknowledged)\n  alice (sig_1)\n    Review\n"
+            "1 signal (0 acknowledged)\n  alice (sig_1)\n    Review\n"
         );
         payload["replay_gap_detected"] = json!(true);
         assert_eq!(format_receipt("inbox", &payload), formatted);
@@ -1507,7 +1513,25 @@ mod tests {
         let inbox = json!({"signals":[{"signal_id":"signal-a","from":{"user":"alice"},"message":"Review\nReady"}],"acknowledged_count":1});
         assert_eq!(
             format_receipt("inbox", &inbox),
-            "1 signals (1 acknowledged)\n  alice (signal-a)\n    Review\n    Ready\n"
+            "1 signal (1 acknowledged)\n  alice (signal-a)\n    Review\n    Ready\n"
+        );
+        for (n, listener, signal) in [
+            (0, "listeners", "signals"),
+            (1, "listener", "signal"),
+            (2, "listeners", "signals"),
+        ] {
+            assert!(
+                format_receipt("find", &json!({"listeners":vec![json!({}); n]}))
+                    .starts_with(&format!("{n} {listener} ("))
+            );
+            assert!(
+                format_receipt("inbox", &json!({"signals":vec![json!({}); n]}))
+                    .starts_with(&format!("{n} {signal} ("))
+            );
+        }
+        assert_eq!(
+            format_receipt("find", &json!({"matched_count":1,"listeners":[]})),
+            "Showing 0 of 1 listener (0 online)\n"
         );
         let receipt = json!({"ok":true,"committed":true,"removed":1,"warning":"Aggregate",
             "warnings":[{"hub":"work","message":"UNAVAILABLE: Reconciliation pending"}],"maintenance_warning":"Cleanup pending"});

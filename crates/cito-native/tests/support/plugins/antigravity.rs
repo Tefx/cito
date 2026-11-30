@@ -14,25 +14,14 @@ pub enum ConnectReply {
     Json(u16, Value),
     Frame(u8, Value),
     Disconnect,
+    WaitForDisconnect,
 }
 
 impl AntigravityMock {
     pub fn new(f: &Fixture, reply: impl Fn(&str, Value) -> ConnectReply + Send + 'static) -> Self {
         Self::start(reply, |port| {
-            let process = f.spawn(
-                "/bin/bash",
-                &[
-                    "-c",
-                    "exec -a /opt/antigravity/language_server_macos_arm64 /bin/cat",
-                ],
-                &[],
-            );
+            let process = spawn_named_cat(f, "/opt/antigravity/language_server_macos_arm64");
             let pid = f.pid(process);
-            wait(|| {
-                cito_native::support::process_command(pid).is_ok_and(|cmd| {
-                    cito_native::support::agent_harness(&cmd) == Some("antigravity")
-                })
-            });
             let dir = f.home.join(".gemini/antigravity/daemon");
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("hub_mock.json"), json!({"pid":pid,"httpPort":port,"httpsPort":0,"lsVersion":"1","csrfToken":"test-token"}).to_string()).unwrap();
@@ -91,15 +80,16 @@ impl AntigravityMock {
                 assert_eq!(headers["connect-protocol-version"], "1");
                 assert_eq!(headers["x-codeium-csrf-token"], "test-token");
                 assert_eq!(headers["x-antigravity-csrf-token"], "test-token");
-                let mut bytes = vec![0; headers["content-length"].parse().unwrap()];
-                std::io::Read::read_exact(&mut reader, &mut bytes).unwrap();
+                let len = headers["content-length"].parse().unwrap();
                 let request = if method == "JetboxSubscribeToState" {
                     assert_eq!(headers["content-type"], "application/connect+json");
+                    let mut bytes = vec![0; len];
+                    std::io::Read::read_exact(&mut reader, &mut bytes).unwrap();
                     assert_eq!(bytes, b"\x00\x00\x00\x00\x02{}");
                     json!({})
                 } else {
                     assert_eq!(headers["content-type"], "application/json");
-                    serde_json::from_slice(&bytes).unwrap()
+                    read_http_json(&mut reader, len)
                 };
                 let (status, mime, body) = match reply(method, request) {
                     ConnectReply::Json(status, body) => {
@@ -113,6 +103,11 @@ impl AntigravityMock {
                         (200, "application/connect+json", framed)
                     }
                     ConnectReply::Disconnect => continue,
+                    ConnectReply::WaitForDisconnect => {
+                        let mut byte = [0];
+                        assert_eq!(std::io::Read::read(&mut reader, &mut byte).unwrap(), 0);
+                        continue;
+                    }
                 };
                 write!(stream, "HTTP/1.1 {status} Response\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
                 stream.write_all(&body).unwrap();
@@ -228,7 +223,7 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
         json!({"op":"setup_apply","force":true,"plugin_dir":driver_dir}),
     );
     assert_eq!(applied["ok"], true, "{applied}");
-    let hook = json!({"type":"command","command":format!("'{}/Cito'\\''s plugins/antigravity/bin/cito-plugin-antigravity' --hook",f.home.display()),"timeout":5});
+    let hook = json!({"type":"command","command":format!("'{}/Cito'\\''s plugins/antigravity/bin/cito-plugin-antigravity' --hook --state-dir '{}'",f.home.display(), f.state.display()),"timeout":5});
     assert_eq!(
         read_json(&hooks),
         json!({"cito":{"SessionStart":[hook],"PreInvocation":[hook]}})
@@ -669,11 +664,7 @@ fn antigravity_without_hub_distinguishes_cli_from_language_server() {
     let call = |req| f.plugin(ANTIGRAVITY, req);
     assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
     let probe = || call(json!({"op":"probe","session_id":"unobserved"}));
-    let agy = f.spawn("/bin/bash", &["-c", "exec -a agy /bin/cat"], &[]);
-    wait(|| {
-        cito_native::support::process_command(f.pid(agy))
-            .is_ok_and(|cmd| cito_native::support::agent_harness(&cmd) == Some("antigravity"))
-    });
+    let agy = spawn_named_cat(&f, "agy");
     let observed = probe();
     assert_eq!(observed["status"], "closed_definitive", "{observed}");
     assert_eq!(observed["reason"], "Antigravity conversation is not open");
@@ -719,14 +710,31 @@ fn antigravity_without_hub_distinguishes_cli_from_language_server() {
     f.stop(agy);
 }
 
-fn run_agy_hook(f: &Fixture, port: u16, headless: bool) -> usize {
-    let command = r#"printf '%s\n' '{"hook_event_name":"SessionStart"}' | "$1" --hook || exit $?; printf 'hook ok\n'; read -r line"#;
+fn install_agy_hook(f: &Fixture, root: &std::path::Path) -> String {
+    let bin = f
+        .state
+        .join("runtime/plugins/antigravity/bin/cito-plugin-antigravity");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(ANTIGRAVITY, bin).unwrap();
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_apply"}))["ok"],
+        true
+    );
+    read_json(root.join("config/plugins/cito/hooks.json"))["cito"]["PreInvocation"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn run_agy_hook(f: &Fixture, port: u16, headless: bool, hook: &str) -> usize {
+    let command = r#"printf '%s\n' '{"hook_event_name":"SessionStart"}' | /bin/sh -c "$1" || exit $?; printf 'hook ok\n';
+        while read -r line; do printf '%s\n' '{"hook_event_name":"PreInvocation"}' | /bin/sh -c "$1" || exit $?; printf 'pre-invocation ok\n'; done"#;
     let mut args = vec![
         "-c",
         "exec -a agy /bin/bash -c \"$1\" agy \"${@:2}\"",
         "launch",
         command,
-        ANTIGRAVITY,
+        hook,
     ];
     if headless {
         args.extend(["-p", "Summarize"]);
@@ -760,6 +768,7 @@ fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
     };
     let _serial = serial();
     let f = Fixture::new(json!({}));
+    let hook = install_agy_hook(&f, &f.home.join(".gemini"));
     let sends = Arc::new(Mutex::new(Vec::new()));
     let received = sends.clone();
     let cli_refreshes = Arc::new(AtomicUsize::new(0));
@@ -786,7 +795,7 @@ fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
                 _ => panic!("Unexpected RPC {method}"),
             }
         },
-        |port| run_agy_hook(&f, port, false),
+        |port| run_agy_hook(&f, port, false, &hook),
     );
     let pid = f.pid(cli.process);
     let endpoint = endpoint_path(&f, pid);
@@ -936,9 +945,10 @@ fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
 fn antigravity_agy_headless_is_neither_registered_nor_discovered() {
     let _serial = serial();
     let f = Fixture::new(json!({}));
+    let hook = install_agy_hook(&f, &f.home.join(".gemini"));
     let agy = AntigravityMock::start(
         |method, _| panic!("Headless RPC {method}"),
-        |port| run_agy_hook(&f, port, true),
+        |port| run_agy_hook(&f, port, true, &hook),
     );
     let pid = f.pid(agy.process);
     let endpoint = endpoint_path(&f, pid);
@@ -966,6 +976,224 @@ fn antigravity_agy_headless_is_neither_registered_nor_discovered() {
     f.stop(agy.process);
     call(json!({"op":"discover_sessions"}));
     assert!(!endpoint.exists(), "The dead process record was not pruned");
+}
+
+#[test]
+fn antigravity_loaded_hook_uses_the_installed_profile_and_cannot_recreate_records_after_disconnect()
+{
+    let _serial = serial();
+    let mut f = Fixture::new(json!({}));
+    let ambient_state = f.state.clone();
+    f.state = f.home.join("Cito's profile");
+    let root = f.home.join("Provider config");
+    f.env
+        .insert("ANTIGRAVITY_HOME".into(), root.to_str().unwrap().into());
+    let hook = install_agy_hook(&f, &root);
+    let run = |op| f.plugin(ANTIGRAVITY, json!({"op":op}));
+    assert_eq!(run("setup_inspect")["configured"], true);
+    let cli = AntigravityMock::start(
+        |method, _| {
+            assert!(matches!(
+                method,
+                "JetboxSubscribeToState" | "RefreshMcpServers"
+            ));
+            ConnectReply::Json(501, json!({}))
+        },
+        |port| run_agy_hook(&f, port, false, &hook),
+    );
+    let endpoint = endpoint_path(&f, f.pid(cli.process));
+    assert_eq!(read_json(&endpoint)["port"], cli.port);
+    assert!(!ambient_state.join("activity/antigravity").exists());
+    assert_eq!(run("setup_remove")["ok"], true);
+    assert!(!endpoint.exists());
+    assert!(!root.join("config/plugins/cito/hooks.json").exists());
+    f.send_raw(cli.process, b"invoke again\n");
+    wait(|| f.output(cli.process, false).contains("pre-invocation ok"));
+    assert_eq!(
+        f.output(cli.process, false),
+        "{}\nhook ok\n{}\npre-invocation ok\n"
+    );
+    assert_eq!(f.output(cli.process, true), "");
+    assert!(!endpoint.exists());
+    assert!(!endpoint.parent().unwrap().exists());
+    assert!(!ambient_state.join("activity/antigravity").exists());
+}
+
+#[test]
+fn antigravity_live_cli_survives_a_stalled_desktop_and_locked_sibling_database() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let hook = install_agy_hook(&f, &f.home.join(".gemini"));
+    let sid = "cli-open";
+    let config = read_json(f.home.join(".gemini/config/config.json"));
+    let cli = AntigravityMock::start(
+        move |method, _| {
+            let row = json!({"conversationId":sid,"state":{"stepCount":1}});
+            match method {
+                "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":config})),
+                "ListConversations" => ConnectReply::Json(200, json!({"conversations":[row]})),
+                "GetConversation" => ConnectReply::Json(200, row),
+                "SendAgentMessage" => ConnectReply::Json(200, json!({})),
+                _ => panic!("Unexpected CLI RPC {method}"),
+            }
+        },
+        |port| run_agy_hook(&f, port, false, &hook),
+    );
+    let stalls = Arc::new(AtomicUsize::new(0));
+    let observed = stalls.clone();
+    let _desktop = AntigravityMock::new(&f, move |method, _| match method {
+        "JetboxSubscribeToState" | "ListConversations" | "GetConversation" => {
+            observed.fetch_add(1, Ordering::Relaxed);
+            ConnectReply::WaitForDisconnect
+        }
+        _ => panic!("Unexpected Desktop RPC {method}"),
+    });
+    let db = antigravity_db(&f);
+    db.execute("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE", &[])
+        .unwrap();
+    let call = |req| {
+        let at = Instant::now();
+        let result = f.plugin(ANTIGRAVITY, req);
+        assert!(
+            at.elapsed() < Duration::from_millis(1450),
+            "Operation exceeded budget: {:?}: {result}",
+            at.elapsed()
+        );
+        result
+    };
+    let sessions = call(json!({"op":"discover_sessions"}));
+    assert_eq!(sessions["sessions"][0]["session_id"], sid, "{sessions}");
+    let resolved =
+        call(json!({"op":"resolve_caller","meta":{"antigravity.google/conversation_id":sid}}));
+    assert_eq!(resolved["caller"]["session_id"], sid, "{resolved}");
+    let probe = call(json!({"op":"probe","session_id":sid}));
+    assert_eq!(probe["status"], "alive", "{probe}");
+    let wake =
+        call(json!({"op":"wake","session_id":sid,"batch_id":"locked-sibling","text":"Wake"}));
+    assert_eq!(wake["outcome"], "delivered", "{wake}");
+    assert_eq!(stalls.load(Ordering::Relaxed), 5);
+    db.execute("ROLLBACK", &[]).unwrap();
+    f.stop(cli.process);
+}
+
+#[test]
+fn antigravity_probe_reaches_slow_cli_with_one_locked_summary() {
+    assert_probe_reaches_cli(&["antigravity"], Duration::from_millis(240));
+}
+
+#[test]
+fn antigravity_probe_reaches_cli_with_both_summaries_locked() {
+    assert_probe_reaches_cli(&["antigravity", "antigravity-cli"], Duration::ZERO);
+}
+
+fn assert_probe_reaches_cli(locked_surfaces: &[&str], cli_delay: Duration) {
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let hook = install_agy_hook(&f, &f.home.join(".gemini"));
+    let config = read_json(f.home.join(".gemini/config/config.json"));
+    let sid = "cli-open";
+    let (received, get_conversation) = std::sync::mpsc::channel();
+    let cli = AntigravityMock::start(
+        move |method, request| match method {
+            "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":config})),
+            "GetConversation" => {
+                assert_eq!(request["conversationId"], sid);
+                received.send(()).unwrap();
+                std::thread::sleep(cli_delay);
+                ConnectReply::Json(200, json!({"conversationId":sid,"state":{"stepCount":1}}))
+            }
+            _ => panic!("Unexpected CLI RPC {method}"),
+        },
+        |port| run_agy_hook(&f, port, false, &hook),
+    );
+    let _desktop = AntigravityMock::new(&f, |method, _| match method {
+        "JetboxSubscribeToState" => {
+            std::thread::sleep(Duration::from_millis(500));
+            ConnectReply::Disconnect
+        }
+        // Stall setup, not GetConversation: otherwise Desktop itself consumes
+        // the remaining budget and masks serialized summary reads.
+        "GetConversation" => ConnectReply::Disconnect,
+        _ => panic!("Unexpected Desktop RPC {method}"),
+    });
+    let _locked: Vec<_> = locked_surfaces
+        .iter()
+        .map(|surface| {
+            let db = summary_db(&f, surface);
+            db.execute("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE", &[])
+                .unwrap();
+            db
+        })
+        .collect();
+    let start = Instant::now();
+    let probe = f.plugin(ANTIGRAVITY, json!({"op":"probe","session_id":sid}));
+    let elapsed = start.elapsed();
+    get_conversation
+        .try_recv()
+        .expect("CLI did not receive GetConversation");
+    assert_eq!(probe["status"], "alive", "{probe}");
+    assert!(
+        elapsed < Duration::from_millis(1200),
+        "Probe exceeded query budget: {elapsed:?}"
+    );
+    f.stop(cli.process);
+}
+
+#[test]
+fn antigravity_workspace_binding_reads_later_pages_but_never_exceeds_the_page_cap() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let capped = Arc::new(AtomicBool::new(false));
+    let keep_paging = capped.clone();
+    let tokens = Arc::new(Mutex::new(Vec::new()));
+    let observed = tokens.clone();
+    let outside = url::Url::from_file_path(f.home.join("other")).unwrap();
+    let row = json!({"conversationId":"target","state":{"stepCount":1}});
+    let mock = AntigravityMock::new(&f, move |method, req| match method {
+        "GetConversation" => {
+            assert_eq!(req["conversationId"], "target");
+            ConnectReply::Json(200, row.clone())
+        }
+        "ListConversations" => {
+            assert_eq!(req["pageSize"], 100);
+            assert_eq!(req["includeArchived"], false);
+            let page = req["pageToken"]
+                .as_str()
+                .map(|token| token.parse::<u32>().unwrap())
+                .unwrap_or(0);
+            observed.lock().unwrap().push(page);
+            let mut response = if page == 0 {
+                json!({"conversations":[{"conversationId":"outside","metadata":{"workspaceUris":[outside.as_str()]},"state":{"stepCount":1}}]})
+            } else if page == 1 {
+                json!({"conversations":[row]})
+            } else {
+                json!({"conversations":[]})
+            };
+            if page == 0 || keep_paging.load(Ordering::Relaxed) {
+                response["nextPageToken"] = json!((page + 1).to_string());
+            }
+            ConnectReply::Json(200, response)
+        }
+        _ => panic!("Unexpected RPC {method}"),
+    });
+    let resolve = || {
+        f.plugin(ANTIGRAVITY, json!({"op":"resolve_caller","http_client_pid":f.pid(mock.process),"cli_cmd":"listen","cwd":f.home}))
+    };
+    let result = resolve();
+    assert_eq!(result["caller"]["session_id"], "target", "{result}");
+    assert_eq!(std::mem::take(&mut *tokens.lock().unwrap()), [0, 1]);
+    capped.store(true, Ordering::Relaxed);
+    let result = resolve();
+    assert_eq!(result["error_code"], "BINDING_REQUIRED", "{result}");
+    assert_eq!(*tokens.lock().unwrap(), [0, 1, 2, 3, 4]);
 }
 
 #[test]
@@ -1047,6 +1275,10 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
                 200,
                 json!({"conversationId":"rpc-clockless","state":{"stepCount":1},"updateTime":rpc_at.load(Ordering::Relaxed)}),
             ),
+            // The SQLite tombstones must win even if the live RPC reports an open row.
+            sid @ ("killed" | "archived") => {
+                ConnectReply::Json(200, json!({"conversationId":sid,"state":{"stepCount":1}}))
+            }
             "empty" => ConnectReply::Json(200, json!({"conversationId":"empty"})),
             other => panic!("Unexpected conversation {other}"),
         },
@@ -1093,12 +1325,8 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         f.plugin(ANTIGRAVITY, ambiguous)["error_code"],
         "BINDING_REQUIRED"
     );
-    let foreign = f.spawn("/bin/bash", &["-c", "exec -a codex /bin/cat"], &[]);
+    let foreign = spawn_named_cat(&f, "codex");
     let foreign_pid = f.pid(foreign);
-    wait(|| {
-        cito_native::support::process_command(foreign_pid)
-            .is_ok_and(|cmd| cito_native::support::agent_harness(&cmd) == Some("codex"))
-    });
     let provider_key = "antigravity.google/conversation_id";
     let request = |value: Value| f.plugin(ANTIGRAVITY, value);
     for (metadata, code) in [
@@ -1127,6 +1355,7 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         ("missing", "closed_definitive"),
         ("missing-code", "closed_definitive"),
         ("killed", "closed_definitive"),
+        ("archived", "closed_definitive"),
         ("rpc-archived", "closed_definitive"),
         ("transient", "transient_error"),
     ] {
@@ -1216,6 +1445,31 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
     let unknown = wake(sid, "interrupted", "Uncertain delivery");
     assert_eq!(unknown["insertion_unknown"], true, "{unknown}");
     assert_eq!(wake(sid, "interrupted", "Do not replay"), unknown);
+    let path = cito_native::support::activity_ledger_path(
+        &json!({"state_dir":f.state}),
+        "antigravity",
+        sid,
+    );
+    let mut full = read_json(&path);
+    let ids: Vec<_> = (1..cito_native::support::MAX_WAKE_RECEIPTS)
+        .map(|i| format!("batch-{i}"))
+        .chain(["interrupted".to_owned()])
+        .collect();
+    full["batches"] = ids
+        .iter()
+        .map(|id| (id.clone(), json!("in_flight")))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    full["batch_order"] = json!(ids);
+    fs::write(&path, full.to_string()).unwrap();
+    let rejected = wake(sid, "full", "Do not send");
+    assert_eq!(
+        rejected["reason"], "Antigravity wake batch ledger is full of unconfirmed sends",
+        "{rejected}"
+    );
+    assert_eq!(rejected["queue_written"], false, "{rejected}");
+    assert_eq!(wake(sid, "interrupted", "Do not replay"), unknown);
+    assert_eq!(read_json(&path), full);
     assert_eq!(
         sent.lock()
             .unwrap()

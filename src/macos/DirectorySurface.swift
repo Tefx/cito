@@ -702,7 +702,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if !(isActivity && activityClearConfirm) { mounted.forEach { $0.removeFromSuperview() } }
         if isActivity, let confirmation = activityClearConfirmation, mounted.isEmpty {
             let count = confirmation.count
-            let description = directoryQuery.isEmpty ? "Clear \(count) \(activityFilter == "me" ? "For Me" : activityFilter == "all" ? "All Activity" : "Unread") messages?" : "Clear \(count) matching messages?"
+            let scope = directoryQuery.isEmpty ? (activityFilter == "me" ? "For Me" : activityFilter == "all" ? "All Activity" : "Unread") : "matching"
+            let description = "Clear \(count) \(scope) \(count == 1 ? "message" : "messages")?"
             let label=textLabel(description,NSRect(x:16,y:7,width:300,height:18),size:11,weight:.medium)
             label.identifier=NSUserInterfaceItemIdentifier("activity_clear_confirm_label"); label.lineBreakMode = .byTruncatingTail; label.toolTip=description
             let cancel=MenuControl("Cancel",frame:NSRect(x:0,y:5,width:MenuControl.intrinsicWidth("Cancel"),height:22))

@@ -2448,7 +2448,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     control(&f, p, "activity_clear");
     assert_eq!(
         inspect(&f, p).directory("activity_clear_confirm_label")["text"],
-        "Clear 1 For Me messages?"
+        "Clear 1 For Me message?"
     );
     passive["activity_hub"] = json!("work");
     passive["activity_total"] = json!(2);
@@ -2463,7 +2463,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     );
     assert_eq!(
         tracking.directory("activity_clear_confirm_label")["text"],
-        "Clear 1 For Me messages?"
+        "Clear 1 For Me message?"
     );
     control(&f, p, "activity_clear_confirm_commit");
     let cleared = latest(&f, p, "clear_activity_history");

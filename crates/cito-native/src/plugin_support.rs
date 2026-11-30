@@ -8,6 +8,195 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Result<T> = std::result::Result<T, String>;
+
+pub const MAX_WAKE_RECEIPTS: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeReceipt {
+    InFlight,
+    Confirmed,
+}
+
+impl WakeReceipt {
+    fn from_bool(confirmed: bool) -> Self {
+        if confirmed {
+            Self::Confirmed
+        } else {
+            Self::InFlight
+        }
+    }
+
+    fn from_label(label: &Value) -> Option<Self> {
+        match label.as_str()? {
+            "in_flight" => Some(Self::InFlight),
+            "confirmed" => Some(Self::Confirmed),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::InFlight => "in_flight",
+            Self::Confirmed => "confirmed",
+        }
+    }
+}
+
+pub type EvictedWakeReceipt = (usize, (String, WakeReceipt));
+
+/// Insertion-ordered receipts. Callers own locking, persistence, and submission.
+#[derive(Clone, Debug, Default)]
+pub struct WakeReceiptLedger {
+    entries: Vec<(String, WakeReceipt)>,
+}
+
+impl WakeReceiptLedger {
+    pub fn lookup(&self, batch_id: &str) -> Option<WakeReceipt> {
+        self.entries
+            .iter()
+            .find(|(id, _)| id == batch_id)
+            .map(|(_, receipt)| *receipt)
+    }
+
+    /// Reserve a new ID. Use `lookup` to handle replays before calling this.
+    /// `ledger_name` names the ledger in diagnostics (e.g. "Sample wake receipt ledger").
+    pub fn reserve(
+        &mut self,
+        batch_id: &str,
+        ledger_name: &str,
+    ) -> Result<Option<EvictedWakeReceipt>> {
+        if self.lookup(batch_id).is_some() {
+            return Err(format!("{ledger_name} already contains this batch"));
+        }
+        let evicted = if self.entries.len() == MAX_WAKE_RECEIPTS {
+            let index = self
+                .entries
+                .iter()
+                .position(|(_, receipt)| *receipt == WakeReceipt::Confirmed)
+                .ok_or_else(|| format!("{ledger_name} is full of unconfirmed sends"))?;
+            Some((index, self.entries.remove(index)))
+        } else {
+            None
+        };
+        self.entries
+            .push((batch_id.to_owned(), WakeReceipt::InFlight));
+        Ok(evicted)
+    }
+
+    /// Return whether the reservation exists; confirming it again is harmless.
+    pub fn confirm(&mut self, batch_id: &str) -> bool {
+        let Some((_, receipt)) = self.entries.iter_mut().find(|(id, _)| id == batch_id) else {
+            return false;
+        };
+        *receipt = WakeReceipt::Confirmed;
+        true
+    }
+
+    /// Undo an in-flight reservation only when submission is known not to have happened.
+    /// If reloaded before rollback, restore the evicted receipt only if still absent.
+    pub fn rollback(&mut self, batch_id: &str, evicted: Option<EvictedWakeReceipt>) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|(id, receipt)| id == batch_id && *receipt == WakeReceipt::InFlight)
+        else {
+            return false;
+        };
+        self.entries.remove(index);
+        if let Some((index, entry)) = evicted.filter(|(_, (id, _))| self.lookup(id).is_none()) {
+            self.entries.insert(index.min(self.entries.len()), entry);
+        }
+        true
+    }
+
+    fn from_entries<'a>(
+        entries: impl ExactSizeIterator<Item = Option<(&'a str, WakeReceipt)>>,
+    ) -> Option<Self> {
+        if entries.len() > MAX_WAKE_RECEIPTS {
+            return None;
+        }
+        let mut ledger = Self {
+            entries: Vec::with_capacity(entries.len()),
+        };
+        for entry in entries {
+            let (id, receipt) = entry?;
+            if ledger.lookup(id).is_some() {
+                return None;
+            }
+            ledger.entries.push((id.to_owned(), receipt));
+        }
+        Some(ledger)
+    }
+
+    fn from_rows(value: &Value, decode: impl Fn(&Value) -> Option<WakeReceipt>) -> Option<Self> {
+        Self::from_entries(value.as_array()?.iter().map(|row| {
+            let [id, receipt] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            Some((id.as_str()?, decode(receipt)?))
+        }))
+    }
+
+    /// Decode `[id, "in_flight" | "confirmed"]` rows. A missing/null field is empty.
+    pub fn from_string_rows(value: &Value) -> Option<Self> {
+        if value.is_null() {
+            return Some(Self::default());
+        }
+        Self::from_rows(value, WakeReceipt::from_label)
+    }
+
+    pub fn to_string_rows(&self) -> Value {
+        self.entries
+            .iter()
+            .map(|(id, receipt)| json!([id, receipt.label()]))
+            .collect()
+    }
+
+    /// Decode `[id, confirmed]` rows. The caller handles a missing file separately.
+    pub fn from_bool_rows(value: &Value) -> Option<Self> {
+        Self::from_rows(value, |receipt| {
+            receipt.as_bool().map(WakeReceipt::from_bool)
+        })
+    }
+
+    pub fn to_bool_rows(&self) -> Value {
+        self.entries
+            .iter()
+            .map(|(id, receipt)| json!([id, *receipt == WakeReceipt::Confirmed]))
+            .collect()
+    }
+
+    /// Decode a status map paired with its explicit insertion order.
+    pub fn from_ordered_object(value: &Value) -> Option<Self> {
+        let order = value["batch_order"].as_array()?;
+        let receipts = value["batches"].as_object()?;
+        if order.len() != receipts.len() {
+            return None;
+        }
+        Self::from_entries(order.iter().map(|id| {
+            let id = id.as_str()?;
+            Some((id, WakeReceipt::from_label(receipts.get(id)?)?))
+        }))
+    }
+
+    /// Replace only receipt fields, preserving the surrounding application state.
+    pub fn write_ordered_object(&self, object: &mut serde_json::Map<String, Value>) {
+        object.insert(
+            "batch_order".into(),
+            self.entries.iter().map(|(id, _)| json!(id)).collect(),
+        );
+        object.insert(
+            "batches".into(),
+            Value::Object(
+                self.entries
+                    .iter()
+                    .map(|(id, receipt)| (id.clone(), json!(receipt.label())))
+                    .collect(),
+            ),
+        );
+    }
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -240,6 +429,20 @@ pub fn state(req: &Value) -> PathBuf {
         .or_else(|| env_value(req, "CITO_STATE_DIR").map(|s| expand(req, &s)))
         .unwrap_or_else(|| home(req).join(".cito"))
 }
+
+pub fn activity_ledger_path(req: &Value, harness: &str, sid: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    state(req)
+        .join("activity")
+        .join(harness)
+        .join(format!("{:x}.json", Sha256::digest(sid.as_bytes())))
+}
+
+/// Quote a single literal argument for a POSIX shell.
+pub fn shell_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
 /// Resolve even an absent leaf, retaining links and directories needed by `..`.
 pub(crate) fn profile_target(path: &Path, mut preserve: impl FnMut(&Path)) -> Result<PathBuf> {
     use std::path::Component;
@@ -612,6 +815,13 @@ pub fn read_optional(path: &Path) -> Result<Option<String>> {
         Err(e) => Err(e.to_string()),
     }
 }
+pub fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
 pub fn read_json(path: &Path) -> Result<Value> {
     let Some(s) = read_optional(path)? else {
         return Ok(json!({}));
@@ -834,7 +1044,8 @@ pub fn socket_call_observe_connect(
     socket_call_observe_connect_with_timeout(path, req, Duration::from_millis(750), connect_failed)
 }
 
-fn socket_call_observe_connect_with_timeout(
+/// Report connect failures while sharing one budget across connect, write, and reply.
+pub fn socket_call_observe_connect_with_timeout(
     path: &Path,
     req: &Value,
     timeout: Duration,
@@ -1175,6 +1386,13 @@ pub fn process_start(pid: u32) -> Option<String> {
             .map(str::to_owned)
     }
 }
+#[cfg(target_os = "macos")]
+pub fn process_start_time(started_at: &str) -> Option<SystemTime> {
+    let (seconds, micros) = started_at.split_once(':')?;
+    let micros = micros.parse::<u32>().ok().filter(|n| *n < 1_000_000)?;
+    UNIX_EPOCH.checked_add(Duration::new(seconds.parse().ok()?, micros * 1_000))
+}
+
 pub fn process_parent(p: u32) -> Option<u32> {
     #[cfg(target_os = "macos")]
     let parent = process_info(p).ok()?.pbi_ppid;
@@ -2386,6 +2604,178 @@ impl Drop for ReadOnlySqlite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_receipt_reservation_evicts_oldest_confirmed_and_rollback_restores_order() -> Result<()>
+    {
+        let name = "Sample wake receipt ledger";
+        let mut ledger = WakeReceiptLedger::default();
+        for i in 0..MAX_WAKE_RECEIPTS {
+            assert_eq!(ledger.reserve(&i.to_string(), name)?, None);
+        }
+        assert!(ledger.confirm("9"));
+        assert!(ledger.confirm("3"));
+        assert!(!ledger.confirm("missing"));
+        let before = ledger.to_string_rows();
+        assert!(ledger.reserve("3", name).is_err());
+        assert_eq!(ledger.to_string_rows(), before);
+
+        let evicted = ledger.reserve("new", name)?;
+        assert_eq!(evicted, Some((3, ("3".into(), WakeReceipt::Confirmed))));
+        assert_eq!(ledger.lookup("0"), Some(WakeReceipt::InFlight));
+        assert_eq!(ledger.lookup("3"), None);
+        assert_eq!(ledger.lookup("9"), Some(WakeReceipt::Confirmed));
+        assert_eq!(ledger.lookup("new"), Some(WakeReceipt::InFlight));
+        let mut reloaded = WakeReceiptLedger::from_string_rows(&ledger.to_string_rows()).unwrap();
+        assert!(reloaded.rollback("new", evicted));
+        assert_eq!(reloaded.to_string_rows(), before);
+        assert!(!reloaded.rollback("3", None));
+        assert!(!reloaded.rollback("new", None));
+        assert_eq!(reloaded.to_string_rows(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn wake_receipt_reservation_fails_closed_with_only_unconfirmed_sends() -> Result<()> {
+        let name = "Sample wake receipt ledger";
+        let mut ledger = WakeReceiptLedger::default();
+        for i in 0..MAX_WAKE_RECEIPTS {
+            assert_eq!(ledger.reserve(&i.to_string(), name)?, None);
+        }
+        let before = ledger.to_bool_rows();
+        assert_eq!(before.as_array().unwrap().len(), 128);
+        assert_eq!(
+            ledger.reserve("new", name).unwrap_err(),
+            "Sample wake receipt ledger is full of unconfirmed sends"
+        );
+        assert_eq!(ledger.to_bool_rows(), before);
+        assert!(ledger.rollback("0", None));
+        assert_eq!(ledger.reserve("new", name)?, None);
+        assert!(ledger.confirm("new"));
+        assert!(ledger.confirm("new"));
+        assert_eq!(ledger.lookup("new"), Some(WakeReceipt::Confirmed));
+        Ok(())
+    }
+
+    #[test]
+    fn wake_receipt_formats_round_trip_without_changing_order_ids_or_other_fields() {
+        let strings = json!([[" z ", "in_flight"], ["a", "confirmed"]]);
+        let flags = json!([[" z ", false], ["a", true]]);
+        let mut ordered = json!({"batch_order":[" z ","a"],"batches":{"a":"confirmed"," z ":"in_flight"},"revision":120,"extra":{"nested":true}});
+        for ledger in [
+            WakeReceiptLedger::from_string_rows(&strings),
+            WakeReceiptLedger::from_bool_rows(&flags),
+            WakeReceiptLedger::from_ordered_object(&ordered),
+        ] {
+            let ledger = ledger.unwrap();
+            assert_eq!(ledger.to_string_rows(), strings);
+            assert_eq!(ledger.to_bool_rows(), flags);
+            let mut object = ordered.as_object().unwrap().clone();
+            object.remove("batch_order");
+            object.remove("batches");
+            ledger.write_ordered_object(&mut object);
+            assert_eq!(Value::Object(object), ordered);
+        }
+        let mut ledger = WakeReceiptLedger::from_ordered_object(&ordered).unwrap();
+        assert!(ledger.confirm(" z "));
+        ledger.write_ordered_object(ordered.as_object_mut().unwrap());
+        assert_eq!(ordered["batches"][" z "], "confirmed");
+        assert_eq!(ordered["batch_order"], json!([" z ", "a"]));
+        assert_eq!(ordered["revision"], 120);
+        assert_eq!(ordered["extra"], json!({"nested":true}));
+    }
+
+    #[test]
+    fn wake_receipt_formats_reject_invalid_or_oversized_ledgers() {
+        assert_eq!(
+            WakeReceiptLedger::from_string_rows(&Value::Null)
+                .unwrap()
+                .to_string_rows(),
+            json!([])
+        );
+        assert!(WakeReceiptLedger::from_bool_rows(&Value::Null).is_none());
+        assert!(WakeReceiptLedger::from_string_rows(&json!([["a", false]])).is_none());
+        assert!(WakeReceiptLedger::from_string_rows(&json!([["a", "unknown"]])).is_none());
+        assert!(WakeReceiptLedger::from_bool_rows(&json!([["a", false], ["a", true]])).is_none());
+        assert!(WakeReceiptLedger::from_bool_rows(&json!([["a", false, 0]])).is_none());
+        let oversized = (0..=MAX_WAKE_RECEIPTS)
+            .map(|id| json!([id.to_string(), false]))
+            .collect::<Value>();
+        assert!(WakeReceiptLedger::from_bool_rows(&oversized).is_none());
+        for object in [
+            json!({"batch_order":["b"],"batches":{"a":"in_flight"}}),
+            json!({"batch_order":["a","a"],"batches":{"a":"confirmed","b":"in_flight"}}),
+            json!({"batch_order":[],"batches":{"a":"in_flight"}}),
+            json!({"batch_order":["a"],"batches":{"a":true}}),
+        ] {
+            assert!(
+                WakeReceiptLedger::from_ordered_object(&object).is_none(),
+                "{object}"
+            );
+        }
+    }
+
+    #[test]
+    fn activity_ledger_paths_hash_raw_ids_and_partition_by_harness() {
+        let req = json!({"state_dir":"/state","env":{"CITO_STATE_DIR":"/ignored"}});
+        let hash = "13e2b9569d3bd688378c2b71769ea4e9f5ccba4f1290ab89d8de8130626437a0.json";
+        for harness in ["sample", "other"] {
+            assert_eq!(
+                activity_ledger_path(&req, harness, " ../SID "),
+                Path::new("/state/activity").join(harness).join(hash)
+            );
+        }
+    }
+
+    #[test]
+    fn shell_quote_preserves_one_literal_argument() {
+        for raw in ["", "a'b", "two words; $(printf changed)\n*"] {
+            let output = std::process::Command::new("/bin/sh")
+                .env_clear()
+                .args(["-c", &format!("printf '%s' {}", shell_quote(raw))])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, raw.as_bytes());
+        }
+    }
+
+    #[test]
+    fn optional_byte_reads_distinguish_absence_from_binary_data_and_errors() {
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        fs::create_dir(&root).unwrap();
+        let path = root.join("bytes");
+        let missing = read_optional_bytes(&path);
+        fs::write(&path, [0xff, 0x00]).unwrap();
+        let bytes = read_optional_bytes(&path);
+        let invalid = read_optional_bytes(&root);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(missing, Ok(None));
+        assert_eq!(bytes, Ok(Some(vec![0xff, 0x00])));
+        assert!(invalid.is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_start_time_converts_microseconds_without_overflow() {
+        assert_eq!(process_start_time("0:0"), Some(UNIX_EPOCH));
+        assert_eq!(
+            process_start_time("1:999999"),
+            UNIX_EPOCH.checked_add(Duration::new(1, 999_999_000))
+        );
+        for invalid in [
+            "1",
+            "1:2:3",
+            "1:-1",
+            "1:1000000",
+            "1:4294967295",
+            "18446744073709551615:1",
+        ] {
+            assert_eq!(process_start_time(invalid), None, "{invalid}");
+        }
+        let started = process_start(std::process::id()).unwrap();
+        assert!(process_start_time(&started).is_some_and(|start| start <= SystemTime::now()));
+    }
 
     #[test]
     fn agent_harness_distinguishes_clis_from_the_claude_app() {

@@ -288,20 +288,33 @@ impl DaemonService {
         self.settings_snapshot(channel_hub, &self.hub_samples(), true)
     }
     fn app_settings_snapshot(&self) -> Vec<Value> {
-        self.plugins.agent_plugins().into_iter().map(|p| {
-            let inspection = self.inspect_setup(p);
-            if let Err(error) = &inspection {
-                return json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"surfaces":p.surfaces,"installed":false,"paths":[],"configured":Value::Null,"status":"error","detail":error});
-            }
-            let (installed,configured_in_host,paths)=inspection.unwrap_or_default();
-            let repair=configured_in_host && (!self.config.state_dir.join("bin/cito-mcp").is_file() || !crate::core::setup::is_staged_plugin_intact(&self.config.state_dir, p));
-            let configured=configured_in_host && !repair;
-            let detail=if repair { "Staged Cito files missing — click Repair to restore" }
-                else if configured { p.post_setup_hint.as_deref().unwrap_or("Connected and ready") }
-                else if installed { "Click Set Up to connect" } else { "Not detected; Set Up to pre-configure" };
-            json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"surfaces":p.surfaces,"installed":installed,"configured":configured,"paths":paths,
-                "status":if repair{"repair_needed"}else if configured{"ready"}else{"not_configured"},"detail":detail})
-        }).collect()
+        self.plugins
+            .agent_plugins()
+            .into_iter()
+            .map(|p| {
+                let (installed, configured, paths, status, detail) = match self.inspect_setup(p) {
+                    None => (false, None, &[][..], "checking", "Checking setup…"),
+                    Some(Err(error)) => (false, None, &[][..], "error", error.as_str()),
+                    Some(Ok((installed, configured_in_host, paths))) => {
+                        let repair = *configured_in_host
+                            && (!self.config.state_dir.join("bin/cito-mcp").is_file()
+                                || !crate::core::setup::is_staged_plugin_intact(&self.config.state_dir, p));
+                        let (status, detail) = if repair {
+                            ("repair_needed", "Staged Cito files missing — click Repair to restore")
+                        } else if *configured_in_host {
+                            ("ready", p.post_setup_hint.as_deref().unwrap_or_default())
+                        } else if *installed {
+                            ("not_configured", "Click Set Up to connect")
+                        } else {
+                            ("not_configured", "Not detected; Set Up to pre-configure")
+                        };
+                        (*installed, Some(*configured_in_host && !repair), paths.as_slice(), status, detail)
+                    }
+                };
+                json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"surfaces":p.surfaces,
+                    "installed":installed,"configured":configured,"paths":paths,"status":status,"detail":detail})
+            })
+            .collect()
     }
 
     fn settings_channel_inventory(&self, hub: &str, require_current: bool) -> Value {

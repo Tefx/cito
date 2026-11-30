@@ -40,8 +40,8 @@ fn pending_setup_inspection_does_not_settle_first_launch() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"][0]["configured"] = Value::Null;
-    cfg["apps"][0]["status"] = json!("error");
-    cfg["apps"][0]["detail"] = json!("Setup inspection pending");
+    cfg["apps"][0]["status"] = json!("checking");
+    cfg["apps"][0]["detail"] = json!("Checking setup…");
     f.send(p, state_with_settings(cfg.clone()));
     assert_eq!(render_state(&f, p)["onboarding_checked"], false);
     cfg["apps"][0]["configured"] = json!(false);

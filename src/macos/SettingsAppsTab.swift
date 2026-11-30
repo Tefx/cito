@@ -48,28 +48,45 @@ extension Companion {
                 label.toolTip = surfaces
                 card.addSubview(label)
             }
-            let statusText = app.isConfigured ? "Connected" : (app.status == "error" ? "Inspection failed" : (app.status == "repair_needed" ? "Repair Needed" : "Not Set Up"))
-            let statusColor = app.status == "error" ? CitoPalette.dangerText : app.isConfigured ? CitoPalette.successText : CitoPalette.warningText
+            let checking = app.status == "checking"
+            let checkingTitle = "Checking…"
+            let statusText: String
+            let statusColor: NSColor
+            switch app.status {
+            case "checking": (statusText, statusColor) = (checkingTitle, CitoPalette.secondaryText)
+            case "error": (statusText, statusColor) = ("Inspection failed", CitoPalette.dangerText)
+            case "repair_needed": (statusText, statusColor) = ("Repair Needed", CitoPalette.warningText)
+            default:
+                (statusText, statusColor) = app.isConfigured ? ("Connected", CitoPalette.successText) : ("Not Set Up", CitoPalette.warningText)
+            }
             let statusY: CGFloat = surfaces == nil ? 10 : 6
             let statusHeight: CGFloat = surfaces == nil ? 18 : 16
             let dot=roundedView(NSRect(x:50,y:statusY+(statusHeight-6)/2,width:6,height:6),radius:3,color:statusColor)
             dot.identifier=NSUserInterfaceItemIdentifier("settings_app_status_dot:\(app.id)"); card.addSubview(dot)
-            let detailText = app.detail.replacingOccurrences(of:"^(Connected|Disconnected) · ",with:"",options:.regularExpression)
+            let detailText = checking ? "" : app.detail
             let status=textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),NSRect(x:62,y:statusY,width:cardWidth-74,height:statusHeight),size:11,color:statusColor)
             status.autoresizingMask = [.width]
             status.identifier=NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)"); status.lineBreakMode = .byTruncatingMiddle
             status.toolTip=([detailText]+app.paths).filter { !$0.isEmpty }.joined(separator:"\n"); card.addSubview(status)
-            let checkTitle = "Check & Repair", checkingTitle = "Checking…", settingUpTitle = "Setting Up…", checkedTitle = "✓ Checked"
-            let actionTitle = app.isConfigured || app.status == "error" ? checkTitle : (app.status == "repair_needed" ? "Repair" : "Set Up")
+            let checkTitle = "Check & Repair", repairTitle = "Repair", setupTitle = "Set Up", checkedTitle = "✓ Checked"
+            let settingUpTitle = "Setting Up…", repairingTitle = "Repairing…"
+            let (actionTitle, pendingTitle): (String, String)
+            switch app.status {
+            case "checking": (actionTitle, pendingTitle) = (checkingTitle, checkingTitle)
+            case "repair_needed": (actionTitle, pendingTitle) = (repairTitle, repairingTitle)
+            case "error": (actionTitle, pendingTitle) = (checkTitle, checkingTitle)
+            default:
+                (actionTitle, pendingTitle) = app.isConfigured ? (checkTitle, checkingTitle) : (setupTitle, settingUpTitle)
+            }
             let btn = MenuControl(actionTitle,frame:NSRect(x:0,y:0,width:0,height:24))
             btn.identifier = NSUserInterfaceItemIdentifier("setup_app:\(app.id)")
             btn.style = app.isConfigured ? .neutral : .prominent
             let applying = isPending("setup_apply", target: app.id)
-            btn.reservedTitles = [checkTitle, "Repair", "Set Up", checkingTitle, settingUpTitle, checkedTitle].map { ($0, nil) }
+            btn.reservedTitles = [checkTitle, repairTitle, setupTitle, checkingTitle, settingUpTitle, repairingTitle, checkedTitle].map { ($0, nil) }
             let disconnecting = isPending("setup_remove_app", target: app.id)
-            btn.isEnabled = !applying && !disconnecting
-            if applying { btn.setPending(actionTitle == checkTitle ? checkingTitle : settingUpTitle) }
-            else { btn.showFeedback(checkedTitle, key: .init(.appCheck, app.id)) }
+            btn.isEnabled = !checking && !applying && !disconnecting
+            if applying { btn.setPending(pendingTitle) }
+            else if !checking { btn.showFeedback(checkedTitle, key: .init(.appCheck, app.id)) }
             btn.pressed = { [weak self] in
                 self?.emit(["op":"setup_apply","harness":app.id], appCheck: app.isConfigured)
             }

@@ -190,12 +190,6 @@ fn activity_at(row: &Value) -> Option<(u64, u64)> {
         .ok()?;
     Some((revision, normalize_epoch_ms(revision)))
 }
-fn effect_path(req: &Value, sid: &str) -> PathBuf {
-    use sha2::{Digest, Sha256};
-    state(req)
-        .join("activity/codex")
-        .join(format!("{:x}.json", Sha256::digest(sid.as_bytes())))
-}
 fn settle_effects(ledger: &mut Value, revision: u64, at: u64) {
     // An observed DB revision covers all serialized insertions up to this point.
     if let Some(effects) = ledger["effects"].as_array_mut() {
@@ -207,7 +201,12 @@ fn settle_effects(ledger: &mut Value, revision: u64, at: u64) {
     }
     ledger["fallback"] = json!({"revision":revision,"at_ms":at});
 }
-const MAX_WAKE_BATCHES: usize = 128;
+const WAKE_LEDGER: &str = "Codex wake batch ledger";
+
+fn wake_receipts(ledger: &Value) -> Result<WakeReceiptLedger> {
+    WakeReceiptLedger::from_string_rows(&ledger["wake_batches"])
+        .ok_or_else(|| "Invalid wake batch ledger".into())
+}
 
 enum QueuePlan {
     Replay {
@@ -215,7 +214,7 @@ enum QueuePlan {
     },
     Submit {
         bin: PathBuf,
-        evicted: Option<(usize, Value)>,
+        evicted: Option<EvictedWakeReceipt>,
     },
 }
 
@@ -225,35 +224,22 @@ fn prepare_queue(req: &Value, path: &Path, batch: Option<&str>, text: &str) -> R
     use sha2::{Digest, Sha256};
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
     let mut ledger = read_json(path)?;
-    if let Some(entry) = batch.and_then(|batch| {
-        ledger["wake_batches"]
-            .as_array()?
-            .iter()
-            .find(|entry| entry[0] == batch)
-    }) {
+    let receipts = batch
+        .map(|id| wake_receipts(&ledger).map(|rows| (id, rows)))
+        .transpose()?;
+    if let Some(receipt) = receipts.as_ref().and_then(|(id, rows)| rows.lookup(id)) {
         return Ok(QueuePlan::Replay {
-            confirmed: entry[1] == "confirmed",
+            confirmed: receipt == WakeReceipt::Confirmed,
         });
     }
     let bin = binary(req).ok_or("Codex binary was not found")?;
-    let mut evicted = None;
-    if let Some(batch) = batch {
-        if ledger["wake_batches"].is_null() {
-            ledger["wake_batches"] = json!([]);
-        }
-        let entries = ledger["wake_batches"]
-            .as_array_mut()
-            .ok_or("Invalid wake batch ledger")?;
-        if entries.len() >= MAX_WAKE_BATCHES {
-            // An unconfirmed reservation may be the only receipt for an insertion.
-            let index = entries
-                .iter()
-                .position(|entry| entry[1] == "confirmed")
-                .ok_or("Codex wake batch ledger is full of unconfirmed sends")?;
-            evicted = Some((index, entries.remove(index)));
-        }
-        entries.push(json!([batch, "in_flight"]));
-    }
+    let evicted = if let Some((batch, mut rows)) = receipts {
+        let evicted = rows.reserve(batch, WAKE_LEDGER)?;
+        ledger["wake_batches"] = rows.to_string_rows();
+        evicted
+    } else {
+        None
+    };
     let hash = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
     let mut effects = ledger["effects"].as_array().cloned().unwrap_or_default();
     effects.push(json!({"pending":hash}));
@@ -282,18 +268,18 @@ fn record_effect(path: &Path, revision: u64, at: u64) -> Result<()> {
 fn confirm_batch(path: &Path, batch: &str) -> Result<()> {
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
     let mut ledger = read_json(path)?;
-    let entry = ledger["wake_batches"]
-        .as_array_mut()
-        .and_then(|entries| entries.iter_mut().find(|entry| entry[0] == batch))
-        .ok_or("Cannot find wake batch reservation")?;
-    entry[1] = json!("confirmed");
+    let mut receipts = wake_receipts(&ledger)?;
+    if !receipts.confirm(batch) {
+        return Err("Cannot find wake batch reservation".into());
+    }
+    ledger["wake_batches"] = receipts.to_string_rows();
     atomic_write(path, ledger.to_string().as_bytes())
 }
 
 fn abandon_effect(
     path: &Path,
     batch: Option<&str>,
-    evicted: Option<(usize, Value)>,
+    evicted: Option<EvictedWakeReceipt>,
     text: &str,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
@@ -306,14 +292,11 @@ fn abandon_effect(
         }
     }
     if let Some(batch) = batch {
-        if let Some(entries) = ledger["wake_batches"].as_array_mut() {
-            entries.retain(|entry| entry[0] != batch);
-            if let Some((index, evicted)) = evicted.filter(|(_, evicted)| {
-                entries.len() < MAX_WAKE_BATCHES && !entries.iter().any(|e| e[0] == evicted[0])
-            }) {
-                entries.insert(index.min(entries.len()), evicted);
-            }
+        let mut receipts = wake_receipts(&ledger)?;
+        if !receipts.rollback(batch, evicted) {
+            return Err("Cannot find in-flight wake batch reservation".into());
         }
+        ledger["wake_batches"] = receipts.to_string_rows();
     }
     atomic_write(path, ledger.to_string().as_bytes())
 }
@@ -322,7 +305,7 @@ fn observe_source(req: &Value, row: &Value) -> Result<()> {
     let Some(sid) = raw_str_at(row, "id") else {
         return Ok(());
     };
-    let path = effect_path(req, sid);
+    let path = activity_ledger_path(req, "codex", sid);
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
     let mut ledger = read_json(&path)?;
     let cli = row["source"] == "cli";
@@ -345,7 +328,7 @@ fn idle_wake_guard(path: &Path) -> Result<Option<FileLock>> {
 fn source_activity(req: &Value, row: &Value) -> Result<Value> {
     use sha2::{Digest, Sha256};
     use std::io::{Seek, SeekFrom};
-    let path = effect_path(req, raw_str_at(row, "id").unwrap_or(""));
+    let path = activity_ledger_path(req, "codex", raw_str_at(row, "id").unwrap_or(""));
     std::fs::create_dir_all(path.parent().ok_or("Invalid activity path")?)
         .map_err(|_| "Cannot save session activity")?;
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
@@ -1276,7 +1259,7 @@ pub fn handle(req: &Value) -> Result<Value> {
         "wake" => {
             let sid = raw_str_at(req, "session_id").ok_or("Session ID is required")?;
             let text = req["text"].as_str().ok_or("Wake text is required")?;
-            let path = effect_path(req, sid);
+            let path = activity_ledger_path(req, "codex", sid);
             let batch = str_at(req, "batch_id");
             let host_queued = req["queue_written"] == true;
             let unavailable = |reason: &str| json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"reason":reason});

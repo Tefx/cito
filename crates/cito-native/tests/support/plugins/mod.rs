@@ -17,6 +17,39 @@ pub use antigravity::{
     antigravity_db, antigravity_insert, AntigravityMock, ConnectReply, ANTIGRAVITY,
 };
 
+/// Launch a PTY-backed harness that prints `ready` after startup.
+pub(super) fn spawn_ready_harness(
+    f: &Fixture,
+    bin: &str,
+    args: &[&str],
+    extra: &[(&str, &str)],
+) -> usize {
+    let process = spawn_interactive(f, bin, args, extra);
+    wait(|| f.output(process, false).contains("ready"));
+    process
+}
+
+/// Give a signed system executable a fixture process identity without opening a GUI.
+#[allow(dead_code)] // Adopted by the harness tests in Wave 2.
+pub(super) fn spawn_named_cat(f: &Fixture, argv0: &str) -> usize {
+    let process = f.spawn(
+        "/bin/bash",
+        &["-c", "exec -a \"$1\" /bin/cat", "launch", argv0],
+        &[],
+    );
+    f.send_raw(process, b"ready\n");
+    wait(|| f.output(process, false).contains("ready"));
+    process
+}
+
+/// Read exactly one JSON body after the fixture has inspected its HTTP headers.
+#[allow(dead_code)] // Adopted by the harness tests in Wave 2.
+pub(super) fn read_http_json(mut reader: impl std::io::Read, content_length: usize) -> Value {
+    let mut body = vec![0; content_length];
+    reader.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
 pub(super) fn wait_for_connection(listener: &impl std::os::fd::AsRawFd) {
     assert!(
         cito_native::support::poll_until(
@@ -1240,8 +1273,7 @@ fn agent_badge_clear_converges_for_missing_or_departed_bridges() {
         let f = Fixture::new(json!({}));
         let app = f.dir.join(format!("{id}.mjs"));
         fs::write(&app, "console.log('ready');setInterval(()=>{},1000)").unwrap();
-        let endpoint = spawn_interactive(&f, "node", &[app.to_str().unwrap()], &[]);
-        wait(|| f.output(endpoint, false).contains("ready"));
+        let endpoint = spawn_ready_harness(&f, "node", &[app.to_str().unwrap()], &[]);
         let path = f
             .state
             .join(format!("sockets/{id}-pid-{}.sock", f.pid(endpoint)));

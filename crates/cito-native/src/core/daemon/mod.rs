@@ -111,9 +111,10 @@ struct EndpointProbe {
 
 type SetupResult = Result<(bool, bool, Vec<String>), String>;
 
+#[derive(Default)]
 struct SetupInspection {
     generation: u64,
-    value: SetupResult,
+    value: Option<SetupResult>,
     done: Arc<AtomicBool>,
     worker: Option<(u64, thread::JoinHandle<SetupResult>)>,
 }
@@ -123,17 +124,6 @@ impl SetupInspection {
         self.generation = self.generation.wrapping_add(1);
         if self.worker.is_none() {
             self.done.store(false, Ordering::SeqCst);
-        }
-    }
-}
-
-impl Default for SetupInspection {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            value: Err("Setup inspection pending".into()),
-            done: Arc::default(),
-            worker: None,
         }
     }
 }
@@ -589,14 +579,8 @@ impl DaemonService {
         Ok(service)
     }
 
-    fn inspect_setup(
-        &self,
-        plugin: &crate::plugins::PluginDescriptor,
-    ) -> Result<(bool, bool, Vec<String>), String> {
-        self.setup_inspections
-            .get(&plugin.id)
-            .map(|entry| entry.value.clone())
-            .unwrap_or_else(|| Err("Setup inspection pending".into()))
+    fn inspect_setup(&self, plugin: &crate::plugins::PluginDescriptor) -> Option<&SetupResult> {
+        self.setup_inspections.get(&plugin.id)?.value.as_ref()
     }
 
     fn invalidate_setup(&mut self, id: &str) {
@@ -623,7 +607,7 @@ impl DaemonService {
                     .join()
                     .unwrap_or_else(|_| Err("Setup inspection worker panicked".into()));
                 if generation == entry.generation {
-                    entry.value = value;
+                    entry.value = Some(value);
                     changed = true;
                     continue;
                 }
@@ -1911,9 +1895,7 @@ impl DaemonService {
                 .setup_inspections
                 .get(harness)
                 .is_none_or(|e| e.worker.is_some())
-                || !self
-                    .inspect_setup(plugin)
-                    .is_ok_and(|(_, configured, _)| configured)
+                || !matches!(self.inspect_setup(plugin), Some(Ok((_, true, _))))
                 || candidate["needs_reload"] == true
             {
                 continue;
@@ -2132,9 +2114,7 @@ impl DaemonService {
                 self.setup_inspections
                     .get(&plugin.id)
                     .is_some_and(|e| e.worker.is_none())
-                    && self
-                        .inspect_setup(plugin)
-                        .is_ok_and(|(_, configured, _)| configured)
+                    && matches!(self.inspect_setup(plugin), Some(Ok((_, true, _))))
             })
             .map(|plugin| plugin.id.clone())
             .collect();

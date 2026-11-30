@@ -8,6 +8,7 @@ use crate::plugins::{
     expand_home_dir, selected_plugin_dir, staged_plugins_dir, try_random_hex, validate_harness_id,
     validate_hub_name, validate_nats_url, LoadedPlugins, PluginDescriptor,
 };
+use crate::support::shell_quote;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::env;
@@ -301,9 +302,6 @@ fn ensure_plugins_staged<'a>(
         }
         publications.push((staged, target.clone()));
         written.push(target);
-    }
-    fn shell_quote(value: &str) -> String {
-        format!("'{}'", value.replace('\'', "'\\''"))
     }
     for bin_name in ["cito", "cito-mcp"] {
         let shim_path = bin_dir.join(bin_name);

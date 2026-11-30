@@ -1064,10 +1064,25 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
         inspect(&f, p).directory("activity_clear_confirm_label")["text"],
         "Clear 2 matching messages?"
     );
+    control(&f, p, "activity_clear_confirm_cancel");
+    f.send(
+        p,
+        json!({"op":"test_directory_query","query":"Build passed on"}),
+    );
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":[],"activity_total":0,"activity_filter":"all","activity_query":"Build passed"}),
+        json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":1,"activity_filter":"all","activity_query":"Build passed on","activity_snapshot":"3:fixture"}),
+    );
+    control(&f, p, "activity_clear");
+    assert_eq!(
+        inspect(&f, p).directory("activity_clear_confirm_label")["text"],
+        "Clear 1 matching message?"
+    );
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[],"activity_total":0,"activity_filter":"all","activity_query":"Build passed on"}),
     );
     control(&f, p, "act_reset_search");
     let reset = inspect(&f, p);
@@ -1962,7 +1977,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         }
     }
     for (status, expected) in [
-        ("auth_required", "Sign in required"),
+        ("auth_required", "Sign-in required"),
         ("connecting", "Connecting…"),
         ("unreachable", "Hub unavailable"),
         ("error", "Hub unavailable"),
@@ -3728,12 +3743,16 @@ fn generate_site_screenshots() {
             .unwrap()
     };
     let reload_hint = manifest(reload)["reloadHint"].as_str().unwrap();
+    let setup_detail = |id: &str| {
+        let hint = manifest(id)["postSetupHint"].as_str().unwrap();
+        hint.strip_prefix("Connected · ").unwrap_or(hint)
+    };
     let mut cfg = builtin_settings_fixture(&inventory);
     for app in cfg["apps"].as_array_mut().unwrap() {
         let id = app["id"].as_str().unwrap();
         let configured = [review, listening, reload].contains(&id);
         app["detail"] = if configured {
-            manifest(id)["postSetupHint"].clone()
+            json!(setup_detail(id))
         } else {
             json!("Click Set Up to connect")
         };
@@ -3984,10 +4003,9 @@ fn generate_site_screenshots() {
                         "Agent Apps surfaces: {id}"
                     );
                     if [review, listening, reload].contains(&id) {
-                        let hint = manifest(id)["postSetupHint"].as_str().unwrap();
                         assert_eq!(
                             snapshot.settings(&format!("settings_app_status:{id}"))["text"],
-                            hint
+                            format!("Connected · {}", setup_detail(id))
                         );
                     }
                 }

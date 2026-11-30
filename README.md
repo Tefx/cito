@@ -68,10 +68,10 @@ To uninstall later while keeping your settings, run `brew uninstall --cask tefx/
 
 | Agent app | Terminal | Desktop |
 |---|---|---|
-| Pi Coding Agent | Terminal CLI | — |
-| Codex | Terminal CLI | `Codex.app`, `ChatGPT.app` |
+| Pi Coding Agent | `pi` CLI | — |
+| Codex | `codex` CLI | `Codex.app`, `ChatGPT.app` |
 | Antigravity | `agy` CLI | `Antigravity.app` |
-| Claude Code (Experimental) | Terminal CLI | `Claude.app` **Code** tab only; **Chat** and **Cowork** do not support inbound wake |
+| Claude Code (Experimental) | `claude` CLI | `Claude.app` **Code** tab only; **Chat** and **Cowork** do not support inbound wake |
 
 Agent Apps shows these labels from the optional `surfaces` field in each plugin manifest. Codex uses `CODEX_THREAD_ID` to identify the current thread when available, and CLI wakes queue the message without opening a desktop app. Antigravity setup installs `hooks.json` to register `--hook` for `agy` sessions. Claude Code setup registers MCP in `~/.claude.json` and hooks in `~/.claude/settings.json`; when the host exposes `CLAUDE_CODE_MESSAGING_SOCKET`, Cito can deliver through that Unix domain socket.
 

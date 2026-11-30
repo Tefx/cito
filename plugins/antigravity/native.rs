@@ -1,12 +1,11 @@
 use cito_native::support::*;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const ID: &str = "antigravity";
 const ACTIVITY: &str = "activity/antigravity";
@@ -14,6 +13,10 @@ const META_ID: &str = "antigravity.google/conversation_id";
 const LS: &str = "exa.language_server_pb.LanguageServerService";
 const CONVERSATIONS: &str = "product.v1.ConversationService";
 const RPC_TIMEOUT: Duration = Duration::from_millis(1500);
+const QUERY_BUDGET: Duration = Duration::from_millis(1200);
+const MAX_LIST_PAGES: usize = 5;
+const WAKE_LEDGER: &str = "Antigravity wake batch ledger";
+
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_HOOK_INPUT: u64 = 1024 * 1024;
 const GRANTS: [&str; 6] = [
@@ -24,6 +27,12 @@ const GRANTS: [&str; 6] = [
     "mcp(cito_cito/cito_send)",
     "mcp(cito_cito/cito_inbox)",
 ];
+
+fn remaining(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+}
 
 fn root(req: &Value) -> PathBuf {
     let root =
@@ -112,16 +121,13 @@ impl Hub {
         service: &str,
         method: &str,
         body: Value,
+        deadline: Instant,
     ) -> std::result::Result<Value, RpcFailure> {
         if !self.is_live() {
             return Err(RpcFailure::Rejected);
         }
         let send = method == "SendAgentMessage";
-        let timeout = if send {
-            Duration::from_secs(10)
-        } else {
-            RPC_TIMEOUT
-        };
+        let timeout = remaining(deadline).ok_or(RpcFailure::Rejected)?;
         let response = self
             .request(service, method, "application/json", timeout)
             .send_json(body);
@@ -174,7 +180,7 @@ impl Hub {
         }
     }
 
-    fn user_config(&self) -> Result<Value> {
+    fn user_config(&self, deadline: Instant) -> Result<Value> {
         if !self.is_live() {
             return Err("Antigravity endpoint is no longer live".into());
         }
@@ -183,7 +189,7 @@ impl Hub {
                 LS,
                 "JetboxSubscribeToState",
                 "application/connect+json",
-                RPC_TIMEOUT,
+                remaining(deadline).ok_or("Antigravity state subscription timed out")?,
             )
             .send_bytes(b"\x00\x00\x00\x00\x02{}")
             .map_err(|_| "Antigravity state subscription failed")?;
@@ -212,11 +218,12 @@ impl Hub {
         Ok(snapshot["userConfig"].take())
     }
 
-    fn get(&self, sid: &str) -> std::result::Result<Value, RpcFailure> {
+    fn get(&self, sid: &str, deadline: Instant) -> std::result::Result<Value, RpcFailure> {
         let mut response = self.unary(
             CONVERSATIONS,
             "GetConversation",
             json!({"conversationId":sid}),
+            deadline,
         )?;
         if let Some(conversation) = response.get_mut("conversation") {
             response = conversation.take();
@@ -275,13 +282,6 @@ fn endpoint_record(path: &Path) -> Option<(fs::Metadata, Value)> {
         return None;
     }
     Some((metadata, serde_json::from_slice(&bytes).ok()?))
-}
-
-#[cfg(target_os = "macos")]
-fn process_start_time(started_at: &str) -> Option<SystemTime> {
-    let (seconds, micros) = started_at.split_once(':')?;
-    let micros = micros.parse::<u32>().ok().filter(|n| *n < 1_000_000)?;
-    SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds.parse().ok()?, micros * 1_000))
 }
 
 fn stale_endpoint(pid: u32, started_at: &str) -> bool {
@@ -544,15 +544,50 @@ fn desired_hooks(req: &Value) -> Result<Value> {
         .map(|s| expand(req, s))
         .unwrap_or_else(|| state(req).join("runtime/plugins/antigravity"))
         .join("bin/cito-plugin-antigravity");
-    let bin = bin.to_str().ok_or("Hook path must be valid UTF-8")?;
-    let hook = json!({"type":"command","command":format!("'{}' --hook", bin.replace('\'', "'\\''")),"timeout":5});
+    let command = hook_command(&bin, Some(&state(req)))?;
+    let hook = json!({"type":"command","command":command,"timeout":5});
     Ok(json!({"cito":{"SessionStart":[hook],"PreInvocation":[hook]}}))
 }
 
-fn setup_config<'a>(endpoints: &'a [Hub], path: &Path) -> Result<(Option<&'a Hub>, Value)> {
+fn hook_command(bin: &Path, state_dir: Option<&Path>) -> Result<String> {
+    let bin = bin.to_str().ok_or("Hook path must be valid UTF-8")?;
+    let mut command = format!("{} --hook", shell_quote(bin));
+    if let Some(dir) = state_dir {
+        let dir = dir.to_str().ok_or("State directory must be valid UTF-8")?;
+        command.push_str(" --state-dir ");
+        command.push_str(&shell_quote(dir));
+    }
+    Ok(command)
+}
+
+// Retain endpoint precedence when merging replies without serializing their I/O.
+fn query_endpoints<T: Send>(endpoints: &[Hub], query: impl Fn(&Hub) -> T + Sync) -> Vec<T> {
+    std::thread::scope(|scope| {
+        let query = &query;
+        let workers: Vec<_> = endpoints
+            .iter()
+            .map(|hub| scope.spawn(move || query(hub)))
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
+fn setup_config<'a>(
+    endpoints: &'a [Hub],
+    path: &Path,
+    deadline: Instant,
+) -> Result<(Option<&'a Hub>, Value)> {
     let mut desktop_error = None;
-    for hub in endpoints {
-        match hub.user_config() {
+    let replies = query_endpoints(endpoints, |hub| hub.user_config(deadline));
+    for (hub, reply) in endpoints.iter().zip(replies) {
+        match reply {
             Ok(config) if hub.is_live() => return Ok((Some(hub), config)),
             Err(error) if hub.desktop.is_some() && hub.is_live() => {
                 desktop_error.get_or_insert(error);
@@ -566,7 +601,7 @@ fn setup_config<'a>(endpoints: &'a [Hub], path: &Path) -> Result<(Option<&'a Hub
     Ok((None, read_json(path)?))
 }
 
-fn inspect_setup(req: &Value, endpoints: &[Hub]) -> Result<Value> {
+fn inspect_setup(req: &Value, endpoints: &[Hub], deadline: Instant) -> Result<Value> {
     let root = root(req);
     let config_dir = root.join("config");
     let dir = config_dir.join("plugins/cito");
@@ -585,7 +620,7 @@ fn inspect_setup(req: &Value, endpoints: &[Hub]) -> Result<Value> {
     let manifest = read_json(&manifest_path)?;
     let mcp = read_json(&mcp_path)?;
     let hooks = read_json(&hooks_path)?;
-    let (_, config) = setup_config(endpoints, &config_path)?;
+    let (_, config) = setup_config(endpoints, &config_path, deadline)?;
     let configured = manifest["name"] == "cito"
         && owns_mcp_entry(&mcp["mcpServers"]["cito"], command)
         && hooks == desired_hooks(req)?
@@ -604,7 +639,7 @@ fn inspect_setup(req: &Value, endpoints: &[Hub]) -> Result<Value> {
 
 fn setup(req: &Value) -> Result<Value> {
     if req["op"] == "setup_inspect" {
-        return inspect_setup(req, &find_endpoints(req));
+        return inspect_setup(req, &find_endpoints(req), Instant::now() + RPC_TIMEOUT);
     }
     let config_dir = root(req).join("config");
     let dir = config_dir.join("plugins/cito");
@@ -654,7 +689,7 @@ fn setup(req: &Value) -> Result<Value> {
     };
     let mut endpoints = find_endpoints(req);
     // Inspect before taking the offline lock: a conflict and a preview must not create files.
-    let (mut hub, mut old) = setup_config(&endpoints, &config_path)?;
+    let (mut hub, mut old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)?;
     let change = |old: &Value| -> Result<std::result::Result<Value, Value>> {
         if let Some(grant) = denied(old).filter(|_| !remove) {
             return Ok(Err(conflict(
@@ -673,7 +708,7 @@ fn setup(req: &Value) -> Result<Value> {
     let lock = if !dry_run && hub.is_none() {
         let lock = FileLock::acquire(&config_dir.join("config.json.lock"))?;
         endpoints = find_endpoints(req);
-        (hub, old) = setup_config(&endpoints, &config_path)?;
+        (hub, old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)?;
         next = match change(&old)? {
             Ok(next) => next,
             Err(conflict) => return Ok(conflict),
@@ -684,10 +719,13 @@ fn setup(req: &Value) -> Result<Value> {
     };
     let config_action = if let Some(hub) = &hub {
         if !dry_run && next != old {
-            hub.unary(LS, "JetboxWriteState", json!({"userConfig":next}))
-                .map_err(|_| {
-                    "Antigravity state write failed; local configuration was not written"
-                })?;
+            hub.unary(
+                LS,
+                "JetboxWriteState",
+                json!({"userConfig":next}),
+                Instant::now() + RPC_TIMEOUT,
+            )
+            .map_err(|_| "Antigravity state write failed; local configuration was not written")?;
         }
         action(
             &config_path,
@@ -702,6 +740,14 @@ fn setup(req: &Value) -> Result<Value> {
         // Ownership is established by either Cito's manifest or its registration,
         // but a foreign manifest or registration was fenced above.
         let owned = manifest["name"] == "cito" || mcp_owned;
+        // A registration that has already checked the hook must finish before
+        // Disconnect removes its configuration and endpoint record.
+        let dir_endpoints = endpoint_dir(req);
+        let _registration = if owned && !dry_run && !dir_endpoints.is_symlink() {
+            Some(FileLock::acquire(&dir_endpoints.join(".lock"))?)
+        } else {
+            None
+        };
         if owned && !dry_run {
             fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
         }
@@ -725,7 +771,12 @@ fn setup(req: &Value) -> Result<Value> {
     drop(lock);
     if !dry_run {
         for hub in &endpoints {
-            let _ = hub.unary(LS, "RefreshMcpServers", json!({}));
+            let _ = hub.unary(
+                LS,
+                "RefreshMcpServers",
+                json!({}),
+                Instant::now() + RPC_TIMEOUT,
+            );
         }
     }
     Ok(json!({"ok":true,"actions":actions}))
@@ -737,25 +788,42 @@ const SUMMARY_QUERY: &str = "SELECT s.conversation_id, s.title, s.preview, s.ste
     (SELECT f.archived FROM conversations_fts f WHERE f.conversation_id = s.conversation_id \
     AND f.chunk_index = -1 LIMIT 1) AS archived FROM conversation_summaries s";
 
-fn summaries(req: &Value, sid: Option<&str>) -> (BTreeMap<String, Value>, Option<String>) {
+fn summaries(
+    req: &Value,
+    sid: Option<&str>,
+    deadline: Instant,
+) -> (BTreeMap<String, Value>, Option<String>) {
     let root = root(req);
     let mut merged = BTreeMap::new();
     let mut error = None;
-    for surface in ["antigravity", "antigravity-cli"] {
-        let path = root.join(surface).join("conversation_summaries.db");
-        let rows = (|| -> Result<_> {
-            if !path.try_exists().map_err(|e| e.to_string())? {
-                return Ok(vec![]);
-            }
-            let db = ReadOnlySqlite::open(&path, Duration::from_millis(500))?;
-            match sid {
-                Some(sid) => db.rows_params(
-                    &format!("{SUMMARY_QUERY} WHERE s.conversation_id = ?"),
-                    &[sid],
-                ),
-                None => db.rows(SUMMARY_QUERY),
-            }
-        })();
+    let rows = std::thread::scope(|scope| {
+        let root = &root;
+        ["antigravity", "antigravity-cli"]
+            .map(|surface| {
+                scope.spawn(move || -> Result<_> {
+                    let path = root.join(surface).join("conversation_summaries.db");
+                    if !path.try_exists().map_err(|e| e.to_string())? {
+                        return Ok(vec![]);
+                    }
+                    let timeout =
+                        remaining(deadline).ok_or("Session database deadline exceeded")?;
+                    let db = ReadOnlySqlite::open(&path, timeout.min(Duration::from_millis(500)))?;
+                    match sid {
+                        Some(sid) => db.rows_params(
+                            &format!("{SUMMARY_QUERY} WHERE s.conversation_id = ?"),
+                            &[sid],
+                        ),
+                        None => db.rows(SUMMARY_QUERY),
+                    }
+                })
+            })
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+    });
+    for rows in rows {
         match rows {
             Ok(rows) => {
                 for row in rows {
@@ -937,8 +1005,16 @@ impl Lookup<'_> {
     }
 }
 
-fn lookup<'a>(req: &Value, endpoints: &'a [Hub], sid: &str) -> Lookup<'a> {
-    let (mut rows, error) = summaries(req, Some(sid));
+fn lookup<'a>(req: &Value, endpoints: &'a [Hub], sid: &str, deadline: Instant) -> Lookup<'a> {
+    let ((mut rows, error), replies) = std::thread::scope(|scope| {
+        let db = scope.spawn(|| summaries(req, Some(sid), deadline));
+        let replies = query_endpoints(endpoints, |hub| hub.get(sid, deadline));
+        (
+            db.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            replies,
+        )
+    });
     let mut result = Lookup {
         conversation: Conversation {
             db: rows.remove(sid).unwrap_or_default(),
@@ -957,11 +1033,12 @@ fn lookup<'a>(req: &Value, endpoints: &'a [Hub], sid: &str) -> Lookup<'a> {
     }
 
     let mut all_missing = true;
-    for hub in endpoints {
-        match hub.get(sid) {
+    for (hub, reply) in endpoints.iter().zip(replies) {
+        match reply {
             Ok(row) if hub.is_live() => {
                 result.conversation.rpc = row;
                 result.hub = Some(hub);
+                result.transient = false;
                 return result;
             }
             Err(RpcFailure::NotFound) if hub.is_live() => {}
@@ -987,10 +1064,44 @@ fn lookup<'a>(req: &Value, endpoints: &'a [Hub], sid: &str) -> Lookup<'a> {
     result
 }
 
+fn list_conversations(
+    hub: &Hub,
+    require_complete: bool,
+    deadline: Instant,
+) -> std::result::Result<Vec<Value>, &'static str> {
+    let mut rows = Vec::new();
+    let mut request = json!({"pageSize":100,"includeArchived":false});
+    for _ in 0..MAX_LIST_PAGES {
+        let mut reply = hub
+            .unary(
+                CONVERSATIONS,
+                "ListConversations",
+                request.clone(),
+                deadline,
+            )
+            .map_err(|_| "Antigravity conversation listing is unavailable")?;
+        let Value::Array(mut page) = reply["conversations"].take() else {
+            return Err("Antigravity conversation listing is invalid");
+        };
+        rows.append(&mut page);
+        if !require_complete {
+            return Ok(rows);
+        }
+        match reply["nextPageToken"].take() {
+            Value::Null => return Ok(rows),
+            Value::String(token) if token.is_empty() => return Ok(rows),
+            Value::String(token) => request["pageToken"] = json!(token),
+            _ => return Err("Antigravity conversation listing is invalid"),
+        }
+    }
+    Err("Antigravity conversation listing is incomplete")
+}
+
 fn discover(
     req: &Value,
     endpoints: &[Hub],
     require_complete: bool,
+    deadline: Instant,
 ) -> Result<BTreeMap<String, Conversation>> {
     if require_complete && endpoints.is_empty() && language_server_running()? {
         return Err("Antigravity conversation listing is unavailable".into());
@@ -998,7 +1109,17 @@ fn discover(
     if !antigravity_running(endpoints)? {
         return Ok(BTreeMap::new());
     }
-    let (db, db_error) = summaries(req, None);
+    let ((db, db_error), replies) = std::thread::scope(|scope| {
+        let db = scope.spawn(|| summaries(req, None, deadline));
+        let replies = query_endpoints(endpoints, |hub| {
+            list_conversations(hub, require_complete, deadline)
+        });
+        (
+            db.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            replies,
+        )
+    });
     let mut entries: BTreeMap<_, _> = db
         .into_iter()
         .map(|(sid, db)| {
@@ -1012,35 +1133,26 @@ fn discover(
         })
         .collect();
     let mut rpc_ok = false;
-    for hub in endpoints {
-        let response = hub.unary(
-            CONVERSATIONS,
-            "ListConversations",
-            json!({"pageSize":100,"includeArchived":false}),
-        );
-        let issue = match response {
-            Ok(mut response) if hub.is_live() => {
-                let incomplete = str_at(&response, "nextPageToken").is_some();
-                match response["conversations"].take() {
-                    Value::Array(rows) => {
-                        rpc_ok = true;
-                        for row in rows {
-                            if let Some(sid) = rpc_id(&row).and_then(|s| validate_session(s).ok()) {
-                                let current = &mut entries.entry(sid).or_default().rpc;
-                                if current.is_null() || rpc_modified(&row) > rpc_modified(current) {
-                                    *current = row;
-                                }
-                            }
+    for (hub, reply) in endpoints.iter().zip(replies) {
+        let reply = if hub.is_live() {
+            reply
+        } else {
+            Err("Antigravity conversation listing is unavailable")
+        };
+        match reply {
+            Ok(rows) => {
+                rpc_ok = true;
+                for row in rows {
+                    if let Some(sid) = rpc_id(&row).and_then(|s| validate_session(s).ok()) {
+                        let current = &mut entries.entry(sid).or_default().rpc;
+                        if current.is_null() || rpc_modified(&row) > rpc_modified(current) {
+                            *current = row;
                         }
-                        incomplete.then_some("Antigravity conversation listing is incomplete")
                     }
-                    _ => Some("Antigravity conversation listing is invalid"),
                 }
             }
-            _ => Some("Antigravity conversation listing is unavailable"),
-        };
-        if let Some(issue) = issue.filter(|_| require_complete) {
-            return Err(issue.into());
+            Err(issue) if require_complete => return Err(issue.into()),
+            Err(_) => {}
         }
     }
     if let Some(error) = db_error.filter(|_| require_complete || (!rpc_ok && entries.is_empty())) {
@@ -1050,18 +1162,6 @@ fn discover(
     Ok(entries)
 }
 
-fn ledger_path(req: &Value, sid: &str) -> PathBuf {
-    state(req)
-        .join(ACTIVITY)
-        .join(format!("{:x}.json", Sha256::digest(sid.as_bytes())))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Receipt {
-    InFlight,
-    Confirmed,
-}
-
 #[derive(Clone, Copy, Default)]
 struct Fence {
     at: u64,
@@ -1069,12 +1169,13 @@ struct Fence {
     pending: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Ledger {
     revision: u64,
     last_user: u64,
     fence: Option<Fence>,
-    batches: VecDeque<(String, Receipt)>,
+    batches: WakeReceiptLedger,
+    extra: Map<String, Value>,
 }
 
 impl Ledger {
@@ -1083,7 +1184,7 @@ impl Ledger {
             return Ok(Self::default());
         };
         let corrupt = "Invalid Antigravity wake ledger";
-        let value: Value = serde_json::from_str(&raw).map_err(|_| corrupt)?;
+        let mut value: Value = serde_json::from_str(&raw).map_err(|_| corrupt)?;
         let revision = value["revision"].as_u64().ok_or(corrupt)?;
         let fence = if value["fence"].is_null() {
             None
@@ -1099,64 +1200,53 @@ impl Ledger {
             v => v.as_u64().ok_or(corrupt)?,
         }
         .max(fence.map_or(0, |f| f.user));
-        let order = value["batch_order"].as_array().ok_or(corrupt)?;
-        let map = value["batches"].as_object().ok_or(corrupt)?;
-        if order.len() != map.len() || order.len() > 128 {
-            return Err(corrupt.into());
+        let batches = WakeReceiptLedger::from_ordered_object(&value).ok_or(corrupt)?;
+        let mut extra = std::mem::take(value.as_object_mut().ok_or(corrupt)?);
+        for key in ["revision", "last_user_ms", "batch_order", "batches"] {
+            extra.remove(key);
         }
-        let mut batches = VecDeque::new();
-        for batch in order {
-            let id = batch.as_str().ok_or(corrupt)?;
-            if batches.iter().any(|(previous, _)| previous == id) {
-                return Err(corrupt.into());
+        if let Some(fields) = extra.get_mut("fence").and_then(Value::as_object_mut) {
+            for key in ["at_ms", "pre_wake_user_ms", "pending"] {
+                fields.remove(key);
             }
-            let receipt = match map.get(id).and_then(Value::as_str) {
-                Some("in_flight") => Receipt::InFlight,
-                Some("confirmed") => Receipt::Confirmed,
-                _ => return Err(corrupt.into()),
-            };
-            batches.push_back((id.to_owned(), receipt));
         }
         Ok(Self {
             revision,
             last_user,
             fence,
             batches,
+            extra,
         })
     }
 
     fn write(&self, path: &Path) -> Result<()> {
-        let batches = self
-            .batches
-            .iter()
-            .map(|(id, receipt)| {
-                (
-                    id.clone(),
-                    json!(match receipt {
-                        Receipt::InFlight => "in_flight",
-                        Receipt::Confirmed => "confirmed",
-                    }),
-                )
-            })
-            .collect::<Map<_, _>>();
-        let order = self.batches.iter().map(|(id, _)| id).collect::<Vec<_>>();
-        atomic_write(path, json!({"revision":self.revision,"last_user_ms":self.last_user,"batches":batches,"batch_order":order,
-            "fence":self.fence.map(|f| json!({"at_ms":f.at,"pre_wake_user_ms":f.user,"pending":f.pending}))}).to_string().as_bytes())
-    }
-
-    fn record(&mut self, batch: &str) {
-        self.batches
-            .push_back((batch.to_owned(), Receipt::InFlight));
-        if self.batches.len() > 128 {
-            self.batches.pop_front();
+        let mut value = self.extra.clone();
+        self.batches.write_ordered_object(&mut value);
+        value.insert("revision".into(), json!(self.revision));
+        value.insert("last_user_ms".into(), json!(self.last_user));
+        let mut fence = value.remove("fence").unwrap_or_default();
+        if let Some(f) = self.fence {
+            fence["at_ms"] = json!(f.at);
+            fence["pre_wake_user_ms"] = json!(f.user);
+            fence["pending"] = json!(f.pending);
+        } else {
+            fence = Value::Null;
         }
+        value.insert("fence".into(), fence);
+        atomic_write(path, Value::Object(value).to_string().as_bytes())
     }
 
-    fn restore_after_rejection(mut self, path: &Path) -> Result<()> {
-        let latest = Self::read(path)?;
-        self.revision = self.revision.max(latest.revision);
-        self.last_user = self.last_user.max(latest.last_user);
-        self.write(path)
+    fn rollback(
+        &mut self,
+        batch: &str,
+        evicted: Option<EvictedWakeReceipt>,
+        previous_fence: Option<Fence>,
+    ) -> Result<()> {
+        if !self.batches.rollback(batch, evicted) {
+            return Err("Cannot find in-flight wake batch reservation".into());
+        }
+        self.fence = previous_fence;
+        Ok(())
     }
 
     fn activity(&mut self, at: u64, user: u64, wake_idle: bool) -> (&'static str, bool) {
@@ -1196,7 +1286,7 @@ fn activity(req: &Value, sid: &str, c: &Conversation) -> Result<Value> {
     if at == 0 {
         return Ok(Value::Null);
     }
-    let path = ledger_path(req, sid);
+    let path = activity_ledger_path(req, ID, sid);
     // The shared wake guard controls attribution; the short ledger lock also
     // lets observations advance the cursor while a POST is in progress.
     let wake = FileLock::try_acquire_shared(&path.with_extension("wake.lock"))?;
@@ -1266,9 +1356,10 @@ fn resolve(req: &Value) -> Result<Value> {
             return binding("Transport is not an interactive Antigravity session");
         }
     }
+    let deadline = Instant::now() + QUERY_BUDGET;
     let endpoints = find_endpoints(req);
     let (sid, row) = if let Some(sid) = explicit {
-        let lookup = lookup(req, &endpoints, &sid);
+        let lookup = lookup(req, &endpoints, &sid, deadline);
         if req["require_open"] != false {
             if lookup.closed() {
                 return Ok(error(
@@ -1298,7 +1389,7 @@ fn resolve(req: &Value) -> Result<Value> {
         let Some(cwd) = raw_str_at(req, "cwd").and_then(|cwd| fs::canonicalize(cwd).ok()) else {
             return binding("Antigravity CLI workspace is unavailable");
         };
-        let Ok(rows) = discover(req, &endpoints, true) else {
+        let Ok(rows) = discover(req, &endpoints, true, deadline) else {
             return binding("Antigravity conversation listing is unavailable");
         };
         let mut matching = rows
@@ -1306,7 +1397,7 @@ fn resolve(req: &Value) -> Result<Value> {
             .filter(|(_, row)| fs::canonicalize(row.cwd(req)).is_ok_and(|dir| dir == cwd));
         match (matching.next(), matching.next()) {
             (Some(found), None) => {
-                let current = lookup(req, &endpoints, &found.0);
+                let current = lookup(req, &endpoints, &found.0, deadline);
                 if current.closed() || current.transient || !current.conversation.eligible() {
                     return binding("Antigravity workspace has no unique open conversation");
                 }
@@ -1323,12 +1414,20 @@ fn resolve(req: &Value) -> Result<Value> {
 }
 
 fn probe(req: &Value) -> Result<Value> {
+    let deadline = Instant::now() + QUERY_BUDGET;
     let sid = session_id(req)?;
     let endpoints = find_endpoints(req);
     let status = |status, reason| {
         Ok(json!({"ok":true,"status":status,"current_session_id":sid,"reason":reason}))
     };
-    match inspect_setup(req, &endpoints) {
+    // Reserve time for GetConversation when setup inspection has to wait on
+    // competing endpoints, even if one of them already returned valid config.
+    let setup_deadline = if endpoints.len() > 1 {
+        deadline - QUERY_BUDGET / 2
+    } else {
+        deadline
+    };
+    match inspect_setup(req, &endpoints, setup_deadline) {
         Ok(value) if value["configured"] == true => {}
         Ok(_) if !endpoints.iter().any(Hub::is_live) && language_server_running()? => {
             return status(
@@ -1348,7 +1447,7 @@ fn probe(req: &Value) -> Result<Value> {
     if !antigravity_running(&endpoints)? {
         return status("closed_definitive", "Antigravity is no longer running");
     }
-    let current = lookup(req, &endpoints, &sid);
+    let current = lookup(req, &endpoints, &sid, deadline);
     if current.closed() {
         status("closed_definitive", "Antigravity conversation is closed")
     } else if !antigravity_running(&endpoints)? {
@@ -1379,7 +1478,7 @@ fn delivered(confirmed: bool) -> Value {
 
 fn wake(req: &Value) -> Result<Value> {
     let sid = session_id(req)?;
-    let path = ledger_path(req, &sid);
+    let path = activity_ledger_path(req, ID, &sid);
     let _wake = FileLock::acquire(&path.with_extension("wake.lock"))?;
     if req["queue_written"] == true && req["queue_confirmed"] == true {
         return Ok(delivered(true));
@@ -1388,8 +1487,8 @@ fn wake(req: &Value) -> Result<Value> {
         .filter(|s| !s.trim().is_empty())
         .ok_or("Batch ID is required")?;
     let pending = Ledger::read(&path)?;
-    if let Some((_, receipt)) = pending.batches.iter().find(|(id, _)| id == batch) {
-        return Ok(delivered(*receipt == Receipt::Confirmed));
+    if let Some(receipt) = pending.batches.lookup(batch) {
+        return Ok(delivered(receipt == WakeReceipt::Confirmed));
     }
     if req["queue_written"] == true {
         return Ok(delivered(false));
@@ -1404,7 +1503,7 @@ fn wake(req: &Value) -> Result<Value> {
     if endpoints.is_empty() {
         return unavailable("Antigravity Hub is not running");
     }
-    let current = lookup(req, &endpoints, &sid);
+    let current = lookup(req, &endpoints, &sid, Instant::now() + QUERY_BUDGET);
     let Some(hub) = current.hub else {
         return unavailable("Antigravity conversation is not open or its state is unavailable");
     };
@@ -1412,10 +1511,14 @@ fn wake(req: &Value) -> Result<Value> {
         return unavailable("Antigravity conversation is not open or its state is unavailable");
     }
     let cursor = path.with_extension("lock");
-    let before = {
+    let (previous_fence, evicted) = {
         let _cursor = FileLock::acquire(&cursor)?;
-        let before = Ledger::read(&path)?;
-        let mut ledger = before.clone();
+        let mut ledger = Ledger::read(&path)?;
+        let previous_fence = ledger.fence;
+        let evicted = match ledger.batches.reserve(batch, WAKE_LEDGER) {
+            Ok(evicted) => evicted,
+            Err(reason) => return unavailable(&reason),
+        };
         ledger.revision = ledger.revision.max(current.conversation.at_ms());
         let user = current
             .conversation
@@ -1428,18 +1531,20 @@ fn wake(req: &Value) -> Result<Value> {
             user,
             pending: true,
         });
-        ledger.record(batch);
         ledger.write(&path)?;
-        before
+        (previous_fence, evicted)
     };
     match hub.unary(
         LS,
         "SendAgentMessage",
         json!({"recipient":sid,"content":text,"displayTitle":"Cito Wake"}),
+        Instant::now() + Duration::from_secs(10),
     ) {
         Ok(_) => {
             let accepted_at = now_ms();
-            let rpc = hub.get(&sid).unwrap_or_default();
+            let rpc = hub
+                .get(&sid, Instant::now() + QUERY_BUDGET)
+                .unwrap_or_default();
             let at = Conversation {
                 rpc,
                 db: Value::Null,
@@ -1453,8 +1558,8 @@ fn wake(req: &Value) -> Result<Value> {
                     fence.at = fence.at.max(at).max(ledger.revision);
                     fence.pending = false;
                 }
-                if let Some((_, receipt)) = ledger.batches.back_mut() {
-                    *receipt = Receipt::Confirmed;
+                if !ledger.batches.confirm(batch) {
+                    return Err("Cannot find wake batch reservation".into());
                 }
                 ledger.write(&path)
             };
@@ -1465,7 +1570,9 @@ fn wake(req: &Value) -> Result<Value> {
         Err(RpcFailure::Uncertain) => Ok(delivered(false)),
         Err(RpcFailure::Rejected | RpcFailure::NotFound) => {
             let _cursor = FileLock::acquire(&cursor)?;
-            before.restore_after_rejection(&path)?;
+            let mut ledger = Ledger::read(&path)?;
+            ledger.rollback(batch, evicted, previous_fence)?;
+            ledger.write(&path)?;
             unavailable("Antigravity rejected the wake before delivery")
         }
     }
@@ -1479,8 +1586,9 @@ fn handle(req: &Value) -> Result<Value> {
         "wake" => wake(req),
         "update_badge" => Ok(json!({"ok":true})),
         "discover_sessions" => {
+            let deadline = Instant::now() + QUERY_BUDGET;
             let endpoints = find_endpoints(req);
-            let rows = discover(req, &endpoints, false)?;
+            let rows = discover(req, &endpoints, false, deadline)?;
             let mut sessions = rows
                 .iter()
                 .map(|(sid, row)| {
@@ -1496,7 +1604,7 @@ fn handle(req: &Value) -> Result<Value> {
             let sid = session_id(req)?;
             let endpoints = find_endpoints(req);
             let event = if antigravity_running(&endpoints)? {
-                let current = lookup(req, &endpoints, &sid);
+                let current = lookup(req, &endpoints, &sid, Instant::now() + QUERY_BUDGET);
                 if !current.closed() && current.conversation.eligible() {
                     activity(req, &sid, &current.conversation)?
                 } else {
@@ -1514,7 +1622,31 @@ fn handle(req: &Value) -> Result<Value> {
     }
 }
 
-fn register_hook() -> Option<()> {
+fn register_hook(bin: &Path, mut args: std::env::ArgsOs) -> Option<()> {
+    let explicit_dir = match args.next() {
+        None => None,
+        Some(flag) if flag == "--state-dir" => Some(args.next()?.into_string().ok()?),
+        Some(_) => return None,
+    };
+    if args.next().is_some() || explicit_dir.as_deref() == Some("") {
+        return None;
+    }
+    let req = explicit_dir.map_or(Value::Null, |dir| json!({"state_dir":dir}));
+    let command = hook_command(bin, req.is_object().then(|| state(&req)).as_deref()).ok()?;
+    let plugin = root(&req).join("config/plugins/cito");
+    let hooks_path = plugin.join("hooks.json");
+    let installed = || {
+        !plugin.is_symlink()
+            && endpoint_record(&hooks_path).is_some_and(|(_, hooks)| {
+                ["SessionStart", "PreInvocation"].into_iter().any(|event| {
+                    hooks["cito"][event].as_array().is_some_and(|entries| {
+                        entries
+                            .iter()
+                            .any(|entry| entry["type"] == "command" && entry["command"] == command)
+                    })
+                })
+            })
+    };
     let mut input = Vec::new();
     std::io::stdin()
         .lock()
@@ -1546,13 +1678,13 @@ fn register_hook() -> Option<()> {
         return None;
     }
     let started_at = process_start(pid)?;
-    let dir = endpoint_dir(&Value::Null);
-    if dir.is_symlink() {
+    let dir = endpoint_dir(&req);
+    if dir.is_symlink() || !installed() {
         return None;
     }
     let path = dir.join(format!("{pid}.json"));
     let _lock = FileLock::acquire(&dir.join(".lock")).ok()?;
-    if path.is_symlink() || process_start(pid).as_ref() != Some(&started_at) {
+    if !installed() || path.is_symlink() || process_start(pid).as_ref() != Some(&started_at) {
         return None;
     }
     let record = json!({"pid":pid,"started_at":started_at,"port":port,"token":token});
@@ -1560,11 +1692,12 @@ fn register_hook() -> Option<()> {
 }
 
 pub fn main() {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--hook")
-    {
-        let _ = register_hook();
+    let mut args = std::env::args_os();
+    let bin = args.next();
+    if args.next().is_some_and(|arg| arg == "--hook") {
+        if let Some(bin) = bin {
+            let _ = register_hook(Path::new(&bin), args);
+        }
         emit(&json!({}));
     } else {
         one_shot(handle);
@@ -1637,17 +1770,43 @@ mod tests {
         let scratch = Scratch::new();
         let path = scratch.0.join("ledger.json");
         let mut ledger = Ledger::default();
-        ledger.record("oldest-z");
-        for i in 0..128 {
-            ledger.record(&format!("batch-{i}"));
+        for i in 0..MAX_WAKE_RECEIPTS {
+            ledger
+                .batches
+                .reserve(&format!("batch-{i}"), WAKE_LEDGER)
+                .unwrap();
         }
-        ledger.batches[0].1 = Receipt::Confirmed;
+        ledger.write(&path).unwrap();
+        let before = read_json(&path).unwrap();
+        let mut ledger = Ledger::read(&path).unwrap();
+        assert_eq!(
+            ledger.batches.reserve("new", WAKE_LEDGER).unwrap_err(),
+            "Antigravity wake batch ledger is full of unconfirmed sends"
+        );
+        ledger.write(&path).unwrap();
+        assert_eq!(read_json(&path).unwrap(), before);
+
+        assert!(ledger.batches.confirm("batch-2"));
+        assert!(ledger.batches.confirm("batch-10"));
+        ledger.batches.reserve("new", WAKE_LEDGER).unwrap();
         ledger.write(&path).unwrap();
         let ledger = Ledger::read(&path).unwrap();
-        assert_eq!(ledger.batches.len(), 128);
-        assert!(ledger.batches.iter().all(|(id, _)| id != "oldest-z"));
-        assert!(matches!(&ledger.batches[0], (id,Receipt::Confirmed) if id == "batch-0"));
-        assert!(matches!(ledger.batches.back(), Some((id,Receipt::InFlight)) if id == "batch-127"));
+        assert_eq!(
+            ledger.batches.lookup("batch-0"),
+            Some(WakeReceipt::InFlight)
+        );
+        assert_eq!(ledger.batches.lookup("batch-2"), None);
+        assert_eq!(
+            ledger.batches.lookup("batch-10"),
+            Some(WakeReceipt::Confirmed)
+        );
+        assert_eq!(ledger.batches.lookup("new"), Some(WakeReceipt::InFlight));
+        let stored = read_json(&path).unwrap();
+        assert_eq!(
+            stored["batch_order"].as_array().unwrap().len(),
+            MAX_WAKE_RECEIPTS
+        );
+        assert_eq!(stored["batch_order"][MAX_WAKE_RECEIPTS - 1], "new");
     }
 
     #[test]
@@ -1699,7 +1858,7 @@ mod tests {
             db: json!({"last_modified_time":at,"last_user_input_time":user}),
             ..Conversation::default()
         };
-        let path = ledger_path(&req, sid);
+        let path = activity_ledger_path(&req, ID, sid);
         assert_eq!(
             activity(&req, sid, &observed(at - 2)).unwrap()["revision"],
             at
@@ -1720,24 +1879,45 @@ mod tests {
     fn rejected_wake_restores_receipts_and_fence_but_preserves_observed_clocks() {
         let scratch = Scratch::new();
         let path = scratch.0.join("ledger.json");
-        let mut before = Ledger::default();
-        before.activity(120, 100, true);
-        before.record("previous");
-        let mut in_flight = before.clone();
-        in_flight.record("rejected");
-        in_flight.fence = Some(Fence {
+        let order: Vec<_> = (0..MAX_WAKE_RECEIPTS)
+            .map(|i| format!("batch-{i}"))
+            .collect();
+        let batches = order
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    json!(if id == "batch-1" {
+                        "confirmed"
+                    } else {
+                        "in_flight"
+                    }),
+                )
+            })
+            .collect::<Map<_, _>>();
+        let before = json!({"revision":120,"last_user_ms":100,"batch_order":order,"batches":batches,
+            "fence":{"at_ms":120,"pre_wake_user_ms":100,"pending":false,"opaque":[1,2]},"extra":{"keep":true}});
+        fs::write(&path, before.to_string()).unwrap();
+        let mut ledger = Ledger::read(&path).unwrap();
+        let previous_fence = ledger.fence;
+        let evicted = ledger.batches.reserve("rejected", WAKE_LEDGER).unwrap();
+        assert_eq!(ledger.batches.lookup("batch-1"), None);
+        ledger.fence = Some(Fence {
             at: 120,
             user: 100,
             pending: true,
         });
-        assert_eq!(in_flight.activity(130, 110, false), ("cito_effect", true));
-        in_flight.write(&path).unwrap();
-        before.restore_after_rejection(&path).unwrap();
-        let restored = Ledger::read(&path).unwrap();
-        assert_eq!((restored.revision, restored.last_user), (130, 110));
-        assert!(restored.fence.is_none());
-        assert_eq!(restored.batches.len(), 1);
-        assert_eq!(restored.batches[0].0, "previous");
+        assert_eq!(ledger.activity(130, 110, false), ("cito_effect", true));
+        ledger.write(&path).unwrap();
+        let mut latest = Ledger::read(&path).unwrap();
+        latest
+            .rollback("rejected", evicted, previous_fence)
+            .unwrap();
+        latest.write(&path).unwrap();
+        let mut expected = before;
+        expected["revision"] = json!(130);
+        expected["last_user_ms"] = json!(110);
+        assert_eq!(read_json(&path).unwrap(), expected);
     }
 
     #[test]
@@ -1750,7 +1930,7 @@ mod tests {
             db: json!({"last_modified_time":at,"last_user_input_time":user}),
             ..Conversation::default()
         };
-        let path = ledger_path(&req, sid);
+        let path = activity_ledger_path(&req, ID, sid);
         let locked = FileLock::acquire(&path.with_extension("wake.lock")).unwrap();
         let ledger = Ledger {
             revision: t,

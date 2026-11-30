@@ -552,6 +552,11 @@ pub(super) fn parse_manifest(
         post_setup_hint: map
             .get("postSetupHint")
             .and_then(Value::as_str)
+            .map(|hint| {
+                let hint = hint.trim_start();
+                hint.strip_prefix("Connected · ").unwrap_or(hint).trim()
+            })
+            .filter(|hint| !hint.is_empty())
             .map(str::to_owned),
         post_disconnect_hint: map
             .get("postDisconnectHint")
@@ -1406,6 +1411,33 @@ mod tests {
             );
         }
         assert!(!daemon_version_satisfies(None, "1.0.0"));
+    }
+
+    #[test]
+    fn setup_hint_keeps_only_detail_text() {
+        let mut manifest = json!({"id":"sample","displayName":"Sample","command":["sample"]});
+        for (hint, expected) in [
+            (Value::Null, None),
+            (json!(42), None),
+            (json!(""), None),
+            (json!(" \t "), None),
+            (json!("Connected ·  \t"), None),
+            (json!("Ready to listen"), Some("Ready to listen")),
+            (
+                json!("  Connected ·   Ready to listen  "),
+                Some("Ready to listen"),
+            ),
+            (
+                json!("Status: Connected · Ready"),
+                Some("Status: Connected · Ready"),
+            ),
+        ] {
+            manifest["postSetupHint"] = hint;
+            for builtin in [false, true] {
+                let plugin = parse_manifest(Path::new("sample"), builtin, &manifest).unwrap();
+                assert_eq!(plugin.post_setup_hint.as_deref(), expected, "{manifest}");
+            }
+        }
     }
 
     #[test]

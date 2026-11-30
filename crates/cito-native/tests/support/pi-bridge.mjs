@@ -229,7 +229,12 @@ try {
  assert.match(renderTool('status',{registered:true,display_address:null,listener_id:legacyAddress}),/alice-very-long-project-abcdefgh1234/);
  const inbox={signals:[{signal_id:'sig_1'}],warning:'Hub disconnected'};
  const renderedInbox=renderTool('inbox',inbox);
- assert.match(renderedInbox,/1 signals · 0 acknowledged[\s\S]*Warning: Hub disconnected/);
+ assert.match(renderedInbox,/1 signal · 0 acknowledged[\s\S]*Warning: Hub disconnected/);
+ assert.match(renderTool('inbox',{signals:[]}),/0 signals · 0 acknowledged/);
+ assert.match(renderTool('inbox',{signals:[{},{}]}),/2 signals · 0 acknowledged/);
+ assert.match(renderTool('find',{listeners:[{display_address:'work:@alice'}]}),/1 listener · 0 online/);
+ assert.match(renderTool('find',{listeners:[],matched_count:1}),/Showing 0 of 1 listener · 0 online/);
+ assert.match(renderTool('find',{listeners:[]}),/0 listeners · 0 online/);
  assert.equal(renderTool('inbox',{...inbox,replay_gap_detected:true}),renderedInbox);
  assert.equal(toolRenderer('mcp__other__cito_send',()=> 'fallback'),'fallback');
  const narrow=renderer({content:'\u4e2d👩‍💻é'.repeat(8)},{expanded:false,outputPad:4},plain);
