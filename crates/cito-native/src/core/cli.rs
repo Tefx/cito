@@ -512,6 +512,7 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
         ("local://", "Built-in on this Mac"),
         ("CITO_OIDC_ISSUER", "OIDC issuer URL"),
         ("CITO_OIDC_CLIENT_ID", "OIDC client ID"),
+        ("CITO_OIDC_REQUIRED_ROLE", "required OIDC role"),
         ("CITO_HUB_TOKEN", "shared access token"),
         ("CITO_AUTH_MODE", "access mode"),
         (" (http://127.0.0.1 is allowed for tests)", ""),

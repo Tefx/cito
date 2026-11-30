@@ -275,6 +275,22 @@ pub fn profile_keep(config: &Path, root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 // Descend only into ancestors of a protected path; never follow symlinks.
+fn remove_dir_all_with_retry(path: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    let mut retries = 7;
+    loop {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty && retries > 0 => {
+                retries -= 1;
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub fn remove_except(path: &Path, keep: &[PathBuf]) -> std::io::Result<bool> {
     if keep.iter().any(|p| p == path) {
         return Ok(false);
@@ -282,7 +298,24 @@ pub fn remove_except(path: &Path, keep: &[PathBuf]) -> std::io::Result<bool> {
     if !fs::symlink_metadata(path)?.is_dir() {
         fs::remove_file(path)?;
     } else if !keep.iter().any(|p| p.starts_with(path)) {
-        fs::remove_dir_all(path)?;
+        // Atomically move the tree aside so a concurrent worker cannot keep
+        // repopulating the original path while it is being deleted.
+        use std::io::ErrorKind;
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            let name = name.to_string_lossy();
+            let tombstone = parent.join(format!(
+                ".{name}.removing.{}.{}",
+                std::process::id(),
+                random_uuid_v4()
+            ));
+            match fs::rename(path, &tombstone) {
+                Ok(()) => remove_dir_all_with_retry(&tombstone)?,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+                Err(_) => remove_dir_all_with_retry(path)?,
+            }
+        } else {
+            remove_dir_all_with_retry(path)?;
+        }
     } else {
         let mut removed = false;
         for entry in fs::read_dir(path)? {
@@ -2736,5 +2769,31 @@ mod tests {
             process_entrypoint("bun run -- /tmp/program.js"),
             Some(("bun", Some("/tmp/program.js")))
         );
+    }
+
+    #[test]
+    fn remove_except_atomically_removes_unprotected_tree_and_preserves_kept_paths() {
+        let root = std::env::temp_dir().join(format!("cito-remove-except-{}", random_uuid_v4()));
+        let keep_dir = root.join("keep");
+        let kept_file = keep_dir.join("config.json");
+        let drop_sub = keep_dir.join("stale");
+        let drop_tree = root.join("runtime");
+        fs::create_dir_all(&drop_sub).unwrap();
+        fs::create_dir_all(drop_tree.join("nested")).unwrap();
+        fs::write(&kept_file, "{}").unwrap();
+        fs::write(drop_sub.join("old.txt"), "old").unwrap();
+        fs::write(drop_tree.join("nested/item.txt"), "x").unwrap();
+
+        assert!(remove_except(&drop_tree, std::slice::from_ref(&kept_file)).unwrap());
+        assert!(!drop_tree.exists());
+        assert!(remove_except(&keep_dir, std::slice::from_ref(&kept_file)).unwrap());
+        assert!(kept_file.exists());
+        assert!(!drop_sub.exists());
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leftovers, vec!["keep"]);
+        fs::remove_dir_all(root).unwrap();
     }
 }

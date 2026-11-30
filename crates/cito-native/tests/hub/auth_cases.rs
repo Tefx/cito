@@ -191,6 +191,121 @@ fn verifier(alg: Algorithm) -> (KeyServer, OidcVerifier, EncodingKey) {
     (server, verifier, key)
 }
 #[test]
+fn required_oidc_roles_validate_configuration() {
+    let mut auth = HubAuth::new(
+        "oidc",
+        None,
+        Some("https://id.example.com".into()),
+        Some("client".into()),
+    )
+    .unwrap();
+    for invalid in [
+        "",
+        "  ",
+        ",",
+        "engineering,",
+        ",cito-access",
+        "engine\nring",
+    ] {
+        assert_eq!(
+            auth.set_required_roles(Some(invalid)).unwrap_err(),
+            "INVALID_INPUT: Invalid CITO_OIDC_REQUIRED_ROLE"
+        );
+    }
+    for (mode, token) in [("none", None), ("token", Some("shared-token".into()))] {
+        let mut auth = HubAuth::new(mode, token, None, None).unwrap();
+        auth.set_required_roles(None).unwrap();
+        assert_eq!(
+            auth.set_required_roles(Some("cito-access")).unwrap_err(),
+            "INVALID_INPUT: CITO_OIDC_REQUIRED_ROLE requires oidc auth mode"
+        );
+    }
+}
+
+#[test]
+fn required_oidc_roles_gate_verified_tokens_for_rpc_and_events() {
+    use crate::core::hub::{HubEngine, TestDirectory, TestEngine};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+
+    let (issuer, verifier, key) = verifier(Algorithm::RS256);
+    let now = crate::plugins::now_ms() / 1000;
+    let claims = json!({"iss":issuer.issuer,"aud":"client","sub":"alice","iat":now,"exp":now+60});
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key".into());
+    let sign = |claims: &Value| encode(&header, claims, &key).unwrap();
+    let missing_role = sign(&claims);
+    assert_eq!(verifier.verify(&missing_role).unwrap()["sub"], "alice");
+
+    let mut auth = HubAuth::new(
+        "oidc",
+        None,
+        Some(issuer.issuer.clone()),
+        Some("client".into()),
+    )
+    .unwrap();
+    auth.set_required_roles(Some("engineering, cito-access"))
+        .unwrap();
+    auth.set_required_roles(None).unwrap();
+    let mut tokens = vec![(missing_role, false)];
+    for (roles, allowed) in [
+        (json!(["cito-access"]), true),
+        (json!([" engineering "]), true),
+        (json!([{"name":"cito-access","isEnabled":true}]), true),
+        (json!([{"name":" cito-access "}]), true),
+        (json!([{"name":"cito-access","isEnabled":false}]), false),
+        (json!(["Cito-Access"]), false),
+        (json!([{"name":42}, null]), false),
+        (json!("cito-access"), false),
+    ] {
+        let mut claims = claims.clone();
+        claims["roles"] = roles;
+        tokens.push((sign(&claims), allowed));
+    }
+    let verifier = auth.verifier.as_ref().unwrap();
+    for (token, allowed) in &tokens {
+        if *allowed {
+            assert_eq!(verifier.verify(token).unwrap()["sub"], "alice");
+        } else {
+            assert_eq!(
+                verifier.verify(token).unwrap_err(),
+                "FORBIDDEN: Account lacks required OIDC role"
+            );
+        }
+    }
+    let mut invalid_subject = claims;
+    invalid_subject["sub"] = json!("");
+    assert!(verifier
+        .verify(&sign(&invalid_subject))
+        .unwrap_err()
+        .starts_with("AUTHORIZATION_VIOLATION:"));
+
+    let dir = TestDirectory(std::env::temp_dir().join(format!(
+        "cito-oidc-roles-{}",
+        crate::plugins::random_uuid_v4()
+    )));
+    let engine = TestEngine(HubEngine::open(&dir).unwrap());
+    let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let body = r#"{"op":"kv_keys"}"#;
+    for (token, allowed) in tokens {
+        for (method, path, body) in [("POST", "/v1/rpc", body), ("GET", "/v1/events", "")] {
+            let mut stream = TcpStream::connect(server.address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(stream, "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", server.address, body.len()).unwrap();
+            let mut status = String::new();
+            BufReader::new(stream).read_line(&mut status).unwrap();
+            assert_eq!(
+                status.split_whitespace().nth(1),
+                Some(if allowed { "200" } else { "403" }),
+                "{method} {path}: {status}"
+            );
+        }
+    }
+}
+
+#[test]
 fn missing_kid_selects_only_an_unambiguous_eligible_signing_key() {
     check_key_selection(false);
 }

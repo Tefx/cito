@@ -4555,6 +4555,7 @@ fn cli_setting(flag: &str) -> &str {
         "--issuer" => "CITO_OIDC_ISSUER",
         "--client-id" => "CITO_OIDC_CLIENT_ID",
         "--redirect-port" => "CITO_OIDC_REDIRECT_PORT",
+        "--required-role" => "CITO_OIDC_REQUIRED_ROLE",
         "--data-dir" => "CITO_HUB_DATA_DIR",
         _ => flag,
     }
@@ -4589,7 +4590,7 @@ fn cli_options(args: &[String]) -> Result<HashMap<String, String>, String> {
 pub(super) const USAGE: &str =
     "Usage: cito hub [--name <name>] [--bind <ip>] [--port <port>] [--data-dir <path>]
                 [--auth none|token|oidc] [--token <token>]
-                [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
+                [--issuer <url>] [--client-id <id>] [--redirect-port <port>] [--required-role <role>]
 Run a standalone Hub. By default, use port 4291 and bind unauthenticated Hubs to loopback.";
 
 pub fn run_hub_cli(args: &[String]) {
@@ -4622,6 +4623,18 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
         value("CITO_OIDC_ISSUER"),
         value("CITO_OIDC_CLIENT_ID"),
     )?;
+    // A configured admission policy must not disappear if it is empty or invalid UTF-8.
+    let required_roles = match opts.get("CITO_OIDC_REQUIRED_ROLE") {
+        Some(raw) => Some(raw.clone()),
+        None => match std::env::var("CITO_OIDC_REQUIRED_ROLE") {
+            Ok(raw) => Some(raw),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err("INVALID_INPUT: Invalid CITO_OIDC_REQUIRED_ROLE".into());
+            }
+        },
+    };
+    auth.set_required_roles(required_roles.as_deref())?;
     auth.advertise_name(value("CITO_HUB_NAME").as_deref())?;
     auth.redirect_port = value("CITO_OIDC_REDIRECT_PORT")
         .map(|raw| {

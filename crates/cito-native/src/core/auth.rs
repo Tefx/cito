@@ -111,6 +111,7 @@ pub(super) fn valid_client_id(id: &str) -> bool {
 pub struct OidcVerifier {
     issuer: String,
     client_id: String,
+    required_roles: Vec<String>,
     cache: Mutex<KeyCache>,
     refreshed: Condvar,
     key_lifetime: Duration,
@@ -142,6 +143,7 @@ impl OidcVerifier {
         Ok(Self {
             issuer: issuer.into(),
             client_id: client_id.into(),
+            required_roles: Vec::new(),
             cache: Mutex::new(KeyCache::default()),
             refreshed: Condvar::new(),
             key_lifetime,
@@ -443,6 +445,23 @@ impl OidcVerifier {
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .ok_or("AUTHORIZATION_VIOLATION: missing subject")?;
+        if !self.required_roles.is_empty()
+            && !claims["roles"].as_array().is_some_and(|roles| {
+                roles.iter().any(|role| {
+                    let name = match role {
+                        Value::String(name) => Some(name.as_str()),
+                        Value::Object(obj) if obj.get("isEnabled") != Some(&Value::Bool(false)) => {
+                            obj.get("name").and_then(Value::as_str)
+                        }
+                        _ => None,
+                    };
+                    name.map(str::trim)
+                        .is_some_and(|name| self.required_roles.iter().any(|role| role == name))
+                })
+            })
+        {
+            return Err("FORBIDDEN: Account lacks required OIDC role".into());
+        }
         let owner = owner_user(&claims, sub);
         let identity = json!({"principal_id": format!("oidc:{}|{}", self.issuer, sub), "owner_user": owner, "sub": sub, "oidc": true, "token_expires_at":claims["exp"], "legacy_principal_id":format!("{}#{}",self.issuer,sub)});
         Ok((identity, claims))
@@ -551,6 +570,28 @@ impl HubAuth {
             token,
             verifier,
         })
+    }
+    pub fn set_required_roles(&mut self, raw: Option<&str>) -> Result<(), String> {
+        let Some(raw) = raw else {
+            return Ok(());
+        };
+        let verifier = self
+            .verifier
+            .as_mut()
+            .filter(|_| self.mode == "oidc")
+            .ok_or("INVALID_INPUT: CITO_OIDC_REQUIRED_ROLE requires oidc auth mode")?;
+        verifier.required_roles = raw
+            .split(',')
+            .map(str::trim)
+            .map(|role| {
+                if role.is_empty() || role.chars().any(char::is_control) {
+                    Err("INVALID_INPUT: Invalid CITO_OIDC_REQUIRED_ROLE")
+                } else {
+                    Ok(role.to_owned())
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(())
     }
     pub(super) fn advertise_name(&mut self, explicit: Option<&str>) -> Result<(), String> {
         self.name = match explicit {
