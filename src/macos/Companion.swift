@@ -27,6 +27,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     // Inspection flushes views without opening surfaces or emitting visibility IPC.
     var renderingForInspection = false
     var testAppearance: NSAppearance?
+    var testScrollerStyleOverride: NSScroller.Style?
     var hubs: [Hub] = []
     var listeners: [Listener] = []
     var available: [Candidate] = []
@@ -654,7 +655,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     @objc func preferredScrollerStyleDidChange(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
-            self?.rebuildSettingsPanel(preservingEditor: true, scrollerStyle: NSScroller.preferredScrollerStyle)
+            self?.rebuildSettingsPanel(preservingEditor: true, scrollerStyle: self?.testScrollerStyleOverride ?? NSScroller.preferredScrollerStyle)
             self?.rebuild(preservingEditor: true)
         }
     }

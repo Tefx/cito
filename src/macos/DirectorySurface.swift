@@ -278,6 +278,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         // Virtualized Result List
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: width, height: 334))
         scroll.identifier = NSUserInterfaceItemIdentifier("directory_scroll")
+        if let style = testScrollerStyleOverride { scroll.scrollerStyle = style }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         let table = NSTableView(frame: NSRect(origin: .zero, size: scroll.contentSize))

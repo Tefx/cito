@@ -226,7 +226,7 @@ extension Companion: NSMenuDelegate {
         renderedScrollHub = targetHub
         func makeMenuScroll(height: CGFloat) -> NSScrollView {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
-            if let scrollerStyle { scroll.scrollerStyle = scrollerStyle }
+            if let style = scrollerStyle ?? testScrollerStyleOverride { scroll.scrollerStyle = style }
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
             return scroll

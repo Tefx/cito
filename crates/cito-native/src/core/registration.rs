@@ -560,6 +560,13 @@ fn register_locked(
             Err(error) if error.starts_with("10071:") => continue,
             Err(error) => return Err(error),
         }
+        if same_binding.is_some()
+            && (previous["scope"] != value["scope"]
+                || (previous["scope_explicit"] == true) != explicit_scope.is_some())
+        {
+            // The cached record still matches the retained owner and generation.
+            let _ = client.directory();
+        }
         let committed = state.db.transaction(|connection| {
             // Close precedes profile fencing under this same database mutex.
             if client.closed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1035,10 +1042,23 @@ mod tests {
                     assert_eq!(remote.get("scope_explicit"), explicit, "{name}/{session}");
                     Ok(id.into())
                 };
-                enroll(&refresh, default_scope, None)?;
+                let id = enroll(&refresh, default_scope, None)?;
+                let before = client
+                    .directory()?
+                    .into_iter()
+                    .find(|row| row["listener_id"] == id)
+                    .ok_or("Missing directory registration")?;
                 let explicit_self = json!({"about":"Review","scope":"self"});
                 let explicit = json!(true);
-                let id = enroll(&explicit_self, "self", Some(&explicit))?;
+                assert_eq!(enroll(&explicit_self, "self", Some(&explicit))?, id);
+                let cached = client
+                    .cached_directory()
+                    .into_iter()
+                    .find(|row| row["listener_id"] == id)
+                    .ok_or("Missing cached registration")?;
+                assert_eq!(cached["binding_generation"], before["binding_generation"]);
+                assert_eq!(cached["scope"], "self", "{name}/{session}");
+                assert_eq!(cached["scope_explicit"], true, "{name}/{session}");
                 enroll(&refresh, "self", Some(&explicit))?;
 
                 // Emulate a pre-upgrade Hub row and local binding that both defaulted to self.

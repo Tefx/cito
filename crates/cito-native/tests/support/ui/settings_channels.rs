@@ -129,15 +129,15 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     let card = before.settings("settings_channel:channel");
     assert_eq!(
         number(&inbox, "y") - number(&checkbox, "y") - number(&checkbox, "height"),
-        4.0
+        3.0
     );
     assert_eq!(
         number(&checkbox, "y") - number(&heading, "y") - number(&heading, "height"),
-        4.0
+        2.0
     );
     assert_eq!(
         number(&heading, "y") - number(&card, "y") - number(&card, "height"),
-        4.0
+        3.0
     );
     control(&f, p, "edit_hub_service:channel");
     assert!(inspect(&f, p)
@@ -1092,7 +1092,14 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
     let source = "w".repeat(63);
     let account = format!("@{}", "W".repeat(31));
     let service = format!("@{}", "m".repeat(31));
-    for (mode, can_pair) in [("outbound_only", false), ("primary", true)] {
+    let layouts = [("overlay", 1), ("legacy", 0)]
+        .into_iter()
+        .flat_map(|style| {
+            [("outbound_only", false), ("primary", true)]
+                .into_iter()
+                .map(move |mode| (style, mode))
+        });
+    for ((style, raw_style), (mode, can_pair)) in layouts {
         let (f, p) = ui_fixture();
         let mut cfg = settings();
         cfg["hubs"][1]["name"] = json!(source);
@@ -1106,6 +1113,7 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
         ch["pairing_manual_disclosure"] = json!(!can_pair);
         ch["service_label"] = json!(service);
         ch["reusable_binding"] = json!({"source_hub":source,"display_label":account,"values":{"account":"subscriber-42"}});
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
         open_settings(&f, p, &cfg, "channels");
         input(&f, p, "channel_field:channel:account", "typed-account");
         let s = inspect(&f, p); // Includes AppKit hit-testing of enabled controls in the viewport.
@@ -1120,12 +1128,14 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
         );
         assert_eq!(s.settings("pair_channel:channel").is_null(), !can_pair);
         let viewport = s.settings("settings_channels_tab");
+        assert_eq!(viewport["scroller_style"], raw_style, "{style}/{mode}");
+        assert_eq!(viewport["height"], 330, "{style}/{mode}");
         let card = s.settings("settings_channel:channel");
         let bar = s.settings("stratum_user:channel");
         for id in [link, "test_channel:channel", "save_channel:channel"] {
             let control = s.settings(id);
-            assert_eq!(control["hidden"], false, "{mode}: {id}");
-            assert_eq!(control["enabled"], true, "{mode}: {id}");
+            assert_eq!(control["hidden"], false, "{style}/{mode}: {id}");
+            assert_eq!(control["enabled"], true, "{style}/{mode}: {id}");
             for (axis, extent, origin) in
                 [("x", "width", "content_x"), ("y", "height", "content_y")]
             {
@@ -1137,7 +1147,7 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
                     start >= 0.
                         && start + control[extent].as_f64().unwrap()
                             <= viewport[extent].as_f64().unwrap(),
-                    "{mode}: {id} starts at {start} outside {axis} viewport ({}pt)",
+                    "{style}/{mode}: {id} starts at {start} outside {axis} viewport ({}pt)",
                     viewport[extent]
                 );
             }

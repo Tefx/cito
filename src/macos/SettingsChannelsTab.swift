@@ -586,7 +586,7 @@ extension Companion {
         let inboxEnabled = inbox.current && !inboxUpdatePending(hub: inboxHub)
         let delivery = inboxDeliveryDetail(inbox.attachments)
         let inboxHeight = CitoMetrics.inboxCardHeight
-        let inboxBar = roundedView(NSRect(x: 16, y: channelsView.bounds.height - 6 - inboxHeight, width: cardWidth, height: inboxHeight),
+        let inboxBar = roundedView(NSRect(x: 16, y: channelsView.bounds.height - 4 - inboxHeight, width: cardWidth, height: inboxHeight),
             radius: CitoMetrics.cardRadius, color: inboxPaused ? CitoPalette.warningSurface : CitoPalette.channelCardFill,
             border: inboxPaused ? CitoPalette.warningBorder : CitoPalette.channelCardBorder)
         inboxBar.autoresizingMask = [.width]
@@ -641,15 +641,15 @@ extension Companion {
         ack.state = inbox.ackOnDelivery ? .on : .off
         ack.isEnabled = inboxEnabled
         ack.sizeToFit()
-        ack.frame.origin = NSPoint(x: 16, y: inboxBar.frame.minY - 4 - ack.frame.height)
+        ack.frame.origin = NSPoint(x: 16, y: inboxBar.frame.minY - 3 - ack.frame.height)
         channelsView.addSubview(ack)
 
-        let section = textLabel("EXTERNAL CHANNELS", NSRect(x: 16, y: ack.frame.minY - 16, width: cardWidth, height: 12),
+        let section = textLabel("EXTERNAL CHANNELS", NSRect(x: 16, y: ack.frame.minY - 14, width: cardWidth, height: 12),
                                 size: 10, weight: .semibold, color: CitoPalette.secondaryText)
         section.identifier = NSUserInterfaceItemIdentifier("external_channels_heading")
         section.autoresizingMask = [.width]
         channelsView.addSubview(section)
-        var cursorY = section.frame.minY - 4
+        var cursorY = section.frame.minY - 3
 
         if let message = inbox.error, !message.isEmpty {
             let height = max(16, measureWrappedHeight(message, width: cardWidth - allowance, font: .systemFont(ofSize: 11)))

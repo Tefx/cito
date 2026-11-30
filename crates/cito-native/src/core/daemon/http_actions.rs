@@ -907,7 +907,11 @@ pub(super) fn hub_control(
         row["scope"] = json!(scope);
         row["scope_explicit"] = json!(true);
         match slot.kv_save(id, &row, Some(rev)) {
-            Ok(_) => break,
+            Ok(_) => {
+                // A directory worker waiting on this lock must project the new scope.
+                let _ = slot.directory();
+                break;
+            }
             Err(error) if attempt == 2 || !error.starts_with("10071:") => return Err(error),
             Err(_) => {}
         }

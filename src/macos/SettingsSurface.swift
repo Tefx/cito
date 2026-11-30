@@ -217,6 +217,7 @@ extension Companion {
 
     private func makeSettingsScroll(in root: NSView) -> NSScrollView {
         let scroll = SettingsScrollView(frame: NSRect(x: 0, y: 44, width: root.bounds.width, height: settingsContentTop - 44))
+        if let style = testScrollerStyleOverride { scroll.scrollerStyle = style }
         scroll.autoresizingMask = [.width]
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -259,7 +260,7 @@ extension Companion {
         if let scrollerStyle {
             // A style notification changes geometry, not the mounted Settings state.
             for case let scroll as SettingsScrollView in settingsPanel?.contentView?.subviews ?? [] {
-                scroll.scrollerStyle = scrollerStyle
+                scroll.scrollerStyle = testScrollerStyleOverride ?? scrollerStyle
                 scroll.tile()
             }
             return

@@ -263,6 +263,7 @@ extension Companion {
             }
             if op == "test_tile_scroll_views" {
                 let style: NSScroller.Style = object["style"] as? String == "overlay" ? .overlay : .legacy
+                testScrollerStyleOverride = style
                 if let scroll = directoryScrollView {
                     scroll.scrollerStyle = style
                     scroll.tile()
