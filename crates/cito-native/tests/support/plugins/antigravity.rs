@@ -1083,7 +1083,9 @@ fn antigravity_live_cli_survives_a_stalled_desktop_and_locked_sibling_database()
         let at = Instant::now();
         let result = f.plugin(ANTIGRAVITY, req);
         assert!(
-            at.elapsed() < Duration::from_millis(1450),
+            // Allow subprocess overhead on top of the 1200ms query budget,
+            // but not a serialized Desktop stall and 500ms database wait.
+            at.elapsed() < Duration::from_millis(1650),
             "Operation exceeded budget: {:?}: {result}",
             at.elapsed()
         );
@@ -1161,7 +1163,9 @@ fn assert_probe_reaches_cli(locked_surfaces: &[&str], cli_delay: Duration) {
         .expect("CLI did not receive GetConversation");
     assert_eq!(probe["status"], "alive", "{probe}");
     assert!(
-        elapsed < Duration::from_millis(1200),
+        // Allow subprocess overhead on top of 500ms setup and 500ms parallel
+        // lock waits, but not 1500ms for setup and two serialized lock waits.
+        elapsed < Duration::from_millis(1400),
         "Probe exceeded query budget: {elapsed:?}"
     );
     f.stop(cli.process);

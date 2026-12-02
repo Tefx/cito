@@ -360,7 +360,31 @@ mod tests {
     use super::*;
     use crate::support::ReadOnlySqlite;
     use serde_json::json;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+    #[test]
+    fn read_only_sqlite_exclusive_lock_respects_open_deadline() -> Result<(), String> {
+        let root =
+            std::env::temp_dir().join(format!("cito-reader-{}", crate::plugins::random_uuid_v4()));
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let result = (|| {
+            let path = root.join("source.sqlite");
+            let writer = Database::open(&path)?;
+            writer.execute("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE", &[])?;
+            let start = Instant::now();
+            let error = ReadOnlySqlite::open(&path, Duration::from_millis(180)).err();
+            let elapsed = start.elapsed();
+            writer.execute("ROLLBACK", &[])?;
+            Ok::<_, String>((error, elapsed))
+        })();
+        std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+        let (error, elapsed) = result?;
+        assert_eq!(error.as_deref(), Some("Session database is busy"));
+        assert!(
+            elapsed < Duration::from_millis(450),
+            "Open took {elapsed:?}"
+        );
+        Ok(())
+    }
     #[test]
     fn read_only_sqlite_persistent_cantopen_returns_the_cause_not_deadline() -> Result<(), String> {
         let root =

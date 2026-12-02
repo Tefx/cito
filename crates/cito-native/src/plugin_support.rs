@@ -2372,7 +2372,11 @@ pub(crate) mod sqlite {
             vfs: *const libc::c_char,
         ) -> libc::c_int;
         pub(crate) fn sqlite3_close(db: *mut libc::c_void) -> libc::c_int;
-        pub(crate) fn sqlite3_busy_timeout(db: *mut libc::c_void, ms: libc::c_int) -> libc::c_int;
+        pub(crate) fn sqlite3_busy_handler(
+            db: *mut libc::c_void,
+            callback: Option<unsafe extern "C" fn(*mut libc::c_void, libc::c_int) -> libc::c_int>,
+            arg: *mut libc::c_void,
+        ) -> libc::c_int;
         pub(crate) fn sqlite3_progress_handler(
             db: *mut libc::c_void,
             steps: libc::c_int,
@@ -2466,10 +2470,32 @@ pub struct ReadOnlySqlite {
     deadline: std::time::Instant,
 }
 unsafe extern "C" fn sqlite_deadline(arg: *mut libc::c_void) -> libc::c_int {
-    // SAFETY: rows() installs this pointer only for its synchronous sqlite3_exec,
-    // then removes the callback before moving or closing the owning reader.
-    let deadline = unsafe { &*(arg as *const std::time::Instant) };
-    i32::from(std::time::Instant::now() >= *deadline)
+    // SAFETY: rows_params supplies an aligned pointer to its borrowed Instant
+    // for synchronous SQLite calls and unregisters the callback before returning.
+    let deadline = unsafe { &*arg.cast::<Instant>() };
+    i32::from(Instant::now() >= *deadline)
+}
+unsafe extern "C" fn sqlite_busy_deadline(arg: *mut libc::c_void, count: libc::c_int) -> libc::c_int {
+    // SAFETY: rows_params supplies an aligned pointer to its borrowed Instant
+    // for synchronous SQLite calls and unregisters the callback before returning.
+    let deadline = unsafe { &*arg.cast::<Instant>() };
+    // SQLite can reset the retry count when it enters a new lock phase.
+    // Only the backoff, not the deadline, depends on that count.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return 0;
+    }
+    let step_ms = match count {
+        0 => 1,
+        1 => 2,
+        2 => 5,
+        3 => 10,
+        4 => 15,
+        5 => 25,
+        _ => 50,
+    };
+    std::thread::sleep(remaining.min(Duration::from_millis(step_ms)));
+    1
 }
 fn sqlite_diagnostic(rc: i32) -> String {
     match rc & 255 {
@@ -2554,26 +2580,18 @@ impl ReadOnlySqlite {
             return Err("Session query parameter is too large".into());
         }
         loop {
-            let remaining = self
-                .deadline
-                .saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
+            if Instant::now() >= self.deadline {
                 return Err("Session database deadline exceeded".into());
             }
             let mut rows: Vec<Value> = Vec::new();
+            let deadline = std::ptr::from_ref(&self.deadline).cast_mut().cast();
             // SAFETY: this owns the connection; SQL and statement remain live
             // until finalize. Column bytes are copied before the next step.
+            // Both synchronous callbacks only read the aligned, borrowed deadline
+            // and are cleared before the connection can be replaced or moved.
             let rc = unsafe {
-                sqlite3_busy_timeout(
-                    self.db.get(),
-                    remaining.as_millis().min(i32::MAX as u128) as i32,
-                );
-                sqlite3_progress_handler(
-                    self.db.get(),
-                    1000,
-                    Some(sqlite_deadline),
-                    &self.deadline as *const _ as *mut libc::c_void,
-                );
+                sqlite3_busy_handler(self.db.get(), Some(sqlite_busy_deadline), deadline);
+                sqlite3_progress_handler(self.db.get(), 1000, Some(sqlite_deadline), deadline);
                 let mut stmt = std::ptr::null_mut();
                 let mut rc = sqlite3_prepare_v2(
                     self.db.get(),
@@ -2630,6 +2648,7 @@ impl ReadOnlySqlite {
                 if !stmt.is_null() {
                     sqlite3_finalize(stmt);
                 }
+                sqlite3_busy_handler(self.db.get(), None, std::ptr::null_mut());
                 sqlite3_progress_handler(self.db.get(), 0, None, std::ptr::null_mut());
                 rc
             };
@@ -2678,7 +2697,7 @@ impl ReadOnlySqlite {
             return Err(sqlite_diagnostic(rc));
         }
         let previous = self.db.replace(db);
-        // SAFETY: rows() has finished its synchronous exec; no statements escape.
+        // SAFETY: no statements or callbacks from rows_params remain on the old handle.
         if !previous.is_null() {
             unsafe {
                 sqlite3_close(previous);

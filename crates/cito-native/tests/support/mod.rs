@@ -684,7 +684,7 @@ pub fn spawn_oidc_role_denied_provider(f: &Fixture, gate_second_exchange: bool) 
             "-u",
             "-c",
             r#"
-import base64, http.server, json, pathlib, subprocess, sys, threading, time, urllib.parse
+import base64, http.server, json, pathlib, socketserver, subprocess, sys, threading, time, urllib.parse
 keys = pathlib.Path(sys.argv[1])
 gate_second = sys.argv[2] == "1"
 release = threading.Event()
@@ -725,7 +725,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         payload = b64(b'{"alg":"RS256","kid":"fixture"}') + b'.' + b64(json.dumps(claims).encode())
         signature = subprocess.check_output(['openssl','dgst','-sha256','-sign',keys/'rsa-private.pem'], input=payload)
         self.reply({'id_token':(payload+b'.'+b64(signature)).decode()})
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+# HTTPServer.server_bind does a reverse DNS lookup even for loopback.
+server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Provider)
 issuer = 'http://127.0.0.1:' + str(server.server_address[1])
 print(json.dumps(issuer), flush=True)
 server.serve_forever()
