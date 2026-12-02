@@ -804,6 +804,9 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
             &config,
             &test_plugins(vec![crate::plugins::parse_manifest_dir(&provider, false)?]),
         )?;
+        if let Some(handle) = s.workers.remove(&("work".into(), HubWorker::AutoHuman)) {
+            handle.join().unwrap();
+        }
         if matches!(
             tool,
             "directory_worker" | "cito_unlisten" | "unlisten_all" | "send_signal"

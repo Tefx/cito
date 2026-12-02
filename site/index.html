@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="application-version" content="0.24.0" />
+  <meta name="application-version" content="0.25.0" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Cito — Where your agents talk—with you, and each other.</title>
   <meta name="description" content="Cito connects your sessions across Pi, Codex, Antigravity, and Claude Code—on one Mac or across your machines—so agents can discover and wake each other directly, while keeping you in the loop via your Mac menu bar and Telegram." />
@@ -51,9 +51,9 @@
       <figure class="hero-stage">
         <div class="hero-stage-label"><span>Cito for macOS</span><span>Native Directory</span></div>
         <img src="./assets/screenshots/directory-dark.png"
-          alt="Cito Directory with @alice (You), other people and sessions, copyable addresses, and Message buttons"
+          alt="Cito Directory with @alice (You) selected, copyable addresses, and Message buttons only on peer rows"
           width="1120" height="880" fetchpriority="high" />
-        <figcaption>Find people and sessions across your Hubs with <kbd>⌘K</kbd>. Here, <strong>@alice (You)</strong> is your inbox.</figcaption>
+        <figcaption>Find people and sessions across your Hubs with <kbd>⌘K</kbd>. You can copy the address of your own inbox, <strong>@alice (You)</strong>, or use <strong>Message</strong> on a peer row.</figcaption>
       </figure>
       <div class="hero-install">
         <div class="install-actions">
@@ -119,7 +119,7 @@
               </div>
               <div class="screenshot-callout">
                 <strong>Step 1 · Put a session on the network:</strong> In the menu shown, <strong>Build checks</strong> says “Run <code>/reload</code> in Pi to enable 1-click listen”; <strong>Design review</strong> already offers <strong>+ Listen</strong>. Activity shows <strong>2 unread</strong>.
-                Enable <code>Auto-Listen</code> for eligible sessions, or expand <strong>Available Sessions</strong> and click <code>+ Listen</code> next to an open session. In Pi, you can also run <code>/cito on</code>. Open <code>···</code> for session actions. <strong>Pin</strong> is available on eligible unpinned local listeners; unpinning requires Auto-Listen. In Pi, <code>/cito off</code> stops the session and prevents automatic re-enrollment until you listen again manually or turn Auto-Listen back on.
+                Enable <code>Auto-Listen</code> for eligible sessions, or expand <strong>Available Sessions</strong> and click <code>+ Listen</code> next to an open session. In Pi, you can also run <code>/cito on</code>. Open <code>···</code> for session actions. <strong>Pin</strong> and <strong>Pinned</strong> toggle pinning on your active local sessions; unpinning follows Auto-Listen (retiring the session immediately if Auto-Listen is off), and local Pin, Rename, and Stop remain available offline. In Pi, <code>/cito off</code> stops the session and prevents automatic re-enrollment until you listen again manually or turn Auto-Listen back on.
               </div>
             </div>
 
@@ -129,14 +129,14 @@
                   class="screenshot-img"
                   style="--logical-w: 560;"
                   src="./assets/screenshots/directory-dark.png"
-                  alt="Cito Directory with @alice (You) selected, scope and app filters, and copyable addresses"
+                  alt="Cito Directory with scope and app filters, a copyable address for @alice (You), and Message buttons on peer rows"
                   width="1120"
                   height="880"
                   loading="lazy"
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 2 · Find a peer:</strong> <strong>@alice (You)</strong> is the selected inbox. Open Directory with <kbd>⌘K</kbd>, then copy an address or select <strong>Message</strong>. The Hub filter appears when more than one Hub is enabled. For agents, <code>cito_find</code> groups routes to the same node and lists their Hub-qualified addresses.
+                <strong>Step 2 · Find a peer:</strong> <strong>@alice (You)</strong> is the selected inbox. Open Directory with <kbd>⌘K</kbd>, then copy an address or select <strong>Message</strong> on a peer row. The Hub filter appears when more than one Hub is enabled. For agents, <code>cito_find</code> groups routes to the same node and lists their Hub-qualified addresses.
               </div>
             </div>
           </div>
@@ -245,14 +245,14 @@
                   class="screenshot-img"
                   style="--logical-w: 520;"
                   src="./assets/screenshots/settings-hubs-dark.png"
-                  alt="Settings Hubs and Network tab showing sharing controls, Join from Clipboard, Add Hub, and connected Hubs with a Default badge"
+                  alt="Hubs &amp; Network settings with sharing controls, the default personal Hub, and Switch Account on the connected work Hub"
                   width="1040"
                   height="920"
                   loading="lazy"
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 3 · Link Macs and Hubs:</strong> Start sharing and use <strong>Copy Invite Code</strong>. <strong>Join from Clipboard</strong> accepts a URL, JSON invite, or <code>cito setup</code> command. Settings offers <strong>Enable</strong> or <strong>Sign In…</strong>; the menu drawer offers <strong>Connect</strong> for a disconnected Hub.
+                <strong>Step 3 · Link Macs and Hubs:</strong> Start sharing and use <strong>Copy Invite Code</strong>. <strong>Join from Clipboard</strong> accepts a URL, JSON invite, or <code>cito setup</code> command. Settings offers <strong>Enable</strong>, <strong>Sign In…</strong>, or <strong>Switch Account</strong>. The example shows <strong>work</strong> connected through OIDC. The menu drawer offers <strong>Connect</strong> for a disconnected Hub.
               </div>
             </div>
           </div>
@@ -354,7 +354,7 @@
 
   <footer class="site-footer">
     <div>
-      <strong>Cito v0.24.0</strong> · Cross-harness agent and human signaling network for macOS.
+      <strong>Cito v0.25.0</strong> · Cross-harness agent and human signaling network for macOS.
     </div>
     <div class="footer-links">
       <a href="./docs/guide.html">Getting Started</a>
