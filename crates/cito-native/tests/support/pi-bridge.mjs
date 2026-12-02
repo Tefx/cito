@@ -359,6 +359,22 @@ try {
  writeFileSync(configPath,'{invalid');await command.handler('on',context);
  assert.equal(calls.length,beforeMalformed,'Malformed config must not fall back to another daemon');
  assert.equal(notices.at(-1).t,'error');assert.match(notices.at(-1).s,/Invalid JSON/);
+ unlinkSync(configPath);
+ writeFileSync(join(state,'config.json'),JSON.stringify({daemonPort:port}));
+ process.env.CITO_DAEMON_PORT=String(port);
+ for(const args of ['', 'on', 'off']) {
+  const before=notices.length, badgeCount=badges.length;
+  await command.handler(args,context);
+  assert.equal(calls.length,beforeMalformed,'A missing explicit config must not contact another daemon');
+  assert.deepEqual(notices.slice(before),[{s:`CITO_CONFIG_PATH points to a missing file: ${configPath}`,t:'error'}]);
+  assert.equal(badges.length,badgeCount);
+ }
+ delete process.env.CITO_CONFIG_PATH;
+ unlinkSync(join(state,'config.json'));
+ await command.handler('on',context);
+ assert.equal(calls.length,beforeMalformed+1,'A missing default config still allows the environment port');
+ delete process.env.CITO_DAEMON_PORT;
+ process.env.CITO_CONFIG_PATH='~/bridge-config.json';
  writeFileSync(configPath,JSON.stringify({daemonPort:port}));
  // Exercise actual fetch cancellation without a 15-second wall-clock test.
  const timeout=AbortSignal.timeout;let timeoutRequested;

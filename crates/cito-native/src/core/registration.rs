@@ -3,6 +3,7 @@ use super::{
     auth::{principal_ids_equal, principal_matches},
     hub::{configured_auth_mode, default_registration_scope},
     identity::{listener_id, listener_id_candidates, local_host_name, public_listener_id, string},
+    lease::{attachment_availability, reconcile_registration_state},
     state::LocalState,
     transport::HubClient,
 };
@@ -53,8 +54,9 @@ fn sync_custom_title_locked(
         if remote["title"] == title && remote["custom_title"] == true {
             return Ok(());
         }
-        if remote["state"] != "ACTIVE"
-            || remote["channels"][&channel]["state"] != "ACTIVE"
+        if remote["human_paused"] == true
+            || attachment_availability(&remote["channels"][&channel], client.server_now())
+                != "ACTIVE"
             || !remote_matches_listener(&remote, row, &channel)
         {
             return Ok(());
@@ -481,15 +483,15 @@ fn register_locked(
         if !matches!(scope, "self" | "workspace") {
             return Err("INVALID_INPUT: Invalid scope".into());
         }
+        let hub_now = client.server_now();
         let sibling = previous["channels"].as_object().is_some_and(|channels| {
-            channels
-                .iter()
-                .any(|(key, value)| key != &channel && value["state"] == "ACTIVE")
+            channels.iter().any(|(key, value)| {
+                key != &channel && attachment_availability(value, hub_now) == "ACTIVE"
+            })
         });
         let same_binding = local.as_ref().filter(|row| {
             row["status"] == "ACTIVE"
-                && previous["state"] == "ACTIVE"
-                && previous["channels"][&channel]["state"] == "ACTIVE"
+                && attachment_availability(&previous["channels"][&channel], hub_now) == "ACTIVE"
                 && previous["channels"][&channel]["owner_token"] == row["owner_token"]
                 && remote_matches_listener(&previous, row, &channel)
                 && row["endpoint_pid"] == caller["endpoint_pid"]
@@ -528,14 +530,14 @@ fn register_locked(
             .as_object()
             .cloned()
             .unwrap_or_default();
-        channels.insert(channel.clone(),json!({"channel_id":channel,"kind":harness,"host_id":host_id,"host_name":host_name,"delivery_mode":"wake_exclusive","priority":100,"state":"ACTIVE","owner_token":owner,"updated_at_ms":client.server_now()}));
+        channels.insert(channel.clone(),json!({"channel_id":channel,"kind":harness,"host_id":host_id,"host_name":host_name,"delivery_mode":"wake_exclusive","priority":100,"state":"ACTIVE","owner_token":owner,"updated_at_ms":hub_now}));
         let mut value = json!({"listener_id":id,"public_id":public,"tag":tag,"principal_id":client.identity["principal_id"],"owner_user":client.identity["owner_user"],"host_id":host_id,"host_name":host_name,"harness":harness,"session_id":session,"cwd":string(caller,"cwd"),"repo":caller["repo"],"branch":caller["branch"],"title":title,"about":about,"scope":scope,"state":"ACTIVE","binding_generation":generation,"owner_token":node_owner,"channels":channels});
         if explicit_scope.is_some() {
             value["scope_explicit"] = json!(true);
         }
         value["custom_title"] = json!(custom_title.is_some());
         value["listen_mode"] = json!(listen_mode);
-        super::lease::reconcile_registration_state(&mut value, client.server_now());
+        reconcile_registration_state(&mut value, hub_now);
         if revoked()
             || discovered_at > 0
                 && state
@@ -938,6 +940,93 @@ mod tests {
     }
 
     #[test]
+    fn agent_registration_reuses_only_live_hub_bindings() -> Result<(), String> {
+        let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+        let engine = Arc::new(HubEngine::open(&root.join("hub"))?);
+        let db = super::super::database::Database::open(&root.join("hub/hub.sqlite"))?;
+        let client = HubClient::new(
+            "work".into(),
+            json!({"url":"local://"}),
+            "alice",
+            Some(engine.clone()),
+        );
+        let first = LocalState::open(&root.join("first"))?;
+        let second = LocalState::open(&root.join("second"))?;
+        let caller = json!({"harness":"fixture","session_id":"review","title":"Original"});
+        let args = json!({"about":"Review"});
+        let enroll = |state, host| register_endpoint(state, &client, host, &args, &caller);
+        let initial = enroll(&first, "first")?;
+        let id = string(&initial, "canonical_listener_id");
+        let read_remote = || -> Result<Value, String> {
+            client
+                .kv_get(id)?
+                .map(|(row, _)| row)
+                .ok_or("Missing Hub binding".into())
+        };
+        let save_history = |row: &Value| {
+            db.execute(
+                "UPDATE hub_kv SET value=CAST(? AS BLOB) WHERE key=?",
+                &[json!(row.to_string()), json!(id)],
+            )
+        };
+        let mut remote = read_remote()?;
+        let original_owner = remote["owner_token"].clone();
+        // Simulate a stored compatibility summary lagging behind live attachments.
+        remote["state"] = json!("UNLISTENED");
+        save_history(&remote)?;
+        assert_eq!(
+            enroll(&first, "first")?["binding_generation"],
+            initial["binding_generation"]
+        );
+        assert_eq!(
+            read_remote()?["channels"]["first:fixture"]["owner_token"],
+            original_owner
+        );
+        assert_eq!(
+            enroll(&second, "second")?["binding_generation"],
+            initial["binding_generation"]
+        );
+        let mut remote = read_remote()?;
+        assert_eq!(remote["owner_token"], original_owner);
+        let second_owner = remote["channels"]["second:fixture"]["owner_token"].clone();
+
+        // Restore a historical row without going through a write that renews attachments.
+        let retained_at = client.server_now() - 90_000;
+        for host in ["first:fixture", "second:fixture"] {
+            remote["channels"][host]["updated_at_ms"] = json!(retained_at);
+            assert_eq!(remote["channels"][host]["state"], "ACTIVE");
+        }
+        assert_eq!(remote["state"], "ACTIVE");
+        save_history(&remote)?;
+        let row = second
+            .listener("work", id)?
+            .ok_or("Missing local binding")?;
+        second.set_custom_title("fixture", "review", "Updated")?;
+        sync_custom_title(&second, &client, "second", &row)?;
+        assert_eq!(read_remote()?["title"], "Original");
+
+        let replacement = enroll(&second, "second")?;
+        assert_eq!(replacement["binding_generation"], 2);
+        let remote = read_remote()?;
+        assert_ne!(remote["owner_token"], original_owner);
+        assert_ne!(
+            remote["channels"]["second:fixture"]["owner_token"],
+            second_owner
+        );
+        assert_eq!(
+            remote["channels"]["second:fixture"]["owner_token"],
+            remote["owner_token"]
+        );
+        assert_eq!(
+            remote["channels"]["first:fixture"]["updated_at_ms"],
+            retained_at
+        );
+        assert_eq!(remote["title"], "Updated");
+        engine.shutdown();
+        Ok(())
+    }
+
+    #[test]
     fn delayed_endpoint_detach_preserves_the_latest_registration() -> Result<(), String> {
         let root = crate::core::hub::TestDirectory(
             std::env::temp_dir().join(format!("cito-endpoint-switch-{}", random_uuid_v4())),
@@ -1114,7 +1203,15 @@ mod tests {
             &json!({"node_id":id,"expected_control_revision":revision,"paused":true,"about":"Review: approvals"}),
             Some(&client.identity),
         )?;
-        assert_eq!(cached()?, before);
+        // The cached registration stays unchanged; its projected Hub clock advances.
+        let unchanged = cached()?;
+        let mut expected = before.clone();
+        assert!(
+            unchanged["server_now_ms"].as_u64().unwrap()
+                >= before["server_now_ms"].as_u64().unwrap()
+        );
+        expected["server_now_ms"] = unchanged["server_now_ms"].clone();
+        assert_eq!(unchanged, expected);
         let conflict = client.human_request(
             "human_inbox_update",
             &json!({"node_id":id,"expected_control_revision":revision,"paused":false}),

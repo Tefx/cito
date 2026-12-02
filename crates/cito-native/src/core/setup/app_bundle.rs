@@ -124,9 +124,6 @@ case "$INVOKED_AS:${1:-}" in
     exec "$APP_CONTENTS/Helpers/cito-native" setup --open-app
     ;;
 esac
-if [ "$INVOKED_AS" = "Cito" ] && [ "$#" -eq 0 ]; then
-  exec "$APP_CONTENTS/Helpers/cito-native" daemon
-fi
 exec "$APP_CONTENTS/Helpers/cito-native" "$@"
 "#;
     let launcher_path = macos_dir.join("Cito");

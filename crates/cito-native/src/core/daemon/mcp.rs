@@ -32,6 +32,10 @@ fn requires_auth_retry(error: &str) -> bool {
 
 type DirectoryId = (String, String);
 type DirectoryRoute<'a> = ((u8, bool), &'a DirectoryId, &'a Value, &'a [(Value, bool)]);
+type DirectorySnapshot<'a> = (
+    &'a crate::core::transport::HubClient,
+    Result<Vec<Value>, String>,
+);
 
 fn max_hub_coverage(upcoming: &[&VecDeque<DirectoryRoute<'_>>], excluded: &DirectoryId) -> usize {
     fn augment<'a>(
@@ -256,12 +260,14 @@ impl ToolCall {
                 }
                 Ok(result)
             }
-            Self::McpFind(args) => return snapshot.find_listeners(args, None),
+            Self::McpFind(args) => return snapshot.find_listeners(args, None, |_| Ok(())),
             Self::Find {
                 args,
                 harness,
                 mine,
-            } => return snapshot.find_listeners(args, Some((harness.as_deref(), *mine))),
+            } => {
+                return snapshot.find_listeners(args, Some((harness.as_deref(), *mine)), |_| Ok(()))
+            }
             Self::Listen { hub, args, caller } => snapshot.listen(hub, args, caller),
             Self::Send { hub, args, caller } => snapshot.send_from(hub, args, caller.clone()),
             Self::McpSend {
@@ -429,6 +435,33 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
     mut access: HubAccess,
     work: &ToolCall,
 ) -> Result<Value, String> {
+    if let ToolCall::McpFind(args) = work {
+        if args["hub"].is_null() && access.slots.len() > 1 {
+            // Validate each observation before deduplication, ranking and the
+            // global limit, so a stale primary cannot hide a healthy route.
+            return access
+                .find_listeners(args, None, |snapshots| {
+                    let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
+                    let s = (*guard).borrow_mut();
+                    if s.closing || s.purging || shutdown_requested() {
+                        return Err(STALE_HUB.into());
+                    }
+                    for (slot, result) in snapshots {
+                        if slot.closed.load(Ordering::Acquire)
+                            || !s
+                                .slot(&slot.name)
+                                .is_ok_and(|live| Arc::ptr_eq(&slot.closed, &live.closed))
+                        {
+                            *result = Err(STALE_HUB.into());
+                        } else if result.is_ok() && !slot.auth_valid() {
+                            *result = Err("UNAUTHORIZED: Hub requires authentication".into());
+                        }
+                    }
+                    Ok(())
+                })
+                .map(|(value, _)| value);
+        }
+    }
     if let ToolCall::RegistrationEdit {
         action,
         hubs,
@@ -1180,6 +1213,7 @@ impl HubAccess {
         &self,
         args: &Value,
         ui_filters: Option<(Option<&str>, bool)>,
+        settle: impl FnOnce(&mut [DirectorySnapshot<'_>]) -> Result<(), String>,
     ) -> Result<(Value, bool), String> {
         let hub = args["hub"]
             .as_str()
@@ -1231,16 +1265,15 @@ impl HubAccess {
                             .iter()
                             .all(|filter| name.eq_ignore_ascii_case(filter))
                 })
-                .map(|(name, slot)| {
+                .map(|(_, slot)| {
                     let worker = scope.spawn(move || self.directory_flights.refresh(slot));
-                    (name.clone(), slot.clone(), worker)
+                    (slot, worker)
                 })
                 .collect();
             workers
                 .into_iter()
-                .map(|(name, slot, worker)| {
+                .map(|(slot, worker)| {
                     (
-                        name,
                         slot,
                         worker.join().unwrap_or_else(|_| {
                             Err("HUB_UNAVAILABLE: Directory worker failed".into())
@@ -1252,12 +1285,14 @@ impl HubAccess {
         let hub_order = |name: &str| (default_priority(name), hub_rank(name));
         let qualify = ui_filters.is_none() && self.slots.len() > 1;
         // Keep alternatives in Hub order before prioritizing reachable routes.
-        snapshots.sort_by_key(|(name, _, _)| hub_order(name));
-        for (name, slot, snapshot) in snapshots {
+        snapshots.sort_by_key(|(slot, _)| hub_order(&slot.name));
+        settle(&mut snapshots)?;
+        for (slot, snapshot) in snapshots {
+            let name = slot.name.as_str();
             match snapshot {
                 Ok(directory) => {
-                    let peers = super::projection::address_peers(&self.state, &slot);
-                    let sample = super::projection::HubSample::capture(&slot, directory);
+                    let peers = super::projection::address_peers(&self.state, slot);
+                    let sample = super::projection::HubSample::capture(slot, directory);
                     let hub_name = name.to_ascii_lowercase();
                     for row in &sample.directory {
                         let availability = crate::core::lease::evaluate_node_lease(row, now_ms());
@@ -1310,15 +1345,15 @@ impl HubAccess {
                         }) {
                             continue;
                         }
-                        let scoped_id = self.scoped(&name, string(row, "public_id"));
+                        let scoped_id = self.scoped(name, string(row, "public_id"));
                         let display_address = crate::core::identity::display_address(
-                            &name,
+                            name,
                             &self.config.default_hub,
                             row,
                             &peers,
                         );
                         let qualified_address =
-                            crate::core::identity::qualify_address(&name, display_address.clone());
+                            crate::core::identity::qualify_address(name, display_address.clone());
                         let display_address = if qualify {
                             &qualified_address
                         } else {
@@ -1413,7 +1448,7 @@ impl HubAccess {
                         }) {
                             continue;
                         }
-                        let dto = self.peer_dto(&name, row, display_address, &sample);
+                        let dto = self.peer_dto(name, row, display_address, &sample);
                         let (hub, id) = directory_identity(&dto);
                         let key = if let Some((harness, mine)) = ui_filters {
                             if harness.is_some_and(|h| dto["harness"] != h)
@@ -1790,6 +1825,26 @@ fn sent_reservation(
     Ok(old)
 }
 
+fn store_sent_receipt(
+    c: &crate::core::database::Connection,
+    slot: &crate::core::transport::HubClient,
+    row: &Value,
+    signal_id: &str,
+    seq: u64,
+) -> Result<(), String> {
+    if slot.closed.load(Ordering::Acquire) {
+        return Err(STALE_HUB.into());
+    }
+    let changed = c.execute(
+        "UPDATE local_sent_idempotency SET signal_id=?,seq=?,status='wake_accepted' WHERE hub=? AND dedup_id=? AND signal_id=?",
+        &[json!(signal_id),json!(seq),row["hub"].clone(),row["dedup_id"].clone(),row["signal_id"].clone()],
+    )?;
+    if changed == 0 {
+        return Err("Sent reservation was replaced".into());
+    }
+    Ok(())
+}
+
 impl HubAccess {
     fn prepare_send(
         &self,
@@ -1845,6 +1900,7 @@ impl HubAccess {
                 directory = slot.directory()?;
             }
         }
+        let committed = reservation.filter(|old| old["status"] != "PENDING_PUBLISH");
         let exact_handle = handle.is_some_and(|handle| {
             directory.iter().any(|r| {
                 r["harness"] == "human" && string(r, "owner_user").eq_ignore_ascii_case(handle)
@@ -1877,12 +1933,16 @@ impl HubAccess {
             let mut found: Vec<_> = directory
                 .into_iter()
                 .filter(|row| {
-                    matches!(
-                        crate::core::lease::evaluate_node_lease(row, slot.server_now()),
-                        "ACTIVE" | "DISCONNECTED_RETAINED"
-                    ) && string(row, "listener_id")
-                        .strip_prefix("c_")
-                        .is_some_and(|s| s.starts_with(prefix))
+                    // Older receipts lack the submitted alias. Verify it against
+                    // the stored target even if its retained record is no longer live.
+                    (committed.is_some_and(|old| row["listener_id"] == old["to_listener_id"])
+                        || matches!(
+                            crate::core::lease::evaluate_node_lease(row, slot.server_now()),
+                            "ACTIVE" | "DISCONNECTED_RETAINED"
+                        ))
+                        && string(row, "listener_id")
+                            .strip_prefix("c_")
+                            .is_some_and(|s| s.starts_with(prefix))
                         && match harness {
                             Some(h) => {
                                 string(row, "harness") == h
@@ -1980,8 +2040,7 @@ impl HubAccess {
             return Err("IDEMPOTENCY_KEY_CONFLICT: Different target".into());
         }
         let target = target.ok_or("LISTENER_NOT_FOUND: Target listener does not exist")?;
-        let committed = reservation.is_some_and(|old| old["status"] != "PENDING_PUBLISH");
-        if !committed {
+        if committed.is_none() {
             match crate::core::lease::evaluate_node_lease(&target, slot.server_now()) {
                 "UNLISTENED" => {
                     return Err("LISTENER_NOT_FOUND: Target listener was revoked".into())
@@ -1997,7 +2056,7 @@ impl HubAccess {
         if !own_principal && target["scope"] != "workspace" {
             return Err("FORBIDDEN_TARGET_SCOPE: Target is private".into());
         }
-        if committed {
+        if committed.is_some() {
             // Returning a receipt does not require a new sender enrollment or target lease.
             return Ok((target, None));
         }
@@ -2268,7 +2327,17 @@ impl HubAccess {
         } else {
             None
         };
-        let (reservation, prepared) = if let Some(row) = local {
+        let direct = if local.is_none()
+            && requested_key.is_some()
+            && self.slot(hub).is_ok_and(|slot| slot.auth_valid())
+        {
+            self.state
+                .db
+                .read(|db| reserved(db, hub, id.as_deref(), now_ms()))?
+        } else {
+            None
+        };
+        let (mut reservation, prepared) = if let Some(row) = local.or(direct) {
             (row, None)
         } else {
             let (hub, prepared, fallback_error) = match prepare(hub, None, None) {
@@ -2313,11 +2382,53 @@ impl HubAccess {
                 let id = format!("sig_{}", random_uuid_v4().replace('-', ""));
                 let expires = now + 1_800_000;
                 let route_key = origin.cloned().or_else(|| (hub == "local").then(|| format!("direct:{dedup}")));
-                c.execute("INSERT INTO local_sent_idempotency(hub,dedup_id,request_hash,signal_id,to_listener_id,status,expires_at_iso,expires_at_ms,fallback_key,fallback_to,fallback_public_id) VALUES(?,?,?,?,?,'PENDING_PUBLISH',?,?,?,?,?)", &[json!(hub),json!(dedup),json!(request_hash),json!(id),json!(canonical),json!(iso(expires)),json!(expires),json!(route_key),json!(origin.map(|_| to)),json!(origin.map(|_| &prepared.0["public_id"]))])?;
+                // Keep the submitted spelling and receipt address independently of
+                // the fallback route key, for replay after target retirement.
+                c.execute("INSERT INTO local_sent_idempotency(hub,dedup_id,request_hash,signal_id,to_listener_id,status,expires_at_iso,expires_at_ms,fallback_key,fallback_to,fallback_public_id) VALUES(?,?,?,?,?,'PENDING_PUBLISH',?,?,?,?,?)", &[json!(hub),json!(dedup),json!(request_hash),json!(id),json!(canonical),json!(iso(expires)),json!(expires),json!(route_key),json!(to),prepared.0["public_id"].clone()])?;
                 let row = c.query("SELECT * FROM local_sent_idempotency WHERE hub=? AND dedup_id=?", &[json!(hub), json!(dedup)])?.pop().ok_or("Sent reservation missing")?;
                 Ok((row, Some(prepared)))
             })?
         };
+        let from_fallback = string(&reservation, "hub") != hub;
+        let fallback_authority = local_slot.filter(|slot| {
+            reservation["fallback_key"].is_null()
+                || fallback_dedup(
+                    string(&reservation, "fallback_key"),
+                    dedup_id(slot, string(&reservation, "to_listener_id")),
+                ) == reservation["dedup_id"]
+        });
+        let same_target = reservation["fallback_to"] == to
+            || reservation["fallback_public_id"] == to
+            || id.as_deref() == reservation["to_listener_id"].as_str();
+        let authority_unavailable =
+            prepared.is_none() && from_fallback && fallback_authority.is_none();
+        if authority_unavailable {
+            // A different alias cannot be verified against a retired fallback authority.
+            if !same_target {
+                return Err("IDEMPOTENCY_KEY_CONFLICT: Different target".into());
+            }
+            if reservation["status"] == "PENDING_PUBLISH" {
+                return Err("HUB_UNAVAILABLE: Local fallback publication is still pending".into());
+            }
+        }
+        const HISTORY_WARNING: &str = "Message sent; local sent history could not be refreshed";
+        let mut maintenance_warning = None;
+        if prepared.is_none() && reservation["status"] == "PENDING_PUBLISH" {
+            let slot = self.slot(string(&reservation, "hub"))?;
+            let signal_id = string(&reservation, "signal_id");
+            if let Some(seq) = slot.sent_sequence(signal_id)? {
+                if self
+                    .state
+                    .db
+                    .transaction(|c| store_sent_receipt(c, slot, &reservation, signal_id, seq))
+                    .is_err()
+                {
+                    maintenance_warning = Some(HISTORY_WARNING);
+                }
+                reservation["seq"] = json!(seq);
+                reservation["status"] = json!("wake_accepted");
+            }
+        }
         let hub = string(&reservation, "hub");
         let receipt = |public_id: &str, signal_id: &str, seq: u64, warning: Option<&str>| {
             json!({
@@ -2326,33 +2437,25 @@ impl HubAccess {
                 "expires_at": reservation["expires_at_iso"], "maintenance_warning": warning
             })
         };
-        let (target, from_id) = if let Some(prepared) = prepared {
-            prepared
-        } else if local_slot.is_some_and(|slot| {
-            reservation["fallback_key"].is_null()
-                || fallback_dedup(
-                    string(&reservation, "fallback_key"),
-                    dedup_id(slot, string(&reservation, "to_listener_id")),
-                ) == reservation["dedup_id"]
-        }) {
-            prepare(hub, None, Some(&reservation))?
-        } else {
-            // With no original local authority, only replay a known committed receipt.
-            // A different alias cannot be resolved safely without that directory.
-            if reservation["fallback_to"] != to
-                && id.as_deref() != reservation["to_listener_id"].as_str()
-            {
-                return Err("IDEMPOTENCY_KEY_CONFLICT: Different target".into());
+        let pending = reservation["status"] == "PENDING_PUBLISH";
+        if !pending && same_target {
+            if let Some(public_id) = reservation["fallback_public_id"].as_str().filter(|_| {
+                authority_unavailable || self.slot(hub).is_ok_and(|slot| slot.auth_valid())
+            }) {
+                return Ok(receipt(
+                    public_id,
+                    string(&reservation, "signal_id"),
+                    reservation["seq"].as_u64().unwrap_or(0),
+                    maintenance_warning,
+                ));
             }
-            if reservation["status"] == "PENDING_PUBLISH" {
-                return Err("HUB_UNAVAILABLE: Local fallback publication is still pending".into());
-            }
-            return Ok(receipt(
-                string(&reservation, "fallback_public_id"),
-                string(&reservation, "signal_id"),
-                reservation["seq"].as_u64().unwrap_or(0),
-                None,
-            ));
+        }
+        if authority_unavailable {
+            return Err("HUB_UNAVAILABLE: Original local receipt cannot be verified".into());
+        }
+        let (target, from_id) = match prepared {
+            Some(prepared) => prepared,
+            None => prepare(hub, None, Some(&reservation))?,
         };
         let slot = self.slot(hub)?;
         let canonical = string(&target, "listener_id");
@@ -2366,8 +2469,7 @@ impl HubAccess {
         .join("|");
         let mut signal_id = string(&reservation, "signal_id").to_owned();
         let mut seq = reservation["seq"].as_u64().unwrap_or(0);
-        let mut maintenance_warning = None;
-        if reservation["status"] == "PENDING_PUBLISH" {
+        if pending {
             let human = caller.is_some_and(|c| c["harness"] == "human");
             let published = if human {
                 // The Hub owns reply publication and source acknowledgment in one
@@ -2399,7 +2501,7 @@ impl HubAccess {
                 publication_receipt(&published, (!human).then_some(&reservation["signal_id"]))?;
             // Publication is committed. Local maintenance must not invite duplicate retries.
             if self.state.db.transaction(|c| {
-                if slot.closed.load(Ordering::Acquire) { return Err(STALE_HUB.into()); }
+                store_sent_receipt(c, slot, &reservation, &signal_id, seq)?;
                 if human && reply_to.is_string() {
                     let rows = c.query("SELECT s.*,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.listener_id=? AND s.signal_id=?", &[json!(hub),json!(from_id),reply_to.clone()])?;
                     if rows.first().is_some_and(super::super::state::joined_signal_is_current) {
@@ -2407,14 +2509,15 @@ impl HubAccess {
                         c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", &[json!(hub),json!(from_id)])?;
                     }
                 }
-                c.execute("UPDATE local_sent_idempotency SET signal_id=?,seq=?,status='wake_accepted' WHERE hub=? AND dedup_id=?",&[json!(signal_id),json!(seq),json!(hub),json!(dedup)])?;
                 Ok(())
             }).is_err() {
-                maintenance_warning = Some("Message sent; local sent history could not be refreshed");
+                maintenance_warning = Some(HISTORY_WARNING);
             }
         }
         Ok(receipt(
-            string(&target, "public_id"),
+            reservation["fallback_public_id"]
+                .as_str()
+                .unwrap_or_else(|| string(&target, "public_id")),
             &signal_id,
             seq,
             maintenance_warning,
@@ -2428,15 +2531,18 @@ impl DaemonService {
             return Err("INVALID_INPUT: limit must be 1..1000".into());
         }
         let mut bindings = serde_json::Map::new();
-        let mut addresses = std::collections::HashMap::new();
+        let mut addresses = HashMap::new();
+        let mut warnings = Vec::new();
         for (name, slot) in &self.slots {
             if args["hub"].is_string() && name != hub {
                 continue;
             }
-            if slot.config["authMode"] == "oidc" && !slot.has_bearer() {
+            if !slot.auth_valid() {
+                let message = "UNAUTHORIZED: Hub requires authentication";
                 if args["hub"].is_string() {
-                    return Err("UNAUTHORIZED: Hub requires authentication".into());
+                    return Err(message.into());
                 }
+                warnings.push(json!({"hub":name,"message":message}));
                 continue;
             }
             let id = crate::core::registration::local_node_id(
@@ -2453,9 +2559,13 @@ impl DaemonService {
         }
         let bindings = Value::String(Value::Object(bindings).to_string());
         let channel = format!("{}:{}", self.host_id, string(caller, "harness"));
-        self.state.db.transaction(|db| {
+        let mut result = self.state.db.transaction(|db| {
             self.read_and_ack_inbox(db, args, &bindings, &channel, limit as usize, &addresses)
-        })
+        })?;
+        // A HashMap iteration must not reorder diagnostics across identical inbox reads.
+        warnings.sort_unstable_by(|a, b| string(a, "hub").cmp(string(b, "hub")));
+        result["warnings"] = json!(warnings);
+        Ok(result)
     }
 
     fn read_and_ack_inbox(
@@ -2472,6 +2582,16 @@ impl DaemonService {
             .unwrap_or(args["ack_ids"].is_null());
         // Sort metadata only. Load payloads by primary key until the wire page is full.
         let unread = "SELECT s.hub,s.listener_id,s.signal_id,s.hub_url,s.principal_id,l.hub_url AS target_hub_url,l.status AS target_status,l.principal_id AS target_principal_id FROM json_each(?1) b JOIN local_signals s ON s.hub=b.key AND s.listener_id=b.value JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.acknowledged_at_ms IS NULL";
+        let is_current = |row: &Value| {
+            self.slots.get(string(row, "hub")).is_some_and(|slot| {
+                row["target_hub_url"] == slot.config["url"]
+                    && crate::core::auth::principal_matches(
+                        string(row, "target_principal_id"),
+                        &slot.identity,
+                    )
+                    && super::super::state::joined_signal_is_current(row)
+            })
+        };
         let mut selected = std::collections::BTreeMap::<
             (String, String),
             std::collections::BTreeSet<String>,
@@ -2500,7 +2620,7 @@ impl DaemonService {
         let mut remaining = super::super::state::INBOX_SIGNAL_BYTES;
         let mut signals = Vec::new();
         db.query_while(&format!("{unread} ORDER BY s.created_at,s.hub,s.seq,s.signal_id"), std::slice::from_ref(bindings), |key| {
-            if !super::super::state::joined_signal_is_current(&key) { return Ok(true); }
+            if !is_current(&key) { return Ok(true); }
             let row = db.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=?", &[key["hub"].clone(),key["signal_id"].clone()])?.pop().ok_or("STATE_ERROR: Inbox row missing")?;
             let hub = string(&row, "hub");
             let mut signal = json!({"hub":hub,"signal_id":self.scoped(hub,string(&row,"signal_id")),"seq":row["seq"],"from":{"user":row["from_user"],"host_name":row["from_host_name"],"harness":row["from_harness"],"listener_id":row["from_listener_id"],"title":row["from_title"],"about":row["from_about"]},"message":row["message"],"in_reply_to":row["in_reply_to"].as_str().map(|id|self.scoped(hub,id)),"created_at":row["created_at"],"held_reason":row["held_reason"]});
@@ -2554,7 +2674,7 @@ impl DaemonService {
                 &query,
                 &[bindings.clone(), json!(scoped_hub), json!(id)],
                 |row| {
-                    if super::super::state::joined_signal_is_current(&row) {
+                    if is_current(&row) {
                         if matched_hub.get_or_insert_with(|| row["hub"].clone()) != &row["hub"] {
                             return Err("INVALID_INPUT: Ambiguous ack ID; use hub prefix".into());
                         }

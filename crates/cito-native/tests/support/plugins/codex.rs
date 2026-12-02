@@ -12,6 +12,9 @@ fn codex_multiline_toml_and_complete_subtree_removal() {
     let conflict = f.plugin(CODEX, json!({"op":"setup_apply"}));
     assert_eq!(conflict["actions"][0]["status"], "conflict");
     assert_eq!(fs::read(&p).unwrap(), original);
+    let remove = f.plugin(CODEX, json!({"op":"setup_remove","force":true}));
+    assert_eq!(remove["actions"][0]["status"], "unchanged", "{remove}");
+    assert_eq!(fs::read(&p).unwrap(), original);
     assert_eq!(
         f.plugin(CODEX, json!({"op":"setup_apply","force":true}))["ok"],
         true
@@ -41,10 +44,17 @@ fn codex_multiline_toml_and_complete_subtree_removal() {
             assert!(fs::read_to_string(&p)
                 .unwrap()
                 .contains("KEEP = \"retained\""));
+            // Disconnect the legacy command itself, including disabled entries.
+            fs::write(&p,format!("[mcp_servers.cito]\ncommand = {command:?}\nenabled = {enabled}\n[mcp_servers.cito.env]\nKEEP = \"retained\"\n")).unwrap();
             assert_eq!(f.plugin(CODEX, json!({"op":"setup_remove"}))["ok"], true);
             assert!(!fs::read_to_string(&p).unwrap().contains("mcp_servers"));
         }
     }
+    let remote = "[mcp_servers.cito]\nurl = 'https://id.example.com/mcp'\n";
+    fs::write(&p, remote).unwrap();
+    let remove = f.plugin(CODEX, json!({"op":"setup_remove"}));
+    assert_eq!(remove["actions"][0]["status"], "unchanged", "{remove}");
+    assert_eq!(fs::read_to_string(&p).unwrap(), remote);
 }
 
 #[test]
@@ -741,7 +751,7 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
         assert_eq!(
             f.plugin(
                 CODEX,
-                json!({"op":"resolve_caller","meta":meta,"cwd":"/repo"})
+                json!({"op":"resolve_caller","meta":meta,"cwd":"/repo","require_open":false})
             )["caller"]["session_id"],
             "thread-a"
         );
@@ -751,8 +761,10 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
         json!({"x-codex-turn-metadata":{"session_id":"thread-a"}}),
     ] {
         assert_eq!(
-            f.plugin(CODEX, json!({"op":"resolve_caller","headers":headers}))["caller"]
-                ["session_id"],
+            f.plugin(
+                CODEX,
+                json!({"op":"resolve_caller","headers":headers,"require_open":false})
+            )["caller"]["session_id"],
             "thread-a"
         );
     }
@@ -770,7 +782,7 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
     db.execute("CREATE TABLE metadata(key TEXT)", &[]).unwrap();
     let absent_table = f.plugin(
         CODEX,
-        json!({"op":"resolve_caller","meta":{"threadId":"schema-pending"},"cwd":"/repo"}),
+        json!({"op":"resolve_caller","meta":{"threadId":"schema-pending"},"cwd":"/repo","require_open":false}),
     );
     assert_eq!(
         absent_table["caller"]["session_id"], "schema-pending",
@@ -810,13 +822,6 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
         "console.log(JSON.stringify({op:'ready'})); setInterval(()=>{},1000);",
     )
     .unwrap();
-    let process = spawn_interactive(
-        &f,
-        "node",
-        &[cli.to_str().unwrap(), "resume", "active", "exec"],
-        &[],
-    );
-    wait(|| f.frames_for(process, "ready").next().is_some());
     let noninteractive = spawn_interactive(
         &f,
         "node",
@@ -831,7 +836,6 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
         )["sessions"],
         json!([])
     );
-    f.stop(noninteractive);
     let git = f.dir.join("tools/git");
     script(&git, "#!/bin/sh\necho git >> \"$HOME/git-calls\"\nexit 1\n");
     f.env.insert(
@@ -849,18 +853,47 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
     assert!(failed_process["sessions"].is_null());
     let discover = || f.plugin(CODEX, json!({"op":"discover_sessions"}));
     assert_eq!(f.plugin(CODEX, json!({"op":"setup_apply"}))["ok"], true);
+    let resolve = |op, sid, require_open| {
+        f.plugin(
+            CODEX,
+            json!({"op":op,"meta":{"threadId":sid},"require_open":require_open}),
+        )
+    };
+    let probe = |sid| f.plugin(CODEX, json!({"op":"probe","session_id":sid}));
+    // A noninteractive CLI cannot keep an eligible thread alive, but
+    // identity-only lookup still works.
+    assert_eq!(probe("active")["status"], "closed_definitive");
+    assert_eq!(
+        resolve("resolve_caller", "active", true)["error_code"],
+        "SESSION_NOT_OPEN"
+    );
+    assert_eq!(resolve("resolve_caller", "active", false)["ok"], true);
+    f.stop(noninteractive);
+    let process = spawn_interactive(
+        &f,
+        "node",
+        &[cli.to_str().unwrap(), "resume", "active", "exec"],
+        &[],
+    );
+    wait(|| f.frames_for(process, "ready").next().is_some());
     let forwarded = f.plugin(
         CODEX,
         json!({"op":"probe","session_id":"active","_meta":{"_stdio":{"endpoint_pid":i32::MAX}}}),
     );
     assert_eq!(forwarded["status"], "alive", "{forwarded}");
+    assert_eq!(resolve("verify", "active", true)["ok"], true);
+    assert_eq!(
+        resolve("verify", "archived", true)["error_code"],
+        "SESSION_NOT_OPEN"
+    );
+    assert_eq!(probe("archived")["status"], "closed_definitive");
     db.execute("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE", &[])
         .unwrap();
     let started = std::time::Instant::now();
     let locked = discover();
-    let probe = f.plugin(CODEX, json!({"op":"probe","session_id":"active"}));
-    assert_eq!(probe["ok"], true, "{probe}");
-    assert_eq!(probe["status"], "transient_error", "{probe}");
+    let locked_probe = probe("active");
+    assert_eq!(locked_probe["ok"], true, "{locked_probe}");
+    assert_eq!(locked_probe["status"], "transient_error", "{locked_probe}");
     for request in [
         json!({"op":"resolve_caller","cli_cmd":"listen","cwd":"/repo"}),
         json!({"op":"resolve_caller","meta":{"threadId":"active"},"cwd":"/repo"}),
@@ -906,6 +939,7 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
             };
             c.execute("INSERT INTO threads(id,cwd,archived,recency_at_ms,title,thread_source,source) VALUES(?, '/repo', 0, ?, 'Subagent', ?, ?)", &[json!(format!("subagent-{i}")),json!(1000+i),thread_source,source])?;
         }
+        c.execute("INSERT INTO threads(id,cwd,archived,source) VALUES('batch','/repo',0,'exec'),('agent','/repo',0,'subagent')", &[])?;
         for i in 0..8 {
             let (id, cwd) = if i % 2 == 0 { (json!("\u{a0}\u{2009}\u{2028}"), json!("/repo")) } else { (json!(format!("blank-{i}")), json!("\u{85}\u{3000}\u{2003}")) };
             c.execute("INSERT INTO threads(id,cwd,archived,recency_at_ms) VALUES(?, ?, 0, 2001)", &[id,cwd])?;
@@ -927,6 +961,18 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
         !f.home.join("git-calls").exists(),
         "SQLite metadata must bypass git"
     );
+    for sid in ["batch", "agent", "subagent-0", "subagent-1", "missing"] {
+        for (op, require_open) in [("resolve_caller", true), ("verify", false)] {
+            let refused = resolve(op, sid, require_open);
+            assert_eq!(
+                refused["error_code"], "SESSION_NOT_OPEN",
+                "{sid}: {refused}"
+            );
+            assert!(refused["caller"].is_null(), "{sid}: {refused}");
+        }
+        let status = probe(sid);
+        assert_eq!(status["status"], "closed_definitive", "{sid}: {status}");
+    }
     db.execute("UPDATE threads SET thread_source='' WHERE id='active'", &[])
         .unwrap();
     assert_eq!(discover()["sessions"][0]["session_id"], "active");
@@ -965,6 +1011,11 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
     drop(db);
     fs::remove_file(f.home.join(".codex/state_5.sqlite")).unwrap();
     assert_eq!(discover()["sessions"], json!([]));
+    assert_eq!(probe("active")["status"], "transient_error");
+    assert_eq!(
+        resolve("resolve_caller", "active", true)["error_code"],
+        "BINDING_REQUIRED"
+    );
     fs::write(f.home.join(".codex/state_5.sqlite"), "not a database").unwrap();
     assert_eq!(
         discover()["ok"],
@@ -987,6 +1038,7 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
         );
         assert!(failed["caller"].is_null());
     }
+    f.stop(process);
 }
 fn spawn_codex_desktop(f: &Fixture) -> usize {
     spawn_named_cat(
@@ -1165,6 +1217,7 @@ fn codex_wake_batch_survives_driver_death_and_releases_rejected_reservation() {
         .insert("CITO_CODEX_BIN".into(), queue.display().to_string());
     let mut request =
         json!({"op":"wake","session_id":"desktop","batch_id":"interrupted","text":"Wake"});
+    let started_at = cito_native::support::now_ms();
     let wake = f.spawn(CODEX, &[], &[]);
     let mut frame = request.clone();
     frame["state_dir"] = json!(f.state);
@@ -1192,11 +1245,10 @@ fn codex_wake_batch_survives_driver_death_and_releases_rejected_reservation() {
         .join("activity/codex")
         .join(format!("{:x}.json", Sha256::digest(b"desktop")));
     let mut ledger = read_json(&path);
-    assert_eq!(
-        ledger["wake_batches"],
-        json!([["interrupted", "in_flight"]])
-    );
-    let mut batches = vec![json!(["interrupted", "in_flight"])];
+    let reserved_at = ledger["wake_batches"][0][2].as_u64().unwrap();
+    assert!((started_at..=cito_native::support::now_ms()).contains(&reserved_at));
+    let mut batches = vec![json!(["interrupted", "in_flight", reserved_at])];
+    assert_eq!(ledger["wake_batches"], json!(batches));
     batches.extend((1..128).map(|i| json!([format!("batch-{i}"), "confirmed"])));
     ledger["wake_batches"] = json!(batches);
     fs::write(&path, ledger.to_string()).unwrap();

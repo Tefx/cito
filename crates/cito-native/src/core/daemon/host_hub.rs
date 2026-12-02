@@ -596,14 +596,11 @@ mod probe_tests {
         for extra in [0, 1] {
             // JSON allows arbitrarily long trailing whitespace. The byte limit
             // must be enforced before parsing, not on the decoded value.
-            let mut command = Command::new("/bin/sh");
+            let mut command = Command::new("/usr/bin/printf");
             command
-                .args([
-                    "-c",
-                    r#"printf '{}'; head -c "$1" /dev/zero | tr '\000' ' '"#,
-                    "probe",
-                ])
+                .arg("{}%*s")
                 .arg((TAILSCALE_STATUS_LIMIT - 2 + extra).to_string())
+                .arg("")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());

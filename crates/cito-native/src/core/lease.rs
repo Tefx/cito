@@ -225,6 +225,10 @@ mod tests {
             (61_000, "DISCONNECTED_RETAINED"),
             (1_801_000, "DISCONNECTED_RETAINED"),
         ] {
+            assert_eq!(
+                attachment_availability(&reg["channels"]["a"], now),
+                expected
+            );
             assert_eq!(evaluate_node_lease(&reg, now), expected);
             reconcile_registration_state(&mut reg, now);
             assert_eq!(reg["channels"]["a"]["state"], "ACTIVE");
@@ -241,6 +245,17 @@ mod tests {
         assert_eq!(
             attachment_availability(&reg["channels"]["a"], 1_801_001),
             "EXPIRED"
+        );
+        assert_eq!(
+            attachment_availability(&reg["channels"]["hub:messenger"], 1_801_001),
+            "ACTIVE"
+        );
+        assert_eq!(
+            attachment_availability(
+                &json!({"state":"UNLISTENED","updated_at_ms":1_801_001}),
+                1_801_001
+            ),
+            "UNLISTENED"
         );
         reconcile_registration_state(&mut reg, 1_801_001);
         assert!(reg["channels"].get("a").is_none());

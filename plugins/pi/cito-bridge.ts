@@ -308,14 +308,16 @@ export default function citoBridge(pi: BridgeAPI): void {
 
   async function callMcpTool(name: "cito_listen" | "cito_unlisten" | "cito_status", args: Record<string, unknown>, expectedSessionId: string): Promise<Record<string, unknown>> {
     let config: unknown = {};
-    const rawConfig = process.env.CITO_CONFIG_PATH ?? join(resolvedStateDir, "config.json");
-    const configPath = expandHome(rawConfig);
+    const override = process.env.CITO_CONFIG_PATH;
+    const configPath = override === undefined ? join(resolvedStateDir, "config.json") : expandHome(override);
     try { config = JSON.parse(readFileSync(configPath, "utf8")); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw new Error(`Cannot read Cito config.json: ${error instanceof SyntaxError ? "Invalid JSON" : "Read failed"}`);
       }
-    } // Only a missing config falls back to the environment and default port.
+      if (override !== undefined) throw new Error(`CITO_CONFIG_PATH points to a missing file: ${configPath}`);
+      // Only a missing default config falls back to the environment and default port.
+    }
     if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Cito config.json must be an object");
     const validPort = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535;
     const configuredPort = (config as { daemonPort?: unknown }).daemonPort;

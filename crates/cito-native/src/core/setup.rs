@@ -682,24 +682,59 @@ pub fn remove_plugin_setup(plugin: &PluginDescriptor) -> Result<Vec<SetupAction>
     plugin_setup_actions(plugin, "setup_remove", false, false)
 }
 
-// Discover conflicts across all integrations before any driver cleans its runtime.
-fn remove_integrations(plugins: &LoadedPlugins) -> Result<Vec<SetupAction>, String> {
-    let agents = plugins.agent_plugins();
-    for plugin in &agents {
-        for action in plugin_setup_actions(plugin, "setup_remove", false, true)? {
-            if action.status == "conflict" {
-                return Err(format!(
-                    "Plugin removal conflict in {}: {}",
-                    action.path, action.detail
-                ));
+fn cleanup_warning(target: &str, path: &Path, error: &str) -> SetupAction {
+    SetupAction {
+        target: target.into(),
+        path: path.display().to_string(),
+        status: "warning".into(),
+        backup_path: None,
+        detail: super::cli::presentation_error(error),
+    }
+}
+
+pub(super) struct IntegrationRemoval<'a> {
+    ready: Vec<&'a PluginDescriptor>,
+    actions: Vec<SetupAction>,
+}
+
+impl<'a> IntegrationRemoval<'a> {
+    pub(super) fn preflight(plugins: &'a LoadedPlugins) -> Self {
+        let mut removal = Self {
+            ready: Vec::new(),
+            actions: Vec::new(),
+        };
+        for plugin in plugins.agent_plugins() {
+            let plan = plugin_setup_actions(plugin, "setup_remove", false, true);
+            let error = match plan {
+                Ok(plan) => plan
+                    .iter()
+                    .find(|a| a.status == "conflict")
+                    .map(|a| format!("Plugin removal conflict in {}: {}", a.path, a.detail)),
+                Err(error) => Some(error),
+            };
+            if let Some(error) = error {
+                removal
+                    .actions
+                    .push(cleanup_warning(&plugin.id, &plugin.plugin_dir, &error));
+            } else {
+                removal.ready.push(plugin);
             }
         }
+        removal
     }
-    let mut actions = Vec::new();
-    for plugin in agents {
-        actions.extend(remove_plugin_setup(plugin)?);
+
+    pub(super) fn apply(mut self) -> Vec<SetupAction> {
+        for plugin in self.ready {
+            match remove_plugin_setup(plugin) {
+                Ok(removed) => self.actions.extend(removed),
+                Err(error) => {
+                    self.actions
+                        .push(cleanup_warning(&plugin.id, &plugin.plugin_dir, &error))
+                }
+            }
+        }
+        self.actions
     }
-    Ok(actions)
 }
 
 pub fn inspect_setup_json(
@@ -846,37 +881,112 @@ pub(super) fn acquire_daemon_owner(state_dir: &Path) -> Result<fs::File, String>
     Ok(owner)
 }
 
-pub(super) fn purge_disconnected_data(
-    dir: &Path,
-    state: Option<&super::state::LocalState>,
-) -> Result<(), String> {
+fn remove_matching_files(dir: &Path, matches: impl Fn(&[u8]) -> bool) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("oidc-token-")
-        {
-            fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+        if matches(entry.file_name().as_encoded_bytes()) {
+            fs::remove_file(entry.path())
+                .map_err(|e| format!("{}: {e}", entry.path().display()))?;
         }
     }
+    Ok(())
+}
+
+pub(super) fn purge_database_files(dir: &Path) -> Result<(), String> {
+    remove_matching_files(dir, is_sqlite_data)
+}
+
+pub(super) fn purge_disconnected_metadata(dir: &Path) -> Result<(), String> {
+    remove_matching_files(dir, |name| name.starts_with(b"oidc-token-"))?;
     match fs::remove_dir_all(dir.join("activity")) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("STATE_ERROR: Cannot remove session activity metadata".into()),
     }
-    let Some(state) = state else {
-        return Ok(());
+    Ok(())
+}
+
+fn is_sqlite_data(name: &[u8]) -> bool {
+    name.starts_with(b"state.sqlite") || name.starts_with(b"hub.sqlite")
+}
+
+fn retire_offline(
+    config: &crate::plugins::NativeConfig,
+    plugins: &LoadedPlugins,
+) -> Result<Vec<SetupAction>, String> {
+    let dir = &config.state_dir;
+    if !dir
+        .join("state.sqlite")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(Vec::new());
+    }
+    let state = super::state::LocalState::open(dir)?;
+    let retired = state.db.transaction(|db| {
+        // Capture detaches and settle queued wakes before changing their listener cohort.
+        db.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url)
+                    SELECT hub,listener_id,hub_url FROM local_listeners
+                    WHERE status='ACTIVE' AND harness<>'human' AND COALESCE(hub_url,'')<>''
+                    ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[])?;
+        db.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='unlistened',dispatcher_token=NULL
+                    WHERE state IN ('RECEIVED','DISPATCHING') AND EXISTS (
+                        SELECT 1 FROM local_listeners l WHERE l.hub=local_signals.hub AND l.listener_id=local_signals.listener_id
+                        AND l.status='ACTIVE' AND l.harness<>'human' AND local_signals.binding_generation<=l.binding_generation)", &[])?;
+        db.execute("DELETE FROM wake_retries WHERE (hub,listener_id) IN (
+                    SELECT hub,listener_id FROM local_listeners WHERE status='ACTIVE' AND harness<>'human')", &[])?;
+        let retired = db.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?,retirement_reason='disconnected',dispatcher_token=NULL,lease_until_ms=0
+                                  WHERE status='ACTIVE' AND harness<>'human'", &[json!(crate::plugins::now_ms())])?;
+        Ok(retired != 0)
+    })?;
+    if !retired {
+        return Ok(Vec::new());
+    }
+    let mut warnings = vec![cleanup_warning(
+        "cito",
+        dir,
+        "Local bindings stopped; Hub detach could not be confirmed offline",
+    )];
+    // With no live receivers, the canonical badge reconciler only clears
+    // persisted endpoints. Always settle its workers before driver removal.
+    let mut activity = super::session_activity::SessionActivity::new(config, plugins);
+    let tick = activity.tick(&state, &[]);
+    let shutdown = activity.shutdown();
+    for error in [tick.err(), shutdown.err()].into_iter().flatten() {
+        warnings.push(cleanup_warning(
+            "cito",
+            dir,
+            &format!("Badge cleanup failed: {error}"),
+        ));
+    }
+    Ok(warnings)
+}
+
+pub(super) fn validate_purge_target(
+    config: &crate::plugins::NativeConfig,
+    target: &Path,
+) -> Result<(), String> {
+    let state = fs::canonicalize(&config.state_dir).map_err(|e| e.to_string())?;
+    let deletes_config = |path: &Path| {
+        path.starts_with(state.join("activity"))
+            || (path.parent() == Some(&state)
+                && path.file_name().is_some_and(|name| {
+                    let name = name.as_encoded_bytes();
+                    is_sqlite_data(name) || name.starts_with(b"oidc-token-")
+                }))
     };
-    state.db.transaction(|db| {
-        db.execute("DELETE FROM local_sent_idempotency; DELETE FROM local_hub_aliases; DELETE FROM pending_hub_acks; DELETE FROM pending_hub_detaches; DELETE FROM wake_retries; DELETE FROM local_signals; DELETE FROM local_listeners; DELETE FROM session_custom_titles;", &[])?;
-        Ok(())
-    })
+    let mut deletes_alias = false;
+    crate::support::profile_target(&config.config_path, |p| deletes_alias |= deletes_config(p))?;
+    if deletes_alias || deletes_config(target) {
+        return Err("Config path conflicts with local data to purge".into());
+    }
+    Ok(())
 }
 
 fn disconnect_offline(
     config: &crate::plugins::NativeConfig,
     before: &ConfigSnapshot,
+    target: &Path,
     purge: bool,
 ) -> Result<Value, String> {
     let dir = &config.state_dir;
@@ -884,44 +994,41 @@ fn disconnect_offline(
     // An absent matching health response can also mean a foreign or unhealthy listener.
     let _endpoint = std::net::TcpListener::bind(("127.0.0.1", config.daemon_port))
         .map_err(|e| format!("Cannot reserve daemon endpoint for disconnect: {e}"))?;
-    let target = crate::support::publication_target(&config.config_path)?;
-    crate::plugins::with_config_lock(&target, || {
+    crate::plugins::with_config_lock(target, || {
         before.check_current(&config.config_path)?;
-        let state = dir
-            .join("state.sqlite")
-            .try_exists()
-            .map_err(|e| e.to_string())?
-            .then(|| super::state::LocalState::open(dir))
-            .transpose()?;
+        if crate::support::publication_target(&config.config_path)? != target {
+            return Err("STALE_GENERATION: Configuration target changed during disconnect".into());
+        }
+        if purge {
+            validate_purge_target(config, target)?;
+        }
         let plugins = crate::plugins::load_plugins_readonly(dir);
-        remove_integrations(&plugins)?;
-        let mut receipt = json!({"ok":true,"committed":true});
+        let mut actions = if purge {
+            Vec::new()
+        } else {
+            retire_offline(config, &plugins)?
+        };
+        actions.extend(IntegrationRemoval::preflight(&plugins).apply());
         if purge {
             set_launch_at_login(false, dir, &config.home_dir, &plugins)?;
-            before.reset_hubs_locked(&config.config_path, &target)?;
-            let clear = || {
-                super::hub::HubEngine::reset_offline(dir)?;
-                purge_disconnected_data(dir, state.as_ref())
-            };
-            clear().map_err(|e| {
-                format!(
+            before.reset_hubs_locked(&config.config_path, target)?;
+            purge_database_files(dir)
+                .and_then(|()| purge_disconnected_metadata(dir))
+                .map_err(|e| {
+                    format!(
                     "RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {e}"
                 )
-            })?;
-        } else if let Some(state) = state {
-            for row in state
-                .active()?
-                .into_iter()
-                .filter(|row| row["harness"] != "human")
-            {
-                // Only the persisted binding can identify a remote cleanup target.
-                if row["hub_url"].is_string() {
-                    state.db.execute("INSERT OR REPLACE INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES(?,?,?)", &[row["hub"].clone(), row["listener_id"].clone(), row["hub_url"].clone()])?;
-                }
-                state.pause_listener_for(&row)?;
-                receipt["warning"] =
-                    json!("Local bindings stopped; Hub detach could not be confirmed offline");
-            }
+                })?;
+        }
+        let warnings: Vec<_> = actions
+            .iter()
+            .filter(|action| action.status == "warning")
+            .map(|action| format!("{}: {}", action.target, action.detail))
+            .collect();
+        let mut receipt = json!({"ok":true,"committed":true});
+        if !warnings.is_empty() {
+            receipt["warning"] = json!(warnings.join("; "));
+            receipt["warnings"] = json!(warnings);
         }
         Ok(receipt)
     })
@@ -934,52 +1041,47 @@ pub fn uninstall_setup_native(
     plugins: &LoadedPlugins,
     purge_data: bool,
 ) -> Result<(String, Vec<SetupAction>), String> {
-    uninstall_setup_with_owner(state_dir, config_path, home_dir, plugins, purge_data, None)
-}
-pub(crate) fn uninstall_setup_with_owner(
-    state_dir: &Path,
-    config_path: &Path,
-    home_dir: &Path,
-    plugins: &LoadedPlugins,
-    purge_data: bool,
-    owner: Option<&fs::File>,
-) -> Result<(String, Vec<SetupAction>), String> {
-    let config = daemon_control_config(
-        state_dir,
-        config_path,
-        home_dir,
-        Some(&ConfigSnapshot::read(config_path)?),
-    )?;
-    let daemon_port = config.daemon_port;
+    let resolved_config = crate::support::publication_target(config_path)?;
+    let mut before = ConfigSnapshot::read(config_path)?;
+    let config = daemon_control_config(state_dir, config_path, home_dir, Some(&before))?;
     let default_hub = config.default_hub.clone();
-    if let Some(health) = owner
-        .is_none()
-        .then(|| crate::plugins::probe_daemon_health(&config))
-        .flatten()
-    {
-        let response = crate::plugins::http_post_json(
-            daemon_port,
-            "/control",
-            r#"{"op":"unlisten_all"}"#,
-            Duration::from_millis(5000),
-        )?;
-        if response.status != 200
-            || serde_json::from_str::<Value>(&response.body)
-                .ok()
-                .and_then(|v| v.get("ok").and_then(Value::as_bool))
-                != Some(true)
-        {
-            return Err("Daemon refused unlisten_all; uninstall aborted".to_string());
+    let mut actions = Vec::new();
+    if let Some(health) = crate::plugins::probe_daemon_health(&config) {
+        before.check_current(config_path)?;
+        if purge_data {
+            // Recovery cannot depend on a request that reads or writes SQLite.
+            actions.push(cleanup_warning(
+                "cito",
+                state_dir,
+                "Hub detach was not confirmed before data purge",
+            ));
+        } else {
+            let response = crate::plugins::http_post_json(
+                config.daemon_port,
+                "/control",
+                r#"{"op":"unlisten_all"}"#,
+                Duration::from_millis(5000),
+            )?;
+            let receipt: Value = serde_json::from_str(&response.body)
+                .map_err(|_| "Invalid daemon unlisten_all receipt; uninstall aborted")?;
+            if response.status == 200 && receipt["ok"] == true {
+                if let Some(warning) = receipt["warning"].as_str() {
+                    actions.push(cleanup_warning("cito", state_dir, warning));
+                }
+            } else if let Some(error) = deferred_detach(response.status, &receipt) {
+                actions.push(cleanup_warning("cito", state_dir, error));
+            } else {
+                return Err("Daemon refused unlisten_all; uninstall aborted".into());
+            }
+            // unlisten_all can persist Auto-Listen Off. Fence host cleanup against
+            // subsequent writers using the generation returned to disk by that operation.
+            before = ConfigSnapshot::read(config_path)?;
         }
         crate::plugins::stop_daemon(&config, &health)?;
     }
 
-    let _owner = owner
-        .is_none()
-        .then(|| acquire_daemon_owner(state_dir))
-        .transpose()?;
+    let _owner = acquire_daemon_owner(state_dir)?;
     let state = fs::canonicalize(state_dir).map_err(|e| e.to_string())?;
-    let resolved_config = crate::support::publication_target(config_path)?;
     let mut config_targets = vec![resolved_config.clone()];
     if purge_data {
         let default = crate::support::publication_target(&state.join("config.json"))?;
@@ -1002,12 +1104,19 @@ pub(crate) fn uninstall_setup_with_owner(
     }
     let remove = || {
         let _staging = crate::support::FileLock::acquire(&staging)?;
+        before.check_current(config_path)?;
+        if crate::support::publication_target(config_path)? != resolved_config {
+            return Err("STALE_GENERATION: Configuration target changed during uninstall".into());
+        }
         let mut keep = keep;
         if !purge_data {
             keep.extend(crate::support::profile_keep(config_path, &state)?);
             keep.push(resolved_config.clone());
         }
-        let mut actions = remove_integrations(plugins)?;
+        if !purge_data {
+            actions.extend(retire_offline(&config, plugins)?);
+        }
+        actions.extend(IntegrationRemoval::preflight(plugins).apply());
 
         let plist_path = launch_agent_plist_path(home_dir);
         // Keep paths use physical parent directories, but retain symlink leaves.
@@ -1050,14 +1159,17 @@ pub(crate) fn uninstall_setup_with_owner(
                 continue;
             }
             let dir = state.join(&p.id);
-            if dir.exists() && remove_except(&dir, &keep).map_err(|e| e.to_string())? {
-                actions.push(SetupAction {
+            match remove_except(&dir, &keep) {
+                Ok(true) => actions.push(SetupAction {
                     target: p.id.clone(),
                     path: dir.to_string_lossy().into_owned(),
                     status: "updated".into(),
                     backup_path: None,
                     detail: "Removed plugin runtime data".into(),
-                });
+                }),
+                Ok(false) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => actions.push(cleanup_warning(&p.id, &dir, &error.to_string())),
             }
         }
 
@@ -1143,6 +1255,15 @@ pub(crate) fn uninstall_setup_with_owner(
 }
 
 use crate::support::remove_except;
+
+fn deferred_detach(status: u16, receipt: &Value) -> Option<&str> {
+    // /control serializes the daemon's legacy coded diagnostic as an error string.
+    let error = receipt["error"].as_str()?;
+    (status == 400
+        && receipt["ok"] == false
+        && super::http_boundary::coded_error(error).0 == "DETACH_PENDING")
+        .then_some(error)
+}
 
 fn removal_action(target: &str, path: &Path, result: &Value, fallback: &str) -> SetupAction {
     let mut details = vec![result["notice"].as_str().unwrap_or(fallback).to_owned()];
@@ -1456,45 +1577,36 @@ pub fn run_setup_cli(args: &[String]) {
                 println!("{}", json!({"ok":true,"dry_run":true,"op":action["op"]}));
                 return Ok(false);
             }
-            let config = match crate::plugins::load_native_config() {
-                Ok((config, _)) => {
-                    crate::plugins::ensure_daemon(&config)?;
-                    config
+            let config = if disconnect_all {
+                let target = crate::support::publication_target(&config_path)?;
+                let before = ConfigSnapshot::read(&config_path)?;
+                let config =
+                    daemon_control_config(&state_dir, &config_path, &home_dir, Some(&before))?;
+                if crate::plugins::probe_daemon_health(&config).is_none() {
+                    // Do not start a daemon just to remove data it may not be able to open.
+                    println!(
+                        "{}",
+                        disconnect_offline(&config, &before, &target, purge_data)?
+                    );
+                    return Ok(false);
                 }
-                Err(error) if disconnect_all => {
-                    let before = ConfigSnapshot::read(&config_path)?;
-                    if !purge_data
-                        && before
-                            .normalized()
-                            .and_then(|(_, hubs, rest)| {
-                                crate::plugins::validate_saved_profile(
-                                    &hubs,
-                                    &before.recovery_object(),
-                                )?;
-                                crate::support::resolve_daemon_port(None, rest.get("daemonPort"))
-                            })
-                            .is_ok()
-                    {
-                        return Err(error);
-                    }
-                    let config =
-                        daemon_control_config(&state_dir, &config_path, &home_dir, Some(&before))?;
-                    // A replacement cannot start against a damaged profile. Prefer the
-                    // running owner and its registrations, even across versions.
-                    if crate::plugins::probe_daemon_health(&config).is_none() {
-                        println!("{}", disconnect_offline(&config, &before, purge_data)?);
-                        return Ok(false);
-                    }
-                    config
-                }
-                Err(error) => return Err(error),
+                before.check_current(&config_path)?;
+                config
+            } else {
+                let (config, _) = crate::plugins::load_native_config()?;
+                crate::plugins::ensure_daemon(&config)?;
+                config
             };
             let result = super::cli::control_request(&config, &action)?;
             if print_invite {
-                if result["settings"]["host_hub"]["enabled"] != true {
+                let host = &result["settings"]["host_hub"];
+                if host["enabled"] != true {
                     return Err("Hub sharing is disabled".into());
                 }
-                let command = result["settings"]["host_hub"]["invite_command"]
+                if host["running"] != true {
+                    return Err("Shared Hub is not running".into());
+                }
+                let command = host["invite_command"]
                     .as_str()
                     .ok_or("Invite unavailable")?;
                 if json_output {
@@ -3090,6 +3202,24 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_only_downgrades_explicit_daemon_detach_pending_receipts() {
+        let receipt = json!({"ok":false,"error":"DETACH_PENDING: Hub unreachable"});
+        assert_eq!(deferred_detach(400, &receipt), receipt["error"].as_str());
+        assert_eq!(deferred_detach(503, &receipt), None);
+        assert_eq!(
+            deferred_detach(400, &json!({"error":receipt["error"]})),
+            None
+        );
+        assert_eq!(
+            deferred_detach(
+                400,
+                &json!({"ok":false,"error":"STATE_ERROR: DETACH_PENDING: database unavailable"})
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
         // Keep process-global environment immutable while other unit tests run.
         if env::var_os("CITO_UNINSTALL_TEST_WORKER").is_none() {
@@ -3139,6 +3269,7 @@ mod tests {
         let mut child = Command::new("/bin/sleep").arg("20").spawn().unwrap();
         let pid = child.id();
         let server_state = state.clone();
+        let deferred = env::var("CITO_UNINSTALL_TEST_WORKER").as_deref() == Ok("padded");
         let server = std::thread::spawn(move || {
             let mut operations = Vec::new();
             for connection in listener.incoming().take(3) {
@@ -3154,6 +3285,7 @@ mod tests {
                 }
                 let headers = String::from_utf8(bytes).unwrap();
                 assert!(server_state.join("bin/sentinel").exists());
+                let mut status = "200 OK";
                 let body = if headers.starts_with("GET /health ") {
                     operations.push("health");
                     json!({"ok":true,"pid":pid,"stateDir":server_state,"version":CITO_VERSION})
@@ -3173,11 +3305,17 @@ mod tests {
                         "unlisten_all"
                     );
                     operations.push("unlisten_all");
-                    json!({"ok":true}).to_string()
+                    if deferred {
+                        status = "400 Bad Request";
+                        json!({"ok":false,"error":"DETACH_PENDING: work: Hub unreachable"})
+                            .to_string()
+                    } else {
+                        json!({"ok":true}).to_string()
+                    }
                 };
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
@@ -3190,7 +3328,14 @@ mod tests {
             let _ = child.kill();
             let _ = child.wait();
         }
-        result.unwrap();
+        let (_, actions) = result.unwrap();
+        assert_eq!(
+            actions
+                .iter()
+                .any(|action| action.status == "warning"
+                    && action.detail.contains("Hub unreachable")),
+            deferred
+        );
         assert_eq!(server.join().unwrap(), ["health", "unlisten_all", "health"]);
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(

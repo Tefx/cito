@@ -567,12 +567,15 @@ fn optional_refresh_nonce_does_not_discard_the_original_nonce() {
     let login_token = login["token"].as_str().unwrap();
     provider.state.lock().unwrap().omit_nonce = true;
     let (refreshed, _) = refresh(&dir.0, &config, Some(&hash(login_token))).unwrap();
-    assert!(payload(&refreshed).unwrap().get("nonce").is_none());
+    assert!(unverified_payload(&refreshed)
+        .unwrap()
+        .get("nonce")
+        .is_none());
     provider.state.lock().unwrap().omit_nonce = false;
     let (restored, _) = refresh(&dir.0, &config, Some(&hash(&refreshed))).unwrap();
     assert_eq!(
-        payload(&restored).unwrap()["nonce"],
-        payload(login_token).unwrap()["nonce"]
+        unverified_payload(&restored).unwrap()["nonce"],
+        unverified_payload(login_token).unwrap()["nonce"]
     );
 }
 #[test]

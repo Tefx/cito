@@ -412,6 +412,25 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
 }
 #[test]
 fn relocatable_signed_app_and_installed_shims_work_without_node() {
+    fn bundle_bytes(path: &Path) -> u64 {
+        let metadata = fs::symlink_metadata(path).unwrap();
+        if metadata.is_dir() {
+            fs::read_dir(path)
+                .unwrap()
+                .map(|entry| bundle_bytes(&entry.unwrap().path()))
+                .sum()
+        } else {
+            metadata.len()
+        }
+    }
+    let check_receipt = |out: &str, expected: &Path| {
+        let receipt: Value = serde_json::from_str(out).unwrap();
+        assert_eq!(receipt["appPath"], json!(expected));
+        // Include signed resources and count symlinks as links, not duplicate files.
+        let bytes = bundle_bytes(expected);
+        assert!(bytes > 100_000);
+        assert_eq!(receipt["bytes"], bytes);
+    };
     let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.env
@@ -435,8 +454,8 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         "",
     );
     assert!(ok, "{out} {err}");
-    let v: Value = serde_json::from_str(&out).unwrap();
-    let original = std::path::Path::new(v["appPath"].as_str().unwrap());
+    let original = f.dir.join("Apps/Cito.app");
+    check_receipt(&out, &original);
     assert!(f.exited(old_daemon));
     let check_generation = |f: &Fixture, app: &std::path::Path, old_pid: u32| {
         let (status, health) = http(f.port, "/health", None);
@@ -466,7 +485,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         });
         pid
     };
-    let original_pid = check_generation(&f, original, f.pid(old_daemon));
+    let original_pid = check_generation(&f, &original, f.pid(old_daemon));
     let moved = f.dir.join("Relocated/Cito.app");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::rename(original, &moved).unwrap();
@@ -486,6 +505,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         "",
     );
     assert!(ok, "In-place app rebuild failed: {out} {err}");
+    check_receipt(&out, app);
     let moved_pid = check_generation(&f, app, original_pid);
     let launcher = app.join("Contents/MacOS/Cito");
     for args in [&[][..], &["-psn_0_123"][..]] {
@@ -583,8 +603,6 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
             assert!(ok, "{command:?}: {out} {err}");
         }
     }
-    // Cargo tests use debug executables. Release archive size is checked after release staging.
-    assert!(v["bytes"].as_u64().unwrap() > 100_000);
     let cask_bin = f.dir.join("cask-bin");
     fs::create_dir_all(&cask_bin).unwrap();
     for name in ["cito", "cito-mcp"] {

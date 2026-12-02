@@ -47575,7 +47575,7 @@ phases:
 - id: v86
   name: 'V86 Storage Migration, Self-Healing Purge, MCP/CLI Edge Closure & Five Built-In
     Plugins [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: done
   gate: All v86 obligations (S-04, M-09..M-14, M-19..M-23) closed including lossless
     v0.24.0 (user_version = 7) storage migration, recovery-independent purge, MCP/CLI
     edge contracts, and all five built-in plugins; v86.consolidate full workspace
@@ -47589,7 +47589,7 @@ phases:
   - id: v86.w1_core_plugin_cleanup
     name: 'Wave 1: App Bundle Cleanup, Atomic plugin.json Read, Shared Helpers & Non-Blocking
       Channel Drain'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/setup/app_bundle.rs\n \
       \   - crates/cito-native/src/core/hub_plugins.rs\n    - crates/cito-native/src/core/plugins.rs\n\
@@ -47630,10 +47630,32 @@ phases:
     - crates/cito-native/src/core/hub_plugins.rs
     - crates/cito-native/src/core/plugins.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:43:00.538180Z'
+    done_at: '2026-12-02T15:55:13.860312+00:00'
+    evidence: '## Verification
+
+      - Commit: `0a389db92fe0ad1d154d2d8c4bc9324097f040c5` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `cargo test --workspace plugins` (142
+      passed, 0 failed, 1 ignored), `cargo test --workspace distribution` (9 passed,
+      0 failed), `cargo test --workspace hub_plugins::tests` (9 passed, 0 failed,
+      1 ignored), `cargo test --workspace --lib core::hub::` (123 passed, 0 failed)
+
+      - Obligations verified: S-04/M-12/M-13 (single atomic `plugin.json` read/validation,
+      non-blocking buffered stdout receipt drain before reaping exiting channel subprocesses,
+      unreachable app-launcher branch removed, `--build-app --json` `appPath`/`bytes`
+      verified).
+
+      - Gaps / notes: Duplicate JWT payload decoders live in `core/login.rs` & `core/daemon/mod.rs`
+      (outside `allowed_paths`, flagged for `v86.consolidate`); `core/setup.rs` is
+      in `v86.w2_setup_and_purge`.'
   - id: v86.w1_hub_delivery_seam
     name: 'Wave 1: Hub Delivery attempt_spent Seam, Strict Input Admission, max_age
       & Lock-Free Pipe Write'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/regression_tests.rs\n\
       \    - crates/cito-native/tests/hub/cases.rs\n  blocked_paths:\n    - plan.yaml\n\
@@ -47672,9 +47694,29 @@ phases:
     - docs/DESIGN.md
     - crates/cito-native/src/core/hub.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:43:00.538473Z'
+    done_at: '2026-12-02T15:53:55.231092+00:00'
+    evidence: '## Verification
+
+      - Commit: `4accee226d9055be9130dc303441964e2a9214c1` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `cargo test --lib core::hub:: -- --skip
+      core::hub::tests` (31 passed, 0 failed), `cargo test --lib core::hub::tests`
+      (96 passed, 0 failed)
+
+      - Obligations verified: S-04 (`deliver.attempt_spent: true` on spent attempts,
+      omitted on fresh deliveries), M-09 (upfront validation of registration `scope`
+      & channel `enabled`), M-10 (`signal_claim_dispatch` / renewals enforce remaining
+      `max_age`), M-12 (channel stdin pipe writes moved outside `BEGIN IMMEDIATE`
+      SQLite transactions).
+
+      - Gaps / notes: None.'
   - id: v86.w1_wake_ledger
     name: 'Wave 1: WakeReceiptLedger Legacy Tuple Compatibility & Stale InFlight Reclamation'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/plugin_support.rs\n  blocked_paths:\n\
       \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
@@ -47705,10 +47747,30 @@ phases:
     - docs/DESIGN.md
     - crates/cito-native/src/plugin_support.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:43:00.538706Z'
+    done_at: '2026-12-02T15:51:15.975773+00:00'
+    evidence: '## Verification
+
+      - Commit: `8c8ef5bd4753792c3158ab91a2fa8ac3d3535abc` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `cargo test --workspace --lib support::tests::`
+      (32 passed, 0 failed), `cargo test --workspace --bin cito-plugin-antigravity
+      wake` (5 passed, 0 failed)
+
+      - Obligations verified: M-19 (`WakeReceiptLedger` supports legacy 2-element
+      JSON tuple deserialization, persists 3-element timestamped `InFlight` entries,
+      and reclaims stale `InFlight` entries older than 30 minutes).
+
+      - Gaps / notes: `crates/cito-native/tests/support/plugins/codex.rs:1195` (in
+      `v86.w2_pi_and_codex` scope) still asserts 2-element tuple serialization for
+      new reservations and will be updated in `v86.w2_pi_and_codex`.'
   - id: v86.w2_signal_state_migration
     name: 'Wave 2: Principal-Scoped Signal Deduplication, Receiver max_age & Lossless
       v0.24.0 Migration'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/receiver.rs\n    - crates/cito-native/src/core/state.rs\n\
       \    - crates/cito-native/src/core/state/activity.rs\n    - crates/cito-native/src/core/receiver_tests.rs\n\
@@ -47754,10 +47816,29 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:55:32.595471Z'
+    done_at: '2026-12-02T16:10:02.833883+00:00'
+    evidence: '## Verification
+
+      - Commit: `54a1ce78cebb4f32326335659c53e7deb28dbb60` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `cargo test -p cito-native --lib core::receiver::tests`
+      (40 passed, 0 failed), `cargo test -p cito-native --lib core::state::tests`
+      (46 passed, 0 failed)
+
+      - Obligations verified: M-10 (`acked_at_ms` fallback removed, `(hub_url, principal_id)`
+      correlation in `local_signals`/`state/activity.rs`, remaining `max_age` check
+      before wake claim/renewal, lossless `v0.24.0` `PRAGMA user_version = 7` additive
+      migration with `NULL` `hub_url`/`principal_id` & OIDC token cache preservation).
+
+      - Gaps / notes: None.'
   - id: v86.w2_lease_and_cli
     name: 'Wave 2: Hub-Clock Lease Sibling Liveness & CLI Inbox Mutual-Exclusion /
       Colon-ID Closure'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/registration.rs\n    -\
       \ crates/cito-native/src/core/lease.rs\n    - crates/cito-native/src/core/cli.rs\n\
@@ -47801,10 +47882,28 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:55:32.595777Z'
+    done_at: '2026-12-02T16:08:50.396355+00:00'
+    evidence: '## Verification
+
+      - Commit: `2e1baaacd33989bacb636b10a6e9af562003d54b` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), 59 targeted tests (`core::registration`,
+      `core::lease`, `core::cli`, `daemon::config_and_hubs`, `cli_inbox_flags_update_human_policy`,
+      `cli_and_mcp_enrollment_report_post_commit_title_failures`) passed
+
+      - Obligations verified: M-11 (Hub-clock `lease.rs` liveness in `registration.rs`),
+      M-14 (`cito inbox` mutual-exclusion `INVALID_INPUT`, raw colon signal IDs preserved
+      with `--hub`, standalone warnings printed cleanly).
+
+      - Gaps / notes: None.'
   - id: v86.w2_setup_and_purge
     name: 'Wave 2: Recovery-Independent --purge-data, Atomic Bulk Retirement & Live
       --print-invite Verification'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
       \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
@@ -47846,10 +47945,31 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:55:32.596011Z'
+    done_at: '2026-12-02T16:12:03.309830+00:00'
+    evidence: '## Verification
+
+      - Commit: `11a010d717abeec930da13a60f63445ebe400b5d` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo test -p cito-native
+      --lib core::setup::` (28 passed, 0 failed, 1 ignored), `discovery_and_setup`
+      (30 passed, 0 failed), `uninstall` (5 passed, 0 failed), `ui_invites_and_config_mutations_validate_before_persistent_effects`
+      (1 passed, 0 failed)
+
+      - Obligations verified: M-13 offline `--purge-data` independent of corrupt SQLite,
+      atomic offline listener retirement, plugin/badge isolation warnings, bulk `--uninstall`
+      `DETACH_PENDING` warnings, `--print-invite` live shared Hub check.
+
+      - Gaps / notes: Deferred to `v86.consolidate`: (1) remove dead `HubEngine::reset_offline`
+      (`hub.rs:452`), (2) update legacy `offline_disconnect` test that queries deleted
+      SQLite tables after purge, (3) wire live daemon/GUI `Disconnect & Delete Data`
+      corrupt-SQLite purge (`daemon/mod.rs` + `http_actions.rs`).'
   - id: v86.w2_daemon_control
     name: 'Wave 2: Daemon Bulk Disconnect Warning Semantics, Corrupt-DB Delete & Last-Enabled
       Hub Guard'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
       \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
@@ -47890,10 +48010,29 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:55:32.596239Z'
+    done_at: '2026-12-02T16:08:39.917285+00:00'
+    evidence: '## Verification
+
+      - Commit: `1df194911adee1b3f31a4f32836b0ccf016525e0` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `cargo test -p cito-native --lib daemon::tests`
+      (89 passed, 0 failed), `cargo test -p cito-native --test native human_and_channels`
+      (17 passed, 0 failed), `gui_purge` (1 passed)
+
+      - Obligations verified: M-13 bulk disconnect warning semantics (`DETACH_PENDING`
+      preserved on single-session `unlisten`), last-enabled-Hub guard across toggle/disconnect/save/remove.
+
+      - Gaps / notes: `Disconnect & Delete Data` over corrupt SQLite requires closing
+      live `DaemonService`/`HubServer` DB owners before unlinking SQLite+WAL files
+      (`daemon/mod.rs` outside `allowed_paths`, deferred to `v86.consolidate`).'
   - id: v86.w2_daemon_mcp
     name: 'Wave 2: Multi-Hub MCP Partial Settlement, Human Discovery, Principal Inbox
       & Idempotent Send'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
       \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
@@ -47934,10 +48073,28 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T15:55:32.596465Z'
+    done_at: '2026-12-02T16:09:32.815243+00:00'
+    evidence: '## Verification
+
+      - Commit: `fb855c9cdceeb48967ca8295aa801d1e188e9910` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `cargo test --test native mcp_and_inbox`
+      (56 passed, 0 failed), `cargo test --lib core::daemon` (114 passed, 0 failed)
+
+      - Obligations verified: M-14 (independent Hub slot settlement in unscoped `cito_find`
+      with per-Hub `warnings`, read-only `cito_find(harness: "human")` rejecting caller
+      impersonation, principal+URL scoped `cito_inbox`, pre-liveness `idempotency_key`
+      replay in `cito_send`).
+
+      - Gaps / notes: None.'
   - id: v86.w2_pi_and_codex
     name: 'Wave 2: Pi Fail-Closed CITO_CONFIG_PATH & Codex Source-Filter / setup_remove
       Closure'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n    - plugins/codex/native.rs\n\
       \    - crates/cito-native/tests/support/pi-bridge.mjs\n    - crates/cito-native/tests/support/plugins/codex.rs\n\
@@ -47979,10 +48136,30 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T16:12:24.526289Z'
+    done_at: '2026-12-02T16:24:58.105367+00:00'
+    evidence: '## Verification
+
+      - Commit: `a0244942b338068f8a959e9ddd4471e92648dbe9` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `node crates/cito-native/tests/support/pi-bridge.mjs`
+      (1 passed, 0 failed), `cargo test --test native plugins::codex` (16 passed,
+      0 failed), `cargo test --test native codex` (19 passed, 0 failed)
+
+      - Obligations verified: M-19 (Pi fail-closed `CITO_CONFIG_PATH`), M-20 (Codex
+      shared source filter & live thread verification across explicit lookup/`probe`,
+      `is_cito_mcp_command` check in `setup_remove`, 3-element `InFlight` tuple assertion
+      updated in `codex.rs:1195`).
+
+      - Gaps / notes: `mcp_and_inbox::stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_claims`
+      (outside `allowed_paths`, in `v86.consolidate` scope) needs fixture update for
+      M-20 live/indexed Codex thread check.'
   - id: v86.w2_antigravity
     name: 'Wave 2: Antigravity Fail-Closed Live Timeout, Pre-Truncation Pagination
       & Post-Accept Ledger Isolation'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - plugins/antigravity/native.rs\n    - crates/cito-native/tests/support/plugins/antigravity.rs\n\
       \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
@@ -48021,9 +48198,26 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T16:12:24.526581Z'
+    done_at: '2026-12-02T16:18:49.886121+00:00'
+    evidence: '## Verification
+
+      - Commit: `5a7707131b78b0c45a9d57e2197111caee594ab2` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo test --bin cito-plugin-antigravity`
+      (9 passed, 0 failed), `cargo test --test native plugins::antigravity` (13 passed,
+      0 failed)
+
+      - Obligations verified: M-21 (fail-closed live desktop endpoint timeout without
+      disk fallback, pre-truncation conversation pagination, `delivered: true` + warning
+      when local ledger write fails after `SendAgentMessage` server accept).
+
+      - Gaps / notes: None.'
   - id: v86.w2_claude
     name: 'Wave 2: Claude Untracked Standalone Wakes & ReadOnlySqlite Queue Preservation'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - plugins/claude/native.rs\n    - crates/cito-native/tests/support/plugins/claude.rs\n\
       \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
@@ -48060,10 +48254,27 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T16:12:24.526812Z'
+    done_at: '2026-12-02T16:18:41.022709+00:00'
+    evidence: '## Verification
+
+      - Commit: `6bfdc93edbeb6ccacafe51c25d3e80e21fb126d7` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo test --bin cito-plugin-claude`
+      (3 passed, 0 failed), `cargo test --test native plugins::claude` (26 passed,
+      0 failed)
+
+      - Obligations verified: M-22 (untracked standalone wakes `tracked: false` execute
+      without `state.sqlite`; queued wake items preserved across transient `ReadOnlySqlite`
+      busy states).
+
+      - Gaps / notes: None.'
   - id: v86.w2_telegram
     name: 'Wave 2: Telegram attempt_spent Fail-Closed Deduplication, Multipart Fences
       & Bounded Ack Coalescing'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - plugins/telegram/native.rs\n  blocked_paths:\n    -\
       \ plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
@@ -48101,10 +48312,27 @@ phases:
     - v86.w1_hub_delivery_seam
     - v86.w1_wake_ledger
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T16:12:24.527036Z'
+    done_at: '2026-12-02T16:20:59.142504+00:00'
+    evidence: '## Verification
+
+      - Commit: `9a3d3af0e96b71be07340214d905a22e5fc19bb2` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo test --bin cito-plugin-telegram`
+      (51 passed, 0 failed), `git diff --check` (passed)
+
+      - Obligations verified: S-04/M-23 (`deliver.attempt_spent` fail-closed `effect_unknown:
+      true` when digest evicted or `overflow` set, preserving empty-prefix fallback
+      when `attempt_spent` absent/false; multipart `effect_unknown` fences retained
+      until Hub `on_acked`; bounded `on_acked` coalescing).
+
+      - Gaps / notes: None.'
   - id: v86.consolidate
     name: 'Wave 3: v86 Full Workspace Convergence, Release Binary Staging & Packaging
       Verification'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/**\n    - src/macos/**\n    - plugins/**\n\
       \    - packaging/**\n    - bin/**\n  blocked_paths:\n    - plan.yaml\n\n[REQUIRES_SKILL:\
@@ -48162,9 +48390,32 @@ phases:
     - v86.w2_claude
     - v86.w2_telegram
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T16:25:04.887943Z'
+    done_at: '2026-12-02T17:15:55.299224+00:00'
+    evidence: '## Verification
+
+      - Commit: `52c14a2d834b83454ba15ca68004167736173ee5` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed, 0 warnings), `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      RUST_TEST_THREADS=1 cargo test --workspace` (1,130 passed, 0 failed, 7 ignored),
+      `release_v024_persisted_history_survives_daemon_upgrade -- --ignored` (1 passed),
+      `cargo build --release` (0 warnings; 8/8 `arm64` `codesign --verify --strict`),
+      `site-clipboard.mjs` (14 passed), `pi-bridge.mjs` (1 passed), `packaging/release.py
+      check` (passed), `python3 -m unittest discover -s packaging` (48 passed), neutral-examples
+      scan (0 matches).
+
+      - Obligations verified: Live daemon `Disconnect & Delete Data` corrupt-SQLite
+      recovery, offline purge test update, dead `reset_offline` removal, JWT unverified-decoder
+      consolidation, Codex live/indexed thread test alignment, real `Hub -> Telegram`
+      `attempt_spent` delivery seam, real `v0.24.0` upgrade seam.
+
+      - Gaps / notes: None.'
   - id: v86.verify_blind
     name: 'Wave 3: Spec-Isolated Black-Box CLI, MCP & v0.24.0 Storage Upgrade Verification'
-    status: pending
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Mode\
       \ A spec-isolated black-box verification against `docs/DESIGN.md` §§3.4–4.3\
@@ -48205,9 +48456,29 @@ phases:
     depends_on:
     - v86.consolidate
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-02T17:16:09.264000Z'
+    done_at: '2026-12-02T17:28:33.748769+00:00'
+    evidence: '## Verification
+
+      - Validator: `python3 ~/.pi/agent/scripts/review_report_validator.py --kind
+      verifier --binding .vectl/tmp/v86_verify_blind.binding.json .vectl/tmp/v86_verify_blind.report.json`
+      (`valid:true`, `binding_checked:true`, `evidence_disposition:POSITIVE_EVIDENCE`)
+
+      - Target ref: `git:2a2b90897a76a79910372cac07fca2029b11c32b`
+
+      - Outcomes: `COMPLETED + PROVEN` (`src_implementation_read: false`) across CLI
+      (`--peek --ack-all` mutual exclusion, `--hub --ack` colon IDs, `--disconnect-all
+      --purge-data` over corrupt SQLite, `--print-invite` live shared Hub gate), MCP
+      (`cito_find(harness: "human")`, `cito_send` `idempotency_key` replay after unlisten,
+      `cito_inbox` multi-Hub warning), Pi (`CITO_CONFIG_PATH` fail-closed), and real
+      tagged `v0.24.0` `PRAGMA user_version = 7` lossless upgrade (`M-10`, `M-13`,
+      `M-14`, `M-19`).
+
+      - Gaps / notes: None.'
   - id: v86.verify_integration
     name: 'Wave 3: End-to-End Artifact & Live Subprocess Pipeline Verification'
-    status: pending
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- End-to-end\
       \ artifact and live subprocess pipeline verification across `Cito.app`, `bin/`,\
@@ -48245,24 +48516,45 @@ phases:
     depends_on:
     - v86.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-02T17:16:09.264361Z'
+    done_at: '2026-12-02T17:33:27.388808+00:00'
+    evidence: '## Verification
+
+      - Validator: `python3 ~/.pi/agent/scripts/review_report_validator.py --kind
+      verifier --binding .vectl/tmp/v86_verify_integration.binding.json .vectl/tmp/v86_verify_integration.report.json`
+      (`valid:true`, `binding_checked:true`, `evidence_disposition:POSITIVE_EVIDENCE`)
+
+      - Target ref: `git:2a2b90897a76a79910372cac07fca2029b11c32b`
+
+      - Outcomes: All 12 bound requirements (`S-04`, `M-09..M-14`, `M-19..M-23`) `COMPLETED
+      + PROVEN`: 8/8 `arm64` binaries `codesign --verify --strict`, `cito --version`
+      = `0.24.0`, `Cito.app` build/replace, live `Hub -> Telegram` `attempt_spent`
+      retry + ack, `cito-ui` corrupt-SQLite purge, live `mcp-stdio`, and plugin protocol
+      contracts.
+
+      - Gaps / notes: None.'
   - id: v86.gate
     name: 'Wave 3: Phase v86 FULL Acceptance Gate'
-    status: pending
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  allowed_paths:\
-      \ []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Independent `FULL` gate\
-      \ acceptance review for Phase `v86` (`S-04`, `M-09..M-14`, `M-19..M-23`), certifying\
-      \ `v86.consolidate` full suite/release/packaging/privacy-scan receipts, `v86.verify_blind`\
-      \ and `v86.verify_integration` specialist verdicts, cross-epoch `v0.24.0` compatibility,\
+      \ []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Independent `DELTA` /\
+      \ final acceptance gate review for Phase `v86` (`S-04`, `M-09..M-14`, `M-19..M-23`),\
+      \ certifying the four remediated gate findings (`v86.remediate_gate_claude`,\
+      \ `v86.remediate_gate_daemon`, `v86.remediate_gate_stage` full suite + 8/8 signed\
+      \ `arm64` release binaries) alongside the prior `v86.consolidate`, `v86.verify_blind`,\
+      \ and `v86.verify_integration` receipts, cross-epoch `v0.24.0` compatibility,\
       \ preservation of all Bucket 3/4 protected invariants, and clean git working\
-      \ tree; emit `gate.report.v2`.\n\nImplementation Notes (Non-Binding):\n- Consume\
-      \ upstream receipts and verify targeted spot checks without redundant multi-minute\
-      \ rebuilds if inputs are unchanged.\n\nBoundary:\n- Owner: gate-reviewer; Authority:\
+      \ tree; emit `gate.report.v2`.\n\nImplementation Notes (Non-Binding):\n- Reuse\
+      \ unchanged prior FULL-gate passing receipts and focus verification on the remediated\
+      \ surfaces (`plugins/claude/native.rs`, `crates/cito-native/src/core/{daemon,setup,database}`,\
+      \ and staged release binaries).\n\nBoundary:\n- Owner: gate-reviewer; Authority:\
       \ read-only (`no_repo_change`); Material effects: none; Protected state: entire\
       \ repository; Target: Phase `v86` integrated deliverables and receipts; Rollback:\
       \ N/A (read-only).\n\nAdmit:\n- `gate.report.v2` with explicit acceptance verdict\
-      \ certifying all `v86` obligations and cross-epoch compatibility.\n\nRecovery:\n\
-      - On FAIL, enumerate concrete defect items and exact affected files so the planner/orchestrator\
-      \ can route bounded remediation."
+      \ certifying all `v86` obligations, remediated gate findings, and cross-epoch\
+      \ compatibility.\n\nRecovery:\n- On FAIL, enumerate concrete defect items and\
+      \ exact affected files so the planner/orchestrator can route bounded remediation."
     verification: Independent FULL gate review of v86 deliverables, specialist receipts,
       v0.24.0 compatibility, and git status; emit gate.report.v2
     evidence_template: '## Gate Report (`gate.report.v2`)
@@ -48286,4 +48578,205 @@ phases:
     depends_on:
     - v86.verify_blind
     - v86.verify_integration
+    - v86.remediate_gate_stage
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-02T18:49:04.624130Z'
+    done_at: '2026-12-02T18:52:54.068036+00:00'
+    evidence: '## Verification
+
+      - Validator: `python3 ~/.pi/agent/scripts/review_report_validator.py --kind
+      gate --binding .vectl/tmp/v86_gate.binding.json .vectl/tmp/v86_gate.report.json`
+      (`valid:true`, `binding_checked:true`, `evidence_disposition:POSITIVE_GATE_EVIDENCE`)
+
+      - Target ref: `git:e9db99d1b8787f055d1176b7da77d4fd65633065`
+
+      - Outcomes: Phase `v86` DELTA gate **PASS** — all 12/12 authoritative `v86`
+      requirements (`S-04`, `M-09..M-14`, `M-19..M-23`) `PROVEN`, all 4 prior findings
+      closed.
+
+      - Suite & Artifacts: `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      RUST_TEST_THREADS=1 cargo test --workspace` (**1,133 passed, 0 failed, 7 ignored**),
+      tagged `v0.24.0` persistence upgrade test (`--ignored`) passed on rerun, `cargo
+      fmt --all -- --check` (passed), `cargo clippy --workspace --all-targets -- -D
+      warnings` (passed), **8/8** staged `arm64` binaries verified (`codesign --verify
+      --strict`, `lipo -archs`), `site-clipboard.mjs` (14/14), `pi-bridge.mjs` (1/1),
+      `packaging/release.py check` (`0.24.0`), `python3 -m unittest discover -s packaging`
+      (48/48), neutral-examples scan (0 hits).
+
+      - Gaps / notes: None.'
+  - id: v86.remediate_gate_claude
+    name: 'Wave 3 Gate Remediation: Claude Mixed-Queue Standalone Delivery Under SQLite
+      Failure'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - plugins/claude/native.rs\n    - crates/cito-native/tests/support/plugins/claude.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [v86-gate-claude-mixed-queue-sqlite-dependency\
+      \ / M-22] plugins/claude/native.rs: In a mixed producer-created wake queue containing\
+      \ both tracked and standalone rows, when `state.sqlite` hits a hard read error,\
+      \ withhold tracked rows (preserving them unconsumed in the queue) and still\
+      \ deliver standalone rows without requiring SQLite; verify no duplicate standalone\
+      \ rendering across a subsequent hook invocation.\n- Add discriminating regression\
+      \ coverage in `crates/cito-native/tests/support/plugins/claude.rs` exercising\
+      \ a mixed queue under a `state.sqlite` hard read failure followed by a subsequent\
+      \ hook invocation.\n\nImplementation Notes (Non-Binding):\n- Partition tracked\
+      \ vs. standalone queue entries before failing on SQLite read error so standalone\
+      \ entries deliver and advance while withheld tracked entries remain preserved\
+      \ in the queue.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated\
+      \ worktree (`modifies_repo`); Material effects: Claude plugin source and tests\
+      \ only; Protected state: `plan.yaml`, `bin/**`, `plugins/*/bin/**`, user `~/.cito/`;\
+      \ Target: `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted\
+      \ Claude plugin test suite passes with discriminating mixed-queue SQLite-failure\
+      \ and subsequent-hook non-duplication regression coverage.\n\nRecovery:\n- Repair\
+      \ within `allowed_paths`; escalate only if blocked outside scope, preserving\
+      \ worktree and receipts."
+    verification: cargo test -p cito-native --test native plugins::claude
+    refs:
+    - plugins/claude/native.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    depends_on:
+    - v86.consolidate
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T17:44:30.871282Z'
+    done_at: '2026-12-02T17:49:40.984475+00:00'
+    evidence: '## Verification
+
+      - Commit: `2a31a3dea434ffbfb515ce6a0a06b99cd6b1b3e4` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `cargo test --bin cito-plugin-claude`
+      (3 passed, 0 failed), `cargo test --test native plugins::claude` (27 passed,
+      0 failed)
+
+      - Obligations verified: M-22 (`v86-gate-claude-mixed-queue-sqlite-dependency`:
+      mixed producer-created queue with invalid `state.sqlite` withholds/preserves
+      tracked rows while delivering standalone rows once without duplicate across
+      subsequent hook).
+
+      - Gaps / notes: None.'
+  - id: v86.remediate_gate_daemon
+    name: 'Wave 3 Gate Remediation: Live Purge Recovery, Disconnect Preimage & Pending
+      Send Receipt'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/setup.rs\n\
+      \    - crates/cito-native/src/core/database.rs\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [v86-gate-live-purge-leaves-closed-state / M-13] crates/cito-native/src/core/daemon/{http_actions.rs,mod.rs},\
+      \ crates/cito-native/src/core/{setup.rs,database.rs}: On live purge (`setup_disconnect_all`\
+      \ with `purge_data=true`), if a recoverable deletion failure (e.g., activity\
+      \ directory removal) happens after unlinking SQLite files, reopen a coherent\
+      \ database pair (or settle in a truthful recoverable unavailable state) so `GET\
+      \ /health` never advertises `ok: true` over closed DB handles; preserve corrupt-SQLite\
+      \ purge and pre-purge clone revocation invariants.\n- [v86-gate-disconnect-config-preimage\
+      \ / M-13] crates/cito-native/src/core/daemon/{http_actions.rs,mod.rs}, crates/cito-native/src/core/setup.rs:\
+      \ Re-check config generation at effect admission AFTER plugin dry-run preflight\
+      \ and BEFORE effectful `setup_remove` so a concurrent config update during preflight\
+      \ leaves plugin integration files untouched.\n- [v86-gate-pending-local-receipt-after-committed-send\
+      \ / M-14] crates/cito-native/src/core/daemon/mcp.rs: When `local_sent_idempotency`\
+      \ holds `PENDING_PUBLISH` after Hub acceptance, retry with the same key, payload,\
+      \ and captured authority retrieves the already-committed Hub receipt before\
+      \ target-liveness admission even if the target has detached.\n- Add discriminating\
+      \ regression tests covering all three findings in the daemon unit and integration\
+      \ test suites.\n\nImplementation Notes (Non-Binding):\n- Verify live purge recovery\
+      \ leaves either reopened coherent DB handles or an explicit unavailable `/health`\
+      \ state; verify config-generation re-check covers sibling effectful `setup_remove`\
+      \ paths; reconcile `PENDING_PUBLISH` receipts against captured authority before\
+      \ live-target lookup.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated\
+      \ worktree (`modifies_repo`); Material effects: daemon, setup, and database\
+      \ source and tests; Protected state: `plan.yaml`, `bin/**`, `plugins/*/bin/**`,\
+      \ user `~/.cito/`; Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Targeted daemon and setup unit/integration tests pass with discriminating\
+      \ regressions for all three gate findings.\n\nRecovery:\n- Repair within `allowed_paths`;\
+      \ escalate only if blocked outside scope, preserving worktree and receipts."
+    verification: 'cargo test -p cito-native --lib core::daemon && cargo test -p cito-native
+      --lib core::setup && RUST_TEST_THREADS=1 cargo test -p cito-native --test native
+      daemon::'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/database.rs
+    depends_on:
+    - v86.consolidate
+    agent: software-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T17:44:30.871578Z'
+    done_at: '2026-12-02T17:57:33.538507+00:00'
+    evidence: '## Verification
+
+      - Commit: `e35046c176beb2c0f41a4c6d1521b6ea7a26e6fb` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `daemon::tests` (89 passed), `human_and_channels`
+      (18 passed), `mcp_and_inbox` (56 passed), `discovery_and_setup` (32 passed),
+      `live_purge_replaces_corrupt_sqlite_and_closes_shared_hub` (1 passed)
+
+      - Obligations verified: M-13 (`v86-gate-live-purge-leaves-closed-state` & `v86-gate-disconnect-config-preimage`).
+
+      - Gaps / notes: M-14 (`v86-gate-pending-local-receipt-after-committed-send`)
+      needs read-only sender-authorized Hub receipt lookup in `hub.rs`/`transport.rs`
+      (outside `v86.remediate_gate_daemon`''s `allowed_paths`), carried into `v86.remediate_gate_stage`
+      (`crates/cito-native/**`).'
+  - id: v86.remediate_gate_stage
+    name: 'Wave 3 Gate Remediation: Full Workspace Verification & Release Binary Staging'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - bin/**\n    - plugins/*/bin/**\n    - crates/cito-native/**\n\
+      \    - plugins/**\n  blocked_paths:\n    - plan.yaml\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [Post-Merge Staging] After merging `v86.remediate_gate_claude`\
+      \ and `v86.remediate_gate_daemon`, run `cargo fmt --all -- --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, `RUST_TEST_THREADS=1 cargo\
+      \ test --workspace`, and `cargo build --release`.\n- Verify all 8 staged release\
+      \ binaries under `bin/` and `plugins/*/bin/` pass `codesign --verify --strict`\
+      \ and report `arm64` via `lipo -archs`, committing the refreshed release binaries\
+      \ cleanly.\n\nImplementation Notes (Non-Binding):\n- Reconcile any cross-track\
+      \ formatting, clippy, or test regressions introduced by the merged gate-remediation\
+      \ commits within `allowed_paths`.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: workspace\
+      \ source, tests, and staged signed release binaries under `bin/` and `plugins/*/bin/`;\
+      \ Protected state: `plan.yaml`, user `~/.cito/`; Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- `cargo fmt --all -- --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, `RUST_TEST_THREADS=1 cargo\
+      \ test --workspace`, and `cargo build --release` (8/8 `arm64` binaries `codesign\
+      \ --verify --strict` + `lipo -archs`) all pass with zero warnings.\n\nRecovery:\n\
+      - Repair integration or staging regressions within `allowed_paths`; escalate\
+      \ only if blocked outside scope, preserving worktree and receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && RUST_TEST_THREADS=1 cargo test --workspace && cargo build
+      --release
+    refs:
+    - crates/cito-native/Cargo.toml
+    depends_on:
+    - v86.remediate_gate_claude
+    - v86.remediate_gate_daemon
+    agent: software-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T17:57:42.685389Z'
+    done_at: '2026-12-02T18:48:57.308801+00:00'
+    evidence: '## Verification
+
+      - Commit: `7e5186dabe589fccb0bd4a71a67d5121e3784e50` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed, 0 warnings), `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      RUST_TEST_THREADS=1 cargo test --workspace` (1,133 passed, 0 failed, 7 ignored),
+      `cargo build --release` (0 warnings; 8/8 `arm64` binaries `codesign --verify
+      --strict` + `lipo -archs`)
+
+      - Obligations verified: M-14 (`v86-gate-pending-local-receipt-after-committed-send`:
+      read-only sender-authorized Hub receipt lookup before target-liveness admission
+      on `PENDING_PUBLISH` retries; replay succeeds after detach even while local
+      history remains unwritable, then repairs to `wake_accepted`).
+
+      - Gaps / notes: None.'

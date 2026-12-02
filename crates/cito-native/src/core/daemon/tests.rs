@@ -5,6 +5,7 @@ use super::{
     ui_ipc::resolve_ui_binary,
     *,
 };
+use base64::Engine;
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 
@@ -701,6 +702,8 @@ fn data_reset_waits_for_retired_workers_outside_service() -> Result<(), String> 
     fs::create_dir_all(&config.home_dir).unwrap();
     let mut s = TestService::open(&config, &test_plugins(vec![]))?;
     let slot = s.slot("local")?.clone();
+    let retired_state = s.state.clone();
+    let retired_hub = s.local.clone();
     let (closed, arrived) = std::sync::mpsc::channel();
     let (release, done) = std::sync::mpsc::channel();
     s.workers.insert(
@@ -738,6 +741,14 @@ fn data_reset_waits_for_retired_workers_outside_service() -> Result<(), String> 
         assert!(start.elapsed() < Duration::from_millis(300));
         release.send(()).unwrap();
         assert_eq!(reset.join().unwrap()?["committed"], true);
+        assert_eq!(
+            retired_state
+                .db
+                .execute("DELETE FROM daemon_owner", &[])
+                .unwrap_err(),
+            "Database closed"
+        );
+        assert!(retired_hub.reset_data().is_err());
         http_actions::dispatch_action(&service, &json!({"op":"close_menu"}), None)?;
         Ok(())
     })
@@ -4564,6 +4575,44 @@ fn reload_fences_existing_aliases_and_skips_competing_slots() -> Result<(), Stri
                 "FENCED_INACTIVE"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn last_enabled_hub_cannot_be_disabled_or_removed_but_legacy_profiles_remain_editable(
+) -> Result<(), String> {
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-hub-guard-{}", random_uuid_v4())));
+    let config = profile_config(
+        &dir,
+        json!({"hubs":{"personal":{"url":"local://"},"archive":{"url":"https://archive.example.com","disabled":true}}}),
+    );
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    let before = fs::read(&config.config_path).unwrap();
+    for action in [
+        json!({"op":"setup_toggle_hub","hub":"personal","enabled":false}),
+        json!({"op":"hub_action","hub":"personal","action":"disconnect"}),
+        json!({"op":"setup_save_hub","edit":true,"original_name":"personal","name":"renamed","enabled":false}),
+        json!({"op":"setup_remove_hub","hub":"personal"}),
+    ] {
+        assert_eq!(
+            service.action(&action).unwrap_err(),
+            "INVALID_INPUT: At least one Hub must remain enabled",
+            "{action}"
+        );
+        assert_eq!(fs::read(&config.config_path).unwrap(), before);
+        assert!(service.slots.contains_key("personal"));
+    }
+    // Historical files with no enabled Hub are still valid mutation pre-images.
+    let mut raw = service.raw_config()?;
+    raw["hubs"]["personal"]["enabled"] = json!(false);
+    fs::write(&config.config_path, raw.to_string()).map_err(|e| e.to_string())?;
+    for enabled in [false, true] {
+        let result =
+            service.action(&json!({"op":"setup_toggle_hub","hub":"personal","enabled":enabled}))?;
+        assert_eq!(result["committed"], true);
+        assert_eq!(service.slots.contains_key("personal"), enabled);
     }
     Ok(())
 }

@@ -271,29 +271,39 @@ fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_clai
     let rows = f.rows("SELECT * FROM local_listeners WHERE harness='claude'");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["session_id"], "claude-session");
+    start_live_codex(&f, "thread-a");
+    let stdio = f.spawn(NATIVE, &["mcp-stdio"], &[]);
     for thread in [false, true] {
-        let mut meta = json!({"_stdio":{"endpoint_pid":std::process::id()},"cwd":"/repo"});
+        let mut meta = json!({"cwd":"/repo"});
         if thread {
             meta["threadId"] = json!("thread-a");
         }
-        let result = f.tool(
-            "cito_listen",
-            json!({"about":"Transport identity regression"}),
-            meta,
+        let id = u8::from(thread) + 1;
+        f.send(stdio, json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"cito_listen","arguments":{"about":"Transport identity regression"},"_meta":meta}}));
+        wait(|| f.frames(stdio).iter().any(|r| r["id"] == id));
+        let reply = f.frames(stdio).into_iter().find(|r| r["id"] == id).unwrap();
+        assert!(
+            reply["result"]["content"].is_array() && reply["result"]["isError"] != true,
+            "{reply}"
         );
-        assert_eq!(result["ok"], true, "{result}");
         let rows = f.rows("SELECT * FROM local_listeners WHERE harness='codex'");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["session_id"], "thread-a");
+        assert_eq!(rows[0]["endpoint_pid"], std::process::id());
     }
-    let explicit = f.tool("cito_listen", json!({"about":"New thread before database projection"}),
+    let explicit = f.tool_result("cito_listen", json!({"about":"Thread absent from the live index"}),
         json!({"_stdio":{"endpoint_pid":std::process::id()},"threadId":"not-yet-indexed","cwd":"/repo"}));
-    assert_eq!(explicit["ok"], true);
-    assert_eq!(
-        f.rows("SELECT * FROM local_listeners WHERE session_id='not-yet-indexed'")
-            .len(),
-        1
+    assert_eq!(explicit["isError"], true, "{explicit}");
+    assert!(
+        explicit["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("SESSION_NOT_OPEN"),
+        "{explicit}"
     );
+    assert!(f
+        .rows("SELECT * FROM local_listeners WHERE session_id='not-yet-indexed'")
+        .is_empty());
     let rejected = f.tool_result(
         "cito_status",
         json!({}),
@@ -2960,6 +2970,22 @@ fn mcp_status_distinguishes_rejected_token_signed_out_oidc_and_disabled_local() 
     ] {
         assert!(!wire.contains(private), "{wire}");
     }
+    let inbox = f.tool(
+        "cito_inbox",
+        json!({"ack_ids":["work:retained"]}),
+        meta.clone(),
+    );
+    assert_eq!(inbox["signals"], json!([]));
+    assert_eq!(inbox["acknowledged_count"], 0);
+    assert_eq!(
+        inbox["warnings"],
+        json!([
+            {"hub":"personal","message":"UNAUTHORIZED: Hub requires authentication"},
+            {"hub":"work","message":"UNAUTHORIZED: Hub requires authentication"}
+        ])
+    );
+    let scoped = f.tool_result("cito_inbox", json!({"hub":"work"}), meta.clone());
+    assert_eq!(scoped["isError"], true, "{scoped}");
     let disabled = f.tool_result("cito_status", json!({"hub":"local"}), meta);
     assert_eq!(disabled["isError"], true, "{disabled}");
 }
@@ -3078,6 +3104,17 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
         assert_eq!(found["matched_count"], count, "{found}");
         assert_eq!(found["shown_count"], count, "{found}");
     }
+    let humans = f.tool("cito_find", json!({"harness":"human"}), json!({}));
+    assert_eq!(humans["matched_count"], 1, "{humans}");
+    assert_eq!(humans["listeners"][0]["harness"], "human");
+    for (tool, args) in [
+        ("cito_find", json!({"harness":"human"})),
+        ("cito_inbox", json!({})),
+    ] {
+        let impersonation = f.tool_result(tool, args, json!({"expected_harness":"human"}));
+        assert_eq!(impersonation["isError"], true, "{impersonation}");
+        assert!(impersonation.to_string().contains("FORBIDDEN"));
+    }
     let find = f.tool("cito_find", json!({"query":"Native receiver"}), json!({}));
     assert!(find["listeners"]
         .as_array()
@@ -3190,6 +3227,102 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
     );
 }
 #[test]
+fn mcp_inbox_fences_retained_authority_and_send_replays_after_revocation() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let target = enroll(&f, meta.clone());
+    let args = json!({"to":target["display_address"],"message":"Accepted once","idempotency_key":"stable"});
+    let db = f.db("state.sqlite");
+    db.execute("CREATE TRIGGER lose_receipt BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost receipt'); END", &[]).unwrap();
+    let mut sent = f.tool("cito_send", args.clone(), json!({}));
+    assert!(sent["maintenance_warning"].is_string());
+    assert_eq!(
+        f.rows("SELECT status FROM local_sent_idempotency"),
+        vec![json!({"status":"PENDING_PUBLISH"})]
+    );
+    let id = sent["signal_id"].clone();
+    wait(|| {
+        f.rows("SELECT signal_id FROM local_signals")
+            .iter()
+            .any(|row| row["signal_id"] == id)
+    });
+    let node = &target["canonical_listener_id"];
+    let principal = f
+        .rows("SELECT principal_id FROM local_listeners WHERE harness='fixture'")
+        .remove(0)["principal_id"]
+        .clone();
+    let set_principal = |principal: &Value| {
+        db.transaction(|c| {
+            c.execute(
+                "UPDATE local_signals SET principal_id=? WHERE signal_id=?",
+                &[principal.clone(), id.clone()],
+            )?;
+            c.execute(
+                "UPDATE local_listeners SET principal_id=? WHERE listener_id=?",
+                &[principal.clone(), node.clone()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    };
+    // A joined listener and signal can agree with each other without belonging
+    // to the currently selected principal. Neither read nor explicit ACK may use them.
+    set_principal(&json!("none#bob"));
+    let hidden = f.tool(
+        "cito_inbox",
+        json!({"ack_ids":[id],"ack_all":true}),
+        meta.clone(),
+    );
+    assert_eq!(hidden["signals"], json!([]));
+    assert_eq!(hidden["acknowledged_count"], 0);
+    assert!(
+        f.rows("SELECT acknowledged_at_ms FROM local_signals")[0]["acknowledged_at_ms"].is_null()
+    );
+    set_principal(&principal);
+    let inbox = f.tool("cito_inbox", json!({"ack_ids":[id]}), meta.clone());
+    assert_eq!(inbox["signals"][0]["signal_id"], id);
+    assert_eq!(inbox["acknowledged_count"], 1);
+    f.tool("cito_unlisten", json!({}), meta);
+    assert_eq!(f.tool("cito_send", args.clone(), json!({})), sent);
+    db.execute("DROP TRIGGER lose_receipt", &[]).unwrap();
+    sent["maintenance_warning"] = Value::Null;
+    assert_eq!(f.tool("cito_send", args.clone(), json!({})), sent);
+    assert_eq!(
+        f.rows("SELECT signal_id,seq,status FROM local_sent_idempotency"),
+        vec![json!({"signal_id":id,"seq":sent["seq"],"status":"wake_accepted"})]
+    );
+    // Old direct receipts did not persist an alias or public address. When the
+    // target record is retained, they still replay without a live target.
+    assert_eq!(db.execute(
+        "UPDATE local_sent_idempotency SET fallback_to=NULL,fallback_public_id=NULL WHERE signal_id=?",
+        std::slice::from_ref(&id),
+    ).unwrap(), 1);
+    assert_eq!(f.tool("cito_send", args.clone(), json!({})), sent);
+    let mut changed = args.clone();
+    changed["message"] = json!("Different payload");
+    assert!(f
+        .tool_result("cito_send", changed, json!({}))
+        .to_string()
+        .contains("IDEMPOTENCY_KEY_CONFLICT"));
+    let mut fresh = args;
+    fresh["idempotency_key"] = json!("fresh");
+    let rejected = f.tool_result("cito_send", fresh, json!({}));
+    assert_eq!(rejected["isError"], true, "{rejected}");
+    assert!(
+        rejected.to_string().contains("LISTENER_NOT_FOUND"),
+        "{rejected}"
+    );
+    assert_eq!(
+        f.db("hub.sqlite")
+            .query("SELECT signal_id FROM hub_signals", &[])
+            .unwrap(),
+        vec![json!({"signal_id":id})]
+    );
+}
+
+#[test]
 fn confirmed_delivery_business_ack_and_pending_hub_ack_reconciliation() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -3290,6 +3423,96 @@ fn standalone_http_hub_dedup_atomic_batch_claims_and_business_ack() {
         .unwrap()[0]["claimed_by_channel"]
         .is_null());
 }
+#[test]
+fn unscoped_find_settles_reloaded_and_unauthenticated_hubs_independently() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, upstream) = host.hub();
+    let proxy = port();
+    let work_url = format!("http://127.0.0.1:{proxy}");
+    let oidc_url = format!("http://127.0.0.1:{}", port());
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://"}, "work":{"url":work_url},
+        "personal":{"url":oidc_url,"authMode":"oidc","issuer":oidc_url,"clientId":"fixture-client"}
+    }}));
+    let relay = f.spawn("node", &["-e", r#"
+const http=require('node:http');
+let armed=false, pending=[];
+http.createServer(async(req,res)=>{
+ if(req.url==='/arm'){armed=true;return res.end('{}');}
+ if(req.url==='/pending'){res.writeHead(pending.length ? 200 : 404);return res.end('{}');}
+ if(req.url==='/release'){armed=false;for(const release of pending.splice(0))release();return res.end('{}');}
+ if(req.url!=='/v1/rpc'){res.writeHead(503);return res.end();}
+ let body='';for await(const chunk of req)body+=chunk;
+ const upstream=await fetch('http://127.0.0.1:'+process.argv[2]+req.url,{method:'POST',body,headers:{'content-type':'application/json','x-cito-user':req.headers['x-cito-user']}});
+ const result=await upstream.text();
+ if(armed&&JSON.parse(body).op==='kv_snapshot')await new Promise(resolve=>pending.push(resolve));
+ res.writeHead(upstream.status,{'Content-Length':Buffer.byteLength(result)});res.end(result);
+}).listen(+process.argv[1],'127.0.0.1',()=>console.log('ready'));
+"#, &proxy.to_string(), &upstream.to_string()], &[]);
+    wait(|| f.output(relay, false).contains("ready"));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    for hub in ["work", "local"] {
+        f.tool(
+            "cito_listen",
+            json!({"hub":hub,"about":"Same node"}),
+            meta.clone(),
+        );
+    }
+    let daemon_port = f.port;
+    let query = || {
+        let (status, body) = http(
+            daemon_port,
+            "/mcp",
+            Some(&json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                    "name":"cito_find","arguments":{"harness":"fixture","limit":1}
+                }
+            })),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["result"]["isError"], false, "{body}");
+        serde_json::from_str::<Value>(body["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+    };
+    let before = query();
+    assert_eq!(before["listeners"][0]["hub"], "work", "{before}");
+    assert_eq!(before["listeners"][0]["hubs"], json!(["work", "local"]));
+    assert_eq!(http(proxy, "/arm", None).0, 200);
+    let after = std::thread::scope(|scope| {
+        let find = scope.spawn(query);
+        wait(|| http(proxy, "/pending", None).0 == 200);
+        let mut config = read_json(&f.config);
+        config["hubs"]["work"]["enabled"] = json!(false);
+        config["default_hub"] = json!("local");
+        let replacement = f.config.with_extension("new");
+        fs::write(&replacement, config.to_string()).unwrap();
+        fs::rename(replacement, &f.config).unwrap();
+        f.tool("cito_status", json!({"hub":"local"}), meta);
+        assert_eq!(http(proxy, "/release", None).0, 200);
+        find.join().unwrap()
+    });
+    assert_eq!(after["online_count"], 1, "{after}");
+    assert_eq!(after["matched_count"], 1, "{after}");
+    assert_eq!(after["shown_count"], 1, "{after}");
+    let node = &after["listeners"][0];
+    assert_eq!(node["hubs"], json!(["local"]));
+    assert_eq!(node["addresses"].as_array().unwrap().len(), 1);
+    assert_eq!(node["addresses"][0]["hub"], "local");
+    let warnings = after["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().any(|w| w["hub"] == "work"
+        && w["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("STALE_GENERATION")));
+    assert!(warnings
+        .iter()
+        .any(|w| w["hub"] == "personal"
+            && w["message"].as_str().unwrap().starts_with("UNAUTHORIZED")));
+}
+
 #[test]
 fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default() {
     let _lock = serial();
@@ -4064,7 +4287,7 @@ http.createServer(async(req,res)=>{
         committed
     );
     assert_eq!(http(proxy, "/disconnect", None).0, 200);
-    reject(send.clone(), "HUB_UNAVAILABLE");
+    assert_eq!(f.tool("cito_send", send.clone(), meta.clone()), recovered);
     let local = f.db("hub.sqlite");
     assert_eq!(
         local

@@ -90,6 +90,28 @@ fn listen_preflight_preserves_sibling_titles_and_blank_descriptions_use_defaults
 }
 
 #[test]
+fn control_routes_preserve_an_implicit_last_enabled_hub() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let before = fs::read(&f.config).ok();
+    for action in [
+        json!({"op":"setup_toggle_hub","hub":"local","enabled":false}),
+        json!({"op":"hub_action","hub":"local","action":"disconnect"}),
+        json!({"op":"setup_save_hub","edit":true,"original_name":"local","url":"local://","enabled":false}),
+    ] {
+        let (status, result) = f.action(action);
+        assert_eq!(status, 400, "{result}");
+        assert_eq!(
+            result["error"],
+            "INVALID_INPUT: At least one Hub must remain enabled"
+        );
+        assert_eq!(fs::read(&f.config).ok(), before);
+    }
+    assert_eq!(f.snapshot()["hubs"][0]["enabled"], true);
+}
+
+#[test]
 fn title_bearing_cli_and_mcp_enrollment_preserves_siblings_on_remote_failure() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -276,13 +298,18 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
         "cli-human",
         "unlisten_session",
         "unlisten_session-hub",
+        "disconnect-apps",
+        "disconnect-and-delete",
+        "disconnect-unreachable",
     ] {
         let f = Fixture::new(json!({}));
-        let (_, port) = f.hub();
+        let (peer, port) = f.hub();
         fs::write(&f.config, json!({"hubs":{"local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}")}}}).to_string()).unwrap();
         let meta = f.provider("accepted");
         f.daemon(&[]);
-        let agent = route == "mcp" || route == "cli-agent";
+        let disconnect = route.starts_with("disconnect-");
+        let purge = route == "disconnect-and-delete";
+        let agent = disconnect || matches!(route, "mcp" | "cli-agent");
         let harness = if agent { "fixture" } else { "human" };
         let registration = if agent {
             f.tool(
@@ -302,10 +329,28 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
         ))[0]
             .clone();
         let id = before["listener_id"].as_str().unwrap();
-        let (status, result) =
-            f.action(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
-        assert_eq!(status, 200, "{result}");
+        if route == "disconnect-unreachable" {
+            f.stop(peer);
+        } else {
+            f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
+        }
         match route {
+            "disconnect-apps" | "disconnect-and-delete" | "disconnect-unreachable" => {
+                let (status, result) =
+                    f.action(json!({"op":"setup_disconnect_all","purge_data":purge}));
+                assert_eq!(status, 200, "{result}");
+                assert_eq!(result["committed"], true, "{result}");
+                assert!(
+                    result["warning"]
+                        .as_str()
+                        .is_some_and(|warning| warning.contains("DETACH_PENDING")),
+                    "{result}"
+                );
+                assert!(f.state.join("plugins/fixture/disconnected").is_file());
+                let config: Value = read_json(&f.config);
+                assert_eq!(config["hubs"].get("work").is_none(), purge);
+                assert!(!f.rows("SELECT * FROM local_listeners WHERE hub='local' AND harness='human' AND status='ACTIVE'").is_empty());
+            }
             "mcp" => {
                 let result = f.tool_result("cito_unlisten", json!({"hub":"work"}), meta);
                 assert_eq!(result["isError"], true, "{result}");
@@ -344,23 +389,27 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
         }
         let after = f.rows(&format!(
             "SELECT * FROM local_listeners WHERE hub='work' AND listener_id='{id}'"
-        ))[0]
-            .clone();
+        ));
         let denied = route == "unlisten_session-hub";
-        assert_eq!(
-            after["status"],
-            if denied { "ACTIVE" } else { "UNLISTENED" }
-        );
-        if denied {
-            assert_eq!(after["user_stopped"], before["user_stopped"]);
+        if purge {
+            assert!(after.is_empty());
+        } else {
+            assert_eq!(after.len(), 1);
+            assert_eq!(
+                after[0]["status"],
+                if denied { "ACTIVE" } else { "UNLISTENED" }
+            );
+            if denied {
+                assert_eq!(after[0]["user_stopped"], before["user_stopped"]);
+            }
+            assert_eq!(after[0]["hub_url"], before["hub_url"]);
         }
-        assert_eq!(after["hub_url"], before["hub_url"]);
         assert_eq!(
             f.rows(&format!(
                 "SELECT * FROM pending_hub_detaches WHERE hub='work' AND listener_id='{id}'"
             ))
             .len(),
-            usize::from(!denied)
+            usize::from(!denied && !purge)
         );
         let remote = f
             .db("hub/hub.sqlite")
@@ -1054,6 +1103,68 @@ server.serve_forever()
         200,
         "Disabled hubs must remain configurable"
     );
+}
+
+#[test]
+fn hub_empty_prefix_retry_reaches_telegram_without_a_second_external_send() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let api = root().join("crates/cito-native/tests/support/telegram-api.py");
+    let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
+    wait(|| !f.frames(server).is_empty());
+    let endpoint = format!("http://127.0.0.1:{}", f.frames(server)[0]["port"]);
+    let mut manifest = read_json(root().join("plugins/telegram/plugin.json"));
+    manifest["command"] = json!([TELEGRAM]);
+    manifest["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key":"apiBaseUrl","scope":"hub","type":"string"}));
+    install_builtin_override(&f, "telegram", manifest);
+    fs::write(
+        f.state.join("telegram-rendered-v80.json"),
+        r#"{"evicted_fps":[],"overflow":true,"entries":[]}"#,
+    )
+    .unwrap();
+    let sender = f.provider("delivered");
+    f.daemon(&[]);
+    enroll(&f, sender.clone());
+    let target = enroll(&f, human());
+    f.action_ok(json!({"op":"save_hub_service","channel_id":"telegram","inbound_mode":"outbound_only","values":{"botToken":"123:test","apiBaseUrl":endpoint}}));
+    f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"status:408"}}));
+    f.tool(
+        "cito_send",
+        json!({"to":target["listener_id"],"message":"Retry once"}),
+        sender,
+    );
+    let hub = f.db("hub.sqlite");
+    let count = || {
+        fs::read_to_string(f.home.join("api-methods.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "\"sendMessage\"")
+            .count()
+    };
+    wait(|| {
+        assert!(
+            count() <= 1,
+            "Empty-prefix retry repeated the external POST"
+        );
+        hub.query("SELECT status FROM hub_channel_deliveries", &[])
+            .unwrap()
+            .first()
+            .is_some_and(|r| r["status"] == "effect_unknown")
+    });
+    let row = &hub.query("SELECT attempts,last_error,external_msg_id,acked_at_ms FROM hub_channel_deliveries JOIN hub_signals USING(signal_id)", &[]).unwrap()[0];
+    assert_eq!(row["attempts"], 2);
+    assert!(
+        row["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("checkpoint was evicted"),
+        "{row}"
+    );
+    assert!(row["external_msg_id"].is_null() && row["acked_at_ms"].is_null());
+    assert_eq!(count(), 1);
 }
 
 #[test]

@@ -45,6 +45,8 @@ Use --harness human to detach this Human device, or --all to unregister Agent se
        cito inbox [pause|resume] [--hub <hub>] [--about <description>] [--json]
                   [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
                   [--ack-on-delivery | --keep-unread]
+Do not combine --unread, --peek, or --no-ack with --ack-all or --ack.
+With --hub, pass raw IDs to --ack. Without --hub, use a Hub prefix for IDs containing colons.
 Use a scope flag, --about, pause/resume, or a delivery flag to update Human inbox policy.
 Use --ack-on-delivery to acknowledge signals on delivery or --keep-unread to leave them unread.",
         "setup" => super::setup::USAGE,
@@ -63,6 +65,8 @@ pub fn parse_cli(
     args: &[String],
     plugins: &LoadedPlugins,
 ) -> Result<(Value, Value), String> {
+    const INBOX_ACK_CONFLICT: &str =
+        "INVALID_INPUT: --unread, --peek and --no-ack cannot be combined with --ack-all or --ack";
     let mut input = Map::new();
     let mut meta = Map::new();
     let mut positionals = Vec::new();
@@ -242,11 +246,14 @@ pub fn parse_cli(
                 }
                 input.insert("ack_on_delivery".into(), json!(ack));
             }
-            "--unread" | "--peek" | "--no-ack" if cmd == "inbox" => {
-                input.insert("ack_all".into(), json!(false));
-            }
-            "--ack-all" if cmd == "inbox" => {
-                input.insert("ack_all".into(), json!(true));
+            "--unread" | "--peek" | "--no-ack" | "--ack-all" if cmd == "inbox" => {
+                let ack_all = flag == "--ack-all";
+                if input
+                    .insert("ack_all".into(), json!(ack_all))
+                    .is_some_and(|old| old != ack_all)
+                {
+                    return Err(INBOX_ACK_CONFLICT.into());
+                }
             }
             "--ack" if cmd == "inbox" => {
                 let value = read_value(args, &mut i, flag)?;
@@ -322,17 +329,32 @@ pub fn parse_cli(
     } else if !positionals.is_empty() {
         return Err(format!("Unexpected argument: {}", positionals[0]));
     }
-    if cmd == "inbox"
-        && inbox_policy(&Value::Object(input.clone()))
-        && (!meta.is_empty()
-            || input.keys().any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "hub" | "scope" | "about" | "paused" | "ack_on_delivery"
-                )
-            }))
-    {
-        return Err("Inbox policy commands accept only pause/resume, --hub, --about, scope flags, --ack-on-delivery or --keep-unread, and --json".into());
+    if cmd == "inbox" {
+        if input.get("ack_all") == Some(&Value::Bool(false)) && input.contains_key("ack_ids") {
+            return Err(INBOX_ACK_CONFLICT.into());
+        }
+        if inbox_policy(&Value::Object(input.clone()))
+            && (!meta.is_empty()
+                || input.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "hub" | "scope" | "about" | "paused" | "ack_on_delivery"
+                    )
+                }))
+        {
+            return Err("Inbox policy commands accept only pause/resume, --hub, --about, scope flags, --ack-on-delivery or --keep-unread, and --json".into());
+        }
+        if let Some(Value::String(hub)) = input.get("hub").cloned() {
+            if let Some(Value::Array(ids)) = input.get_mut("ack_ids") {
+                for id in ids {
+                    // The daemon splits a scoped selector once. Add the scope outside
+                    // the raw ID so any colons (even a matching Hub name) survive.
+                    if let Some(raw) = id.as_str().filter(|raw| raw.contains(':')) {
+                        *id = json!(format!("{hub}:{raw}"));
+                    }
+                }
+            }
+        }
     }
     if let Some(title) = input.get("title").and_then(Value::as_str) {
         super::registration::validate_title(title)?;
@@ -993,31 +1015,33 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
 
 fn receipt_warnings(payload: &Value) -> Vec<String> {
     let mut warnings = Vec::new();
-    for row in payload["warnings"].as_array().into_iter().flatten() {
-        if let Some(message) = row.as_str().or_else(|| row["message"].as_str()) {
-            let message = presentation_error(message);
-            let warning = match row["hub"].as_str() {
+    let mut push = |hub: Option<&str>, raw: &str| {
+        let message = presentation_error(raw);
+        if !message.is_empty() {
+            let warning = match hub {
                 Some(hub) => format!("{hub}: {message}"),
                 None => message,
             };
-            if !warning.is_empty() && !warnings.contains(&warning) {
+            if !warnings.contains(&warning) {
                 warnings.push(warning);
             }
         }
-    }
-    // A top-level warning is the aggregate when a detailed list is present.
-    let aggregate = warnings
-        .is_empty()
-        .then(|| payload["warning"].as_str())
-        .flatten();
-    for message in [aggregate, payload["maintenance_warning"].as_str()]
-        .into_iter()
-        .flatten()
-        .map(presentation_error)
-    {
-        if !message.is_empty() && !warnings.contains(&message) {
-            warnings.push(message);
+    };
+    let mut details = Vec::new();
+    for row in payload["warnings"].as_array().into_iter().flatten() {
+        if let Some(message) = row.as_str().or_else(|| row["message"].as_str()) {
+            details.push(message);
+            push(row["hub"].as_str(), message);
         }
+    }
+    // Legacy receipts may repeat the detail messages as a single aggregate.
+    if let Some(warning) = payload["warning"].as_str() {
+        if warning != details.join("; ") {
+            push(None, warning);
+        }
+    }
+    if let Some(warning) = payload["maintenance_warning"].as_str() {
+        push(None, warning);
     }
     warnings
 }
@@ -1497,6 +1521,37 @@ mod tests {
     }
 
     #[test]
+    fn inbox_read_only_and_ack_flags_conflict_in_both_orders() {
+        let plugins = LoadedPlugins {
+            plugins: vec![],
+            rejected_ids: Default::default(),
+        };
+        for read in ["--unread", "--peek", "--no-ack"] {
+            for ack in ["--ack-all", "--ack=signal-a"] {
+                for flags in [[read, ack], [ack, read]] {
+                    assert!(parse_cli("inbox", &flags.map(str::to_owned), &plugins)
+                        .unwrap_err()
+                        .starts_with("INVALID_INPUT:"));
+                }
+            }
+        }
+        for (flags, expected) in [
+            (&["--peek", "--no-ack"][..], json!({"ack_all":false})),
+            (
+                &["--ack-all", "--ack=work:part:id"][..],
+                json!({"ack_all":true,"ack_ids":["work:part:id"]}),
+            ),
+            (
+                &["--ack=work:part:id", "--hub=work", "--ack=plain"][..],
+                json!({"hub":"work","ack_ids":["work:work:part:id","plain"]}),
+            ),
+        ] {
+            let args: Vec<_> = flags.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(parse_cli("inbox", &args, &plugins).unwrap().0, expected);
+        }
+    }
+
+    #[test]
     fn inbox_delivery_flags_are_human_policy_updates() {
         let plugins = LoadedPlugins {
             plugins: vec![],
@@ -1643,15 +1698,29 @@ mod tests {
             format_receipt("find", &json!({"matched_count":1,"listeners":[]})),
             "Showing 0 of 1 listener (0 online)\n"
         );
-        let receipt = json!({"ok":true,"committed":true,"removed":1,"warning":"Aggregate",
-            "warnings":[{"hub":"work","message":"UNAVAILABLE: Reconciliation pending"}],"maintenance_warning":"Cleanup pending"});
+        let mut receipt = json!({"ok":true,"committed":true,"removed":1,"warning":"UNAVAILABLE: Reconciliation pending; Retry deferred",
+            "warnings":[{"hub":"work","message":"UNAVAILABLE: Reconciliation pending"},"Retry deferred"],"maintenance_warning":"Cleanup pending"});
         assert_eq!(
             format_receipt("unlisten", &receipt),
             "Unlistened (1 removed)\n"
         );
         assert_eq!(
             receipt_warnings(&receipt),
-            ["work: Reconciliation pending", "Cleanup pending"]
+            [
+                "work: Reconciliation pending",
+                "Retry deferred",
+                "Cleanup pending"
+            ]
+        );
+        receipt["warning"] = json!("UNAVAILABLE: Inbox refresh pending");
+        assert_eq!(
+            receipt_warnings(&receipt),
+            [
+                "work: Reconciliation pending",
+                "Retry deferred",
+                "Inbox refresh pending",
+                "Cleanup pending"
+            ]
         );
         assert_eq!(
             receipt_warnings(

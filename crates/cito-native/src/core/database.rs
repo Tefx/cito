@@ -217,7 +217,7 @@ type CommitNotifier = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Database {
-    connection: Arc<Mutex<Connection>>,
+    connection: Arc<Mutex<Option<Connection>>>,
     committed: Arc<Mutex<Option<CommitNotifier>>>,
 }
 impl Database {
@@ -245,7 +245,7 @@ impl Database {
             return Err(conn.error());
         }
         let db = Self {
-            connection: Arc::new(Mutex::new(conn)),
+            connection: Arc::new(Mutex::new(Some(conn))),
             committed: Arc::new(Mutex::new(None)),
         };
         db.execute(
@@ -255,6 +255,14 @@ impl Database {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
         Ok(db)
+    }
+    /// Revoke every clone of this database before replacing its on-disk files.
+    pub(super) fn close(&self) -> Result<(), String> {
+        self.connection
+            .lock()
+            .map_err(|_| "SQLite lock poisoned")?
+            .take();
+        Ok(())
     }
     pub fn set_commit_notifier(
         &self,
@@ -273,12 +281,13 @@ impl Database {
         }
     }
     pub fn execute(&self, sql: &str, values: &[Value]) -> Result<usize, String> {
-        let conn = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
+        let guard = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
+        let conn = guard.as_ref().ok_or("Database closed")?;
         // SAFETY: the connection lock owns SQLite throughout both counter reads.
         let before = unsafe { sqlite3_total_changes(conn.raw) };
         let result = conn.execute(sql, values);
         let changed = unsafe { sqlite3_total_changes(conn.raw) } != before;
-        drop(conn);
+        drop(guard);
         if changed {
             self.notify_committed();
         }
@@ -286,9 +295,8 @@ impl Database {
     }
     /// Connection-local write counter; reading it does not execute SQL.
     pub fn mutation_revision(&self) -> Result<i32, String> {
-        let conn = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
-        // SAFETY: the lock owns the live SQLite handle throughout the counter read.
-        Ok(unsafe { sqlite3_total_changes(conn.raw) })
+        // SAFETY: read holds the lock on the live handle throughout this call.
+        self.read(|conn| Ok(unsafe { sqlite3_total_changes(conn.raw) }))
     }
     pub fn query(&self, sql: &str, values: &[Value]) -> Result<Vec<Value>, String> {
         self.read(|conn| conn.query(sql, values))
@@ -300,7 +308,7 @@ impl Database {
         action: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
         let conn = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
-        action(&conn)
+        action(conn.as_ref().ok_or("Database closed")?)
     }
     pub fn transaction<T>(
         &self,
@@ -320,7 +328,8 @@ impl Database {
         action: impl FnOnce(&Connection) -> Result<T, String>,
         notify: bool,
     ) -> Result<T, String> {
-        let conn = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
+        let guard = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
+        let conn = guard.as_ref().ok_or("Database closed")?;
         // SAFETY: the connection lock keeps the SQLite handle exclusively owned.
         let before = unsafe { sqlite3_total_changes(conn.raw) };
         conn.execute("BEGIN IMMEDIATE", &[])?;
@@ -332,13 +341,13 @@ impl Database {
                 }
             }
         }
-        let mut rollback = Rollback(&conn, false);
-        let result = action(&conn)?;
+        let mut rollback = Rollback(conn, false);
+        let result = action(conn)?;
         conn.execute("COMMIT", &[])?;
         rollback.1 = true;
         let changed = unsafe { sqlite3_total_changes(conn.raw) } != before;
         drop(rollback);
-        drop(conn);
+        drop(guard);
         if changed && notify {
             self.notify_committed();
         }

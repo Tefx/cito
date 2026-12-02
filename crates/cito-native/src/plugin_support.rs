@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub type Result<T> = std::result::Result<T, String>;
 
 pub const MAX_WAKE_RECEIPTS: usize = 128;
+const WAKE_RESERVATION_TTL_MS: u64 = 1_800_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WakeReceipt {
@@ -42,44 +43,98 @@ impl WakeReceipt {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum StoredWakeReceipt {
+    // Legacy reservations have no timestamp; their age cannot be inferred.
+    InFlight(Option<u64>),
+    Confirmed,
+}
+
+impl StoredWakeReceipt {
+    fn decode(status: WakeReceipt, reserved_at: Option<&Value>) -> Option<Self> {
+        match (status, reserved_at) {
+            (WakeReceipt::InFlight, Some(at)) => Some(Self::InFlight(Some(at.as_u64()?))),
+            (WakeReceipt::InFlight, None) => Some(Self::InFlight(None)),
+            (WakeReceipt::Confirmed, None) => Some(Self::Confirmed),
+            (WakeReceipt::Confirmed, Some(_)) => None,
+        }
+    }
+
+    fn status(self) -> WakeReceipt {
+        match self {
+            Self::InFlight(_) => WakeReceipt::InFlight,
+            Self::Confirmed => WakeReceipt::Confirmed,
+        }
+    }
+
+    fn reserved_at(self) -> Option<u64> {
+        match self {
+            Self::InFlight(at) => at,
+            Self::Confirmed => None,
+        }
+    }
+
+    fn is_stale(self, now: u64) -> bool {
+        self.reserved_at()
+            .is_some_and(|at| now.saturating_sub(at) > WAKE_RESERVATION_TTL_MS)
+    }
+}
+
+// Only confirmed receipts are evicted for rollback. Stale reservations expire
+// independently and aren't restored by a rejected submission.
 pub type EvictedWakeReceipt = (usize, (String, WakeReceipt));
 
 /// Insertion-ordered receipts. Callers own locking, persistence, and submission.
 #[derive(Clone, Debug, Default)]
 pub struct WakeReceiptLedger {
-    entries: Vec<(String, WakeReceipt)>,
+    entries: Vec<(String, StoredWakeReceipt)>,
 }
 
 impl WakeReceiptLedger {
     pub fn lookup(&self, batch_id: &str) -> Option<WakeReceipt> {
-        self.entries
-            .iter()
-            .find(|(id, _)| id == batch_id)
-            .map(|(_, receipt)| *receipt)
+        self.lookup_at(batch_id, now_ms())
     }
 
-    /// Reserve a new ID. Use `lookup` to handle replays before calling this.
+    fn lookup_at(&self, batch_id: &str, now: u64) -> Option<WakeReceipt> {
+        self.entries
+            .iter()
+            .find(|(id, receipt)| id == batch_id && !receipt.is_stale(now))
+            .map(|(_, receipt)| receipt.status())
+    }
+
+    /// Reserve a new ID after reclaiming stale entries. Use `lookup` to handle replays first.
     /// `ledger_name` names the ledger in diagnostics (e.g. "Sample wake receipt ledger").
     pub fn reserve(
         &mut self,
         batch_id: &str,
         ledger_name: &str,
     ) -> Result<Option<EvictedWakeReceipt>> {
-        if self.lookup(batch_id).is_some() {
+        self.reserve_at(batch_id, ledger_name, now_ms())
+    }
+
+    fn reserve_at(
+        &mut self,
+        batch_id: &str,
+        ledger_name: &str,
+        now: u64,
+    ) -> Result<Option<EvictedWakeReceipt>> {
+        if self.lookup_at(batch_id, now).is_some() {
             return Err(format!("{ledger_name} already contains this batch"));
         }
+        self.entries.retain(|(_, receipt)| !receipt.is_stale(now));
         let evicted = if self.entries.len() == MAX_WAKE_RECEIPTS {
             let index = self
                 .entries
                 .iter()
-                .position(|(_, receipt)| *receipt == WakeReceipt::Confirmed)
+                .position(|(_, receipt)| matches!(receipt, StoredWakeReceipt::Confirmed))
                 .ok_or_else(|| format!("{ledger_name} is full of unconfirmed sends"))?;
-            Some((index, self.entries.remove(index)))
+            let (id, receipt) = self.entries.remove(index);
+            Some((index, (id, receipt.status())))
         } else {
             None
         };
         self.entries
-            .push((batch_id.to_owned(), WakeReceipt::InFlight));
+            .push((batch_id.to_owned(), StoredWakeReceipt::InFlight(Some(now))));
         Ok(evicted)
     }
 
@@ -88,7 +143,7 @@ impl WakeReceiptLedger {
         let Some((_, receipt)) = self.entries.iter_mut().find(|(id, _)| id == batch_id) else {
             return false;
         };
-        *receipt = WakeReceipt::Confirmed;
+        *receipt = StoredWakeReceipt::Confirmed;
         true
     }
 
@@ -98,19 +153,26 @@ impl WakeReceiptLedger {
         let Some(index) = self
             .entries
             .iter()
-            .position(|(id, receipt)| id == batch_id && *receipt == WakeReceipt::InFlight)
+            .position(|(id, receipt)| id == batch_id && receipt.status() == WakeReceipt::InFlight)
         else {
             return false;
         };
         self.entries.remove(index);
-        if let Some((index, entry)) = evicted.filter(|(_, (id, _))| self.lookup(id).is_none()) {
-            self.entries.insert(index.min(self.entries.len()), entry);
+        if let Some((index, (id, receipt))) = evicted {
+            if !self.entries.iter().any(|(existing, _)| *existing == id) {
+                let receipt = match receipt {
+                    WakeReceipt::Confirmed => StoredWakeReceipt::Confirmed,
+                    WakeReceipt::InFlight => StoredWakeReceipt::InFlight(None),
+                };
+                self.entries
+                    .insert(index.min(self.entries.len()), (id, receipt));
+            }
         }
         true
     }
 
     fn from_entries<'a>(
-        entries: impl ExactSizeIterator<Item = Option<(&'a str, WakeReceipt)>>,
+        entries: impl ExactSizeIterator<Item = Option<(&'a str, StoredWakeReceipt)>>,
     ) -> Option<Self> {
         if entries.len() > MAX_WAKE_RECEIPTS {
             return None;
@@ -120,7 +182,7 @@ impl WakeReceiptLedger {
         };
         for entry in entries {
             let (id, receipt) = entry?;
-            if ledger.lookup(id).is_some() {
+            if ledger.entries.iter().any(|(existing, _)| existing == id) {
                 return None;
             }
             ledger.entries.push((id.to_owned(), receipt));
@@ -130,14 +192,33 @@ impl WakeReceiptLedger {
 
     fn from_rows(value: &Value, decode: impl Fn(&Value) -> Option<WakeReceipt>) -> Option<Self> {
         Self::from_entries(value.as_array()?.iter().map(|row| {
-            let [id, receipt] = row.as_array()?.as_slice() else {
-                return None;
+            let (id, status, reserved_at) = match row.as_array()?.as_slice() {
+                [id, status] => (id, status, None),
+                [id, status, reserved_at] => (id, status, Some(reserved_at)),
+                _ => return None,
             };
-            Some((id.as_str()?, decode(receipt)?))
+            Some((
+                id.as_str()?,
+                StoredWakeReceipt::decode(decode(status)?, reserved_at)?,
+            ))
         }))
     }
 
-    /// Decode `[id, "in_flight" | "confirmed"]` rows. A missing/null field is empty.
+    fn to_rows(&self, encode: impl Fn(WakeReceipt) -> Value) -> Value {
+        self.entries
+            .iter()
+            .map(|(id, receipt)| {
+                let status = encode(receipt.status());
+                match receipt.reserved_at() {
+                    Some(at) => json!([id, status, at]),
+                    None => json!([id, status]),
+                }
+            })
+            .collect()
+    }
+
+    /// Decode string-status rows with an optional reservation timestamp in milliseconds.
+    /// A missing/null field is empty.
     pub fn from_string_rows(value: &Value) -> Option<Self> {
         if value.is_null() {
             return Some(Self::default());
@@ -146,13 +227,11 @@ impl WakeReceiptLedger {
     }
 
     pub fn to_string_rows(&self) -> Value {
-        self.entries
-            .iter()
-            .map(|(id, receipt)| json!([id, receipt.label()]))
-            .collect()
+        self.to_rows(|receipt| json!(receipt.label()))
     }
 
-    /// Decode `[id, confirmed]` rows. The caller handles a missing file separately.
+    /// Decode boolean-status rows with an optional reservation timestamp in milliseconds.
+    /// The caller handles a missing file separately.
     pub fn from_bool_rows(value: &Value) -> Option<Self> {
         Self::from_rows(value, |receipt| {
             receipt.as_bool().map(WakeReceipt::from_bool)
@@ -160,10 +239,7 @@ impl WakeReceiptLedger {
     }
 
     pub fn to_bool_rows(&self) -> Value {
-        self.entries
-            .iter()
-            .map(|(id, receipt)| json!([id, *receipt == WakeReceipt::Confirmed]))
-            .collect()
+        self.to_rows(|receipt| json!(receipt == WakeReceipt::Confirmed))
     }
 
     /// Decode a status map paired with its explicit insertion order.
@@ -175,7 +251,20 @@ impl WakeReceiptLedger {
         }
         Self::from_entries(order.iter().map(|id| {
             let id = id.as_str()?;
-            Some((id, WakeReceipt::from_label(receipts.get(id)?)?))
+            let receipt = receipts.get(id)?;
+            let (status, reserved_at) = match receipt.as_array() {
+                Some(parts) => {
+                    let [status, reserved_at] = parts.as_slice() else {
+                        return None;
+                    };
+                    (status, Some(reserved_at))
+                }
+                None => (receipt, None),
+            };
+            Some((
+                id,
+                StoredWakeReceipt::decode(WakeReceipt::from_label(status)?, reserved_at)?,
+            ))
         }))
     }
 
@@ -190,7 +279,14 @@ impl WakeReceiptLedger {
             Value::Object(
                 self.entries
                     .iter()
-                    .map(|(id, receipt)| (id.clone(), json!(receipt.label())))
+                    .map(|(id, receipt)| {
+                        let status = receipt.status().label();
+                        let value = match receipt.reserved_at() {
+                            Some(at) => json!([status, at]),
+                            None => json!(status),
+                        };
+                        (id.clone(), value)
+                    })
                     .collect(),
             ),
         );
@@ -2658,9 +2754,10 @@ mod tests {
     }
 
     #[test]
-    fn wake_receipt_formats_round_trip_without_changing_order_ids_or_other_fields() {
-        let strings = json!([[" z ", "in_flight"], ["a", "confirmed"]]);
-        let flags = json!([[" z ", false], ["a", true]]);
+    fn wake_receipt_legacy_formats_round_trip_without_changing_order_ids_or_other_fields() {
+        // Fixtures emitted by the pre-timestamp version of the ledger.
+        let strings = serde_json::from_str(r#"[[" z ","in_flight"],["a","confirmed"]]"#).unwrap();
+        let flags = serde_json::from_str(r#"[[" z ",false],["a",true]]"#).unwrap();
         let mut ordered = json!({"batch_order":[" z ","a"],"batches":{"a":"confirmed"," z ":"in_flight"},"revision":120,"extra":{"nested":true}});
         for ledger in [
             WakeReceiptLedger::from_string_rows(&strings),
@@ -2668,6 +2765,11 @@ mod tests {
             WakeReceiptLedger::from_ordered_object(&ordered),
         ] {
             let ledger = ledger.unwrap();
+            assert_eq!(
+                ledger.lookup_at(" z ", u64::MAX),
+                Some(WakeReceipt::InFlight)
+            );
+            assert_eq!(ledger.lookup("a"), Some(WakeReceipt::Confirmed));
             assert_eq!(ledger.to_string_rows(), strings);
             assert_eq!(ledger.to_bool_rows(), flags);
             let mut object = ordered.as_object().unwrap().clone();
@@ -2686,6 +2788,52 @@ mod tests {
     }
 
     #[test]
+    fn wake_receipt_reservation_reclaims_stale_entries_after_reload() -> Result<()> {
+        let name = "Sample wake receipt ledger";
+        let now = 2_000_000;
+        let cutoff = now - 1_800_000;
+        let mut ledger = WakeReceiptLedger::default();
+        assert_eq!(ledger.reserve_at("confirmed", name, cutoff - 1)?, None);
+        assert!(ledger.confirm("confirmed"));
+        assert_eq!(ledger.reserve_at("stale", name, cutoff - 1)?, None);
+        assert_eq!(ledger.reserve_at("boundary", name, cutoff)?, None);
+        for i in 3..MAX_WAKE_RECEIPTS {
+            assert_eq!(ledger.reserve_at(&i.to_string(), name, cutoff + 1)?, None);
+        }
+        let mut object = serde_json::Map::new();
+        ledger.write_ordered_object(&mut object);
+        for reloaded in [
+            WakeReceiptLedger::from_string_rows(&ledger.to_string_rows()),
+            WakeReceiptLedger::from_bool_rows(&ledger.to_bool_rows()),
+            WakeReceiptLedger::from_ordered_object(&Value::Object(object)),
+        ] {
+            let mut reloaded = reloaded.unwrap();
+            assert_eq!(reloaded.lookup_at("stale", now), None);
+            assert_eq!(reloaded.lookup_at("stale", 0), Some(WakeReceipt::InFlight));
+            assert_eq!(
+                reloaded.lookup_at("boundary", now),
+                Some(WakeReceipt::InFlight)
+            );
+            assert!(reloaded.reserve_at("boundary", name, now).is_err());
+            assert_eq!(reloaded.reserve_at("new", name, now)?, None);
+            assert_eq!(
+                reloaded.lookup_at("confirmed", now),
+                Some(WakeReceipt::Confirmed)
+            );
+            assert!(reloaded.rollback("new", None));
+            assert!(!reloaded.confirm("stale"));
+            assert_eq!(reloaded.reserve_at("stale", name, now)?, None);
+            assert_eq!(
+                reloaded.lookup_at("stale", now),
+                Some(WakeReceipt::InFlight)
+            );
+        }
+        assert_eq!(ledger.reserve_at("stale", name, now)?, None);
+        assert_eq!(ledger.lookup_at("stale", now), Some(WakeReceipt::InFlight));
+        Ok(())
+    }
+
+    #[test]
     fn wake_receipt_formats_reject_invalid_or_oversized_ledgers() {
         assert_eq!(
             WakeReceiptLedger::from_string_rows(&Value::Null)
@@ -2697,7 +2845,11 @@ mod tests {
         assert!(WakeReceiptLedger::from_string_rows(&json!([["a", false]])).is_none());
         assert!(WakeReceiptLedger::from_string_rows(&json!([["a", "unknown"]])).is_none());
         assert!(WakeReceiptLedger::from_bool_rows(&json!([["a", false], ["a", true]])).is_none());
-        assert!(WakeReceiptLedger::from_bool_rows(&json!([["a", false, 0]])).is_none());
+        assert!(WakeReceiptLedger::from_bool_rows(&json!([["a", false, -1]])).is_none());
+        assert!(WakeReceiptLedger::from_bool_rows(&json!([["a", true, 1]])).is_none());
+        assert!(
+            WakeReceiptLedger::from_bool_rows(&json!([["a", false, 0], ["a", true]])).is_none()
+        );
         let oversized = (0..=MAX_WAKE_RECEIPTS)
             .map(|id| json!([id.to_string(), false]))
             .collect::<Value>();

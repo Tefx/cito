@@ -106,6 +106,17 @@ pub fn spawn_interactive(f: &Fixture, bin: &str, args: &[&str], extra: &[(&str, 
     f.spawn("python3", &command, extra)
 }
 
+pub fn start_live_codex(f: &Fixture, session: &str) {
+    let cli = f.dir.join("codex.js");
+    fs::write(
+        &cli,
+        "console.log(JSON.stringify({op:'ready'})); setInterval(()=>{},1000);",
+    )
+    .unwrap();
+    let process = spawn_interactive(f, "node", &[cli.to_str().unwrap(), "resume", session], &[]);
+    wait(|| f.frames_for(process, "ready").next().is_some());
+}
+
 pub fn ui_frames(f: &Fixture) -> Vec<Value> {
     fs::read_to_string(f.home.join("ui-frames"))
         .unwrap_or_default()

@@ -202,19 +202,29 @@ fn signal_reads_and_acknowledgments_isolate_origin_and_accept_principal_aliases(
 #[test]
 fn replay_ack_only_updates_the_persisted_listener_and_origin() -> Result<(), String> {
     let f = Fixture::new()?;
-    for (seq, id) in ["current", "other-origin", "other-listener"]
-        .into_iter()
-        .enumerate()
+    for (seq, id) in [
+        "current",
+        "other-origin",
+        "other-listener",
+        "other-sequence",
+    ]
+    .into_iter()
+    .enumerate()
     {
-        f.seed(id, seq)?;
+        f.seed(id, seq + 1)?;
     }
     f.state.db.execute("UPDATE local_signals SET hub_url='https://other.example.com' WHERE signal_id='other-origin'; UPDATE local_signals SET listener_id='c_2' WHERE signal_id='other-listener'", &[])?;
-    for id in ["current", "other-origin", "other-listener"] {
+    for (id, seq) in [
+        ("current", 1),
+        ("other-origin", 2),
+        ("other-listener", 3),
+        ("other-sequence", 5),
+    ] {
         assert!(!f.state.admit(
             "local",
             &f.listener()?,
             &signal(id, "none#alice", 1),
-            1,
+            seq,
             "2026-01-01T00:00:00Z",
             now_ms() + 60_000,
             &json!(123)
@@ -317,6 +327,42 @@ fn activity_acknowledgment_preserves_agent_inbox_and_wake_retries() -> Result<()
 }
 
 #[test]
+fn activity_acknowledgment_deduplicates_within_each_current_authority() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
+    f.seed("shared", 1)?;
+    f.seed("foreign", 2)?;
+    f.state.db.execute("UPDATE local_signals SET principal_id='none#bob' WHERE signal_id='foreign';
+        INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url)
+        VALUES('work','c_1','none#bob','bob','host','host','human','s','','Target','','workspace','ACTIVE','https://hub.example.com');
+        INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id)
+        SELECT 'work',signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,'https://hub.example.com','none#bob' FROM local_signals WHERE signal_id='shared';", &[])?;
+    for _ in 0..2 {
+        f.state.acknowledge_activity(
+            &json!({"signal_ids":["local:shared","local:shared","work:shared","local:foreign"]}),
+            "all",
+            "host",
+            false,
+        )?;
+    }
+    assert_eq!(
+        f.state.db.query(
+            "SELECT hub,signal_id,hub_url,principal_id FROM pending_hub_acks ORDER BY hub",
+            &[]
+        )?,
+        [
+            json!({"hub":"local","signal_id":"shared","hub_url":"local://","principal_id":"none#alice"}),
+            json!({"hub":"work","signal_id":"shared","hub_url":"https://hub.example.com","principal_id":"none#bob"}),
+        ]
+    );
+    assert!(f.state.db.query(
+        "SELECT acknowledged_at_ms FROM local_signals WHERE signal_id='foreign'",
+        &[]
+    )?[0]["acknowledged_at_ms"]
+        .is_null());
+    Ok(())
+}
+
+#[test]
 fn malformed_activity_selectors_cannot_clear_or_ack_the_unfiltered_history() -> Result<(), String> {
     let f = Fixture::with_harness("human")?;
     f.seed("signal", 1)?;
@@ -390,12 +436,15 @@ fn bulk_clear_rejects_older_rows_that_enter_the_confirmed_search() -> Result<(),
 
 #[test]
 fn hub_clock_remaining_lifetime_survives_client_skew_at_admission() -> Result<(), String> {
+    let age_ns = 1_800_000_000_000;
+    assert_eq!(LocalState::signal_deadline(1, 2, 3, 0), i64::MAX as u64);
+    assert_eq!(LocalState::signal_deadline(1, 2, 3, 1_000_001), 4);
     for skew in [-1_860_000i64, 1_860_000] {
         let f = Fixture::new()?;
         let local_now = now_ms();
         let hub_now = (local_now as i64 + skew) as u64;
         let created = hub_now - 60_000;
-        let expires = LocalState::signal_deadline(created, hub_now, local_now);
+        let expires = LocalState::signal_deadline(created, hub_now, local_now, age_ns);
         assert_eq!(expires, local_now + 1_740_000);
         let signal = signal("skewed", "none#bob", 1);
         f.state.admit(
@@ -412,7 +461,7 @@ fn hub_clock_remaining_lifetime_survives_client_skew_at_admission() -> Result<()
         assert_eq!(rows[0]["signal_id"], "skewed");
         assert!(rows[0]["batch_expires_at_ms"].as_u64().unwrap() > local_now);
         assert_eq!(
-            LocalState::signal_deadline(hub_now - 1_800_001, hub_now, local_now),
+            LocalState::signal_deadline(hub_now - 1_800_001, hub_now, local_now, age_ns),
             local_now
         );
     }
@@ -565,6 +614,58 @@ fn listener_lifecycle_upgrade_backfills_versions_four_five_and_six_without_losin
     }
     Ok(())
 }
+#[test]
+fn v024_v7_reopens_and_repairs_additively_without_rebinding_legacy_data() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
+    // v0.24.0 already had lifecycle columns at version 7. Its listener
+    // principal was NOT NULL, but listener URLs and both signal fields were nullable.
+    f.add_listener("c_2", "agent")?;
+    f.seed("current", 1)?;
+    f.seed("missing-url", 2)?;
+    f.seed("missing-principal", 3)?;
+    f.state.db.execute("UPDATE local_listeners SET hub_url=NULL WHERE listener_id='c_2';
+        UPDATE local_signals SET hub_url=NULL,queue_written=1,batch_id='legacy' WHERE signal_id='missing-url';
+        UPDATE local_signals SET principal_id=NULL,acknowledged_at_ms=123 WHERE signal_id='missing-principal';
+        INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms) VALUES('local','c_1','missing-principal','host:human',123);", &[])?;
+    let token_path = f.dir.join("oidc-token-work.json");
+    let token = br#"{"issuer":"https://id.example.com","client_id":"cito","id_token":"fixture","refresh_token":"fixture-refresh","expires_at":2000000000}"#;
+    std::fs::write(&token_path, token).map_err(|e| e.to_string())?;
+    let listeners = || {
+        f.state
+            .db
+            .query("SELECT * FROM local_listeners ORDER BY listener_id", &[])
+    };
+    let signals = || f.rows();
+    let pending = || f.state.db.query("SELECT * FROM pending_hub_acks", &[]);
+    let before = (listeners()?, signals()?, pending()?);
+    let instance = f.state.instance_id.clone();
+    for partial in [false, true] {
+        if partial {
+            // Simulate an incomplete version-7 layout retaining all release data.
+            f.state.db.execute(
+                "ALTER TABLE local_listeners DROP COLUMN listen_mode;
+                ALTER TABLE local_signals DROP COLUMN delivered_at_ms;
+                DROP INDEX signals_activity_page; DROP INDEX pending_hub_acks_binding;",
+                &[],
+            )?;
+        }
+        let reopened = LocalState::open(&f.dir)?;
+        assert_eq!(reopened.instance_id, instance);
+        assert_eq!(
+            reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
+            7
+        );
+        assert_eq!((listeners()?, signals()?, pending()?), before);
+        assert_eq!(reopened.db.query("SELECT 1 FROM sqlite_master WHERE name IN ('signals_activity_page','pending_hub_acks_binding')", &[])?.len(), 2);
+        assert_eq!(
+            std::fs::read(&token_path).map_err(|e| e.to_string())?,
+            token
+        );
+        assert_eq!(reopened.query_activity("all", "local", "")?.total, 1);
+    }
+    Ok(())
+}
+
 #[test]
 fn inbound_activity_is_credited_once_per_signal_and_dispatch_grace_once_per_delivery(
 ) -> Result<(), String> {

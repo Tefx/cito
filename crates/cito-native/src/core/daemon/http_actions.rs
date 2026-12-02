@@ -17,9 +17,7 @@ use crate::core::{
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
 use crate::plugins::{apply_hub_url_override, now_ms, validate_nats_url};
-use crate::setup::{
-    apply_plugin_setup, ensure_single_plugin_staged, remove_plugin_setup, set_launch_at_login,
-};
+use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged, set_launch_at_login};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -139,6 +137,20 @@ fn rename_hub_token(from: &Path, to: &Path, case_only: bool) -> Result<(), Strin
 
 fn configured_hubs(snapshot: &ConfigSnapshot) -> Result<Map<String, Value>, String> {
     snapshot.normalized().map(|(_, hubs, _)| hubs)
+}
+
+fn check_last_enabled_hub(raw: &Value, replaced: &str) -> Result<(), String> {
+    let (_, hubs, _) = crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+    // Match CLI setup: reject a transition to zero, not a legacy pre-image
+    // that already has no enabled Hub. Count the same implicit Hub as readers.
+    if hubs.get(replaced).is_some_and(hub_enabled)
+        && !hubs
+            .iter()
+            .any(|(name, hub)| name != replaced && hub_enabled(hub))
+    {
+        return Err("INVALID_INPUT: At least one Hub must remain enabled".into());
+    }
+    Ok(())
 }
 
 fn set_profile_enabled(
@@ -1368,6 +1380,9 @@ impl DaemonService {
                     *resolved_hub = Some(name.clone());
                 }
             }
+            if !enabled {
+                check_last_enabled_hub(v, if editing { &original } else { &name })?;
+            }
             if editing && original != name {
                 let token = |hub| self.config.state_dir.join(format!("oidc-token-{hub}.json"));
                 match fs::symlink_metadata(token(&name)) {
@@ -1618,38 +1633,63 @@ impl DaemonService {
         if let Some(before) =
             lifecycle.filter(|_| operation["op"] == "setup_disconnect_all" && result.is_ok())
         {
-            let ready = |s: &DaemonService| -> Result<(), String> {
-                s.check_action(Some(ingress_ui))?;
-                if s.config_snapshot()? != *before
-                    || s.state
-                        .active()?
-                        .iter()
-                        .any(|r| operation["purge_data"] == true || r["harness"] != "human")
-                {
-                    return Err("STALE_GENERATION: Configuration or active bindings changed during disconnect".into());
-                }
-                Ok(())
-            };
             let s = (*guard).borrow_mut();
-            let admission = ready(s);
-            let plugins: Vec<_> = s.plugins.agent_plugins().into_iter().cloned().collect();
+            let plugins = s.plugins.clone();
+            let config = s.config.clone();
+            let target = crate::support::publication_target(&config.config_path)?;
+            let purge = operation["purge_data"] == true;
             drop(guard);
-            let removed = admission.and_then(|()| {
-                plugins
-                    .iter()
-                    .try_for_each(|p| remove_plugin_setup(p).and_then(check_setup_actions))
+            let removal = crate::setup::IntegrationRemoval::preflight(&plugins);
+            guard = owner
+                .lock()
+                .map_err(|_| "Daemon lock poisoned during disconnect")?;
+            let s = (*guard).borrow_mut();
+            before.check_current(&config.config_path)?;
+            s.check_action(Some(ingress_ui))?;
+            if !purge && s.state.active()?.iter().any(|r| r["harness"] != "human") {
+                return Err("STALE_GENERATION: Active bindings changed during disconnect".into());
+            }
+            // Fence enrollment while applying the admitted plan. Never take the service
+            // mutex under the config lock: other writers acquire them in the opposite order.
+            s.purging = true;
+            drop(guard);
+            let removed = crate::plugins::with_config_lock(&target, || {
+                before.check_current(&config.config_path)?;
+                if crate::support::publication_target(&config.config_path)? != target {
+                    return Err(
+                        "STALE_GENERATION: Configuration target changed during disconnect".into(),
+                    );
+                }
+                if purge {
+                    crate::setup::validate_purge_target(&config, &target)?;
+                    set_launch_at_login(false, &config.state_dir, &config.home_dir, &plugins)?;
+                    before.reset_hubs_locked(&config.config_path, &target)?;
+                }
+                Ok(removal.apply())
             });
             guard = owner
                 .lock()
                 .map_err(|_| "Daemon lock poisoned during disconnect")?;
             let s = (*guard).borrow_mut();
-            for p in plugins {
+            s.purging = false;
+            for p in plugins.agent_plugins() {
                 s.invalidate_setup(&p.id);
             }
-            match removed
-                .and_then(|()| ready(s))
-                .and_then(|()| s.begin_disconnect(operation, before))
-            {
+            match removed.and_then(|actions| {
+                if let Ok(value) = &mut result {
+                    for action in actions
+                        .into_iter()
+                        .filter(|a| matches!(a.status.as_str(), "warning" | "conflict"))
+                    {
+                        super::mcp::add_warning(
+                            value,
+                            "warning",
+                            &format!("{}: {}", action.target, action.detail),
+                        );
+                    }
+                }
+                s.begin_disconnect(purge)
+            }) {
                 Err(error) => result = Err(error),
                 Ok(None) => {}
                 Ok(Some(workers)) => {
@@ -1667,7 +1707,14 @@ impl DaemonService {
                     s.session_activity = Some(crate::core::session_activity::SessionActivity::new(
                         &s.config, &s.plugins,
                     ));
-                    let purge = shutdown.and_then(|_| s.finish_purge());
+                    if let (Err(error), Ok(value)) = (shutdown, &mut result) {
+                        super::mcp::add_warning(
+                            value,
+                            "warning",
+                            &format!("Badge cleanup failed: {error}"),
+                        );
+                    }
+                    let purge = s.finish_purge();
                     s.purging = false;
                     if let Err(error) = purge {
                         result = Err(format!("RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {error}"));
@@ -2065,7 +2112,7 @@ impl DaemonService {
                 return Err("INVALID_INPUT: Human session must be default".into());
             }
         }
-        if !recover {
+        if !(recover || op == "setup_disconnect_all" && action["purge_data"] == true) {
             self.reload_slots()?;
         }
         if (op == "cli_human_device" && action["attach"] == false)
@@ -2207,6 +2254,9 @@ impl DaemonService {
                     string(action, "action") != "disconnect"
                 };
                 self.mutate_config(|v| {
+                    if !enabled {
+                        check_last_enabled_hub(v, &hub)?;
+                    }
                     if v["hubs"].is_null() {
                         v["hubs"] = json!({});
                     }
@@ -2239,6 +2289,7 @@ impl DaemonService {
                 }
                 let (mut after_default, mut remaining) = (String::new(), Map::new());
                 self.mutate_config(|v| {
+                    check_last_enabled_hub(v, &hub)?;
                     if let Some(h) = v["hubs"].as_object_mut() {
                         h.remove(&hub);
                     }
@@ -2521,13 +2572,16 @@ impl DaemonService {
             .map(|(name, _)| name.clone())
             .collect();
         hubs.extend(self.slots.keys().cloned());
-        hubs.extend(
-            self.state
-                .db
-                .query("SELECT DISTINCT hub FROM local_listeners", &[])?
-                .iter()
-                .map(|r| string(r, "hub").to_owned()),
-        );
+        match self
+            .state
+            .db
+            .query("SELECT DISTINCT hub FROM local_listeners", &[])
+        {
+            Ok(rows) => hubs.extend(rows.iter().map(|r| string(r, "hub").to_owned())),
+            // Retiring remote registrations is best effort only for an explicit data purge.
+            Err(_) if action["op"] == "setup_disconnect_all" && action["purge_data"] == true => {}
+            Err(error) => return Err(error),
+        }
         let mut hubs: Vec<_> = hubs.into_iter().collect();
         hubs.sort();
         Ok(hubs)
@@ -2744,20 +2798,37 @@ impl DaemonService {
                 Ok(ToolCall::Ready(json!({"ok":true,"committed":true})))
             }
             "setup_disconnect_all" => {
-                for row in self
-                    .state
-                    .active()?
+                let mut result = json!({"ok":true});
+                let purge = action["purge_data"] == true;
+                let rows = match self.state.active() {
+                    Ok(rows) => rows,
+                    Err(error) if purge => {
+                        super::mcp::add_warning(
+                            &mut result,
+                            "warning",
+                            &format!("Cannot read bindings for detach: {error}"),
+                        );
+                        return Ok(ToolCall::Ready(result));
+                    }
+                    Err(error) => return Err(error),
+                };
+                for row in rows
                     .into_iter()
-                    .filter(|row| action["purge_data"] == true || row["harness"] != "human")
+                    .filter(|row| purge || row["harness"] != "human")
                 {
-                    detaches.retire(
-                        self,
-                        string(&row, "hub"),
-                        string(&row, "listener_id"),
-                        "disconnected",
-                    )?;
+                    let hub = string(&row, "hub");
+                    if let Err(error) =
+                        detaches.retire(self, hub, string(&row, "listener_id"), "disconnected")
+                    {
+                        // A disabled Hub defers detach after committing local retirement.
+                        // Only the data-retaining variant requires a durable local retirement.
+                        if !purge && coded_error(&error).0 != "DETACH_PENDING" {
+                            return Err(error);
+                        }
+                        super::mcp::add_warning(&mut result, "warning", &format!("{hub}: {error}"));
+                    }
                 }
-                Ok(detaches.settle(json!({"ok":true}), true))
+                Ok(detaches.settle(result, false))
             }
             "set_auto_listen" => {
                 if !self.slots.contains_key(&hub) {
@@ -2778,27 +2849,13 @@ impl DaemonService {
 
     fn begin_disconnect(
         &mut self,
-        action: &Value,
-        before: &ConfigSnapshot,
+        purge: bool,
     ) -> Result<Option<Vec<std::thread::JoinHandle<()>>>, String> {
         self.caller_cache
             .lock()
             .map_err(|_| "Caller cache lock poisoned")?
             .clear();
-        if action["purge_data"] == true {
-            set_launch_at_login(
-                false,
-                &self.config.state_dir,
-                &self.config.home_dir,
-                &self.plugins,
-            )?;
-            // The explicit purge replaces Hub settings without needing to parse them.
-            // Retain unrelated settings whenever the original object can be decoded.
-            // finish_purge resets all channel processes and their persistent state.
-            let target = crate::support::publication_target(&self.config.config_path)?;
-            crate::plugins::with_config_lock(&target, || {
-                before.reset_hubs_locked(&self.config.config_path, &target)
-            })?;
+        if purge {
             let logins = self
                 .hubs
                 .values_mut()
@@ -2842,13 +2899,20 @@ impl DaemonService {
             hub.observations.clear();
         }
         self.active_settings_hub = None;
-        self.install_host_server(None);
+        self.local.shutdown_before(|| drop(self.host_server.take()));
         self.cancel_logins();
         self.join_recoveries();
-        self.local.reset_data()?;
-        self.state.invalidate_activity_snapshots()?;
-        crate::setup::purge_disconnected_data(&self.config.state_dir, Some(&self.state))?;
+        (|| -> Result<(), String> {
+            self.local.close_database()?;
+            self.state.db.close()?;
+            crate::setup::purge_database_files(&self.config.state_dir)?;
+            let (state, local) = Self::open_databases(&self.config)?;
+            self.state = state;
+            self.local = local;
+            self.record_owner()
+        })()
+        .inspect_err(|_| request_shutdown())?;
         self.clear_disconnected_candidates();
-        Ok(())
+        crate::setup::purge_disconnected_metadata(&self.config.state_dir)
     }
 }

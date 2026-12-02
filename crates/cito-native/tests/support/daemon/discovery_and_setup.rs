@@ -643,6 +643,161 @@ fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
         );
     }
 }
+#[test]
+fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let _lock = serial();
+    for operation in ["--disconnect-all", "--uninstall"] {
+        let f = Fixture::new(json!({"hubs":{"work":{"url":"https://hub.example.com"}}}));
+        let sentinel = f.home.join("retained");
+        fs::write(&sentinel, "outside the profile").unwrap();
+        for name in [
+            "state.sqlite",
+            "state.sqlite-wal",
+            "hub.sqlite",
+            "hub.sqlite-shm",
+        ] {
+            let path = f.state.join(name);
+            fs::write(&path, "not a SQLite database").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        symlink(&sentinel, f.state.join("hub.sqlite-journal")).unwrap();
+        fs::write(f.state.join("oidc-token-work.json"), "cached credentials").unwrap();
+        fs::create_dir(f.state.join("activity")).unwrap();
+        fs::write(f.state.join("activity/history"), "local history").unwrap();
+        let (ok, out, error) =
+            f.command(NATIVE, &["setup", operation, "--purge-data", "--json"], "");
+        assert!(ok, "{operation}: {out} {error}");
+        let receipt: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(receipt["ok"], true);
+        for name in [
+            "state.sqlite",
+            "state.sqlite-wal",
+            "hub.sqlite",
+            "hub.sqlite-shm",
+            "hub.sqlite-journal",
+            "oidc-token-work.json",
+            "activity",
+        ] {
+            assert_eq!(
+                fs::symlink_metadata(f.state.join(name)).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound,
+                "{operation}: {name}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&sentinel).unwrap(),
+            "outside the profile"
+        );
+        assert!(std::net::TcpListener::bind(("127.0.0.1", f.port)).is_ok());
+        if operation == "--disconnect-all" {
+            let config: Value = read_json(&f.config);
+            assert_eq!(receipt["committed"], true);
+            assert_eq!(config["hubs"], json!({}));
+        } else {
+            assert!(!f.config.exists());
+        }
+    }
+}
+
+#[test]
+fn setup_offline_retirement_is_atomic_and_isolates_driver_failures() {
+    let _lock = serial();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
+    let meta = f.provider("delivered");
+    let daemon = f.daemon(&[]);
+    enroll(&f, meta);
+    f.signal(daemon, libc::SIGTERM);
+    wait(|| f.exited(daemon));
+    assert_eq!(f.plugin(PI, json!({"op":"setup_apply"}))["ok"], true);
+    let database = f.db("state.sqlite");
+    database
+        .execute(
+            "CREATE TRIGGER block_retirement BEFORE UPDATE OF status ON local_listeners
+         WHEN NEW.status='UNLISTENED' AND OLD.harness='fixture'
+         BEGIN SELECT RAISE(ABORT, 'retirement blocked'); END",
+            &[],
+        )
+        .unwrap();
+    let args = ["setup", "--disconnect-all", "--json"];
+    let (ok, _, error) = f.command(NATIVE, &args, "");
+    assert!(!ok && error.contains("retirement blocked"), "{error}");
+    assert!(f.rows("SELECT * FROM pending_hub_detaches").is_empty());
+    assert_eq!(
+        f.rows("SELECT status FROM local_listeners WHERE harness='fixture'")[0]["status"],
+        "ACTIVE"
+    );
+    assert_eq!(
+        f.plugin(PI, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
+    database
+        .execute("DROP TRIGGER block_retirement", &[])
+        .unwrap();
+    fs::write(f.state.join("plugins/fixture/driver.py"), r#"
+import json, sys
+op = json.load(sys.stdin)['op']
+message = {'update_badge': 'Badge endpoint unavailable', 'setup_remove': 'Plugin settings unavailable'}.get(op)
+print(json.dumps({'ok': False, 'message': message} if message else {'ok': True}))
+"#).unwrap();
+    let (ok, out, error) = f.command(NATIVE, &args, "");
+    assert!(ok, "{out} {error}");
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(receipt["committed"], true);
+    let warning = receipt["warning"].as_str().unwrap();
+    for expected in [
+        "Hub detach could not be confirmed",
+        "Badge endpoint unavailable",
+        "Plugin settings unavailable",
+    ] {
+        assert!(warning.contains(expected), "{warning}");
+    }
+    assert_eq!(
+        f.rows("SELECT status FROM local_listeners WHERE harness='fixture'")[0]["status"],
+        "UNLISTENED"
+    );
+    assert_eq!(
+        f.rows("SELECT hub_url FROM pending_hub_detaches")[0]["hub_url"],
+        "local://"
+    );
+    assert_eq!(
+        f.rows("SELECT status FROM local_listeners WHERE harness='human'")[0]["status"],
+        "ACTIVE"
+    );
+    assert_eq!(
+        f.plugin(PI, json!({"op":"setup_inspect"}))["configured"],
+        false
+    );
+}
+
+#[test]
+fn setup_print_invite_requires_running_shared_hub() {
+    let _lock = serial();
+    let blocked = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = blocked.local_addr().unwrap().port();
+    let f = Fixture::new(json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":port}}));
+    f.daemon(&[]);
+    let args = ["setup", "--print-invite", "--json"];
+    let host = || f.snapshot()["settings"]["host_hub"].clone();
+    assert_eq!(host()["enabled"], true);
+    assert_eq!(host()["running"], false);
+    let (ok, out, error) = f.command(NATIVE, &args, "");
+    assert!(!ok && out.is_empty(), "{out} {error}");
+    assert!(error.contains("Shared Hub is not running"), "{error}");
+    drop(blocked);
+    f.action_ok(json!({"op":"set_host_hub"}));
+    assert_eq!(host()["running"], true);
+    assert_eq!(http(port, "/health", None).0, 200);
+    let (ok, out, error) = f.command(NATIVE, &args, "");
+    assert!(ok, "{out} {error}");
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(receipt["invite_command"], host()["invite_command"]);
+    assert!(receipt["invite_command"]
+        .as_str()
+        .unwrap()
+        .contains(&format!(":{port}")));
+}
+
 // Health is available before initial setup inspections finish. Establish the
 // settled projection before measuring cache reuse or changing the provider.
 fn assert_initial_fixture_setup(f: &Fixture, configured: bool) {
@@ -929,6 +1084,78 @@ print(json.dumps(reply))
         assert_eq!(receipt.0, 200, "{}", receipt.1);
         assert_eq!(receipt.1["committed"], true);
     });
+}
+
+#[test]
+fn disconnect_checks_config_after_plugin_preflight_before_removing_files() {
+    let _lock = serial();
+    let f = Fixture::new(json!({"hubs":{"work":{"url":"http://127.0.0.1:1","enabled":false}}}));
+    f.provider("delivered");
+    let dir = f.state.join("plugins/fixture");
+    fs::write(
+        dir.join("driver.py"),
+        r#"import json, pathlib, sys, time
+root = pathlib.Path(__file__).parent
+req = json.loads(sys.stdin.readline())
+if req['op'] == 'setup_remove':
+    if req['dry_run']:
+        (root/'preflight').touch()
+        deadline = time.monotonic() + 4
+        while not (root/'release').exists() and time.monotonic() < deadline: time.sleep(.005)
+    else: (root/'integration').unlink()
+print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], actions=[], sessions=[])))
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("integration"), b"configured").unwrap();
+    f.daemon(&[]);
+    for purge in [false, true] {
+        let port = f.port;
+        std::thread::scope(|threads| {
+            let disconnect = threads.spawn(move || {
+                http(
+                    port,
+                    "/control",
+                    Some(&json!({"op":"setup_disconnect_all","purge_data":purge})),
+                )
+            });
+            wait(|| dir.join("preflight").exists());
+            let update = f.action(json!({"op":"setup_toggle_hub","hub":"work","enabled":!purge}));
+            fs::write(dir.join("release"), "").unwrap();
+            assert_eq!(update.0, 200, "{update:?}");
+            let (status, body) = disconnect.join().unwrap();
+            assert_eq!(status, 400, "{body}");
+            assert!(body.to_string().contains("STALE_GENERATION"), "{body}");
+        });
+        assert_eq!(fs::read(dir.join("integration")).unwrap(), b"configured");
+        assert_eq!(read_json(&f.config)["hubs"]["work"]["enabled"], !purge);
+        for name in ["preflight", "release"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn incomplete_activity_purge_keeps_same_owner_on_fresh_databases() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let daemon = f.daemon(&[]);
+    let instance = f.rows("SELECT id FROM local_instance");
+    // A regular file cannot be removed with remove_dir_all, regardless of test UID.
+    fs::write(f.state.join("activity"), "not a directory").unwrap();
+    let (status, receipt) = f.action(json!({"op":"setup_disconnect_all","purge_data":true}));
+    assert_eq!(status, 400, "{receipt}");
+    assert!(
+        receipt.to_string().contains("RESET_INCOMPLETE"),
+        "{receipt}"
+    );
+    assert_ne!(f.rows("SELECT id FROM local_instance"), instance);
+    assert_eq!(
+        f.rows("SELECT pid FROM daemon_owner")[0]["pid"],
+        f.pid(daemon)
+    );
+    fs::remove_file(f.state.join("activity")).unwrap();
+    assert_eq!(f.snapshot()["hubs"][0]["status"], "connected");
 }
 
 #[test]
@@ -1952,14 +2179,8 @@ fn lifecycle_setup_repairs_shims_disconnects_listeners_and_keeps_daemon_ui_alive
     assert_eq!(config["default_hub"], "local");
     assert!(config.get("defaultHub").is_none());
     assert_eq!(config["hubs"], json!({}));
-    assert!(f
-        .db("hub.sqlite")
-        .query(
-            "SELECT * FROM hub_plugin_services WHERE plugin_id='channel'",
-            &[]
-        )
-        .unwrap()
-        .is_empty());
+    // Opening the fresh Hub seeds an empty service for installed plugins, not old credentials.
+    assert_eq!(service_config(), json!({}));
     assert!(f.rows("SELECT * FROM local_signals").is_empty());
     assert!(f
         .rows("SELECT * FROM local_listeners WHERE harness!='human'")

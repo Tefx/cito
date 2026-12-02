@@ -1244,6 +1244,7 @@ fn cached_fingerprint_does_not_authorize_an_unrelated_process_command() {
         }
         let mut request = json!({"op":"resolve_caller","endpoint_pid":f.pid(p),"cwd":"/repo","require_open":true});
         if id == "codex" {
+            start_live_codex(&f, "session-a");
             request["_stdio"] = json!({"endpoint_pid":request["endpoint_pid"]});
             request.as_object_mut().unwrap().remove("endpoint_pid");
             request["meta"] = json!({"threadId":"session-a"});
@@ -1889,15 +1890,26 @@ fn setup_rejects_padded_inline_issuer_and_exits_on_remove_conflicts() {
     .unwrap();
     fs::create_dir_all(f.state.join("pi")).unwrap();
     fs::write(f.state.join("pi/sentinel"), "retained").unwrap();
-    for args in [
-        vec!["setup", "--disable", "sample", "--dry-run", "--json"],
-        vec!["setup", "--uninstall", "--json"],
-    ] {
-        let (ok, out, err) = f.command(NATIVE, &args, "");
-        assert!(!ok && err.contains("Settings changed"), "{out} {err}");
-        assert!(f.state.join("pi/sentinel").exists());
-        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["ok"], false);
-    }
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--disable", "sample", "--dry-run", "--json"],
+        "",
+    );
+    assert!(!ok && err.contains("Settings changed"), "{out} {err}");
+    assert!(f.state.join("pi/sentinel").exists());
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["ok"], false);
+    let (ok, out, err) = f.command(NATIVE, &["setup", "--uninstall", "--json"], "");
+    assert!(ok, "{out} {err}");
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(receipt["ok"], true);
+    assert!(receipt["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["target"] == "sample"
+            && a["status"] == "warning"
+            && a["detail"].as_str().unwrap().contains("Settings changed")));
+    assert!(!f.state.join("pi/sentinel").exists());
     let (ok, _, err) = f.command(NATIVE, &["SQLITE_ERROR: no such table: private_name"], "");
     assert!(
         !ok && err.contains("database is unavailable") && !err.contains("private_name"),
@@ -2321,28 +2333,27 @@ fn offline_disconnect_removes_integrations_and_only_purge_resets_damaged_profile
             );
             assert_eq!(fs::read(f.state.join("keep")).unwrap(), b"unrelated");
             assert_eq!(f.state.join("oidc-token-work.json").exists(), !purge);
-            if unreadable {
+            if purge {
+                for name in ["state.sqlite", "hub.sqlite"] {
+                    for suffix in ["", "-wal", "-shm"] {
+                        assert!(!f.state.join(format!("{name}{suffix}")).exists());
+                    }
+                }
+            } else if unreadable {
                 assert!(f
                     .rows(
                         "SELECT 1 FROM local_listeners WHERE harness!='human' AND status='ACTIVE'"
                     )
                     .is_empty());
-                assert_eq!(
-                    f.rows("SELECT 1 FROM local_listeners WHERE harness='human'")
-                        .is_empty(),
-                    purge
-                );
-                assert_eq!(
-                    f.rows("SELECT 1 FROM pending_hub_detaches").is_empty(),
-                    purge
-                );
-                assert_eq!(
-                    f.db("hub.sqlite")
-                        .query("SELECT 1 FROM hub_kv", &[])
-                        .unwrap()
-                        .is_empty(),
-                    purge
-                );
+                assert!(!f
+                    .rows("SELECT 1 FROM local_listeners WHERE harness='human'")
+                    .is_empty());
+                assert!(!f.rows("SELECT 1 FROM pending_hub_detaches").is_empty());
+                assert!(!f
+                    .db("hub.sqlite")
+                    .query("SELECT 1 FROM hub_kv", &[])
+                    .unwrap()
+                    .is_empty());
             }
             if purge {
                 assert_eq!(
@@ -3313,6 +3324,7 @@ fn cached_pid_identity_requires_same_live_invocation_and_plugin_process_command(
         }
         let mut request = json!({"op":"resolve_caller","endpoint_pid":endpoint,"cwd":"/repo","require_open":true});
         if id == "codex" {
+            start_live_codex(&f, "session-a");
             request["_stdio"] = json!({"endpoint_pid":request["endpoint_pid"]});
             request.as_object_mut().unwrap().remove("endpoint_pid");
             request["meta"] = json!({"threadId":"session-a"});

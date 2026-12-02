@@ -589,8 +589,14 @@ fn setup_config<'a>(
     for (hub, reply) in endpoints.iter().zip(replies) {
         match reply {
             Ok(config) if hub.is_live() => return Ok((Some(hub), config)),
-            Err(error) if hub.desktop.is_some() && hub.is_live() => {
-                desktop_error.get_or_insert(error);
+            // A Desktop registration was admitted for this operation. A failed
+            // or superseded reply cannot authorize an offline write mid-request.
+            reply if hub.desktop.is_some() => {
+                desktop_error.get_or_insert_with(|| {
+                    reply.err().unwrap_or_else(|| {
+                        "Antigravity desktop endpoint changed during setup".into()
+                    })
+                });
             }
             _ => {}
         }
@@ -1071,30 +1077,37 @@ fn list_conversations(
 ) -> std::result::Result<Vec<Value>, &'static str> {
     let mut rows = Vec::new();
     let mut request = json!({"pageSize":100,"includeArchived":false});
-    for _ in 0..MAX_LIST_PAGES {
-        let mut reply = hub
-            .unary(
-                CONVERSATIONS,
-                "ListConversations",
-                request.clone(),
-                deadline,
-            )
-            .map_err(|_| "Antigravity conversation listing is unavailable")?;
+    for index in 0..MAX_LIST_PAGES {
+        let mut reply = match hub.unary(
+            CONVERSATIONS,
+            "ListConversations",
+            request.clone(),
+            deadline,
+        ) {
+            Ok(reply) => reply,
+            Err(_) if !require_complete && index > 0 => return Ok(rows),
+            Err(_) => return Err("Antigravity conversation listing is unavailable"),
+        };
         let Value::Array(mut page) = reply["conversations"].take() else {
+            if !require_complete && index > 0 {
+                return Ok(rows);
+            }
             return Err("Antigravity conversation listing is invalid");
         };
         rows.append(&mut page);
-        if !require_complete {
-            return Ok(rows);
-        }
         match reply["nextPageToken"].take() {
             Value::Null => return Ok(rows),
             Value::String(token) if token.is_empty() => return Ok(rows),
             Value::String(token) => request["pageToken"] = json!(token),
+            _ if !require_complete => return Ok(rows),
             _ => return Err("Antigravity conversation listing is invalid"),
         }
     }
-    Err("Antigravity conversation listing is incomplete")
+    if require_complete {
+        Err("Antigravity conversation listing is incomplete")
+    } else {
+        Ok(rows)
+    }
 }
 
 fn discover(
@@ -1470,7 +1483,7 @@ fn session_id(req: &Value) -> Result<String> {
 
 fn delivered(confirmed: bool) -> Value {
     if confirmed {
-        json!({"ok":true,"outcome":"delivered","queue_written":true,"queue_confirmed":true})
+        json!({"ok":true,"outcome":"delivered","delivered":true,"queue_written":true,"queue_confirmed":true})
     } else {
         json!({"ok":true,"outcome":"delivered_unconfirmed","queue_written":true,"queue_confirmed":false,"insertion_unknown":true})
     }
@@ -1563,9 +1576,15 @@ fn wake(req: &Value) -> Result<Value> {
                 }
                 ledger.write(&path)
             };
-            // A failed checkpoint cannot revoke the accepted POST. Its durable
-            // in-flight record still prevents replay.
-            Ok(delivered(settle().is_ok()))
+            // HTTP acceptance is authoritative even if the local checkpoint
+            // fails. The in-flight reservation still fences local replay.
+            let mut response = delivered(true);
+            if let Err(reason) = settle() {
+                response["warning"] = json!(format!(
+                    "Antigravity accepted the wake, but the local receipt could not be saved: {reason}"
+                ));
+            }
+            Ok(response)
         }
         Err(RpcFailure::Uncertain) => Ok(delivered(false)),
         Err(RpcFailure::Rejected | RpcFailure::NotFound) => {
@@ -1807,6 +1826,26 @@ mod tests {
             MAX_WAKE_RECEIPTS
         );
         assert_eq!(stored["batch_order"][MAX_WAKE_RECEIPTS - 1], "new");
+    }
+
+    #[test]
+    fn confirmed_wake_checkpoint_survives_an_unreadable_local_receipt() {
+        let scratch = Scratch::new();
+        let mut req = json!({"op":"wake","state_dir":scratch.0,"session_id":"session",
+            "batch_id":"batch","queue_written":true,"queue_confirmed":true});
+        let path = activity_ledger_path(&req, ID, "session");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "not a ledger").unwrap();
+
+        let reply = handle(&req).unwrap();
+        assert_eq!(reply["delivered"], true);
+        assert_eq!(reply["outcome"], "delivered");
+        assert_eq!(reply["queue_confirmed"], true);
+        assert!(reply["insertion_unknown"].is_null());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "not a ledger");
+
+        req["queue_confirmed"] = json!(false);
+        assert!(handle(&req).is_err());
     }
 
     #[test]

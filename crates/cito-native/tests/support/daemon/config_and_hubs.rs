@@ -81,6 +81,110 @@ print(json.dumps({'port':s.server_address[1]}),flush=True);s.serve_forever()
 }
 
 #[test]
+fn cli_inbox_ack_keeps_raw_ids_on_the_explicit_hub() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, hub_port) = host.hub();
+    let hub = "w".repeat(32);
+    let f = Fixture::new(json!({"default_hub":hub,"hubs":{
+        (&hub):{"url":format!("http://127.0.0.1:{hub_port}")},
+        "local":{"url":"local://","enabled":false}
+    }}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let target = enroll(&f, meta);
+    let node = target["canonical_listener_id"].as_str().unwrap();
+    let suffix = format!("part:{}", "a".repeat(90));
+    let raw = format!("{hub}:{suffix}");
+    assert_eq!(raw.len(), 128);
+    for id in [&raw, &suffix] {
+        let data = json!({"signal_id":id,"to":node,"message":"Review",
+            "target_generation":target["binding_generation"],
+            "from":{"principal_id":"none#bob","user":"bob","harness":"human","host_name":"Desk"}});
+        let result = rpc(
+            hub_port,
+            "js_publish",
+            json!({"subject":format!("cito.signal.{node}"),
+            "data_b64":B64.encode(data.to_string())}),
+        );
+        assert!(result["seq"].is_number(), "{result}");
+    }
+    let unread = || f.rows("SELECT signal_id FROM local_signals WHERE acknowledged_at_ms IS NULL");
+    wait(|| unread().len() == 2);
+    let run = |flags: &[&str]| {
+        let mut args = vec![
+            "inbox",
+            "--harness",
+            "fixture",
+            "--session",
+            "session-1",
+            "--json",
+        ];
+        args.extend_from_slice(flags);
+        f.command(NATIVE, &args, "")
+    };
+    for flags in [
+        &["--peek", "--ack", raw.as_str()][..],
+        &["--ack-all", "--no-ack"][..],
+    ] {
+        let (ok, out, err) = run(flags);
+        assert!(
+            !ok && out.is_empty() && err.starts_with("INVALID_INPUT:"),
+            "{out} {err}"
+        );
+        assert_eq!(unread().len(), 2);
+    }
+    let (ok, out, err) = run(&["--ack", &raw, "--hub", &hub]);
+    assert!(ok && err.is_empty(), "{out} {err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["acknowledged_count"],
+        1
+    );
+    assert_eq!(unread(), [json!({"signal_id":suffix})]);
+
+    let (ok, out, err) = run(&["--ack", &format!("{hub}:{suffix}")]);
+    assert!(ok && err.is_empty(), "{out} {err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["acknowledged_count"],
+        1
+    );
+    assert!(unread().is_empty());
+}
+
+#[test]
+fn cli_prints_a_committed_warning_once_on_stderr() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    f.db("state.sqlite")
+        .execute("CREATE TRIGGER reject_title BEFORE INSERT ON session_custom_titles BEGIN SELECT RAISE(ABORT,'title maintenance unavailable'); END", &[])
+        .unwrap();
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &[
+            "listen",
+            "--harness",
+            "fixture",
+            "--session",
+            "session-1",
+            "--title",
+            "Review",
+        ],
+        "",
+    );
+    assert!(ok && out.starts_with("Listening as "), "{out} {err}");
+    assert_eq!(
+        err.trim_end(),
+        "Warning: Listening committed; session title maintenance is incomplete"
+    );
+    assert_eq!(
+        f.rows("SELECT title FROM local_listeners WHERE harness='fixture' AND status='ACTIVE'"),
+        [json!({"title":"Review"})]
+    );
+}
+
+#[test]
 fn config_lock_symlink_to_live_daemon_owner_is_rejected() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -384,6 +488,143 @@ fn gui_purge_removes_credentials_idempotency_hub_history_and_personal_profile_da
     assert_eq!(fresh["hubs"][0]["human_about"], "Human");
     assert_eq!(fresh["hubs"][0]["human_control_revision"], 1);
 }
+#[test]
+fn live_purge_replaces_corrupt_sqlite_and_closes_shared_hub() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.provider("delivered");
+    fs::write(f.home.join(".claude.json"), "{broken").unwrap();
+    let daemon = f.daemon(&[]);
+    let port = port();
+    f.action_ok(json!({"op":"set_host_hub","enabled":true,"port":port,"bind":"127.0.0.1","auth_mode":"none"}));
+    assert_eq!(http(port, "/health", None).0, 200);
+    let old_instance = f.rows("SELECT id FROM local_instance");
+    for (name, table) in [
+        ("state.sqlite", "local_listeners"),
+        ("hub.sqlite", "hub_kv"),
+    ] {
+        // Missing tables break operations on cached handles. Damaged file headers
+        // independently prevent recovery by simply reopening those same databases.
+        use std::os::unix::fs::FileExt;
+        let db = f.db(name);
+        db.execute(
+            &format!("DROP TABLE {table}; PRAGMA wal_checkpoint(TRUNCATE)"),
+            &[],
+        )
+        .unwrap();
+        drop(db);
+        let path = f.state.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all_at(b"broken SQLite DB", 0)
+            .unwrap();
+        assert!(cito_native::database::Database::open(&path).is_err());
+    }
+    fs::write(f.state.join("oidc-token-work.json"), "remove").unwrap();
+    let receipt = f.action_ok(json!({"op":"setup_disconnect_all","purge_data":true}));
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    assert!(
+        receipt["warning"]
+            .as_str()
+            .is_some_and(|s| s.contains("detach")),
+        "{receipt}"
+    );
+    assert!(!f.state.join("oidc-token-work.json").exists());
+    assert!(
+        receipt["warning"].as_str().unwrap().contains("claude"),
+        "{receipt}"
+    );
+    assert!(f.state.join("plugins/fixture/disconnected").is_file());
+    assert_eq!(fs::read(f.home.join(".claude.json")).unwrap(), b"{broken");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert_ne!(f.rows("SELECT id FROM local_instance"), old_instance);
+    assert_eq!(
+        f.rows("SELECT pid FROM daemon_owner")[0]["pid"],
+        f.pid(daemon)
+    );
+    assert_eq!(f.snapshot()["hubs"][0]["status"], "connected");
+}
+
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[ignore = "requires the v0.24.0 release tag in the local git history"]
+fn release_v024_persisted_history_survives_daemon_upgrade() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered");
+    use std::os::unix::fs::PermissionsExt;
+    let release = f.dir.join("cito-v024");
+    let artifact = f
+        .command_builder(
+            "git",
+            &[
+                "-C",
+                root().to_str().unwrap(),
+                "show",
+                "v0.24.0:bin/cito-native-darwin-arm64",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        artifact.status.success(),
+        "Missing v0.24.0 release artifact"
+    );
+    fs::write(&release, artifact.stdout).unwrap();
+    fs::set_permissions(&release, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        f.command(
+            "codesign",
+            &["--verify", "--strict", release.to_str().unwrap()],
+            ""
+        )
+        .0
+    );
+    let producer = f.spawn(release.to_str().unwrap(), &["daemon"], &[]);
+    wait(|| !f.exited(producer) && std::net::TcpStream::connect(("127.0.0.1", f.port)).is_ok());
+    assert_eq!(http(f.port, "/health", None).1["version"], "0.24.0");
+    enroll(&f, meta.clone());
+    let target = enroll(&f, human());
+    f.tool(
+        "cito_send",
+        json!({"to":target["listener_id"],"message":"Release history"}),
+        meta,
+    );
+    wait(|| {
+        !f.rows("SELECT * FROM local_signals WHERE message='Release history'")
+            .is_empty()
+    });
+    f.stop(producer);
+    let snapshot = || {
+        (f.rows("SELECT id FROM local_instance"),f.rows("SELECT hub,listener_id,principal_id,hub_url FROM local_listeners ORDER BY listener_id"), f.rows("SELECT hub,signal_id,seq,binding_generation,hub_url,principal_id,message FROM local_signals ORDER BY seq"))
+    };
+    let db = f.db("state.sqlite");
+    assert_eq!(
+        db.query("PRAGMA user_version", &[]).unwrap()[0]["user_version"],
+        7
+    );
+    // Partial v7 layouts and NULL origin history must not be promoted to a current binding.
+    db.execute(
+        "UPDATE local_signals SET hub_url=NULL; DROP INDEX signals_activity_page",
+        &[],
+    )
+    .unwrap();
+    drop(db);
+    let token = f.state.join("oidc-token-archive.json");
+    fs::write(&token, b"{\"refresh_token\":\"example\"}").unwrap();
+    let before = snapshot();
+    f.daemon(&[]);
+    assert_eq!(snapshot(), before);
+    assert_eq!(fs::read(token).unwrap(), b"{\"refresh_token\":\"example\"}");
+    assert_eq!(
+        f.rows("SELECT name FROM sqlite_schema WHERE name='signals_activity_page'")
+            .len(),
+        1
+    );
+}
+
 #[test]
 fn u8_token_auth_generates_and_persists_token_while_sharing_is_off() {
     let _lock = serial();

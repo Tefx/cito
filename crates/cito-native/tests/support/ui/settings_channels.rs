@@ -94,7 +94,8 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
     );
     assert_eq!(f.frames_for(p, "open_settings").count(), count);
     f.send(p, json!({"op":"test_settings_key","key":"command-2"}));
-    inspect(&f, p);
+    // Inspect is returned on stderr; observe the retry on its own stdout stream.
+    wait(|| f.frames_for(p, "open_settings").count() > count);
     assert_eq!(f.frames_for(p, "open_settings").count(), count + 1);
 
     f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));

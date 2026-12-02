@@ -135,7 +135,7 @@ impl PendingMultipart {
 #[derive(Default)]
 struct RenderJournal {
     evicted: Vec<([u8; 32], u64)>,
-    // Once exact provenance is lost, a missing fingerprint with a Hub prefix is unsafe to resume.
+    // Once exact provenance is lost, a retry with a missing fingerprint is unsafe to resume.
     overflow: bool,
     entries: Vec<PendingMultipart>,
 }
@@ -1746,6 +1746,7 @@ fn delivery_with_emit(
         .flatten()
         .filter_map(id)
         .collect();
+    let attempt_spent = req["attempt_spent"].as_bool() == Some(true);
     let bot_id = bot_identity(config);
     let chat_opt = str_at(&req["config"], "chatId").map(str::to_owned);
     let mut pending = None;
@@ -1794,7 +1795,7 @@ fn delivery_with_emit(
                 return Ok(Some(index));
             }
             if journal.evicted.iter().any(|(fp, _)| *fp == fingerprint)
-                || (journal.overflow && !ids.is_empty())
+                || (journal.overflow && (attempt_spent || !ids.is_empty()))
             {
                 return Err(unknown(
                     "Telegram multipart checkpoint was evicted from completed history",
@@ -1802,22 +1803,16 @@ fn delivery_with_emit(
             }
             Ok(None)
         };
-        let rendered = if !ids.is_empty() {
-            if let Some(state) = state {
-                let fingerprint = fingerprint();
-                let matched = with_pending_multipart(state, lock_deadline(), |journal| {
-                    Ok((reconcile(journal, fingerprint, &mut ids), false))
-                })??;
-                if matched.is_some() {
-                    pending = Some((state, fingerprint));
-                }
-                matched.is_some()
-            } else {
-                false
+        if let Some(state) = state.filter(|_| attempt_spent || !ids.is_empty()) {
+            let fingerprint = fingerprint();
+            let matched = with_pending_multipart(state, lock_deadline(), |journal| {
+                Ok((reconcile(journal, fingerprint, &mut ids), false))
+            })??;
+            if matched.is_some() && !ids.is_empty() {
+                pending = Some((state, fingerprint));
             }
-        } else {
-            true
-        };
+        }
+        let rendered = ids.is_empty() || pending.is_some();
         let (rendered_text, rendered_entities) = if rendered {
             render_message(&from, message)
         } else {
@@ -1854,8 +1849,11 @@ fn delivery_with_emit(
                         Ok(None) => {}
                     }
                     let now = now_ms();
-                    let expired =
-                        |e: &PendingMultipart| now.saturating_sub(e.updated_ms) > MULTIPART_TTL_MS;
+                    let expired = |e: &PendingMultipart| {
+                        // An unresolved send is not settled by the passage of time.
+                        e.sending_chunk.is_none()
+                            && now.saturating_sub(e.updated_ms) > MULTIPART_TTL_MS
+                    };
                     // Count the rows that will survive pruning without mutating on rejection.
                     let active = journal
                         .entries
@@ -1983,7 +1981,6 @@ fn delivery_with_emit(
         // Also completes an active checkpoint when the Hub already has all IDs.
         if let Err(err) = checkpoint(&ids, true, None) {
             // Leave the pre-send marker intact even if the terminal error is emitted.
-            pending = None;
             return Err(ApiFailure {
                 message: format!("Telegram multipart completion checkpoint failed: {err}"),
                 status: None,
@@ -2005,34 +2002,23 @@ fn delivery_with_emit(
         ),
     };
     let frame = json!({"op":"delivered","delivery_id":req["delivery_id"],"ok":ok,"retryable":retryable,"effect_unknown":effect_unknown,"external_msg_id":ids.last(),"external_msg_ids":ids,"error":error,"retry_after":retry_after});
-    let retire = || {
+    if !ok && !effect_unknown && ids.is_empty() {
         if let Some((state, fingerprint)) = pending {
             if let Err(error) = with_pending_multipart(state, lock_deadline(), |journal| {
                 let entries = &mut journal.entries;
                 let before = entries.len();
-                entries.retain(|entry| {
-                    !(entry.matches(fingerprint, &ids)
-                        && (!ids.is_empty() || entry.sent_ids.is_empty()))
-                });
+                entries.retain(|e| e.fingerprint != fingerprint || !e.sent_ids.is_empty());
                 Ok(((), entries.len() != before))
             }) {
                 eprintln!("Telegram multipart retirement: {error}");
             }
         }
-    };
-    if !ok && !effect_unknown && ids.is_empty() {
-        retire();
     }
-    let emitted = emit_frame(&frame);
-    if effect_unknown && emitted.is_ok() {
-        retire();
-    }
+    // Writing a terminal frame does not confirm that the Hub committed it.
+    let _ = emit_frame(&frame);
     frame
 }
-fn retire_acked(config: &Value, req: &Value, state: &Mutex<OutboundState>) -> Result<()> {
-    let Some(bot_id) = bot_identity(config) else {
-        return Ok(());
-    };
+fn retire_acked(batch: &[OutboundRequest], state: &Mutex<OutboundState>) -> Result<()> {
     let path = match &state
         .lock()
         .map_err(|_| "Outbound state unavailable")?
@@ -2045,17 +2031,31 @@ fn retire_acked(config: &Value, req: &Value, state: &Mutex<OutboundState>) -> Re
     if path.is_some_and(|path| !path.exists()) {
         return Ok(());
     }
-    let chat_opt = str_at(&req["user_config"], "chatId");
-    let ack_ids = |key: &str| -> HashSet<String> {
-        req[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(id)
-            .collect()
-    };
-    let signal_ids = ack_ids("signal_ids");
-    let external_msg_ids = ack_ids("external_msg_ids");
+
+    #[derive(Default)]
+    struct AckIds {
+        signals: HashSet<String>,
+        messages: HashSet<String>,
+    }
+
+    let mut destinations: HashMap<String, HashMap<Option<&str>, AckIds>> = HashMap::new();
+    for (config, req) in batch {
+        let Some(bot_id) = bot_identity(config) else {
+            continue;
+        };
+        let chat = str_at(&req["user_config"], "chatId");
+        let ids = |key: &str| req[key].as_array().into_iter().flatten().filter_map(id);
+        let ack = destinations
+            .entry(bot_id)
+            .or_default()
+            .entry(chat)
+            .or_default();
+        ack.signals.extend(ids("signal_ids"));
+        ack.messages.extend(ids("external_msg_ids"));
+    }
+    if destinations.is_empty() {
+        return Ok(());
+    }
     with_pending_multipart(
         state,
         Instant::now() + Duration::from_millis(250),
@@ -2063,10 +2063,15 @@ fn retire_acked(config: &Value, req: &Value, state: &Mutex<OutboundState>) -> Re
             let entries = &mut journal.entries;
             let before = entries.len();
             entries.retain(|e| {
-                !(e.bot_id == bot_id
-                    && chat_opt.is_none_or(|c| e.chat_id == c)
-                    && ((!e.signal_id.is_empty() && signal_ids.contains(&e.signal_id))
-                        || e.sent_ids.iter().any(|id| external_msg_ids.contains(id))))
+                !destinations.get(&e.bot_id).is_some_and(|chats| {
+                    [Some(e.chat_id.as_str()), None]
+                        .into_iter()
+                        .filter_map(|chat| chats.get(&chat))
+                        .any(|ack| {
+                            (!e.signal_id.is_empty() && ack.signals.contains(&e.signal_id))
+                                || e.sent_ids.iter().any(|id| ack.messages.contains(id))
+                        })
+                })
             });
             Ok(((), entries.len() != before))
         },
@@ -2216,9 +2221,32 @@ struct Pending {
     key: Option<String>,
     done: bool,
 }
+type OutboundRequest = (Value, Value);
+const OUTBOUND_QUEUE_CAPACITY: usize = 64;
+
+fn ack_batch(
+    first: OutboundRequest,
+    rx: &mpsc::Receiver<OutboundRequest>,
+    next: &mut Option<OutboundRequest>,
+) -> Vec<OutboundRequest> {
+    let mut batch = vec![first];
+    while batch.len() < OUTBOUND_QUEUE_CAPACITY {
+        let Ok(request) = rx.try_recv() else {
+            break;
+        };
+        if request.1["op"] != "on_acked" {
+            // Do not reorder an acknowledgment across a delivery.
+            *next = Some(request);
+            break;
+        }
+        batch.push(request);
+    }
+    batch
+}
+
 struct Outbound {
-    deliveries: mpsc::SyncSender<(Value, Value)>,
-    control: mpsc::SyncSender<(Value, Value)>,
+    deliveries: mpsc::SyncSender<OutboundRequest>,
+    control: mpsc::SyncSender<OutboundRequest>,
     state: Arc<Mutex<OutboundState>>,
 }
 impl Outbound {
@@ -2234,16 +2262,18 @@ impl Outbound {
         fn worker(
             state: Arc<Mutex<OutboundState>>,
             mut emit_frame: impl FnMut(&Value) -> io::Result<()> + Send + 'static,
-        ) -> mpsc::SyncSender<(Value, Value)> {
-            let (tx, rx) = mpsc::sync_channel::<(Value, Value)>(64);
+        ) -> mpsc::SyncSender<OutboundRequest> {
+            let (tx, rx) = mpsc::sync_channel::<OutboundRequest>(OUTBOUND_QUEUE_CAPACITY);
             std::thread::spawn(move || {
-                while let Ok((config, request)) = rx.recv() {
+                let mut next = None;
+                while let Some((config, request)) = next.take().or_else(|| rx.recv().ok()) {
                     match str_at(&request, "op").unwrap_or("") {
                         "deliver" => {
                             delivery_with_emit(&config, &request, Some(&state), &mut emit_frame);
                         }
                         "on_acked" => {
-                            if let Err(error) = retire_acked(&config, &request, &state) {
+                            let batch = ack_batch((config, request), &rx, &mut next);
+                            if let Err(error) = retire_acked(&batch, &state) {
                                 eprintln!("Telegram multipart acknowledgment: {error}");
                             }
                         }
@@ -2279,6 +2309,7 @@ impl Outbound {
         }
         // Resumes may already be complete; only send_message applies cooldown to them.
         if request["op"] == "deliver"
+            && request["attempt_spent"].as_bool() != Some(true)
             && !request["already_sent_ids"]
                 .as_array()
                 .is_some_and(|ids| ids.iter().any(|v| id(v).is_some()))
@@ -3398,6 +3429,78 @@ mod tests {
         assert_eq!(barrier["error"], "Chat ID is required");
     }
 
+    #[test]
+    fn ack_burst_coalesces_up_to_the_queue_bound_without_crossing_deliveries() {
+        let dir = JournalDir::new();
+        let journal = dir.journal();
+        let state = OutboundState::with_render_journal(Some(journal.clone()));
+        let row = |bot: &str, chat: &str, signal: &str, sent: &[&str], completed| {
+            json!([
+                render_fingerprint(bot, chat, signal, "sender", "body"),
+                bot,
+                chat,
+                signal,
+                sent,
+                completed,
+                now_ms()
+            ])
+        };
+        let rows = [
+            row("testing", "123", "active", &[], false),
+            row("testing", "456", "completed", &["1", "2"], true),
+            row("testing", "123", "unrelated", &["2"], false),
+            row("other", "123", "active", &[], false),
+        ];
+        let evicted = json!([(STANDARD_NO_PAD.encode([7; 32]), now_ms())]);
+        std::fs::write(
+            &journal,
+            json!({"evicted_fps": evicted,"overflow": true,"entries": rows}).to_string(),
+        )
+        .unwrap();
+        let state = Mutex::new(state);
+        let config = json!({"botToken":"testing:secret"});
+        let active =
+            json!({"op":"on_acked","user_config":{"chatId":"123"},"signal_ids":["active"]});
+        let completed =
+            json!({"op":"on_acked","user_config":{"chatId":"456"},"external_msg_ids":[2]});
+        let (tx, rx) = mpsc::channel();
+        for _ in 1..OUTBOUND_QUEUE_CAPACITY - 1 {
+            tx.send((config.clone(), active.clone())).unwrap();
+        }
+        for _ in 0..3 {
+            tx.send((config.clone(), completed.clone())).unwrap();
+        }
+        let mut barrier = mock_delivery("barrier");
+        barrier["op"] = json!("deliver");
+        tx.send((config.clone(), barrier.clone())).unwrap();
+        tx.send((config.clone(), active.clone())).unwrap();
+
+        let mut next = None;
+        let batch = ack_batch((config, active.clone()), &rx, &mut next);
+        assert_eq!(batch.len(), OUTBOUND_QUEUE_CAPACITY);
+        assert!(next.is_none());
+        retire_acked(&batch, &state).unwrap();
+        let signals = || {
+            read_render_journal(&journal)
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|row| row.signal_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(signals(), ["unrelated", "active"]);
+
+        let batch = ack_batch(rx.recv().unwrap(), &rx, &mut next);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(next.unwrap().1, barrier);
+        assert_eq!(rx.try_recv().unwrap().1, active);
+        retire_acked(&batch, &state).unwrap();
+        assert_eq!(signals(), ["unrelated", "active"]);
+        let wire: Value = serde_json::from_slice(&std::fs::read(journal).unwrap()).unwrap();
+        assert_eq!(wire["evicted_fps"], evicted);
+        assert_eq!(wire["overflow"], true);
+    }
+
     fn assert_completed(journal: &Path, ids: &[&str]) {
         let entries = read_render_journal(journal).unwrap().entries;
         assert_eq!(entries.len(), 1);
@@ -3873,7 +3976,7 @@ mod tests {
                 "chunk-zero",
                 Vec::<String>::new(),
                 false,
-                now_ms(),
+                now_ms() - MULTIPART_TTL_MS - 1,
                 sending_chunk,
             )])
             .unwrap()
@@ -3891,6 +3994,26 @@ mod tests {
             "Telegram multipart chunk outcome was not checkpointed"
         );
         assert_eq!(std::fs::read(&journal).unwrap(), retained);
+
+        // Pruning for an unrelated delivery cannot retire an aged, unresolved send.
+        admit_fresh_multipart(&state, &config, &listener);
+        let history = read_render_journal(&journal).unwrap();
+        assert!(history.evicted.is_empty());
+        assert!(history
+            .entries
+            .iter()
+            .any(|e| e.fingerprint == fp && e.sending_chunk == Some(0)));
+        assert_eq!(
+            delivery(&config, &replay, Some(&state))["effect_unknown"],
+            true
+        );
+        assert_no_sends(&listener);
+        submit_acks(
+            &journal,
+            &config,
+            [json!({"op":"on_acked","user_config":{"chatId":"123"},"signal_ids":["chunk-zero"]})],
+        );
+        assert_completed(&journal, &["10", "11"]);
 
         // An empty checkpoint with no in-flight send must reserve chunk zero before retrying.
         std::fs::write(&journal, checkpoint(None)).unwrap();
@@ -4038,6 +4161,93 @@ mod tests {
             request["signal"]["signal_id"] = json!(signal);
             assert_evicted_replay(&state, &config, &listener, request.clone());
         }
+        request["already_sent_ids"] = json!([]);
+        request["attempt_spent"] = json!(true);
+        for signal in ["evicted-0", "evicted-1", "untracked"] {
+            request["signal"]["signal_id"] = json!(signal);
+            assert_evicted_replay(&state, &config, &listener, request.clone());
+        }
+        for signal in [&rows[0].3, &rows[1].3] {
+            request["signal"]["signal_id"] = json!(signal);
+            let result = delivery(&config, &request, Some(&state));
+            assert_eq!(result["ok"], true, "{result}");
+            assert_eq!(
+                result["external_msg_ids"],
+                json!(["1234567890", "1234567891"])
+            );
+            assert_no_sends(&listener);
+        }
+    }
+
+    #[test]
+    fn attempt_spent_empty_prefix_checks_eviction_and_preserves_rolling_fallback() {
+        let dir = JournalDir::new();
+        let journal = dir.journal();
+        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
+            journal.clone(),
+        ))));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let body = "x".repeat(4_200);
+        let fp = render_fingerprint("testing", "123", "evicted", "sender", &body);
+        let mut wire = json!({
+            "evicted_fps": [(STANDARD_NO_PAD.encode(fp), now_ms())],
+            "overflow": false,
+            "entries": [],
+        });
+        std::fs::write(&journal, wire.to_string()).unwrap();
+        let mut request = mock_delivery(&body);
+        request["signal"]["signal_id"] = json!("evicted");
+        request["already_sent_ids"] = json!([]);
+        request["attempt_spent"] = json!(true);
+        assert_evicted_replay(&state, &config, &listener, request);
+
+        wire["overflow"] = json!(true);
+        std::fs::write(&journal, wire.to_string()).unwrap();
+        let mut short = mock_delivery("short");
+        short["already_sent_ids"] = json!([]);
+        short["attempt_spent"] = json!(true);
+        assert_evicted_replay(&state, &config, &listener, short.clone());
+
+        // Cooldown must not mask an unknown effect before the worker reconciles the retry.
+        let mut outbound_state = OutboundState::with_render_journal(Some(journal.clone()));
+        outbound_state.record_cooldown("testing", "123", 30);
+        let (tx, rx) = mpsc::channel();
+        let outbound = Outbound::with_emit(outbound_state, move |frame| {
+            tx.send(frame.clone()).map_err(io::Error::other)
+        });
+        short["op"] = json!("deliver");
+        outbound.submit(&config, short);
+        let result = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(result["effect_unknown"], true);
+        assert_no_sends(&listener);
+
+        for attempt_spent in [None, Some(false)] {
+            let mut fresh = mock_delivery(&body);
+            fresh["signal"]["signal_id"] = json!(format!("fresh-{attempt_spent:?}"));
+            if let Some(spent) = attempt_spent {
+                fresh["attempt_spent"] = json!(spent);
+            }
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| delivery(&config, &fresh, Some(&state)));
+                for message_id in [1, 2] {
+                    let (stream, _) = mock_request(&listener);
+                    mock_reply(
+                        stream,
+                        "200 OK",
+                        json!({"ok":true,"result":{"message_id":message_id}}),
+                    );
+                }
+                assert_eq!(
+                    client.join().unwrap()["external_msg_ids"],
+                    json!(["1", "2"])
+                );
+            });
+            assert_no_sends(&listener);
+        }
+        let history = read_render_journal(&journal).unwrap();
+        assert_eq!(history.evicted[0].0, fp);
+        assert!(history.overflow);
     }
 
     #[test]
@@ -4383,15 +4593,20 @@ mod tests {
                 assert_eq!(result["effect_unknown"], true);
                 assert_eq!(result["external_msg_ids"], json!(["1"]));
             });
-            if drop_terminal {
-                let entries = read_render_journal(&journal).unwrap().entries;
-                assert_eq!(entries.len(), 1);
-                assert!(!entries[0].completed);
-                assert_eq!(entries[0].sent_ids, ["1"]);
-                assert_eq!(entries[0].sending_chunk, Some(1));
-            } else {
-                assert_eq!(std::fs::read(&journal).unwrap(), b"[]");
-            }
+            let retained = std::fs::read(&journal).unwrap();
+            let entries = read_render_journal(&journal).unwrap().entries;
+            assert_eq!(entries.len(), 1);
+            assert!(!entries[0].completed);
+            assert_eq!(entries[0].sent_ids, ["1"]);
+            assert_eq!(entries[0].sending_chunk, Some(1));
+            let reopened = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
+                journal.clone(),
+            ))));
+            let result = delivery(&config, &request, Some(&reopened));
+            assert_eq!(result["effect_unknown"], true);
+            assert_eq!(result["external_msg_ids"], json!(["1"]));
+            assert_eq!(std::fs::read(&journal).unwrap(), retained);
+            assert_no_sends(&listener);
             submit_acks(
                 &journal,
                 &config,

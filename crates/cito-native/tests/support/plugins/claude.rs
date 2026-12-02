@@ -1573,6 +1573,10 @@ fn claude_flock_torn_lines_concurrent_drain_and_passive_stop() {
         "next prompt"
     );
     assert_eq!(hook("Stop"), json!({}));
+    assert!(
+        !f.state.join("state.sqlite").exists(),
+        "Standalone delivery and ACK retries must not create a local database"
+    );
 }
 #[test]
 fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
@@ -1581,7 +1585,10 @@ fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
     let local = cito_native::core::state::LocalState::open(&f.state).unwrap();
     local.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url,binding_generation) VALUES('work','c_offline','none#alice','alice','host','laptop','claude','session-a','/repo','Work','','workspace','ACTIVE','https://hub.example.com',1); INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,batch_id,queue_written,queue_confirmed,hub_url,principal_id) VALUES('work','offline-signal','c_offline',1,1,'bob','desktop','','Delivered exactly once','now',9999999999999,'DISPATCHED','offline-batch',1,1,'https://hub.example.com','none#alice')",&[]).unwrap();
     local.db.execute("CREATE TRIGGER reject_ack BEFORE INSERT ON pending_hub_acks BEGIN SELECT RAISE(ABORT, 'Injected ACK failure'); END", &[]).unwrap();
-    f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"offline-batch","text":"Delivered exactly once","wake":false,"signals":[{"hub":"work"}]}));
+    assert_eq!(f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"offline-batch","text":"Delivered exactly once","wake":false,"signals":[{"hub":"work"}]}))["outcome"], "delivered_unconfirmed");
+    let queue = f.state.join("claude/wakes/session-a.jsonl");
+    let original = fs::read_to_string(&queue).unwrap();
+    assert_eq!(f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"standalone","text":"Standalone context","wake":false}))["outcome"], "delivered_unconfirmed");
     let parent = spawn_hook_parent(&f, &[]);
     let hook = || {
         parent_hook(
@@ -1590,6 +1597,23 @@ fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
             json!({"hook_event_name":"UserPromptSubmit","session_id":"session-a","cwd":"/repo"}),
         )
     };
+    local
+        .db
+        .execute("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE", &[])
+        .unwrap();
+    let during_lock = hook();
+    local.db.execute("ROLLBACK", &[]).unwrap();
+    assert_eq!(
+        during_lock["hookSpecificOutput"]["additionalContext"],
+        "Standalone context"
+    );
+    let after_lock = fs::read_to_string(&queue).unwrap();
+    let (tracked, standalone) = after_lock.split_once('\n').unwrap();
+    assert_eq!(tracked, original.trim_end_matches('\n'));
+    let standalone: Value = serde_json::from_str(standalone).unwrap();
+    assert_eq!(standalone["batch_id"], "standalone");
+    assert_eq!(standalone["output_delivered"], true);
+
     let output = hook();
     assert_eq!(
         output["hookSpecificOutput"]["additionalContext"],
@@ -1600,8 +1624,10 @@ fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
         .query("SELECT * FROM pending_hub_acks", &[])
         .unwrap()
         .is_empty());
-    let queue = f.state.join("claude/wakes/session-a.jsonl");
-    assert_eq!(read_json(&queue)["output_delivered"], true);
+    let marked = fs::read_to_string(&queue).unwrap();
+    let tracked: Value = serde_json::from_str(marked.lines().next().unwrap()).unwrap();
+    assert_eq!(tracked["batch_id"], "offline-batch");
+    assert_eq!(tracked["output_delivered"], true);
     local.db.execute("DROP TRIGGER reject_ack", &[]).unwrap();
     assert_eq!(hook(), json!({}));
     let acks = local
@@ -1612,8 +1638,37 @@ fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
     assert_eq!(acks[0]["hub_url"], "https://hub.example.com");
     assert_eq!(acks[0]["principal_id"], "none#alice");
     assert_eq!(acks[0]["signal_id"], "offline-signal");
-    assert!(!queue.exists());
+    assert_eq!(read_json(&queue), standalone);
     assert_eq!(hook(), json!({}));
+}
+
+#[test]
+fn claude_hook_delivers_standalone_once_when_mixed_queue_database_is_invalid() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let queue = f.state.join("claude/wakes/session-a.jsonl");
+    assert_eq!(f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"tracked","text":"Tracked context","signals":[{"hub":"work"}]}))["outcome"], "delivered_unconfirmed");
+    let tracked = fs::read_to_string(&queue).unwrap();
+    assert_eq!(f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"standalone","text":"Standalone context"}))["outcome"], "delivered_unconfirmed");
+    fs::write(f.state.join("state.sqlite"), [0; 512]).unwrap();
+
+    let parent = spawn_hook_parent(&f, &[]);
+    let hook = || {
+        let result = hook_from_parent(
+            &f,
+            parent,
+            json!({"hook_event_name":"UserPromptSubmit","session_id":"session-a","cwd":"/repo"}),
+            "direct",
+        );
+        serde_json::from_str::<Value>(result["out"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        hook(),
+        json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Standalone context"}})
+    );
+    assert!(fs::read_to_string(&queue).unwrap().starts_with(&tracked));
+    assert_eq!(hook(), json!({}));
+    assert!(fs::read_to_string(&queue).unwrap().starts_with(&tracked));
 }
 
 #[test]

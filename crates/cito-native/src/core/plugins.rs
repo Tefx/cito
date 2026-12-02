@@ -706,34 +706,28 @@ fn load_plugins_with_cleanup(state_dir: &Path, cleanup_legacy: bool) -> LoadedPl
             eprintln!("{error}");
         }
     }
-    let (builtin_roots, external_roots): (Vec<_>, Vec<_>) =
-        plugin_roots_for_executable(state_dir, env::current_exe().ok().as_deref())
-            .into_iter()
-            .partition(|(_, builtin)| *builtin);
-    let builtin_roots: Vec<_> = builtin_roots.into_iter().map(|(path, _)| path).collect();
-    let external_roots: Vec<_> = external_roots.into_iter().map(|(path, _)| path).collect();
     load_plugins_from_roots(
-        &external_roots,
-        &builtin_roots,
+        &plugin_roots_for_executable(state_dir, env::current_exe().ok().as_deref()),
         Some(&state_dir.join("plugins")),
         cleanup_legacy,
+        |_, _| true,
     )
 }
 
 pub(super) fn load_plugins_from_roots(
-    external_roots: &[PathBuf],
-    builtin_roots: &[PathBuf],
+    roots: &[(PathBuf, bool)],
     user_root: Option<&Path>,
     cleanup_legacy: bool,
+    accepts: impl Fn(&PluginDescriptor, &Value) -> bool,
 ) -> LoadedPlugins {
     let mut plugins = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut rejected_ids = HashSet::new();
-    for (root, is_builtin) in external_roots
-        .iter()
-        .map(|root| (root, false))
-        .chain(builtin_roots.iter().map(|root| (root, true)))
-    {
+    for (root, &is_builtin) in [false, true].iter().flat_map(|builtin| {
+        roots
+            .iter()
+            .filter_map(move |(root, flag)| (flag == builtin).then_some((root, flag)))
+    }) {
         let Ok(rd) = fs::read_dir(root) else { continue };
         let mut subdirs: Vec<_> = rd
             .flatten()
@@ -754,12 +748,13 @@ pub(super) fn load_plugins_from_roots(
             }) {
                 continue;
             }
-            match manifest.and_then(|manifest| parse_manifest(&sub, is_builtin, &manifest)) {
-                Ok(desc) => {
-                    if seen_ids.insert(desc.id.clone()) {
-                        plugins.push(desc);
-                    }
-                }
+            match manifest.and_then(|manifest| {
+                let desc = parse_manifest(&sub, is_builtin, &manifest)?;
+                // Ineligible descriptors must not shadow an eligible fallback.
+                Ok(accepts(&desc, &manifest).then_some(desc))
+            }) {
+                Ok(Some(desc)) if seen_ids.insert(desc.id.clone()) => plugins.push(desc),
+                Ok(_) => {}
                 Err(_) if !is_builtin => {
                     let id = sub.file_name().and_then(|s| s.to_str()).unwrap_or("");
                     if !seen_ids.contains(id) {
@@ -1572,7 +1567,10 @@ mod tests {
             .map(|name| root.join(name))
             .collect();
         let builtin = root.join("bundled");
-        for dir in external.iter().chain(std::iter::once(&builtin)) {
+        let roots: Vec<_> = std::iter::once((builtin.clone(), true))
+            .chain(external.iter().cloned().map(|root| (root, false)))
+            .collect();
+        for (dir, _) in &roots {
             let plugin = dir.join("sample");
             fs::create_dir_all(&plugin).unwrap();
             let name = dir.file_name().unwrap().to_str().unwrap();
@@ -1588,8 +1586,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let loaded =
-                load_plugins_from_roots(&external, std::slice::from_ref(&builtin), None, false);
+            let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
             assert_eq!(loaded.plugins.len(), 1);
             let plugin = loaded.find_by_id("sample").unwrap();
             assert_eq!(plugin.display_name, name);
@@ -1604,12 +1601,11 @@ mod tests {
         let invalid = external[0].join("sample");
         fs::create_dir_all(&invalid).unwrap();
         fs::write(invalid.join("plugin.json"), "{").unwrap();
-        let loaded =
-            load_plugins_from_roots(&external, std::slice::from_ref(&builtin), None, false);
+        let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
         assert!(loaded.find_by_id("sample").unwrap().is_builtin);
         assert!(!loaded.rejected_ids.contains("sample"));
         fs::remove_dir_all(builtin.join("sample")).unwrap();
-        assert!(load_plugins_from_roots(&external, &[builtin], None, false)
+        assert!(load_plugins_from_roots(&roots, None, false, |_, _| true)
             .rejected_ids
             .contains("sample"));
         fs::remove_dir_all(root).unwrap();
@@ -1681,10 +1677,10 @@ mod tests {
             .unwrap();
         }
         let loaded = load_plugins_from_roots(
-            std::slice::from_ref(&external),
-            std::slice::from_ref(&builtin),
+            &[(external.clone(), false), (builtin, true)],
             None,
             false,
+            |_, _| true,
         );
         assert!(loaded.find_by_id("human").is_none());
         assert!(external.join("human/plugin.json").is_file());

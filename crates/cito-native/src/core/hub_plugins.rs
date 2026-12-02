@@ -22,47 +22,14 @@ pub fn discover(
     if let Some(state) = user_root.and_then(Path::parent) {
         super::plugins::cleanup_retired_companion(state)?;
     }
-    let external: Vec<_> = roots
-        .iter()
-        .filter(|(_, builtin)| !builtin)
-        .map(|(path, _)| path.clone())
-        .collect();
-    let builtin: Vec<_> = roots
-        .iter()
-        .filter(|(_, builtin)| *builtin)
-        .map(|(path, _)| path.clone())
-        .collect();
-    // Filter before deduplicating across roots: a descriptor that cannot run on
-    // the Hub must not suppress a lower-priority Hub plugin of the same ID.
-    let mut seen = std::collections::HashSet::new();
-    let mut plugins = Vec::new();
-    for (root, builtin) in external
-        .iter()
-        .map(|r| (r, false))
-        .chain(builtin.iter().map(|r| (r, true)))
-    {
-        let roots = std::slice::from_ref(root);
-        let (external, bundled) = if builtin {
-            (&[][..], roots)
-        } else {
-            (roots, &[][..])
-        };
-        for plugin in load_plugins_from_roots(external, bundled, user_root, true).plugins {
-            if plugin.kind == "human-channel"
-                && plugin.channel.hub_scoped
-                && std::fs::read(plugin.plugin_dir.join("plugin.json"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                    .is_some_and(|manifest| {
-                        matches!(manifest["kind"].as_str(), Some("human" | "human-channel"))
-                            && manifest.get("scope").is_none_or(|scope| scope == "hub")
-                    })
-                && seen.insert(plugin.id.clone())
-            {
-                plugins.push(plugin);
-            }
-        }
-    }
+    let mut plugins = load_plugins_from_roots(roots, user_root, true, |plugin, manifest| {
+        // Native discovery defaults missing or non-string scope to "hub";
+        // Hub admission allows the default only when scope was omitted.
+        plugin.kind == "human-channel"
+            && plugin.channel.hub_scoped
+            && manifest.get("scope").is_none_or(Value::is_string)
+    })
+    .plugins;
     plugins.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(plugins)
 }
@@ -96,7 +63,7 @@ pub(super) fn test_descriptor(
 type Pending = Arc<Mutex<HashMap<String, mpsc::SyncSender<Result<Value, String>>>>>;
 // Monotonic: either pipe can fail; only an intentional shutdown suppresses the exit wake.
 const RUNNING: u8 = 0;
-const EXITED: u8 = 1;
+const DRAINING: u8 = 1;
 const CANCELLING: u8 = 2;
 const STOPPING: u8 = 3;
 pub(super) const CHANNEL_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -141,7 +108,6 @@ impl ChannelProcess {
             .stdin
             .take()
             .ok_or("PLUGIN_EXEC_FAILED: missing stdin")?;
-        use std::os::fd::AsRawFd;
         // SAFETY: input owns a live pipe descriptor. Nonblocking writes bound shutdown latency.
         unsafe {
             let fd = input.as_raw_fd();
@@ -169,20 +135,56 @@ impl ChannelProcess {
                 return Err(error.to_string());
             }
         }
-        let exited = crate::support::child_exit_fd(child.id()).inspect_err(|_| {
-            let _ = crate::support::teardown_child_group(&mut child);
-        })?;
+        let exited = match crate::support::child_exit_fd(child.id()) {
+            Ok(fd) => Some(fd),
+            Err(_) if matches!(super::plugins::peek_plugin_exit(child.id()), Ok(Some(_))) => None,
+            Err(error) => {
+                let _ = crate::support::teardown_child_group(&mut child);
+                return Err(error);
+            }
+        };
         let reader_wake = shutdown_wake.clone();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        let state = Arc::new(AtomicU8::new(RUNNING));
+        let state = Arc::new(AtomicU8::new(if exited.is_some() {
+            RUNNING
+        } else {
+            DRAINING
+        }));
         let (si, p, reader_state) = (stdin.clone(), pending.clone(), state.clone());
         let started = Instant::now();
         let reader = thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
-            while reader_state.load(Ordering::SeqCst) == RUNNING {
-                match read_stdout_line(&mut reader, &mut line) {
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            let mut drain = None;
+            loop {
+                match reader_state.load(Ordering::SeqCst) {
+                    RUNNING => {}
+                    DRAINING if drain.is_none() => {
+                        // Snapshot queued bytes once: an inherited writer must not
+                        // prolong the drain by keeping the pipe readable.
+                        let mut queued = 0i32;
+                        // SAFETY: stdout is still owned by reader and FIONREAD writes one int.
+                        if unsafe {
+                            libc::ioctl(reader.get_ref().as_raw_fd(), libc::FIONREAD, &mut queued)
+                        } != 0
+                        {
+                            queued = 0;
+                        }
+                        drain = Some(reader.buffer().len() as u64 + queued.max(0) as u64);
+                    }
+                    DRAINING => {}
+                    _ => break,
+                }
+                let read = if let Some(remaining) = &mut drain {
+                    let mut queued = (&mut reader).take(*remaining);
+                    let result = read_stdout_line(&mut queued, &mut line);
+                    *remaining = queued.limit();
+                    result
+                } else {
+                    read_stdout_line(&mut reader, &mut line)
+                };
+                match read {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && drain.is_none() => {
                         let mut fds = [
                             libc::pollfd {
                                 fd: reader.get_ref().as_raw_fd(),
@@ -195,21 +197,21 @@ impl ChannelProcess {
                                 revents: 0,
                             },
                             libc::pollfd {
-                                fd: exited.as_raw_fd(),
+                                fd: exited.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                                 events: libc::POLLIN,
                                 revents: 0,
                             },
                         ];
-                        if crate::support::poll_until(&mut fds, None).is_err()
-                            || fds[1].revents != 0
-                            || fds[2].revents != 0
-                        {
+                        if crate::support::poll_until(&mut fds, None).is_err() {
                             break;
+                        }
+                        if fds[2].revents != 0 {
+                            reader_state.fetch_max(DRAINING, Ordering::SeqCst);
                         }
                         continue;
                     }
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                    Ok(_) if line.ends_with(b"\n") => {}
+                    Ok(_) | Err(_) => break,
                 }
                 let parsed = serde_json::from_slice::<Value>(&line);
                 line.clear();
@@ -224,15 +226,17 @@ impl ChannelProcess {
                             }
                         }
                     }
-                } else if reader_state.load(Ordering::SeqCst) == RUNNING {
+                } else if reader_state.load(Ordering::SeqCst) < CANCELLING {
                     if let Some(reply) = callback(frame) {
-                        if send_line(&si, &reply).is_err() {
-                            break;
+                        if reader_state.load(Ordering::SeqCst) == RUNNING
+                            && send_line(&si, &reply).is_err()
+                        {
+                            reader_state.fetch_max(DRAINING, Ordering::SeqCst);
                         }
                     }
                 }
             }
-            let unexpected_exit = reader_state.fetch_max(EXITED, Ordering::SeqCst) < CANCELLING;
+            let unexpected_exit = reader_state.fetch_max(DRAINING, Ordering::SeqCst) < CANCELLING;
             if let Ok(mut si) = si.lock() {
                 si.take();
             }
@@ -276,7 +280,7 @@ impl ChannelProcess {
         }
         let result = send_line(&self.stdin, value);
         if result.is_err() {
-            self.state.fetch_max(EXITED, Ordering::SeqCst);
+            self.state.fetch_max(DRAINING, Ordering::SeqCst);
             self.shutdown_wake.notify();
             if let Ok(mut input) = self.stdin.lock() {
                 input.take();
@@ -338,29 +342,40 @@ impl ChannelProcess {
         if reader.is_none() {
             return;
         }
-        let previous = self.state.swap(STOPPING, Ordering::SeqCst);
-        self.cancel_requests();
-        if matches!(previous, RUNNING | CANCELLING) {
-            let _ = send_line(&self.stdin, &json!({"op":"shutdown"}));
-        }
-        // Closing stdin also triggers the protocol's plugin-side EOF lifecycle.
-        if let Ok(mut stdin) = self.stdin.lock() {
-            stdin.take();
-        }
-        self.shutdown_wake.notify();
-        if let Ok(mut child) = self.child.lock() {
-            // waitid also recognizes an exited child after its kqueue exit event
-            // has passed. ECHILD prevents signaling after an external reap.
-            let _ = crate::support::wait_child_exit(&child, Duration::from_millis(200));
-            if super::plugins::peek_plugin_exit(child.id()).is_ok() {
-                let _ = crate::support::teardown_child_group(&mut child);
+        let exited = self
+            .child
+            .lock()
+            .is_ok_and(|child| matches!(super::plugins::peek_plugin_exit(child.id()), Ok(Some(_))));
+        // A replacement can observe OS exit before the reader settles its
+        // receipts. Let the reader drain before reaping or fencing delivery.
+        let draining = exited && self.state.fetch_max(DRAINING, Ordering::SeqCst) < CANCELLING;
+        if !draining {
+            let previous = self.state.swap(STOPPING, Ordering::SeqCst);
+            self.cancel_requests();
+            if matches!(previous, RUNNING | CANCELLING) {
+                let _ = send_line(&self.stdin, &json!({"op":"shutdown"}));
+            }
+            // Closing stdin also triggers the protocol's plugin-side EOF lifecycle.
+            if let Ok(mut stdin) = self.stdin.lock() {
+                stdin.take();
             }
         }
+        self.shutdown_wake.notify();
         // No cursor, pairing, or delivery callback may outlive a stopped process.
         // Callers release the process registry and database locks before shutdown.
         if let Some(handle) = reader.take() {
             if handle.thread().id() != thread::current().id() {
                 let _ = handle.join();
+            }
+        }
+        if let Ok(mut child) = self.child.lock() {
+            // waitid also recognizes an exited child after its kqueue exit event
+            // has passed. ECHILD prevents signaling after an external reap.
+            if !exited {
+                let _ = crate::support::wait_child_exit(&child, Duration::from_millis(200));
+            }
+            if super::plugins::peek_plugin_exit(child.id()).is_ok() {
+                let _ = crate::support::teardown_child_group(&mut child);
             }
         }
     }

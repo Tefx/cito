@@ -1535,63 +1535,105 @@ pub fn handle(req: &Value) -> Result<Value> {
         _ => Ok(error("INVALID_INPUT", "Unknown plugin operation")),
     }
 }
-fn check_hook_wakes(req: &Value, wakes: Vec<Value>) -> Result<(Vec<Value>, Vec<Value>)> {
+fn wake_requires_db(wake: &Value) -> bool {
+    // Only explicitly standalone entries bypass membership; legacy rows remain tracked.
+    wake["tracked"] != false
+}
+
+fn check_hook_wakes(req: &Value, wakes: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
     let batches = wakes
         .iter()
-        .filter(|wake| wake["output_delivered"] != true)
+        .filter(|wake| wake_requires_db(wake) && wake["output_delivered"] != true)
         .filter_map(|wake| str_at(wake, "batch_id"))
         .collect::<Vec<_>>();
     let path = state(req).join("state.sqlite");
-    let mut membership = HashMap::<String, Vec<Value>>::new();
-    if !batches.is_empty() && path.try_exists().map_err(|error| error.to_string())? {
-        let db = ReadOnlySqlite::open(&path, Duration::from_millis(500))?;
-        let rows = db.rows_params(
+    let rows = (|| -> Result<Vec<Value>> {
+        if batches.is_empty() || !path.try_exists().map_err(|error| error.to_string())? {
+            return Ok(Vec::new());
+        }
+        ReadOnlySqlite::open(&path, Duration::from_millis(500))?.rows_params(
             "SELECT s.batch_id,s.acknowledged_at_ms,s.hub_url,l.hub_url AS target_url,s.principal_id,l.principal_id AS target_principal,s.binding_generation,l.binding_generation AS target_generation,l.session_id,l.status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.batch_id IN (SELECT value FROM json_each(?)) AND l.harness='claude'",
             &[&json!(batches).to_string()],
-        )?;
-        for row in rows {
-            if let Some(id) = str_at(&row, "batch_id") {
-                membership.entry(id.to_string()).or_default().push(row);
+        )
+    })();
+    let membership = match rows {
+        Ok(rows) => {
+            let mut by_batch = HashMap::<String, Vec<Value>>::new();
+            for row in rows {
+                if let Some(id) = str_at(&row, "batch_id") {
+                    by_batch.entry(id.to_string()).or_default().push(row);
+                }
             }
+            Some(by_batch)
         }
-    }
+        Err(error) => {
+            if !matches!(
+                error.as_str(),
+                "Session database is busy" | "Session database deadline exceeded"
+            ) {
+                eprintln!("cito-claude-hook: {error}");
+            }
+            None
+        }
+    };
     let mut current = Vec::new();
     let mut stale = Vec::new();
     for wake in wakes {
-        if wake["output_delivered"] == true {
+        if wake["output_delivered"] == true || !wake_requires_db(&wake) {
             current.push(wake);
             continue;
         }
+        let Some(membership) = &membership else {
+            // No verdict: leave this row untouched for the next hook.
+            continue;
+        };
         let rows = str_at(&wake, "batch_id")
             .and_then(|id| membership.get(id))
             .map_or(&[][..], Vec::as_slice);
         // Inbox ACKs and batch reassignment commit to this same SQLite authority.
         // A rendered card is indivisible: never re-emit it with acknowledged rows
         // or ACK its remaining unread rows without displaying them.
-        let unread = if rows.is_empty() {
-            wake["tracked"] == false // Explicit standalone entries have no DB batch.
-        } else {
-            rows.len() as u64 == wake["expected_ack_count"].as_u64().unwrap_or(1)
-                && rows.iter().all(|row| {
-                    row["acknowledged_at_ms"].is_null()
-                        && row["status"] == "ACTIVE"
-                        && row["session_id"] == wake["ack_session"]
-                        && str_at(row, "hub_url").is_some()
-                        && row["hub_url"] == row["target_url"]
-                        && row["binding_generation"] == row["target_generation"]
-                        && cito_native::core::auth::principal_ids_equal(
-                            str_at(row, "principal_id").unwrap_or(""),
-                            str_at(row, "target_principal").unwrap_or(""),
-                        )
-                })
-        };
+        let unread = !rows.is_empty()
+            && rows.len() as u64 == wake["expected_ack_count"].as_u64().unwrap_or(1)
+            && rows.iter().all(|row| {
+                row["acknowledged_at_ms"].is_null()
+                    && row["status"] == "ACTIVE"
+                    && row["session_id"] == wake["ack_session"]
+                    && str_at(row, "hub_url").is_some()
+                    && row["hub_url"] == row["target_url"]
+                    && row["binding_generation"] == row["target_generation"]
+                    && cito_native::core::auth::principal_ids_equal(
+                        str_at(row, "principal_id").unwrap_or(""),
+                        str_at(row, "target_principal").unwrap_or(""),
+                    )
+            });
         if unread {
             current.push(wake);
         } else {
             stale.push(wake);
         }
     }
-    Ok((current, stale))
+    (current, stale)
+}
+
+#[cfg(test)]
+#[test]
+fn standalone_hook_wake_skips_unreadable_membership() {
+    let root = std::env::temp_dir().join(format!("cito-claude-membership-{}", random_hex(12)));
+    let sid = "session-a";
+    let req = json!({"state_dir":root,"op":"wake","session_id":sid,"batch_id":"standalone","text":"standalone context"});
+    let queued = handle(&req);
+    let path = root.join("state.sqlite");
+    fs::write(&path, [0; 512]).unwrap();
+    let rows = drain_wakes(&req, &[sid]).unwrap();
+    let (current, stale) = check_hook_wakes(&req, rows);
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(queued.unwrap()["outcome"], "delivered_unconfirmed");
+    assert!(stale.is_empty());
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0]["tracked"], false);
+    assert_eq!(current[0]["content"], "standalone context");
 }
 
 fn hook_ack_confirmed(response: &Value, expected: usize) -> bool {
@@ -1692,7 +1734,7 @@ pub fn hook_main() {
         if event == "Stop" {
             wakes.retain(|wake| wake["wake"] != false);
         }
-        let (wakes, stale) = check_hook_wakes(&req, wakes)?;
+        let (wakes, stale) = check_hook_wakes(&req, wakes);
         if !stale.is_empty() {
             settle_wakes(&req, &owned_sessions, &stale, true)?;
         }
@@ -1745,7 +1787,7 @@ pub fn hook_main() {
             {
                 return;
             }
-            if let Some((req, sessions, wakes, port, acks)) = continuation {
+            if let Some((req, sessions, mut wakes, port, acks)) = continuation {
                 if let Err(error) = settle_wakes(&req, &sessions, &wakes, false) {
                     eprintln!("cito-claude-hook: {error}");
                     return;
@@ -1761,22 +1803,28 @@ pub fn hook_main() {
                         .as_ref()
                         .is_some_and(|r| hook_ack_confirmed(r, expected));
                 }
-                if confirmed
-                    || acknowledge_queued_batches(
-                        &state(&req),
-                        "claude",
-                        wakes.iter().map(|wake| {
-                            (
-                                raw_str_at(wake, "ack_session").unwrap_or(""),
-                                wake["batch_id"].as_str().unwrap_or(""),
-                            )
-                        }),
-                    )
-                    .is_ok()
-                {
-                    if let Err(error) = settle_wakes(&req, &sessions, &wakes, true) {
-                        eprintln!("cito-claude-hook: {error}");
+                if !confirmed {
+                    // Standalone wakes have no local batch to acknowledge. Leave their
+                    // delivery markers in place until the daemon confirms the ACK.
+                    wakes.retain(wake_requires_db);
+                    if wakes.is_empty()
+                        || acknowledge_queued_batches(
+                            &state(&req),
+                            "claude",
+                            wakes.iter().map(|wake| {
+                                (
+                                    raw_str_at(wake, "ack_session").unwrap_or(""),
+                                    wake["batch_id"].as_str().unwrap_or(""),
+                                )
+                            }),
+                        )
+                        .is_err()
+                    {
+                        return;
                     }
+                }
+                if let Err(error) = settle_wakes(&req, &sessions, &wakes, true) {
+                    eprintln!("cito-claude-hook: {error}");
                 }
             }
         }

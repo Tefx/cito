@@ -112,16 +112,11 @@ fn parse(s: Option<&str>) -> Result<DocumentMut> {
         .parse::<DocumentMut>()
         .map_err(|e| format!("Invalid config.toml: {}", e.message()))
 }
-fn configured(doc: &DocumentMut, cmd: &str) -> bool {
-    doc.get("mcp_servers")
-        .and_then(|v| v.get("cito"))
-        .is_some_and(|cito| {
-            cito.get("enabled").and_then(Item::as_bool) != Some(false)
-                && cito
-                    .get("command")
-                    .and_then(Item::as_str)
-                    .is_some_and(|entry| entry == cmd || is_cito_mcp_command(entry, true))
-        })
+fn mcp_entry(doc: &DocumentMut) -> Option<&Item> {
+    doc.get("mcp_servers").and_then(|v| v.get("cito"))
+}
+fn mcp_command(entry: &Item) -> Option<&str> {
+    entry.get("command").and_then(Item::as_str)
 }
 fn setup(req: &Value) -> Result<Value> {
     let path = config_home(req, "CITO_CODEX_HOME", "~/.codex").join("config.toml");
@@ -133,22 +128,22 @@ fn setup(req: &Value) -> Result<Value> {
     if op == "setup_inspect" {
         let old = read_optional(&path)?;
         let d = parse(old.as_deref())?;
+        let configured = mcp_entry(&d).is_some_and(|entry| {
+            entry.get("enabled").and_then(Item::as_bool) != Some(false)
+                && mcp_command(entry).is_some_and(|c| is_cito_mcp_command(c, true))
+        });
         return Ok(
-            json!({"ok":true,"installed":path.parent().map(Path::exists).unwrap_or(false)||binary(req).is_some(),"configured":configured(&d,&command),"paths":[path]}),
+            json!({"ok":true,"installed":path.parent().map(Path::exists).unwrap_or(false)||binary(req).is_some(),"configured":configured,"paths":[path]}),
         );
     }
     let remove = op == "setup_remove";
     let action = mutate(req, "codex", &path, |old| {
         let mut d = parse(old)?;
-        check_mcp_command(
-            req,
-            d.get("mcp_servers")
-                .and_then(|v| v.get("cito"))
-                .and_then(|v| v.get("command"))
-                .and_then(Item::as_str),
-            &command,
-        )?;
+        let existing_command = mcp_entry(&d).and_then(mcp_command);
         if remove {
+            if !existing_command.is_some_and(|c| is_cito_mcp_command(c, true)) {
+                return Ok(old.map(str::to_owned));
+            }
             if let Some(t) = d.get_mut("mcp_servers").and_then(Item::as_table_like_mut) {
                 t.remove("cito");
                 if t.is_empty() {
@@ -156,6 +151,7 @@ fn setup(req: &Value) -> Result<Value> {
                 }
             }
         } else {
+            check_mcp_command(req, existing_command, &command)?;
             if !d.contains_key("mcp_servers") {
                 d["mcp_servers"] = Item::Table(Table::new());
             }
@@ -541,25 +537,56 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
     }
     Ok(json!({"revision":revision,"at_ms":recency,"kind":"unknown"}))
 }
-fn row_for_id(req: &Value, id: &str) -> Result<Option<Value>> {
+fn thread_source_predicates(columns: &[Value]) -> impl Iterator<Item = &str> {
+    [
+        ("thread_source", "(thread_source IS NULL OR thread_source = '' OR thread_source = 'user')"),
+        ("source", "(source IS NULL OR (source NOT IN ('exec','subagent') AND source NOT LIKE '%\"subagent\"%'))"),
+    ]
+    .into_iter()
+    .filter_map(|(name, predicate)| columns.iter().any(|c| c["name"] == name).then_some(predicate))
+}
+
+enum ThreadLookup {
+    Unindexed,
+    Missing,
+    Found(Value),
+}
+
+fn row_for_id(req: &Value, id: &str) -> Result<ThreadLookup> {
     let path = db(req);
     if !path.try_exists().map_err(|e| e.to_string())? {
-        return Ok(None);
+        return Ok(ThreadLookup::Unindexed);
     }
     let connection = ReadOnlySqlite::open(&path, Duration::from_millis(1200))?;
-    if connection.rows("PRAGMA table_info(threads)")?.is_empty() {
-        return Ok(None);
+    let columns = connection.rows("PRAGMA table_info(threads)")?;
+    if columns.is_empty() {
+        return Ok(ThreadLookup::Unindexed);
     }
-    let row = connection
-        .rows_params("SELECT * FROM threads WHERE id = ?", &[id])?
-        .into_iter()
-        .next();
+    let mut sql = String::from("SELECT * FROM threads WHERE id = ?");
+    // Wake looks up attribution after submission; it is not admitting a caller.
+    if req["op"] != "wake" {
+        for predicate in thread_source_predicates(&columns) {
+            sql.push_str(" AND ");
+            sql.push_str(predicate);
+        }
+    }
+    let row = connection.rows_params(&sql, &[id])?.into_iter().next();
     drop(connection);
-    if let Some(row) = &row {
+    if let Some(row) = row {
         // A ledger write failure must not discard an authoritative SQLite row.
-        let _ = observe_source(req, row);
+        let _ = observe_source(req, &row);
+        Ok(ThreadLookup::Found(row))
+    } else {
+        Ok(ThreadLookup::Missing)
     }
-    Ok(row)
+}
+
+fn thread_open(row: &Value) -> Result<bool> {
+    if row["archived"].as_str().is_some_and(|value| value != "0") {
+        return Ok(false);
+    }
+    // The MCP transport may be a forwarder, not the interactive CLI or app.
+    interactive_running(&Value::Null)
 }
 fn try_rows(req: &Value) -> Result<Vec<Value>> {
     let path = db(req);
@@ -598,12 +625,7 @@ fn try_rows(req: &Value) -> Result<Vec<Value>> {
     if has("archived") && req["cli_cmd"] != "unlisten" {
         predicates.push("archived = 0");
     }
-    if has("thread_source") {
-        predicates.push("(thread_source IS NULL OR thread_source = '' OR thread_source = 'user')");
-    }
-    if has("source") {
-        predicates.push("(source IS NULL OR (source NOT IN ('exec','subagent') AND source NOT LIKE '%\"subagent\"%'))");
-    }
+    predicates.extend(thread_source_predicates(&columns));
     let mut order = vec![];
     if has("archived") && req["cli_cmd"] == "unlisten" {
         order.push("archived ASC");
@@ -1144,12 +1166,11 @@ pub fn handle(req: &Value) -> Result<Value> {
             } else {
                 Vec::new()
             };
-            let known_row = explicit
+            let known_thread = explicit
                 .as_deref()
                 .map(|id| row_for_id(req, id))
-                .transpose()?
-                .flatten();
-            let needs_cached_pid = (explicit.is_some() && known_row.is_none())
+                .transpose()?;
+            let needs_cached_pid = matches!(known_thread, Some(ThreadLookup::Unindexed))
                 || (explicit.is_none()
                     && ((!transport_pid && str_at(req, "cli_cmd").is_none()) || all.is_empty()));
             if needs_cached_pid && (!transport_pid || req["cached_caller"].is_object()) {
@@ -1166,18 +1187,30 @@ pub fn handle(req: &Value) -> Result<Value> {
                     Ok(None) => {}
                 }
             }
-            let row = if let Some(id) = explicit.as_deref() {
-                let row = known_row;
-                if row
-                    .as_ref()
-                    .and_then(|r| str_at(r, "archived"))
-                    .map(|s| s != "0")
-                    .unwrap_or(false)
-                    && req["require_open"] != false
-                {
-                    return Ok(error("SESSION_NOT_OPEN", "Codex thread is archived"));
+            let row = if let Some((id, thread)) = explicit.as_deref().zip(known_thread) {
+                match thread {
+                    ThreadLookup::Found(row) => {
+                        if req["require_open"] != false && !thread_open(&row)? {
+                            return Ok(error("SESSION_NOT_OPEN", "Codex thread is not open"));
+                        }
+                        row
+                    }
+                    ThreadLookup::Unindexed if req["require_open"] == false => {
+                        json!({"id":id,"cwd":req["cwd"]})
+                    }
+                    ThreadLookup::Unindexed => {
+                        return Ok(error(
+                            "BINDING_REQUIRED",
+                            "Codex thread index is unavailable",
+                        ));
+                    }
+                    ThreadLookup::Missing => {
+                        return Ok(error(
+                            "SESSION_NOT_OPEN",
+                            "Codex thread is missing or ineligible",
+                        ));
+                    }
                 }
-                row.unwrap_or_else(|| json!({"id":id,"cwd":req["cwd"]}))
             } else if str_at(req, "cli_cmd").is_some()
                 || transport_pid
                 || (pid(req).is_none()
@@ -1235,25 +1268,21 @@ pub fn handle(req: &Value) -> Result<Value> {
                 );
             }
             let id = raw_str_at(req, "session_id").unwrap_or("");
-            let archived = match row_for_id(req, id) {
-                Ok(row) => row.and_then(|r| r["archived"].as_str().map(|s| s != "0")),
-                Err(error) if transient_database_error(&error) => {
-                    return Ok(json!({"ok":true,"status":"transient_error","reason":error}));
-                }
+            let (status, reason) = match row_for_id(req, id) {
+                Ok(ThreadLookup::Found(row)) => match thread_open(&row) {
+                    Ok(true) => ("alive", None),
+                    Ok(false) => ("closed_definitive", None),
+                    Err(error) => ("transient_error", Some(error)),
+                },
+                Ok(ThreadLookup::Missing) => ("closed_definitive", None),
+                Ok(ThreadLookup::Unindexed) => (
+                    "transient_error",
+                    Some("Codex thread index is unavailable".into()),
+                ),
+                Err(error) if transient_database_error(&error) => ("transient_error", Some(error)),
                 Err(error) => return Err(error),
             };
-            let status = if archived == Some(true) {
-                "closed_definitive"
-            } else {
-                // Thread metadata is authoritative; the MCP endpoint may be a
-                // forwarder rather than the interactive CLI or desktop app.
-                match interactive_running(&json!({})) {
-                    Ok(true) => "alive",
-                    Ok(false) => "closed_definitive",
-                    Err(_) => "transient_error",
-                }
-            };
-            Ok(json!({"ok":true,"status":status,"current_session_id":id,"reason":null}))
+            Ok(json!({"ok":true,"status":status,"current_session_id":id,"reason":reason}))
         }
         "update_badge" => Ok(json!({"ok":true})),
         "wake" => {
@@ -1301,7 +1330,7 @@ pub fn handle(req: &Value) -> Result<Value> {
             // the live insertion receipt. An absent row cannot disprove a known CLI.
             let row = row_for_id(req, sid);
             let cli_thread = match &row {
-                Ok(Some(row)) => row["source"] == "cli",
+                Ok(ThreadLookup::Found(row)) => row["source"] == "cli",
                 _ => read_json(&path).is_ok_and(|ledger| ledger["cli"] == true),
             };
             let retry_routing = !cli_thread
@@ -1311,9 +1340,11 @@ pub fn handle(req: &Value) -> Result<Value> {
                     .is_some_and(|error| transient_database_error(error));
             let attribution_error = row
                 .and_then(|row| {
-                    if let Some((revision, at)) =
-                        row.as_ref().and_then(activity_at).filter(|_| submitted)
-                    {
+                    let activity = match row {
+                        ThreadLookup::Found(row) if submitted => activity_at(&row),
+                        _ => None,
+                    };
+                    if let Some((revision, at)) = activity {
                         record_effect(&path, revision, at)
                             .map_err(|e| format!("Cannot save activity attribution: {e}"))?;
                     }

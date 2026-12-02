@@ -216,21 +216,24 @@ fn reservations_are_globally_bounded_and_local_backpressure_does_not_spend_attem
     }).unwrap();
     let reservations = f.hub.reserve_deliveries(&plugin).unwrap();
     assert_eq!(reservations.len(), 32);
+    assert!(reservations
+        .iter()
+        .all(|r| r.get("attempt_spent").is_none()));
     assert!(reservations.iter().any(|r| r["user"] == "alice"));
     assert!(reservations.iter().any(|r| r["user"] == "bob"));
     assert!(f.hub.reserve_deliveries(&plugin).unwrap().is_empty());
+    f.hub
+        .inner
+        .db
+        .execute(
+            "UPDATE hub_channel_deliveries SET attempts=5 WHERE reservation_id=?",
+            &[reservations[1]["delivery_id"].clone()],
+        )
+        .unwrap();
     for (reservation, error) in reservations.iter().zip([
         "Outbound queue is full",
         "Delivery reservation expired before send",
     ]) {
-        f.hub
-            .inner
-            .db
-            .execute(
-                "UPDATE hub_channel_deliveries SET attempts=5 WHERE reservation_id=?",
-                &[reservation["delivery_id"].clone()],
-            )
-            .unwrap();
         f.hub.delivery_result("sample", &json!({"delivery_id":reservation["delivery_id"],"ok":false,"retryable":true,"effect_unknown":false,"error":error})).unwrap();
     }
     let deferred = f
@@ -243,7 +246,8 @@ fn reservations_are_globally_bounded_and_local_backpressure_does_not_spend_attem
         )
         .unwrap();
     assert_eq!(deferred.len(), 2);
-    assert!(deferred.iter().all(|row| row["attempts"] == 5));
+    assert!(deferred.iter().any(|row| row["attempts"] == 0));
+    assert!(deferred.iter().any(|row| row["attempts"] == 5));
     let fresh = f.hub.reserve_deliveries(&plugin).unwrap();
     let second_user = s(&reservations[31], "user");
     assert_eq!(
@@ -280,6 +284,46 @@ fn reservations_are_globally_bounded_and_local_backpressure_does_not_spend_attem
             .map(|r| s(&r["signal"], "signal_id"))
             .collect::<Vec<_>>()
     );
+    assert!(retried[0].get("attempt_spent").is_none());
+    assert_eq!(retried[1]["attempt_spent"], true);
+}
+
+#[test]
+fn signal_cutoff_respects_zero_and_nanosecond_expiry_boundaries() {
+    for (age_ns, cutoff) in [(0, i64::MIN), (1, 100), (2_000_000, 99), (2_000_001, 98)] {
+        assert_eq!(signal_cutoff(&json!({"max_age":age_ns}), 100), cutoff);
+    }
+}
+
+#[test]
+fn malformed_enabled_does_not_commit_channel_configuration() -> Result<(), String> {
+    let f = Fixture::new();
+    f.load_channels(&["sample"])?;
+    let owner = principal("alice");
+    f.bind("sample", &owner, "primary")?;
+    let inventory = || f.hub.rpc("human_channels_list", &json!({}), Some(&owner));
+    let before = inventory()?["channels"][0].clone();
+    let sub = f.hub.subscribe(None)?;
+    for enabled in [Value::Null, json!(0), json!("false")] {
+        let result = f.hub.rpc(
+            "human_channels_configure",
+            &json!({"plugin_id":"sample","enabled":enabled,"display_label":"Not saved"}),
+            Some(&owner),
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "INVALID_INPUT: enabled must be a boolean"
+        );
+    }
+    assert_eq!(inventory()?["channels"][0], before);
+    assert!(matches!(sub.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let disabled = f.hub.rpc(
+        "human_channels_configure",
+        &json!({"plugin_id":"sample","enabled":false}),
+        Some(&owner),
+    )?;
+    assert_eq!(disabled["channels"][0]["enabled"], false);
+    Ok(())
 }
 
 impl Fixture {

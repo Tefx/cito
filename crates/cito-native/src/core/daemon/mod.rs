@@ -11,7 +11,6 @@ use crate::core::{
 };
 use crate::plugins::{now_ms, random_uuid_v4, LoadedPlugins, NativeConfig, CITO_VERSION};
 use crate::setup::ensure_cli_shims_native;
-use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -251,10 +250,7 @@ pub fn run_daemon(config: &NativeConfig, plugins: &LoadedPlugins) {
 }
 
 fn jwt_exp(token: &str) -> Option<u64> {
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(token.split('.').nth(1)?)
-        .ok()?;
-    serde_json::from_slice::<Value>(&bytes).ok()?["exp"]
+    super::login::unverified_payload(token).ok()?["exp"]
         .as_f64()
         .map(|exp| exp as u64)
 }
@@ -298,10 +294,7 @@ fn run_daemon_inner(
         libc::fcntl(read_pipe.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
     }
     let service = DaemonService::open(config, plugins)?;
-    service.state.db.execute(
-        "INSERT OR REPLACE INTO daemon_owner VALUES(1,?,?)",
-        &[json!(std::process::id()), json!(config.daemon_port)],
-    )?;
+    service.record_owner()?;
     let service = Arc::new(Mutex::new(service));
     SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
     SIGNAL_PIPE.store(write_pipe.as_raw_fd(), Ordering::SeqCst);
@@ -530,6 +523,22 @@ fn run_daemon_inner(
 pub use super::cli::run_cli_command;
 
 impl DaemonService {
+    fn open_databases(config: &NativeConfig) -> Result<(LocalState, Arc<HubEngine>), String> {
+        let state = LocalState::open(&config.state_dir)?;
+        state.db.set_commit_notifier(wake_daemon)?;
+        state.recover_dispatch_leases()?;
+        let local = HubEngine::open_with_channels(&config.state_dir, "none", false)?;
+        Ok((state, Arc::new(local)))
+    }
+
+    fn record_owner(&self) -> Result<(), String> {
+        self.state.db.execute(
+            "INSERT OR REPLACE INTO daemon_owner VALUES(1,?,?)",
+            &[json!(std::process::id()), json!(self.config.daemon_port)],
+        )?;
+        Ok(())
+    }
+
     pub fn open(config: &NativeConfig, plugins: &LoadedPlugins) -> Result<Self, String> {
         ensure_cli_shims_native(&config.state_dir, plugins)?;
         let discovered = crate::plugins::load_plugins(&config.state_dir);
@@ -542,15 +551,7 @@ impl DaemonService {
             }
         }
         let plugins = &active_plugins;
-        let state = LocalState::open(&config.state_dir)?;
-        state.db.set_commit_notifier(wake_daemon)?;
-        // Daemon construction runs only after acquiring the exclusive owner lock.
-        state.recover_dispatch_leases()?;
-        let local = Arc::new(HubEngine::open_with_channels(
-            &config.state_dir,
-            "none",
-            false,
-        )?);
+        let (state, local) = Self::open_databases(config)?;
         let host_path = config.state_dir.join("host-id");
         let host_id = match fs::read_to_string(&host_path) {
             Ok(s) => s.trim().to_string(),

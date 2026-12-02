@@ -2,7 +2,10 @@ use super::{
     http_boundary::{coded_error, ErrorCode},
     identity::{iso, string},
     registration::remote_matches_listener,
-    state::{current_listener, isolate_foreign_work, LocalState},
+    state::{
+        check_listener, current_listener, isolate_foreign_work, mark_signal_acknowledged,
+        reconcile_wake_retry, LocalState,
+    },
     transport::HubClient,
 };
 use crate::plugins::{now_ms, PluginDescriptor};
@@ -126,20 +129,17 @@ fn plugin_request_owned(
         }
         if renewal_due {
             if let Some((client, claim)) = renew {
+                // The preceding network calls can consume the rest of the batch lifetime.
+                if let Some((state, row)) = fence {
+                    if let Some(batch) = row.get("wake_batch") {
+                        state.check_dispatch_in_flight(row, batch, false)?;
+                    }
+                }
                 match client.rpc("signal_claim_dispatch", claim) {
                     Ok(v) if v["claimed"] == true => {}
                     Ok(v) => {
-                        if let (Some((state, row)), Some(acked)) =
-                            (fence, v["acked_ids"].as_array())
-                        {
-                            client.with_current(|| {
-                                state.acknowledge(
-                                    string(row, "hub"),
-                                    string(row, "listener_id"),
-                                    acked,
-                                    string(claim, "channel_id"),
-                                )
-                            })?;
+                        if let Some((state, row)) = fence {
+                            client.with_current(|| state.reconcile_claim_acks(row, claim, &v))?;
                         }
                         claim_loss = Some(if v["reason"] == "already_acked" {
                             ClaimLoss::AlreadyAcked
@@ -235,9 +235,11 @@ pub fn poll_listener(
         return Err("STALE_GENERATION: Listener authority changed".into());
     }
     client.with_current(|| {
-        local
-            .db
-            .transaction(|db| isolate_foreign_work(db, &current_listener(db, hub, id)?))
+        local.db.transaction(|db| {
+            let current = current_listener(db, hub, id)?;
+            check_listener(&current, row)?;
+            isolate_foreign_work(db, &current)
+        })
     })?;
     let name = format!("{}_{}_{}", string(row, "host_id"), id, local.instance_id);
     // Consumer enrollment already returns the first unconsumed page. A deleted
@@ -282,6 +284,7 @@ pub fn poll_listener(
         ))?;
     }
     drop(registration_guard);
+    let mut max_age_ns = None;
     for item in backlog["backlog"].as_array().into_iter().flatten() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         // An unaddressable envelope cannot be acknowledged; still drain its peers.
@@ -300,26 +303,37 @@ pub fn poll_listener(
                 && s["from"]["user"].is_string()
         }) {
             signal["to"] = json!(id);
+            let max_age = match max_age_ns {
+                Some(age) => age,
+                None => {
+                    let info = client.rpc("stream_info", &json!({"stream":"CITO_SIGNALS"}))?;
+                    let age = info["config"]["max_age"].as_u64().ok_or(
+                        "INVALID_INPUT: Signal stream max_age must be a nonnegative integer",
+                    )?;
+                    max_age_ns = Some(age);
+                    age
+                }
+            };
             let admission_hub_now =
                 hub_now.saturating_add(observed.elapsed().as_millis().min(u64::MAX as u128) as u64);
-            let created = item["created_ms"].as_u64().unwrap_or(admission_hub_now);
-            let acked = item
-                .get("acked_at_ms")
-                .filter(|v| v.is_number())
-                .or_else(|| signal.get("acked_at_ms"))
-                .unwrap_or(&Value::Null);
+            let created = item["created_ms"].as_u64();
+            let local_now = now_ms();
+            let deadline = created.map_or(local_now, |created| {
+                LocalState::signal_deadline(created, admission_hub_now, local_now, max_age)
+            });
+            let acked = &item["acked_at_ms"];
             let admitted = client.with_current(|| {
                 local.admit(
                     hub,
                     row,
                     &signal,
                     seq,
-                    &iso(created),
-                    LocalState::signal_deadline(created, admission_hub_now, now_ms()),
+                    &iso(created.unwrap_or(admission_hub_now)),
+                    deadline,
                     acked,
                 )
             })?;
-            if admitted && !acked.is_number() {
+            if admitted && acked.as_i64().is_none_or(|at| at < 0) {
                 on_admit(&signal);
             }
         }
@@ -335,8 +349,9 @@ pub fn poll_listener(
     // extend the current sweep indefinitely and starve earlier unread signals.
     let pending = local.db.read(|db| {
         let listener = current_listener(db, hub, id)?;
+        check_listener(&listener, row)?;
         let mut page = Vec::new();
-        db.query_while("SELECT seq,signal_id,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL ORDER BY seq>=?,seq DESC", &[json!(hub),json!(id),listener["ack_scan_seq"].clone()], |s| {
+        db.query_while("SELECT hub,listener_id,seq,signal_id,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL ORDER BY seq>=?,seq DESC", &[json!(hub),json!(id),listener["ack_scan_seq"].clone()], |s| {
             if super::state::signal_matches_listener(&s, &listener) { page.push(s); }
             Ok(page.len() < 128)
         })?;
@@ -344,17 +359,21 @@ pub fn poll_listener(
     })?;
     if !pending.is_empty() {
         if let Ok(remote) = client.rpc("stream_get_message",&json!({"stream":"CITO_SIGNALS","seqs":pending.iter().map(|r|r["seq"].clone()).collect::<Vec<_>>()})) {
-            local.db.transaction(|db| {
-                client.check_current()?;
+            client.with_current(|| local.db.transaction(|db| {
+                check_listener(&current_listener(db, hub, id)?, row)?;
+                let mut changed = false;
                 for message in remote["messages"].as_array().into_iter().flatten() {
-                    if !message["acked_at_ms"].is_null() && pending.iter().any(|p|p["seq"] == message["seq"] && p["signal_id"] == message["signal_id"]) {
-                        db.execute("UPDATE local_signals SET acknowledged_at_ms=COALESCE(acknowledged_at_ms,?),state=CASE WHEN state='RECEIVED' THEN 'STORED_PASSIVE' ELSE state END WHERE hub=? AND listener_id=? AND signal_id=?",&[message["acked_at_ms"].clone(),json!(hub),json!(id),message["signal_id"].clone()])?;
-                        super::state::reconcile_wake_retry(db, hub, id)?;
+                    let at = &message["acked_at_ms"];
+                    if at.as_i64().is_some_and(|at| at >= 0) {
+                        if let Some(signal) = pending.iter().find(|p| p["seq"] == message["seq"] && p["signal_id"] == message["signal_id"]) {
+                            changed |= mark_signal_acknowledged(db, signal, at)?;
+                        }
                     }
                 }
+                if changed { reconcile_wake_retry(db, hub, id)?; }
                 db.execute("UPDATE local_listeners SET ack_scan_seq=? WHERE hub=? AND listener_id=?",&[pending.last().map(|r|r["seq"].clone()).unwrap_or(json!(0)),json!(hub),json!(id)])?;
                 Ok(())
-            })?;
+            }))?;
         }
     }
     let now = now_ms();
@@ -481,6 +500,15 @@ fn dispatch_listener(
     let first = &batch[0];
     let ids: Vec<Value> = batch.iter().map(|r| r["signal_id"].clone()).collect();
     let claim = json!({"node_id":id,"signal_ids":ids,"channel_id":channel,"lease_ms":30_000,"owner_token":row["owner_token"],"binding_generation":row["binding_generation"]});
+    // The frozen batch carries the shortest remaining Hub lifetime, converted
+    // at admission. Recheck it before contacting the Hub; the claim also checks
+    // current Hub retention policy atomically with ownership.
+    if let Err(error) = client.with_current(|| local.check_dispatch(row, first, false)) {
+        client.with_current(|| {
+            local.finish_wake_batch(row, first, "RECEIVED", None, false, false, false, false)
+        })?;
+        return Err(error);
+    }
     // This RPC is unconditional, even with one channel. Transport errors fail closed.
     let claimed = match client.rpc("signal_claim_dispatch", &claim) {
         Ok(v) => v,
@@ -501,9 +529,7 @@ fn dispatch_listener(
     };
     if claimed["claimed"] != true {
         return client.with_current(|| {
-            if let Some(acked) = claimed["acked_ids"].as_array() {
-                local.acknowledge(hub, id, acked, &channel)?;
-            }
+            local.reconcile_claim_acks(row, &claim, &claimed)?;
             let re_batch = claimed["reason"] == "already_acked";
             local.finish_wake_batch(
                 row,

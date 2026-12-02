@@ -1555,6 +1555,21 @@ impl HubClient {
             }
         }
     }
+    pub(super) fn sent_sequence(&self, signal_id: &str) -> Result<Option<u64>, String> {
+        let row = match self.rpc("sent_receipt", &json!({"signal_id":signal_id})) {
+            Ok(row) if !row.is_null() => row,
+            Ok(_) => return Ok(None),
+            // Older Hubs reject this operation. With no proof of publication,
+            // use ordinary target admission and idempotent publish on the same Hub.
+            Err(e) if legacy_hub_error(&e).0 == ErrorCode::InvalidInput => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        row["seq"]
+            .as_i64()
+            .filter(|&n| n > 0 && row["signal_id"] == signal_id)
+            .map(|n| Some(n as u64))
+            .ok_or_else(|| "HUB_UNAVAILABLE: Invalid sent receipt".into())
+    }
     pub fn kv_get(&self, id: &str) -> Result<Option<(Value, u64)>, String> {
         let value = self.rpc("kv_get", &json!({"key":id}))?;
         self.observe_server_clock(&value);

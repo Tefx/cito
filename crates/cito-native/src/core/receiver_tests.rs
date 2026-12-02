@@ -325,6 +325,7 @@ fn poll_drains_one_backlog_page_from_consumer_add() -> Result<(), String> {
             "consumer_ack",
             "consumer_ack",
             "consumer_ack",
+            "stream_info",
             "consumer_ack",
             "stream_get_message",
         ]
@@ -361,11 +362,13 @@ fn poll_drains_one_backlog_page_from_consumer_add() -> Result<(), String> {
             let now = 10_000_000u64; // Deliberately unrelated to the local wall clock.
             let body = if expected == "consumer_add" {
                 let signal = json!({"signal_id":"expiring","to":id,"target_generation":generation,"from":{"principal_id":"none#alice","user":"alice","host_name":"desktop"},"message":"near expiry"});
-                json!({"ok":true,"result":{"server_now_ms":now,"backlog":[{}, {"seq":1,"data_b64":"!"},{"seq":2,"data_b64":STANDARD.encode(b"not JSON")},{"seq":3,"data_b64":STANDARD.encode(json!({"to":"c_0000000000000000"}).to_string())},{"seq":4,"created_ms":now-1_800_000+30_000,"data_b64":STANDARD.encode(signal.to_string())}]}})
+                json!({"ok":true,"result":{"server_now_ms":now,"backlog":[{}, {"seq":1,"data_b64":"!"},{"seq":2,"data_b64":STANDARD.encode(b"not JSON")},{"seq":3,"data_b64":STANDARD.encode(json!({"to":"c_0000000000000000"}).to_string())},{"seq":4,"created_ms":now-45_000+30_000,"data_b64":STANDARD.encode(signal.to_string())}]}})
             } else if expected == "kv_get" {
                 json!({"ok":true,"result":{"revision":1,"value_b64":STANDARD.encode(remote.to_string())}})
+            } else if expected == "stream_info" {
+                json!({"ok":true,"result":{"config":{"max_age":45_000_000_000u64}}})
             } else {
-                if expected == "consumer_ack" { assert_eq!(request["params"]["seq"], index - 1); }
+                if expected == "consumer_ack" { assert_eq!(request["params"]["seq"], index - 1 - usize::from(index > 5)); }
                 json!({"ok":true,"result":{}})
             }.to_string();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
@@ -1487,15 +1490,16 @@ fn concurrent_intent_survives_the_registration_commit() -> Result<(), String> {
 }
 
 #[test]
-fn inactive_title_sync_does_not_publish_to_hub() -> Result<(), String> {
-    for inactive in ["local", "node", "channel"] {
+fn title_sync_requires_an_active_owner_attachment_not_a_cached_node_summary() -> Result<(), String>
+{
+    for scenario in ["local", "stale_summary", "channel"] {
         let f = Fixture::new()?;
         f.state.set_custom_title("fixture", "session", "Renamed")?;
-        if inactive == "local" {
+        if scenario == "local" {
             f.state.pause_listener_for(&f.row)?;
         } else {
             let (mut remote, rev) = f.binding()?;
-            if inactive == "node" {
+            if scenario == "stale_summary" {
                 remote["state"] = json!("UNLISTENED");
             } else {
                 remote["channels"]["host:fixture"]["state"] = json!("UNLISTENED");
@@ -1504,7 +1508,16 @@ fn inactive_title_sync_does_not_publish_to_hub() -> Result<(), String> {
         }
         let before = f.binding()?;
         super::super::registration::sync_custom_title(&f.state, &f.client, "host", &f.row)?;
-        assert_eq!(f.binding()?, before, "{inactive}");
+        let after = f.binding()?;
+        if scenario == "stale_summary" {
+            let mut expected = before.0;
+            expected["custom_title"] = json!(true);
+            expected["title"] = json!("Renamed");
+            assert_eq!(after.0, expected);
+            assert!(after.1 > before.1);
+        } else {
+            assert_eq!(after, before, "{scenario}");
+        }
     }
     Ok(())
 }
@@ -1660,6 +1673,51 @@ fn colon_bearing_wake_references_round_trip_without_changing_hub_ack_keys() -> R
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["signal_id"], "local:part:two");
     assert!(pending[0]["acked_at_ms"].is_number());
+    Ok(())
+}
+
+#[test]
+fn poll_ignores_payload_ack_and_observes_only_the_hub_receipt() -> Result<(), String> {
+    let f = Fixture::new()?;
+    for id in ["payload-only", "hub-acked"] {
+        let signal = json!({"signal_id":id,"to":f.listener_id(),"target_generation":f.row["binding_generation"],"from":{"user":"bob","host_name":"desktop"},"message":"Hello","acked_at_ms":1});
+        f.client.rpc(
+            "js_publish",
+            &json!({"subject":format!("cito.signal.{}", f.listener_id()),"data_b64":STANDARD.encode(signal.to_string())}),
+        )?;
+    }
+    let receipt = f.client.rpc("signal_ack", &json!({"node_id":f.listener_id(),"signal_ids":["hub-acked"],"channel_id":"sibling:fixture"}))?;
+    let mut admitted = Vec::new();
+    poll_listener(&f.state, &f.client, &f.row, None, &f.dir, |s| {
+        admitted.push(s["signal_id"].clone())
+    })?;
+    let rows = f.rows()?;
+    assert_eq!(admitted, [json!("payload-only")]);
+    assert!(rows[0]["acknowledged_at_ms"].is_null());
+    assert_eq!(rows[1]["acknowledged_at_ms"], receipt["acked_at_ms"]);
+    assert_eq!(rows[1]["state"], "STORED_PASSIVE");
+    assert!(f
+        .state
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
+fn expired_local_deadline_stops_dispatch_before_the_hub_claim() -> Result<(), String> {
+    let f = Fixture::seeded(&["expired-locally"])?;
+    f.state
+        .db
+        .execute("UPDATE local_signals SET expires_at_ms=0", &[])?;
+    f.dispatch(&f.plugin(DELIVER))?;
+    assert_eq!(f.rows()?[0]["state"], "EXPIRED_UNSENT");
+    assert!(f
+        .hub_db()?
+        .query("SELECT claimed_by_channel FROM hub_signals", &[])?[0]["claimed_by_channel"]
+        .is_null());
+    assert!(f.requests()?.is_empty());
+    assert!(f.retries()?.is_empty());
     Ok(())
 }
 

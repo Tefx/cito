@@ -3663,6 +3663,70 @@ fn atomic_batch_claims_and_business_ack_are_distinct() {
     );
 }
 #[test]
+fn dispatch_claim_treats_expired_signals_as_missing_before_pruning() {
+    let dir = temp();
+    let e = test_engine(&dir);
+    e.pause_worker();
+    put(&e, "target", "p", "workspace");
+    for id in ["expired", "fresh"] {
+        send(&e, "target", id);
+    }
+    let set_age = |max_age| {
+        e.rpc(
+            "stream_update",
+            &json!({"stream":SIGNALS,"patch":{"max_age":max_age}}),
+            None,
+        )
+        .unwrap();
+    };
+    set_age(0);
+    e.inner
+        .db
+        .execute(
+            "UPDATE hub_signals SET created_ms=? WHERE signal_id='expired'",
+            &[json!(now_ms() - 120_000)],
+        )
+        .unwrap();
+    let claim = |ids: Value, channel: &str, lease_ms| {
+        e.rpc(
+            "signal_claim_dispatch",
+            &json!({"node_id":"target","signal_ids":ids,"channel_id":channel,"lease_ms":lease_ms}),
+            None,
+        )
+        .unwrap()
+    };
+    assert_eq!(claim(json!(["expired"]), "a", 30_000)["claimed"], true);
+    let rows = || {
+        e.inner
+            .db
+            .query(
+                "SELECT signal_id,claim_until_ms,acked_at_ms FROM hub_signals ORDER BY seq",
+                &[],
+            )
+            .unwrap()
+    };
+    let before = rows();
+    set_age(60_000_000_000_i64);
+    let denied = claim(json!(["fresh", "expired"]), "a", 300_000);
+    assert_eq!(
+        denied,
+        json!({"claimed":false,"reason":"already_acked","claimed_ids":[],"acked_ids":["expired"]})
+    );
+    assert_eq!(
+        rows(),
+        before,
+        "No renewal, fresh claim, acknowledgment or pruning"
+    );
+    assert_eq!(claim(json!(["fresh"]), "b", 30_000)["claimed"], true);
+    e.inner
+        .db
+        .execute("DELETE FROM hub_meta WHERE key='last_maintenance_ms'", &[])
+        .unwrap();
+    assert_eq!(claim(json!(["fresh", "expired"]), "a", 300_000), denied);
+    assert_eq!(rows().len(), 1);
+}
+
+#[test]
 fn oidc_read_and_ack_events_are_private() {
     let dir = temp();
     let e = test_engine(&dir);
@@ -3716,6 +3780,17 @@ fn workspace_directory_does_not_grant_message_or_ack_content() {
     let recipient_events = e.subscribe(Some(recipient.clone())).unwrap();
     let third_events = e.subscribe(Some(third.clone())).unwrap();
     send(&e, "target", "s1");
+    let sent_receipt = |principal| {
+        e.rpc("sent_receipt", &json!({"signal_id":"s1"}), principal)
+            .unwrap()
+    };
+    assert_eq!(
+        sent_receipt(Some(&sender)),
+        json!({"seq":1,"signal_id":"s1"})
+    );
+    for other in [Some(&recipient), Some(&third), None] {
+        assert!(sent_receipt(other).is_null());
+    }
     for principal in [&recipient, &sender] {
         assert!(e
             .rpc(
@@ -4308,12 +4383,16 @@ fn reservations_retry_holes_and_record_all_chunks() {
             .count(),
         1
     );
+    let fail_once: Vec<_> = sends
+        .iter()
+        .filter(|f| f["signal"]["signal_id"] == "fail-once")
+        .collect();
+    assert_eq!(fail_once.len(), 2);
+    assert!(fail_once[0].get("attempt_spent").is_none());
+    assert_eq!(fail_once[1]["attempt_spent"], true);
     assert_eq!(
-        sends
-            .iter()
-            .filter(|f| f["signal"]["signal_id"] == "fail-once")
-            .count(),
-        2
+        fail_once[1]["already_sent_ids"],
+        json!(["fail-once-1", "fail-once-2"])
     );
 }
 #[test]
@@ -5499,6 +5578,59 @@ fn opaque_oidc_payloads_keep_ownership_and_validate_available_metadata() {
     }
 }
 #[test]
+fn malformed_registration_scopes_do_not_commit() {
+    let dir = temp();
+    let e = test_engine(&dir);
+    e.pause_worker();
+    let owner = principal("alice");
+    put(&e, "agent", s(&owner, "principal_id"), "self");
+    let get_agent = || {
+        e.rpc("kv_get", &json!({"key":"agent"}), Some(&owner))
+            .unwrap()
+    };
+    let before = get_agent();
+    let sub = e.subscribe(None).unwrap();
+    for scope in [Value::Null, json!(false), json!({"scope":"workspace"})] {
+        let data = encoded(&json!({"principal_id":owner["principal_id"],"scope":scope}));
+        for (op, key) in [
+            ("kv_create", "new"),
+            ("kv_update", "agent"),
+            ("kv_put", "agent"),
+        ] {
+            let result = e.rpc(
+                op,
+                &json!({"key":key,"revision":before["revision"],"data_b64":data}),
+                Some(&owner),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "INVALID_INPUT: Registration scope must be a string"
+            );
+        }
+        // Even a stale revision must not commit the conflict path's reconciliation.
+        let result = e.rpc(
+            "human_inbox_update",
+            &json!({"expected_control_revision":0,"scope":scope}),
+            Some(&owner),
+        );
+        assert_eq!(result.unwrap_err(), "INVALID_INPUT: Invalid scope");
+    }
+    assert!(matches!(sub.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let after = get_agent();
+    assert_eq!(after["revision"], before["revision"]);
+    assert_eq!(after["value_b64"], before["value_b64"]);
+    for key in [
+        "new",
+        &listener_id(s(&owner, "principal_id"), "human", "default"),
+    ] {
+        assert!(e
+            .rpc("kv_get", &json!({"key":key}), Some(&owner))
+            .unwrap()
+            .is_null());
+    }
+}
+
+#[test]
 fn rpc_preserves_payload_bytes() {
     let dir = temp();
     let e = test_engine(&dir);
@@ -5764,13 +5896,25 @@ fn replay_quarantines_only_the_frame_partially_written_to_the_pipe() {
     let script = plugin_dir.join("prefix.py");
     std::fs::write(
         &script,
-        "import os, pathlib\npathlib.Path('received').write_bytes(os.read(0, 1))\n",
+        r#"import os, pathlib, sqlite3, sys
+# The rest of the frame cannot fit in the pipe. Acquire a second writer before
+# closing stdin to prove the Hub did not hold BEGIN IMMEDIATE across the write.
+prefix = os.read(0, 1)
+with sqlite3.connect(sys.argv[1], timeout=1) as db:
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("INSERT INTO hub_meta(key, int_val) VALUES('pipe_probe', 1)")
+pathlib.Path('received').write_bytes(prefix)
+"#,
     )
     .unwrap();
     let plugin = hub_plugins::test_descriptor(
         &plugin_dir,
         "fixture",
-        vec!["python3".into(), script.to_str().unwrap().into()],
+        vec![
+            "python3".into(),
+            script.to_str().unwrap().into(),
+            dir.join("hub.sqlite").to_str().unwrap().into(),
+        ],
         json!({}),
     );
     let process = ChannelProcess::spawn(&plugin, Arc::new(|_| None)).unwrap();
@@ -5785,6 +5929,13 @@ fn replay_quarantines_only_the_frame_partially_written_to_the_pipe() {
     assert!(e.replay(&plugin, &process).is_err());
     process.shutdown();
     assert_eq!(std::fs::read(plugin_dir.join("received")).unwrap(), b"{");
+    assert_eq!(
+        e.inner
+            .db
+            .query("SELECT int_val FROM hub_meta WHERE key='pipe_probe'", &[])
+            .unwrap(),
+        vec![json!({"int_val":1})]
+    );
     assert_eq!(
         e.inner
             .db

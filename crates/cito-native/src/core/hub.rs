@@ -449,15 +449,8 @@ impl HubEngine {
         Self::clear_tables(&self.inner.db)
     }
 
-    pub(super) fn reset_offline(dir: &Path) -> Result<(), String> {
-        if dir
-            .join("hub.sqlite")
-            .try_exists()
-            .map_err(|e| e.to_string())?
-        {
-            Self::clear_tables(&Self::open_database(dir)?)?;
-        }
-        Ok(())
+    pub(super) fn close_database(&self) -> Result<(), String> {
+        self.inner.db.close()
     }
 
     fn clear_tables(db: &Database) -> Result<(), String> {
@@ -769,6 +762,18 @@ impl HubEngine {
         if op.starts_with("human_channel") {
             return self.human_rpc(op, params, principal);
         }
+        if op == "sent_receipt" {
+            let id = required(params, "signal_id")?;
+            if id.len() > 128 {
+                return Err("INVALID_INPUT: signal_id exceeds 128 bytes".into());
+            }
+            return self.inner.db.read(|c| {
+                let row = one(c, "SELECT signal_id,seq,sender_principal_id FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])?;
+                Ok(row.filter(|r| owns_principal(s(r, "sender_principal_id"), principal))
+                    .map(|r| json!({"signal_id":r["signal_id"],"seq":r["seq"]}))
+                    .unwrap_or(Value::Null))
+            });
+        }
         let mut events = Vec::new();
         let (result, ack_request) = self
             .inner
@@ -1062,6 +1067,9 @@ impl HubEngine {
                     decode_payload(p)?
                 };
                 let mut data = payload_metadata(&raw);
+                if data.get("scope").is_some_and(|scope| !scope.is_string()) {
+                    return Err("INVALID_INPUT: Registration scope must be a string".into());
+                }
                 if data["harness"] == "human"
                     || existing
                         .as_ref()
@@ -1564,6 +1572,14 @@ impl HubEngine {
         if !p.is_object() {
             return Err("INVALID_INPUT: Channel params must be an object".into());
         }
+        let enabled_patch = p
+            .get("enabled")
+            .map(|enabled| {
+                enabled
+                    .as_bool()
+                    .ok_or("INVALID_INPUT: enabled must be a boolean")
+            })
+            .transpose()?;
         if op == "human_channel_pair_cancel" {
             let mut patch = p.clone();
             patch["cancel_pair"] = json!(true);
@@ -1643,9 +1659,9 @@ impl HubEngine {
                 })
                 .transpose()?;
             let edit_user = reset_user
-                || ["user_config", "enabled", "display_label"]
-                    .iter()
-                    .any(|key| p.get(key).is_some());
+                || enabled_patch.is_some()
+                || p.get("user_config").is_some()
+                || display_label.is_some();
             let destination = |old: Option<&Value>| -> Result<_, String> {
                 let identity = plugin.channel.pairing["privateIdentityField"].as_str();
                 let mut config = old
@@ -1763,7 +1779,7 @@ impl HubEngine {
                     } else {
                         retire_channel_warnings(c, id, binding_pid, None)?
                     };
-                    let enabled = !reset_user && p["enabled"].as_bool().unwrap_or_else(|| old.as_ref().is_none_or(|b| n(b,"enabled")==1));
+                    let enabled = !reset_user && enabled_patch.unwrap_or_else(|| old.as_ref().is_none_or(|b| n(b,"enabled")==1));
                     let boundary = if enabled && old.as_ref().is_none_or(|b| n(b,"enabled")==0) { max_seq(c)? } else { old.as_ref().map(|b| n(b,"last_delivered_seq")).unwrap_or(0) };
                     c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET owner_user=excluded.owner_user,enabled=excluded.enabled,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
                         &[json!(binding_pid),json!(id),caller["owner_user"].clone(),json!(if enabled{1}else{0}),json!(serialized),label,json!(boundary),json!(updated_ms)])?;
@@ -2162,9 +2178,10 @@ impl HubEngine {
         let reservations = self.reserve_deliveries(plugin)?;
         let mut pending = reservations.into_iter();
         while let Some(send) = pending.next() {
-            // Linearize the final eligibility check and bounded pipe write against
-            // Hub inbox changes; the earlier reservation is not delivery authority.
-            let handoff = self.inner.db.transaction(|c| {
+            // The final eligibility transaction admits the handoff against current inbox
+            // state. Its commit is the cutoff for cancellation; pipe backpressure must
+            // not hold the database writer lock after admission.
+            let allowed = self.inner.db.transaction(|c| {
                 let node = s(&send["signal"]["to"], "listener_id");
                 let token = &send["delivery_id"];
                 let current = one(c, "SELECT s.sender_principal_id,b.principal_id FROM hub_channel_deliveries d JOIN hub_signals s ON s.seq=d.seq JOIN hub_human_channels b ON b.plugin_id=d.plugin_id AND b.principal_id=d.principal_id WHERE d.plugin_id=? AND d.reservation_id=? AND d.status='in_flight' AND b.enabled=1 AND s.acked_at_ms IS NULL", &[json!(plugin.id),token.clone()])?;
@@ -2177,11 +2194,13 @@ impl HubEngine {
                 }));
                 if !allowed {
                     c.execute("UPDATE hub_channel_deliveries SET status='failed',reservation_id=NULL,next_retry_ms=0 WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(plugin.id),token.clone()])?;
-                    return Ok(Ok(()));
                 }
-                Ok(process.send_tracked(&send))
+                Ok(allowed)
             })?;
-            if let Err((started, error)) = handoff {
+            if !allowed {
+                continue;
+            }
+            if let Err((started, error)) = process.send_tracked(&send) {
                 if started {
                     self.delivery_result(&plugin.id, &json!({"delivery_id":send["delivery_id"],"effect_unknown":true,"error":error}))?;
                 }
@@ -2194,9 +2213,9 @@ impl HubEngine {
         Ok(())
     }
     fn reserve_deliveries(&self, plugin: &ChannelPlugin) -> Result<Vec<Value>, String> {
-        self.inner.db.transaction(|c|{let bindings=c.query("SELECT * FROM hub_human_channels WHERE plugin_id=? AND enabled=1",&[json!(plugin.id)])?;let (service_cfg, _) = service(c, &plugin.id)?;let mut sends=Vec::new();let in_flight=one(c,"SELECT COUNT(*) AS count FROM hub_channel_deliveries WHERE plugin_id=? AND status='in_flight' AND delivered_ms>?",&[json!(plugin.id),json!(now_ms()-60_000)])?.map(|row|n(&row,"count")).unwrap_or(0);let capacity=32usize.saturating_sub(in_flight.max(0) as usize);for b in bindings{if !ready(plugin, &service_cfg, "hub") || !ready(plugin, &parse(&b, "user_config_json"), "user") { continue; }let (node,reg)=find_human(c,&b)?;if reg.as_ref().is_some_and(|reg| reg["human_paused"] == true || reg["state"] == "UNLISTENED") { continue; }let private = reg.as_ref().is_some_and(|reg| reg["scope"] == "self");let rows=c.query(&format!("{SIGNAL_SELECT} WHERE created_ms>=?1 AND subject=?2 AND seq>?3 AND acked_at_ms IS NULL AND signal_id<>'' AND (NOT ?4 OR sender_principal_id IN (?5,?6)) AND NOT EXISTS(SELECT 1 FROM hub_channel_deliveries d WHERE d.plugin_id=?7 AND d.principal_id IN (?5,?6) AND d.signal_id=hub_signals.signal_id AND (d.status IN ('delivered','failed_permanent','effect_unknown') OR d.status='in_flight' AND d.delivered_ms>?8 OR d.status='failed' AND d.next_retry_ms>?9)) ORDER BY seq LIMIT 200"),&[json!(signal_cutoff(c)?),json!(format!("cito.signal.{node}")),b["last_delivered_seq"].clone(),json!(private),b["principal_id"].clone(),json!(alternate_oidc_principal(s(&b,"principal_id"))),json!(plugin.id),json!(now_ms()-60_000),json!(now_ms())])?;for row in rows{if sends.len() >= capacity { break; }let id=s(&row,"signal_id");let data=parse(&row,"data");let token=random_id("delivery_")?;let reserved_ms=now_ms();
+        self.inner.db.transaction(|c|{let bindings=c.query("SELECT * FROM hub_human_channels WHERE plugin_id=? AND enabled=1",&[json!(plugin.id)])?;let (service_cfg, _) = service(c, &plugin.id)?;let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now_ms());let mut sends=Vec::new();let in_flight=one(c,"SELECT COUNT(*) AS count FROM hub_channel_deliveries WHERE plugin_id=? AND status='in_flight' AND delivered_ms>?",&[json!(plugin.id),json!(now_ms()-60_000)])?.map(|row|n(&row,"count")).unwrap_or(0);let capacity=32usize.saturating_sub(in_flight.max(0) as usize);for b in bindings{if !ready(plugin, &service_cfg, "hub") || !ready(plugin, &parse(&b, "user_config_json"), "user") { continue; }let (node,reg)=find_human(c,&b)?;if reg.as_ref().is_some_and(|reg| reg["human_paused"] == true || reg["state"] == "UNLISTENED") { continue; }let private = reg.as_ref().is_some_and(|reg| reg["scope"] == "self");let rows=c.query(&format!("{SIGNAL_SELECT} WHERE created_ms>=?1 AND subject=?2 AND seq>?3 AND acked_at_ms IS NULL AND signal_id<>'' AND (NOT ?4 OR sender_principal_id IN (?5,?6)) AND NOT EXISTS(SELECT 1 FROM hub_channel_deliveries d WHERE d.plugin_id=?7 AND d.principal_id IN (?5,?6) AND d.signal_id=hub_signals.signal_id AND (d.status IN ('delivered','failed_permanent','effect_unknown') OR d.status='in_flight' AND d.delivered_ms>?8 OR d.status='failed' AND d.next_retry_ms>?9)) ORDER BY seq LIMIT 200"),&[json!(cutoff),json!(format!("cito.signal.{node}")),b["last_delivered_seq"].clone(),json!(private),b["principal_id"].clone(),json!(alternate_oidc_principal(s(&b,"principal_id"))),json!(plugin.id),json!(now_ms()-60_000),json!(now_ms())])?;for row in rows{if sends.len() >= capacity { break; }let id=s(&row,"signal_id");let data=parse(&row,"data");let token=random_id("delivery_")?;let reserved_ms=now_ms();
             // Retire superseded predecessor warnings before refreshing the reservation timestamp.
-            c.execute(
+            let reservation = one(c,
                 "INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,reservation_id)
                  VALUES(?1,?2,?3,?4,'in_flight',?5,?6,?7)
                  ON CONFLICT(plugin_id,principal_id,signal_id) DO UPDATE SET
@@ -2214,10 +2233,20 @@ impl HubEngine {
                          AND (newer.delivered_ms>hub_channel_deliveries.delivered_ms
                               OR (newer.delivered_ms=hub_channel_deliveries.delivered_ms AND newer.rowid>hub_channel_deliveries.rowid))
                          AND (newer.status='delivered' OR COALESCE(newer.last_error, '') <> '')
-                     ) THEN NULL ELSE hub_channel_deliveries.last_error END",
+                     ) THEN NULL ELSE hub_channel_deliveries.last_error END
+                 RETURNING attempts",
                 &[json!(plugin.id),b["principal_id"].clone(),json!(id),row["seq"].clone(),data["from"]["listener_id"].clone(),json!(reserved_ms),json!(token),b["principal_id"].clone(),json!(alternate_oidc_principal(s(&b,"principal_id")))],
-            )?;
-            let already_sent_ids=c.query("SELECT external_msg_id FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id=? AND signal_id=? ORDER BY rowid",&[json!(plugin.id),b["principal_id"].clone(),json!(id)])?.into_iter().map(|r|r["external_msg_id"].clone()).collect::<Vec<_>>();let mut payload=data.clone();payload["created_at_ms"]=row["created_ms"].clone();payload["to"]=json!({"listener_id":node});sends.push(json!({"op":"deliver","claim_until_ms":reserved_ms+60_000,"already_sent_ids":already_sent_ids,"delivery_id":token,"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(&b,"user_config_json"),"signal":payload}));}}Ok(sends)})
+            )?.ok_or("Delivery reservation was not persisted")?;
+            let already_sent_ids=c.query("SELECT external_msg_id FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id=? AND signal_id=? ORDER BY rowid",&[json!(plugin.id),b["principal_id"].clone(),json!(id)])?.into_iter().map(|r|r["external_msg_id"].clone()).collect::<Vec<_>>();
+            let mut payload=data;
+            payload["created_at_ms"]=row["created_ms"].clone();
+            payload["to"]=json!({"listener_id":node});
+            let mut frame = json!({"op":"deliver","claim_until_ms":reserved_ms+60_000,"already_sent_ids":already_sent_ids,"delivery_id":token,"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(&b,"user_config_json"),"signal":payload});
+            if n(&reservation, "attempts") > 0 {
+                frame["attempt_spent"] = json!(true);
+            }
+            sends.push(frame);
+        }}Ok(sends)})
     }
     fn plugin_frame(&self, id: &str, frame: &Value) -> Option<Value> {
         let result=match s(frame,"op"){
@@ -2809,23 +2838,23 @@ fn maintain(c: &Connection) -> Result<(), String> {
     c.execute("INSERT INTO hub_meta(key,int_val) VALUES('last_maintenance_ms',?) ON CONFLICT(key) DO UPDATE SET int_val=excluded.int_val", &[json!(now)])?;
     Ok(())
 }
-fn signal_cutoff(c: &Connection) -> Result<i64, String> {
-    let cfg = stream_config(c, SIGNALS)?;
-    let age = cfg["max_age"].as_i64().unwrap_or(1_800_000_000_000) / 1_000_000;
-    Ok(if age > 0 {
-        now_ms().saturating_sub(age)
-    } else {
-        0
-    })
+fn signal_cutoff(config: &Value, now: i64) -> i64 {
+    let age_ns = config["max_age"].as_i64().unwrap_or(1_800_000_000_000);
+    if age_ns <= 0 {
+        return i64::MIN;
+    }
+    // With millisecond timestamps, floor((age_ns - 1) / 1_000_000) is
+    // the largest elapsed time strictly below the nanosecond expiry.
+    now.saturating_sub((age_ns - 1) / 1_000_000)
 }
 fn prune(c: &Connection) -> Result<(), String> {
     let cfg = stream_config(c, SIGNALS)?;
     let now = now_ms();
-    let age = cfg["max_age"].as_i64().unwrap_or(1_800_000_000_000) / 1_000_000;
-    if age > 0 {
+    let cutoff = signal_cutoff(&cfg, now);
+    if cutoff != i64::MIN {
         c.execute(
             "DELETE FROM hub_signals WHERE created_ms<?",
-            &[json!(now - age)],
+            &[json!(cutoff)],
         )?;
     }
     let window = cfg["duplicate_window"]
@@ -3054,7 +3083,7 @@ fn backlog_from(
     let mut items = Vec::new();
     let mut page_bytes = 0;
     let filter = s(row, "filter_subject");
-    let cutoff = signal_cutoff(c)?;
+    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now_ms());
     let wildcard = filter.is_empty() || filter.contains('*') || filter.contains('>');
     c.query_while(&format!("{SIGNAL_SELECT} WHERE created_ms>=? AND seq>=? AND (? OR subject=?) AND seq NOT IN(SELECT seq FROM hub_consumer_acks WHERE name=?) ORDER BY seq"),&[json!(cutoff),json!(min_seq),json!(wildcard),json!(filter),row["name"].clone()],|item| {
         if matches(s(&item, "subject"), s(row, "filter_subject"))
@@ -3133,8 +3162,11 @@ fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result<Value, Str
     let mut rows = Vec::new();
     let mut acked = Vec::new();
     let mut conflict = false;
+    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+    let subject = json!(format!("cito.signal.{node}"));
     for id in &ids {
-        let row=one(c,"SELECT seq,claimed_by_channel,claim_until_ms,acked_at_ms FROM hub_signals WHERE subject=? AND signal_id=?",&[json!(format!("cito.signal.{node}")),json!(id)])?;
+        // An expired row is logically missing even if maintenance hasn't pruned it yet.
+        let row=one(c,"SELECT seq,claimed_by_channel,claim_until_ms,acked_at_ms FROM hub_signals WHERE subject=? AND signal_id=? AND created_ms>=?",&[subject.clone(),json!(id),json!(cutoff)])?;
         match row {
             Some(row) if row["acked_at_ms"].is_null() => {
                 if !row["claimed_by_channel"].is_null()
@@ -4313,6 +4345,26 @@ fn human_operation(
     let previous_scope = reg["scope"].clone();
     super::lease::reconcile_registration_state(&mut reg, now.max(0) as u64);
     if op == "human_inbox_update" {
+        let fields = [
+            ("paused", "human_paused"),
+            ("ack_on_delivery", "human_ack_on_delivery"),
+            ("scope", "scope"),
+            ("about", "about"),
+        ]
+        .into_iter()
+        .filter_map(|(input, field)| p.get(input).map(|value| (input, field, value)));
+        for (input, _, value) in fields.clone() {
+            let valid = match input {
+                "paused" | "ack_on_delivery" => value.is_boolean(),
+                "scope" => matches!(value.as_str(), Some("self" | "workspace")),
+                _ => value
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 500),
+            };
+            if !valid {
+                return Err(format!("INVALID_INPUT: Invalid {input}"));
+            }
+        }
         let revision = reg["human_control_revision"]
             .as_u64()
             .ok_or("STATE_ERROR: Invalid Human control revision")?;
@@ -4322,25 +4374,8 @@ fn human_operation(
             events.push(save_human(c, &id, &mut reg)?);
             return Ok(json!({"control_revision_conflict":true,"record":reg,"server_now_ms":now}));
         }
-        for (input, field) in [
-            ("paused", "human_paused"),
-            ("ack_on_delivery", "human_ack_on_delivery"),
-            ("scope", "scope"),
-            ("about", "about"),
-        ] {
-            if let Some(value) = p.get(input) {
-                let valid = match input {
-                    "paused" | "ack_on_delivery" => value.is_boolean(),
-                    "scope" => matches!(value.as_str(), Some("self" | "workspace")),
-                    _ => value
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 500),
-                };
-                if !valid {
-                    return Err(format!("INVALID_INPUT: Invalid {input}"));
-                }
-                reg[field] = value.clone();
-            }
+        for (_, field, value) in fields {
+            reg[field] = value.clone();
         }
         reg["human_control_revision"] = json!(revision
             .checked_add(1)

@@ -348,7 +348,7 @@ fn endpoint(value: &Value, key: &str) -> Result<String, String> {
         .map_err(|error| format!("AUTH_UNAVAILABLE: {key}: {error}"))?;
     Ok(raw.into())
 }
-fn payload(token: &str) -> Result<Value, String> {
+pub(super) fn unverified_payload(token: &str) -> Result<Value, String> {
     let part = token
         .split('.')
         .nth(1)
@@ -726,7 +726,7 @@ fn recover_inner(
         (body["refresh_token"].as_str(), None)
     } else {
         let previous = old.as_ref().ok_or("UNAUTHORIZED: Missing OIDC cache")?;
-        let previous_claims = payload(
+        let previous_claims = unverified_payload(
             previous["id_token"]
                 .as_str()
                 .ok_or("UNAUTHORIZED: Invalid cache token")?,

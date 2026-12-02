@@ -311,6 +311,7 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
     enum Handoff {
         None,
         Remove,
+        Timeout { remove_record: bool },
         Replace(u16),
         Reply(u16),
     }
@@ -326,6 +327,12 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
         let (config, calls, flags, fail) = &mut *observed.lock().unwrap();
         calls.push(method.to_owned());
         match *handoff {
+            Handoff::Timeout { remove_record } if method == "JetboxSubscribeToState" => {
+                if remove_record {
+                    fs::rename(&record_rpc, &aside_rpc).unwrap();
+                }
+                return ConnectReply::WaitForDisconnect;
+            }
             Handoff::Remove if method == "JetboxSubscribeToState" => {
                 fs::rename(&record_rpc, &aside_rpc).unwrap();
                 *handoff = Handoff::None;
@@ -401,6 +408,23 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
         state.1.clear();
         state.3 = false;
     }
+    for remove_record in [false, true] {
+        *handoff.lock().unwrap() = Handoff::Timeout { remove_record };
+        let failed = call("setup_apply", false);
+        assert_eq!(failed["ok"], false, "{failed}");
+        assert_eq!(failed["message"], "Antigravity state subscription failed");
+        assert!(!plugin.exists());
+        assert!(!config_path.with_file_name("config.json.lock").exists());
+        assert_eq!(fs::read(&config_path).unwrap(), br#"{"diskOnly":true}"#);
+        assert_eq!(
+            std::mem::take(&mut state.lock().unwrap().1),
+            ["JetboxSubscribeToState"]
+        );
+        if remove_record {
+            fs::rename(&aside, &record).unwrap();
+        }
+    }
+    *handoff.lock().unwrap() = Handoff::None;
     assert_eq!(call("setup_apply", true)["ok"], true);
     assert!(!plugin.exists());
     assert_eq!(call("setup_apply", false)["ok"], true);
@@ -1144,7 +1168,7 @@ fn assert_probe_reaches_cli(locked_surfaces: &[&str], cli_delay: Duration) {
 }
 
 #[test]
-fn antigravity_workspace_binding_reads_later_pages_but_never_exceeds_the_page_cap() {
+fn antigravity_discovery_and_workspace_binding_read_later_pages_within_the_page_cap() {
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -1156,7 +1180,7 @@ fn antigravity_workspace_binding_reads_later_pages_but_never_exceeds_the_page_ca
     let tokens = Arc::new(Mutex::new(Vec::new()));
     let observed = tokens.clone();
     let outside = url::Url::from_file_path(f.home.join("other")).unwrap();
-    let row = json!({"conversationId":"target","state":{"stepCount":1}});
+    let row = json!({"conversationId":"target","state":{"stepCount":1},"updateTime":1_704_067_200_001u64});
     let mock = AntigravityMock::new(&f, move |method, req| match method {
         "GetConversation" => {
             assert_eq!(req["conversationId"], "target");
@@ -1187,13 +1211,96 @@ fn antigravity_workspace_binding_reads_later_pages_but_never_exceeds_the_page_ca
     let resolve = || {
         f.plugin(ANTIGRAVITY, json!({"op":"resolve_caller","http_client_pid":f.pid(mock.process),"cli_cmd":"listen","cwd":f.home}))
     };
+    let discover = || {
+        let result = f.plugin(ANTIGRAVITY, json!({"op":"discover_sessions"}));
+        let ids: Vec<_> = result["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["target", "outside"], "{result}");
+    };
+    discover();
+    assert_eq!(std::mem::take(&mut *tokens.lock().unwrap()), [0, 1]);
     let result = resolve();
     assert_eq!(result["caller"]["session_id"], "target", "{result}");
     assert_eq!(std::mem::take(&mut *tokens.lock().unwrap()), [0, 1]);
     capped.store(true, Ordering::Relaxed);
+    discover();
+    assert_eq!(
+        std::mem::take(&mut *tokens.lock().unwrap()),
+        [0, 1, 2, 3, 4]
+    );
     let result = resolve();
     assert_eq!(result["error_code"], "BINDING_REQUIRED", "{result}");
     assert_eq!(*tokens.lock().unwrap(), [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn antigravity_accepted_wake_reports_delivery_when_receipt_publication_fails() {
+    use cito_native::support::{WakeReceipt, WakeReceiptLedger};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let _serial = serial();
+    let f = Fixture::new(json!({}));
+    let sid = "receipt-failure";
+    let path = cito_native::support::activity_ledger_path(
+        &json!({"state_dir":f.state}),
+        "antigravity",
+        sid,
+    );
+    let sends = Arc::new(AtomicUsize::new(0));
+    let observed = sends.clone();
+    let ledger = path.clone();
+    let _mock = AntigravityMock::new(&f, move |method, req| match method {
+        "GetConversation" => {
+            assert_eq!(req["conversationId"], sid);
+            ConnectReply::Json(200, json!({"conversationId":sid,"state":{"stepCount":1}}))
+        }
+        "SendAgentMessage" => {
+            assert_eq!(req["recipient"], sid);
+            assert_eq!(observed.fetch_add(1, Ordering::Relaxed), 0);
+            assert_eq!(
+                WakeReceiptLedger::from_ordered_object(&read_json(&ledger))
+                    .unwrap()
+                    .lookup("batch"),
+                Some(WakeReceipt::InFlight)
+            );
+            // Leave the reservation readable but prevent atomic publication:
+            // the target fits NAME_MAX; appending the temp suffix does not.
+            let target = ledger.with_file_name("x".repeat(255));
+            fs::rename(&ledger, &target).unwrap();
+            std::os::unix::fs::symlink(target, &ledger).unwrap();
+            ConnectReply::Json(200, json!({}))
+        }
+        _ => panic!("Unexpected RPC {method}"),
+    });
+    let mut request = json!({"op":"wake","session_id":sid,"batch_id":"batch","text":"Wake"});
+    let reply = f.plugin(ANTIGRAVITY, request.clone());
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    for key in ["ok", "delivered", "queue_written", "queue_confirmed"] {
+        assert_eq!(reply[key], true, "{reply}");
+    }
+    assert!(reply["insertion_unknown"].is_null(), "{reply}");
+    assert!(reply["warning"].as_str().unwrap().contains("receipt"));
+    assert_eq!(
+        WakeReceiptLedger::from_ordered_object(&read_json(&path))
+            .unwrap()
+            .lookup("batch"),
+        Some(WakeReceipt::InFlight)
+    );
+    // Without the response checkpoint, the durable reservation still forbids replay.
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, request.clone())["outcome"],
+        "delivered_unconfirmed"
+    );
+    request["queue_written"] = reply["queue_written"].clone();
+    request["queue_confirmed"] = reply["queue_confirmed"].clone();
+    assert_eq!(f.plugin(ANTIGRAVITY, request)["delivered"], true);
+    assert_eq!(sends.load(Ordering::Relaxed), 1);
 }
 
 #[test]

@@ -66,6 +66,73 @@ fn child_exit_is_not_masked_by_a_descendants_inherited_stdout() {
 }
 
 #[test]
+fn shutdown_of_exited_child_drains_complete_receipts_before_reaping() {
+    let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
+        "cito-exit-receipts-{}",
+        crate::plugins::random_uuid_v4()
+    )));
+    let dir = root.join("sample");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("driver.py");
+    fs::write(
+        &script,
+        r#"import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'op': 'health'}), flush=True)
+print(json.dumps({'op': 'rpc_result', 'req_id': request['req_id'], 'ok': True}))
+print(json.dumps({'op': 'delivered', 'delivery_id': 'fixture', 'ok': True}))
+print(json.dumps({'op': 'delivered', 'delivery_id': 'truncated'}), end='')
+"#,
+    )
+    .unwrap();
+    let plugin = test_descriptor(
+        &dir,
+        "sample",
+        vec!["python3".into(), script.to_string_lossy().into_owned()],
+        json!({}),
+    );
+    let (tx, rx) = mpsc::channel();
+    let (wake_tx, wake_rx) = mpsc::sync_channel::<Arc<crate::support::WakePipe>>(1);
+    let wake_rx = Mutex::new(wake_rx);
+    let process = ChannelProcess::spawn(
+        &plugin,
+        Arc::new(move |frame| {
+            if frame["op"] == "health" {
+                // Hold the reader at a real callback until shutdown has observed OS exit.
+                let wake = wake_rx.lock().unwrap().recv().unwrap();
+                assert!(crate::support::poll_until(
+                    &mut [libc::pollfd {
+                        fd: wake.read_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    }],
+                    Some(Instant::now() + Duration::from_secs(2)),
+                )
+                .unwrap());
+            } else {
+                tx.send(frame).unwrap();
+            }
+            None
+        }),
+    )
+    .unwrap();
+    wake_tx.send(process.shutdown_wake.clone()).unwrap();
+    let receipt = process.request_after_send(json!({"op":"test"}), || {
+        let child = process.child.lock().unwrap();
+        assert!(crate::support::wait_child_exit(&child, Duration::from_secs(2)).unwrap());
+        drop(child);
+        process.shutdown();
+    });
+    assert_eq!(receipt.unwrap()["ok"], true);
+    let delivered = rx.try_recv().unwrap();
+    assert_eq!(delivered["op"], "delivered");
+    assert_eq!(delivered["delivery_id"], "fixture");
+    assert_eq!(rx.try_recv().unwrap()["op"], "process_exit");
+    assert!(rx.try_recv().is_err(), "Incomplete lines are not frames");
+    assert!(!process.alive());
+}
+
+#[test]
 fn shutdown_after_reap_leaves_descendants_unsignaled_and_interrupts_idle_reader() {
     let root = crate::core::hub::TestDirectory(
         std::env::temp_dir().join(format!("cito-reaped-{}", crate::plugins::random_uuid_v4())),
@@ -177,7 +244,9 @@ fn channel_inventory_uses_manifest_snapshot_until_plugin_roots_reload() {
         .remove("supportsOutboundOnly");
     manifest.as_object_mut().unwrap().remove("serviceActions");
     manifest["fields"][0]["placeholder"] = json!("New destination");
-    fs::write(&path, manifest.to_string()).unwrap();
+    let replacement = dir.join("plugin.json.next");
+    fs::write(&replacement, manifest.to_string()).unwrap();
+    fs::rename(replacement, path).unwrap();
     assert_eq!(list(), channel);
     hub.set_plugin_roots(&[plugins]).unwrap();
     let reloaded = list();
@@ -465,6 +534,7 @@ fn packaged_roots_worker() {
         (json!("agent"), json!("hub")),
         (json!("human"), json!("user")),
         (json!("human"), json!(true)),
+        (json!("human-channel"), Value::Null),
         (json!(true), json!("hub")),
     ] {
         fs::write(user.join("plugin.json"), json!({"id":"telegram","kind":kind,"scope":scope,"displayName":"Unsupported override","command":["./driver"]}).to_string()).unwrap();
