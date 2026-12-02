@@ -118,10 +118,22 @@ fn probe_tailscale_status() -> Result<Value, ProbeError> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let output = crate::support::run_command_with_timeout(command, Duration::from_millis(500))
-        .map_err(|_| ProbeError)?
-        .ok_or(ProbeError)?;
-    if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
+    read_tailscale_status(command)
+}
+
+const TAILSCALE_STATUS_LIMIT: usize = 4 * 1024 * 1024;
+
+fn read_tailscale_status(command: Command) -> Result<Value, ProbeError> {
+    let output = crate::support::run_piped_command(
+        command,
+        None,
+        Duration::from_millis(500),
+        [TAILSCALE_STATUS_LIMIT, 0],
+        None,
+    )
+    .map_err(|_| ProbeError)?
+    .ok_or(ProbeError)?;
+    if !output.status.success() {
         return Err(ProbeError);
     }
     serde_json::from_slice(&output.stdout).map_err(|_| ProbeError)
@@ -165,20 +177,26 @@ pub(super) fn tailscale_advertised_host() -> Option<String> {
     {
         return None;
     }
-    static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    // Snapshots and endpoint validation can run under DaemonService. They
+    // consume the last observation without waiting for the subprocess.
+    static CACHE: Mutex<(Option<Instant>, Option<String>)> = Mutex::new((None, None));
     let mut cached = CACHE.lock().ok()?;
-    if let Some((_, host)) = cached
-        .as_ref()
-        .filter(|(time, _)| time.elapsed() < Duration::from_secs(30))
+    if cached
+        .0
+        .is_none_or(|time| time.elapsed() >= Duration::from_secs(30))
     {
-        return host.clone();
+        cached.0 = Some(Instant::now());
+        let _ = std::thread::Builder::new()
+            .name("cito-tailscale-probe".into())
+            .spawn(|| {
+                let probe = probe_tailscale_status();
+                if let Ok(mut cached) = CACHE.lock() {
+                    cached.1 = retain_confirmed_host(cached.1.take(), probe);
+                }
+                super::wake_daemon();
+            });
     }
-    let host = retain_confirmed_host(
-        cached.as_ref().and_then(|(_, host)| host.clone()),
-        probe_tailscale_status(),
-    );
-    *cached = Some((Instant::now(), host.clone()));
-    host
+    cached.1.clone()
 }
 
 pub(super) fn advertised_hub_host(bind: &str) -> String {
@@ -256,6 +274,9 @@ pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) ->
     if !(matches("localhost")
         || matches(&hostname)
         || matches(&format!("{}.local", hostname.trim_end_matches(".local")))
+        // A MagicDNS self-invite can arrive before the first probe completes.
+        // Still require the resolved address to reach this listener below.
+        || host.to_ascii_lowercase().ends_with(".ts.net")
         || tailscale_advertised_host().as_deref().is_some_and(matches))
     {
         return false;
@@ -500,6 +521,37 @@ impl DaemonService {
         if !running && self.host_server.is_some() {
             self.install_host_server(None);
         }
+        let advertised_config = self
+            .applied_host_config
+            .as_ref()
+            .filter(|_| running)
+            .unwrap_or(host);
+        if self.active_settings_hub.is_some()
+            && matches!(string(advertised_config, "bind"), "" | "0.0.0.0" | "::")
+        {
+            // Poll maintenance also runs when the probe wakes the daemon. A
+            // changed advertisement must invalidate an otherwise unchanged
+            // Settings frame (including a confirmed transition to offline).
+            let observed = tailscale_advertised_host();
+            let projected = self.last_ui_frame.lock().ok().and_then(|frame| {
+                let value = frame.as_ref()?["settings"]["host_hub"].get("tailscale_url")?;
+                Some(value.as_str().and_then(|url| url::Url::parse(url).ok()))
+            });
+            if projected.is_some_and(|url| {
+                match (
+                    url.as_ref().and_then(url::Url::host_str),
+                    observed.as_deref(),
+                ) {
+                    (None, None) => false,
+                    (Some(old), Some(new)) => !old.eq_ignore_ascii_case(new),
+                    _ => true,
+                }
+            }) {
+                if let Ok(mut revision) = self.last_ui_revision.lock() {
+                    *revision = None;
+                }
+            }
+        }
         if self.applied_host_config.as_ref() == Some(host) && (host["enabled"] != true || running) {
             // Restoring the applied config resolves reload errors, not rejected UI actions.
             if matches!(self.host_hub_error, Some(super::HostHubError::Reload(_))) {
@@ -539,6 +591,31 @@ impl DaemonService {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+    #[test]
+    fn probe_rejects_stdout_beyond_the_limit_even_when_it_is_valid_json() {
+        for extra in [0, 1] {
+            // JSON allows arbitrarily long trailing whitespace. The byte limit
+            // must be enforced before parsing, not on the decoded value.
+            let mut command = Command::new("/bin/sh");
+            command
+                .args([
+                    "-c",
+                    r#"printf '{}'; head -c "$1" /dev/zero | tr '\000' ' '"#,
+                    "probe",
+                ])
+                .arg((TAILSCALE_STATUS_LIMIT - 2 + extra).to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let result = read_tailscale_status(command);
+            if extra == 0 {
+                assert_eq!(result.unwrap(), json!({}));
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
     #[test]
     fn probe_errors_retain_last_confirmed_host_until_confirmed_offline() {
         let host = Some("device.tailnet.ts.net".to_owned());

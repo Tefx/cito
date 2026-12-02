@@ -1074,6 +1074,67 @@ mod tests {
     }
 
     #[test]
+    fn human_control_conflict_refreshes_cached_registration_without_replaying() -> Result<(), String>
+    {
+        let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+        let engine = Arc::new(HubEngine::open(&root.join("hub"))?);
+        engine.set_plugin_roots(&[])?;
+        let server = engine.start_server(
+            "127.0.0.1",
+            0,
+            super::super::auth::HubAuth::new("none", None, None, None)?,
+        )?;
+        let client = HubClient::new(
+            "work".into(),
+            json!({"url":format!("http://{}", server.address),"authMode":"none"}),
+            "alice",
+            None,
+        );
+        let state = LocalState::open(&root.join("state"))?;
+        let initial = register_endpoint(
+            &state,
+            &client,
+            "host",
+            &json!({"about":"Human receiver"}),
+            &json!({"harness":"human","session_id":"default"}),
+        )?;
+        let id = string(&initial, "canonical_listener_id");
+        let cached = || {
+            client
+                .cached_directory()
+                .into_iter()
+                .find(|row| row["listener_id"] == id)
+                .ok_or("Missing cached Human registration")
+        };
+        let before = cached()?;
+        let revision = before["human_control_revision"].clone();
+        assert_eq!(revision, 1);
+        let updated = engine.rpc(
+            "human_inbox_update",
+            &json!({"node_id":id,"expected_control_revision":revision,"paused":true,"about":"Review: approvals"}),
+            Some(&client.identity),
+        )?;
+        assert_eq!(cached()?, before);
+        let conflict = client.human_request(
+            "human_inbox_update",
+            &json!({"node_id":id,"expected_control_revision":revision,"paused":false}),
+        );
+        assert!(conflict.is_err(), "A stale revision must not be replayed");
+        let after = cached()?;
+        assert_eq!(after["human_control_revision"], 2);
+        assert_eq!(after["human_paused"], true);
+        assert_eq!(after["about"], "Review: approvals");
+        assert_eq!(after["channels"], before["channels"]);
+        assert_eq!(
+            client.kv_get(id)?.ok_or("Missing Human registration")?.0,
+            updated["record"]
+        );
+        server.shutdown();
+        engine.shutdown();
+        Ok(())
+    }
+
+    #[test]
     fn automatic_second_host_preserves_remote_scope() -> Result<(), String> {
         let root = std::env::temp_dir().join(format!("cito-human-devices-{}", random_uuid_v4()));
         let engine = Arc::new(HubEngine::open(&root.join("hub"))?);

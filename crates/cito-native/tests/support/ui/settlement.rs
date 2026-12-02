@@ -18,6 +18,34 @@ pub(super) fn latest(f: &Fixture, p: usize, op: &str) -> Value {
     f.frames_for(p, op).next_back().unwrap()
 }
 
+pub(super) fn rejected_work_sign_in(f: &Fixture, p: usize) -> Value {
+    let action = latest(f, p, "hub_action");
+    assert_eq!(action["hub"], "work");
+    assert_eq!(action["action"], "login");
+    rejected_hub_action(f, &action)
+}
+
+pub(super) fn rejected_hub_action(f: &Fixture, action: &Value) -> Value {
+    // The companion still has a projection of a Hub the daemon no longer
+    // knows. Relay the daemon's actual failure receipt.
+    f.recording_daemon();
+    f.action_ok(json!({"op":"open_settings","hub":"local"}));
+    wait(|| !ui_frames(f).is_empty());
+    let (status, body) = f.action(action.clone());
+    assert_eq!(status, 400, "{body}");
+    let mut receipt = None;
+    wait(|| {
+        receipt = ui_frames(f).into_iter().find(|frame| {
+            frame["op"] == "error"
+                && frame["source_op"] == "hub_action"
+                && frame["hub"] == action["hub"]
+                && frame["request_id"] == action["request_id"]
+        });
+        receipt.is_some()
+    });
+    receipt.unwrap()
+}
+
 #[test]
 fn ipc_delivers_live_state_while_the_menu_is_tracking() {
     let _lock = serial();
@@ -32,6 +60,143 @@ fn ipc_delivers_live_state_while_the_menu_is_tracking() {
     f.send(p, change);
     wait(|| f.output(p, true).contains("menu-tracking-unread 8"));
     assert_eq!(render_state(&f, p)["unread_count"], 8);
+}
+
+#[test]
+fn blocked_outbound_pipe_keeps_appkit_responsive_and_preserves_order() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, Stdio};
+
+    struct Reap(Child);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let fallback = root().join("bin/cito-ui-darwin-arm64");
+    let binary = option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| fallback.to_str().unwrap());
+    let log = f.dir.join("ui-stderr");
+    let mut child = Reap(
+        f.command_builder(binary, &[])
+            .stdin(Stdio::piped())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
+    let query = "a".repeat(512 * 1024);
+    let mut changed = state();
+    changed["listeners"] = json!([]);
+    for frame in [
+        state(),
+        json!({"op":"test_directory_query","query":query}),
+        changed,
+        json!({"op":"test_control","id":"open_settings"}),
+    ] {
+        writeln!(input, "{frame}").unwrap();
+    }
+    // Leave stdout undrained: the query is larger than the pipe can hold.
+    // AppKit must still consume a subsequent state before the test drains it.
+    wait(|| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("state hubs=2 listeners=0")
+    });
+
+    let (send, recv) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().take(4) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    for op in [
+        "open_directory",
+        "query_directory",
+        "query_directory",
+        "open_settings",
+    ] {
+        let line = recv
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["op"], op);
+        if op == "query_directory" {
+            assert_eq!(frame["query"], query);
+        }
+    }
+    reader.join().unwrap();
+}
+
+#[test]
+fn malformed_projection_settles_only_its_matching_receipt() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    open_settings(&f, p, &settings(), "channels");
+    control(&f, p, "pair_channel:channel");
+    let first = latest(&f, p, "channel_pair");
+    // The envelope is valid, but this is not a valid SettingsPayload.
+    let mut receipt = json!({"op":"settings","source_op":"channel_pair","request_id":first["request_id"],"hub":"work","channel_id":"channel","ok":true,"committed":true,"settings":{"apps":17}});
+    f.send(p, receipt.clone());
+    assert_eq!(
+        inspect(&f, p)["pending_controls"],
+        json!([first["request_id"]])
+    );
+    receipt["hub"] = first["hub"].clone();
+    f.send(p, receipt);
+    let settled = inspect(&f, p);
+    assert_eq!(settled["pending_controls"], json!([]));
+    assert_eq!(settled.settings("pair_channel:channel")["enabled"], true);
+    assert!(settled.settings("settings_channel:channel").is_object());
+    assert!(settled.settings("settings_error_label")["text"]
+        .as_str()
+        .unwrap()
+        .contains("reply could not be displayed"));
+}
+
+pub(super) fn ui_with_short_receipt_timeout() -> (Fixture, usize) {
+    let f = Fixture::new(json!({}));
+    let fallback = root().join("bin/cito-ui-darwin-arm64");
+    let p = f.spawn(
+        option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| fallback.to_str().unwrap()),
+        &[],
+        &[("CITO_UI_RECEIPT_TIMEOUT", "1")],
+    );
+    (f, p)
+}
+
+#[test]
+fn missing_pair_receipt_expires_and_late_code_cannot_overwrite_retry() {
+    let _lock = serial();
+    let (f, p) = ui_with_short_receipt_timeout();
+    open_settings(&f, p, &settings(), "channels");
+    control(&f, p, "pair_channel:channel");
+    let first = latest(&f, p, "channel_pair");
+    assert_eq!(
+        inspect(&f, p).settings("pair_channel:channel")["enabled"],
+        false
+    );
+    wait(|| inspect(&f, p)["pending_controls"] == json!([]));
+    let expired = inspect(&f, p);
+    assert_eq!(expired.settings("pair_channel:channel")["enabled"], true);
+    assert!(expired.settings("settings_error_label")["text"]
+        .as_str()
+        .unwrap()
+        .contains("No confirmation"));
+    control(&f, p, "pair_channel:channel");
+    wait(|| f.frames_for(p, "channel_pair").count() == 2);
+    let retry = f.frames_for(p, "channel_pair").next_back().unwrap();
+    f.send(p, json!({"op":"pair_code","hub":first["hub"],"channel_id":"channel","request_id":first["request_id"],"pairing_command":"late-code"}));
+    let pending = inspect(&f, p);
+    assert_eq!(pending["pending_controls"], json!([retry["request_id"]]));
+    assert_eq!(pending["clipboard"], expired["clipboard"]);
 }
 
 #[test]
@@ -72,13 +237,23 @@ fn menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it() {
     settled["request_id"] = retry["request_id"].clone();
     f.send(p, settled);
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
+
+    control(&f, p, "toggle_auto_listen");
+    wait(|| f.frames_for(p, "set_auto_listen").count() == 3);
+    let late = f.frames_for(p, "set_auto_listen").next_back().unwrap();
+    control(&f, p, "hub:work");
+    f.send(p, json!({"op":"error","source_op":"set_auto_listen","request_id":late["request_id"],"error":"Previous Hub failed."}));
+    let switched = inspect(&f, p);
+    assert_eq!(switched["pending_controls"], json!([]));
+    assert!(switched.menu("menu_error_row").is_null());
+    assert!(switched.settings("settings_error_banner").is_null());
 }
 
 #[test]
 fn control_reopen_reaches_the_companion_and_opens_settings() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
-    let mut l = ClosedLoop::new(&f);
+    let mut l = RelayLoop::new(&f);
     assert_eq!(
         l.until(|s| s.menu("header").is_object())["settings_open"],
         false
@@ -177,6 +352,44 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
     assert!(fresh.settings("channel_inventory_error").is_null());
     assert_eq!(fresh.settings("toggle_inbox")["text"], "Pause");
     assert!(!fresh.settings("settings_channel:channel").is_null());
+}
+
+#[test]
+fn channel_banner_ownership_follows_visible_copy_across_operations() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["channel_inventory_error"] = json!("Inventory could not refresh.");
+    cfg["channels"][0]["warning"] = json!(true);
+    cfg["channels"][0]["detail"] = json!("Account needs attention.");
+    open_settings(&f, p, &cfg, "channels");
+    let mounted = inspect(&f, p);
+    for id in [
+        "channel_inventory_error",
+        "inbox_control_summary",
+        "settings_channel_detail:channel",
+    ] {
+        let text = &mounted.settings(id)["text"];
+        assert!(text.as_str().is_some_and(|s| !s.is_empty()));
+        send_companion(
+            &f,
+            p,
+            json!({"op":"error","source_op":"set_launch_at_login","error":text}),
+        );
+        let view = inspect(&f, p);
+        assert_eq!(view.settings(id)["text"], *text);
+        assert!(view.settings("settings_error_banner").is_null());
+    }
+    cfg["channels"][0]["warning"] = json!(false);
+    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    let changed = inspect(&f, p);
+    assert!(changed
+        .settings("settings_channel_detail:channel")
+        .is_null());
+    assert_eq!(
+        changed.settings("settings_error_label")["text"],
+        "Account needs attention."
+    );
 }
 
 #[test]
@@ -508,7 +721,7 @@ fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
         assert_eq!(apply["enabled"], true);
         assert_eq!(s.settings("host_hub_port")["text"], " 4600 ");
     }
-    // Both sharing and auth changes use the same trimmed validation path.
+    // Sharing and access do not commit an unrelated port draft.
     f.send(
         p,
         json!({"op":"test_settings_input","id":"host_hub_port","value":" \t4700 "}),
@@ -521,10 +734,13 @@ fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
         let focused = inspect(&f, p);
         assert_eq!(focused["settings_rebuild_deferred"], true);
         assert_eq!(f.frames_for(p, "set_host_hub").count(), before + 1);
-        assert_eq!(
-            f.frames_for(p, "set_host_hub").next_back().unwrap()["port"],
-            4700
-        );
+        assert!(f
+            .frames_for(p, "set_host_hub")
+            .next_back()
+            .unwrap()
+            .get("port")
+            .is_none());
+        assert_eq!(focused.settings("host_hub_port")["text"], " \t4700 ");
     }
 }
 
@@ -788,6 +1004,12 @@ fn app_check_pending_uses_checking_label_and_accessibility() {
     assert_eq!(button["enabled"], false);
     let request = latest(&f, p, "setup_apply");
     f.send(p, json!({"op":"state","source_op":"setup_apply","request_id":request["request_id"],"committed":true,"ok":true}));
+    let unconfirmed = inspect(&f, p).settings("setup_app:fixture");
+    assert_eq!(unconfirmed["text"], "Check & Repair");
+    assert_eq!(unconfirmed["enabled"], true);
+    control(&f, p, "setup_app:fixture");
+    let request = latest(&f, p, "setup_apply");
+    f.send(p, json!({"op":"settings","source_op":"setup_apply","request_id":request["request_id"],"ok":true,"settings":cfg}));
     let checked = inspect(&f, p).settings("setup_app:fixture");
     assert_eq!(checked["text"], "✓ Checked");
     assert_eq!(checked["enabled"], true);

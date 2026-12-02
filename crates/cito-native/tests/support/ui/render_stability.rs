@@ -64,6 +64,41 @@ fn v45_directory_rebuilds_menu_only_for_visible_counters_or_scope_changes() {
 }
 
 #[test]
+fn settings_banners_follow_the_originating_tab_and_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let cfg = settings();
+    super::settlement::open_settings(&f, p, &cfg, "channels");
+    control(&f, p, "pair_channel:channel");
+    let action = latest(&f, p, "channel_pair");
+    control(&f, p, "channel_hub_selector:work");
+    f.send(p, json!({"op":"settings","source_op":"channel_pair","request_id":action["request_id"],"hub":action["hub"],"channel_id":"channel","ok":false,"error":"Pairing failed on the previous Hub."}));
+    let switched = inspect(&f, p);
+    assert_eq!(switched["pending_controls"], json!([]));
+    assert!(switched.settings("settings_error_banner").is_null());
+    assert!(switched.menu("menu_error_row").is_null());
+
+    f.send(p, json!({"op":"error","error":"Could not refresh setup."}));
+    assert_eq!(
+        inspect(&f, p).settings("settings_error_label")["text"],
+        "Could not refresh setup."
+    );
+    control(&f, p, "channel_hub_selector:personal");
+    assert!(inspect(&f, p).settings("settings_error_banner").is_null());
+
+    control(&f, p, "pair_channel:channel");
+    wait(|| f.frames_for(p, "channel_pair").count() == 2);
+    let retry = f.frames_for(p, "channel_pair").next_back().unwrap();
+    control(&f, p, "settings_tab:hubs");
+    f.send(p, json!({"op":"error","source_op":"channel_pair","request_id":retry["request_id"],"hub":retry["hub"],"channel_id":"channel","error":"Pairing failed on the previous tab."}));
+    assert!(inspect(&f, p).settings("settings_error_banner").is_null());
+    control(&f, p, "settings_tab:channels");
+    let restored = inspect(&f, p);
+    assert_eq!(restored.settings("pair_channel:channel")["enabled"], true);
+    assert!(restored.settings("settings_error_banner").is_null());
+}
+
+#[test]
 fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
     use super::lazy_rendering::render_state;
 
@@ -271,6 +306,13 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
         same.settings("settings_hubs_tab")["instance"],
         scroll["instance"]
     );
+    cfg["hubs"][0]["human_paused"] = json!(true);
+    cfg["hubs"][0]["human_control_revision"] = json!(4);
+    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    assert_eq!(
+        inspect(&f, p).settings("settings_hubs_tab")["instance"],
+        scroll["instance"]
+    );
     cfg["launch_at_login"] = json!(true);
     send_companion(&f, p, json!({"op":"settings","settings":cfg}));
     let changed = inspect(&f, p);
@@ -314,6 +356,7 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
     cfg["channel_inventory_error"] = json!("Channel inventory temporarily unavailable. Try again.");
     send_companion(&f, p, json!({"op":"settings","settings":cfg}));
     let diagnostic = inspect(&f, p);
+    assert_eq!(diagnostic.settings("toggle_inbox")["text"], "Resume");
     assert!(!diagnostic.settings("channel_inventory_error").is_null());
     assert!(!diagnostic.settings("settings_channel:channel").is_null());
     assert!(diagnostic.settings("settings_channel:inventory").is_null());

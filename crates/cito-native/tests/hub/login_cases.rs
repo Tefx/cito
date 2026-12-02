@@ -31,6 +31,8 @@ struct ProviderState {
     authorization_requests: usize,
     code_requests: usize,
     refresh_status: u16,
+    refresh_error: Option<&'static str>,
+    reject_code: bool,
     jwks_unavailable: bool,
     subject: String,
     omit_refresh: bool,
@@ -181,12 +183,20 @@ impl Provider {
                                     let mut state = state.lock().unwrap();
                                     if params["grant_type"] == "refresh_token" {
                                         state.refresh_requests += 1;
+                                        if let Some(error) = state.refresh_error {
+                                            reply(&mut stream,state.refresh_status,&json!({"error":error,"error_description":"Private provider detail"}).to_string(),None);
+                                            return;
+                                        }
                                         if state.refresh_status != 200 { reply(&mut stream,state.refresh_status,"{}",None);return; }
                                     } else {
                                         state.code_requests += 1;
                                         assert_eq!(params["code"], "authorization-code");
                                         assert_eq!(params["redirect_uri"], state.redirect);
                                         assert_eq!(URL_SAFE_NO_PAD.encode(Sha256::digest(params["code_verifier"].as_bytes())), state.challenge);
+                                        if state.reject_code {
+                                            reply(&mut stream,200,&json!({"error":"invalid_grant","id_token":sign(&issuer,&state.subject,Some(&state.nonce),state.expires_in,false)}).to_string(),None);
+                                            return;
+                                        }
                                     }
                                     let nonce = if state.bad_nonce { "incorrect" } else { &state.nonce };
                                     let mut body = json!({"id_token":sign(&issuer,&state.subject,(!state.omit_nonce).then_some(nonce),state.expires_in,state.bad_signature)});
@@ -653,13 +663,20 @@ fn concurrent_unexpired_rejection_waiters_reuse_one_verified_winner() {
 }
 #[test]
 fn refresh_rejection_uses_pkce_without_inheriting_old_refresh() {
-    for status in [400, 401] {
+    for (status, error) in [
+        (200, Some("invalid_grant")),
+        (400, Some("invalid_grant")),
+        (401, Some("invalid_grant")),
+        (400, None),
+        (401, None),
+    ] {
         let dir = Temp::new();
         let provider = Provider::new();
         provider.seed(&dir.0, 0);
         {
             let mut state = provider.state.lock().unwrap();
             state.refresh_status = status;
+            state.refresh_error = error;
             state.omit_refresh = true;
             state.subject = "changed".into();
         }
@@ -672,20 +689,79 @@ fn refresh_rejection_uses_pkce_without_inheriting_old_refresh() {
     }
 }
 #[test]
-fn refresh_unavailable_preserves_previous_verified_cache() {
+fn invalid_grant_retires_only_the_expired_caches_refresh_credential() {
+    for status in [200, 400, 401] {
+        let dir = Temp::new();
+        let provider = Provider::new();
+        let config = provider.config();
+        provider.seed(&dir.0, 0);
+        let mut expected = read(&dir.0);
+        let identity = offline_identity(&dir.0, "work", &config).unwrap();
+        {
+            let mut state = provider.state.lock().unwrap();
+            state.refresh_status = status;
+            state.refresh_error = Some("invalid_grant");
+        }
+        expected["refresh_token"] = Value::Null;
+        for _ in 0..2 {
+            assert_eq!(
+                refresh(&dir.0, &config, None).unwrap_err(),
+                "UNAUTHORIZED: OIDC login required"
+            );
+            assert_eq!(read(&dir.0), expected);
+            assert_eq!(
+                offline_identity(&dir.0, "work", &config),
+                Some(identity.clone())
+            );
+        }
+        let state = provider.state.lock().unwrap();
+        assert_eq!(state.refresh_requests, 1);
+        assert_eq!(state.authorization_requests, 0);
+    }
+}
+
+#[test]
+fn failed_pkce_exchange_does_not_restore_the_retired_refresh_credential() {
     let dir = Temp::new();
     let provider = Provider::new();
     provider.seed(&dir.0, 0);
-    let before = fs::read(cache_path(&dir.0, "work").unwrap()).unwrap();
-    provider.state.lock().unwrap().refresh_status = 503;
-    assert!(refresh(&dir.0, &provider.config(), None)
-        .unwrap_err()
-        .contains("AUTH_UNAVAILABLE"));
-    assert_eq!(
-        fs::read(cache_path(&dir.0, "work").unwrap()).unwrap(),
-        before
-    );
-    assert_eq!(provider.state.lock().unwrap().authorization_requests, 0);
+    let mut expected = read(&dir.0);
+    {
+        let mut state = provider.state.lock().unwrap();
+        state.refresh_error = Some("invalid_grant");
+        state.reject_code = true;
+    }
+    let value = result(&dir.0, worker(&dir.0, &provider.config(), None, 3000));
+    assert_eq!(value["error"], "UNAUTHORIZED: OIDC token exchange rejected");
+    expected["refresh_token"] = Value::Null;
+    assert_eq!(read(&dir.0), expected);
+    assert_eq!(provider.state.lock().unwrap().code_requests, 1);
+}
+
+#[test]
+fn nondefinitive_refresh_errors_preserve_previous_verified_cache() {
+    for (status, error, expected) in [
+        (200, Some("invalid_client"), "OIDC token exchange rejected"),
+        (400, None, "OIDC login required"),
+        (401, Some("invalid_client"), "OIDC login required"),
+        (503, Some("invalid_grant"), "AUTH_UNAVAILABLE"),
+    ] {
+        let dir = Temp::new();
+        let provider = Provider::new();
+        provider.seed(&dir.0, 0);
+        let path = cache_path(&dir.0, "work").unwrap();
+        let before = fs::read(&path).unwrap();
+        {
+            let mut state = provider.state.lock().unwrap();
+            state.refresh_status = status;
+            state.refresh_error = error;
+        }
+        let actual = refresh(&dir.0, &provider.config(), None).unwrap_err();
+        assert!(actual.contains(expected), "{status}: {actual}");
+        assert!(!actual.contains("Private provider detail"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(provider.state.lock().unwrap().authorization_requests, 0);
+    }
 }
 #[test]
 fn invalid_signature_nonce_and_missing_openid_never_publish() {
@@ -762,11 +838,11 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
         (
             "state=expected&code=ok",
             200,
-            "Signed In",
-            "Signed in to Cito",
-            "Cito login complete. You may close this window.",
-            "#0A6E29",
-            "#47D970",
+            "Authorization Code Received",
+            "Authorization code received",
+            "Return to Cito to see whether sign-in succeeded. You may close this window.",
+            "#0057BF",
+            "#8DC9FF",
         ),
         (
             "state=expected&error=access_denied",
@@ -847,7 +923,10 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
         }
         let outcome = server.join().unwrap();
         match title {
-            "Signed In" => assert_eq!(outcome.unwrap().as_deref(), Some("ok")),
+            "Authorization Code Received" => {
+                assert!(!body.contains("login complete"));
+                assert_eq!(outcome.unwrap().as_deref(), Some("ok"));
+            }
             "Sign-In Cancelled" => assert!(outcome.unwrap_err().contains("cancelled")),
             _ => assert_eq!(outcome.unwrap(), None),
         }

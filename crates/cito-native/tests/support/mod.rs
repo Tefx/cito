@@ -664,6 +664,71 @@ fn fixture_teardown_settles_children_and_preserves_primary_failures() {
     }
 }
 
+pub fn spawn_oidc_role_denied_provider(f: &Fixture, gate_second_exchange: bool) -> (usize, String) {
+    let keys = root().join("crates/cito-native/tests/hub/fixtures");
+    let gate_flag = if gate_second_exchange { "1" } else { "0" };
+    let provider = f.spawn(
+        "python3",
+        &[
+            "-u",
+            "-c",
+            r#"
+import base64, http.server, json, pathlib, subprocess, sys, threading, time, urllib.parse
+keys = pathlib.Path(sys.argv[1])
+gate_second = sys.argv[2] == "1"
+release = threading.Event()
+exchanges = 0
+def b64(raw): return base64.urlsafe_b64encode(raw).rstrip(b'=')
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def reply(self, body, status=200):
+        raw = json.dumps(body).encode()
+        self.send_response(status); self.send_header('Content-Length', str(len(raw))); self.end_headers()
+        self.wfile.write(raw)
+    def auth_or_deny(self):
+        if self.headers.get('Authorization'):
+            self.reply({'ok':False, 'error':{'code':'FORBIDDEN','message':'Account lacks required OIDC role'}}, 403)
+            print(json.dumps('denied'), flush=True)
+        else:
+            self.reply({'ok':False, 'error':{'code':'UNAUTHORIZED','message':'Missing bearer token'}}, 401)
+    def do_GET(self):
+        if self.path == '/v1/events': return self.auth_or_deny()
+        if self.path == '/release':
+            release.set()
+            return self.reply({})
+        if self.path == '/jwks':
+            modulus = bytes.fromhex((keys/'rsa-modulus.txt').read_text().strip().split('=')[1])
+            return self.reply({'keys':[{'kty':'RSA','kid':'fixture','alg':'RS256','n':b64(modulus).decode(),'e':'AQAB'}]})
+        self.reply({'issuer':issuer,'authorization_endpoint':issuer+'/authorize','token_endpoint':issuer+'/token','jwks_uri':issuer+'/jwks'})
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path == '/v1/rpc': return self.auth_or_deny()
+        global exchanges
+        exchanges += 1
+        if gate_second and exchanges == 2:
+            print(json.dumps('exchanging'), flush=True)
+            if not release.wait(5): return self.reply({}, 503)
+        form = urllib.parse.parse_qs(raw.decode())
+        now = int(time.time())
+        claims = dict(iss=issuer, sub='alice', aud='client', iat=now, exp=now+600, nonce=form['code'][0])
+        payload = b64(b'{"alg":"RS256","kid":"fixture"}') + b'.' + b64(json.dumps(claims).encode())
+        signature = subprocess.check_output(['openssl','dgst','-sha256','-sign',keys/'rsa-private.pem'], input=payload)
+        self.reply({'id_token':(payload+b'.'+b64(signature)).decode()})
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+issuer = 'http://127.0.0.1:' + str(server.server_address[1])
+print(json.dumps(issuer), flush=True)
+server.serve_forever()
+"#,
+            keys.to_str().unwrap(),
+            gate_flag,
+        ],
+        &[],
+    );
+    wait(|| !f.frames(provider).is_empty());
+    let issuer = f.frames(provider).remove(0).as_str().unwrap().to_owned();
+    (provider, issuer)
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let mut failures = Vec::new();

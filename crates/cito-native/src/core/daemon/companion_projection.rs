@@ -7,10 +7,34 @@ use crate::core::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path};
 
+pub(super) fn diagnostic(raw: &str, auth_mode: Option<&str>) -> String {
+    let message = companion_error(raw);
+    let lower = message.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.contains(&"invalid_grant") {
+        return "Sign in to this Hub again in Cito.".into();
+    }
+    if words
+        .windows(3)
+        .any(|w| w == ["bearer", "token", "required"])
+    {
+        return match auth_mode {
+            Some("oidc") => "Sign in to this Hub in Cito.",
+            Some("token") => "Check the shared access token in Settings → Hubs & Network.",
+            _ => "Check the Hub access settings in Settings → Hubs & Network.",
+        }
+        .into();
+    }
+    message
+}
+
 fn diagnostics(row: &mut Value, keys: &[&str]) {
     for key in keys {
         if let Some(raw) = row[*key].as_str() {
-            row[*key] = json!(companion_error(raw));
+            row[*key] = json!(diagnostic(raw, row["auth_mode"].as_str()));
         }
     }
 }
@@ -93,11 +117,11 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
         .map(basename)
         .unwrap_or_default();
     let process_home = basename(process_home);
-    diagnostics(frame, &["warning"]);
+    diagnostics(frame, &["warning", "maintenance_warning"]);
     if frame["op"] == "channel_test_result" {
         // Keep the wire diagnostic verbatim; the companion displays detail first.
         if let Some(raw) = frame["detail"].as_str().or_else(|| frame["error"].as_str()) {
-            frame["detail"] = json!(companion_error(raw));
+            frame["detail"] = json!(diagnostic(raw, None));
         }
     } else {
         diagnostics(frame, &["error"]);

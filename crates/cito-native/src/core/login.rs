@@ -370,12 +370,57 @@ fn response_json(
             response.status
         ));
     }
+    read_json(response, deadline)?.map_err(|_| "AUTH_UNAVAILABLE: Invalid OIDC JSON".into())
+}
+
+fn read_json(
+    response: HttpResponse<impl Read>,
+    deadline: &Deadline<'_>,
+) -> Result<serde_json::Result<Value>, String> {
     let body = response
         .read_body(MAX_JSON)
         .map_err(|e| deadline.network_error(e))?;
     deadline.remaining()?;
-    serde_json::from_slice(&body).map_err(|_| "AUTH_UNAVAILABLE: Invalid OIDC JSON".into())
+    Ok(serde_json::from_slice(&body))
 }
+
+enum TokenResponse {
+    Tokens(Value),
+    InvalidGrant,
+    Rejected(u16),
+}
+
+fn token_response(
+    response: HttpResponse<impl Read>,
+    deadline: &Deadline<'_>,
+) -> Result<TokenResponse, String> {
+    let status = response.status;
+    match status {
+        200 | 400 | 401 => {
+            let json = read_json(response, deadline)?;
+            if json
+                .as_ref()
+                .is_ok_and(|body| body["error"] == "invalid_grant")
+            {
+                return Ok(TokenResponse::InvalidGrant);
+            }
+            if status != 200 {
+                return Ok(TokenResponse::Rejected(status));
+            }
+            let body = json.map_err(|_| "AUTH_UNAVAILABLE: Invalid OIDC JSON")?;
+            if body.get("error").is_some() {
+                return Err("UNAUTHORIZED: OIDC token exchange rejected".into());
+            }
+            Ok(TokenResponse::Tokens(body))
+        }
+        402..=499 => Ok(TokenResponse::Rejected(status)),
+        500.. => Err("AUTH_UNAVAILABLE: OIDC endpoint unavailable".into()),
+        _ => Err(format!(
+            "AUTH_UNAVAILABLE: OIDC endpoint returned HTTP {status}"
+        )),
+    }
+}
+
 fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), String> {
     deadline.remaining()?;
     if !cache["id_token"]
@@ -384,12 +429,7 @@ fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), St
     {
         return Err("UNAUTHORIZED: Invalid OIDC bearer token".into());
     }
-    let data = cache.to_string();
-    if data.len() as u64 > MAX_JSON {
-        return Err("AUTH_UNAVAILABLE: OIDC token cache exceeds 1 MiB".into());
-    }
-    crate::support::atomic_write_checked(path, data.as_bytes(), Some(0o600), || {
-        deadline.remaining()?;
+    write_cache(path, cache, deadline, || {
         if cache["expires_at"]
             .as_f64()
             .is_none_or(|exp| exp <= crate::plugins::now_ms() as f64 / 1000.0)
@@ -397,6 +437,22 @@ fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), St
             return Err("UNAUTHORIZED: OIDC id_token already expired".into());
         }
         Ok(())
+    })
+}
+
+fn write_cache(
+    path: &Path,
+    cache: &Value,
+    deadline: &Deadline<'_>,
+    validate: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let data = cache.to_string();
+    if data.len() as u64 > MAX_JSON {
+        return Err("AUTH_UNAVAILABLE: OIDC token cache exceeds 1 MiB".into());
+    }
+    crate::support::atomic_write_checked(path, data.as_bytes(), Some(0o600), || {
+        deadline.remaining()?;
+        validate()
     })
 }
 
@@ -444,7 +500,7 @@ fn recover_inner(
         Err(e) => Err(format!("AUTH_UNAVAILABLE: Cannot read OIDC cache: {e}")),
     };
     let mut discovery = None;
-    let (old, discovery, _cache_lock) = loop {
+    let (mut old, discovery, _cache_lock) = loop {
         deadline.remaining()?;
         let old = read()?;
         if let Some(cache) = old.as_ref().filter(|cache| {
@@ -489,30 +545,35 @@ fn recover_inner(
             );
         }
     };
-    let old_refresh = old
-        .as_ref()
-        .filter(|_| !force_account_select)
-        .and_then(|cache| cache["refresh_token"].as_str())
-        .filter(|s| !s.is_empty());
-    let scopes = settings.scopes(&discovery)?;
     let token_url = endpoint(&discovery, "token_endpoint")?;
-    let authorization = endpoint(&discovery, "authorization_endpoint")?;
     let verifier = OidcVerifier::new(&settings.issuer, &settings.client)?
         .with_jwks_uri(endpoint(&discovery, "jwks_uri")?);
-    let refreshed = if let Some(refresh) = old_refresh {
-        let response = deadline.request(
-            &token_url,
-            Some(&[
-                ("client_id", settings.client.as_str()),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh),
-            ]),
-        )?;
-        if matches!(response.status, 400 | 401) {
-            deadline.remaining()?;
-            None
+    let refreshed = if let Some(cache) = old.as_mut().filter(|_| !force_account_select) {
+        if let Some(refresh) = cache["refresh_token"].as_str().filter(|s| !s.is_empty()) {
+            let response = deadline.request(
+                &token_url,
+                Some(&[
+                    ("client_id", settings.client.as_str()),
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh),
+                ]),
+            )?;
+            match token_response(response, deadline)? {
+                TokenResponse::Tokens(body) => Some(body),
+                TokenResponse::InvalidGrant => {
+                    // Retire only the rejected refresh credential, even if the cached
+                    // ID token has expired. The verified offline identity stays intact.
+                    cache["refresh_token"] = Value::Null;
+                    write_cache(&path, cache, deadline, || Ok(()))?;
+                    None
+                }
+                TokenResponse::Rejected(400 | 401) => None,
+                TokenResponse::Rejected(_) => {
+                    return Err("AUTH_UNAVAILABLE: OIDC endpoint unavailable".into());
+                }
+            }
         } else {
-            Some(response_json(response, deadline)?)
+            None
         }
     } else {
         None
@@ -526,6 +587,8 @@ fn recover_inner(
         if !interactive {
             return Err("UNAUTHORIZED: OIDC login required".into());
         }
+        let scopes = settings.scopes(&discovery)?;
+        let authorization = endpoint(&discovery, "authorization_endpoint")?;
         if settings.port != 0 {
             // /tmp is host-local and independent of each process's HOME, stateDir and TMPDIR.
             // SAFETY: geteuid has no preconditions and does not access Rust memory.
@@ -631,13 +694,17 @@ fn recover_inner(
                 ("code_verifier", &pkce),
             ]),
         )?;
-        if (400..500).contains(&response.status) {
-            return Err(format!(
-                "UNAUTHORIZED: OIDC token exchange rejected (HTTP {})",
-                response.status
-            ));
+        match token_response(response, deadline)? {
+            TokenResponse::Tokens(body) => body,
+            TokenResponse::InvalidGrant => {
+                return Err("UNAUTHORIZED: OIDC token exchange rejected".into());
+            }
+            TokenResponse::Rejected(status) => {
+                return Err(format!(
+                    "UNAUTHORIZED: OIDC token exchange rejected (HTTP {status})"
+                ));
+            }
         }
-        response_json(response, deadline)?
     };
     deadline.remaining()?;
     let token = body["id_token"]
@@ -678,7 +745,12 @@ fn recover_inner(
             Some(_) => return Err("UNAUTHORIZED: OIDC nonce mismatch".into()),
             None => expected.map(str::to_owned),
         };
-        (body["refresh_token"].as_str().or(old_refresh), carried)
+        (
+            body["refresh_token"]
+                .as_str()
+                .or(previous["refresh_token"].as_str()),
+            carried,
+        )
     };
     let mut cache = json!({"issuer":settings.issuer,"client_id":settings.client,"id_token":token,"refresh_token":refresh,"token_sha256":hash(token),"expires_at":claims["exp"],"verified_principal_id":identity["principal_id"],"verified_user":identity["owner_user"]});
     if let Some(nonce) = carried_nonce {
@@ -761,12 +833,12 @@ fn callback(
     let (status, title, heading, message, icon, light_accent, dark_accent) = match (valid, &code) {
         (true, Some(_)) => (
             "200 OK",
-            "Signed In",
-            "Signed in to Cito",
-            "Cito login complete. You may close this window.",
-            "M12 22l7 7 13-15",
-            "#0A6E29",
-            "#47D970",
+            "Authorization Code Received",
+            "Authorization code received",
+            "Return to Cito to see whether sign-in succeeded. You may close this window.",
+            "M22 16v7l4 3",
+            "#0057BF",
+            "#8DC9FF",
         ),
         (true, None) => (
             "400 Bad Request",

@@ -793,6 +793,17 @@ extension Companion {
         var lowContrastLabels: [String] = []
         var jargonLeaks: [String] = []
         var addressMismatches: [String] = []
+        var semanticViolations: [String] = []
+        let rawWireTokenPattern = "(?i:\\bbearer\\s+token\\s+required\\b|\\binvalid_grant\\b)"
+        var menuBannerText: String?
+        var menuInlineDiags: [(id: String, text: String)] = []
+        var settingsBannerText: String?
+        var settingsInlineDiags: [(id: String, text: String, diagnostic: SettingsInlineDiagnostic)] = []
+        let settingsHubRows = resolvedSettingsHubs
+        let mountedChannelHub = mountedChannelsSettings?.hub
+        func stripPrefix(_ prefix: String, from value: String) -> String? {
+            value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : nil
+        }
         let jargonPattern = "(?i:\\bhandle\\b|human nodes?|every human|each human|\\breceive wakes\\b|\\bwake banners?\\b|\\bcito_listen\\b|\\bhub service:|\\bchannel inventory\\b|\\bui action exceeds\\b)" + (hubs.count <= 1 ? "|on 'local'" : "") + "|local://|Handle:|Human Node|Human listening|Human receiver|All Harnesses|\\bSession\\b|· (none|token|oidc|auth_required|disconnected)\\b|\\bPassive\\b|\\[Passive\\]|\\b(?:[A-Z][A-Z0-9_]{2,}|[0-9]{3,}):(?:\\s+|$)|\\b(?:ACTIVE|UNLISTENED|DISCONNECTED_RETAINED|EXPIRED)\\b|\"error_code\"|(?i:SQLITE_|sqlite3|\\(SQLite\\b|unable to open database|database is locked|database disk image is malformed|no such table:)"
         func name(_ view: NSView) -> String {
             view.identifier?.rawValue ?? (view as? NSTextField)?.stringValue ?? String(describing:type(of:view))
@@ -831,7 +842,7 @@ extension Companion {
                 return pill.frame.width == pill.maximumWidth && pill.toolTip == "Hub: \(directoryHub)"
             }
             return (hubs.count > 1 && parentID == "hub:\(title)") ||
-                ((settings?.hubs.count ?? hubs.count) > 1 && parentID == "settings_hub:\(title)" &&
+                (settingsHubRows.count > 1 && parentID == "settings_hub:\(title)" &&
                  label.identifier?.rawValue == "settings_hub_name:\(title)")
         }
         func components(_ color: NSColor?) -> [CGFloat] {
@@ -852,6 +863,16 @@ extension Companion {
         func luminance(_ color: NSColor) -> CGFloat {
             func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c/12.92 : pow((c+0.055)/1.055, 2.4) }
             return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+        }
+        func contrastRatio(_ color: NSColor, over surface: NSColor, opacity: CGFloat, in appearance: NSAppearance) -> CGFloat {
+            let foreground = blended(resolved(color, in: appearance), over: surface, opacity: opacity)
+            let a = luminance(foreground), b = luminance(surface)
+            return (max(a,b)+0.05)/(min(a,b)+0.05)
+        }
+        func isGreenStatus(_ color: NSColor?, in appearance: NSAppearance) -> Bool {
+            guard let color else { return false }
+            let c = resolved(color, in: appearance)
+            return c.alphaComponent > 0.5 && c.greenComponent > c.redComponent + 0.1 && c.greenComponent > c.blueComponent + 0.1
         }
         let trackIDs: Set<String> = ["header_hub_strip", "channel_hub_strip", "directory_harness_scroll",
             "directory_mode_track", "directory_scope_track", "activity_filter_track", "settings_tab_track",
@@ -898,11 +919,22 @@ extension Companion {
                 surface = blended(resolved(fill, in: view.effectiveAppearance), over: surface, opacity: opacity)
             }
             var contrast: CGFloat?
+            var placeholderContrast: CGFloat?
+            if visible, enabled, opacity > 0.6, let label = view as? NSTextField,
+               label.identifier?.rawValue == "directory_search", label.stringValue.isEmpty,
+               (label.currentEditor()?.string ?? "").isEmpty {
+                if let placeholder = label.placeholderAttributedString, placeholder.length > 0,
+                   let color = placeholder.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor {
+                    let ratio = contrastRatio(color, over: surface, opacity: opacity, in: view.effectiveAppearance)
+                    placeholderContrast = ratio
+                    if ratio < 4.5 { lowContrastLabels.append("directory_search placeholder: \(String(format: "%.2f", Double(ratio)))") }
+                } else {
+                    lowContrastLabels.append("directory_search placeholder: missing explicit foreground")
+                }
+            }
             if visible, enabled, opacity > 0.6, let label = view as? NSTextField,
                !label.stringValue.isEmpty, let color = label.textColor {
-                let foreground = blended(resolved(color, in: view.effectiveAppearance), over: surface, opacity: opacity)
-                let a = luminance(foreground), b = luminance(surface)
-                let ratio = (max(a,b)+0.05)/(min(a,b)+0.05)
+                let ratio = contrastRatio(color, over: surface, opacity: opacity, in: view.effectiveAppearance)
                 contrast = ratio
                 let control = label.superview as? MenuControl
                 let pressedSemanticFill = control?.isPressed == true && (control?.style == .prominent || control?.style == .destructive)
@@ -912,9 +944,7 @@ extension Companion {
                 }
             }
             if visible, enabled, opacity > 0.6, let image = view as? NSImageView, image.image != nil, let tint = image.contentTintColor {
-                let foreground = blended(resolved(tint, in: view.effectiveAppearance), over: surface, opacity: opacity)
-                let a = luminance(foreground), b = luminance(surface)
-                let ratio = (max(a,b)+0.05)/(min(a,b)+0.05)
+                let ratio = contrastRatio(tint, over: surface, opacity: opacity, in: view.effectiveAppearance)
                 contrast = ratio
                 if ratio < 3 { lowContrastLabels.append("\(name(image)): \(String(format: "%.2f", Double(ratio)))") }
             }
@@ -958,7 +988,32 @@ extension Companion {
                     // The issuer is server metadata, not UI copy.
                     generatedText = "OIDC · Auto-discovered"
                 }
-                if hasJargon(data && !id.hasPrefix("act_title:") ? "" : generatedText) { jargonLeaks.append(id) }
+                let nonDataText = data && !id.hasPrefix("act_title:") ? "" : generatedText
+                if hasJargon(nonDataText) { jargonLeaks.append(id) }
+                if withoutHubSpan(nonDataText, in: view).range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                    semanticViolations.append("raw_wire_token_leak: \(id)")
+                }
+                if opacity > 0.01 {
+                    let trimmed = label.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if label.superview?.identifier?.rawValue == "menu_error_row" {
+                        menuBannerText = trimmed
+                    } else if id == "settings_error_label" {
+                        settingsBannerText = trimmed
+                    } else if id.hasPrefix("hub_error:") {
+                        menuInlineDiags.append((id, trimmed))
+                    } else if let owner = (label as? HubDiagnosticLabel)?.diagnosticOwner {
+                        settingsInlineDiags.append((id, trimmed, .action(owner)))
+                    } else if let hub = stripPrefix("settings_hub_status:", from: id) {
+                        settingsInlineDiags.append((id, trimmed, .hubRow(hub)))
+                    } else if let hub = mountedChannelHub, id == "channel_inventory_error" ||
+                              id == "inbox_control_summary" || id.hasPrefix("settings_channel_detail:") {
+                        settingsInlineDiags.append((id, trimmed, .channel(hub)))
+                    }
+                }
+            }
+            if visible, let button = view as? NSButton,
+               button.title.range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                semanticViolations.append("raw_wire_token_leak: \(name(button))")
             }
             if visible {
                 for (source, value) in [("tooltip",view.toolTip),("accessibility label",view.accessibilityLabel())] {
@@ -972,6 +1027,57 @@ extension Companion {
                            value == (label.superview as? DirectoryPeerCellView)?.activityItem?.message { continue }
                     }
                     if hasJargon(value) { jargonLeaks.append("\(name(view)): \(source)") }
+                    if withoutHubSpan(value, in: view).range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                        semanticViolations.append("raw_wire_token_leak: \(name(view)): \(source)")
+                    }
+                }
+                let viewID = name(view)
+                if let control = view as? MenuControl {
+                    let hubCheck: (name: String, nonConnected: Bool)? = stripPrefix("hub:", from: viewID).map {
+                        let name = $0
+                        return (name, hubs.first(where: { $0.name == name }).map { !$0.enabled || $0.status != "connected" } ?? false)
+                    } ?? stripPrefix("channel_hub_selector:", from: viewID).map { ($0, channelHubReadiness($0) != .connected) }
+                    if let check = hubCheck, check.nonConnected, let dot = control.segmentIndicator, !dot.isHidden,
+                       isGreenStatus(dot.fillColor, in: dot.effectiveAppearance) {
+                        semanticViolations.append("nonconnected_green_status: \(viewID)")
+                    }
+                }
+                if let hubName = stripPrefix("settings_hub_status_dot:", from: viewID), let surface = view as? SurfaceView {
+                    if let hub = settingsHubRows.first(where: { $0.name == hubName }),
+                       (!hub.enabled || hub.status != "connected"),
+                       isGreenStatus(surface.fillColor, in: surface.effectiveAppearance) {
+                        semanticViolations.append("nonconnected_green_status: \(viewID)")
+                    }
+                }
+                if viewID == "inbox_control_dot", let surface = view as? SurfaceView {
+                    let channelHub = mountedChannelsSettings?.hub ?? effectiveChannelHub
+                    if !channelHub.isEmpty, channelHubReadiness(channelHub) != .connected,
+                       isGreenStatus(surface.fillColor, in: surface.effectiveAppearance) {
+                        semanticViolations.append("nonconnected_green_status: inbox_control_dot(\(channelHub))")
+                    }
+                }
+                let readyBadgeText: String? = viewID.hasPrefix("settings_channel_status:") ? "Connected" :
+                    (viewID.hasPrefix("stratum_hub_status:") ? "Service Ready" : nil)
+                if let readyBadgeText, let surface = view as? SurfaceView {
+                    let channelHub = mountedChannelsSettings?.hub ?? effectiveChannelHub
+                    if !channelHub.isEmpty, channelHubReadiness(channelHub) != .connected {
+                        let dot = surface.subviews.compactMap { $0 as? SurfaceView }.first
+                        let label = surface.subviews.compactMap { $0 as? NSTextField }.first
+                        let filledReady = label?.stringValue == readyBadgeText && (dot?.fillColor.alphaComponent ?? 0) > 0.5
+                        let greenDot = dot.map { isGreenStatus($0.fillColor, in: $0.effectiveAppearance) } ?? false
+                        if filledReady || greenDot {
+                            semanticViolations.append("nonconnected_green_status: \(viewID)(\(channelHub))")
+                        }
+                    }
+                }
+                if viewID.hasPrefix("session_actions_divider:"), !view.frame.isEmpty, view.alphaValue > 0.01 {
+                    let hasVisibleAction = (view.superview?.subviews ?? []).compactMap { $0 as? MenuControl }.contains { control in
+                        !control.isHidden && control.alphaValue > 0.01 && !control.frame.isEmpty &&
+                        ["rename:", "pin:", "scope:", "stop:"].contains { (control.identifier?.rawValue ?? "").hasPrefix($0) }
+                    }
+                    if !hasVisibleAction {
+                        semanticViolations.append("empty_session_divider: \(viewID)")
+                    }
                 }
             }
             if visible, let control = view as? MenuControl {
@@ -1013,7 +1119,9 @@ extension Companion {
                             channel.status != "error" && channel.warning != true && ui.testResult == nil && channel.fields.count <= 2 &&
                             (channel.configured || channel.reusable_binding == nil)
                     }
-                case "settings_hubs_tab": defaultLayout = !hubForm.isOpen && (settings?.hubs.count ?? 0) <= 2 && (settings?.hubs ?? []).allSatisfy { $0.status == "connected" && $0.error == nil }
+                case "settings_hubs_tab":
+                    defaultLayout = !hubForm.isOpen && settingsHubRows.count <= 2 &&
+                        settingsHubRows.allSatisfy { $0.enabled && $0.status == "connected" && $0.error == nil }
                 default: defaultLayout = false
                 }
                 if defaultLayout && settingsBannerError == nil && (settingsScrollOffsets[name(scroll)] ?? 0) == 0,
@@ -1278,10 +1386,17 @@ extension Companion {
             }
             var result: [String: Any] = ["instance": String(describing:ObjectIdentifier(view)), "id": (view as? DirectoryPeerCellView)?.inspectionId ?? view.identifier?.rawValue ?? "", "width": view.frame.width,
                 "height": view.frame.height, "x": view.frame.origin.x, "y": view.frame.origin.y,
-                "radius": view.layer?.cornerRadius ?? 0, "hidden": view.isHidden,
+                "radius": view.layer?.cornerRadius ?? 0, "hidden": !visible,
                 "children": childViews.map { project($0, visible: visible, background: surface, opacity: opacity, enabled: enabled) }]
             if let effect=view as? NSVisualEffectView { result["material"]=effect.material.rawValue }
             result["contrast"] = contrast
+            result["placeholder_contrast"] = placeholderContrast
+            if let hubName = stripPrefix("settings_hub_status_dot:", from: name(view)), let dot = view as? SurfaceView,
+               let hub = hubs.first(where: { $0.name == hubName }) {
+                let status = hub.enabled ? hub.status : "disabled"
+                let expected = resolved(statusColor(status), in: dot.effectiveAppearance)
+                result["matches_live_status"] = resolved(dot.fillColor, in: dot.effectiveAppearance) == expected
+            }
             result["background"] = components(textBackground ?? fill)
             result["border"] = components(view.layer?.borderColor.flatMap { NSColor(cgColor: $0) })
             result["border_width"] = view.layer?.borderWidth ?? 0
@@ -1333,7 +1448,7 @@ extension Companion {
                 result["truncates_tail"] = label.lineBreakMode == .byTruncatingTail
                 result["truncates_last_visible_line"] = label.cell?.truncatesLastVisibleLine
                 result["maximum_lines"] = label.maximumNumberOfLines
-                result["placeholder"] = label.placeholderString ?? ""
+                result["placeholder"] = label.placeholderAttributedString?.string ?? label.placeholderString ?? ""
                 result["tooltip"] = label.toolTip ?? ""
                 result["label_width"] = label.cell?.drawingRect(forBounds: label.bounds).width ?? label.bounds.width
                 result["label_measured_width"] = label.cell?.cellSize.width ?? label.attributedStringValue.size().width
@@ -1426,6 +1541,29 @@ extension Companion {
             directoryItems = []
         }
         var settingsItems = settingsPanel?.contentView.map { [project($0)] } ?? []
+        if let bannerText = menuBannerText, !bannerText.isEmpty {
+            let bannerHub = actionBannerOwner(for: .menu)?.hub ?? ""
+            for (diagId, inlineText) in menuInlineDiags {
+                let hubName = stripPrefix("hub_error:", from: diagId) ?? ""
+                guard bannerHub.isEmpty || bannerHub == hubName else { continue }
+                let hubError = hubs.first(where: { $0.name == hubName })?.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if inlineText == bannerText || hubError == bannerText || inlineText.hasSuffix(" · \(bannerText)") {
+                    semanticViolations.append("duplicate_error_banner: menu_error_row duplicates \(diagId)")
+                }
+            }
+        }
+        if let bannerText = settingsBannerText, !bannerText.isEmpty, let owner = actionBannerOwner(for: .settings) {
+            for (diagId, inlineText, diagnostic) in settingsInlineDiags {
+                guard diagnostic.belongs(to: owner) else { continue }
+                // Hub rows can prefix the diagnostic with recovery guidance.
+                let rowSuffix: Bool
+                if case .hubRow = diagnostic { rowSuffix = inlineText.hasSuffix(" · \(bannerText)") }
+                else { rowSuffix = false }
+                if inlineText == bannerText || rowSuffix {
+                    semanticViolations.append("duplicate_error_banner: settings_error_banner duplicates \(diagId)")
+                }
+            }
+        }
         if let alert = activeUninstallAlert, let root = alert.window.contentView {
             var sheet = project(root)
             sheet["on_screen"] = alert.window.isVisible
@@ -1463,6 +1601,14 @@ extension Companion {
                 jargonLeaks.append("status_button: color emoji")
             }
         }
+        if let button {
+            for (source, value) in [("title", button.title), ("attributed title", button.attributedTitle.string),
+                                    ("tooltip", button.toolTip), ("accessibility label", button.accessibilityLabel())] {
+                if value?.range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                    semanticViolations.append("raw_wire_token_leak: status_button: \(source)")
+                }
+            }
+        }
         let font = button.flatMap { $0.attributedTitle.length > 0 ? $0.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil }
         let traits = font?.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
         let effectiveClipboard = readPasteboardString()
@@ -1471,7 +1617,7 @@ extension Companion {
             "home_basename": (NSHomeDirectory() as NSString).lastPathComponent,
             "rename_field_identity": renameField.map { String(describing:ObjectIdentifier($0)) } ?? "",
             "tracking_cancellations": (cardMenu as? HeadlessMenu)?.trackingCancellations ?? 0,
-            "low_contrast_labels": lowContrastLabels, "jargon_leaks":jargonLeaks, "address_mismatches":addressMismatches,
+            "low_contrast_labels": lowContrastLabels, "jargon_leaks":jargonLeaks, "address_mismatches":addressMismatches, "semantic_violations": semanticViolations,
             "edit_menu": NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "Edit" })?.submenu?.items.map { ["title": $0.title, "key": $0.keyEquivalent, "action": $0.action.map(NSStringFromSelector) ?? "", "shift": $0.keyEquivalentModifierMask.contains(.shift)] as [String: Any] } ?? [],
             "window_frames": [settingsPanel, directoryPanel].compactMap { window in
                 window.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] }

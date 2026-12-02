@@ -224,8 +224,25 @@ try {
  assert.doesNotMatch(found,/opaque|display_address/);
  const retained=renderTool('find',{matched_count:3,online_count:0,listeners:[{hub:'work',display_address:'work:@alice'},{hub:'cloud',display_address:'cloud:bob/agent#test'}]});
  assert.match(retained,/Showing 2 of 3 listeners · 0 online[\s\S]*work:@alice[\s\S]*cloud:bob\/agent#test/);
- const status=renderTool('status',{registered:true,unread_count:2,display_address:'work:alice/agent#review',hubs:[{name:'work',status:'auth_required',is_default:true},{name:'cloud',status:'disconnected'}]});
- assert.match(status,/Listening · 2 unread[\s\S]*work:alice\/agent#review[\s\S]*Warning: work: Sign in required[\s\S]*Warning: cloud: Disconnected/);
+ const status=renderTool('status',{registered:true,unread_count:2,display_address:'work:alice/agent#review',hubs:[
+  {name:'work',status:'auth_required',auth_mode:'oidc',is_default:true},
+  {name:'shared',status:'auth_required',auth_mode:'token',error:'bearer token required'},
+  {name:'legacy',status:'auth_required'},
+  {name:'cloud',status:'disconnected'},
+  {name:'local',status:'disconnected',enabled:false},
+  {name:'archive',status:'disabled',auth_mode:'oidc'},
+  {name:'backup',status:'Disabled',auth_mode:'token'},
+ ]});
+ assert.match(status,/Listening · 2 unread[\s\S]*work:alice\/agent#review/);
+ assert.match(status,/Warning: work: Sign in required\. Choose Sign In… or Switch Account in Cito\./);
+ assert.match(status,/Warning: shared: Check or replace the shared access token in Cito Settings → Hubs & Network\./);
+ assert.match(status,/Warning: legacy: Authentication required\./);
+ assert.match(status,/Warning: cloud: Disconnected/);
+ for(const name of ['local','archive','backup']) {
+  assert(status.includes(`│ ${name}: Disabled`));
+  assert(!status.includes(`Warning: ${name}:`));
+ }
+ assert.doesNotMatch(status,/bearer token required/);
  assert.match(renderTool('status',{registered:true,display_address:null,listener_id:legacyAddress}),/alice-very-long-project-abcdefgh1234/);
  const inbox={signals:[{signal_id:'sig_1'}],warning:'Hub disconnected'};
  const renderedInbox=renderTool('inbox',inbox);

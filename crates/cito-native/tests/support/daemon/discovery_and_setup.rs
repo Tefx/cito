@@ -1,6 +1,163 @@
 use super::*;
 
 #[test]
+fn cli_status_uses_daemon_auth_mode_and_lists_disabled_profiles() {
+    let _lock = serial();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://","enabled":false},
+        "work":{"url":"http://127.0.0.1:1","authMode":"token"},
+        "personal":{"url":"http://127.0.0.1:2","authMode":"oidc",
+            "issuer":"http://127.0.0.1:2","clientId":"client"}
+    }}));
+    f.daemon(&[]);
+    let (ok, out, err) = f.command(NATIVE, &["status"], "");
+    assert!(ok, "{err}");
+    let (inboxes, hubs) = out.split_once("HUBS\n").unwrap();
+    for section in [inboxes, hubs] {
+        assert!(
+            section.contains("work · Access token required"),
+            "{section}"
+        );
+        assert!(section.contains("personal · Sign-in required"), "{section}");
+        assert!(section.contains("local · Disabled\n"), "{section}");
+    }
+    let (ok, out, err) = f.command(NATIVE, &["status", "--json"], "");
+    assert!(ok, "{err}");
+    let dto: Value = serde_json::from_str(&out).unwrap();
+    assert!(dto.get("settings").is_none());
+    assert!(
+        dto["hubs"].as_array().unwrap().iter().any(|hub| {
+            hub["name"] == "local" && hub["enabled"] == false && hub["status"] == "disabled"
+        }),
+        "{dto}"
+    );
+    let (ok, out, err) = f.command(NATIVE, &["status", "--hub", "work"], "");
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("Check or replace the shared access token"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Sign-in required") && !out.contains("Disabled"),
+        "{out}"
+    );
+    let (ok, _, err) = f.command(NATIVE, &["status", "--hub", "local"], "");
+    assert!(
+        !ok && err.contains("Unknown or disabled Hub: local"),
+        "{err}"
+    );
+}
+
+#[test]
+fn ui_login_coalesces_by_hub_while_other_actions_settle() {
+    let _lock = serial();
+    let issuers = ["work", "personal"].map(|hub| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        (hub, listener)
+    });
+    let mut hubs = json!({"local":{"url":"local://"}});
+    for (hub, listener) in &issuers {
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        hubs[*hub] = json!({"url":issuer,"issuer":issuer,"authMode":"oidc","clientId":"client"});
+    }
+    let f = Fixture::new(json!({"hubs":hubs,"default_hub":"local"}));
+    let ui = f.dir.join("ui.py");
+    script(
+        &ui,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+def send(op, request_id, **args):
+    print(json.dumps(dict(op=op, request_id=request_id, **args)), flush=True)
+
+send('hub_action', 'first', action='login', hub='work')
+send('hub_action', 'duplicate', action='switch_account', hub='work')
+send('hub_action', 'other', action='login', hub='personal')
+send('copy_activity_message', 'non-login', signal_id='missing', hub='local')
+with open(os.path.join(os.environ['HOME'], 'ui-frames'), 'w') as out:
+    for line in sys.stdin:
+        out.write(line)
+        out.flush()
+"#,
+    );
+    let daemon = f.daemon(&[
+        ("CITO_DISABLE_UI", "0"),
+        ("CITO_UI_BINARY", ui.to_str().unwrap()),
+    ]);
+    let receipt = |id: &str| {
+        fs::read_to_string(f.home.join("ui-frames"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|frame| frame["request_id"] == id)
+    };
+    // Hold both discovery replies until ingress has settled the duplicate and
+    // processed a subsequent, unrelated action through the same UI pipe.
+    let mut connections = [None, None];
+    wait(|| {
+        for ((_, listener), connection) in issuers.iter().zip(&mut connections) {
+            if connection.is_none() {
+                *connection = listener.accept().ok().map(|(stream, _)| stream);
+            }
+        }
+        connections.iter().all(Option::is_some)
+            && receipt("duplicate").is_some()
+            && receipt("non-login").is_some()
+    });
+    let duplicate = receipt("duplicate").unwrap();
+    assert_eq!(duplicate["op"], "settings", "{duplicate}");
+    assert_eq!(duplicate["source_op"], "hub_action", "{duplicate}");
+    assert!(duplicate.get("settings").is_none(), "{duplicate}");
+    assert_eq!(duplicate["coalesced"], true, "{duplicate}");
+    assert_eq!(duplicate["committed"], false, "{duplicate}");
+    assert_eq!(duplicate["hub"], "work", "{duplicate}");
+    assert!(receipt("first").is_none() && receipt("other").is_none());
+    assert_eq!(http(f.port, "/health", None).0, 200);
+    let fail_discovery = |mut stream: std::net::TcpStream| {
+        use std::io::{BufRead, BufReader, Write};
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+            .unwrap();
+        stream.set_nonblocking(false).unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("/.well-known/openid-configuration"), "{line}");
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .unwrap();
+    };
+    connections.into_iter().flatten().for_each(fail_discovery);
+    wait(|| {
+        // Background OIDC recovery also reads discovery. Serve its requests
+        // without treating them as companion login attempts.
+        for (_, listener) in &issuers {
+            if let Ok((stream, _)) = listener.accept() {
+                fail_discovery(stream);
+            }
+        }
+        receipt("first").is_some() && receipt("other").is_some()
+    });
+    for id in ["first", "other"] {
+        let frame = receipt(id).unwrap();
+        assert_eq!(frame["op"], "error", "{frame}");
+        assert!(
+            frame["error"]
+                .as_str()
+                .unwrap()
+                .contains("Discovery issuer mismatch"),
+            "{frame}"
+        );
+    }
+    f.stop(daemon);
+}
+
+#[test]
 fn paused_cli_and_mcp_status_discover_sessions_started_after_idle() {
     let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));

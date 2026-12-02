@@ -476,6 +476,8 @@ const internalEnv = new Set([
   'CITO_SETUP_TEST_ARGS',
   'CITO_SETUP_TEST_LAUNCH_CONFIG',
   'CITO_SETUP_TEST_LOAD_CONFIG',
+  'CITO_UI_RECEIPT_TIMEOUT', // Read only by the headless companion.
+  'CITO_UI_TEST_COMMANDS_FD',
   'CITO_UNINSTALL_TEST_WORKER'
 ]);
 

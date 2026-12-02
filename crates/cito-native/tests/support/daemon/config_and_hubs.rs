@@ -108,10 +108,29 @@ fn config_lock_symlink_to_live_daemon_owner_is_rejected() {
 }
 
 #[test]
-fn ui_retries_after_initial_executable_failure() {
-    use std::os::unix::fs::PermissionsExt;
+fn ui_retries_after_initial_executable_failure_without_blocking_health() {
+    use std::io::Write;
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    use std::time::{Duration, Instant};
     let _lock = serial();
     let f = Fixture::new(json!({}));
+    let gate = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let plugin = install_builtin_override(
+        &f,
+        "fixture",
+        json!({"id":"fixture","kind":"agent-harness","displayName":"Fixture","command":["python3","./driver.py",gate.local_addr().unwrap().port().to_string()]}),
+    );
+    fs::write(
+        plugin.join("driver.py"),
+        r#"import json, socket, sys
+request = json.loads(sys.stdin.readline())
+if request['op'] == 'discover_sessions':
+    with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=2) as gate:
+        gate.recv(1)
+print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], sessions=[])))
+"#,
+    )
+    .unwrap();
     let ui = f.recording_ui();
     fs::set_permissions(&ui, fs::Permissions::from_mode(0o600)).unwrap();
     f.daemon(&[
@@ -119,8 +138,66 @@ fn ui_retries_after_initial_executable_failure() {
         ("CITO_UI_BINARY", ui.to_str().unwrap()),
     ]);
     assert!(ui_frames(&f).is_empty());
+    let port = f.port;
+    let snapshot =
+        std::thread::spawn(move || http(port, "/control", Some(&json!({"op":"get_snapshot"}))));
+    let mut ready = [libc::pollfd {
+        fd: gate.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert!(cito_native::support::poll_until(
+        &mut ready,
+        Some(Instant::now() + Duration::from_secs(4))
+    )
+    .unwrap());
+    let (mut discovery, _) = gate.accept().unwrap();
+    // Startup retries while get_snapshot owns the service mutex. The child has
+    // entered its stdio loop, but the mailbox cannot attach until discovery ends.
     fs::set_permissions(&ui, fs::Permissions::from_mode(0o700)).unwrap();
+    wait(|| f.home.join("ui-pid").exists());
+    assert!(
+        !snapshot.is_finished(),
+        "Discovery did not overlap UI launch"
+    );
+    let health = http(port, "/health", None);
+    let overlapped = !snapshot.is_finished();
+    let _ = discovery.write_all(b"x");
+    assert_eq!(snapshot.join().unwrap().0, 200);
+    assert_eq!(health.0, 200);
+    assert!(
+        overlapped,
+        "Accept loop waited for the UI mailbox to attach"
+    );
     wait(|| ui_frames(&f).iter().any(|r| r["op"] == "state"));
+}
+
+#[test]
+fn same_endpoint_auth_mode_change_resets_rpc_observation() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, remote) = host.hub();
+    let url = format!("http://127.0.0.1:{remote}");
+    let f = Fixture::new(json!({"hubs":{"work":{"url":url,"authMode":"none"}}}));
+    f.daemon(&[]);
+    let work = || {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    wait(|| work()["capabilities"]["rpc_status"] == "connected");
+    let save = f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work","url":url,"authMode":"oidc","issuer":"http://127.0.0.1:1","clientId":"client"}));
+    assert_eq!(save["committed"], true, "{save}");
+    let replacement = work();
+    assert_eq!(replacement["url"], url);
+    assert_eq!(replacement["auth_mode"], "oidc");
+    assert_eq!(replacement["status"], "auth_required");
+    assert_eq!(replacement["capabilities"]["rpc_status"], "idle");
+    assert_eq!(replacement["capabilities"]["sse_live"], false);
 }
 
 #[test]
@@ -423,7 +500,7 @@ fn lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback() {
         .iter()
         .find(|h| h["name"] == "renamed")
         .unwrap();
-    assert_eq!(h["status"], "disconnected");
+    assert_eq!(h["status"], "disabled");
     assert_eq!(h["connected"], false);
     f.action_ok(
         json!({"op":"set_host_hub","enabled":true,"port":0,"bind":"127.0.0.1","auth_mode":"none"}),
@@ -637,12 +714,14 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         json!({"op":"setup_toggle_hub","hub":"alias","enabled":true}),
         json!({"op":"setup_save_hub","name":"alias","name_explicit":true,"url":url,"authMode":"none"}),
     ] {
+        let expected = if action["action"] == "login" {
+            "INVALID_INPUT: Hub does not use OIDC sign-in"
+        } else {
+            "INVALID_INPUT: Hub URL is already configured under 'different-port'"
+        };
         let (status, result) = f.action(action);
         assert_eq!(status, 400, "{result}");
-        assert_eq!(
-            result["error"],
-            "INVALID_INPUT: Hub URL is already configured under 'different-port'"
-        );
+        assert_eq!(result["error"], expected);
         assert_eq!(fs::read(&f.config).unwrap(), committed);
     }
     let (ok, _, err) = f.command(NATIVE, &["setup", "--enable-hub", "alias"], "");
@@ -1235,13 +1314,21 @@ fn disabled_hub_alias_reenable_paths_activate_slots_across_restart() {
         let daemon = f.daemon(&[]);
         let (status, snapshot) = f.action(json!({"op":"get_snapshot"}));
         assert_eq!(status, 200, "{snapshot}");
-        let work = snapshot["settings"]["hubs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|hub| hub["name"] == "work")
-            .unwrap();
-        assert_eq!(work["enabled"], false, "{op}: {work}");
+        for name in ["local", "work"] {
+            let hub = snapshot["settings"]["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|hub| hub["name"] == name)
+                .unwrap();
+            assert_eq!(hub["enabled"], false, "{op}: {hub}");
+            assert_eq!(hub["status"], "disabled", "{op}: {hub}");
+            assert_eq!(hub["capabilities"]["status"], hub["status"]);
+            assert_eq!(hub["capabilities"]["auth_valid"], false);
+            assert_eq!(hub["is_builtin"], name == "local");
+            assert_eq!(hub["can_login"], false);
+            assert!(hub["error"].is_null());
+        }
         assert_eq!(snapshot["hubs"], json!([]));
         assert!(
             !snapshot["settings"]["channels"]

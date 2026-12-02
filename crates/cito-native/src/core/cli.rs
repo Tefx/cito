@@ -1,3 +1,4 @@
+use super::http_boundary::{coded_error, ErrorCode};
 use crate::plugins::{ensure_daemon, http_post_mcp, LoadedPlugins, NativeConfig};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
@@ -373,6 +374,22 @@ pub(super) fn companion_error(raw: &str) -> String {
     format_presentation_error(raw, true)
 }
 
+fn envelope_error_code(value: &Value) -> Option<ErrorCode> {
+    value["error_code"]
+        .as_str()
+        .or_else(|| value["error"]["code"].as_str())
+        .and_then(ErrorCode::from_wire)
+}
+
+fn error_code_copy(code: Option<ErrorCode>) -> Option<&'static str> {
+    match code {
+        Some(ErrorCode::ControlRevisionConflict) => {
+            Some("Inbox changed on another device. Review the current state and try again.")
+        }
+        _ => None,
+    }
+}
+
 fn format_presentation_error(raw: &str, companion: bool) -> String {
     let protocol_code = |code: &str| {
         code.len() >= 3
@@ -385,23 +402,25 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
     };
     let mut unwrapped = raw.trim().to_owned();
     loop {
-        if unwrapped.starts_with("CONTROL_REVISION_CONFLICT:") {
-            return "Inbox changed on another device. Review the current state and try again."
-                .into();
+        // `/control`, setup and older daemons still send text diagnostics.
+        // Decode their legacy prefix at the boundary, never as presentation logic.
+        if let Some(copy) = error_code_copy(ErrorCode::from_wire(coded_error(&unwrapped).0)) {
+            return copy.into();
         }
         if unwrapped.starts_with(['{', '[']) {
-            let detail = serde_json::from_str::<Value>(&unwrapped)
-                .ok()
-                .and_then(|v| {
-                    v["message"]
-                        .as_str()
-                        .or_else(|| v["error"]["message"].as_str())
-                        .or_else(|| v["error"].as_str())
-                        .map(str::to_owned)
-                });
+            let Ok(value) = serde_json::from_str::<Value>(&unwrapped) else {
+                return "The request failed. Try again.".into();
+            };
+            if let Some(copy) = error_code_copy(envelope_error_code(&value)) {
+                return copy.into();
+            }
+            let detail = value["message"]
+                .as_str()
+                .or_else(|| value["error"]["message"].as_str())
+                .or_else(|| value["error"].as_str());
             match detail {
                 Some(detail) if !detail.is_empty() && detail != unwrapped => {
-                    unwrapped = detail;
+                    unwrapped = detail.to_owned();
                     continue;
                 }
                 _ => return "The request failed. Try again.".into(),
@@ -567,6 +586,26 @@ fn available_on(candidate: &Value, hub: &Value) -> bool {
 }
 
 fn project_status(mut payload: Value, hub: Option<&Value>) -> Result<Value, String> {
+    // Daemon state lists routable Hubs only. Add disabled profiles from the
+    // same snapshot's Settings projection without exposing Settings itself.
+    if hub.is_none() {
+        let disabled: Vec<_> = payload["settings"]["hubs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| hub_disabled(row))
+            .cloned()
+            .collect();
+        if let Some(rows) = payload["hubs"].as_array_mut() {
+            for mut row in disabled {
+                if !rows.iter().any(|live| live["name"] == row["name"]) {
+                    row["status"] = json!("disabled");
+                    row["error"] = Value::Null;
+                    rows.push(row);
+                }
+            }
+        }
+    }
     payload
         .as_object_mut()
         .ok_or("Invalid status receipt")?
@@ -594,7 +633,7 @@ fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
     let hubs = payload["hubs"]
         .as_array_mut()
         .ok_or("Invalid status receipt")?;
-    hubs.retain(|row| &row["name"] == hub);
+    hubs.retain(|row| &row["name"] == hub && !hub_disabled(row));
     if hubs.is_empty() {
         return Err(format!(
             "Unknown or disabled Hub: {}",
@@ -624,6 +663,27 @@ fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
         discovery.retain(|row| row["hub"].is_null() || &row["hub"] == hub);
     }
     Ok(())
+}
+
+fn hub_disabled(hub: &Value) -> bool {
+    hub["enabled"] == false || hub["status"] == "disabled"
+}
+
+fn hub_blocked_copy(hub: &Value) -> Option<(&'static str, Option<&'static str>)> {
+    if hub_disabled(hub) {
+        return Some(("Disabled", None));
+    }
+    if hub["status"] != "auth_required" {
+        return None;
+    }
+    Some(match hub["auth_mode"].as_str() {
+        Some("token") => (
+            "Access token required",
+            Some("Check or replace the shared access token in Settings → Hubs & Network"),
+        ),
+        Some("oidc") => ("Sign-in required", Some("Sign in to this Hub in Cito")),
+        _ => ("Authentication required", None),
+    })
 }
 
 pub fn format_status(payload: &Value) -> String {
@@ -741,7 +801,10 @@ pub fn format_status(payload: &Value) -> String {
             .into_iter()
             .flatten()
             .any(|r| r["harness"] == "human" && r["hub"] == hub["name"]);
-        let status = if hub["human_state_status"] == "unknown" {
+        let blocked = hub_blocked_copy(hub);
+        let status = if let Some((status, _)) = blocked {
+            status
+        } else if hub["human_state_status"] == "unknown" {
             "Unknown"
         } else if hub["human_paused"] == true {
             "Paused"
@@ -752,43 +815,58 @@ pub fn format_status(payload: &Value) -> String {
                 _ => "Unavailable",
             }
         };
-        let _ = writeln!(
+        let _ = write!(
             text,
-            "  {} · {} · This device {}{}",
-            hub["name"].as_str().unwrap_or("Hub"),
-            status,
-            if device { "attached" } else { "detached" },
-            if hub["human_state_status"] == "stale" {
-                " · Cached state"
-            } else {
-                ""
-            }
+            "  {} · {status}",
+            hub["name"].as_str().unwrap_or("Hub")
         );
+        // The device attachment is separate from the Hub's inbox readiness.
+        if !hub_disabled(hub) {
+            let _ = write!(
+                text,
+                " · This device {}",
+                if device { "attached" } else { "detached" }
+            );
+            if hub["human_state_status"] == "stale" {
+                text.push_str(" · Cached state");
+            }
+            if let Some((_, Some(hint))) = blocked {
+                let _ = write!(text, " · {hint}");
+            }
+        }
+        text.push('\n');
     }
     let _ = writeln!(text, "HUBS");
     for hub in payload["hubs"].as_array().into_iter().flatten() {
-        let status = match hub["status"].as_str() {
-            Some("connected") => "Connected",
-            Some("connecting") => "Connecting",
-            Some("auth_required") => "Sign in required",
-            Some("disconnected") => "Disconnected",
-            _ => "Unavailable",
-        };
-        let error = hub["error"]
-            .as_str()
-            .map(presentation_error)
-            .unwrap_or_default();
-        let _ = writeln!(
+        let blocked = hub_blocked_copy(hub);
+        let status =
+            blocked
+                .map(|(status, _)| status)
+                .unwrap_or_else(|| match hub["status"].as_str() {
+                    Some("connected") => "Connected",
+                    Some("connecting") => "Connecting",
+                    Some("disconnected") => "Disconnected",
+                    _ => "Unavailable",
+                });
+        let _ = write!(
             text,
-            "  {} · {}{}",
-            hub["name"].as_str().unwrap_or("Hub"),
-            status,
-            if error.is_empty() {
-                String::new()
-            } else {
-                format!(" · {error}")
-            }
+            "  {} · {status}",
+            hub["name"].as_str().unwrap_or("Hub")
         );
+        if let Some((_, Some(hint))) = blocked {
+            let _ = write!(text, " · {hint}");
+        }
+        if let Some(raw) = hub["error"].as_str().filter(|_| !hub_disabled(hub)) {
+            let error = presentation_error(raw);
+            if !error.is_empty()
+                && (blocked.is_none()
+                    || (hub["auth_mode"] == "oidc"
+                        && error == super::http_boundary::OIDC_ROLE_DENIAL))
+            {
+                let _ = write!(text, " · {error}");
+            }
+        }
+        text.push('\n');
     }
     text
 }
@@ -987,18 +1065,24 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             let response = http_post_mcp(config.daemon_port, &body, Duration::from_secs(30))?;
             let rpc = crate::extract_jsonrpc_from_http_body(&response.body)
                 .ok_or_else(|| format!("HTTP {}", response.status))?;
-            if let Some(error) = rpc.get("error") {
-                return Err(crate::support::response_diagnostic(
-                    &json!({"error":error}),
-                    "The request failed",
-                ));
+            let json_output = args.iter().any(|a| a == "--json");
+            let diagnostic = |value: &Value| {
+                if !json_output {
+                    if let Some(copy) = error_code_copy(envelope_error_code(value)) {
+                        return copy.to_owned();
+                    }
+                }
+                crate::support::response_diagnostic(value, "The request failed")
+            };
+            if rpc.get("error").is_some() {
+                return Err(diagnostic(&rpc));
             }
             let text = rpc["result"]["content"][0]["text"]
                 .as_str()
                 .ok_or("Invalid daemon response")?;
             if rpc["result"]["isError"] == true {
                 return Err(serde_json::from_str::<Value>(text)
-                    .map(|v| crate::support::response_diagnostic(&v, "The request failed"))
+                    .map(|v| diagnostic(&v))
                     .unwrap_or_else(|_| text.to_owned()));
             }
             serde_json::from_str(text).map_err(|e| e.to_string())?
@@ -1278,13 +1362,12 @@ mod tests {
         }
         assert!(parse_cli("listen", &["--harness".into(), "human".into()], &plugins).is_ok());
         let formatted = format_status(
-            &json!({"listeners":[{"harness":"human","hub":"work"},{"harness":"agent","title":"Review","display_address":"alice/agent#abc"}],"harnesses":[{"id":"agent","display_name":"Editor"}],"available":[{"harness":"agent","session_id":"pending","cwd":"/repo","needs_reload":true}],"hubs":[{"name":"work","status":"auth_required","human_state_status":"current","human_paused":true,"error":"work: UNAUTHORIZED: Sign in required (os error 1)"}]}),
+            &json!({"listeners":[{"harness":"human","hub":"work"},{"harness":"agent","title":"Review","display_address":"alice/agent#abc"}],"harnesses":[{"id":"agent","display_name":"Editor"}],"available":[{"harness":"agent","session_id":"pending","cwd":"/repo","needs_reload":true}],"hubs":[{"name":"work","status":"connected","human_state_status":"current","human_paused":true}]}),
         );
         assert!(formatted.contains("Editor · Review"));
         assert!(formatted.contains("Reload the app integration"));
         assert!(formatted.contains("Paused · This device attached"));
-        assert!(formatted.contains("Sign in required"));
-        assert!(!formatted.contains("UNAUTHORIZED"));
+        assert!(formatted.contains("work · Connected"));
         assert_eq!(
             presentation_error("work: FAILED: Detail: ACTIVE on local://"),
             "Detail: Active on Built-in on this Mac"
@@ -1297,18 +1380,45 @@ mod tests {
             presentation_error("CONTROL_REVISION_CONFLICT: stale"),
             "Inbox changed on another device. Review the current state and try again."
         );
-        assert!(
-            !formatted.contains("UNAUTHORIZED")
-                && !formatted.contains("os error")
-                && !formatted.contains("auth_required")
-        );
     }
+    #[test]
+    fn status_auth_and_disabled_override_cached_inbox_state() {
+        let output = format_status(&json!({"hubs":[
+            {"name":"personal","auth_mode":"token","status":"auth_required","human_state_status":"stale",
+                "human_availability":"ACTIVE","error":"UNAUTHORIZED: bearer token required"},
+            {"name":"work","auth_mode":"oidc","status":"auth_required","human_state_status":"stale",
+                "human_paused":true,"error":"FORBIDDEN: Account lacks required OIDC role"},
+            {"name":"local","enabled":false,"status":"auth_required","human_state_status":"stale",
+                "error":"UNAUTHORIZED: Stale diagnostic"}
+        ]}));
+        let (inboxes, hubs) = output.split_once("HUBS\n").unwrap();
+        for section in [inboxes, hubs] {
+            assert!(
+                section.contains("personal · Access token required"),
+                "{section}"
+            );
+            assert!(
+                section.contains("Check or replace the shared access token"),
+                "{section}"
+            );
+            assert!(section.contains("work · Sign-in required"), "{section}");
+            assert!(section.contains("Sign in to this Hub in Cito"), "{section}");
+            assert!(section.contains("local · Disabled\n"), "{section}");
+        }
+        assert!(hubs.contains("Account lacks required OIDC role"));
+        for absent in ["bearer token required", "Paused", "Stale diagnostic"] {
+            assert!(!output.contains(absent), "{output}");
+        }
+    }
+
     #[test]
     fn diagnostics_use_word_boundaries_and_strip_protocol_wrappers() {
         for (input,expected) in [
             ("INACTIVE EXPIRED_UNSENT ACTIVE EXPIRED","INACTIVE EXPIRED_UNSENT Active Offline"),
             ("work: PLUGIN_EXEC_FAILED: fixture: Discovery rejected: OFFLINE: Retry; AUTH_FAILED: Sign in","Retry; Sign in"),
             ("10071: 10037: Conflict","Conflict"),
+            (r#"{"ok":false,"error":{"code":"CONTROL_REVISION_CONFLICT","message":"Stale","snapshot":{"human_paused":true}}}"#,
+                "Inbox changed on another device. Review the current state and try again."),
             ("Badge rejected: BADGE_UNAVAILABLE: Retry later","Retry later"),
             (r#"{"ok":false,"error_code":"OFFLINE","message":"Retry later"}"#,"Retry later"),
             ("SQLITE_CANTOPEN: unable to open database file (SQLite 14)","App database is unavailable. Check the app and its data location."),

@@ -273,7 +273,7 @@ fn required_oidc_roles_gate_verified_tokens_for_rpc_and_events() {
             );
         }
     }
-    let mut invalid_subject = claims;
+    let mut invalid_subject = claims.clone();
     invalid_subject["sub"] = json!("");
     assert!(verifier
         .verify(&sign(&invalid_subject))
@@ -286,6 +286,74 @@ fn required_oidc_roles_gate_verified_tokens_for_rpc_and_events() {
     )));
     let engine = TestEngine(HubEngine::open(&dir).unwrap());
     let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let client = |token: &str| {
+        crate::core::transport::HubClient::new(
+            "work".into(),
+            json!({"url":format!("http://{}",server.address),"authMode":"oidc","token":token}),
+            "alice",
+            None,
+        )
+    };
+    let denied = client(&tokens[0].0);
+    assert_eq!(
+        denied.rpc("kv_keys", &json!({})).unwrap_err(),
+        "FORBIDDEN: Account lacks required OIDC role"
+    );
+    assert_eq!(denied.capabilities()["auth_valid"], false);
+    assert_eq!(denied.connection_status(), "auth_required");
+    assert_eq!(
+        denied.rpc("kv_keys", &json!({})).unwrap_err(),
+        "FORBIDDEN: Account lacks required OIDC role"
+    );
+
+    let denied_events = client(&tokens[0].0);
+    let before = denied_events.event_revision();
+    let worker = denied_events.start_events().unwrap();
+    denied_events.wait_for_event(before, std::time::Instant::now() + Duration::from_secs(2));
+    denied_events.close();
+    worker.join().unwrap();
+    assert_eq!(denied_events.capabilities()["auth_valid"], false);
+    assert_eq!(denied_events.capabilities()["sse_live"], false);
+
+    let allowed = client(&tokens[1].0);
+    for (subject, expected) in [
+        ("invalid", "PERMISSIONS_VIOLATION: invalid subject"),
+        (
+            "cito.ack.missing",
+            "FORBIDDEN: target registration not found",
+        ),
+    ] {
+        assert_eq!(
+            allowed
+                .rpc("nc_subscribe_check", &json!({"subject":subject}))
+                .unwrap_err(),
+            expected
+        );
+        assert_eq!(allowed.capabilities()["auth_valid"], true);
+        assert_eq!(allowed.connection_status(), "connected");
+    }
+    let private = allowed
+        .rpc(
+            "human_inbox_update",
+            &json!({"expected_control_revision":1,"scope":"self"}),
+        )
+        .unwrap();
+    let mut bob = claims;
+    bob["sub"] = json!("bob");
+    bob["roles"] = json!(["cito-access"]);
+    let bob = client(&sign(&bob));
+    let target = private["record"]["listener_id"].as_str().unwrap();
+    assert_eq!(
+        bob.rpc(
+            "js_publish",
+            &json!({"subject":format!("cito.signal.{target}"),"data":"{}"})
+        )
+        .unwrap_err(),
+        "FORBIDDEN_TARGET_SCOPE: target is private"
+    );
+    assert_eq!(bob.capabilities()["auth_valid"], true);
+    bob.rpc("kv_keys", &json!({})).unwrap();
+
     let body = r#"{"op":"kv_keys"}"#;
     for (token, allowed) in tokens {
         for (method, path, body) in [("POST", "/v1/rpc", body), ("GET", "/v1/events", "")] {

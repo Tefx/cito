@@ -83,8 +83,9 @@ struct SettingsPresentation {
     var apps: [AppSetupItem]
     var harnesses: [HarnessMeta]
     var appChecks: [String: Date]
-    var hubRows: [HubConfigItem]
+    var hubRows: [Hub]
     var host: HostHubSummary?
+    var projectedHostErrorOwner: Companion.BannerOwner?
     var hubForm: Companion.HubFormState
     var hostPort: Companion.HostHubPortState
     var inviteRequestId: String?
@@ -99,7 +100,8 @@ struct SettingsPresentation {
     func changedTabs(from old: Self) -> Set<SettingsTab> {
         var tabs: Set<SettingsTab> = []
         if apps != old.apps || harnesses != old.harnesses || appChecks != old.appChecks { tabs.insert(.apps) }
-        if hubRows != old.hubRows || host != old.host || hubForm != old.hubForm || hostPort != old.hostPort ||
+        if hubRows != old.hubRows || host != old.host || projectedHostErrorOwner != old.projectedHostErrorOwner ||
+            hubForm != old.hubForm || hostPort != old.hostPort ||
             inviteRequestId != old.inviteRequestId || hostPortFeedback != old.hostPortFeedback || inviteFeedback != old.inviteFeedback {
             tabs.insert(.hubs)
         }
@@ -121,13 +123,13 @@ extension Companion {
             pending[tab, default: []].insert(id)
         }
         return SettingsPresentation(apps: resolvedSettingsApps, harnesses: harnesses, appChecks: feedback.deadlines(for: .appCheck),
-            hubRows: resolvedSettingsHubs, host: settings?.host_hub, hubForm: hubForm,
+            hubRows: resolvedSettingsHubs, host: settings?.host_hub, projectedHostErrorOwner: projectedHostErrorOwner, hubForm: hubForm,
             hostPort: hostPort, inviteRequestId: hubInvite.requestId,
             hostPortFeedback: feedback.deadline(.init(.hostPort)), inviteFeedback: feedback.deadline(.init(.invite)),
             channels: channel, mountedChannels: mounted, pending: pending, banner: settingsBannerError, launchAtLogin: settings?.launch_at_login == true)
     }
 
-    func acceptSettings(_ value: SettingsPayload, hub: String? = nil, channelSave: PendingControl? = nil, savedRequest: String? = nil, sourceOp: String? = nil, confirmHubSave: Bool = false, savedHub: String? = nil) {
+    func acceptSettings(_ value: SettingsPayload, hub: String? = nil, channelSave: PendingControl? = nil, savedRequest: String? = nil, sourceOp: String? = nil, confirmHubSave: Bool = false, savedHub: String? = nil, hostErrorOwner: BannerOwner? = nil) {
         let target = settingsHub(value, hub: hub)
         for old in settings?.hubs ?? [] where !old.sharesChannelAuthority(with: value.hubs.first { $0.name == old.name }) {
             // A reused Hub name cannot carry local edits or in-flight receipts across accounts.
@@ -143,7 +145,12 @@ extension Companion {
             }
             settingsChannels.inventory.removeValue(forKey: old.name)
             settingsChannels.errors.removeValue(forKey: old.name)
-            pendingControls = pendingControls.filter { $0.value.hub != old.name || !Self.channelControlOps.contains($0.value.op) }
+            pendingControls = pendingControls.filter {
+                $0.value.hub != old.name || !(Self.channelControlOps.contains($0.value.op) || $0.value.op == "human_inbox_update")
+            }
+        }
+        if hostErrorOwner != nil || settings?.host_hub.error != value.host_hub.error {
+            projectedHostErrorOwner = hostErrorOwner
         }
         settings = value
         if !settingsChannels.selectedHub.isEmpty && !value.hubs.contains(where: { $0.name == settingsChannels.selectedHub && $0.enabled }) {
@@ -152,6 +159,34 @@ extension Companion {
         }
         reconcileHubSettings(value, savedRequest: savedRequest, confirmHubSave: confirmHubSave, savedHub: savedHub)
         reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)
+        reconcileFirstLaunch(value.apps)
+    }
+
+    private func reconcileFirstLaunch(_ apps: [AppSetupItem]) {
+        if !hasCheckedFirstLaunchOnboarding {
+            guard !apps.isEmpty, !apps.contains(where: { $0.status == "checking" }) else { return }
+            hasCheckedFirstLaunchOnboarding = true
+            guard !headless, !apps.contains(where: { $0.isConfigured || $0.status == "error" }) else { return }
+            let stateDir = ProcessInfo.processInfo.environment["CITO_STATE_DIR"] ?? "~/.cito"
+            let marker = (stateDir as NSString).expandingTildeInPath + "/onboarding-shown"
+            guard !FileManager.default.fileExists(atPath: marker) else { return }
+            pendingOnboardingMarker = marker
+            // A previously mounted panel records navigation even after it closes.
+            // Automatic presentation must not activate Cito or queue a focus change.
+            if settingsPanel == nil && directoryPanel == nil && !menuOpen {
+                openSettingsPanel(tab: "apps", activate: false)
+            }
+            return
+        }
+        // Only the daemon's committed setup projection can complete onboarding.
+        guard let marker = pendingOnboardingMarker, apps.contains(where: \.isConfigured) else { return }
+        do {
+            try FileManager.default.createDirectory(atPath: (marker as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try "1\n".write(toFile: marker, atomically: true, encoding: .utf8)
+            pendingOnboardingMarker = nil
+        } catch {
+            diagnostic("Could not record completion of initial setup.")
+        }
     }
 
     // MARK: - Surface 3: Native AppKit Settings Window (520 × 460 pt)
@@ -222,10 +257,8 @@ extension Companion {
         return field
     }
 
-    private var settingsContentTop: CGFloat { settingsBannerError == nil ? 412 : 364 }
-
-    private func makeSettingsScroll(in root: NSView) -> NSScrollView {
-        let scroll = SettingsScrollView(frame: NSRect(x: 0, y: 44, width: root.bounds.width, height: settingsContentTop - 44))
+    private func makeSettingsScroll(in root: NSView, top: CGFloat) -> NSScrollView {
+        let scroll = SettingsScrollView(frame: NSRect(x: 0, y: 44, width: root.bounds.width, height: top - 44))
         scroll.companion = self
         scroll.autoresizingMask = [.width]
         scroll.hasVerticalScroller = true
@@ -251,10 +284,8 @@ extension Companion {
             for child in channels.subviews { child.autoresizingMask.insert(.minYMargin) }
             channels.setFrameSize(NSSize(width: scroll.contentSize.width, height: channels.documentHeight(for: scroll.contentSize.height)))
         } else {
-            let minY = content.subviews.map { $0.frame.minY }.min() ?? 8
-            let extra = max(0, 8 - minY)
-            for child in content.subviews { child.frame.origin.y += extra }
-            content.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: content.frame.height + extra)
+            content.frame.size.width = scroll.contentSize.width
+            fitSettingsCards(content, minimumHeight: content.frame.height)
         }
         scroll.identifier = NSUserInterfaceItemIdentifier(id)
         scroll.isHidden = content.isHidden
@@ -264,6 +295,17 @@ extension Companion {
         let top = max(0, content.frame.height - scroll.contentSize.height)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: top - min(top, settingsScrollOffsets[settingsScrollKey(for: content)] ?? 0)))
         scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    @discardableResult
+    func fitSettingsCards(_ content: NSView, minimumHeight: CGFloat) -> CGFloat {
+        let minY = content.subviews.map { $0.frame.minY }.min() ?? 8
+        let delta = max(minimumHeight - content.frame.height, 8 - minY)
+        if delta != 0 {
+            for child in content.subviews { child.frame.origin.y += delta }
+            content.frame.size.height += delta
+        }
+        return delta
     }
 
     private func retileSettingsScroll(_ scroll: NSScrollView, style: NSScroller.Style) {
@@ -301,14 +343,17 @@ extension Companion {
         // The emitter's tab-only channel repaint is a pending-state update,
         // not an instruction to replace a live field editor.
         let preserve = (preservingEditor ?? (tabs == [.channels])) || (!syncFields && tabs != nil)
+        var replacedHubRows = false
         if preserve, settlementFocus == nil, let active, targets.contains(active), focusedField != nil {
             settingsDeferredTabs.insert(active)
             targets.remove(active)
             if active == .hubs {
                 refreshMountedHubFormFeedback()
                 refreshMountedHostPortFeedback()
+                refreshMountedHubInviteFeedback()
+                replacedHubRows = refreshMountedHubRows()
             } else if active == .channels {
-                mountedChannelsSettings?.refreshMountedInboxAcknowledgement()
+                mountedChannelsSettings?.refreshMountedInbox()
                 mountedChannelsSettings?.refreshMountedActions()
             }
         }
@@ -342,8 +387,12 @@ extension Companion {
         if header == nil {
             mountSettingsChrome(in: root, handoff: handoffs["settings_tab_track"])
         }
-        let chromeChanged = updateSettingsChrome(in: root)
-        if !targets.isEmpty || chromeChanged { settingsRebuildCount += 1 }
+        // Size replacement documents against the mounted chrome. Only the new
+        // document can tell us whether its inline diagnostics own the banner.
+        func contentTop() -> CGFloat {
+            root.subviews.contains { $0.identifier?.rawValue == "settings_error_banner" } ? 364 : 412
+        }
+        let mountedTop = contentTop()
         let renderedHub = effectiveChannelHub
         if targets.contains(.channels) {
             if let oldBar: NSView = findView(in: root, id: "settings_channel_hub_bar") {
@@ -351,20 +400,20 @@ extension Companion {
                 oldBar.removeFromSuperview()
             }
             if active == .channels {
-                mountChannelHubBar(in: root, top: settingsContentTop, renderedHub: renderedHub, handoff: handoffs["channel_hub_strip"])
+                mountChannelHubBar(in: root, top: mountedTop, renderedHub: renderedHub, handoff: handoffs["channel_hub_strip"])
             }
         }
         let hubBar: NSView? = findView(in: root, id: "settings_channel_hub_bar")
-        hubBar?.frame.origin.y = settingsContentTop - CitoMetrics.settingsHubBarHeight
-        let channelTop = hubBar?.frame.minY ?? settingsContentTop
+        let channelTop = hubBar?.frame.minY ?? mountedTop
         for tab in SettingsTab.allCases where targets.contains(tab) {
+            let top = tab == .channels ? channelTop : mountedTop
             let scroll: NSScrollView
             if let existing = root.subviews.compactMap({ $0 as? SettingsScrollView }).first(where: { $0.identifier?.rawValue == tab.scrollId }) {
                 scroll = existing
             } else {
-                scroll = makeSettingsScroll(in: root)
+                scroll = makeSettingsScroll(in: root, top: top)
             }
-            layoutSettingsScroll(scroll, top: tab == .channels ? channelTop : settingsContentTop)
+            layoutSettingsScroll(scroll, top: top)
             switch tab {
             case .apps: buildAppsTab(in: scroll)
             case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub)
@@ -372,12 +421,16 @@ extension Companion {
             }
             if let style = testScrollerStyleOverride { retileSettingsScroll(scroll, style: style) }
         }
+        let chromeChanged = updateSettingsChrome(in: root)
+        if !targets.isEmpty || chromeChanged { settingsRebuildCount += 1 }
         if chromeChanged {
+            let top = contentTop()
+            hubBar?.frame.origin.y = top - CitoMetrics.settingsHubBarHeight
             for case let scroll as SettingsScrollView in root.subviews {
-                layoutSettingsScroll(scroll, top: scroll.identifier?.rawValue == SettingsTab.channels.scrollId ? channelTop : settingsContentTop)
+                layoutSettingsScroll(scroll, top: scroll.identifier?.rawValue == SettingsTab.channels.scrollId ? hubBar?.frame.minY ?? top : top)
             }
         }
-        if !targets.isEmpty || chromeChanged { window.recalculateKeyViewLoop() }
+        if !targets.isEmpty || chromeChanged || replacedHubRows { window.recalculateKeyViewLoop() }
         window.invalidateShadow()
         if let settlementFocus {
             for id in settlementFocus {
@@ -471,7 +524,11 @@ extension Companion {
             let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: 24), leadingSymbol: symbol, paddingX: tabPadding)
             pill.identifier = NSUserInterfaceItemIdentifier("settings_tab:\(tab.rawValue)")
             pill.pressed = { [weak self] in
-                guard let self, settingsActiveTab != tab.rawValue else { return }
+                guard let self else { return }
+                if settingsActiveTab == tab.rawValue {
+                    if tab == .channels { refreshChannelSettingsIfNeeded() }
+                    return
+                }
                 settingsActiveTab = tab.rawValue
                 if tab == .channels { refreshChannelSettingsIfNeeded() }
                 rebuildSettingsPanel()
@@ -541,7 +598,7 @@ extension Companion {
         emit(["op": "set_launch_at_login", "enabled": enabled])
     }
 
-    func openSettingsPanel(tab: String? = nil, channelHub: String? = nil) {
+    func openSettingsPanel(tab: String? = nil, channelHub: String? = nil, activate: Bool = true) {
         ensureSettingsPanel()
         let previousTab = settingsActiveTab
         let previousHub = effectiveChannelHub
@@ -553,12 +610,8 @@ extension Companion {
         }
         emit(["op": "open_settings", "hub": effectiveChannelHub])
         if !headless, let window = settingsPanel {
-            presentPanel(window)
-            if window.isVisible, let markerPath = pendingOnboardingMarker {
-                try? FileManager.default.createDirectory(atPath: (markerPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-                try? "1\n".write(toFile: markerPath, atomically: true, encoding: .utf8)
-                pendingOnboardingMarker = nil
-            }
+            if activate { presentPanel(window) }
+            else { window.orderFront(nil) }
         }
     }
 

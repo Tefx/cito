@@ -1,6 +1,6 @@
 //! HTTP/SSE serving and listener lifetime for the shared engine.
 use super::*;
-use crate::core::{config::advertised_name, login::CITO_CARD_STYLE};
+use crate::core::{config::advertised_name, http_boundary::ErrorCode, login::CITO_CARD_STYLE};
 use std::io::{BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
@@ -182,10 +182,11 @@ impl PreparedHubServer {
                         }
                         if workers.len() >= MAX_RPC_WORKERS {
                             let mut stream = stream;
-                            let _ = http_json(
+                            write_error(
                                 &mut stream,
-                                503,
-                                &json!({"ok":false,"error":{"code":"UNAVAILABLE","message":"Too many connections"}}),
+                                ErrorCode::Unavailable,
+                                "Too many connections",
+                                None,
                             );
                             continue;
                         }
@@ -262,21 +263,24 @@ fn http_json(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Resu
 }
 
 fn http_error(stream: &mut TcpStream, err: &str) {
-    let (code, _) = crate::core::http_boundary::coded_error(err);
-    let status = match code {
-        "FORBIDDEN" | "PERMISSIONS_VIOLATION" | "FORBIDDEN_TARGET_SCOPE" => 403,
-        "AUTHORIZATION_VIOLATION" => 401,
-        "10037" | "10059" | "NOT_FOUND" | "LISTENER_NOT_FOUND" => 404,
-        "10071" => 409,
-        "AUTH_UNAVAILABLE" | "UNAVAILABLE" => 503,
-        "INTERNAL_ERROR" => 500,
-        _ => 400,
+    let (code, snapshot) = crate::core::http_boundary::legacy_hub_error(err);
+    let message = if matches!(code, ErrorCode::InternalError | ErrorCode::StateError) {
+        "Hub internal error"
+    } else {
+        err
     };
-    let mut error = json!({"code":code,"message":err});
-    if let Ok(number) = code.parse::<u64>() {
+    write_error(stream, code, message, snapshot);
+}
+
+fn write_error(stream: &mut TcpStream, code: ErrorCode, message: &str, snapshot: Option<Value>) {
+    let mut error = json!({"code":code.wire(),"message":message});
+    if let Ok(number) = code.wire().parse::<u64>() {
         error["api_error"] = json!({"err_code":number});
     }
-    let _ = http_json(stream, status, &json!({"ok":false,"error":error}));
+    if let Some(snapshot) = snapshot {
+        error["snapshot"] = snapshot;
+    }
+    let _ = http_json(stream, code.status(), &json!({"ok":false,"error":error}));
 }
 pub(super) fn sse_wait(expires_at: Option<f64>, now: i64) -> Duration {
     let seconds = expires_at
@@ -490,11 +494,37 @@ fn serve_events(
 mod error_tests {
     use super::*;
     #[test]
+    fn sqlite_failure_is_redacted_at_the_http_boundary() {
+        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let engine = TestEngine(HubEngine::open(&dir).unwrap());
+        let auth = HubAuth::new("none", None, None, None).unwrap();
+        let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+        engine.inner.db.execute("DROP TABLE hub_kv", &[]).unwrap();
+        assert!(engine
+            .rpc("kv_keys", &json!({}), None)
+            .unwrap_err()
+            .contains("hub_kv"));
+        let client = crate::core::transport::HubClient::new(
+            "work".into(),
+            json!({"url":format!("http://{}",server.address)}),
+            "alice",
+            None,
+        );
+        assert_eq!(
+            client.rpc("kv_keys", &json!({})).unwrap_err(),
+            "INTERNAL_ERROR: Hub internal error"
+        );
+    }
+
+    #[test]
     fn errors_preserve_valid_codes_and_classify_unstructured_failures_as_internal() {
         for (error, status, code) in [
             ("10071: Conflict", 409, "10071"),
             ("INVALID_INPUT: Invalid", 400, "INVALID_INPUT"),
             ("sqlite: I/O failed", 500, "INTERNAL_ERROR"),
+            ("SQLITE_IOERR: private detail", 500, "INTERNAL_ERROR"),
+            ("INTERNAL_ERROR: private detail", 500, "INTERNAL_ERROR"),
+            ("STATE_ERROR: private detail", 500, "STATE_ERROR"),
             (": empty", 500, "INTERNAL_ERROR"),
             ("lower_case: failed", 500, "INTERNAL_ERROR"),
             ("Unclassified failure", 500, "INTERNAL_ERROR"),
@@ -511,7 +541,14 @@ mod error_tests {
             assert_eq!(response.status, status, "{error}");
             let body: Value = serde_json::from_str(&response.body).unwrap();
             assert_eq!(body["error"]["code"], code);
-            assert_eq!(body["error"]["message"], error);
+            assert_eq!(
+                body["error"]["message"],
+                if status == 500 {
+                    "Hub internal error"
+                } else {
+                    error
+                }
+            );
         }
     }
 }

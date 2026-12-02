@@ -182,17 +182,39 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     frame["hubs"][0]["auth_mode"] = json!("oidc");
     frame["listeners"][0] = listener();
     f.send(ui, frame.clone());
+    control(&f, ui, "hub:personal");
     control(&f, ui, "more:personal:repo-abcdefghijkl");
-    for allowed in [false, true] {
-        for key in ["can_set_scope", "can_pin", "can_rename", "can_stop"] {
+    for (status, allowed, scope_allowed) in [
+        ("connected", false, false),
+        ("auth_required", true, false),
+        ("disconnected", true, true),
+    ] {
+        frame["hubs"][0]["status"] = json!(status);
+        for key in ["can_pin", "can_rename", "can_stop"] {
             frame["listeners"][0][key] = json!(allowed);
         }
+        frame["listeners"][0]["can_set_scope"] = json!(scope_allowed);
         f.send(ui, frame.clone());
         let s = inspect(&f, ui);
-        for prefix in ["scope", "pin", "rename", "stop"] {
+        for (prefix, expected) in [
+            ("more", allowed),
+            ("session_actions_divider", allowed),
+            ("pin", allowed),
+            ("rename", allowed),
+            ("stop", allowed),
+            ("scope", scope_allowed),
+        ] {
             let n = s.menu(&format!("{prefix}:personal:repo-abcdefghijkl"));
-            assert_eq!(!n.is_null() && n["hidden"] != true, allowed, "{prefix}");
+            assert_eq!(
+                !n.is_null() && n["hidden"] != true,
+                expected,
+                "{prefix} · {status}"
+            );
         }
+        assert_eq!(
+            s.menu("session:personal:repo-abcdefghijkl")["height"],
+            if allowed { 74 } else { 46 }
+        );
     }
     frame["hubs"][0]["supports_workspace_scope"] = json!(false);
     f.send(ui, frame);

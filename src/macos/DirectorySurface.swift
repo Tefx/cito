@@ -41,6 +41,18 @@ private final class DirectorySearchField: NSSearchField {
     }
 }
 
+private final class DirectoryComposerView: SurfaceView {
+    struct Authority: Equatable {
+        let url: String
+        let principal: String?
+
+        init(_ hub: Hub) { url = hub.url; principal = hub.principal_id }
+    }
+
+    var authority: Authority?
+    var availabilityError: String?
+}
+
 private final class DirectoryHubMenuItem: NSMenuItem {
     var selected: (() -> Void)?
     @objc func choose() { selected?() }
@@ -50,6 +62,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func resetDirectoryActionContext() {
         activityClearConfirmation = nil
         latestDirectoryActionRequestId = nil
+        directoryQueryError = nil
         clearDirectoryActionError()
     }
 
@@ -61,15 +74,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func clearDirectoryActionError() {
-        let oldCopyError = directoryActionErrorSourceOp == "copy_activity_message" ? directoryActionError : nil
         directoryActionError = nil; directoryActionErrorSourceOp = nil; directoryActionWarning = nil
-        if let oldCopyError = oldCopyError {
-            if directorySummaryLabel?.toolTip == oldCopyError { directorySummaryLabel?.toolTip = nil }
-            if directorySummaryLabel?.stringValue == oldCopyError {
-                if directoryMode == "activity" { renderActivityRows() }
-                else { renderDirectoryRows() }
-            }
-        }
         updateDirectoryWarnings()
     }
 
@@ -77,11 +82,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard directoryVisible || renderingForInspection else { directoryDirty = true; return }
         guard let label = directoryWarningLabel, let warning = label.superview, let scroll = directoryScrollView,
               let retry = warning.subviews.first(where: { $0.identifier?.rawValue == "directory_query_retry" }) else { return }
-        let error = directoryActionError ?? (directoryActionWarning == nil ? directoryQueryError : nil)
-        let hasWarning = error != nil || directoryActionWarning != nil || !directoryWarnings.isEmpty
+        let queryError = directoryMode == "directory" ? directoryQueryError : nil
+        let warnings = directoryMode == "directory" && serverDirectoryHub == directoryHub ? directoryWarnings : []
+        let error = directoryActionError ?? (directoryActionWarning == nil ? queryError : nil)
+        let hasWarning = error != nil || directoryActionWarning != nil || !warnings.isEmpty
         warning.isHidden = !hasWarning
         label.isHidden = !hasWarning
-        retry.isHidden = directoryQueryError == nil
+        retry.isHidden = queryError == nil
         if error != nil {
             label.stringValue = directoryMode == "activity" ? "Cannot update Activity. Please try again." : "Cannot refresh Directory. Showing the last available results."
         } else if directoryActionWarning != nil {
@@ -90,7 +97,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             label.stringValue = "Some Hubs are unavailable. Results may be incomplete."
         }
         // The daemon supplies warnings with their Hub labels intact.
-        label.toolTip = (error ?? directoryActionWarning) ?? directoryWarnings.joined(separator: "\n")
+        label.toolTip = (error ?? directoryActionWarning) ?? warnings.joined(separator: "\n")
         label.textColor = error != nil ? CitoPalette.dangerText : CitoPalette.secondaryText
         let top = directoryFacetBar?.frame.minY ?? 362
         var warningHeight: CGFloat = 0
@@ -115,10 +122,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard ownsFeedback else { return }
         directoryActionError = message; directoryActionErrorSourceOp = "copy_activity_message"
         updateDirectoryWarnings()
-        if directoryComposerBar?.isHidden != false {
-            directorySummaryLabel?.stringValue = message
-            directorySummaryLabel?.toolTip = message
-        }
     }
     func queryDirectory(op: String = "query_directory") {
         directoryRequestId = UUID().uuidString
@@ -138,16 +141,25 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         cancel.label.stringValue=composerReplySignalId == nil ? "Close" : "Cancel"
         cancel.frame.size.width=MenuControl.intrinsicWidth(cancel.label.stringValue)
         cancel.toolTip=composerReplySignalId == nil ? "Close draft (Esc)" : "Cancel reply (Esc)"
-        layoutBar(in:bar,insetLeft:16,insetRight:12,y:composerError.isEmpty ? 10 : 26,height:24,spacing:6,leading:[target],flexible:input,trailing:[send,cancel])
-        composerErrorLabel?.frame=NSRect(x:16,y:6,width:bar.bounds.width - 32,height:15)
+        let availabilityError = (bar as? DirectoryComposerView)?.availabilityError
+        let message = availabilityError ?? composerError
+        let width = bar.bounds.width - 32
+        let detailHeight = message.isEmpty ? 0 : max(15, measureWrappedHeight(message, width: width,
+            font: composerErrorLabel?.font ?? .systemFont(ofSize: 10.5)))
+        bar.frame.size.height = detailHeight == 0 ? 44 : 47 + detailHeight
+        bar.subviews.first { $0.identifier?.rawValue == "composer_divider" }?.frame.origin.y = bar.bounds.height - 1
+        layoutBar(in:bar,insetLeft:16,insetRight:12,y:bar.bounds.height - 34,height:24,spacing:6,leading:[target],flexible:input,trailing:[send,cancel])
+        composerErrorLabel?.frame = NSRect(x: 16, y: 6, width: width, height: detailHeight)
+        composerErrorLabel?.stringValue = message
+        composerErrorLabel?.toolTip = message
+        composerErrorLabel?.isHidden = message.isEmpty
+        if pendingComposer == nil {
+            send.isEnabled = availabilityError == nil
+            send.toolTip = availabilityError ?? "Send message (Return)"
+        }
     }
     func setComposerStatus(_ message: String) {
         composerError = message
-        composerErrorLabel?.stringValue = composerError
-        composerErrorLabel?.toolTip = composerError
-        composerErrorLabel?.isHidden = composerError.isEmpty
-        directoryComposerBar?.frame.size.height = composerError.isEmpty ? 44 : 62
-        directoryComposerBar?.subviews.first { $0.identifier?.rawValue == "composer_divider" }?.frame.origin.y = (directoryComposerBar?.frame.height ?? 44)-1
         layoutComposer()
         updateDirectoryWarnings()
     }
@@ -170,6 +182,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private static let directoryWidth: CGFloat = 736
     private static let facetRowHeight: CGFloat = 32
+
+    private var directorySearchPlaceholder: NSAttributedString {
+        let title = directoryMode == "activity" ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
+        return NSAttributedString(string: title, attributes: [.foregroundColor: CitoPalette.secondaryText])
+    }
 
     func ensureDirectoryPanel(width: CGFloat = Companion.directoryWidth) {
         ensureEditMainMenu()
@@ -195,7 +212,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let searchField = DirectorySearchField(frame: NSRect(x: 256, y: 9, width: width - 270, height: 28))
         searchField.identifier = NSUserInterfaceItemIdentifier("directory_search")
         searchField.setAccessibilityLabel("Search directory and activity")
-        searchField.placeholderString = "Search by user, repo, title, host, or #id…"
+        searchField.placeholderAttributedString = directorySearchPlaceholder
         searchField.delegate = self
         searchBar.addSubview(searchField)
         directorySearchField = searchField
@@ -316,14 +333,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         retry.setAccessibilityLabel("Retry search")
         retry.isHidden = true
         retry.pressed = { [weak self] in
-            guard let self, self.directoryQueryError != nil else { return }
+            guard let self, self.directoryMode == "directory", self.directoryQueryError != nil else { return }
             self.queryDirectory()
         }
         warning.addSubview(retry)
         root.addSubview(warning)
 
         // Bottom Single-Line Composer Bar
-        let composer = roundedView(NSRect(x: 0, y: 28, width: width, height: 44), radius: 0,
+        let composer = DirectoryComposerView(frame: NSRect(x: 0, y: 28, width: width, height: 44), radius: 0,
             color: .windowBackgroundColor.withAppearanceAlpha(0.92))
         composer.identifier = NSUserInterfaceItemIdentifier("directory_composer")
         composer.isHidden = true
@@ -363,7 +380,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
         let composerError = textLabel("", NSRect(x: 16, y: 44, width: width - 32, height: 15), size: 10.5, color: CitoPalette.dangerText)
         composerError.identifier = NSUserInterfaceItemIdentifier("composer_error")
-        composerError.lineBreakMode = .byTruncatingMiddle
+        composerError.maximumNumberOfLines = 0
+        composerError.lineBreakMode = .byWordWrapping
         composer.addSubview(composerError)
         composerErrorLabel = composerError
         directoryComposerBar = composer
@@ -436,7 +454,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard directoryVisible || renderingForInspection else { directoryDirty = true; return }
         updateDirectoryShortcuts()
         guard let search = directorySearchField, let bar = search.superview else { return }
-        search.placeholderString = directoryMode == "activity" ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
+        let placeholder = directorySearchPlaceholder
+        if search.placeholderAttributedString != placeholder { search.placeholderAttributedString = placeholder }
         let actTitle = unreadCount > 0 ? "Activity · \(unreadCount)" : "Activity"
         let previous = bar.subviews.compactMap { $0 as? SegmentedPillStrip }.first
         if let previous, let dir = directoryModeDirPill, let act = directoryModeActPill, act.label.stringValue == actTitle {
@@ -466,9 +485,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private func prepareDirectoryMode(_ mode: String) {
         guard directoryMode != mode else { return }
         if mountedDirectoryMode == directoryMode { saveDirectoryViewport() }
+        if directoryMode == "activity" { directoryWarnings.removeAll() }
+        directoryMode = mode
         resetDirectoryActionContext()
         directoryDirty = true
-        directoryMode = mode
     }
 
     func switchDirectoryMode(_ mode: String) {
@@ -479,8 +499,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     @discardableResult
     func openComposer(target: String, hub: String = "", replySignalId: String? = nil, displayTarget: String? = nil) -> Bool {
+        let targetHub = hub.isEmpty ? (directoryHub.isEmpty ? resolvedDefaultHub(requireEnabled: true) ?? effectiveTargetHub : directoryHub) : hub
         let sameDraft = directoryComposerBar?.isHidden == false &&
-            (hub, target, replySignalId) == (composerTargetHub, composerTarget, composerReplySignalId)
+            (targetHub, target, replySignalId) == (composerTargetHub, composerTarget, composerReplySignalId)
         if directoryComposerBar?.isHidden == false, !sameDraft, pendingComposer != nil || !composerDraftText.isEmpty {
             setComposerStatus("Send or press Esc to discard your current draft first.")
             directoryPanel?.makeFirstResponder(composerInputField)
@@ -490,12 +511,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         ensureDirectoryPanel()
         setComposerStatus("")
         composerTarget = target
-        composerTargetHub = hub
+        composerTargetHub = targetHub
         composerReplySignalId = replySignalId
-        if !sameDraft { composerDraftIdempotencyKey = UUID().uuidString }
+        if !sameDraft {
+            composerDraftIdempotencyKey = UUID().uuidString
+            (directoryComposerBar as? DirectoryComposerView)?.authority = composerHub.map(DirectoryComposerView.Authority.init)
+        }
         composerDisplayTarget = (displayTarget?.isEmpty == false ? displayTarget : nil) ?? target
         updateComposerTargetPresentation()
         directoryComposerBar?.isHidden = false
+        refreshComposerAvailability()
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
         directoryScrollView?.layoutSubtreeIfNeeded()
@@ -523,6 +548,29 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composerTargetPill?.toolTip = shownTarget
     }
 
+    private var composerHub: Hub? { hubs.first { $0.name == composerTargetHub && $0.enabled } }
+
+    private func refreshComposerAvailability() {
+        guard let bar = directoryComposerBar as? DirectoryComposerView, !bar.isHidden else { return }
+        let hub = composerHub
+        let error: String?
+        if hub == nil {
+            error = "This draft’s Hub is no longer available. Your draft is preserved."
+        } else if hub.map(DirectoryComposerView.Authority.init) != bar.authority {
+            error = "The Hub or signed-in account changed. Your draft is preserved."
+        } else if hub?.status == "auth_required" {
+            error = "Restore access to this Hub to send. Your draft is preserved."
+        } else if hub?.status != "connected" {
+            error = "Reconnect to this Hub to send. Your draft is preserved."
+        } else { error = nil }
+        if let pendingComposer, error != nil, composerDraftIdempotencyKey == pendingComposer.composerDraftIdempotencyKey {
+            // Settlement may acknowledge the old submission but cannot clear this draft.
+            composerDraftIdempotencyKey = UUID().uuidString
+        }
+        bar.availabilityError = error
+        layoutComposer()
+    }
+
     func closeComposer() {
         // Keep the entire pending-send snapshot until its result, even after Cancel.
         composerDraftIdempotencyKey = UUID().uuidString
@@ -532,6 +580,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composerReplySignalId = nil
         composerInputField?.stringValue = ""
         directoryComposerBar?.isHidden = true
+        if let bar = directoryComposerBar as? DirectoryComposerView {
+            bar.authority = nil; bar.availabilityError = nil
+        }
         setComposerStatus("")
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
@@ -540,6 +591,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func submitComposer() {
         guard pendingComposer == nil, !composerTarget.isEmpty else { return }
+        refreshComposerAvailability()
+        guard (directoryComposerBar as? DirectoryComposerView)?.availabilityError == nil else {
+            updateDirectoryWarnings()
+            return
+        }
         let draft = composerDraftText
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
@@ -630,11 +686,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private var canReadAllActivity: Bool {
-        directoryMode == "activity" && matchesActivityProjection && activityUnreadCount > 0
+        pendingBulkActivityRequest == nil && directoryMode == "activity" && matchesActivityProjection && activityUnreadCount > 0
     }
 
     private var activityClearCount: Int {
-        directoryMode == "activity" && matchesActivityProjection && activitySnapshot != nil ? max(0, activityTotal ?? 0) : 0
+        pendingBulkActivityRequest == nil && directoryMode == "activity" && matchesActivityProjection && activitySnapshot != nil ? max(0, activityTotal ?? 0) : 0
     }
 
     func updateDirectoryFacetStyles() {
@@ -734,8 +790,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         box.isHidden = !empty
         root.addSubview(box)
         guard empty else { return }
-        if !matchesCurrentProjection {
-            if directoryQueryError == nil {
+        let names = enabledDirectoryHubs
+        let selected = directoryHub.isEmpty && names.count == 1 ? names[0] : directoryHub
+        let unavailable = directoryMode == "directory" ? hubs.first {
+            $0.name == selected && $0.status != "connected" && $0.status != "connecting"
+        } : nil
+        if !matchesCurrentProjection && unavailable == nil {
+            if directoryMode == "activity" || directoryQueryError == nil {
                 let loading = textLabel(directoryMode == "activity" ? "Loading Activity…" : "Loading Directory…",
                                         NSRect(x: 20, y: 96, width: 480, height: 22), size: 15, weight: .semibold)
                 loading.identifier = NSUserInterfaceItemIdentifier("directory_loading")
@@ -746,7 +807,26 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let title:String, subtitle:String, id:String, label:String
         let action:()->Void
-        if directoryMode=="directory" {
+        if let hub = unavailable {
+            let authRequired = hub.status == "auth_required"
+            let canSignIn = authRequired && hub.can_login == true
+            title = authRequired ? (hub.auth_mode == "token" ? "Access token required" : "Sign-in required") : "Hub unavailable"
+            subtitle = authRequired
+                ? (canSignIn ? "Sign in to search this Hub." : "Check your access in Hub Settings to search this Hub.")
+                : "Check the Hub connection to search for sessions and people."
+            id = canSignIn ? "dir_empty_sign_in" : "dir_empty_hub_settings"
+            label = canSignIn ? "Sign In…" : "Hub Settings…"
+            action = { [weak self] in
+                guard let self else { return }
+                if canSignIn {
+                    guard !self.isPending("hub_action", hub: hub.name) else { return }
+                    self.emit(["op": "hub_action", "hub": hub.name, "action": "login"])
+                } else {
+                    self.closeDirectoryPanel()
+                    self.openSettingsPanel(tab: "hubs")
+                }
+            }
+        } else if directoryMode=="directory" {
             if !directoryQuery.isEmpty || directoryScopeFilter != "all" || directoryHarnessFilter != .all {
                 title="No matching sessions or people"; subtitle="No active listeners match your current search or filter."
                 id="directory_reset_filters"; label="Reset Filters"
@@ -875,6 +955,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func refreshDirectoryViews() {
+        refreshComposerAvailability()
         updateDirectoryModePills()
         rebuildDirectoryFacetBar()
         updateDirectoryWarnings()
@@ -986,8 +1067,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             copyPeer(peer, control: cell?.copyControl)
         case "shift-return":
             guard directoryMode == "directory", directoryComposerBar?.isHidden != false, directoryFilteredPeers.indices.contains(directorySelectedIndex) else{return}
-            let peer=directoryFilteredPeers[directorySelectedIndex]
-            openComposer(target: peer.scoped_id, hub: peer.hub ?? "", displayTarget: peer.display_address)
+            messageAction(for: directoryFilteredPeers[directorySelectedIndex])?()
         case "command-comma": openSettingsPanel()
         case "command-f", "command-k":
             (directorySearchField as? DirectorySearchField)?.focusForSearch()
@@ -1058,11 +1138,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let peer = directoryFilteredPeers[row]
         cell.configure(with: peer, harnesses: harnessMap, showHub: showDirectoryRowHub, onCopy: { [weak self] control in
             self?.copyPeer(peer, control: control)
-        }) { [weak self] in
-            guard let self = self else { return }
-            self.openComposer(target: peer.scoped_id, hub: peer.hub ?? "", replySignalId: nil, displayTarget: peer.display_address)
-        }
+        }, onMessage: messageAction(for: peer))
         return cell
+    }
+
+    private func messageAction(for peer: RemotePeer) -> (() -> Void)? {
+        guard peer.is_self_principal != true else { return nil }
+        return { [weak self] in
+            self?.openComposer(target: peer.scoped_id, hub: peer.hub ?? "", displayTarget: peer.display_address)
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

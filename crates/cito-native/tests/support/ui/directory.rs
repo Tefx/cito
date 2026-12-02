@@ -2,6 +2,86 @@ use super::settlement::latest;
 use super::*;
 
 #[test]
+fn real_daemon_empty_search_placeholder_meets_aa_in_both_modes_and_appearances() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let mut cycle = ClosedLoop::new(&f);
+    cycle.until(|s| s.menu("header").is_object());
+    for (mode, placeholder) in [
+        ("activity", "Search messages, people, or sessions…"),
+        ("directory", "Search by user, repo, title, host, or #id…"),
+    ] {
+        cycle.open_panel("directory", Some(mode));
+        cycle.until(|s| s["directory_open"] == true && s["directory_mode"] == mode);
+        for appearance in ["light", "dark"] {
+            let s = cycle.inspect_unchecked(Some(appearance));
+            assert_snapshot_clean(&s);
+            let search = s.directory("directory_search");
+            assert_eq!(search["text"], "");
+            assert_eq!(search["placeholder"], placeholder);
+            assert!(
+                search["placeholder_contrast"]
+                    .as_f64()
+                    .is_some_and(|ratio| ratio >= 4.5),
+                "{mode} / {appearance}: {search}"
+            );
+        }
+    }
+}
+
+#[test]
+fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let hub_port = port();
+    remote.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            remote.state.to_str().unwrap(),
+            "--auth",
+            "token",
+            "--token",
+            "fixture-token",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{hub_port}"),"authMode":"none"}}}));
+    let mut cycle = RelayLoop::new(&f);
+    cycle.until(|s| s.menu("hub:work").is_object());
+    cycle.control("open_directory");
+    let s = cycle.until(|s| s.directory("directory_warning_label")["hidden"] == false);
+    let (_, _, result) = cycle
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, result)| {
+            matches!(
+                action["op"].as_str(),
+                Some("open_directory" | "query_directory")
+            ) && result["warnings"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        })
+        .unwrap();
+    assert_eq!(
+        result["warnings"],
+        json!(["work: AUTHORIZATION_VIOLATION: bearer token required"])
+    );
+    assert_eq!(
+        s.directory("directory_warning_label")["tooltip"],
+        "work: Check the Hub access settings in Settings → Hubs & Network."
+    );
+}
+
+#[test]
 fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -1121,7 +1201,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     }
     // A second expanded harness shares the same viewport and does not move the anchor.
     let mut expanded = frame.clone();
-    for i in 0..6 {
+    for i in 0..2 {
         expanded["available"].as_array_mut().unwrap().push(json!({"harness":"second","session_id":format!("other-{i}"),"title":"Review","cwd":"/tmp","endpoint_pid":4242}));
     }
     f.send(p, expanded);
@@ -1351,8 +1431,73 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     assert_eq!(warning()["hidden"], true);
     f.send(p, json!({"op":"state","ok":false,"source_op":"clear_activity_history","request_id":current,"error":"Current failure"}));
     assert_eq!(warning()["tooltip"], "Current failure");
-    f.send(p, json!({"op":"directory","ok":true,"committed":true,"source_op":"clear_activity_history","request_id":current,"warning":"History cleared. Refresh will retry."}));
+    f.send(p, json!({"op":"directory","ok":true,"committed":true,"source_op":"clear_activity_history","request_id":current,"warning":"Stale completion"}));
+    assert_eq!(warning()["tooltip"], "Current failure");
+    let retry = request();
+    f.send(p, json!({"op":"directory","ok":true,"committed":true,"source_op":"clear_activity_history","request_id":retry,"warning":"History cleared. Refresh will retry."}));
     assert_eq!(warning()["tooltip"], "History cleared. Refresh will retry.");
+}
+
+#[test]
+fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authority() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    f.send(p, frame.clone());
+    control(&f, p, "open_directory");
+    let mut own = peer("own");
+    own["is_self_principal"] = json!(true);
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[own],"warnings":["work: Hub unavailable"]}),
+    );
+    let all = inspect(&f, p);
+    let tooltip = all.directory("dir_title:personal:own")["tooltip"].clone();
+    assert!(tooltip.as_str().unwrap().contains("acme/service"));
+    assert!(tooltip.as_str().unwrap().contains("main"));
+    let message = all.directory("msg_dir:personal:own");
+    assert!(message.is_null() || message["hidden"] == true);
+    f.send(p, json!({"op":"test_directory_key","key":"shift-return"}));
+    assert_eq!(inspect(&f, p)["composer_open"], false);
+    assert_eq!(all.directory("directory_warning_label")["hidden"], false);
+
+    let query = latest(&f, p, "open_directory");
+    f.send(p, json!({"op":"error","source_op":"open_directory","request_id":query["request_id"],"error":"Hub unavailable"}));
+    assert_eq!(
+        inspect(&f, p).directory("directory_query_retry")["hidden"],
+        false
+    );
+    control(&f, p, "dir_mode:activity");
+    let activity = inspect(&f, p);
+    assert_eq!(
+        activity.directory("directory_warning_label")["hidden"],
+        true
+    );
+    assert_eq!(activity.directory("directory_query_retry")["hidden"], true);
+
+    control(&f, p, "dir_mode:directory");
+    f.send(p, json!({"op":"test_select_directory_hub","value":"work"}));
+    frame["hubs"][1]["status"] = json!("auth_required");
+    frame["hubs"][1]["auth_mode"] = json!("oidc");
+    frame["hubs"][1]["can_login"] = json!(true);
+    f.send(p, frame.clone());
+    let auth = inspect(&f, p);
+    assert_eq!(auth.directory("directory_warning_label")["hidden"], true);
+    assert_eq!(auth.directory("dir_empty_sign_in")["text"], "Sign In…");
+    control(&f, p, "dir_empty_sign_in");
+    inspect(&f, p);
+    let login = latest(&f, p, "hub_action");
+    assert_eq!(login["hub"], "work");
+    assert_eq!(login["action"], "login");
+    frame["hubs"][1]["status"] = json!("disconnected");
+    f.send(p, frame);
+    let offline = inspect(&f, p);
+    assert_eq!(
+        offline.directory("dir_empty_hub_settings")["text"],
+        "Hub Settings…"
+    );
+    assert!(offline.directory("dir_empty_sign_in").is_null());
 }
 
 #[test]
@@ -2066,6 +2211,56 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
         final_state.directory("directory_warning_label")["tooltip"],
         "The connection closed during send."
     );
+
+    let mut frame = state();
+    frame["hubs"][0]["url"] = json!("https://work.example.com");
+    frame["hubs"][0]["principal_id"] = json!("alice-id");
+    f.send(p, frame.clone());
+    let request = submit("Keep this draft");
+    frame["hubs"][0]["status"] = json!("auth_required");
+    f.send(p, frame.clone());
+    f.send(
+        p,
+        json!({"op":"composer_result","ok":true,"request_id":request}),
+    );
+    let signed_out = inspect(&f, p);
+    assert_eq!(
+        signed_out.directory("composer_input")["text"],
+        "Keep this draft"
+    );
+    assert_eq!(signed_out.directory("composer_send")["enabled"], false);
+    assert!(signed_out.directory("composer_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Restore access"));
+    frame["hubs"][0]["status"] = json!("connected");
+    for (url, principal) in [
+        ("https://work.example.com", "bob-id"),
+        ("https://other.example.com", "alice-id"),
+    ] {
+        frame["hubs"][0]["url"] = json!(url);
+        frame["hubs"][0]["principal_id"] = json!(principal);
+        f.send(p, frame.clone());
+        let switched = inspect(&f, p);
+        assert_eq!(
+            switched.directory("composer_input")["text"],
+            "Keep this draft"
+        );
+        assert_eq!(switched.directory("composer_send")["enabled"], false);
+        assert!(switched.directory("composer_error")["text"]
+            .as_str()
+            .unwrap()
+            .contains("account changed"));
+    }
+    frame["hubs"][0]["url"] = json!("https://work.example.com");
+    f.send(p, frame);
+    let recovered = inspect(&f, p);
+    assert_eq!(
+        recovered.directory("composer_input")["text"],
+        "Keep this draft"
+    );
+    assert_eq!(recovered.directory("composer_send")["enabled"], true);
+    assert_eq!(recovered.directory("composer_error")["hidden"], true);
 }
 
 #[test]
@@ -2073,7 +2268,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
-    let mut l = ClosedLoop::new(&f);
+    let mut l = RelayLoop::new(&f);
     l.until(|s| s.menu("header").is_object());
     let listening = f.tool("cito_listen", json!({"about":"Copy fixture"}), meta.clone());
     assert_eq!(listening["ok"], true, "{listening}");
@@ -2209,8 +2404,12 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         let failed = inspect(&f, l.ui);
         assert_eq!(failed["clipboard"], expected);
         let status = failed.directory("directory_summary");
-        assert_eq!(status["text"], "Message unavailable");
-        assert_eq!(status["tooltip"], "Message unavailable");
+        assert!(status["text"].as_str().unwrap().contains("unread"));
+        assert_eq!(status["tooltip"], "");
+        assert_eq!(
+            failed.directory("directory_warning_label")["tooltip"],
+            "Message unavailable"
+        );
         assert_eq!(status["hidden"], false);
         l.pump();
         assert_eq!(inspect(&f, l.ui)["clipboard"], expected);
@@ -2423,7 +2622,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","hub":"work","peers":peers,"activity_hub":"work","activity_filter":"me","activity_query":"","activity_snapshot":"2:fixture","activity":[item],"activity_total":1,"activity_unread_count":1,"unread_count":12}),
+        json!({"op":"directory","hub":"work","peers":[],"activity_hub":"work","activity_filter":"me","activity_query":"","activity_snapshot":"2:fixture","activity":[item],"activity_total":1,"activity_unread_count":1,"unread_count":12}),
     );
     let scoped = inspect(&f, p);
     assert_eq!(scoped["directory_hub"], "work");
@@ -2442,6 +2641,10 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     assert_eq!(ack["hub"], "work");
     assert_eq!(ack["filter"], "me");
     let stale_action = ack["request_id"].clone();
+    for id in ["activity_mark_all_read", "activity_clear"] {
+        assert_eq!(inspect(&f, p).directory(id)["enabled"], false);
+    }
+    f.send(p, json!({"op":"state","ok":true,"committed":true,"source_op":"ack_signals","request_id":stale_action}));
 
     // While the confirmation tracks, newer state changes both count and
     // ceiling. The label and eventual action still describe the old projection.

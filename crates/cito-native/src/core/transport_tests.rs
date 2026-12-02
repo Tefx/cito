@@ -162,11 +162,12 @@ fn embedded_and_http_events_invalidate_after_commits_and_shutdown_cleanly() {
 #[test]
 fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
     use std::os::fd::AsRawFd;
-    for (status, token) in [
-        (503, Some("first")),
-        (401, Some("first")),
-        (403, Some("first")),
-        (401, None),
+    for (status, token, role_denial) in [
+        (503, Some("first"), false),
+        (401, Some("first"), false),
+        (403, Some("first"), false),
+        (403, Some("first"), true),
+        (401, None, false),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -201,33 +202,47 @@ fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
                     break;
                 }
             }
+            let body = if role_denial {
+                // v0.24 Hub envelope has no separate denial reason field.
+                r#"{"ok":false,"error":{"code":"FORBIDDEN","message":"FORBIDDEN: Account lacks required OIDC role"}}"#
+            } else {
+                ""
+            };
             let _ = write!(
                 socket,
-                "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 {status} Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
             );
             sent.send(Instant::now()).unwrap();
         });
-        let config = json!({"url":format!("http://{address}"),"token":token});
+        let mode = if role_denial {
+            "oidc"
+        } else if token.is_some() {
+            "token"
+        } else {
+            "none"
+        };
+        let config = json!({"url":format!("http://{address}"),"token":token,"authMode":mode});
         let client = HubClient::new("work".into(), config.clone(), "alice", None);
         let worker = client.start_events().unwrap();
         let first = calls.recv_timeout(Duration::from_secs(2)).unwrap();
-        if matches!(status, 503 | 403) {
+        if matches!(status, 503 | 403) && !role_denial {
             let second = calls.recv_timeout(Duration::from_secs(2)).unwrap();
             let third = calls.recv_timeout(Duration::from_secs(2)).unwrap();
             assert!(second.duration_since(first) >= Duration::from_millis(200));
             assert!(third.duration_since(second) >= Duration::from_millis(450));
-            assert!(client.rejected_bearer.lock().unwrap().is_none());
+            assert!(client.rejection().is_none());
+            assert_eq!(client.capabilities()["role_denied"], false);
         } else {
             assert!(
                 calls.recv_timeout(Duration::from_millis(600)).is_err(),
                 "Permanent rejection must suspend the stream"
             );
-            assert_eq!(
-                client.rejected_bearer.lock().unwrap().is_some(),
-                status == 401 && token.is_some()
-            );
+            assert_eq!(client.connection_status(), "auth_required");
+            assert_eq!(client.rejection().is_some(), token.is_some());
+            assert_eq!(client.capabilities()["role_denied"], role_denial);
             let mut replacement = HubClient::new("work".into(), config, "alice", None);
-            replacement.bearer = Some("replacement".into());
+            replacement.set_credentials(Some("replacement".into()), u64::MAX);
             replacement.inherit_authority(&client);
             calls.recv_timeout(Duration::from_secs(1)).unwrap();
         }
@@ -244,16 +259,16 @@ fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
 fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = json!({"url":format!("http://{}",listener.local_addr().unwrap()),"authMode":"oidc","token":"old"});
-    let mut old = HubClient::new("work".into(), config.clone(), "alice", None);
-    old.expires_at = crate::plugins::now_ms() / 1000 + 20;
+    let old = HubClient::new("work".into(), config.clone(), "alice", None);
+    let old_expires_at = crate::plugins::now_ms() / 1000 + 20;
+    old.set_credentials(old.bearer(), old_expires_at);
     old.cache_human(
         &json!({"server_now_ms":1000,"record":{"listener_id":"human","human_paused":true}}),
     );
     old.stream_live.store(true, Ordering::SeqCst);
     let mut renewed = HubClient::new("work".into(), config, "alice", None);
     let token = "a".repeat(32 * 1024);
-    renewed.bearer = Some(token.clone());
-    renewed.expires_at = old.expires_at + 300;
+    renewed.set_credentials(Some(token.clone()), old_expires_at + 300);
     renewed.inherit_authority(&old);
     assert!(Arc::ptr_eq(&old.closed, &renewed.closed));
     assert!(Arc::ptr_eq(&old.event_revision, &renewed.event_revision));
@@ -261,7 +276,7 @@ fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
     assert!(Arc::ptr_eq(&old.directory_cache, &renewed.directory_cache));
     assert_eq!(renewed.cached_directory()[0]["human_paused"], true);
     assert!(renewed.stream_live.load(Ordering::SeqCst));
-    old.reject_token(&Some("old".into()));
+    old.reject_request(Some("old"), false);
     assert!(
         renewed.auth_valid(),
         "A delayed rejection cannot reject new credentials"
@@ -290,11 +305,13 @@ fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
     });
     old.rpc("fixture", &json!({})).unwrap();
     server.join().unwrap();
-    renewed.reject_token(&renewed.bearer);
+    renewed.reject_request(renewed.bearer().as_deref(), false);
     assert_eq!(renewed.connection_status(), "auth_required");
 
     // Refuse an oversized renewal before opening another RPC or event connection.
-    renewed.bearer.as_mut().unwrap().push('x');
+    let mut oversized = renewed.bearer().unwrap();
+    oversized.push('x');
+    renewed.set_credentials(Some(oversized), renewed.expires_at());
     renewed.inherit_authority(&old);
     assert!(old
         .rpc("fixture", &json!({}))
@@ -302,7 +319,7 @@ fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
         .starts_with("INVALID_INPUT:"));
     let url = url::Url::parse(old.config["url"].as_str().unwrap()).unwrap();
     assert!(
-        matches!(old.open_events(&url, renewed.bearer.as_deref(), &HTTP_TLS, &|| false), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
+        matches!(old.open_events(&url, renewed.bearer().as_deref(), &HTTP_TLS, &|| false), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
     );
 }
 
@@ -359,7 +376,9 @@ fn rpc_stream_and_observation_capabilities_do_not_overwrite_each_other() {
     assert_eq!(state["sse_live"], true);
     assert_eq!(state["observation_current"], true);
     assert_eq!(
-        client.capabilities_at(Instant::now() + Duration::from_secs(60))["observation_current"],
+        client
+            .capabilities_at(Instant::now() + Duration::from_secs(60))
+            .into_json()["observation_current"],
         false
     );
     client.close();
@@ -506,8 +525,9 @@ fn https_events_resume_a_chunk_size_split_across_a_read_timeout() {
         tls.flush().unwrap();
     });
     let client = HubClient::new("work".into(), json!({}), "alice", None);
-    let (status, mut body) = client.open_events(&url, None, &tls, &|| false).unwrap();
-    assert_eq!(status, 200);
+    let response = client.open_events(&url, None, &tls, &|| false).unwrap();
+    assert_eq!(response.status, 200);
+    let mut body = response.body;
     let error = body.read(&mut [0; 64]).unwrap_err();
     assert!(matches!(
         error.kind(),
@@ -968,19 +988,25 @@ fn http_rpc_response_status_and_error_envelopes() {
             500,
             json!({"message":"Retry"}),
             Err("HUB_UNAVAILABLE: Retry"),
-            "connected",
+            "disconnected",
         ),
         (
             500,
             json!({"error":{"code":"INTERNAL_ERROR","message":"Temporary failure"}}),
             Err("INTERNAL_ERROR: Temporary failure"),
-            "connected",
+            "disconnected",
         ),
         (
             503,
             json!({"error":{"code":"UNAVAILABLE","message":"Busy"}}),
             Err("UNAVAILABLE: Busy"),
-            "connected",
+            "disconnected",
+        ),
+        (
+            200,
+            json!({"error":{"code":"AUTH_UNAVAILABLE","message":"Retry"}}),
+            Err("AUTH_UNAVAILABLE: Retry"),
+            "disconnected",
         ),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -993,13 +1019,141 @@ fn http_rpc_response_status_and_error_envelopes() {
             "alice",
             None,
         );
-        *client.status.lock().unwrap() = "reconnecting".into();
         let actual = client.rpc("fixture", &json!({}));
         server.join().unwrap();
         assert_eq!(actual, expected.map_err(str::to_owned));
         assert_eq!(client.connection_status(), state);
+        assert!(
+            client.rejection().is_none(),
+            "No bearer was sent (HTTP {status})"
+        );
     }
 }
+#[test]
+fn missing_and_expired_credentials_do_not_open_rpc_or_sse_connections() {
+    for (mode, token) in [
+        ("token", None),
+        ("oidc", None),
+        ("oidc", Some("expired-token")),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = HubClient::new(
+            "work".into(),
+            json!({"url":format!("http://{}", listener.local_addr().unwrap()), "authMode":mode,"token":token}),
+            "alice",
+            None,
+        );
+        client.set_credentials(client.bearer(), 0);
+        let events = client.start_events().unwrap();
+        assert!(client
+            .rpc("kv_keys", &json!({}))
+            .unwrap_err()
+            .starts_with("UNAUTHORIZED:"));
+        assert_eq!(client.connection_status(), "auth_required");
+        assert!(!socket_ready(
+            listener.as_raw_fd(),
+            libc::POLLIN,
+            Instant::now() + Duration::from_millis(300)
+        )
+        .unwrap());
+        client.close();
+        events.join().unwrap();
+    }
+}
+
+#[test]
+fn rpc_observes_401_before_body_failure_and_rejects_non_json_200() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}",listener.local_addr().unwrap()),"authMode":"token","token":"shared-token"}),
+        "alice",
+        None,
+    );
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for response in [
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\noops".as_slice(),
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 50\r\n\r\n".as_slice(),
+            ] {
+                let mut socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let head = crate::core::http_boundary::read_head(&mut reader, 16_384).unwrap();
+                let mut request = vec![0; head.length];
+                reader.read_exact(&mut request).unwrap();
+                socket.write_all(response).unwrap();
+            }
+        });
+        assert_eq!(
+            client.rpc("kv_keys", &json!({})).unwrap_err(),
+            "HUB_UNAVAILABLE: Invalid Hub response JSON"
+        );
+        assert_eq!(client.connection_status(), "disconnected");
+        assert!(client.auth_valid());
+        assert!(client.rpc("kv_keys", &json!({})).is_err());
+        assert_eq!(client.connection_status(), "auth_required");
+        assert_eq!(
+            client.rejection().map(|r| r.hash).as_deref(),
+            Some(super::super::identity::hash("shared-token").as_str())
+        );
+    });
+}
+
+#[test]
+fn inbox_revision_conflict_returns_and_caches_the_authoritative_snapshot() {
+    let (_fixture, client) = fixture("127.0.0.1", false);
+    let attached = client.human_request("human_device_attach", &json!({
+        "channel_id":"host:human","host_id":"host","host_name":"Host","binding_generation":1,"owner_token":"owner"
+    })).unwrap();
+    let node = &attached["record"]["listener_id"];
+    let initial_revision = &attached["record"]["human_control_revision"];
+    let update = client
+        .rpc(
+            "human_inbox_update",
+            &json!({
+                "node_id":node,"expected_control_revision":initial_revision,"paused":true
+            }),
+        )
+        .unwrap();
+    let stale = json!({"node_id":node,"expected_control_revision":initial_revision,"paused":false});
+    let endpoint = url::Url::parse(&format!(
+        "{}/v1/rpc",
+        client.config["url"].as_str().unwrap()
+    ))
+    .unwrap();
+    let request = json!({"op":"human_inbox_update","params":stale}).to_string();
+    let response = http_request(
+        &endpoint,
+        "POST",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Cito-User", "alice"),
+        ],
+        Some(request.as_bytes()),
+        HttpDeadline::uncancelled(Instant::now() + Duration::from_secs(2)),
+        &HTTP_TLS,
+    )
+    .unwrap();
+    assert_eq!(response.status, 409);
+    let body: Value = serde_json::from_slice(&response.read_body(RPC_BODY_LIMIT).unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "CONTROL_REVISION_CONFLICT");
+    assert_eq!(body["error"]["snapshot"]["record"], update["record"]);
+    assert!(body["error"]["snapshot"]["server_now_ms"].is_u64());
+    assert_eq!(client.cached_directory()[0]["human_paused"], false);
+    assert!(client
+        .human_request("human_inbox_update", &stale)
+        .unwrap_err()
+        .starts_with("CONTROL_REVISION_CONFLICT:"));
+    assert_eq!(client.cached_directory()[0]["human_paused"], true);
+    assert_eq!(
+        client.cached_directory()[0]["human_control_revision"],
+        update["record"]["human_control_revision"]
+    );
+}
+
 #[test]
 fn malformed_snapshot_pages_preserve_the_last_complete_observation() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1281,12 +1435,12 @@ fn static_token_401_latch_clears_on_validated_200_and_resumes_sse() {
         });
         assert!(client.rpc("fixture", &json!({})).is_err());
         assert_eq!(client.connection_status(), "auth_required");
-        assert!(client.rejected_bearer.lock().unwrap().is_some());
+        assert!(client.rejection().is_some());
 
         let ok = client.rpc("fixture", &json!({})).unwrap();
         assert_eq!(ok["accepted"], true);
         assert_eq!(client.connection_status(), "connected");
-        assert!(client.rejected_bearer.lock().unwrap().is_none());
+        assert!(client.rejection().is_none());
     });
 
     // OIDC clients must not clear their 401 latch without authority renewal.
@@ -1296,12 +1450,12 @@ fn static_token_401_latch_clears_on_validated_200_and_resumes_sse() {
         "alice",
         None,
     );
-    oidc.reject_token(&oidc.bearer);
+    oidc.reject_request(oidc.bearer().as_deref(), false);
     assert!(!oidc.auth_valid());
     let _ = oidc.parse_rpc_response(
         200,
         br#"{"ok":true,"error":null,"result":{}}"#,
-        &oidc.bearer,
+        &oidc.bearer(),
     );
     assert!(!oidc.auth_valid());
 }

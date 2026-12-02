@@ -66,8 +66,18 @@ struct DiscoveryState: Decodable, Equatable {
 struct Hub: Decodable, Equatable {
     let name: String, status: String, auth_mode: String
     let user: String?, error: String?
-    let enabled: Bool?, auto_listen: Bool?
-    let human_paused: Bool?
+    private var wireEnabled: Bool? = nil
+    private var wireDefault: Bool? = nil
+    private var wireURL: String? = nil
+    var enabled: Bool { wireEnabled != false }
+    var is_default: Bool {
+        get { wireDefault == true }
+        set { wireDefault = newValue }
+    }
+    var hasDefaultMarker: Bool { wireDefault != nil }
+    var url: String { wireURL ?? "" }
+    var auto_listen: Bool? = nil
+    var human_paused: Bool? = nil
     var human_ack_on_delivery: Bool? = nil
     var human_listener_id: String? = nil
     var human_can_set_scope: Bool? = nil
@@ -77,10 +87,21 @@ struct Hub: Decodable, Equatable {
     var human_scope: String? = nil
     var human_state_status: String? = nil
     var attachments: [ChannelAttachment]? = nil
-    var is_default: Bool? = nil
     var is_builtin: Bool? = nil
     var supports_workspace_scope: Bool? = nil
     var can_login: Bool? = nil
+    var issuer: String? = nil
+    var client_id: String? = nil
+    var redirect_port: Int? = nil
+    var principal_id: String? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
+             human_listener_id, human_can_set_scope, human_control_revision, human_availability,
+             needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id
+        case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
+    }
 }
 struct Listener: Decodable, Equatable {
     let hub: String, listener_id: String, scoped_id: String
@@ -227,6 +248,7 @@ struct AppSetupItem: Decodable, Equatable {
     let tier: String
     let configured: Bool?
     var isConfigured: Bool { configured == true }
+    var hasCleanInspection: Bool { isConfigured && (status == "ready" || status == "configured") }
     let status: String
     let detail: String
     let paths: [String]
@@ -250,31 +272,27 @@ struct HubFormProfile: Equatable {
     var name: String
     let url: String, issuer: String, clientId: String, redirectPort: String
 }
-struct HubConfigItem: Decodable, Equatable {
-    let name: String
-    let url: String
-    let auth_mode: String
-    let enabled: Bool
-    var is_default: Bool
-    let status: String
-    let user: String?
-    let error: String?
-    let issuer: String?
-    let client_id: String?
-    var human_paused: Bool? = nil
-    var human_ack_on_delivery: Bool? = nil
-    var human_listener_id: String? = nil
-    var human_can_set_scope: Bool? = nil
-    var human_control_revision: Int? = nil
-    var human_scope: String? = nil
-    var human_state_status: String? = nil
-    var attachments: [ChannelAttachment]? = nil
-    var is_builtin: Bool? = nil
-    var supports_workspace_scope: Bool? = nil
-    var can_login: Bool? = nil
-    var redirect_port: Int? = nil
-    var principal_id: String? = nil
-    func sharesChannelAuthority(with other: HubConfigItem?) -> Bool {
+extension Hub {
+    // Hubs & Network compares only the fields its rows and edit actions consume.
+    init(name: String, url: String, auth_mode: String, enabled: Bool, is_default: Bool,
+         status: String, user: String?, error: String?, issuer: String?, client_id: String?,
+         is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil) {
+        self.name = name
+        self.wireURL = url
+        self.auth_mode = auth_mode
+        self.wireEnabled = enabled
+        self.wireDefault = is_default
+        self.status = status
+        self.user = user
+        self.error = error
+        self.issuer = issuer
+        self.client_id = client_id
+        self.is_builtin = is_builtin
+        self.can_login = can_login
+        self.redirect_port = redirect_port
+    }
+
+    func sharesChannelAuthority(with other: Hub?) -> Bool {
         guard let other else { return false }
         return url == other.url && user == other.user && principal_id == other.principal_id
     }
@@ -287,7 +305,7 @@ struct SettingsPayload: Decodable, Equatable {
     let settings_hub: String?
     var channels: [ChannelSetupItem]?
     var channel_inventory_error: String? = nil
-    var hubs: [HubConfigItem]
+    var hubs: [Hub]
     let host_hub: HostHubSummary
     let launch_at_login: Bool
 
@@ -310,26 +328,62 @@ enum InvitePort: Decodable {
     }
 }
 struct HubInviteConfig: Decodable {
-    let url: String?, name: String?, authMode: String?, auth_mode: String?
+    let url: String?, name: String?, resolved_name: String?, authMode: String?, auth_mode: String?
     let token: String?, user: String?, issuer: String?, oidcIssuer: String?
     let clientId: String?, client_id: String?, oidcClientId: String?
     let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
 }
-struct Frame: Decodable {
-    let config: HubInviteConfig?
+struct ReceiptEnvelope: Decodable {
     let op: String
-    let hub: String?
-    let ok: Bool?
-    let error: String?
-    let warnings: [String]?
-    let source_op: String?
-    let action: String?
-    let channel: String?
-    let committed: Bool?
-    let warning: String?
-    let authority_changed: Bool?
     let request_id: String?
-    let channel_id: String?
+    var source_op: String?
+    var hub: String?
+    var action: String?
+    var channel: String?
+    var channel_id: String?
+    var ok: Bool?
+    var committed: Bool?
+    var authority_changed: Bool?
+    var error: String?
+    var warning: String?
+
+    var operation: String? { source_op ?? action }
+    var failed: Bool { op == "error" || ok == false }
+}
+
+@dynamicMemberLookup
+struct Frame {
+    private let envelope: ReceiptEnvelope
+    private let projection: FrameProjection
+
+    subscript<T>(dynamicMember key: KeyPath<ReceiptEnvelope, T>) -> T { envelope[keyPath: key] }
+    subscript<T>(dynamicMember key: KeyPath<FrameProjection, T>) -> T { projection[keyPath: key] }
+
+    private typealias Receiver = (ReceiptEnvelope, () -> Frame?) -> Void
+    private struct Incoming: Decodable {
+        static let receiverKey = CodingUserInfoKey(rawValue: "cito.ui.frameReceiver")!
+
+        init(from decoder: Decoder) throws {
+            let receipt = try ReceiptEnvelope(from: decoder)
+            let receive = decoder.userInfo[Self.receiverKey] as? Receiver
+            // The closure is synchronous: retire correlated controls before reading
+            // the projection, using the same parsed JSON and the same receipt keys.
+            receive?(receipt) {
+                (try? FrameProjection(from: decoder)).map { Frame(envelope: receipt, projection: $0) }
+            }
+        }
+    }
+
+    static func read(_ data: Data, receive: @escaping (ReceiptEnvelope, () -> Frame?) -> Void) throws {
+        let decoder = JSONDecoder()
+        decoder.userInfo[Incoming.receiverKey] = receive
+        _ = try decoder.decode(Incoming.self, from: data)
+    }
+}
+
+struct FrameProjection: Decodable {
+    let config: HubInviteConfig?
+    let warnings: [String]?
     let code: String?
     let instruction: String?
     let pairing_command: String?
@@ -351,6 +405,7 @@ struct Frame: Decodable {
     let query: String?
     let scope: String?
     let harness: String?
+    let harness_mode: String?
     let activity_total: Int?
     let activity_has_any: Bool?
     let activity_unread_count: Int?
@@ -441,22 +496,43 @@ struct ChannelUiState: Equatable {
     var editingPersonal = false
     var manualEntry = false
     var drafts: [String: String] = [:]
-    enum Pairing: Equatable {
-        case requested(String), displayed(String)
-        var id: String { switch self { case .requested(let id), .displayed(let id): return id } }
+    struct Pairing: Equatable {
+        enum Origin: Equatable {
+            case requested(String), displayed(String), inventory
+
+            var id: String? {
+                switch self {
+                case .requested(let id), .displayed(let id): return id
+                case .inventory: return nil
+                }
+            }
+        }
+        var origin: Origin
+        var instruction = ""
+        var command: String?
+        var url: String?
     }
     var pairing: Pairing?
-    var waitingForPairCode: Bool { if case .requested = pairing { return true }; return false }
-    var pairingInstruction = ""
-    var pairingCommand: String?
-    var pairingURL: String?
+    var waitingForPairCode: Bool { if case .requested = pairing?.origin { return true }; return false }
+    // The inventory reconciliation in SettingsChannelsTab still updates these individually.
+    var pairingInstruction: String {
+        get { pairing?.instruction ?? "" }
+        set { pairing = pairing ?? .init(origin: .inventory); pairing?.instruction = newValue }
+    }
+    var pairingCommand: String? {
+        get { pairing?.command }
+        set { pairing?.command = newValue }
+    }
+    var pairingURL: String? {
+        get { pairing?.url }
+        set { pairing?.url = newValue }
+    }
     var testResult: (ok: Bool, detail: String)?
     var testResultIsLatest = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.editingGateway == rhs.editingGateway && lhs.editingPersonal == rhs.editingPersonal && lhs.manualEntry == rhs.manualEntry &&
-        lhs.drafts == rhs.drafts && lhs.pairing == rhs.pairing && lhs.pairingInstruction == rhs.pairingInstruction &&
-        lhs.pairingCommand == rhs.pairingCommand && lhs.pairingURL == rhs.pairingURL &&
+        lhs.drafts == rhs.drafts && lhs.pairing == rhs.pairing &&
         lhs.testResult?.ok == rhs.testResult?.ok && lhs.testResult?.detail == rhs.testResult?.detail &&
         lhs.testResultIsLatest == rhs.testResultIsLatest
     }
@@ -468,9 +544,8 @@ struct ChannelUiState: Equatable {
         clearPairingInstructions()
     }
     mutating func clearPairingInstructions() {
-        pairingInstruction = ""
-        pairingCommand = nil
-        pairingURL = nil
+        if let origin = pairing?.origin, waitingForPairCode { pairing = .init(origin: origin) }
+        else { pairing = nil }
     }
     mutating func resetGateway() {
         editingGateway = false

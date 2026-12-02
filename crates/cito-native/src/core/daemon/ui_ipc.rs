@@ -1,10 +1,11 @@
 use super::{
-    http_actions::{dispatch_action, interactive_login},
+    http_actions::{dispatch_action, dispatch_login, interactive_login, LoginRequest},
     wake_daemon, DaemonService,
 };
 use crate::core::identity::string;
 use crate::setup::resolve_package_root;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,6 +109,13 @@ pub(super) fn spawn_ui(service: Arc<Mutex<DaemonService>>) -> Option<UiChild> {
         &resolve_package_root(),
         std::env::var_os("CITO_UI_BINARY").map(std::path::PathBuf::from),
     )?;
+    spawn_ui_binary(service, &bin)
+}
+
+pub(super) fn spawn_ui_binary(
+    service: Arc<Mutex<DaemonService>>,
+    bin: &std::path::Path,
+) -> Option<UiChild> {
     let mut child = Command::new(bin)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -127,9 +135,9 @@ pub(super) fn spawn_ui(service: Arc<Mutex<DaemonService>>) -> Option<UiChild> {
             }
         }
     });
-    let ui_generation = if let Ok(mut s) = service.lock() {
+    let (ui_generation, config_path) = if let Ok(mut s) = service.lock() {
         s.set_ui(mailbox.clone());
-        s.ui_generation
+        (s.ui_generation, s.config.config_path.clone())
     } else {
         mailbox.close();
         let _ = child.kill();
@@ -140,7 +148,7 @@ pub(super) fn spawn_ui(service: Arc<Mutex<DaemonService>>) -> Option<UiChild> {
     let child_mailbox = mailbox.clone();
     let reader = thread::spawn(move || {
         let mut reader = BufReader::new(output);
-        let mut logins: Vec<thread::JoinHandle<()>> = Vec::new();
+        let mut logins: HashMap<String, thread::JoinHandle<()>> = HashMap::new();
         loop {
             let mut line = Vec::new();
             match reader
@@ -171,27 +179,41 @@ pub(super) fn spawn_ui(service: Arc<Mutex<DaemonService>>) -> Option<UiChild> {
                 break;
             }
             if let Ok(action) = serde_json::from_slice::<Value>(&line) {
-                let is_login = interactive_login(&action);
-                let service = service.clone();
-                let run = move || {
-                    // Both UI stdout actions and HTTP control callers share the
-                    // same closed-loop error frame and refreshed state emission.
-                    let _ = dispatch_action(&service, &action, Some(ui_generation));
-                };
-                if is_login {
-                    logins.push(thread::spawn(run));
-                } else {
-                    run();
-                }
-                let mut pending = Vec::new();
-                for login in logins.drain(..) {
-                    if login.is_finished() {
-                        let _ = login.join();
-                    } else {
-                        pending.push(login);
+                if let (true, Some(hub)) = (
+                    interactive_login(&action),
+                    action["hub"].as_str().filter(|hub| !hub.trim().is_empty()),
+                ) {
+                    for (_, worker) in logins.extract_if(|_, worker| worker.is_finished()) {
+                        let _ = worker.join();
                     }
+                    // Reserve at ingress; duplicate requests don't start a worker
+                    // or compete for the credential publication lock.
+                    if logins.contains_key(hub) {
+                        if !action["request_id"].is_null() {
+                            mailbox.emit(json!({"op":"settings","ok":true,"committed":false,"coalesced":true,"hub":hub,
+                                "request_id":action["request_id"],"source_op":action["op"]}));
+                        }
+                        continue;
+                    }
+                    let request = LoginRequest::capture(&config_path, hub);
+                    let hub = hub.to_owned();
+                    let service = Arc::clone(&service);
+                    let receipt = json!({"op":"error","source_op":action["op"],"request_id":action["request_id"],"hub":hub});
+                    match thread::Builder::new().spawn(move || {
+                        let _ = dispatch_login(&service, &action, Some(ui_generation), request);
+                    }) {
+                        Ok(worker) => {
+                            logins.insert(hub, worker);
+                        }
+                        Err(error) => {
+                            let mut receipt = receipt;
+                            receipt["error"] = json!(format!("Cannot start Hub sign-in: {error}"));
+                            mailbox.emit(receipt);
+                        }
+                    }
+                } else {
+                    let _ = dispatch_action(&service, &action, Some(ui_generation));
                 }
-                logins = pending;
             }
         }
         if let Ok(mut s) = service.lock() {
@@ -204,7 +226,7 @@ pub(super) fn spawn_ui(service: Arc<Mutex<DaemonService>>) -> Option<UiChild> {
             }
         }
         wake_daemon();
-        for login in logins {
+        for login in logins.into_values() {
             let _ = login.join();
         }
     });

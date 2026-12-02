@@ -1,5 +1,10 @@
 import AppKit
 
+func menuDiagnostic(_ message: String) -> String {
+    message.replacingOccurrences(of: #"(?i)\bbearer\s+token\s+required\b"#, with: "Access token required", options: .regularExpression)
+        .replacingOccurrences(of: #"(?i)\binvalid_grant\b"#, with: "Sign-in authorization was rejected", options: .regularExpression)
+}
+
 extension Companion: NSMenuDelegate {
     func uniqueSessionCount(for hub: String = "") -> Int {
         Dictionary(grouping: listeners.filter { $0.harness != "human" && (hub.isEmpty || $0.hub == hub) }, by: \.harness)
@@ -19,11 +24,22 @@ extension Companion: NSMenuDelegate {
             ?? hubs.first?.name ?? ""
     }
 
+    func hasVisibleDrawerStatus(matching matches: (String) -> Bool) -> Bool {
+        cardMenu.items.contains { item in
+            guard !item.isHidden, let drawer = item.view, drawer.identifier?.rawValue.hasPrefix("drawer:") == true else { return false }
+            return drawer.subviews.contains { view in
+                guard let label = view as? NSTextField, !label.isHiddenOrHasHiddenAncestor else { return false }
+                return matches(label.stringValue)
+            }
+        }
+    }
+
     func updateMenuErrorRow() {
         if let item = cardMenu.items.first(where: { $0.view?.identifier?.rawValue == "menu_error_row" }) {
             cardMenu.removeItem(item)
         }
-        guard let message = menuBannerError else { return }
+        guard let error = menuBannerError else { return }
+        let message = menuDiagnostic(error)
         let labelHeight = max(30, measureWrappedHeight(message, width: 320, font: .systemFont(ofSize: 10)))
         let row = NSView(frame:NSRect(x:0,y:0,width:380,height:labelHeight+6))
         row.identifier = NSUserInterfaceItemIdentifier("menu_error_row")
@@ -111,8 +127,8 @@ extension Companion: NSMenuDelegate {
         return copy
     }
 
-    private func mountSessionActions(in card: NSView, listener: Listener, pinApplies: Bool, pinned: Bool,
-                                     workspaceSupported: Bool, activityTimed: Bool) {
+    private func mountSessionActions(in card: NSView, listener: Listener, pinned: Bool,
+                                     canSetScope: Bool, activityTimed: Bool) {
         let id = listener.scoped_id
         let height = CitoMetrics.sessionActionsHeight
         let hairline = roundedView(NSRect(x: 0, y: height - 1, width: card.bounds.width, height: 1),
@@ -139,7 +155,7 @@ extension Companion: NSMenuDelegate {
             }
             leading.append(rename)
         }
-        if pinApplies {
+        if listener.can_pin == true {
             let pin = action(pinned ? "Pinned" : "Pin", "pin", symbol: pinned ? "pin.fill" : "pin")
             let lifetime = activityTimed ? "Unpinned sessions auto-retire after the idle timeout." : "Unpinned sessions stay listening while their endpoint is available; no idle timeout applies."
             pin.toolTip = (pinned ? "Pinned. Unpin to follow Auto-Listen. " : "Pin this session. ") + lifetime + " Pinned sessions stay listening when Auto-Listen is turned off."
@@ -147,7 +163,7 @@ extension Companion: NSMenuDelegate {
             pin.pressed = { [weak self] in self?.emit(["op":"set_listen_mode","hub":listener.hub,"listener_id":listener.listener_id,"listen_mode":pinned ? "auto" : "manual"]) }
             leading.append(pin)
         }
-        if workspaceSupported && listener.can_set_scope == true {
+        if canSetScope {
             var scope = listener.scope
             let control = action("Only Me", "scope", symbol: "lock.fill")
             control.reservedTitles = [("Only Me", "lock.fill"), ("Everyone", "person.2.fill")]
@@ -206,15 +222,19 @@ extension Companion: NSMenuDelegate {
             cancelSessionRename()
         }
         guard menuOpen || renderingForInspection else { return }
-        if preservingEditor, renamingSessionKey != nil, renameField?.currentEditor() != nil {
-            updateMenuErrorRow()
-            menuRebuildDeferred = true
-            return
+        // Keep the focused field's entire mounted ancestry, not just the NSTextField.
+        // Removing its menu item or moving it across a clip view would end IME editing.
+        let editingField = preservingEditor && renameField?.currentEditor() != nil ? renameField : nil
+        let editingCard = editingField?.superview
+        let editingRow = editingCard?.superview
+        let retainedItem = editingField.flatMap { field in
+            cardMenu.items.first { $0.view.map { field.isDescendant(of: $0) } == true }
         }
-        menuRebuildDeferred = false
+        let retainedScroll = retainedItem?.view?.subviews.compactMap { $0 as? NSScrollView }.first
+        menuRebuildDeferred = retainedItem != nil
         menuDirty = false
         MenuControl.clearHoverWhere { $0.enclosingMenuItem != nil || ($0.window !== self.directoryPanel && $0.window !== self.settingsPanel) }
-        rebuildCount += 1
+        if retainedItem == nil { rebuildCount += 1 }
         let menu = cardMenu
         let existingRenameField = renamingSessionKey == nil ? nil : renameField
         let renameEditor = existingRenameField?.currentEditor() as? NSTextView
@@ -222,7 +242,14 @@ extension Companion: NSMenuDelegate {
         let renameDraft = renameEditor?.string ?? existingRenameField?.stringValue
         captureScrollOffsets()
         let hubStripHandoff = menuHubStrip?.capture()
-        menu.removeAllItems()
+        if let retainedItem {
+            for item in menu.items where item !== retainedItem { menu.removeItem(item) }
+        } else { menu.removeAllItems() }
+        var insertionIndex = 0
+        func insert(_ item: NSMenuItem) {
+            if item !== retainedItem { menu.insertItem(item, at: insertionIndex) }
+            insertionIndex += 1
+        }
         renderedScrollHub = targetHub
         func makeMenuScroll(height: CGFloat) -> NSScrollView {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
@@ -237,14 +264,20 @@ extension Companion: NSMenuDelegate {
         }
         func host(_ view: NSView, id: String) -> NSMenuItem {
             view.identifier = NSUserInterfaceItemIdentifier(id)
-            let item = NSMenuItem()
-            if view is NSScrollView {
+            let item: NSMenuItem
+            if let retainedItem, view === editingRow || view === retainedScroll {
+                item = retainedItem
+            } else if view is NSScrollView {
                 // Menu roots use the same unflipped coordinate space as their host.
                 let root = NSView(frame:NSRect(origin:.zero,size:view.frame.size))
                 root.appearance = testAppearance
-                root.addSubview(view); item.view = root
-            } else { view.appearance = testAppearance; item.view = view }
-            menu.addItem(item)
+                root.addSubview(view)
+                item = NSMenuItem(); item.view = root
+            } else {
+                view.appearance = testAppearance
+                item = NSMenuItem(); item.view = view
+            }
+            insert(item)
             guard let scroll = view as? NSScrollView else { return item }
             if let style = scrollerStyle ?? testScrollerStyleOverride, scroll.scrollerStyle != style {
                 scroll.scrollerStyle = style
@@ -265,15 +298,27 @@ extension Companion: NSMenuDelegate {
                 return
             }
             let height = rows.reduce(CGFloat(0)) { $0 + $1.view.frame.height }
-            let doc = FlippedView(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: height))
+            let frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: height)
+            let doc: NSView
+            if scroll === retainedScroll, let mounted = scroll.documentView, let editingRow {
+                doc = mounted
+                for row in doc.subviews where row !== editingRow { row.removeFromSuperview() }
+                doc.frame = frame
+            } else { doc = FlippedView(frame: frame) }
             var y: CGFloat = 0
+            var previous: NSView?
             for (id, row) in rows {
                 row.identifier = NSUserInterfaceItemIdentifier(id)
                 row.frame.origin.y = y
-                doc.addSubview(row)
+                if row.superview !== doc {
+                    if let previous { doc.addSubview(row, positioned: .above, relativeTo: previous) }
+                    else if scroll === retainedScroll { doc.addSubview(row, positioned: .below, relativeTo: editingRow) }
+                    else { doc.addSubview(row) }
+                }
+                previous = row
                 y += row.frame.height
             }
-            scroll.documentView = doc
+            if scroll.documentView !== doc { scroll.documentView = doc }
             _ = host(scroll, id: id)
         }
         let btnFont = NSFont.systemFont(ofSize: 11, weight: .medium)
@@ -307,7 +352,6 @@ extension Companion: NSMenuDelegate {
             header.addSubview(label)
         }
         _ = host(header, id: "header")
-        updateMenuErrorRow()
         var drawerItems: [String: NSMenuItem] = [:]
         func needsAttention(_ hub: Hub) -> Bool {
             (hub.status != "connected" && hub.status != "connecting") || hub.error != nil
@@ -317,11 +361,16 @@ extension Companion: NSMenuDelegate {
         }
         for hub in hubs where showHubControls {
             let drawer = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 32))
-            let loginRun = { self.emit(["op": "hub_action", "hub": hub.name, "action": hub.status == "connected" ? "switch_account" : "login"]) }
-            let reconnectRun = { self.emit(["op": "hub_action", "hub": hub.name, "action": "reconnect"]) }
+            let signingIn = hubSignInPending(hub.name)
+            let loginRun: () -> Void = { [weak self] in
+                self?.emit(["op": "hub_action", "hub": hub.name, "action": hub.status == "connected" ? "switch_account" : "login"], from: .menu)
+            }
+            let reconnectRun = { self.emit(["op": "hub_action", "hub": hub.name, "action": "reconnect"], from: .menu) }
             let disconnectRun = { self.cardMenu.cancelTracking(); self.openSettingsPanel(tab: "hubs") }
             let buttons: [(String, String, Bool, () -> Void)]
             switch hub.status {
+            case _ where signingIn:
+                buttons = [("Signing In…", "login", false, loginRun), ("Hub Settings…", "open_hub_settings", false, disconnectRun)]
             case "connected" where hub.error != nil:
                 buttons = [("Reconnect", "reconnect", false, reconnectRun), ("Hub Settings…", "open_hub_settings", false, disconnectRun)]
             case "connected" where hub.auth_mode == "oidc":
@@ -342,11 +391,13 @@ extension Companion: NSMenuDelegate {
                 control.label.font = btnFont
                 control.style = primary ? .prominent : .neutral
                 control.identifier = NSUserInterfaceItemIdentifier("\(action):\(hub.name)")
-                control.pressed = run; drawer.addSubview(control); drawerControls.append(control)
+                control.pressed = run
+                if action == "login", signingIn { control.setPending(title) }
+                drawer.addSubview(control); drawerControls.append(control)
             }
-            let autoExpand = needsAttention(hub)
+            let autoExpand = signingIn || needsAttention(hub)
             let status: String
-            if let error = hub.error { status = error }
+            if let error = hub.error { status = menuDiagnostic(error) }
             else if hub.status == "connected" { status = hub.auth_mode == "oidc" ? "Connected as \(hub.user ?? "user")" : "Connected · \(hub.user ?? "local")" }
             else if hub.status == "connecting" { status = "Connecting to hub…" }
             else if hub.status == "auth_required" { status = signInRequired }
@@ -407,7 +458,7 @@ extension Companion: NSMenuDelegate {
             if hubs.count == 1 { pill.style = hub.status == "connected" && hub.error == nil ? .prominent : .neutral }
             pill.label.font = btnFont
             pill.label.lineBreakMode = .byTruncatingMiddle
-            pill.segmentIndicatorColor = CitoPalette.segmentInk(statusColor(hub.status))
+            pill.segmentIndicatorColor = CitoPalette.segmentInk(statusColor(hub.enabled ? hub.status : "disabled"))
             let dot = roundedView(.zero, radius: 3, color: pill.segmentIndicatorColor)
             pill.addSubview(dot)
             pill.segmentIndicator = dot
@@ -428,6 +479,7 @@ extension Companion: NSMenuDelegate {
                 }
                 drawer.isHidden = !drawer.isHidden
                 self.hubDrawerVisibility[hub.name] = !drawer.isHidden
+                self.updateMenuErrorRow()
                 menu?.update()
                 MenuControl.reconcileActiveHover()
             }
@@ -443,9 +495,20 @@ extension Companion: NSMenuDelegate {
         let map = harnessMap
         let myRemote = self.myRemote.filter { targetHub.isEmpty || $0.hub == nil || $0.hub == targetHub }
         let targetHubObj = humanHub
-        let visibleAvailable = Array(available.lazy
-            .filter { targetHub.isEmpty || $0.listening_hubs?.contains(targetHub) != true }
-            .prefix(8))
+        let hubConnected = targetHubObj?.status == "connected"
+        let hubAvailable = available.filter { targetHub.isEmpty || $0.listening_hubs?.contains(targetHub) != true }
+        let candidatesByHarness = Dictionary(grouping: hubAvailable, by: \.harness)
+        let availableHarnesses = candidatesByHarness.keys.sorted {
+            (map[$0]?.order ?? Int.max, $0) < (map[$1]?.order ?? Int.max, $1)
+        }
+        // The daemon publishes a union of Hub previews. Re-rank each provider
+        // after filtering so a different Hub's early rounds cannot fill this preview.
+        let visibleAvailable = (0..<8).lazy.flatMap { index in
+            availableHarnesses.compactMap { harness -> Candidate? in
+                guard let group = candidatesByHarness[harness], group.indices.contains(index) else { return nil }
+                return group[index]
+            }
+        }.prefix(8)
         let showAvailable = !visibleAvailable.isEmpty || !targetHub.isEmpty
         if targetHubObj?.human_paused == true {
             let notice = MenuControl("Inbox paused · Resume in Settings…", frame:NSRect(x:12,y:3,width:356,height:24), leadingSymbol:"pause.circle", radius:6)
@@ -468,26 +531,40 @@ extension Companion: NSMenuDelegate {
         let lowerSectionExpanded = (showAvailable && !availableCollapsed) || (!myRemote.isEmpty && !myRemoteCollapsed)
         let viewportHeight = lowerSectionExpanded ? 3 * rowHeight : CitoMetrics.sessionViewportHeight
         let rowLayouts = orderedListeners.map { listener in
-            (listener: listener, stripHeight: expandedSessionActions.contains(listener.scoped_id) ? CitoMetrics.sessionActionsHeight : 0)
+            let authority = targetHub.isEmpty ? hubs.first { $0.name == listener.hub } : targetHubObj
+            let workspaceSupported = authority?.auth_mode == "oidc" && authority?.supports_workspace_scope == true
+            let canSetScope = workspaceSupported && authority?.enabled == true && authority?.status != "auth_required" && listener.can_set_scope == true
+            // Local controls depend on the daemon's per-session grants, not Hub readiness.
+            let hasActions = listener.can_pin == true || listener.can_rename == true || listener.can_stop == true || canSetScope
+            let stripHeight = hasActions && expandedSessionActions.contains(listener.scoped_id) ? CitoMetrics.sessionActionsHeight : 0
+            return (listener: listener, stripHeight: stripHeight, hasActions: hasActions,
+                canSetScope: canSetScope, workspaceSupported: workspaceSupported)
         }
         let activeHeight = rowLayouts.reduce(CGFloat(0)) { $0 + rowHeight + $1.stripHeight }
-        let activeScroll = activeHeight > viewportHeight ? makeMenuScroll(height: viewportHeight) : nil
+        // Switch between inline and scrolled containment only after editing ends.
+        let activeScroll = retainedItem == nil && activeHeight > viewportHeight ? makeMenuScroll(height: viewportHeight) : retainedScroll
         let activeWidth = activeScroll?.contentSize.width ?? CitoMetrics.menuWidth
-        for (listener, stripHeight) in rowLayouts {
+        for (listener, stripHeight, hasActions, canSetScope, workspaceSupported) in rowLayouts {
             let id = listener.scoped_id
-            let authority = targetHub.isEmpty ? hubs.first { $0.name == listener.hub } : targetHubObj
             let pinned = listener.can_pin == true && listener.listen_mode != "auto"
-            let pinApplies = listener.can_pin == true && (authority?.auto_listen == true || !pinned)
-            let workspaceSupported = authority?.auth_mode == "oidc" && authority?.supports_workspace_scope == true
             let workspace = workspaceSupported && listener.scope == "workspace"
             let expanded = stripHeight > 0
             let cardHeight = CitoMetrics.sessionCardHeight + stripHeight
-            let row = NSView(frame: NSRect(x: 0, y: 0, width: activeWidth, height: rowHeight + stripHeight))
-            let card = roundedView(NSRect(x: CitoMetrics.menuInset, y: CitoMetrics.sessionRowGap / 2,
-                width: activeWidth - 2 * CitoMetrics.menuInset, height: cardHeight), radius: CitoMetrics.cardRadius,
-                color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
-            card.identifier = NSUserInterfaceItemIdentifier("session_card:\(id)")
-            row.addSubview(card)
+            let rowSize = NSSize(width: activeWidth, height: rowHeight + stripHeight)
+            let cardFrame = NSRect(x: CitoMetrics.menuInset, y: CitoMetrics.sessionRowGap / 2,
+                width: activeWidth - 2 * CitoMetrics.menuInset, height: cardHeight)
+            let row: NSView, card: NSView
+            if id == renamingSessionKey, retainedItem != nil, let editingRow, let editingCard {
+                row = editingRow; card = editingCard
+                row.frame.size = rowSize; card.frame = cardFrame
+                for view in card.subviews where view !== editingField { view.removeFromSuperview() }
+            } else {
+                row = NSView(frame: NSRect(origin: .zero, size: rowSize))
+                card = roundedView(cardFrame, radius: CitoMetrics.cardRadius,
+                    color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
+                card.identifier = NSUserInterfaceItemIdentifier("session_card:\(id)")
+                row.addSubview(card)
+            }
             activeRows.append((id: "session:\(id)", view: row))
             let titleX: CGFloat = 42
             let badge = makeHarnessBadge(NSRect(x: 10, y: stripHeight + 9, width: 24, height: 24),
@@ -495,21 +572,25 @@ extension Companion: NSMenuDelegate {
             badge.identifier = NSUserInterfaceItemIdentifier("session_badge:\(id)")
             card.addSubview(badge)
 
-            let moreTitle = expanded ? "Hide session actions" : "Show session actions"
-            let more = MenuControl(moreTitle, frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "ellipsis")
-            more.identifier = NSUserInterfaceItemIdentifier("more:\(id)")
-            more.style = .subtleHeader
-            more.pressed = { [weak self] in
-                guard let self else { return }
-                if self.expandedSessionActions.remove(id) == nil { self.expandedSessionActions.insert(id) }
-                self.rebuild(revealSession: id)
-            }
             let copy = makeAddressCopyControl(listener.display_address, id: "copy:\(id)", authority: listener.hub,
                 fingerprintOnly: listener.is_self_principal == true, maxWidth: 136)
             copy.style = .subtleHeader
             card.addSubview(copy)
-            card.addSubview(more)
-            layoutBar(in: card, y: stripHeight + 14, height: 22, spacing: 4, trailing: [copy, more])
+            var trailing = [copy]
+            if hasActions {
+                let more = MenuControl(expanded ? "Hide session actions" : "Show session actions",
+                    frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "ellipsis")
+                more.identifier = NSUserInterfaceItemIdentifier("more:\(id)")
+                more.style = .subtleHeader
+                more.pressed = { [weak self] in
+                    guard let self else { return }
+                    if self.expandedSessionActions.remove(id) == nil { self.expandedSessionActions.insert(id) }
+                    self.rebuild(revealSession: id)
+                }
+                card.addSubview(more)
+                trailing.append(more)
+            }
+            layoutBar(in: card, y: stripHeight + 14, height: 22, spacing: 4, trailing: trailing)
             let textWidth = copy.frame.minX - 4 - titleX
 
             let title = normalizedSessionTitle(listener.title, displayTitle: listener.display_title,
@@ -532,9 +613,12 @@ extension Companion: NSMenuDelegate {
                 field.identifier = NSUserInterfaceItemIdentifier("rename_field:\(id)")
                 field.setAccessibilityLabel("Conversation title")
                 field.delegate = self; field.font = .systemFont(ofSize: 12.5)
-                if let draft = renameDraft, field.stringValue != draft { field.stringValue = draft }
-                card.addSubview(field); renameField = field
-                if existingRenameField == nil || renameSelection != nil {
+                if field.superview !== card {
+                    if let draft = renameDraft, field.stringValue != draft { field.stringValue = draft }
+                    card.addSubview(field)
+                }
+                renameField = field
+                if retainedItem == nil && (existingRenameField == nil || renameSelection != nil) {
                     RunLoop.main.perform(inModes: [.common, .eventTracking]) { [weak self, weak field] in
                         guard let self, let field, self.renameField === field, field.currentEditor() == nil else { return }
                         field.window?.makeFirstResponder(field)
@@ -564,8 +648,8 @@ extension Companion: NSMenuDelegate {
                 }
             }
             if expanded {
-                mountSessionActions(in: card, listener: listener, pinApplies: pinApplies, pinned: pinned,
-                    workspaceSupported: workspaceSupported, activityTimed: map[listener.harness]?.idle_timeout_ms != nil)
+                mountSessionActions(in: card, listener: listener, pinned: pinned,
+                    canSetScope: canSetScope, activityTimed: map[listener.harness]?.idle_timeout_ms != nil)
             }
         }
         hostRows(activeRows, in: activeScroll, id: "active_scroll")
@@ -601,7 +685,7 @@ extension Companion: NSMenuDelegate {
                 card.addSubview(apps)
                 let channels=MenuControl("Human Channels…",frame:NSRect(x:198,y:8,width:148,height:22),radius:6)
                 channels.identifier=NSUserInterfaceItemIdentifier("empty_open_channels")
-                channels.pressed={ [weak self] in self?.cardMenu.cancelTracking(); self?.openSettingsPanel(tab: "channels") }
+                channels.pressed={ [weak self] in self?.cardMenu.cancelTracking(); self?.openSettingsPanel(tab: "channels", channelHub: targetHub) }
                 card.addSubview(channels)
                 row.addSubview(card); _ = host(row, id: "empty")
         }
@@ -684,7 +768,7 @@ extension Companion: NSMenuDelegate {
             let discoveryBusy = discovery.contains { $0.status == "scanning" || $0.status == "error" }
             for item in discovery where item.status == "scanning" || item.status == "error" {
                 let visual = resolveHarnessVisual(item.harness,harnesses:map)
-                let text = item.status == "scanning" ? "\(visual.name) · Scanning sessions…" : "\(visual.name) · " + (item.error ?? "Session discovery failed. Try refreshing.")
+                let text = item.status == "scanning" ? "\(visual.name) · Scanning sessions…" : "\(visual.name) · " + menuDiagnostic(item.error ?? "Session discovery failed. Try refreshing.")
                 let label = textLabel(text,NSRect(x:46,y:4,width:322,height:26),size:10.5,color:item.status == "error" ? CitoPalette.dangerText : CitoPalette.secondaryText)
                 label.maximumNumberOfLines = 0; label.lineBreakMode = .byWordWrapping; label.cell?.wraps = true; label.toolTip = text
                 label.frame.size.height = max(26, measureWrappedHeight(text, width: label.bounds.width, font: label.font!))
@@ -699,8 +783,8 @@ extension Companion: NSMenuDelegate {
                 emptyTarget.addSubview(label)
                 _ = host(emptyTarget, id: "available_empty_target")
             }
-            let reloadCount = targetHubObj?.needs_reload_count ?? visibleAvailable.count(where: { $0.needs_reload == true })
-            if autoListen && reloadCount > 0 {
+            let reloadCount = targetHubObj?.needs_reload_count ?? hubAvailable.count(where: { $0.needs_reload == true })
+            if hubConnected && autoListen && reloadCount > 0 {
                 let feedback = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 38))
                 let sessions = reloadCount == 1 ? "1 session" : "\(reloadCount) sessions"
                 let caption = textLabel("Run /reload in \(sessions) to finish connecting with Auto-Listen.", NSRect(x: 24, y: 4, width: 332, height: 30), size: 11, color: CitoPalette.secondaryText)
@@ -735,7 +819,7 @@ extension Companion: NSMenuDelegate {
             let textInset = CitoMetrics.menuInset + max(reloadWidth, listenWidth) + 54
             func candidateHint(_ candidate: Candidate, harnessName: String) -> String? {
                 guard candidate.needs_reload == true else { return nil }
-                return candidate.reload_hint ?? "Run /reload in \(harnessName) to enable 1-click listen"
+                return candidate.reload_hint.map(menuDiagnostic) ?? "Run /reload in \(harnessName) to enable 1-click listen"
             }
             func reloadHintHeight(_ hint: String?, textWidth: CGFloat) -> CGFloat {
                 hint.map { max(14, measureWrappedHeight($0, width: textWidth, font: reloadFont)) } ?? 0
@@ -830,9 +914,13 @@ extension Companion: NSMenuDelegate {
                         }
                         let listenBtn = MenuControl("Listen", frame: NSRect(x: actionRight - listenWidth, y: floor((rowHeight-22)/2), width: listenWidth, height: 22), leadingSymbol: "plus", paddingX: actionPadding)
                         listenBtn.identifier = NSUserInterfaceItemIdentifier("listen:\(c.harness):\(c.session_id)")
-                        listenBtn.isEnabled = !targetHub.isEmpty && targetHubObj?.status != "auth_required" && candidateIsOpen(c)
+                        listenBtn.isEnabled = hubConnected && candidateIsOpen(c)
                         if targetHubObj?.status == "auth_required" {
-                            listenBtn.toolTip = "Sign in to \(targetHub) to listen"
+                            listenBtn.toolTip = targetHubObj?.auth_mode == "token"
+                                ? "Check the access token for \(targetHub) in Hub Settings to listen"
+                                : "Sign in to \(targetHub) to listen"
+                        } else if !hubConnected {
+                            listenBtn.toolTip = "Connect to the Hub to listen"
                         } else if !candidateIsOpen(c) {
                             listenBtn.toolTip = "Open this session to listen"
                         } else {
@@ -913,7 +1001,7 @@ extension Companion: NSMenuDelegate {
         settingsShortcut.keyEquivalentModifierMask = [.command]
         settingsShortcut.isHidden = true
         settingsShortcut.allowsKeyEquivalentWhenHidden = true
-        menu.addItem(settingsShortcut)
+        insert(settingsShortcut)
         let quit = MenuControl("Quit Cito ⌘Q", frame: NSRect(x: 262, y: 6, width: 106, height: 24))
         quit.identifier = NSUserInterfaceItemIdentifier("quit")
         quit.style = .subtleHeader
@@ -927,7 +1015,7 @@ extension Companion: NSMenuDelegate {
         let directoryShortcut = NSMenuItem(title:"Directory…",action:#selector(openDirectoryShortcut),keyEquivalent:"k")
         directoryShortcut.target = self; directoryShortcut.keyEquivalentModifierMask = [.command]
         directoryShortcut.isHidden = true; directoryShortcut.allowsKeyEquivalentWhenHidden = true
-        menu.addItem(directoryShortcut)
+        insert(directoryShortcut)
         if hubs.count > 1 {
             for (title, action, key) in [("Previous Hub", #selector(selectPreviousHubShortcut), "["),
                                          ("Next Hub", #selector(selectNextHubShortcut), "]")] {
@@ -937,9 +1025,10 @@ extension Companion: NSMenuDelegate {
                 shortcut.isHidden = true
                 shortcut.allowsKeyEquivalentWhenHidden = true
                 shortcut.isEnabled = renamingSessionKey == nil
-                menu.addItem(shortcut)
+                insert(shortcut)
             }
         }
+        updateMenuErrorRow()
     }
     @objc func selectPreviousHubShortcut() { menuHubStrip?.selectAdjacent(-1) }
     @objc func selectNextHubShortcut() { menuHubStrip?.selectAdjacent(1) }

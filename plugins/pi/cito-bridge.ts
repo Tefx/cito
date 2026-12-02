@@ -198,8 +198,21 @@ function toolSummary(body: string): string {
   }
   for (const hub of Array.isArray(receipt.hubs) ? receipt.hubs : []) {
     const row = object(hub);
-    const warning = row?.status === "auth_required" ? "Sign in required" : row?.status === "disconnected" ? "Disconnected" : undefined;
-    if (warning && typeof row?.name === "string") warnings.add(`${row.name}: ${warning}`);
+    if (typeof row?.name !== "string") continue;
+    if (row.enabled === false || row.status === "disabled" || row.status === "Disabled") {
+      summary.push(`${row.name}: Disabled`);
+      continue;
+    }
+    if (row.status === "auth_required") {
+      const guidance = row.auth_mode === "token"
+        ? "Check or replace the shared access token in Cito Settings → Hubs & Network."
+        : row.auth_mode === "oidc"
+        ? "Sign in required. Choose Sign In… or Switch Account in Cito."
+        : "Authentication required. Check Cito Settings → Hubs & Network.";
+      warnings.add(`${row.name}: ${guidance}`);
+    } else if (row.status === "disconnected") {
+      warnings.add(`${row.name}: Disconnected`);
+    }
   }
   return [...summary, ...Array.from(warnings, warning => `Warning: ${warning}`)].join("\n") || body;
 }

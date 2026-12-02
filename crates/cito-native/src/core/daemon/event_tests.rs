@@ -256,9 +256,7 @@ fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
     let s = &mut f.service;
     s.action(&json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":format!("http://{}", f.work.address),"set_default":true}))?;
     let login = |s: &mut DaemonService, hub: &str| {
-        s.hub_controls
-            .entry(hub.into())
-            .or_default()
+        s.hub_control_mut(hub)
             .login
             .get_or_insert_with(Default::default)
             .clone()
@@ -272,7 +270,7 @@ fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
         let personal = login(s, "personal");
         s.action(&action)?;
         assert!(personal.cancelled.load(Ordering::SeqCst));
-        assert!(s.hub_controls["personal"].login.is_none());
+        assert!(s.hub_control("personal").unwrap().login.is_none());
         assert!(!work.cancelled.load(Ordering::SeqCst));
         assert_eq!(s.active_settings_hub.as_deref(), Some("work"));
         assert_eq!(s.raw_config()?["hubs"]["personal"]["user"], "bob");
@@ -288,7 +286,7 @@ fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
         assert!(from.cancelled.load(Ordering::SeqCst) && to.cancelled.load(Ordering::SeqCst));
         assert!(s.active_settings_hub.is_none());
         assert!(Arc::ptr_eq(
-            s.hub_controls["work"].login.as_ref().unwrap(),
+            s.hub_control("work").unwrap().login.as_ref().unwrap(),
             &work
         ));
         assert!(!work.cancelled.load(Ordering::SeqCst));
@@ -974,11 +972,242 @@ fn closed_settings_poll_gate_preserves_state_changes() -> Result<(), String> {
 }
 
 #[test]
+fn committed_action_settles_when_snapshot_storage_is_unavailable() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let mailbox = Arc::new(UiMailbox::default());
+    f.service.set_ui(mailbox.clone());
+    assert!(mailbox.next().is_some());
+    // Break an Activity read without preventing the configuration commit.
+    f.service.state.db.execute(
+        "ALTER TABLE local_signals RENAME TO unavailable_signals",
+        &[],
+    )?;
+    assert!(f.service.snapshot().is_err());
+    let action = json!({"op":"setup_set_default_hub","hub":"work","request_id":"default-1"});
+    assert_eq!(f.service.action(&action)?["committed"], true);
+    assert_eq!(f.service.raw_config()?["default_hub"], "work");
+    let frame: Value = serde_json::from_slice(
+        &mailbox
+            .pending
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or("Missing completion receipt")?
+            .1,
+    )
+    .map_err(|err| err.to_string())?;
+    assert_eq!(
+        frame,
+        json!({"op":"state","ok":true,"committed":true,"request_id":"default-1","source_op":"setup_set_default_hub"})
+    );
+    f.service.state.db.execute(
+        "ALTER TABLE unavailable_signals RENAME TO local_signals",
+        &[],
+    )?;
+    f.service.push_ui();
+    let next: Value = serde_json::from_slice(
+        &mailbox
+            .pending
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or("Missing recovered state")?
+            .1,
+    )
+    .map_err(|err| err.to_string())?;
+    assert_eq!(next["hub"], "work");
+    assert!(next.get("request_id").is_none());
+    Ok(())
+}
+
+#[test]
+fn reload_inherits_only_matching_authorities_and_retires_their_observations() -> Result<(), String>
+{
+    let mut f = Fixture::new()?;
+    let secondary = TestEngine(HubEngine::open(&f.root.join("secondary"))?);
+    let endpoint =
+        secondary.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let local = f.service.slot("local")?.clone();
+    f.service.mutate_config(|raw| {
+        raw["hubs"]["work"]["authMode"] = json!("token");
+        raw["hubs"]["work"]["token"] = json!("first-token");
+        Ok(())
+    })?;
+    f.service.reload_slots()?;
+    for (field, value, retained) in [
+        ("autoListen", json!(true), true),
+        ("token", json!("second-token"), false),
+        ("authMode", json!("none"), false),
+        ("user", json!("bob"), false),
+        ("url", json!(format!("http://{}", endpoint.address)), false),
+    ] {
+        let old = f.service.slot("work")?.clone();
+        old.directory()?;
+        let inventory = f.service.channel_inventory(&old);
+        f.service.poll()?;
+        assert!(f
+            .service
+            .hubs
+            .get("work")
+            .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)));
+        f.service.mutate_config(|raw| {
+            raw["hubs"]["work"][field] = value;
+            Ok(())
+        })?;
+        f.service.reload_slots()?;
+        let current = f.service.slot("work")?;
+        assert_eq!(
+            Arc::ptr_eq(&old.closed, &current.closed),
+            retained,
+            "{field}"
+        );
+        assert_eq!(old.closed.load(Ordering::Acquire), !retained, "{field}");
+        assert_eq!(
+            f.service
+                .hubs
+                .get("work")
+                .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)),
+            retained,
+            "{field}"
+        );
+        assert_eq!(
+            f.service
+                .hubs
+                .get("work")
+                .and_then(|hub| hub.channel_inventory.as_ref())
+                .is_some_and(|cached| Arc::ptr_eq(cached, &inventory)),
+            retained,
+            "{field}"
+        );
+        assert!(Arc::ptr_eq(&local.closed, &f.service.slot("local")?.closed));
+    }
+    Ok(())
+}
+
+#[test]
+fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let engine = TestEngine(HubEngine::open(&f.root.join("protected"))?);
+    let token_auth = |token: &str| HubAuth::new("token", Some(token.to_owned()), None, None);
+    let server = engine.start_server("127.0.0.1", 0, token_auth("first-token")?)?;
+    f.service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":format!("http://{}", server.address),"authMode":"token","token":"first-token"});
+        Ok(())
+    })?;
+    f.service.reload_slots()?;
+    if let Some(worker) = f
+        .service
+        .workers
+        .remove(&("work".into(), HubWorker::AutoHuman))
+    {
+        worker.join().unwrap();
+    }
+    f.service.listen(
+        "work",
+        &json!({"about":"Review"}),
+        &json!({"harness":"agent","session_id":"review"}),
+    )?;
+    let slot = f.service.slot("work")?;
+    let sender = HubClient::new("work".into(), slot.config.clone(), "bob", None);
+    sender.human_request("human_device_attach", &json!({"channel_id":"second:human","host_id":"second","host_name":"Laptop","binding_generation":1,"owner_token":"fixture"}))?;
+    let directory = slot.directory()?;
+    let bob = directory
+        .iter()
+        .find(|row| row["owner_user"] == "bob")
+        .ok_or("Missing sender")?;
+    let alice = super::super::registration::local_node(&f.service.state, slot, "human", "default")?
+        .ok_or("Missing receiving listener")?;
+    let signal = json!({"signal_id":"sample-signal","message":"Hello","from":{"principal_id":bob["principal_id"],"listener_id":bob["listener_id"],"harness":"human","user":"bob","host_name":"Laptop","about":bob["about"]}});
+    assert!(f.service.state.admit(
+        "work",
+        &alice,
+        &signal,
+        1,
+        "2026-01-01T00:00:00Z",
+        now_ms() + 60_000,
+        &Value::Null
+    )?);
+    let samples = f.service.hub_samples();
+    let replacement = crate::core::hub::PreparedHubServer::prepare(
+        server.address,
+        Arc::new(token_auth("second-token")?),
+        Some(&server),
+    )?;
+    drop(server);
+    let _replacement = replacement.start(&engine);
+    assert!(slot.rpc("human_channels_list", &json!({})).is_err());
+    assert_eq!(slot.connection_status(), "auth_required");
+    for (snapshot, status, auth_valid, human_state) in [
+        (
+            f.service.snapshot_from(&samples, false)?,
+            "connected",
+            true,
+            "current",
+        ),
+        (f.service.snapshot()?, "auth_required", false, "stale"),
+    ] {
+        let agent = snapshot["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["hub"] == "work" && row["session_id"] == "review")
+            .ok_or("Missing retained local agent")?;
+        for control in ["can_pin", "can_rename", "can_stop"] {
+            assert_eq!(agent[control], true, "{control}: {status}");
+        }
+        assert_eq!(agent["can_set_scope"], false);
+        let activity = &snapshot["activity"][0];
+        assert_eq!(activity["signal_id"], "sample-signal");
+        assert_eq!(activity["can_reply"], auth_valid);
+        assert_eq!(activity["for_me"], true);
+        assert!(activity["target_display_address"].is_string());
+        assert_eq!(activity["from_about"], "Human");
+        for hubs in [&snapshot["hubs"], &snapshot["settings"]["hubs"]] {
+            let work = hubs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|hub| hub["name"] == "work")
+                .unwrap();
+            assert_eq!(work["status"], status);
+            assert_eq!(work["capabilities"]["status"], status);
+            assert_eq!(work["capabilities"]["auth_valid"], auth_valid);
+            assert_eq!(work["human_state_status"], human_state);
+            assert_eq!(work["human_about"], "Human");
+            assert_eq!(work["can_login"], false);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn disabled_hub_preserves_active_settings_hub() -> Result<(), String> {
     let mut f = Fixture::new()?;
+    let retired = f.service.slot("work")?.clone();
+    f.service.channel_inventory(&retired);
+    f.service.poll()?;
+    let directory = ("work".to_owned(), HubWorker::Directory);
+    assert!(f
+        .service
+        .hubs
+        .get("work")
+        .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)));
     f.service.active_settings_hub = Some("work".into());
     f.service
         .action(&json!({"op":"setup_toggle_hub","hub":"work","enabled":false}))?;
+    assert!(retired.closed.load(Ordering::Acquire));
+    assert!(!f
+        .service
+        .hubs
+        .get("work")
+        .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)));
+    assert!(!f.service.workers.contains_key(&directory));
+    assert!(f
+        .service
+        .hubs
+        .get("work")
+        .and_then(|hub| hub.channel_inventory.as_ref())
+        .is_none());
     assert_eq!(f.service.active_settings_hub.as_deref(), Some("work"));
     f.service.reload_slots()?;
     assert_eq!(f.service.active_settings_hub.as_deref(), Some("work"));

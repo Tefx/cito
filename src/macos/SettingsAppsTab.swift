@@ -4,11 +4,15 @@ extension Companion {
     var resolvedSettingsApps: [AppSetupItem] {
         settings?.apps ?? harnesses.map { h in
             AppSetupItem(id: h.id, display_name: h.display_name, tier: h.tier,
-                configured: false, status: "not_configured", detail: "Click Set Up to connect", paths: [], surfaces: h.surfaces)
+                configured: nil, status: "checking", detail: "", paths: [], surfaces: h.surfaces)
         }
     }
 
     func buildAppsTab(in scroll: NSScrollView) {
+        if let root = settingsPanel?.contentView,
+           let disconnect: MenuControl = findView(in: root, id: "open_uninstall_confirm") {
+            disconnect.isEnabled = !isPending("setup_disconnect_all")
+        }
         let cardWidth = scroll.contentSize.width - 32
         let allowance = settingsScrollerAllowance(scroll)
         let appsView = NSView(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 368))
@@ -49,6 +53,7 @@ extension Companion {
                 card.addSubview(label)
             }
             let checking = app.status == "checking"
+            let canDisconnect = app.isConfigured || app.status == "repair_needed"
             let checkingTitle = "Checking…"
             let statusText: String
             let statusColor: NSColor
@@ -86,13 +91,16 @@ extension Companion {
             let disconnecting = isPending("setup_remove_app", target: app.id)
             btn.isEnabled = !checking && !applying && !disconnecting
             if applying { btn.setPending(pendingTitle) }
-            else if !checking { btn.showFeedback(checkedTitle, key: .init(.appCheck, app.id)) }
+            else if app.hasCleanInspection { btn.showFeedback(checkedTitle, key: .init(.appCheck, app.id)) }
             btn.pressed = { [weak self] in
-                self?.emit(["op":"setup_apply","harness":app.id], appCheck: app.isConfigured)
+                guard let self, !self.isPending("setup_apply", target: app.id),
+                      !self.isPending("setup_remove_app", target: app.id) else { return }
+                self.feedback.expire(.init(.appCheck, app.id))
+                self.emit(["op":"setup_apply","harness":app.id], appCheck: app.hasCleanInspection)
             }
             card.addSubview(btn)
             var trailing: [NSView] = [btn]
-            if app.isConfigured {
+            if canDisconnect {
                 let remove = MenuControl("Disconnect",frame:NSRect(x:0,y:0,width:0,height:24))
                 remove.identifier = NSUserInterfaceItemIdentifier("remove_app:\(app.id)"); remove.style = .destructiveHover
                 remove.isEnabled = !applying && !disconnecting
@@ -114,7 +122,7 @@ extension Companion {
     }
 
     func presentUninstallAlert() {
-        guard let window = settingsPanel, activeUninstallAlert == nil else { return }
+        guard let window = settingsPanel, activeUninstallAlert == nil, !isPending("setup_disconnect_all") else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Disconnect Agent Apps?"
@@ -173,8 +181,9 @@ extension Companion {
     func finishUninstallAlert(_ alert: NSAlert, confirmed: Bool) {
         guard activeUninstallAlert === alert else { return }
         activeUninstallAlert = nil
-        if confirmed {
+        if confirmed && !isPending("setup_disconnect_all") {
             emit(["op": "setup_disconnect_all", "purge_data": alert.suppressionButton?.state == .on])
+            rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
         }
     }
 

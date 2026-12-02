@@ -1,3 +1,4 @@
+use super::http_boundary::{legacy_hub_error, ErrorCode, OIDC_ROLE_DENIAL};
 use super::hub::HubEngine;
 use super::identity::{principal, string};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -635,9 +636,7 @@ fn exchange<'a>(
         stream.write_all(body)?;
     }
     stream.flush()?;
-    let response = read_response(stream)?;
-    deadline.check()?;
-    Ok(response)
+    read_response(stream)
 }
 
 pub(super) fn http_request<'a>(
@@ -648,7 +647,148 @@ pub(super) fn http_request<'a>(
     deadline: HttpDeadline<'a>,
     tls: &Arc<rustls::ClientConfig>,
 ) -> io::Result<HttpResponse<impl Read + 'a>> {
-    exchange(url, method, headers, body, deadline, tls, None)
+    let response = exchange(url, method, headers, body, deadline, tls, None)?;
+    deadline.check()?;
+    Ok(response)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HubAuthState {
+    Valid,
+    MissingToken,
+    OidcSignInRequired,
+    OidcRoleForbidden,
+    Rejected,
+}
+
+#[derive(Clone, Copy)]
+enum RpcStatus {
+    Idle,
+    Connected,
+    Disconnected,
+}
+
+impl RpcStatus {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Connected => "connected",
+            Self::Disconnected => "disconnected",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct HubCapabilities {
+    auth: HubAuthState,
+    rpc_status: RpcStatus,
+    sse_live: bool,
+    pub(super) observation_current: bool,
+}
+
+impl HubCapabilities {
+    pub(super) fn auth_valid(self) -> bool {
+        self.auth == HubAuthState::Valid
+    }
+
+    pub(super) fn role_denied(self) -> bool {
+        self.auth == HubAuthState::OidcRoleForbidden
+    }
+
+    pub(super) fn status(self) -> &'static str {
+        match self.auth {
+            HubAuthState::MissingToken
+            | HubAuthState::OidcSignInRequired
+            | HubAuthState::OidcRoleForbidden
+            | HubAuthState::Rejected => "auth_required",
+            HubAuthState::Valid if self.sse_live => "connected",
+            HubAuthState::Valid => match self.rpc_status {
+                RpcStatus::Idle => "connecting",
+                status @ (RpcStatus::Connected | RpcStatus::Disconnected) => status.wire(),
+            },
+        }
+    }
+
+    pub(super) fn into_json(self) -> Value {
+        json!({
+            "status": self.status(),
+            "auth_valid": self.auth_valid(),
+            "role_denied": self.role_denied(),
+            "rpc_status": self.rpc_status.wire(),
+            "sse_live": self.sse_live,
+            "observation_current": self.observation_current,
+        })
+    }
+}
+
+struct RpcError {
+    message: String,
+    snapshot: Option<Value>,
+}
+
+impl From<String> for RpcError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            snapshot: None,
+        }
+    }
+}
+
+impl RpcError {
+    fn from_legacy(message: String) -> Self {
+        let (_, snapshot) = legacy_hub_error(&message);
+        Self { message, snapshot }
+    }
+}
+
+fn oidc_role_denied(status: u16, error: &Value) -> bool {
+    status == 403
+        && error["code"].as_str().and_then(ErrorCode::from_wire) == Some(ErrorCode::Forbidden)
+        && error["message"].as_str().is_some_and(|message| {
+            message.strip_prefix("FORBIDDEN: ").unwrap_or(message) == OIDC_ROLE_DENIAL
+        })
+}
+
+#[derive(Clone)]
+pub(super) struct CredentialRejection {
+    pub(super) hash: String,
+    role_denied: bool,
+}
+
+enum RequestRejection {
+    Anonymous,
+    Token(CredentialRejection),
+}
+
+struct ActiveCredential {
+    bearer: Option<String>,
+    expires_at: u64,
+    rejection: Option<RequestRejection>,
+}
+
+impl ActiveCredential {
+    fn rejected_token(&self) -> Option<&CredentialRejection> {
+        match &self.rejection {
+            Some(RequestRejection::Token(token)) => Some(token),
+            _ => None,
+        }
+    }
+
+    fn reject_token(&mut self, bearer: &str, role_denied: bool) -> bool {
+        let hash = super::identity::hash(bearer);
+        if self
+            .rejected_token()
+            .is_some_and(|r| r.hash == hash && (r.role_denied || !role_denied))
+        {
+            return false;
+        }
+        self.rejection = Some(RequestRejection::Token(CredentialRejection {
+            hash,
+            role_denied,
+        }));
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -656,10 +796,6 @@ pub struct HubClient {
     pub name: String,
     pub config: Value,
     pub identity: Value,
-    pub bearer: Option<String>,
-    pub expires_at: u64,
-    pub auth_retry_at: u64,
-    pub rejected_bearer: Arc<Mutex<Option<String>>>,
     directory_cache: Arc<Mutex<Vec<Value>>>,
     directory_revision: Arc<AtomicU64>,
     // Serialize network writers without holding the cache lock used by UI projections.
@@ -667,14 +803,14 @@ pub struct HubClient {
     server_clock: Arc<Mutex<Option<(u64, Instant)>>>,
     pub local: Option<Arc<HubEngine>>,
     // RPC reachability is independent of the optional event-stream hint.
-    pub status: Arc<Mutex<String>>,
+    rpc_status: Arc<Mutex<RpcStatus>>,
     stream_live: Arc<AtomicBool>,
     event_revision: Arc<AtomicU64>,
     event_wait: Arc<(Mutex<()>, std::sync::Condvar)>,
     local_event_wake: Arc<Mutex<Option<Arc<crate::support::WakePipe>>>>,
     directory_observed_at: Arc<Mutex<Option<Instant>>>,
     human_observed_at: Arc<Mutex<Option<Instant>>>,
-    event_credentials: Arc<Mutex<Option<String>>>,
+    credentials: Arc<Mutex<ActiveCredential>>,
     pub closed: Arc<AtomicBool>,
     pub(super) commit_gate: Arc<Mutex<()>>,
     tls: Arc<rustls::ClientConfig>,
@@ -685,26 +821,26 @@ impl HubClient {
             .as_str()
             .filter(|token| config["authMode"] != "none" && super::config::valid_hub_token(token))
             .map(str::to_owned);
-        let status = if local.is_some() {
-            "connected"
+        let rpc_status = if local.is_some() {
+            RpcStatus::Connected
         } else {
-            "connecting"
+            RpcStatus::Idle
         };
         Self {
             name,
             config,
             identity: principal(user),
-            event_credentials: Arc::new(Mutex::new(bearer.clone())),
-            bearer,
-            expires_at: u64::MAX,
-            auth_retry_at: 0,
-            rejected_bearer: Arc::new(Mutex::new(None)),
+            credentials: Arc::new(Mutex::new(ActiveCredential {
+                bearer,
+                expires_at: u64::MAX,
+                rejection: None,
+            })),
             directory_cache: Arc::new(Mutex::new(Vec::new())),
             directory_revision: Arc::new(AtomicU64::new(0)),
             directory_updates: Arc::new(Mutex::new(())),
             server_clock: Arc::new(Mutex::new(None)),
             local,
-            status: Arc::new(Mutex::new(status.into())),
+            rpc_status: Arc::new(Mutex::new(rpc_status)),
             stream_live: Arc::new(AtomicBool::new(false)),
             event_revision: Arc::new(AtomicU64::new(1)),
             event_wait: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
@@ -717,17 +853,26 @@ impl HubClient {
         }
     }
     pub fn rpc(&self, op: &str, params: &Value) -> Result<Value, String> {
+        self.rpc_inner(op, params).map_err(|error| error.message)
+    }
+
+    fn rpc_inner(&self, op: &str, params: &Value) -> Result<Value, RpcError> {
         if self.closed.load(Ordering::SeqCst) {
-            return Err("HUB_UNAVAILABLE: Hub disconnected".into());
+            return Err("HUB_UNAVAILABLE: Hub disconnected".to_owned().into());
         }
         if let Some(local) = &self.local {
-            return local.rpc(op, params, Some(&self.identity));
+            return local
+                .rpc(op, params, Some(&self.identity))
+                .map_err(RpcError::from_legacy);
         }
-        let bearer = self
-            .event_credentials
-            .lock()
-            .map_err(|_| "STATE_ERROR: Credentials lock poisoned")?
-            .clone();
+        let bearer = {
+            let credential = self
+                .credentials
+                .lock()
+                .map_err(|_| "STATE_ERROR: Credentials lock poisoned".to_owned())?;
+            self.admit_credentials(&credential)?;
+            credential.bearer.clone()
+        };
         let auth = authorization(bearer.as_deref()).map_err(|e| format!("INVALID_INPUT: {e}"))?;
         let url = url::Url::parse(&format!(
             "{}/v1/rpc",
@@ -759,6 +904,10 @@ impl HubClient {
         )
         .map_err(|e| self.disconnected(e))?;
         let status = response.status;
+        if status == 401 {
+            self.reject_request(bearer.as_deref(), false);
+        }
+        deadline.check().map_err(|e| self.disconnected(e))?;
         let bytes = if status == 202 && url.scheme() == "http" {
             Vec::new()
         } else {
@@ -773,8 +922,8 @@ impl HubClient {
         super::daemon::shutdown_requested() || self.closed.load(Ordering::SeqCst)
     }
     fn disconnected(&self, error: impl std::fmt::Display) -> String {
-        if let Ok(mut status) = self.status.lock() {
-            *status = "disconnected".into();
+        if let Ok(mut status) = self.rpc_status.lock() {
+            *status = RpcStatus::Disconnected;
         }
         format!("HUB_UNAVAILABLE: {error}")
     }
@@ -783,92 +932,169 @@ impl HubClient {
         status: u16,
         bytes: &[u8],
         bearer: &Option<String>,
-    ) -> Result<Value, String> {
-        if status == 401 {
-            self.reject_token(bearer);
+    ) -> Result<Value, RpcError> {
+        let response = serde_json::from_slice::<Value>(bytes);
+        let code = response
+            .as_ref()
+            .ok()
+            .and_then(|value| value["error"]["code"].as_str())
+            .and_then(ErrorCode::from_wire);
+        let role_denial = self.config["authMode"] == "oidc"
+            && response
+                .as_ref()
+                .is_ok_and(|value| oidc_role_denied(status, &value["error"]));
+        if role_denial {
+            self.reject_request(bearer.as_deref(), true);
         }
-        if let Ok(mut state) = self.status.lock() {
-            *state = "connected".into();
+        if let Ok(mut state) = self.rpc_status.lock() {
+            if status >= 500 || code == Some(ErrorCode::AuthUnavailable) || response.is_err() {
+                *state = RpcStatus::Disconnected;
+            } else if status != 401 && !role_denial {
+                *state = RpcStatus::Connected;
+            }
         }
-        let response: Value = match serde_json::from_slice(bytes) {
+        let response = match response {
             Ok(value) => value,
             Err(_) if status != 200 => Value::Null,
-            Err(_) => return Err("HUB_UNAVAILABLE: Invalid Hub response JSON".into()),
+            Err(_) => {
+                return Err("HUB_UNAVAILABLE: Invalid Hub response JSON"
+                    .to_owned()
+                    .into())
+            }
         };
-        if status != 200 || response["ok"] == false || !response["error"].is_null() {
+        let error = &response["error"];
+        if status != 200 || response["ok"] == false || !error.is_null() {
             let fallback = match status {
-                401 => "UNAUTHORIZED",
-                403 => "FORBIDDEN",
-                200 | 500..=599 => "HUB_UNAVAILABLE",
-                _ => "INVALID_INPUT",
+                401 => ErrorCode::Unauthorized,
+                403 => ErrorCode::Forbidden,
+                200 | 500..=599 => ErrorCode::HubUnavailable,
+                _ => ErrorCode::InvalidInput,
             };
-            return Err(hub_error(
-                response["error"]["code"].as_str().unwrap_or(fallback),
-                response["error"]["message"]
+            let message = hub_error(
+                error["code"].as_str().unwrap_or(fallback.wire()),
+                error["message"]
                     .as_str()
                     .or_else(|| response["message"].as_str())
                     .unwrap_or("Hub rejected request"),
-            ));
+            );
+            if code == Some(ErrorCode::ControlRevisionConflict) && error["snapshot"].is_object() {
+                return Err(RpcError {
+                    message,
+                    snapshot: Some(error["snapshot"].clone()),
+                });
+            }
+            return Err(RpcError::from_legacy(message));
         }
         if response["ok"] != true {
-            return Err("HUB_UNAVAILABLE: Invalid Hub RPC envelope".into());
+            return Err("HUB_UNAVAILABLE: Invalid Hub RPC envelope"
+                .to_owned()
+                .into());
         }
         let result = response
             .get("result")
             .cloned()
-            .ok_or("HUB_UNAVAILABLE: Missing Hub RPC result")?;
+            .ok_or_else(|| "HUB_UNAVAILABLE: Missing Hub RPC result".to_owned())?;
         self.accept_static_token(bearer);
         Ok(result)
     }
-    fn reject_token(&self, bearer: &Option<String>) {
+    fn reject_request(&self, bearer: Option<&str>, role_denied: bool) {
         // An old in-flight request must not reject a newly verified credential.
-        let current = self.event_credentials.lock();
-        if current.as_ref().is_ok_and(|token| **token == *bearer) {
-            if let Ok(mut rejected) = self.rejected_bearer.lock() {
-                *rejected = Some(super::identity::hash(bearer.as_deref().unwrap_or("")));
+        let changed = self.credentials.lock().is_ok_and(|mut credential| {
+            if credential.bearer.as_deref() != bearer {
+                return false;
             }
+            match bearer {
+                Some(token) => credential.reject_token(token, role_denied),
+                None if matches!(credential.rejection, Some(RequestRejection::Anonymous)) => false,
+                None => {
+                    credential.rejection = Some(RequestRejection::Anonymous);
+                    true
+                }
+            }
+        });
+        if changed {
+            self.mutation();
         }
     }
     fn accept_static_token(&self, bearer: &Option<String>) {
         if self.config["authMode"] == "oidc" {
             return;
         }
-        let cleared = self.event_credentials.lock().is_ok_and(|token| {
-            *token == *bearer
-                && self
-                    .rejected_bearer
-                    .lock()
-                    .is_ok_and(|mut rejected| rejected.take().is_some())
+        let cleared = self.credentials.lock().is_ok_and(|mut credential| {
+            credential.bearer == *bearer && credential.rejection.take().is_some()
         });
         if cleared {
             self.mutation();
         }
     }
+    pub fn has_bearer(&self) -> bool {
+        self.credentials
+            .lock()
+            .is_ok_and(|credential| credential.bearer.is_some())
+    }
+    pub fn expires_at(&self) -> u64 {
+        self.credentials
+            .lock()
+            .map(|credential| credential.expires_at)
+            .unwrap_or(0)
+    }
+    pub(super) fn rejection(&self) -> Option<CredentialRejection> {
+        self.credentials
+            .lock()
+            .ok()
+            .and_then(|credential| credential.rejected_token().cloned())
+    }
+    #[cfg(test)]
+    pub(crate) fn bearer(&self) -> Option<String> {
+        self.credentials
+            .lock()
+            .ok()
+            .and_then(|credential| credential.bearer.clone())
+    }
+    pub fn set_credentials(&self, bearer: Option<String>, expires_at: u64) {
+        if let Ok(mut credential) = self.credentials.lock() {
+            if credential.bearer != bearer {
+                credential.rejection = None;
+            }
+            credential.bearer = bearer;
+            credential.expires_at = expires_at;
+        }
+    }
+    pub(super) fn clear_credentials(
+        &self,
+        rejection: Option<CredentialRejection>,
+    ) -> Result<(), String> {
+        let mut credential = self
+            .credentials
+            .lock()
+            .map_err(|_| "STATE_ERROR: Credentials lock poisoned")?;
+        credential.bearer = None;
+        credential.expires_at = 0;
+        credential.rejection = rejection.map(RequestRejection::Token);
+        Ok(())
+    }
     /// Preserve the authority-owned observations and running stream on renewal.
     pub fn inherit_authority(&mut self, old: &Self) {
+        let staged = self
+            .credentials
+            .lock()
+            .map(|credential| (credential.bearer.clone(), credential.expires_at))
+            .unwrap_or((None, 0));
         self.directory_cache = old.directory_cache.clone();
         self.directory_revision = old.directory_revision.clone();
         self.directory_updates = old.directory_updates.clone();
         self.server_clock = old.server_clock.clone();
-        self.status = old.status.clone();
+        self.rpc_status = old.rpc_status.clone();
         self.stream_live = old.stream_live.clone();
         self.event_revision = old.event_revision.clone();
         self.event_wait = old.event_wait.clone();
         self.local_event_wake = old.local_event_wake.clone();
-        self.rejected_bearer = old.rejected_bearer.clone();
         self.directory_observed_at = old.directory_observed_at.clone();
         self.human_observed_at = old.human_observed_at.clone();
         self.closed = old.closed.clone();
         self.commit_gate = old.commit_gate.clone();
-        self.event_credentials = old.event_credentials.clone();
-        if let Ok(mut token) = self.event_credentials.lock() {
-            *token = self.bearer.clone();
-            // Verification of the replacement supersedes any old-token rejection
-            // that raced recovery. reject_token uses this same lock.
-            if let Ok(mut rejected) = self.rejected_bearer.lock() {
-                *rejected = None;
-            }
-        }
+        self.credentials = old.credentials.clone();
+        self.set_credentials(staged.0, staged.1);
         let _guard = self.event_wait.0.lock().unwrap_or_else(|e| e.into_inner());
         self.event_wait.1.notify_all();
     }
@@ -889,40 +1115,85 @@ impl HubClient {
                     .lock()
                     .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < Duration::from_secs(60))))
     }
-    fn auth_valid(&self) -> bool {
-        (self.config["authMode"] != "oidc"
-            || (self.bearer.is_some() && self.expires_at > crate::plugins::now_ms() / 1000))
-            && self
-                .rejected_bearer
+    pub(super) fn can_schedule_rpc(&self) -> bool {
+        self.local.is_some()
+            || self
+                .credentials
                 .lock()
-                .is_ok_and(|rejected| rejected.is_none())
+                .is_ok_and(|c| self.admit_credentials(&c).is_ok())
+    }
+
+    fn admit_credentials(&self, credential: &ActiveCredential) -> Result<(), String> {
+        match self.credential_state(credential) {
+            HubAuthState::MissingToken => {
+                Err("UNAUTHORIZED: Check the Hub access token in Settings → Hubs & Network".into())
+            }
+            HubAuthState::OidcRoleForbidden => Err(format!("FORBIDDEN: {OIDC_ROLE_DENIAL}")),
+            HubAuthState::OidcSignInRequired => {
+                Err("UNAUTHORIZED: Sign in to this Hub in Cito".into())
+            }
+            HubAuthState::Rejected if self.config["authMode"] == "oidc" => {
+                Err("UNAUTHORIZED: Sign in to this Hub in Cito".into())
+            }
+            // A present static token can recover through validated server success.
+            HubAuthState::Valid | HubAuthState::Rejected => Ok(()),
+        }
+    }
+    fn credential_state(&self, credential: &ActiveCredential) -> HubAuthState {
+        if credential.rejected_token().is_some_and(|r| r.role_denied) {
+            HubAuthState::OidcRoleForbidden
+        } else if self.config["authMode"] == "token" && credential.bearer.is_none() {
+            HubAuthState::MissingToken
+        } else if self.config["authMode"] == "oidc"
+            && (credential.bearer.is_none()
+                || credential.expires_at <= crate::plugins::now_ms() / 1000)
+        {
+            HubAuthState::OidcSignInRequired
+        } else if credential.rejection.is_none() {
+            HubAuthState::Valid
+        } else {
+            HubAuthState::Rejected
+        }
+    }
+    fn auth_state(&self) -> HubAuthState {
+        if self.local.is_some() {
+            return HubAuthState::Valid;
+        }
+        self.credentials
+            .lock()
+            .map(|credential| self.credential_state(&credential))
+            .unwrap_or(HubAuthState::Rejected)
+    }
+    pub(super) fn auth_valid(&self) -> bool {
+        self.auth_state() == HubAuthState::Valid
     }
     pub fn capabilities(&self) -> Value {
+        self.capability_state().into_json()
+    }
+    pub(super) fn capability_state(&self) -> HubCapabilities {
         self.capabilities_at(Instant::now())
     }
-    fn capabilities_at(&self, now: Instant) -> Value {
-        let authenticated = self.auth_valid();
-        let rpc = self
-            .status
+    pub(super) fn carry_rpc_observation(&mut self, old: &Self) {
+        // Copy rather than share: a cancelled old request cannot change the new slot.
+        self.rpc_status = Arc::new(Mutex::new(old.rpc_observation()));
+    }
+    fn rpc_observation(&self) -> RpcStatus {
+        self.rpc_status
             .lock()
-            .map(|status| status.clone())
-            .unwrap_or_else(|_| "disconnected".into());
-        let stream = self.stream_live.load(Ordering::SeqCst);
-        let current = authenticated && self.observation_recent(now);
-        let status = if !authenticated {
-            "auth_required"
-        } else if self.local.is_some() || rpc == "connected" || stream {
-            "connected"
-        } else {
-            &rpc
-        };
-        json!({"status":status,"auth_valid":authenticated,"rpc_status":rpc,"sse_live":stream,"observation_current":current})
+            .map(|status| *status)
+            .unwrap_or(RpcStatus::Disconnected)
+    }
+    fn capabilities_at(&self, now: Instant) -> HubCapabilities {
+        let auth = self.auth_state();
+        HubCapabilities {
+            auth,
+            rpc_status: self.rpc_observation(),
+            sse_live: self.stream_live.load(Ordering::SeqCst),
+            observation_current: auth == HubAuthState::Valid && self.observation_recent(now),
+        }
     }
     pub fn connection_status(&self) -> String {
-        self.capabilities()["status"]
-            .as_str()
-            .unwrap_or("disconnected")
-            .into()
+        self.capability_state().status().into()
     }
     pub fn cached_directory(&self) -> Vec<Value> {
         self.directory_cache
@@ -1009,7 +1280,7 @@ impl HubClient {
         bearer: Option<&str>,
         tls: &Arc<rustls::ClientConfig>,
         cancelled: &'a dyn Fn() -> bool,
-    ) -> io::Result<(u16, impl Read + 'a)> {
+    ) -> io::Result<HttpResponse<Box<dyn HttpIo + 'a>>> {
         let auth = authorization(bearer)?;
         let mut headers = vec![
             ("Accept", "text/event-stream"),
@@ -1032,14 +1303,17 @@ impl HubClient {
             tls,
             Some(&self.event_wait.0),
         )?;
-        if response.status == 200 && !response.event_stream {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Invalid event stream media type",
-            ));
+        if response.status == 200 {
+            deadline.check()?;
+            if !response.event_stream {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid event stream media type",
+                ));
+            }
+            response.body.reader.get_mut().start_streaming();
         }
-        response.body.reader.get_mut().start_streaming();
-        Ok((response.status, response.body))
+        Ok(response)
     }
     pub fn start_events(&self) -> Option<thread::JoinHandle<()>> {
         self.start_events_with(Duration::from_secs(90), self.tls.clone())
@@ -1098,9 +1372,6 @@ impl HubClient {
                 client.stream_live.store(false, Ordering::SeqCst);
             }));
         }
-        if let Ok(mut token) = self.event_credentials.lock() {
-            *token = self.bearer.clone();
-        }
         let url = url::Url::parse(&format!(
             "{}/v1/events",
             string(&self.config, "url").trim_end_matches('/')
@@ -1112,17 +1383,58 @@ impl HubClient {
             let mut reconnect = false;
             let cancelled = || client.request_cancelled();
             while !client.request_cancelled() {
-                let bearer = client
-                    .event_credentials
-                    .lock()
-                    .ok()
-                    .and_then(|token| token.clone());
+                let bearer = {
+                    let guard = client
+                        .event_wait
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let _guard = client
+                        .event_wait
+                        .1
+                        .wait_while(guard, |_| {
+                            !cancelled()
+                                && client.credentials.lock().is_ok_and(|credential| {
+                                    client.admit_credentials(&credential).is_err()
+                                })
+                        })
+                        .unwrap_or_else(|e| e.into_inner());
+                    if cancelled() {
+                        break;
+                    }
+                    let Ok(credential) = client.credentials.lock() else {
+                        break;
+                    };
+                    if client.admit_credentials(&credential).is_err() {
+                        continue;
+                    }
+                    credential.bearer.clone()
+                };
                 let response = client.open_events(&url, bearer.as_deref(), &tls, &cancelled);
-                let status = response.as_ref().ok().map(|(status, _)| *status);
-                if let Some(body) = response
-                    .ok()
-                    .and_then(|(status, body)| (status == 200).then_some(body))
-                {
+                let status = response.as_ref().ok().map(|response| response.status);
+                if status == Some(401) {
+                    client.reject_request(bearer.as_deref(), false);
+                }
+                let body = match response {
+                    Ok(response) if response.status == 200 => Some(response.body),
+                    Ok(response)
+                        if response.status == 403 && client.config["authMode"] == "oidc" =>
+                    {
+                        if response
+                            .read_body(64 * 1024)
+                            .ok()
+                            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+                            .is_some_and(|value| oidc_role_denied(403, &value["error"]))
+                        {
+                            client.reject_request(bearer.as_deref(), true);
+                            reconnect = true;
+                            continue;
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(body) = body {
                     client.stream_live.store(true, Ordering::SeqCst);
                     client.accept_static_token(&bearer);
                     if reconnect {
@@ -1170,9 +1482,6 @@ impl HubClient {
                 }
                 client.stream_live.store(false, Ordering::SeqCst);
                 reconnect = true;
-                if bearer.is_some() && status == Some(401) {
-                    client.reject_token(&bearer);
-                }
                 if matches!(status, Some(401 | 409)) {
                     let guard = client
                         .event_wait
@@ -1184,16 +1493,10 @@ impl HubClient {
                         .1
                         .wait_while(guard, |_| {
                             !client.closed.load(Ordering::SeqCst)
-                                && client
-                                    .event_credentials
-                                    .lock()
-                                    .is_ok_and(|token| *token == bearer)
-                                && (status != Some(401)
-                                    || bearer.is_none()
-                                    || client
-                                        .rejected_bearer
-                                        .lock()
-                                        .is_ok_and(|rejected| rejected.is_some()))
+                                && client.credentials.lock().is_ok_and(|credential| {
+                                    credential.bearer == bearer
+                                        && (status != Some(401) || credential.rejection.is_some())
+                                })
                         })
                         .unwrap_or_else(|e| e.into_inner());
                     continue;
@@ -1217,16 +1520,13 @@ impl HubClient {
             .directory_updates
             .lock()
             .map_err(|_| "STATE_ERROR: Directory update lock poisoned")?;
-        let result = match self.rpc(op, params) {
+        let result = match self.rpc_inner(op, params) {
             Ok(value) => value,
             Err(error) => {
-                if let Some(state) = error
-                    .strip_prefix("CONTROL_REVISION_CONFLICT: ")
-                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                {
+                if let Some(state) = error.snapshot {
                     self.cache_human(&state);
                 }
-                return Err(error);
+                return Err(error.message);
             }
         };
         if !result["record"].is_object() || !result["record"]["listener_id"].is_string() {

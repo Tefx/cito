@@ -71,11 +71,6 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                     assert_eq!(s.menu(&format!("session_card:{id}"))["height"], 70);
                     assert_eq!(s.menu(&format!("session_actions_divider:{id}"))["y"], 27);
                     let pin = s.menu(&format!("pin:{id}"));
-                    if !hub_auto && mode == "manual" {
-                        assert!(pin.is_null());
-                        control(&f, p, &format!("more:{id}"));
-                        continue;
-                    }
                     assert_eq!(pin["text"], if mode == "auto" { "Pin" } else { "Pinned" });
                     assert_eq!(pin["height"], 16);
                     assert_eq!(
@@ -273,11 +268,288 @@ fn hub_drawer_renders_the_presented_error_as_visible_text() {
     );
 }
 #[test]
+fn menu_banner_follows_visible_drawer_copy_not_the_selected_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["hubs"][1]["status"] = json!("disconnected");
+    send_companion(&f, p, frame.clone());
+    let guidance = "Check the Hub access settings in Settings → Hubs & Network.";
+    for (error, expected) in [(None, "Offline"), (Some("bearer token required"), guidance)] {
+        frame["hubs"][1]["error"] = json!(error);
+        send_companion(&f, p, frame.clone());
+        send_companion(
+            &f,
+            p,
+            json!({"op":"error","source_op":"set_auto_listen","error":error.unwrap_or(expected)}),
+        );
+        let s = inspect(&f, p);
+        let drawer = s.menu("drawer:work");
+        assert_eq!(drawer["hidden"], false);
+        assert!(nodes(&drawer["children"])
+            .iter()
+            .any(|n| n["text"] == format!("work · {expected}")));
+        assert!(s.menu("menu_error_row").is_null());
+    }
+    control(&f, p, "hub:work");
+    control(&f, p, "hub:work");
+    send_companion(
+        &f,
+        p,
+        json!({"op":"error","source_op":"set_auto_listen","error":"bearer token required"}),
+    );
+    let closed = inspect(&f, p);
+    assert_eq!(closed.menu("drawer:work")["hidden"], true);
+    assert!(nodes(&closed.menu("menu_error_row")["children"])
+        .iter()
+        .any(|n| n["text"] == guidance));
+    control(&f, p, "hub:work");
+    assert!(inspect(&f, p).menu("menu_error_row").is_null());
+}
+
+#[test]
+fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["hubs"][1]["status"] = json!("auth_required");
+    frame["hubs"][1]["auth_mode"] = json!("oidc");
+    frame["hubs"][1]["can_login"] = json!(true);
+    send_companion(&f, p, frame.clone());
+    control(&f, p, "hub:work");
+    control(&f, p, "login:work");
+    let receipt = settlement::rejected_work_sign_in(&f, p);
+    let error = receipt["error"].as_str().unwrap();
+
+    frame["hubs"][0]["error"] = json!(error);
+    send_companion(&f, p, frame.clone());
+    f.send(p, receipt.clone());
+    let drawer_has_error = |view: &Value, hub: &str| {
+        view.menu(&format!("drawer:{hub}"))["hidden"] == false
+            && view.menu(&format!("hub_error:{hub}"))["text"] == format!("{hub} · {error}")
+    };
+    let banner_has_error = |view: &Value| {
+        nodes(&view.menu("menu_error_row")["children"])
+            .iter()
+            .any(|node| node["text"] == error && node["hidden"] != true)
+    };
+    let foreign = inspect(&f, p);
+    assert!(drawer_has_error(&foreign, "personal"));
+    assert!(!drawer_has_error(&foreign, "work"));
+    assert_eq!(foreign["pending_controls"], json!([]));
+    assert!(banner_has_error(&foreign));
+
+    frame["hubs"][1]["error"] = json!(error);
+    send_companion(&f, p, frame);
+    let own = inspect(&f, p);
+    assert!(drawer_has_error(&own, "personal"));
+    assert!(drawer_has_error(&own, "work"));
+    assert!(own.menu("menu_error_row").is_null());
+
+    control(&f, p, "hub:work");
+    let closed = inspect(&f, p);
+    assert_eq!(closed.menu("drawer:work")["hidden"], true);
+    assert!(drawer_has_error(&closed, "personal"));
+    assert!(banner_has_error(&closed));
+}
+
+#[test]
+fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let hub_port = port();
+    remote.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            remote.state.to_str().unwrap(),
+            "--auth",
+            "token",
+            "--token",
+            "fixture-token",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{hub_port}"),"authMode":"none"}}}),
+    );
+    let mut cycle = ClosedLoop::new(&f);
+    cycle.until(|s| s.menu("hub:work").is_object());
+    cycle.control("hub:work");
+    let denied = cycle.until(|s| s.menu("header_subtitle")["text"] == "Sign-in required");
+    let drawer = denied.menu("drawer:work");
+    assert_eq!(drawer["hidden"], false);
+    assert!(
+        nodes(&drawer["children"]).iter().any(|node| {
+            node["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("Sign-in required"))
+        }),
+        "{drawer}"
+    );
+    assert!(denied.menu("login:work").is_null());
+    assert_eq!(denied.menu("open_hub_settings:work")["enabled"], true);
+    assert_eq!(
+        denied["button_tooltip"],
+        "Cito · Hub connection needs attention"
+    );
+    assert_eq!(
+        denied["button_accessibility_label"],
+        denied["button_tooltip"]
+    );
+}
+
+#[test]
+fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_change() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&remote, false);
+    let hub_port = port();
+    let start_hub = |auth: &[&str]| {
+        let port = hub_port.to_string();
+        let mut args = vec![
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port,
+            "--data-dir",
+            remote.state.to_str().unwrap(),
+        ];
+        args.extend_from_slice(auth);
+        let child = remote.spawn(NATIVE, &args, &[]);
+        wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+        child
+    };
+    let hub = start_hub(&[
+        "--auth",
+        "oidc",
+        "--issuer",
+        &issuer,
+        "--client-id",
+        "client",
+    ]);
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{hub_port}"),"authMode":"oidc",
+                "issuer":issuer,"clientId":"client","redirectPort":0,"autoListen":false}}}),
+    );
+    let meta = f.provider("delivered_unconfirmed");
+    let opener = f.dir.join("browser");
+    script(&opener, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0],'code':p['nonce'][0]}),timeout=5).read()\n");
+    let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
+    cycle.until(|s| s.menu("hub:work").is_object());
+    cycle.control("hub:work");
+    cycle.until(|s| {
+        s.menu("login:work")["text"] == "Sign In…"
+            && s.menu("header_subtitle")["text"] == "Sign-in required"
+    });
+    cycle.control("login:work");
+    wait(|| {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["name"] == "work" && h["status"] == "connected")
+    });
+    f.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Scope witness"}),
+        meta,
+    );
+    let project = |status: &str, allowed: bool| {
+        let mut scoped_id = None;
+        wait(|| {
+            let frame = f.snapshot();
+            if !frame["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["name"] == "work" && h["status"] == status)
+            {
+                return false;
+            }
+            let Some(session) = frame["listeners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["hub"] == "work" && row["harness"] == "fixture")
+            else {
+                return false;
+            };
+            assert_eq!(session["can_set_scope"], allowed, "{session}");
+            scoped_id = session["scoped_id"].as_str().map(str::to_owned);
+            scoped_id.is_some()
+        });
+        scoped_id.unwrap()
+    };
+    let id = project("connected", true);
+    cycle.until(|s| s.menu(&format!("more:{id}")).is_object());
+    cycle.control(&format!("more:{id}"));
+    cycle.until(|s| s.menu(&format!("scope:{id}"))["enabled"] == true);
+    remote.stop(hub);
+    assert_eq!(project("disconnected", true), id);
+    cycle.until(|s| {
+        s.menu("header_subtitle")["text"] == "Hub unavailable"
+            && s.menu(&format!("scope:{id}"))["enabled"] == true
+    });
+
+    // Same URL and local session; this endpoint no longer accepts the OIDC token.
+    let rejecting = start_hub(&["--auth", "token", "--token", "different-token"]);
+    assert_eq!(project("auth_required", false), id);
+    let denied = cycle.until(|s| s.menu("header_subtitle")["text"] == "Sign-in required");
+    assert!(denied.menu(&format!("session:{id}")).is_object());
+    assert!(denied.menu(&format!("scope:{id}")).is_null());
+
+    // A second issuer verifies the same username as a different principal.
+    // A profile authority change fences the prior session, not just its button.
+    let (_, other_issuer) = spawn_oidc_role_denied_provider(&remote, false);
+    remote.stop(rejecting);
+    start_hub(&[
+        "--auth",
+        "oidc",
+        "--issuer",
+        &other_issuer,
+        "--client-id",
+        "client",
+    ]);
+    f.action_ok(
+        json!({"op":"setup_save_hub","name":"work","edit":true,"original_name":"work",
+        "url":format!("http://127.0.0.1:{hub_port}"),"authMode":"oidc",
+        "issuer":other_issuer,"clientId":"client","redirectPort":0}),
+    );
+    cycle.until(|s| s.menu("login:work")["text"] == "Sign In…");
+    cycle.control("login:work");
+    wait(|| {
+        let frame = f.snapshot();
+        frame["hubs"].as_array().unwrap().iter().any(|h| {
+            h["name"] == "work"
+                && h["status"] == "connected"
+                && h["principal_id"] == format!("oidc:{other_issuer}|alice")
+        })
+    });
+    assert!(f.snapshot()["listeners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["scoped_id"] != id));
+    let switched = cycle.until(|s| s.menu(&format!("session:{id}")).is_null());
+    assert!(switched.menu(&format!("scope:{id}")).is_null());
+}
+
+#[test]
 fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
-    let mut cycle = ClosedLoop::new(&f);
+    let mut cycle = RelayLoop::new(&f);
     f.tool("cito_listen", json!({"about":"Stop this session"}), meta);
     cycle.until(|s| !s.menu("stop_all").is_null());
     cycle.control("stop_all");
@@ -393,7 +665,7 @@ fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
 fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
-    let mut l = ClosedLoop::new(&f);
+    let mut l = RelayLoop::new(&f);
     let s = l.until(|s| {
         nodes(&s["items"])
             .iter()
@@ -831,8 +1103,10 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
             .find(|a| matches!(a["op"].as_str(), Some("query_directory" | "open_directory")))
             .unwrap();
         let mut remote = peer("one");
+        remote["hub"] = json!(hub);
+        remote["scoped_id"] = json!(format!("{hub}:one"));
         remote["display_address"] = json!(format!(
-            "personal:{}",
+            "{hub}:{}",
             remote["display_address"].as_str().unwrap()
         ));
         send_companion(
@@ -840,7 +1114,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
             p,
             json!({"op":"directory","request_id":request["request_id"],"query":request["query"],"scope":request["scope"],"harness":request["harness"],"peers":[remote]}),
         );
-        control(&f, p, "msg_dir:personal:one");
+        control(&f, p, &format!("msg_dir:{hub}:one"));
         f.send(
             p,
             json!({"op":"test_composer_input","value":"Keep this draft"}),
@@ -1448,7 +1722,7 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
         hub["auto_listen"] = json!(true);
         hub["needs_reload_count"] = json!(count);
     }
-    // A legacy payload could only count the eight visible candidates.
+    // Even without the projected count, all eligible candidates contribute.
     frame["available"] = json!((0..9).map(|i| json!({"harness":"fixture","session_id":format!("session-{i}"),"title":"Pending","cwd":"/tmp","needs_reload":true})).collect::<Vec<_>>());
     let caption = |snapshot: &Value| {
         snapshot.menu("auto_listen_reload_status")["children"][0]["text"].clone()
@@ -1467,11 +1741,49 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
     f.send(p, frame.clone());
     assert!(inspect(&f, p).menu("auto_listen_reload_status").is_null());
     frame["hubs"][1]["needs_reload_count"] = Value::Null;
-    f.send(p, frame);
+    f.send(p, frame.clone());
     assert_eq!(
         caption(&inspect(&f, p)),
-        "Run /reload in 8 sessions to finish connecting with Auto-Listen."
+        "Run /reload in 9 sessions to finish connecting with Auto-Listen."
     );
+    for status in ["connecting", "disconnected", "auth_required"] {
+        frame["hubs"][1]["status"] = json!(status);
+        f.send(p, frame.clone());
+        assert!(inspect(&f, p).menu("auto_listen_reload_status").is_null());
+    }
+}
+
+#[test]
+fn available_preview_interleaves_after_scoping_and_routes_empty_channels_to_that_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["listeners"] = json!([]);
+    frame["available"] = json!((0..9).map(|i| json!({
+        "harness":"fixture","session_id":format!("session-{i}"),"title":"Review","cwd":"/tmp","endpoint_pid":42,
+        "listening_hubs":if i == 0 { json!(["work"]) } else { json!([]) }
+    })).collect::<Vec<_>>());
+    frame["available"].as_array_mut().unwrap().push(json!({
+        "harness":"second","session_id":"second","title":"Test","cwd":"/tmp","endpoint_pid":43
+    }));
+    f.send(p, frame.clone());
+    control(&f, p, "hub:work");
+    control(&f, p, "toggle_available");
+    let preview = inspect(&f, p);
+    assert!(preview.menu("candidate:fixture:session-0").is_null());
+    assert!(preview.menu("candidate:fixture:session-7").is_object());
+    assert!(preview.menu("candidate:fixture:session-8").is_null());
+    assert!(preview.menu("candidate:second:second").is_object());
+    assert_eq!(preview.menu("listen:fixture:session-1")["enabled"], true);
+    frame["hubs"][1]["status"] = json!("disconnected");
+    f.send(p, frame);
+    assert_eq!(
+        inspect(&f, p).menu("listen:fixture:session-1")["enabled"],
+        false
+    );
+    control(&f, p, "empty_open_channels");
+    inspect(&f, p);
+    assert_eq!(latest(&f, p, "open_settings")["hub"], "work");
 }
 
 #[test]
@@ -1715,12 +2027,20 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         .is_null());
     control(&f, p, "rename:work:repo-workabcdefgh");
     f.send(p, json!({"op":"test_settings_input","id":"rename_field:work:repo-workabcdefgh","value":"Backend API"}));
-    let rename_identity = inspect(&f, p)["rename_field_identity"].clone();
+    f.send(p, json!({"op":"test_menu_open"}));
+    f.send(
+        p,
+        json!({"op":"test_focus_field","id":"rename_field:work:repo-workabcdefgh"}),
+    );
+    let editing = inspect(&f, p);
+    assert_eq!(editing["field_editors"][0]["attached"], true);
     next["unread_count"] = json!(1);
     send_companion(&f, p, next);
+    let refreshed = inspect(&f, p);
+    assert_eq!(refreshed.menu("activity_unread_badge")["text"], "1 unread");
+    assert_eq!(refreshed["field_editors"], editing["field_editors"]);
     assert_eq!(
-        inspect(&f, p)["rename_field_identity"],
-        rename_identity,
+        refreshed["rename_field_identity"], editing["rename_field_identity"],
         "A background refresh must retain the native rename field and its editor"
     );
     assert_eq!(

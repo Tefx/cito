@@ -155,6 +155,8 @@ fn composer_prearm_failures_settle_once() -> Result<(), String> {
     let _cleanup = ServiceCleanup {
         service: service.clone(),
     };
+    let open = json!({"op":"open_directory","mode":"activity"});
+    http_actions::dispatch_action(&service, &open, None)?;
     for generation in [None, Some(u64::MAX)] {
         fs::write(&config.config_path, "{").unwrap();
         {
@@ -180,6 +182,163 @@ fn composer_prearm_failures_settle_once() -> Result<(), String> {
             assert_eq!(count, 1);
         }
     }
+    http_actions::dispatch_action(&service, &json!({"op":"close_directory"}), None)?;
+    let mailbox = Arc::new(UiMailbox::default());
+    service.lock().unwrap().ui = Some(mailbox.clone());
+    assert!(http_actions::dispatch_action(&service, &json!({"op":"send_signal"}), None).is_err());
+    let mut banners = 0;
+    while !mailbox.pending.lock().unwrap().is_empty() {
+        let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        if frame["op"] == "error" {
+            banners += 1;
+            assert!(frame["error"].is_string());
+            assert!(frame.get("source_op").is_none());
+        }
+    }
+    assert_eq!(banners, 1);
+    Ok(())
+}
+
+#[test]
+fn ui_login_keeps_ingress_profile_while_worker_waits_for_service() -> Result<(), String> {
+    queued_login_race(false, false)
+}
+
+#[test]
+fn ui_login_yields_to_committed_control_disable() -> Result<(), String> {
+    queued_login_race(true, true)?;
+    // A second Disable still supersedes a queued sign-in: the profile bytes
+    // alone cannot distinguish these requests from a subsequent explicit login.
+    queued_login_race(false, true)
+}
+
+fn queued_login_race(enabled: bool, disable: bool) -> Result<(), String> {
+    let (dir, service) = TestService::local()?;
+    let config_path = service.config.config_path.clone();
+    let issuer = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", issuer.local_addr().unwrap());
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] =
+            json!({"url":url,"authMode":"oidc","issuer":url,"clientId":"first","enabled":enabled});
+        Ok(())
+    })?;
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let control = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = dir.join("ui.py");
+    fs::write(&script, format!(r#"#!/usr/bin/python3
+import json, socket, sys
+with socket.create_connection(('127.0.0.1', {}), timeout=5) as control:
+    assert control.recv(1) == b'!'
+    for rid in ('first', 'duplicate'):
+        print(json.dumps(dict(op='hub_action', action='login', hub='work', request_id=rid)), flush=True)
+    for line in sys.stdin:
+        rid = json.loads(line).get('request_id')
+        if rid in ('duplicate', 'first'):
+            control.sendall(line.encode())
+            if rid == 'first': break
+"#, control.local_addr().unwrap().port())).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut ui = ui_ipc::spawn_ui_binary(service.clone(), &script).ok_or("Cannot start test UI")?;
+    let result = (|| -> Result<Value, String> {
+        let stream = crate::core::http_boundary::accept_test_client(&control)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(stream);
+        let receipt = |reader: &mut BufReader<TcpStream>| -> Result<Value, String> {
+            let mut line = String::new();
+            std::io::BufRead::read_line(reader, &mut line).map_err(|e| e.to_string())?;
+            serde_json::from_str(&line).map_err(|e| e.to_string())
+        };
+        let mut ingress = || {
+            reader
+                .get_mut()
+                .write_all(b"!")
+                .map_err(|e| e.to_string())?;
+            let duplicate = receipt(&mut reader)?;
+            if duplicate["request_id"] != "duplicate" || duplicate["coalesced"] != true {
+                return Err(format!("Expected coalescing at ingress: {duplicate}"));
+            }
+            Ok(())
+        };
+        if disable {
+            let http = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = http.local_addr().unwrap().port();
+            thread::scope(|threads| -> Result<(), String> {
+                let shared = service.clone();
+                threads.spawn(move || {
+                    let stream = crate::core::http_boundary::accept_test_client(&http).unwrap();
+                    http_actions::handle_http(stream, shared, Arc::new(json!({})));
+                });
+                let disable = crate::plugins::with_config_lock(&config_path, || {
+                    let request = threads.spawn(move || {
+                        crate::plugins::http_post_json(
+                            port,
+                            "/control",
+                            &json!({"op":"setup_toggle_hub","hub":"work","enabled":false})
+                                .to_string(),
+                            Duration::from_secs(5),
+                        )
+                    });
+                    // Disable holds service until it can publish under the config
+                    // lock. The UI reader can still capture the old profile.
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while service.try_lock().is_ok() {
+                        assert!(Instant::now() < deadline, "Disable did not take service");
+                        thread::yield_now();
+                    }
+                    if enabled {
+                        // Only the pre-disable reload can start this background
+                        // discovery; drain it before the UI sends either request.
+                        serve_responses(issuer.try_clone().unwrap(), [(200, json!({}))])
+                            .join()
+                            .unwrap()?;
+                    }
+                    ingress()?;
+                    Ok(request)
+                })?
+                .join()
+                .unwrap()?;
+                assert_eq!(disable.status, 200, "{}", disable.body);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&disable.body).unwrap()["committed"],
+                    true
+                );
+                Ok(())
+            })?;
+        } else {
+            let guard = service.lock().unwrap();
+            ingress()?;
+            guard.mutate_config(|raw| {
+                raw["hubs"]["work"]["clientId"] = json!("second");
+                Ok(())
+            })?;
+        }
+        receipt(&mut reader)
+    })();
+    let _ = ui.child.kill();
+    let _ = ui.child.wait();
+    ui.mailbox.close();
+    ui.reader.join().unwrap();
+    ui.writer.join().unwrap();
+    let stale = result?;
+    assert_eq!(stale["op"], "error");
+    assert_eq!(stale["request_id"], "first");
+    assert_eq!(stale["error"], "Hub changed during login");
+    assert_eq!(stale["hub"], "work");
+    issuer.set_nonblocking(true).unwrap();
+    assert_eq!(
+        issuer.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "Superseded login attempted discovery"
+    );
+    assert_eq!(
+        service.lock().unwrap().raw_config()?["hubs"]["work"]["enabled"],
+        false
+    );
     Ok(())
 }
 
@@ -297,10 +456,16 @@ fn action_failures_emit_correlated_settings_without_outer_errors() -> Result<(),
             assert!(renamed["warning"].is_string());
             backend.execute("ALTER TABLE unavailable_hub_kv RENAME TO hub_kv", &[])?;
         }
+        http_actions::dispatch_action(
+            &service,
+            &json!({"op":"open_settings","hub":"local"}),
+            None,
+        )?;
         for action in [
             json!({"op":"channel_test","channel_id":"missing","hub":"local","request_id":"test"}),
             json!({"op":"channel_save","channel_id":"missing","hub":"local","request_id":"save"}),
             json!({"op":"set_host_hub","enabled":true,"bind":"invalid address","request_id":"host"}),
+            json!({"op":"setup_save_hub","name":"work","url":"http://","request_id":"form"}),
         ] {
             let mailbox = Arc::new(UiMailbox::default());
             service.lock().unwrap().ui = Some(mailbox.clone());
@@ -705,11 +870,8 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                     for row in s.state.active()? {
                         let hub = string(&row, "hub");
                         let revision = s.slot(hub)?.event_revision();
-                        s.observations.insert(
-                            (
-                                hub.into(),
-                                HubWorker::Listener(string(&row, "listener_id").into()),
-                            ),
+                        s.hubs.entry(hub.into()).or_default().observations.insert(
+                            HubWorker::Listener(string(&row, "listener_id").into()),
                             (revision, Instant::now() + Duration::from_secs(30)),
                         );
                     }
@@ -956,8 +1118,7 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
         {
             let mut s = service.lock().unwrap();
             s.ui = Some(mailbox.clone());
-            s.last_hub_errors
-                .insert(target.to_owned(), ("old error".into(), false));
+            s.set_hub_error(target, "old error".into(), false);
             if request == "warn" {
                 s.state.db.execute("CREATE TRIGGER fail_warning_enrollment BEFORE INSERT ON local_listeners WHEN NEW.hub='warning' BEGIN SELECT RAISE(ABORT,'projection unavailable'); END",&[])?;
             }
@@ -983,11 +1144,12 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
                     frames.iter().map(|v| string(v, "op")).collect::<Vec<_>>(),
                     ["hub_invite"]
                 );
-                assert_eq!(s.last_hub_errors[target].0, "old error");
+                assert_eq!(frames[0]["config"]["resolved_name"], "remote");
+                assert_eq!(s.hub_error(target).unwrap().0, "old error");
             }
             "reject" => {
                 let error = result.unwrap_err();
-                assert_eq!(s.last_hub_errors[target].0, error);
+                assert_eq!(s.hub_error(target).unwrap().0, error);
                 assert_eq!(frames.len(), 1);
                 assert_eq!(error, "INVALID_INPUT: Hub token is required in token mode");
                 assert_eq!(frames[0]["error"], "Hub token is required in token mode");
@@ -996,7 +1158,7 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
                 let result = result?;
                 assert_eq!(result["committed"], true);
                 assert_eq!(s.raw_config()?["hubs"][target]["url"], invite["url"]);
-                assert!(!s.last_hub_errors.contains_key(target));
+                assert!(s.hub_error(target).is_none());
                 assert_eq!(
                     frames.iter().map(|v| string(v, "op")).collect::<Vec<_>>(),
                     ["settings", "state"]
@@ -1532,8 +1694,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
         service
             .lock()
             .unwrap()
-            .last_hub_errors
-            .insert("suggestion".into(), ("other profile error".into(), false));
+            .set_hub_error("suggestion", "other profile error".into(), false);
         for (op, requested, explicit, concurrent, target) in [
             ("setup_save_hub", "suggestion", false, false, "team_hub"),
             ("setup_save_hub", "127", false, false, "remote"),
@@ -1600,7 +1761,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
             } else {
                 assert_eq!(saved?["committed"], true);
                 let s = service.lock().map_err(|_| "Daemon lock poisoned")?;
-                assert_eq!(s.last_hub_errors["suggestion"].0, "other profile error");
+                assert_eq!(s.hub_error("suggestion").unwrap().0, "other profile error");
                 let entry = &s.raw_config()?["hubs"][target];
                 assert_eq!(entry["url"], url);
                 assert_eq!(entry["redirectPort"], 4280);
@@ -1878,14 +2039,14 @@ fn external_hub_removal_reconciles_runtime_caches_without_purging_disabled_profi
     let mut service = TestService::open(&config, &plugins)?;
     let result = (|| -> Result<(), String> {
         for hub in ["local", "work"] {
+            service.set_hub_error(hub, "Retained error".into(), false);
+            service.hub_control_mut(hub).backoff.failed();
             service
-                .last_hub_errors
-                .insert(hub.into(), ("Retained error".into(), false));
-            service.hub_controls.get_mut(hub).unwrap().backoff.failed();
-            service.observations.insert(
-                (hub.into(), HubWorker::Listener("node".into())),
-                (1, Instant::now()),
-            );
+                .hubs
+                .entry(hub.into())
+                .or_default()
+                .observations
+                .insert(HubWorker::Listener("node".into()), (1, Instant::now()));
             let slot = service.slot(hub)?.clone();
             service.channel_inventory(&slot).refresh(&slot, 0)?;
             fs::write(
@@ -1899,27 +2060,22 @@ fn external_hub_removal_reconciles_runtime_caches_without_purging_disabled_profi
             Ok(())
         })?;
         service.reload_slots()?;
-        assert!(!service.channel_inventories.contains_key("work"));
-        assert!(service.last_hub_errors.contains_key("work"));
+        assert!(service.hubs["work"].channel_inventory.is_none());
+        assert!(service.hub_error("work").is_some());
         assert!(config.state_dir.join("oidc-token-work.json").exists());
         service.mutate_config(|raw| {
             raw["hubs"].as_object_mut().unwrap().remove("work");
             Ok(())
         })?;
         service.reload_slots()?;
-        assert!(!service.last_hub_errors.contains_key("work"));
-        assert!(!service.hub_controls.contains_key("work"));
-        assert!(!service
-            .observations
-            .contains_key(&("work".into(), HubWorker::Listener("node".into()))));
-        assert!(!service.channel_inventories.contains_key("work"));
+        assert!(!service.hubs.contains_key("work"));
         assert!(!config.state_dir.join("oidc-token-work.json").exists());
-        assert!(service.last_hub_errors.contains_key("local"));
-        assert!(service.hub_controls.contains_key("local"));
-        assert!(service
+        assert!(service.hub_error("local").is_some());
+        assert!(service.hub_control("local").is_some());
+        assert!(service.hubs["local"]
             .observations
-            .contains_key(&("local".into(), HubWorker::Listener("node".into()))));
-        assert!(service.channel_inventories.contains_key("local"));
+            .contains_key(&HubWorker::Listener("node".into())));
+        assert!(service.hubs["local"].channel_inventory.is_some());
         assert!(config.state_dir.join("oidc-token-local.json").exists());
         Ok(())
     })();
@@ -1938,10 +2094,14 @@ fn removing_a_hub_named_directory_keeps_other_hubs_directory_work() -> Result<()
     service.poll()?;
     let local_directory = ("local".into(), HubWorker::Directory);
     assert!(service.workers.contains_key(&local_directory));
-    assert!(service.observations.contains_key(&local_directory));
+    assert!(service.hubs["local"]
+        .observations
+        .contains_key(&HubWorker::Directory));
     service.action(&json!({"op":"setup_remove_hub","hub":"directory"}))?;
     assert!(service.workers.contains_key(&local_directory));
-    assert!(service.observations.contains_key(&local_directory));
+    assert!(service.hubs["local"]
+        .observations
+        .contains_key(&HubWorker::Directory));
     Ok(())
 }
 
@@ -2065,6 +2225,92 @@ fn poll_skips_contended_enrollment_without_delaying_directory_or_next_enrollment
         service.state.listener("local", id)?.unwrap()["status"],
         "ACTIVE"
     );
+    Ok(())
+}
+
+#[test]
+fn oidc_admission_preserves_rpc_observations_and_defers_due_workers() -> Result<(), String> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (_dir, mut service) = TestService::local()?;
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] =
+            json!({"url":url,"authMode":"oidc","issuer":"http://127.0.0.1:1","clientId":"client"});
+        Ok(())
+    })?;
+    // Preserve the verified offline identity on both sides of credential loss.
+    let cache = json!({"id_token":"sample-token","issuer":"http://127.0.0.1:1","client_id":"client","token_sha256":super::super::identity::hash("sample-token"),"expires_at":1,"verified_user":"alice","verified_principal_id":"oidc:http://127.0.0.1:1|alice"});
+    crate::support::atomic_write_with_mode(
+        &service.config.state_dir.join("oidc-token-work.json"),
+        cache.to_string().as_bytes(),
+        Some(0o600),
+    )?;
+    service.reload_slots()?;
+    let check_projection = |service: &DaemonService, rpc, denied| -> Result<(), String> {
+        let frame = service.snapshot()?;
+        for hubs in [&frame["hubs"], &frame["settings"]["hubs"]] {
+            let hub = hubs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|h| h["name"] == "work")
+                .unwrap();
+            assert_eq!(hub["status"], "auth_required");
+            assert_eq!(hub["capabilities"]["status"], hub["status"]);
+            assert_eq!(hub["capabilities"]["rpc_status"], rpc);
+            assert_eq!(hub["capabilities"]["role_denied"], denied);
+            assert_eq!(hub["capabilities"]["auth_valid"], false);
+        }
+        Ok(())
+    };
+    check_projection(&service, "idle", false)?;
+    let slot = service.slot("work")?.clone();
+    slot.set_credentials(Some("sample-token".into()), u64::MAX);
+    let denial = crate::core::http_boundary::OIDC_ROLE_DENIAL;
+    let server = serve_responses(
+        listener,
+        [
+            (200, json!({"ok":true,"result":{}})),
+            (
+                403,
+                json!({"ok":false,"error":{"code":"FORBIDDEN","message":denial}}),
+            ),
+        ],
+    );
+    slot.rpc("kv_get", &json!({"key":"sample"}))?;
+    assert!(slot
+        .rpc("kv_get", &json!({"key":"sample"}))
+        .unwrap_err()
+        .contains(denial));
+    server.join().unwrap()?;
+    assert!(slot.has_bearer());
+    check_projection(&service, "connected", true)?;
+
+    // All four families have due work, before recovery can clear the rejected bearer.
+    service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('work','node',?,?,'alice','host','host','fixture','s','','Target','','self','ACTIVE')", &[slot.identity["principal_id"].clone(),json!(url)])?;
+    service.state.db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work','node','signal','host:fixture',1,?,?)", &[json!(url),slot.identity["principal_id"].clone()])?;
+    service.ensure_human_nodes()?;
+    assert!(!service
+        .workers
+        .contains_key(&("work".into(), HubWorker::AutoHuman)));
+    service.poll_current_slots()?;
+    for kind in [
+        HubWorker::Directory,
+        HubWorker::Listener("node".into()),
+        HubWorker::Acks,
+    ] {
+        assert!(!service.workers.contains_key(&("work".into(), kind)));
+    }
+    assert_eq!(
+        service.state.db.query(
+            "SELECT signal_id FROM pending_hub_acks WHERE hub='work'",
+            &[]
+        )?,
+        [json!({"signal_id":"signal"})]
+    );
+    service.reload_slots()?;
+    assert!(!service.slot("work")?.has_bearer());
+    check_projection(&service, "connected", true)?;
     Ok(())
 }
 
@@ -2425,12 +2671,14 @@ print(json.dumps(v))
             1
         );
         assert_eq!(row()?["listen_mode"], "manual");
-        assert!(service
-            .action(
-                &json!({"op":"set_listen_mode","hub":"local","listener_id":id,"listen_mode":"auto"})
-            )
-            .unwrap_err()
-            .starts_with("INVALID_INPUT:"));
+        service.action(
+            &json!({"op":"set_listen_mode","hub":"local","listener_id":id,"listen_mode":"auto"}),
+        )?;
+        let retired = row()?;
+        assert_eq!(retired["status"], "UNLISTENED");
+        assert_eq!(retired["listen_mode"], "auto");
+        assert_eq!(retired["retirement_reason"], "auto_disabled");
+        assert_eq!(retired["user_stopped"], 0);
         service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":true}))?;
         service.refresh_available()?;
         service.action(
@@ -2731,7 +2979,7 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
     service.reload_slots()?;
     first.join().unwrap()?;
     let deadline = Instant::now() + Duration::from_secs(3);
-    while service.slots["work"].bearer.as_deref() != Some(&old_token) {
+    while service.slot("work")?.bearer().as_deref() != Some(&old_token) {
         assert!(
             Instant::now() < deadline,
             "First credential was not installed"
@@ -2749,19 +2997,19 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
     service.reload_slots()?;
     assert!(!closed.load(Ordering::SeqCst));
     assert_eq!(
-        service.slots["work"].bearer.as_deref(),
+        service.slot("work")?.bearer().as_deref(),
         Some(old_token.as_str())
     );
     assert!(Arc::ptr_eq(
         &inventory,
-        &service.channel_inventories["work"]
+        service.hubs["work"].channel_inventory.as_ref().unwrap()
     ));
-    assert_eq!(service.slots["work"].cached_directory().len(), rows.len());
+    assert_eq!(service.slot("work")?.cached_directory().len(), rows.len());
     let expires = now_ms() / 1000 + 2;
     let token = sign(expires);
     respond_to_refresh(listener, &token).join().unwrap()?;
     let deadline = Instant::now() + Duration::from_secs(3);
-    while service.slots["work"].bearer.as_deref() != Some(&token) {
+    while service.slot("work")?.bearer().as_deref() != Some(&token) {
         assert!(
             Instant::now() < deadline,
             "Verified credential was not installed"
@@ -2769,24 +3017,24 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
         service.reload_slots()?;
         thread::yield_now();
     }
-    assert_eq!(service.slots["work"].expires_at, expires);
+    assert_eq!(service.slot("work")?.expires_at(), expires);
     assert_eq!(
-        service.slots["work"].bearer.as_deref(),
+        service.slot("work")?.bearer().as_deref(),
         Some(token.as_str())
     );
     assert!(!closed.load(Ordering::SeqCst));
-    assert!(Arc::ptr_eq(&closed, &service.slots["work"].closed));
+    assert!(Arc::ptr_eq(&closed, &service.slot("work")?.closed));
     assert!(Arc::ptr_eq(
         &inventory,
-        &service.channel_inventories["work"]
+        service.hubs["work"].channel_inventory.as_ref().unwrap()
     ));
-    assert_eq!(service.slots["work"].cached_directory().len(), rows.len());
+    assert_eq!(service.slot("work")?.cached_directory().len(), rows.len());
     // Start a real renewal just before expiry, placing the still-live slot in backoff.
     thread::sleep(Duration::from_millis(
         (expires * 1000 - 400).saturating_sub(now_ms()),
     ));
     service.reload_slots()?;
-    assert!(service.slots["work"].auth_retry_at > expires * 1000);
+    assert!(service.hub_control("work").unwrap().auth_retry_at > expires * 1000);
     thread::sleep(Duration::from_millis(
         (expires * 1000).saturating_sub(now_ms()),
     ));
@@ -2798,7 +3046,11 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
         "Expiry must retire the stream even while renewal is pending"
     );
     assert!(service.slots["work"].cached_directory().is_empty());
-    assert!(!service.channel_inventories.contains_key("work"));
+    assert!(service.hubs["work"].channel_inventory.is_none());
+    assert_eq!(
+        service.slots["work"].capabilities()["rpc_status"],
+        "connected"
+    );
     Ok(())
 }
 
@@ -2935,7 +3187,10 @@ fn channel_settings_offer_ordered_reuse_only_for_matching_services() -> Result<(
     // but the next healthy source must win even when its order is lower.
     let server = serve_responses(
         backup_listener.unwrap(),
-        [(503, json!({"message":"Unavailable"}))],
+        [(
+            403,
+            json!({"ok":false,"error":{"code":"PERMISSIONS_VIOLATION","message":"Channel listing not permitted"}}),
+        )],
     );
     let backup = service.slot("backup")?.clone();
     assert!(service
@@ -3155,7 +3410,21 @@ fn open_settings_does_not_link_a_retained_or_rotated_target() -> Result<(), Stri
         "ALTER TABLE hub_pairing_codes RENAME TO unavailable_codes",
         &[],
     )?;
-    assert!(dispatch(&open).is_err());
+    let mailbox = Arc::new(UiMailbox::default());
+    service.lock().unwrap().ui = Some(mailbox.clone());
+    let error = dispatch(&open).unwrap_err();
+    let mut projected = 0;
+    while !mailbox.pending.lock().unwrap().is_empty() {
+        let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        assert_ne!(frame["op"], "error", "{frame}");
+        if frame["op"] == "settings" && frame["source_op"] == "open_settings" {
+            projected += 1;
+            assert_eq!(frame["ok"], false);
+            assert_eq!(frame["error"], frame["settings"]["channel_inventory_error"]);
+        }
+    }
+    assert_eq!(projected, 1, "{error}");
+    service.lock().unwrap().ui = None;
     let failed = settings();
     assert_eq!(failed["settings_hub"], "work");
     assert!(failed["channel_inventory_error"].is_string());
@@ -3177,6 +3446,8 @@ fn open_settings_does_not_link_a_retained_or_rotated_target() -> Result<(), Stri
     }
     let hub_save = json!({"op":"channel_save","scope":"hub","hub":"work","channel_id":"fixture","values":{"credential":"old:target"},"expected_service_identity":"shared"});
     assert!(dispatch(&hub_save).unwrap_err().starts_with("CONFLICT:"));
+    assert_eq!(settings()["channels"][0]["service_identity"], "shared");
+    dispatch(&open)?;
     let current = &settings()["channels"][0];
     assert_eq!(current["service_identity"], "rotated");
     assert_eq!(current["configured"], false);
@@ -3241,17 +3512,16 @@ fn builtin_channel_inventory_drives_reuse_and_ui_revisions() -> Result<(), Strin
             "fixture"
         );
         daemon.set_ui(mailbox.clone());
-        assert_eq!(
-            take_state_frame(&mailbox)["settings"]["channels"],
-            json!([])
-        );
+        assert!(take_state_frame(&mailbox)["settings"]
+            .get("channels")
+            .is_none());
         daemon.action(
             &json!({"op":"setup_reorder_hub","hub":"work","direction":"up","request_id":"reorder"}),
         )?;
         let frame = take_state_frame(&mailbox);
         assert_eq!(frame["request_id"], "reorder");
         assert_eq!(frame["settings"]["hubs"][0]["name"], "work");
-        assert_eq!(frame["settings"]["channels"], json!([]));
+        assert!(frame["settings"].get("channels").is_none());
         daemon.action(&json!({"op":"setup_reorder_hub","hub":"work","direction":"down"}))?;
         daemon.disconnect_ui();
     }
@@ -3411,7 +3681,13 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
                 .ok_or("Missing pause placeholder")?["about"],
             "Human"
         );
-        let updated=service.action(&json!({"op":"human_inbox_update","hub":"local","paused":true,"expected_control_revision":1,"about":"Release approvals","scope":"self"}))?;
+        let mut change = json!({"op":"human_inbox_update","hub":"local","principal_id":"none#bob","paused":true,"expected_control_revision":1,"about":"Release approvals","scope":"self"});
+        assert!(service
+            .action(&change)
+            .unwrap_err()
+            .starts_with("STALE_GENERATION:"));
+        change["principal_id"] = service.slot("local")?.identity["principal_id"].clone();
+        let updated = service.action(&change)?;
         assert_eq!(updated["record"]["human_paused"], true);
         assert_eq!(updated["committed"], true);
         assert_eq!(
@@ -3514,13 +3790,17 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
             0
         );
         assert!(
-            service.hub_controls["archive"]
+            service
+                .hub_control("archive")
+                .unwrap()
                 .discovery_stop
                 .load(Ordering::Acquire)
                 > 0
         );
         assert_eq!(
-            service.hub_controls["local"]
+            service
+                .hub_control("local")
+                .unwrap()
                 .discovery_stop
                 .load(Ordering::Acquire),
             0
@@ -4274,7 +4554,7 @@ fn reload_fences_existing_aliases_and_skips_competing_slots() -> Result<(), Stri
             ("work", host_hub::duplicate_hub_error("primary")),
         ] {
             assert!(!service.slots.contains_key(name));
-            assert_eq!(service.last_hub_errors[name], (error, false));
+            assert_eq!(service.hub_error(name), Some(&(error, false)));
             let id = string(
                 active.iter().find(|r| r["hub"] == name).unwrap(),
                 "listener_id",
@@ -4519,7 +4799,7 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
                 &json!({"op":"setup_save_hub","name":"user","name_explicit":true,"url":"https://user.example.com","enabled":false}),
             )?;
             assert!(service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"user","name":"user","url":"http://"})).is_err());
-            let user_error = service.last_hub_errors["user"].clone();
+            let user_error = service.hub_error("user").unwrap().clone();
             for requested in ["!!!", "local", "Local", "LOCAL", "acme-cloud"] {
                 let before = fs::read(&config.config_path).map_err(|e| e.to_string())?;
                 assert!(service.action(&json!({"op":"setup_save_hub","name":requested,"name_explicit":true,"url":"https://different.example.com","enabled":false,"authMode":"none"})).is_err());
@@ -4528,9 +4808,9 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
                     before
                 );
             }
-            assert_eq!(service.last_hub_errors["user"], user_error);
+            assert_eq!(service.hub_error("user").unwrap(), &user_error);
             assert!(service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work","url":"http://"})).is_err());
-            let work_error = service.last_hub_errors["work"].clone();
+            let work_error = service.hub_error("work").unwrap().clone();
             for (op, requested, canonical, url) in [
                 (
                     "setup_save_hub",
@@ -4547,13 +4827,15 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
             ] {
                 assert!(service.action(&json!({"op":op,"edit":true,"original_name":canonical,"name":canonical,"url":"http://"})).is_err());
                 let failed = service.settings_for_hub(canonical);
-                assert!(failed["hubs"]
+                let disabled = failed["hubs"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .find(|hub| hub["name"] == canonical)
-                    .unwrap()["error"]
-                    .is_string());
+                    .unwrap();
+                assert_eq!(disabled["status"], "disabled");
+                assert!(disabled["error"].is_null());
+                assert!(service.hub_error(canonical).is_some());
                 let mut retry = json!({"op":op,"url":url,"enabled":false,"authMode":"none"});
                 if let Some(requested) = requested {
                     retry["name"] = json!(requested);
@@ -4571,7 +4853,8 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
                     .find(|hub| hub["name"] == canonical)
                     .unwrap()["error"]
                     .is_null());
-                assert_eq!(service.last_hub_errors["work"], work_error);
+                assert!(service.hub_error(canonical).is_none());
+                assert_eq!(service.hub_error("work").unwrap(), &work_error);
             }
             service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"Acme-Cloud","name":"Acme Cloud","url":"https://updated.example.com","enabled":false,"authMode":"none"}))?;
             assert_eq!(
@@ -5004,7 +5287,7 @@ fn settings_before_directory_retains_inventory_delivery_policy() -> Result<(), S
     );
     let remote = HubClient::new(
         "local".into(),
-        json!({"url":url,"authMode":"token"}),
+        json!({"url":url,"authMode":"token","token":"test-only"}),
         "alice",
         None,
     );
@@ -5443,6 +5726,88 @@ fn session_and_activity_projections_do_not_expose_ownership_secrets() -> Result<
         .db
         .query("SELECT * FROM wake_retries", &[])?
         .is_empty());
+    Ok(())
+}
+
+#[test]
+fn companion_auth_diagnostics_preserve_authored_text() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let authored = "Review invalid_grant and bearer token required";
+    service.listen(
+        "local",
+        &json!({"title":authored,"about":authored}),
+        &json!({"harness":"fixture","session_id":"review"}),
+    )?;
+    let human = service
+        .state
+        .active()?
+        .into_iter()
+        .find(|row| row["harness"] == "human")
+        .unwrap();
+    let signal = json!({"signal_id":"review","from":{"principal_id":human["principal_id"],"user":"alice","host_name":"desktop"},"message":authored});
+    assert!(service.state.admit(
+        "local",
+        &human,
+        &signal,
+        1,
+        "2026-01-01T00:00:00Z",
+        now_ms() + 60_000,
+        &Value::Null
+    )?);
+    for (raw, recovery) in [
+        (
+            "UNAUTHORIZED: bearer token required",
+            "Check the Hub access settings in Settings → Hubs & Network.",
+        ),
+        ("invalid_grant", "Sign in to this Hub again in Cito."),
+    ] {
+        service.set_hub_error("local", raw.into(), false);
+        let mut snapshot = service.snapshot()?;
+        assert_eq!(snapshot["hubs"][0]["error"], raw);
+        project_companion_frame(&mut snapshot, &service.config.home_dir);
+        for hub in [&snapshot["hubs"][0], &snapshot["settings"]["hubs"][0]] {
+            assert_eq!(hub["error"], recovery);
+        }
+        let agent = snapshot["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == "review")
+            .unwrap();
+        assert_eq!(agent["title"], authored);
+        assert_eq!(agent["about"], authored);
+        assert_eq!(snapshot["activity"][0]["message"], authored);
+    }
+    Ok(())
+}
+
+#[test]
+fn directory_warnings_keep_hub_labels_and_only_sanitize_companion_copy() -> Result<(), String> {
+    let (dir, mut service) = TestService::local()?;
+    let engine = TestEngine(HubEngine::open(&dir.join("protected"))?);
+    let server = engine.start_server(
+        "127.0.0.1",
+        0,
+        HubAuth::new("token", Some("fixture".into()), None, None)?,
+    )?;
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":format!("http://{}", server.address),"authMode":"none"});
+        Ok(())
+    })?;
+    let mailbox = Arc::new(UiMailbox::default());
+    service.ui = Some(mailbox.clone());
+    let receipt = service.action(&json!({"op":"query_directory","request_id":"search"}))?;
+    assert_eq!(
+        receipt["warnings"],
+        json!(["work: AUTHORIZATION_VIOLATION: bearer token required"])
+    );
+    assert!(!mailbox.pending.lock().unwrap().is_empty());
+    let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+    assert_eq!(frame["request_id"], "search");
+    assert_eq!(
+        frame["warnings"],
+        json!(["work: Check the Hub access settings in Settings → Hubs & Network."])
+    );
     Ok(())
 }
 
@@ -5908,19 +6273,21 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         "http://{}",
         listener.local_addr().map_err(|e| e.to_string())?
     );
-    let server = serve_responses(
-        listener,
-        [
-            (
-                200,
-                json!({"ok":true,"result":{"server_now_ms":1000,"record":{"listener_id":"c_fixture","public_id":"alice-fixture","principal_id":"none#alice","owner_user":"alice","harness":"human","session_id":"default","state":"UNLISTENED","scope":"workspace","about":"Keep","human_control_revision":3,"updated_at_ms":1000,"channels":{"remote:human":{"host_id":"remote","host_name":"Laptop","state":"ACTIVE","updated_at_ms":1000}}}}}),
-            ),
-            (401, json!({})),
-            (401, json!({})),
-        ],
-    );
+    let responses = [
+        (
+            200,
+            json!({"ok":true,"result":{"server_now_ms":1000,"record":{"listener_id":"c_fixture","public_id":"alice-fixture","principal_id":"none#alice","owner_user":"alice","harness":"human","session_id":"default","state":"UNLISTENED","scope":"workspace","about":"Keep","human_control_revision":3,"updated_at_ms":1000,"channels":{"remote:human":{"host_id":"remote","host_name":"Laptop","state":"ACTIVE","updated_at_ms":1000}}}}}),
+        ),
+        (401, json!({})),
+        (200, json!({"ok":true,"result":{}})),
+        (401, json!({})),
+    ];
+    let server = serve_responses(listener, responses);
     mode_fields["url"] = json!(url);
     let client = HubClient::new("work".into(), mode_fields, "alice", None);
+    if oidc {
+        client.set_credentials(Some("initial".into()), u64::MAX);
+    }
     client.human_request("human_device_attach", &json!({}))?;
     fs::write(
         &config.config_path,
@@ -5970,7 +6337,13 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         if current {
             assert!(client.rpc("human_channels_list", &json!({})).is_err());
         } else {
-            client.clone().inherit_authority(&client);
+            if oidc {
+                let mut renewed =
+                    HubClient::new("work".into(), client.config.clone(), "alice", None);
+                renewed.set_credentials(Some("renewed".into()), u64::MAX);
+                renewed.inherit_authority(&client);
+            }
+            client.rpc("human_channels_list", &json!({}))?;
         }
         assert_ne!(client.human_observation_current(), current);
         let frame = service.snapshot_from(&samples, true)?;
@@ -6010,6 +6383,40 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
     assert_eq!(hub["human_state_status"], "stale");
     assert_eq!(hub["human_can_set_scope"], false);
     assert_eq!(hub["human_state_status"], peer["human_state_status"]);
+    if oidc {
+        assert_eq!(hub["status"], "auth_required");
+        assert_eq!(hub["capabilities"]["auth_valid"], false);
+        assert_eq!(peer["can_set_scope"], false);
+        client.set_credentials(Some("offline-renewal".into()), u64::MAX);
+        assert!(client.rpc("human_channels_list", &json!({})).is_err());
+        assert!(client.auth_valid());
+        assert_eq!(client.connection_status(), "disconnected");
+        let offline = service.snapshot()?;
+        let peer = &offline["my_remote_listeners"][0];
+        assert_eq!(peer["hub"], "work");
+        assert_eq!(peer["can_set_scope"], true);
+        let samples = service.hub_samples();
+        for (principal, owned) in [
+            (&client.identity["principal_id"], true),
+            (&json!("none#bob"), false),
+        ] {
+            let agent = service.peer_dto(
+                "work",
+                &json!({"listener_id":"c_agent","harness":"fixture","principal_id":principal}),
+                "",
+                &samples["work"],
+            );
+            assert_eq!(agent["can_set_scope"], owned);
+        }
+        assert_eq!(peer["human_can_set_scope"], false);
+        let hub = offline["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap();
+        assert_eq!(hub["human_can_set_scope"], false);
+    }
     Ok(())
 }
 #[test]
@@ -6185,7 +6592,7 @@ fn setup_remove_hub_requires_explicit_hub_and_retires_runtime_on_credential_warn
     assert_eq!(removed["committed"], true);
     assert!(removed["warning"].is_string(), "{removed}");
     assert!(!service.slots.contains_key("work"));
-    assert!(!service.hub_controls.contains_key("work"));
+    assert!(service.hub_control("work").is_none());
     service.reload_slots()?;
     Ok(())
 }

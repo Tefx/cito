@@ -1,4 +1,5 @@
 use super::{
+    http_boundary::{coded_error, ErrorCode},
     identity::{iso, string},
     registration::remote_matches_listener,
     state::{current_listener, isolate_foreign_work, LocalState},
@@ -150,7 +151,10 @@ fn plugin_request_owned(
                                 .into(),
                         );
                     }
-                    Err(error) if error.starts_with("STALE_GENERATION:") => {
+                    Err(error)
+                        if ErrorCode::from_wire(coded_error(&error).0)
+                            == Some(ErrorCode::StaleGeneration) =>
+                    {
                         if let Some((state, row)) = fence {
                             client.with_current(|| {
                                 state.fence_listener_for(row, "fenced_before_dispatch")
@@ -239,10 +243,10 @@ pub fn poll_listener(
     // Consumer enrollment already returns the first unconsumed page. A deleted
     // registration can deny enrollment, so still check the binding in that case.
     let backlog=client.rpc("consumer_add",&json!({"stream":"CITO_SIGNALS","config":{"durable_name":name,"filter_subject":format!("cito.signal.{id}"),"deliver_policy":"all"}}));
-    if let Err(error) = &backlog {
-        if !error.starts_with("FORBIDDEN:") {
-            return backlog.map(|_| ());
-        }
+    if backlog.as_ref().is_err_and(|error| {
+        ErrorCode::from_wire(coded_error(error).0) != Some(ErrorCode::Forbidden)
+    }) {
+        return backlog.map(|_| ());
     }
     let observed = std::time::Instant::now();
     let registration = local.registration_lock(hub)?;
@@ -480,7 +484,9 @@ fn dispatch_listener(
     // This RPC is unconditional, even with one channel. Transport errors fail closed.
     let claimed = match client.rpc("signal_claim_dispatch", &claim) {
         Ok(v) => v,
-        Err(error) if error.starts_with("STALE_GENERATION:") => {
+        Err(error)
+            if ErrorCode::from_wire(coded_error(&error).0) == Some(ErrorCode::StaleGeneration) =>
+        {
             client.with_current(|| local.fence_listener_for(row, "fenced_before_dispatch"))?;
             return Err(error);
         }
@@ -758,7 +764,9 @@ pub fn detach_channel_expected(
         super::lease::reconcile_registration_state(&mut remote, client.server_now());
         match client.kv_save(id, &remote, Some(revision)) {
             Ok(_) => return Ok(()),
-            Err(error) if error.starts_with("10071:") => {}
+            Err(error)
+                if ErrorCode::from_wire(coded_error(&error).0)
+                    == Some(ErrorCode::KvRevisionConflict) => {}
             Err(error) => return Err(error),
         }
     }

@@ -1,5 +1,15 @@
 import AppKit
 
+final class HubDiagnosticLabel: NSTextField {
+    var diagnosticOwner: Companion.BannerOwner?
+
+    func updateDiagnostic(_ text: String, owner: Companion.BannerOwner?) {
+        stringValue = text
+        toolTip = text
+        diagnosticOwner = owner
+    }
+}
+
 private final class SettingsHubForm: SurfaceView {
     var settlementFocus: [String]?
     var equalColumns: (left: [NSView], right: [NSView])? { didSet { layoutEqualColumns() } }
@@ -9,13 +19,14 @@ private final class SettingsHubForm: SurfaceView {
         if bounds.width != oldSize.width { layoutEqualColumns() }
     }
 
-    func setError(_ message: String?, frame: NSRect, maximumLines: Int = 0) {
+    func setError(_ error: Companion.HubInlineError?, frame: NSRect, maximumLines: Int = 0) {
         let id = NSUserInterfaceItemIdentifier("add_hub_error")
-        let existing = subviews.first { $0.identifier == id } as? NSTextField
-        guard let message else { existing?.removeFromSuperview(); return }
-        let label = existing ?? textLabel(message, frame, size: 10, color: CitoPalette.dangerText)
-        label.stringValue = message
-        label.toolTip = message
+        let existing = subviews.first { $0.identifier == id } as? HubDiagnosticLabel
+        guard let error else { existing?.removeFromSuperview(); return }
+        let label = existing ?? HubDiagnosticLabel(labelWithString: error.message)
+        label.updateDiagnostic(error.message, owner: error.owner)
+        label.font = .systemFont(ofSize: 10)
+        label.textColor = CitoPalette.dangerText
         label.frame = frame
         label.maximumNumberOfLines = maximumLines
         label.lineBreakMode = .byWordWrapping
@@ -39,19 +50,55 @@ private final class SettingsHubForm: SurfaceView {
     }
 }
 
+private final class SettingsHubsView: NSView {
+    static let minimumHeight: CGFloat = 368
+    // Nil when the Hub form occupies the rows' space.
+    var renderedRows: [Hub]?
+}
+
+extension Hub {
+    var settingsRowDetail: String? {
+        let diagnostic = (error?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        switch enabled ? status : "disabled" {
+        case "disabled": return "Disabled"
+        case "auth_required" where auth_mode == "oidc":
+            let title = "Sign-in required"
+            return diagnostic.map { $0 == title ? title : "\(title) · \($0)" } ?? title
+        case "auth_required" where auth_mode == "token": return "Check or replace the shared access token in Edit."
+        case "connected": return diagnostic
+        case "connecting": return diagnostic ?? "Connecting…"
+        case "disconnected": return diagnostic ?? "Offline"
+        default: return diagnostic ?? "Unavailable"
+        }
+    }
+
+    var settingsRowSubtitle: String {
+        let local = is_builtin == true
+        let auth = ["none":"Trusted Network", "token":"Shared Token", "oidc":"Team Sign-In"][auth_mode] ?? "Network"
+        let endpoint = url.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
+        let identity = local ? "Built-in on this Mac" : "\(endpoint) · \(auth)"
+        let account = enabled ? (local ? "Signed in as @\(user ?? "local")" : user.map { "@\($0)" }) : nil
+        return [identity, account, settingsRowDetail].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 extension Companion {
-    var resolvedSettingsHubs: [HubConfigItem] {
+    var resolvedSettingsHubs: [Hub] {
         if let settings {
             return settings.hubs.map { hub in
-                // Settings rows and edit actions do not consume Inbox state.
-                HubConfigItem(name: hub.name, url: hub.url, auth_mode: hub.auth_mode, enabled: hub.enabled,
-                    is_default: hub.is_default, status: hub.status, user: hub.user, error: hub.error, issuer: hub.issuer,
-                    client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: hub.can_login, redirect_port: hub.redirect_port)
+                // Settings owns the configured rows, including disabled Hubs. Use
+                // live readiness only for the same enabled endpoint and auth mode.
+                let readiness = hubs.first {
+                    hub.enabled && $0.enabled && $0.name == hub.name && $0.url == hub.url && $0.auth_mode == hub.auth_mode
+                } ?? hub
+                return Hub(name: hub.name, url: hub.url, auth_mode: hub.auth_mode, enabled: hub.enabled,
+                    is_default: hub.is_default, status: readiness.status, user: hub.user, error: readiness.error, issuer: hub.issuer,
+                    client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: readiness.can_login, redirect_port: hub.redirect_port)
             }
         }
         return hubs.map { hub in
-            HubConfigItem(name: hub.name, url: "", auth_mode: hub.auth_mode, enabled: hub.enabled != false,
-                is_default: hub.is_default == true, status: hub.status, user: hub.user, error: hub.error,
+            Hub(name: hub.name, url: "", auth_mode: hub.auth_mode, enabled: hub.enabled,
+                is_default: hub.is_default, status: hub.status, user: hub.user, error: hub.error,
                 issuer: nil, client_id: nil, is_builtin: hub.is_builtin, can_login: hub.can_login)
         }
     }
@@ -72,7 +119,7 @@ extension Companion {
         if confirmHubSave, let pending = hubForm.pendingSave, savedRequest == pending.requestId {
             let profile = pending.profile
             let candidates = value.hubs.filter { normalizedHubURL($0.url) == profile.url }
-            let saved: HubConfigItem?
+            let saved: Hub?
             if let savedHub { saved = candidates.first { $0.name == savedHub } }
             else if pending.nameExplicit || hubForm.isEditing { saved = candidates.first { $0.name == profile.name } }
             else { saved = candidates.count == 1 && candidates[0].is_builtin != true ? candidates[0] : nil }
@@ -113,8 +160,8 @@ extension Companion {
         } else {
             var profile = pending.profile
             if let savedName { profile.name = savedName }
-            let name = hubNameProposal(hubForm.name, url: hubForm.url, existing: settings?.hubs ?? [])
             let automaticDraft = hubForm.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let name = automaticDraft ? (hubForm.proposedName ?? "") : normalizeHubName(hubForm.name)
             let sameURL = normalizedHubURL(hubForm.url) == profile.url
             let identityKnown = savedName != nil || pending.nameExplicit || hubForm.isEditing
             let sameAutomaticHub = automaticDraft && !pending.nameExplicit && sameURL
@@ -160,25 +207,38 @@ extension Companion {
         }
     }
 
+    private var sharingError: String? {
+        (settings?.host_hub.error?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    var hostError: HubInlineError? {
+        hostPort.error ?? sharingError.map { .init($0, owner: projectedHostErrorOwner) }
+    }
+    private var hostExpanded: Bool { settings?.host_hub.enabled == true || hostPort.pending || hostPort.draft != nil || hostError != nil }
+    private var hostNotice: String? {
+        hostError?.message ?? (settings?.host_hub.enabled != true && hostExpanded ? "Choose Start Sharing to accept connections" : nil)
+    }
+
     func refreshMountedHostPortFeedback() {
         guard let root = settingsPanel?.contentView,
               let apply: MenuControl = findView(in: root, id: "apply_host_hub_port"),
               let card = apply.superview, let toggle: MenuControl = findView(in: card, id: "toggle_host_hub") else { return }
         updateHostPortApply(apply, committedPort: settings?.host_hub.port ?? 4291)
 
-        let error = (hostPort.error ?? settings?.host_hub.error).flatMap { $0.isEmpty ? nil : $0 }
-        let notice = error ?? (settings?.host_hub.enabled == true ? nil : "Choose Start Sharing to accept connections")
-        let existing: NSTextField? = findView(in: card, id: "host_hub_error")
-        guard let notice else { existing?.isHidden = true; return }
-        let label = existing ?? textLabel(notice, NSRect(x: 14, y: toggle.frame.minY - 14, width: card.bounds.width - 28, height: 14), size: 11)
+        let existing: HubDiagnosticLabel? = findView(in: card, id: "host_hub_error")
+        guard let notice = hostNotice else { existing?.isHidden = true; return }
+        let label = existing ?? HubDiagnosticLabel(labelWithString: notice)
+        if existing == nil {
+            label.frame = NSRect(x: 14, y: toggle.frame.minY - 14, width: card.bounds.width - 28, height: 14)
+            label.font = .systemFont(ofSize: 11)
+        }
         if existing == nil || (label.stringValue != notice &&
             measureWrappedHeight(notice, width: label.bounds.width, font: .systemFont(ofSize: 11)) > label.bounds.height) {
             label.maximumNumberOfLines = 1
             label.lineBreakMode = .byTruncatingTail
         }
-        label.stringValue = notice
-        label.textColor = error == nil ? CitoPalette.secondaryText : CitoPalette.dangerText
-        label.toolTip = notice
+        label.updateDiagnostic(notice, owner: hostError?.owner)
+        label.textColor = hostError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText
         label.isHidden = false
         if existing == nil {
             label.identifier = NSUserInterfaceItemIdentifier("host_hub_error")
@@ -225,11 +285,9 @@ extension Companion {
         refreshMountedOIDCDisclosure()
     }
 
-    func validHostPort(fallback: Int, fallbackOnInvalid: Bool = false) -> Int? {
-        let raw = settingsFieldControls["host_hub_port"]?.stringValue ?? hostPort.draft ?? "\(fallback)"
+    private func validHostPort(_ raw: String) -> Int? {
         guard let port = Int(raw.trimmingCharacters(in:.whitespacesAndNewlines)), (1...65535).contains(port) else {
-            if fallbackOnInvalid { return fallback }
-            hostPort.error = "Port must be an integer from 1 to 65535."
+            hostPort.error = .init("Port must be an integer from 1 to 65535.")
             feedback.expire(.init(.hostPort))
             rebuildSettingsPanel(preservingEditor: true, tabs: [.hubs])
             return nil
@@ -245,25 +303,42 @@ extension Companion {
         let invite = raw.data(using:.utf8).flatMap { try? JSONSerialization.jsonObject(with:$0) } as? [String:Any]
         let inviteURL = (invite?["url"] as? String).flatMap { URL(string:$0) }
         let isJSON = inviteURL?.host != nil && ["http", "https"].contains(inviteURL?.scheme ?? "")
+        let owner = bannerOwner(surface: .settings, op: "paste_hub_invite")
         guard isURL || isCLI || isJSON else {
-            settingsBannerError = "Clipboard does not contain a valid Hub invite or http(s):// URL."
-            rebuildSettingsPanel(); return
+            updateActionBanner("Clipboard does not contain a valid Hub invite or http(s):// URL.", owner: owner)
+            rebuildSettingsPanel(tabs: []); return
         }
         // One authoritative parser in the daemon handles every invite format.
         // Clipboard text is data, never a shell command to execute.
-        settingsBannerError = nil
+        updateActionBanner(nil, owner: owner)
         feedback.expire(.init(.invite))
         let requestId = UUID().uuidString
         hubInvite.requestId = requestId
         emit(["op":"paste_hub_invite","invite":raw,"request_id":requestId])
-        rebuildSettingsPanel()
+        rebuildSettingsPanel(preservingEditor: true, tabs: [.hubs])
+    }
+
+    func refreshMountedHubInviteFeedback() {
+        guard let root = settingsPanel?.contentView,
+              let button: MenuControl = findView(in: root, id: "paste_hub_invite") else { return }
+        updateHubInviteButton(button)
+    }
+
+    private func updateHubInviteButton(_ button: MenuControl) {
+        if hubInvite.requestId != nil { button.setPending("Joining…"); return }
+        let title = "Join from Clipboard"
+        button.clearFeedback(title: title, accessibilityLabel: title)
+        button.setLeadingSymbol("doc.on.clipboard")
+        button.toolTip = title
+        button.isEnabled = true
+        button.showFeedback("✓ Joined", key: .init(.invite))
     }
 
     func buildHubsTab(in scroll: NSScrollView, handoffs: [String: SegmentedPillStrip.Handoff]) {
         let cardWidth = scroll.contentSize.width - 32
         let fieldWidth = cardWidth - 28
         let allowance = settingsScrollerAllowance(scroll)
-        let hubsView = NSView(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 368))
+        let hubsView = SettingsHubsView(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: SettingsHubsView.minimumHeight))
         hubsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.hubs.scrollId)
         hubsView.isHidden = settingsActiveTab != "hubs"
 
@@ -272,12 +347,9 @@ extension Companion {
             endpoint_url: "http://127.0.0.1:4291", token: "",
             invite_command: "cito setup --hub lan --url http://127.0.0.1:4291 --default", auth_mode: nil, error: nil
         )
-        let hubError=(hostHub.error?.trimmingCharacters(in:.whitespacesAndNewlines)).flatMap{$0.isEmpty ? nil : $0}
+        let hubError = sharingError
         let hostingUnavailable = !hostHub.enabled || !hostHub.running || hubError != nil
-        let hostError = (hostPort.error ?? hubError).flatMap { $0.isEmpty ? nil : $0 }
-        let hostExpanded = hostHub.enabled || hostPort.pending || hostPort.draft != nil || hostError != nil
         let hasAddressChoice = hostHub.tailscale_url != nil && hostHub.lan_url != nil && hostHub.tailscale_url != hostHub.lan_url
-        let hostNotice = hostError ?? (!hostHub.enabled && hostExpanded ? "Choose Start Sharing to accept connections" : nil)
         let noticeHeight = hostNotice.map {
             max(18, measureWrappedHeight($0, width: fieldWidth - allowance, font: .systemFont(ofSize: 11)))
         } ?? 0
@@ -290,11 +362,14 @@ extension Companion {
         hostTitle.identifier = NSUserInterfaceItemIdentifier("host_hub_title")
         hostCard.addSubview(hostTitle)
         if hostExpanded, let notice = hostNotice {
-            let subtitle = textLabel(notice, NSRect(x:14,y:hostHeight-34-noticeHeight,width:fieldWidth,height:noticeHeight), size:11, color:hostError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
+            let subtitle = HubDiagnosticLabel(labelWithString: notice)
+            subtitle.frame = NSRect(x:14,y:hostHeight-34-noticeHeight,width:fieldWidth,height:noticeHeight)
+            subtitle.font = .systemFont(ofSize: 11)
+            subtitle.textColor = hostError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText
             subtitle.autoresizingMask = [.width]
             subtitle.identifier = NSUserInterfaceItemIdentifier("host_hub_error")
             subtitle.maximumNumberOfLines = 0; subtitle.lineBreakMode = .byWordWrapping; subtitle.cell?.wraps = true
-            subtitle.toolTip = notice
+            subtitle.updateDiagnostic(notice, owner: hostError?.owner)
             hostCard.addSubview(subtitle)
         }
 
@@ -313,8 +388,9 @@ extension Companion {
         let nextHostEnabled = !hostHub.enabled
         toggleHostBtn.pressed = { [weak self] in
             guard let self, !self.isPending("set_host_hub", target: "sharing") else { return }
-            guard let port = self.validHostPort(fallback:hostHub.port, fallbackOnInvalid:!nextHostEnabled) else { return }
-            self.emit(["op": "set_host_hub", "enabled": nextHostEnabled, "port": port])
+            let committedPort = self.settings?.host_hub.port ?? hostHub.port
+            guard !nextHostEnabled || self.validHostPort("\(committedPort)") != nil else { return }
+            self.emit(["op": "set_host_hub", "enabled": nextHostEnabled])
         }
         if isPending("set_host_hub", target: "sharing") { toggleHostBtn.setPending(hostHub.enabled ? stoppingTitle : startingTitle) }
         hostCard.addSubview(toggleHostBtn)
@@ -364,11 +440,10 @@ extension Companion {
         auth.reservedTitles = [trustedTitle, tokenTitle, applyingAccessTitle].map { ($0, nil) }
         auth.style = .neutral
         auth.identifier=NSUserInterfaceItemIdentifier("toggle_host_hub_auth")
-        // Only Start/Stop owns `enabled`; Access and Apply can run before it settles.
+        // Each control patches only its own field; sibling requests can settle independently.
         auth.pressed={ [weak self] in
             guard let self, !self.isPending("set_host_hub", target: "access") else { return }
-            guard let port = self.validHostPort(fallback:hostHub.port) else { return }
-            self.emit(["op":"set_host_hub","port":port,"auth_mode":authMode=="none" ? "token" : "none"])
+            self.emit(["op":"set_host_hub","auth_mode":authMode=="none" ? "token" : "none"])
         }
         if isPending("set_host_hub", target: "access") { auth.setPending(applyingAccessTitle) }
         hostCard.addSubview(auth)
@@ -379,7 +454,8 @@ extension Companion {
         apply.pressed={ [weak self] in
             guard let self, !hostPort.pending else { return }
             let committedPort = settings?.host_hub.port ?? hostHub.port
-            guard let port = self.validHostPort(fallback: committedPort), port != committedPort else { return }
+            let raw = settingsFieldControls["host_hub_port"]?.stringValue ?? hostPort.draft ?? "\(committedPort)"
+            guard let port = self.validHostPort(raw), port != committedPort else { return }
             let requestId = UUID().uuidString
             self.hostPort.error = nil
             feedback.expire(.init(.hostPort))
@@ -404,8 +480,7 @@ extension Companion {
         let pasteBtn = MenuControl("Join from Clipboard", frame: NSRect(x: 250, y: 190 + hubOffset, width: MenuControl.intrinsicWidth("Join from Clipboard", leadingSymbol:"doc.on.clipboard"), height: 22), leadingSymbol: "doc.on.clipboard", radius: 6)
         pasteBtn.identifier = NSUserInterfaceItemIdentifier("paste_hub_invite")
         pasteBtn.reservedTitles = [("Join from Clipboard", "doc.on.clipboard"), ("Joining…", nil), ("✓ Joined", nil)]
-        if hubInvite.requestId != nil { pasteBtn.setPending("Joining…") }
-        else { pasteBtn.showFeedback("✓ Joined", key: .init(.invite)) }
+        updateHubInviteButton(pasteBtn)
         pasteBtn.pressed = { [weak self] in self?.handlePasteHubInvite() }
         hubsView.addSubview(pasteBtn)
 
@@ -423,9 +498,9 @@ extension Companion {
         layoutBar(in:hubsView,insetLeft:16,insetRight:16,y:190+hubOffset,height:22,flexible:connectedTitle,trailing:[pasteBtn,addBtn])
 
         if hubForm.isOpen {
-            let errorText = hubForm.error
-            let errorHeight = errorText.map { measureWrappedHeight($0, width: fieldWidth - allowance, font: .systemFont(ofSize: 10)) } ?? 0
-            let errorSpace: CGFloat = errorText == nil ? 0 : errorHeight + 6
+            let error = hubForm.error
+            let errorHeight = error.map { measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 10)) } ?? 0
+            let errorSpace: CGFloat = error == nil ? 0 : errorHeight + 6
             let isOIDC = !editingBuiltinHub && hubForm.auth == "oidc"
             let oidcExpanded = isOIDC && hubForm.oidcExpanded
             let formHeight: CGFloat = (editingBuiltinHub ? 124 : oidcExpanded ? 298 : 252) + errorSpace
@@ -465,6 +540,7 @@ extension Companion {
                     pill.pressed={ [weak self] in
                         guard let self=self else{return}
                         if self.hubForm.auth != mode { self.hubForm.generation += 1 }
+                        self.hubForm.parseRequest = ""
                         self.hubForm.auth=mode; self.hubForm.authExplicit=true; self.rebuildSettingsPanel(revealAddHub: true)
                     }
                     return pill
@@ -538,7 +614,7 @@ extension Companion {
             }
             // Keep the error between the fields/caption and the fixed action row.
             for control in form.subviews { control.frame.origin.y += errorSpace }
-            form.setError(errorText, frame: NSRect(x: 14, y: 40, width: fieldWidth, height: errorHeight))
+            form.setError(error, frame: NSRect(x: 14, y: 40, width: fieldWidth, height: errorHeight))
             let cancelBtn = MenuControl("Cancel", frame: NSRect(x: 306, y: 12, width: 72, height: 24), radius: 6)
             cancelBtn.identifier = NSUserInterfaceItemIdentifier("cancel_add_hub")
             cancelBtn.pressed = { [weak self] in
@@ -560,11 +636,12 @@ extension Companion {
                 let knownHubs = self.settings?.hubs ?? []
                 let nameExplicit = !self.hubForm.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let resetName = !nameExplicit && self.hubForm.isEditing && !self.editingBuiltinHub
-                let name = self.hubNameProposal(self.hubForm.name, url: url, existing: knownHubs,
-                    original: self.hubForm.originalName)
+                let name = nameExplicit
+                    ? (self.hubForm.name == self.hubForm.originalName ? self.hubForm.originalName : self.normalizeHubName(self.hubForm.name))
+                    : (self.hubForm.proposedName ?? "")
                 let validation: String?
-                if name.isEmpty { validation="Hub name must contain a letter or number." }
-                else if !self.hubForm.isEditing && knownHubs.contains(where: { $0.name.lowercased() == name.lowercased() && ($0.is_builtin == true || normalizedHubURL($0.url) != url) }) { validation="Hub name already exists. Choose a different name." }
+                if nameExplicit && name.isEmpty { validation="Hub name must contain a letter or number." }
+                else if nameExplicit && !self.hubForm.isEditing && knownHubs.contains(where: { $0.name.lowercased() == name.lowercased() && ($0.is_builtin == true || normalizedHubURL($0.url) != url) }) { validation="Hub name already exists. Choose a different name." }
                 else if !["http://","https://","local://"].contains(where:{url.hasPrefix($0)}) { validation="Hub URL must start with http:// or https://." }
                 else if !self.hubForm.isEditing && self.hubForm.auth == "token" && self.hubForm.token.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { validation="Shared access token is required." }
                 else if self.hubForm.auth == "oidc" && !self.hubForm.redirectPort.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !(Int(self.hubForm.redirectPort.trimmingCharacters(in:.whitespacesAndNewlines)).map { (0...65535).contains($0) } ?? false) {
@@ -572,7 +649,7 @@ extension Companion {
                     self.hubForm.oidcManualExpanded = true
                 } else { validation=nil }
                 if let error = validation {
-                    self.hubForm.error = error
+                    self.hubForm.error = .init(error)
                     self.rebuildSettingsPanel(preservingEditor: true, revealAddHub: true, tabs: [.hubs])
                     return
                 }
@@ -609,6 +686,7 @@ extension Companion {
                 let profile = HubFormProfile(name: name, url: url, issuer: self.hubForm.issuer,
                     clientId: self.hubForm.clientId, redirectPort: self.hubForm.redirectPort)
                 let pending = PendingHubSave(profile: profile, requestId: UUID().uuidString, generation: self.hubForm.generation, nameExplicit: nameExplicit)
+                self.hubForm.parseRequest = ""
                 self.hubForm.pendingSave=pending; self.hubForm.error=nil
                 action["request_id"]=pending.requestId
                 self.emit(action)
@@ -618,134 +696,168 @@ extension Companion {
             layoutBar(in: form, insetRight: 14, y: 10, height: 24, trailing: [cancelBtn,submitBtn])
             hubsView.addSubview(form)
         } else {
-            let resolvedHubs = resolvedSettingsHubs
-            var rowTop = 180 + hubOffset
-            let canReorder = resolvedHubs.count > 1
-            for (index, hub) in resolvedHubs.enumerated() {
-                let local=hub.is_builtin == true
-                let needsSignIn = hub.can_login == true
-                let authTitle = ["none":"Trusted Network","token":"Shared Token","oidc":"Team Sign-In"][hub.auth_mode] ?? "Network"
-                let endpoint = hub.is_builtin == true ? "On this Mac" : hub.url.replacingOccurrences(of:"^https?://",with:"",options:.regularExpression)
-                let detail = hub.error ?? (hub.status == "connected" ? "" : (["auth_required":"Sign-in required","disconnected":"Offline","connecting":"Connecting…"][hub.status] ?? "Unavailable"))
-                let subtitle=local ? "Built-in on this Mac · Signed in as @\(hub.user ?? "local")" : "\(endpoint) · \(authTitle)" + (hub.user.map { " · @\($0)" } ?? "") + (detail.isEmpty ? "" : " · \(detail)")
-                let row = roundedView(NSRect(x:16,y:0,width:cardWidth,height:0),radius:9,color:.labelColor.withAppearanceAlpha(0.05),border:.labelColor.withAppearanceAlpha(0.10))
-                row.autoresizingMask = [.width]
-                let hubName = hub.name
-                var orderActions: [NSView] = []
-                for (direction, symbol, title, available) in [("up", "arrow.up", "Move Up", index > 0),
-                    ("down", "arrow.down", "Move Down", index < resolvedHubs.count - 1)] where canReorder {
-                    let button = MenuControl(title,frame:NSRect(x:0,y:0,width:22,height:22),symbol:symbol)
-                    button.identifier = NSUserInterfaceItemIdentifier("move_hub_\(direction):\(hubName)")
-                    button.isEnabled = available && !isPending("setup_reorder_hub",hub:hubName)
-                    button.pressed = { [weak self] in
-                        guard let self, !self.isPending("setup_reorder_hub",hub:hubName) else { return }
-                        self.emit(["op":"setup_reorder_hub","hub":hubName,"direction":direction])
-                    }
-                    row.addSubview(button); orderActions.append(button)
-                }
-                if hub.enabled && !hub.is_default {
-                    let button = MenuControl("Set Default",frame:NSRect(x:0,y:0,width:0,height:22),paddingX:6)
-                    button.identifier = NSUserInterfaceItemIdentifier("set_default_hub:\(hubName)")
-                    button.reservedTitles = [("Set Default", nil), ("Applying…", nil)]
-                    if isPending("setup_set_default_hub", hub: hubName) { button.setPending("Applying…") }
-                    button.pressed = { [weak self] in
-                        guard let self, !self.isPending("setup_set_default_hub",hub:hubName) else { return }
-                        self.emit(["op":"setup_set_default_hub","hub":hubName])
-                    }
-                    row.addSubview(button); orderActions.append(button)
-                }
-                layoutBar(in:row,y:7,height:22,trailing:orderActions)
-                let subtitleWidth = (orderActions.first.map { $0.frame.minX - CitoMetrics.gap } ?? cardWidth - 14) - 28
-                let subtitleHeight = max(14, measureWrappedHeight(subtitle, width: subtitleWidth - allowance, font: .systemFont(ofSize: 10.5)))
-                let lowerRowHeight = max(subtitleHeight, orderActions.isEmpty ? 0 : 22)
-                let rowHeight = lowerRowHeight + 42
-                rowTop -= rowHeight
-                row.frame = NSRect(x:16,y:rowTop,width:cardWidth,height:rowHeight)
-                rowTop -= 6
-                for action in orderActions { action.frame.origin.y = 7 + (lowerRowHeight - action.frame.height) / 2 }
-                row.identifier = NSUserInterfaceItemIdentifier("settings_hub:\(hub.name)")
-                row.addSubview(roundedView(NSRect(x:CitoMetrics.cardInset,y:rowHeight-24,width:8,height:8),radius:4,color:statusColor(hub.enabled ? hub.status : "disconnected")))
-                let nameLabel = textLabel(hub.name,NSRect(x:28,y:rowHeight-24,width:0,height:16),size:12.5,weight:.semibold)
-                nameLabel.identifier = NSUserInterfaceItemIdentifier("settings_hub_name:\(hub.name)")
-                nameLabel.lineBreakMode = .byTruncatingMiddle; nameLabel.toolTip = hub.name
-                row.addSubview(nameLabel)
-                let subtitleLabel = textLabel(subtitle,NSRect(x:28,y:7+(lowerRowHeight-subtitleHeight)/2,width:subtitleWidth,height:subtitleHeight),size:10.5,color:CitoPalette.secondaryText)
-                subtitleLabel.maximumNumberOfLines=0; subtitleLabel.lineBreakMode = .byWordWrapping
-                subtitleLabel.toolTip = (local ? "Built-in on this Mac" : hub.url) + (hub.error.map { "\n" + $0 } ?? "")
-                subtitleLabel.autoresizingMask = [.width]
-                row.addSubview(subtitleLabel)
-
-                let edit=MenuControl("Edit",frame:NSRect(x:0,y:rowHeight-25,width:52,height:22),radius:6)
-                edit.identifier=NSUserInterfaceItemIdentifier("edit_hub:\(hub.name)")
-                edit.style = .neutral
-                edit.pressed={ [weak self] in
-                    guard let self=self else{return}
-                    self.hubForm = HubFormState(editing: hub)
-                    self.rebuildSettingsPanel(revealAddHub: true, syncFields: false)
-                    if let field = self.hubFormFocusTarget() { self.settingsPanel?.makeFirstResponder(field) }
-                }
-                row.addSubview(edit)
-                if needsSignIn {
-                    let loginBtn = MenuControl("Sign In…", frame: NSRect(x: 184, y: rowHeight-25, width: 70, height: 22), radius: 6)
-                    loginBtn.identifier = NSUserInterfaceItemIdentifier("login_hub:\(hub.name)")
-                    loginBtn.reservedTitles = [("Sign In…", nil), ("Signing In…", nil)]
-                    if isPending("hub_action", hub: hub.name) { loginBtn.setPending("Signing In…") }
-                    let hubName = hub.name
-                    loginBtn.pressed = { [weak self] in
-                        guard let self = self, !self.isPending("hub_action", hub: hubName) else { return }
-                        self.emit(["op": "hub_action", "hub": hubName, "action": "login"])
-                    }
-                    row.addSubview(loginBtn)
-                }
-
-                let disableTitle = "Disable", enableTitle = "Enable", applyingHubTitle = "Applying…"
-                let toggleBtn = MenuControl(hub.enabled ? disableTitle : enableTitle, frame: NSRect(x: 0, y: rowHeight-25, width: 0, height: 22), radius: 6)
-                toggleBtn.reservedTitles = [disableTitle, enableTitle, applyingHubTitle].map { ($0, nil) }
-                toggleBtn.identifier = NSUserInterfaceItemIdentifier("toggle_hub:\(hub.name)")
-                toggleBtn.style = hub.enabled ? .neutral : .prominent
-                if isPending("setup_toggle_hub", hub: hub.name) { toggleBtn.setPending(applyingHubTitle) }
-                let nextEnabled = !hub.enabled
-                toggleBtn.pressed = { [weak self] in
-                    guard let self = self, !self.isPending("setup_toggle_hub", hub: hubName) else { return }
-                    self.emit(["op": "setup_toggle_hub", "hub": hubName, "enabled": nextEnabled])
-                }
-                toggleBtn.isHidden = resolvedHubs.filter { $0.enabled }.count <= 1 && hub.enabled
-                if !toggleBtn.isHidden { row.addSubview(toggleBtn) }
-
-                if hub.is_builtin != true {
-                    let removeBtn = MenuControl("Remove", frame: NSRect(x: 396, y: rowHeight-25, width: 72, height: 22), radius: 6)
-                    removeBtn.identifier = NSUserInterfaceItemIdentifier("remove_hub:\(hub.name)")
-                    removeBtn.style = .destructiveHover
-                    removeBtn.reservedTitles = [("Remove", nil), ("Removing…", nil)]
-                    if isPending("setup_remove_hub", hub: hub.name) { removeBtn.setPending("Removing…") }
-                    removeBtn.pressed = { [weak self] in
-                        guard let self = self, !self.isPending("setup_remove_hub", hub: hubName) else { return }
-                        self.emit(["op": "setup_remove_hub", "hub": hubName])
-                    }
-                    row.addSubview(removeBtn)
-                }
-
-                let signIn = row.subviews.filter { $0.identifier?.rawValue == "login_hub:\(hub.name)" }
-                let remove = row.subviews.filter { $0.identifier?.rawValue == "remove_hub:\(hub.name)" }
-                let actions = signIn + [edit,toggleBtn] + remove
-                let inset: CGFloat = 26
-                let spacing = CitoMetrics.gap
-                let y = rowHeight-31
-                layoutBar(in:row,y:y,height:22,trailing:actions)
-                let right = actions.filter { !$0.isHidden }.map { $0.frame.minX - spacing }.min() ?? row.bounds.maxX - CitoMetrics.cardInset
-                let badge = hub.is_default ? makePillBadge("Default",id:"default_hub:\(hub.name)",height:18,textColor:CitoPalette.infoText,fill:.labelColor.withAppearanceAlpha(0.06),paddingX:6,minWidth:0) : nil
-                let room = right - inset - allowance - (badge.map { $0.frame.width + spacing } ?? 0)
-                nameLabel.frame = NSRect(x:inset,y:y+3,width:max(0,min(room,measureTextWidth(hub.name,font:.systemFont(ofSize:12.5,weight:.semibold))+4)),height:16)
-                if let badge {
-                    badge.frame.origin = NSPoint(x:nameLabel.frame.maxX+spacing,y:y+2)
-                    row.addSubview(badge)
-                }
-                hubsView.addSubview(row)
-            }
+            mountHubRows(resolvedSettingsHubs, in: hubsView, below: pasteBtn, allowance: allowance)
         }
         mountSettingsCards(hubsView, on: scroll)
-
     }
+
+    func refreshMountedHubRows() -> Bool {
+        guard let root = settingsPanel?.contentView,
+              let scroll: NSScrollView = findView(in: root, id: SettingsTab.hubs.scrollId),
+              let document = scroll.documentView as? SettingsHubsView,
+              let rendered = document.renderedRows,
+              let headerAction = document.subviews.first(where: { $0.identifier?.rawValue == "paste_hub_invite" }) else { return false }
+        let hubs = resolvedSettingsHubs
+        // Refresh live readiness and its actions without remounting the host card
+        // or its field editor. Pending-only repaints can wait for editing to end.
+        guard hubs != rendered else { return false }
+        let origin = scroll.contentView.bounds.origin
+        for row in document.subviews where row.identifier?.rawValue.hasPrefix("settings_hub:") == true {
+            MenuControl.clearHoverWhere { $0.isDescendant(of: row) }
+            row.removeFromSuperview()
+        }
+        mountHubRows(hubs, in: document, below: headerAction, allowance: settingsScrollerAllowance(scroll))
+        // Restore the viewport relative to the unchanged host card and its editor.
+        let delta = fitSettingsCards(document, minimumHeight: SettingsHubsView.minimumHeight)
+        if delta != 0 {
+            let maxY = max(0, document.frame.height - scroll.contentSize.height)
+            scroll.contentView.scroll(to: NSPoint(x: origin.x, y: min(maxY, max(0, origin.y + delta))))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        return true
+    }
+
+    private func mountHubRows(_ hubs: [Hub], in document: SettingsHubsView, below headerAction: NSView, allowance: CGFloat) {
+        let cardWidth = document.bounds.width - 32
+        let enabledCount = hubs.filter(\.enabled).count
+        let canReorder = hubs.count > 1
+        var rowTop = headerAction.frame.minY - 10
+        for (index, hub) in hubs.enumerated() {
+            let local=hub.is_builtin == true
+            let status = hub.enabled ? hub.status : "disabled"
+            let switchAccount = status == "connected" && hub.auth_mode == "oidc"
+            let canAuthenticate = hub.enabled && (hub.can_login == true || switchAccount)
+            let subtitle = hub.settingsRowSubtitle
+            let row = roundedView(NSRect(x:16,y:0,width:cardWidth,height:0),radius:9,color:.labelColor.withAppearanceAlpha(0.05),border:.labelColor.withAppearanceAlpha(0.10))
+            row.autoresizingMask = [.width]
+            let hubName = hub.name
+            var orderActions: [NSView] = []
+            for (direction, symbol, title, available) in [("up", "arrow.up", "Move Up", index > 0),
+                ("down", "arrow.down", "Move Down", index < hubs.count - 1)] where canReorder {
+                let button = MenuControl(title,frame:NSRect(x:0,y:0,width:22,height:22),symbol:symbol)
+                button.identifier = NSUserInterfaceItemIdentifier("move_hub_\(direction):\(hubName)")
+                button.isEnabled = available && !isPending("setup_reorder_hub",hub:hubName)
+                button.pressed = { [weak self] in
+                    guard let self, !self.isPending("setup_reorder_hub",hub:hubName) else { return }
+                    self.emit(["op":"setup_reorder_hub","hub":hubName,"direction":direction])
+                }
+                row.addSubview(button); orderActions.append(button)
+            }
+            if hub.enabled && !hub.is_default {
+                let button = MenuControl("Set Default",frame:NSRect(x:0,y:0,width:0,height:22),paddingX:6)
+                button.identifier = NSUserInterfaceItemIdentifier("set_default_hub:\(hubName)")
+                button.reservedTitles = [("Set Default", nil), ("Applying…", nil)]
+                if isPending("setup_set_default_hub", hub: hubName) { button.setPending("Applying…") }
+                button.pressed = { [weak self] in
+                    guard let self, !self.isPending("setup_set_default_hub",hub:hubName) else { return }
+                    self.emit(["op":"setup_set_default_hub","hub":hubName])
+                }
+                row.addSubview(button); orderActions.append(button)
+            }
+            layoutBar(in:row,y:7,height:22,trailing:orderActions)
+            let subtitleWidth = (orderActions.first.map { $0.frame.minX - CitoMetrics.gap } ?? cardWidth - 14) - 28
+            let subtitleHeight = max(14, measureWrappedHeight(subtitle, width: subtitleWidth - allowance, font: .systemFont(ofSize: 10.5)))
+            let lowerRowHeight = max(subtitleHeight, orderActions.isEmpty ? 0 : 22)
+            let rowHeight = lowerRowHeight + 42
+            rowTop -= rowHeight
+            row.frame = NSRect(x:16,y:rowTop,width:cardWidth,height:rowHeight)
+            rowTop -= 6
+            for action in orderActions { action.frame.origin.y = 7 + (lowerRowHeight - action.frame.height) / 2 }
+            row.identifier = NSUserInterfaceItemIdentifier("settings_hub:\(hub.name)")
+            let dot = roundedView(NSRect(x:CitoMetrics.cardInset,y:rowHeight-24,width:8,height:8),radius:4,color:statusColor(status))
+            dot.identifier = NSUserInterfaceItemIdentifier("settings_hub_status_dot:\(hubName)")
+            row.addSubview(dot)
+            let nameLabel = textLabel(hub.name,NSRect(x:28,y:rowHeight-24,width:0,height:16),size:12.5,weight:.semibold)
+            nameLabel.identifier = NSUserInterfaceItemIdentifier("settings_hub_name:\(hub.name)")
+            nameLabel.lineBreakMode = .byTruncatingMiddle; nameLabel.toolTip = hub.name
+            row.addSubview(nameLabel)
+            let subtitleLabel = textLabel(subtitle,NSRect(x:28,y:7+(lowerRowHeight-subtitleHeight)/2,width:subtitleWidth,height:subtitleHeight),size:10.5,color:CitoPalette.secondaryText)
+            subtitleLabel.identifier = NSUserInterfaceItemIdentifier("settings_hub_status:\(hubName)")
+            subtitleLabel.maximumNumberOfLines=0; subtitleLabel.lineBreakMode = .byWordWrapping
+            subtitleLabel.toolTip = local ? subtitle : hub.url + "\n" + subtitle
+            subtitleLabel.autoresizingMask = [.width]
+            row.addSubview(subtitleLabel)
+
+            let edit=MenuControl("Edit",frame:NSRect(x:0,y:rowHeight-25,width:52,height:22),radius:6)
+            edit.identifier=NSUserInterfaceItemIdentifier("edit_hub:\(hub.name)")
+            edit.style = .neutral
+            edit.pressed={ [weak self] in
+                guard let self=self else{return}
+                self.hubForm = HubFormState(editing: hub)
+                self.rebuildSettingsPanel(revealAddHub: true, syncFields: false)
+                if let field = self.hubFormFocusTarget() { self.settingsPanel?.makeFirstResponder(field) }
+            }
+            row.addSubview(edit)
+            let login: MenuControl?
+            if canAuthenticate {
+                let loginBtn = MenuControl(switchAccount ? "Switch Account" : "Sign In…", frame: NSRect(x: 0, y: 0, width: 0, height: 22), radius: 6)
+                loginBtn.identifier = NSUserInterfaceItemIdentifier("login_hub:\(hubName)")
+                loginBtn.reservedTitles = ["Sign In…", "Switch Account", "Signing In…"].map { ($0, nil) }
+                if isPending("hub_action", hub: hubName) { loginBtn.setPending("Signing In…") }
+                loginBtn.pressed = { [weak self] in
+                    guard let self, !self.isPending("hub_action", hub: hubName) else { return }
+                    self.emit(["op": "hub_action", "hub": hubName, "action": switchAccount ? "switch_account" : "login"])
+                }
+                row.addSubview(loginBtn)
+                login = loginBtn
+            } else { login = nil }
+
+            let disableTitle = "Disable", enableTitle = "Enable", applyingHubTitle = "Applying…"
+            let toggleBtn = MenuControl(hub.enabled ? disableTitle : enableTitle, frame: NSRect(x: 0, y: rowHeight-25, width: 0, height: 22), radius: 6)
+            toggleBtn.reservedTitles = [disableTitle, enableTitle, applyingHubTitle].map { ($0, nil) }
+            toggleBtn.identifier = NSUserInterfaceItemIdentifier("toggle_hub:\(hub.name)")
+            toggleBtn.style = hub.enabled ? .neutral : .prominent
+            if isPending("setup_toggle_hub", hub: hub.name) { toggleBtn.setPending(applyingHubTitle) }
+            let nextEnabled = !hub.enabled
+            toggleBtn.pressed = { [weak self] in
+                guard let self = self, !self.isPending("setup_toggle_hub", hub: hubName) else { return }
+                self.emit(["op": "setup_toggle_hub", "hub": hubName, "enabled": nextEnabled])
+            }
+            toggleBtn.isHidden = enabledCount <= 1 && hub.enabled
+            if !toggleBtn.isHidden { row.addSubview(toggleBtn) }
+
+            if hub.is_builtin != true {
+                let removeBtn = MenuControl("Remove", frame: NSRect(x: 396, y: rowHeight-25, width: 72, height: 22), radius: 6)
+                removeBtn.identifier = NSUserInterfaceItemIdentifier("remove_hub:\(hub.name)")
+                removeBtn.style = .destructiveHover
+                removeBtn.reservedTitles = [("Remove", nil), ("Removing…", nil)]
+                if isPending("setup_remove_hub", hub: hub.name) { removeBtn.setPending("Removing…") }
+                removeBtn.pressed = { [weak self] in
+                    guard let self = self, !self.isPending("setup_remove_hub", hub: hubName) else { return }
+                    self.emit(["op": "setup_remove_hub", "hub": hubName])
+                }
+                row.addSubview(removeBtn)
+            }
+
+            let remove = row.subviews.filter { $0.identifier?.rawValue == "remove_hub:\(hub.name)" }
+            let actions: [NSView] = [login, edit, toggleBtn].compactMap { $0 } + remove
+            let inset: CGFloat = 26
+            let spacing = CitoMetrics.gap
+            let y = rowHeight-31
+            layoutBar(in:row,y:y,height:22,trailing:actions)
+            let right = actions.filter { !$0.isHidden }.map { $0.frame.minX - spacing }.min() ?? row.bounds.maxX - CitoMetrics.cardInset
+            let badge = hub.is_default ? makePillBadge("Default",id:"default_hub:\(hub.name)",height:18,textColor:CitoPalette.infoText,fill:.labelColor.withAppearanceAlpha(0.06),paddingX:6,minWidth:0) : nil
+            let room = right - inset - allowance - (badge.map { $0.frame.width + spacing } ?? 0)
+            nameLabel.frame = NSRect(x:inset,y:y+3,width:max(0,min(room,measureTextWidth(hub.name,font:.systemFont(ofSize:12.5,weight:.semibold))+4)),height:16)
+            if let badge {
+                badge.frame.origin = NSPoint(x:nameLabel.frame.maxX+spacing,y:y+2)
+                row.addSubview(badge)
+            }
+            document.addSubview(row)
+        }
+        document.renderedRows = hubs
+    }
+
     func hubFormFocusTarget() -> NSTextField? {
         guard settingsActiveTab == "hubs", hubForm.isOpen else { return nil }
         return settingsFieldControls[editingBuiltinHub ? "settings_hub_user" : "settings_hub_url"]
@@ -753,6 +865,6 @@ extension Companion {
 
     var hubNamePlaceholder: String {
         if !hubForm.isEditing && hubForm.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "e.g. studio or work" }
-        return "Default: " + hubNameProposal("", url: hubForm.url, existing: settings?.hubs ?? [], original: hubForm.originalName)
+        return hubForm.proposedName.map { "Default: \($0)" } ?? "Automatic name"
     }
 }

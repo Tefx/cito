@@ -142,7 +142,8 @@ final class DirectoryPeerCellView: NSTableCellView {
             rowDivider.frame.size.width = bounds.width
         } else {
             msgControl.frame.origin.x = right - msgControl.frame.width
-            copyControl.frame.origin.x = msgControl.frame.minX - 6 - copyControl.frame.width
+            let copyRight = msgControl.isHidden ? right : msgControl.frame.minX - 6
+            copyControl.frame.origin.x = copyRight - copyControl.frame.width
             let textRight = copyControl.frame.minX - 8
             let left = line1TitleLabel.frame.minX
             let room = max(0, textRight - left)
@@ -201,7 +202,7 @@ final class DirectoryPeerCellView: NSTableCellView {
         }
 
         let msgWidth: CGFloat = MenuControl.intrinsicWidth("Message", leadingSymbol:"bubble.left")
-        msgControl.isHidden = false
+        msgControl.isHidden = onMessage == nil
         msgControl.frame = NSRect(x: 0, y: 15, width: msgWidth, height: 22)
         msgControl.setLeadingSymbol("bubble.left")
         msgControl.label.font = .systemFont(ofSize: 11, weight: .medium)
@@ -227,9 +228,12 @@ final class DirectoryPeerCellView: NSTableCellView {
         let repoText = (context.isEmpty ? "" : " · \(context)") + branchSuffix
         line1RepoLabel.font = .systemFont(ofSize:11)
         line1RepoLabel.isHidden = false
-        line1TitleLabel.toolTip = displayTitle
+        let description = displayTitle + repoText
+        line1TitleLabel.toolTip = description
+        line1TitleLabel.setAccessibilityHelp(description)
         line1TitleLabel.lineBreakMode = .byTruncatingMiddle
-        line1RepoLabel.toolTip = repoText
+        line1RepoLabel.toolTip = repoText.isEmpty ? nil : repoText
+        line1RepoLabel.setAccessibilityHelp(line1RepoLabel.toolTip)
         line1RepoLabel.lineBreakMode = .byTruncatingMiddle
         line1RepoLabel.stringValue = repoText
         line1RepoLabel.frame = NSRect(x: 0, y: 26, width: 0, height: 18)
@@ -330,10 +334,12 @@ final class DirectoryPeerCellView: NSTableCellView {
         line1TitleLabel.frame = NSRect(x:52,y:0,width:0,height:18)
         line1TitleLabel.lineBreakMode = .byTruncatingMiddle
         line1TitleLabel.toolTip = line1TitleLabel.stringValue
+        line1TitleLabel.setAccessibilityHelp(nil)
         line1TitleLabel.identifier = NSUserInterfaceItemIdentifier("act_title:\(identity)")
         let time=relativeTime(item.created_at)
         let timeWidth=ceil(measureTextWidth(time,font:.systemFont(ofSize:10.5)))+4
         line1RepoLabel.isHidden=false; line1RepoLabel.stringValue=time; line1RepoLabel.toolTip=nil
+        line1RepoLabel.setAccessibilityHelp(nil)
         line1RepoLabel.font = .systemFont(ofSize:10.5); line1RepoLabel.textColor=CitoPalette.secondaryText
         line1RepoLabel.frame=NSRect(x:0,y:0,width:timeWidth,height:18)
         line1RepoLabel.identifier=NSUserInterfaceItemIdentifier("act_time:\(identity)")

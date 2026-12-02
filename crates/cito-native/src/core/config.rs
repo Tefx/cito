@@ -285,7 +285,10 @@ fn validate_hub_token(token: Option<&Value>) -> Result<(), String> {
         let token = value
             .as_str()
             .ok_or("INVALID_INPUT: Hub token must be a string")?;
-        if !token.is_empty() && !valid_hub_token(token) {
+        if token.is_empty() {
+            return Err("INVALID_INPUT: A non-empty Hub token is required when supplied".into());
+        }
+        if !valid_hub_token(token) {
             return Err("INVALID_INPUT: Invalid Hub token".into());
         }
     }
@@ -399,7 +402,9 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
             }
             None => "none".into(),
         };
-        validate_hub_token(hm.get("token"))?;
+        // Older profiles may contain an empty placeholder. Keep them loadable
+        // so the daemon can start and the user can repair their credentials.
+        validate_hub_token(hm.get("token").filter(|value| value.as_str() != Some("")))?;
         hm.insert("authMode".into(), json!(auth));
         hm.remove("request_id");
         hm.insert("url".to_string(), json!(url));
@@ -498,7 +503,14 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Value {
         .get("url")
         .is_some_and(|url| url.as_str() != Some(configured_hub_url(&base)));
     if changed_url {
-        for key in ["authMode", "issuer", "clientId", "redirectPort", "token"] {
+        for key in [
+            "authMode",
+            "issuer",
+            "clientId",
+            "redirectPort",
+            "scopes",
+            "token",
+        ] {
             merged.remove(key);
         }
     }
@@ -508,11 +520,16 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Value {
                 key.as_str(),
                 "clientSecret" | "client_secret" | "oidcClientSecret"
             ) && value.as_str().is_none_or(str::is_empty)
-                || key == "token" && value.as_str() == Some("")
+                || key == "token"
+                    && value.as_str() == Some("")
+                    && merged
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .is_some_and(valid_hub_token)
             {
                 continue;
             }
-            // Keep a submitted non-string token for the validator to reject.
+            // Keep a submitted invalid token for the validator to reject.
             if value.is_null() && key != "token" {
                 merged.remove(key);
             } else {
@@ -854,13 +871,20 @@ mod tests {
             &with_legacy,
             &json!({"url":"https://new.example.com","natsUrl":base["url"]}),
         );
-        for key in ["issuer", "clientId", "redirectPort", "natsUrl"] {
+        for key in ["issuer", "clientId", "redirectPort", "scopes", "natsUrl"] {
             assert!(changed.get(key).is_none());
         }
-        for key in ["issuer", "clientId", "redirectPort"] {
+        for key in ["scopes", "oidcScopes"] {
+            let changed = merge_hub_config(
+                &base,
+                &json!({"url":"https://new.example.com", key:["openid", "email"]}),
+            );
+            assert_eq!(changed["scopes"], json!(["openid", "email"]));
+        }
+        for key in ["issuer", "clientId", "redirectPort", "scopes"] {
             let cleared = merge_hub_config(&base, &json!({key:null}));
             assert!(cleared.get(key).is_none());
-            for preserved in ["issuer", "clientId", "redirectPort"]
+            for preserved in ["issuer", "clientId", "redirectPort", "scopes"]
                 .into_iter()
                 .filter(|k| *k != key)
             {
@@ -897,6 +921,28 @@ mod tests {
                 .unwrap_err()
                 .contains("must be a string"));
         }
+    }
+
+    #[test]
+    fn legacy_empty_token_loads_but_new_saves_require_a_valid_token() {
+        let (_, hubs, _) = try_normalize_existing_config(Some(
+            r#"{"hubs":{"work":{"url":"https://hub.example.com","authMode":"token","token":""}}}"#,
+        ))
+        .unwrap();
+        let legacy = &hubs["work"];
+        assert_eq!(legacy["token"], "");
+        for (base, patch) in [
+            (legacy, json!({"user":"alice"})),
+            (&Value::Null, json!({"url":legacy["url"],"token":""})),
+        ] {
+            assert!(apply_hub_auth(merge_hub_config(base, &patch), &Value::Null)
+                .unwrap_err()
+                .contains("token is required"));
+        }
+        let repaired = merge_hub_config(legacy, &json!({"token":"replacement"}));
+        let repaired = apply_hub_auth(repaired, &Value::Null).unwrap();
+        assert_eq!(repaired["token"], "replacement");
+        assert_eq!(merge_hub_config(&repaired, &json!({"token":""})), repaired);
     }
 
     #[test]

@@ -2,17 +2,16 @@ use super::support::*;
 use serde_json::{json, Value};
 use std::fs;
 
-/// Real daemon subprocess with its production dispatch_action path and UI mailbox.
-/// The recording endpoint preserves daemon frame order; no state/settings/result
-/// frames are synthesized by this relay. All children use Fixture's cleanroom API.
-struct ClosedLoop<'a> {
+/// Deliberate HTTP `/ui` relay harness preserving daemon frame order without
+/// synthesizing state/settings/result frames.
+struct RelayLoop<'a> {
     f: &'a Fixture,
     ui: usize,
     actions: usize,
     frames: Vec<Value>,
     results: Vec<(Value, u16, Value)>,
 }
-impl<'a> ClosedLoop<'a> {
+impl<'a> RelayLoop<'a> {
     fn new(f: &'a Fixture) -> Self {
         f.recording_daemon();
         Self {
@@ -37,6 +36,7 @@ impl<'a> ClosedLoop<'a> {
         }
         self.frames = frames;
     }
+    #[track_caller]
     fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
         loop {
@@ -47,8 +47,9 @@ impl<'a> ClosedLoop<'a> {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "Closed-loop timeout: {s}; results={:?}",
-                self.results
+                "Relay timeout (active tab: {}; latest operation: {:?})",
+                s["settings_tab"],
+                self.results.last().map(|(a, status, _)| (&a["op"], status))
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -69,6 +70,153 @@ impl<'a> ClosedLoop<'a> {
         inspect(self.f, self.ui);
         render_png(self.f, self.ui, surface, name);
         inspect(self.f, self.ui);
+    }
+}
+
+/// Real daemon `spawn_ui` NDJSON transport owning actual Swift `stdin`/`stdout`,
+/// paired with an opt-in headless test-command FIFO (`CITO_UI_TEST_COMMANDS_FD=3`)
+/// and inspector stderr file (`$HOME/ui-stderr`).
+struct ClosedLoop<'a> {
+    f: &'a Fixture,
+    daemon: usize,
+    commands: fs::File,
+    stderr_offset: u64,
+    stderr_tail: Vec<u8>,
+}
+impl<'a> ClosedLoop<'a> {
+    fn new(f: &'a Fixture) -> Self {
+        Self::with_env(f, &[])
+    }
+    fn with_env(f: &'a Fixture, extra: &[(&str, &str)]) -> Self {
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+
+        let commands_path = f.home.join("ui-commands");
+        let c_path = std::ffi::CString::new(commands_path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let launcher = f.dir.join("native-ui.sh");
+        script(
+            &launcher,
+            "#!/bin/sh\necho $$ >> \"$HOME/ui-pids\"\nexec 3<> \"$HOME/ui-commands\"\nCITO_UI_TEST_COMMANDS_FD=3 exec \"$TEST_UI\" 2>> \"$HOME/ui-stderr\"\n",
+        );
+        let staged_ui = root().join("bin/cito-ui-darwin-arm64");
+        let test_ui =
+            option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| staged_ui.to_str().unwrap());
+        let mut env = vec![
+            ("CITO_DISABLE_UI", "0"),
+            ("CITO_UI_BINARY", launcher.to_str().unwrap()),
+            ("TEST_UI", test_ui),
+        ];
+        env.extend_from_slice(extra);
+        let daemon = f.daemon(&env);
+        let mut commands = None;
+        wait(|| {
+            assert!(!f.exited(daemon), "{}", f.output(daemon, true));
+            commands = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&commands_path)
+                .ok();
+            commands.is_some()
+        });
+        Self {
+            f,
+            daemon,
+            commands: commands.unwrap(),
+            stderr_offset: 0,
+            stderr_tail: Vec::new(),
+        }
+    }
+    fn drain_stderr_lines(&mut self) -> Vec<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = fs::File::open(self.f.home.join("ui-stderr")) else {
+            return Vec::new();
+        };
+        if file.seek(SeekFrom::Start(self.stderr_offset)).is_err() {
+            return Vec::new();
+        }
+        let mut chunk = Vec::new();
+        if file.read_to_end(&mut chunk).is_err() || chunk.is_empty() {
+            return Vec::new();
+        }
+        self.stderr_offset += chunk.len() as u64;
+        self.stderr_tail.extend_from_slice(&chunk);
+        let mut lines = Vec::new();
+        while let Some(pos) = self.stderr_tail.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.stderr_tail.drain(..=pos).collect();
+            lines.push(
+                String::from_utf8_lossy(&line[..line.len() - 1])
+                    .trim_end_matches('\r')
+                    .to_owned(),
+            );
+        }
+        lines
+    }
+    fn send_command(&mut self, command: Value) {
+        use std::io::Write;
+        writeln!(self.commands, "{command}").unwrap();
+        self.commands.flush().unwrap();
+    }
+    fn inspect_unchecked(&mut self, appearance: Option<&str>) -> Value {
+        let _ = self.drain_stderr_lines();
+        self.send_command(json!({"op":"test_inspect_menu","appearance":appearance}));
+        let mut matched = None;
+        wait(|| {
+            assert!(
+                !self.f.exited(self.daemon),
+                "{}",
+                self.f.output(self.daemon, true)
+            );
+            for line in self.drain_stderr_lines() {
+                if let Some(payload) = line.strip_prefix("cito-ui: menu ") {
+                    matched = Some(serde_json::from_str::<Value>(payload).unwrap());
+                }
+            }
+            matched.is_some()
+        });
+        matched.unwrap()
+    }
+    fn inspect(&mut self) -> Value {
+        let snapshot = self.inspect_unchecked(None);
+        assert_snapshot_clean(&snapshot);
+        snapshot
+    }
+    #[track_caller]
+    fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        loop {
+            let s = self.inspect();
+            if predicate(&s) {
+                return s;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Closed-loop timeout (menu: {}, tab: {}, Directory: {} / {})",
+                s.menu("header_subtitle")["text"],
+                s["settings_tab"],
+                s["directory_mode"],
+                s["directory_hub"]
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    fn control(&mut self, id: &str) {
+        self.send_command(json!({"op":"test_control","id":id}));
+        self.inspect();
+    }
+    fn input(&mut self, id: &str, value: &str) {
+        self.send_command(json!({"op":"test_settings_input","id":id,"value":value}));
+        self.inspect();
+    }
+    fn open_panel(&mut self, surface: &str, mode: Option<&str>) {
+        self.send_command(json!({"op":"test_open_panel","surface":surface,"mode":mode}));
+        self.inspect();
+    }
+    fn pids(&self) -> Vec<i32> {
+        fs::read_to_string(self.f.home.join("ui-pids"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.parse().ok())
+            .collect()
     }
 }
 
@@ -216,8 +364,7 @@ fn inspect_frame(f: &Fixture, p: usize, command: Value) -> Value {
     .unwrap();
     snapshot
 }
-fn inspect_as(f: &Fixture, p: usize, appearance: Option<&str>) -> Value {
-    let snapshot = inspect_unchecked(f, p, appearance);
+fn assert_snapshot_clean(snapshot: &Value) {
     assert_eq!(
         snapshot["truncated_labels"],
         json!([]),
@@ -238,9 +385,14 @@ fn inspect_as(f: &Fixture, p: usize, appearance: Option<&str>) -> Value {
         "low_contrast_labels",
         "jargon_leaks",
         "address_mismatches",
+        "semantic_violations",
     ] {
         assert_eq!(snapshot[key], json!([]), "{key}");
     }
+}
+fn inspect_as(f: &Fixture, p: usize, appearance: Option<&str>) -> Value {
+    let snapshot = inspect_unchecked(f, p, appearance);
+    assert_snapshot_clean(&snapshot);
     snapshot
 }
 fn nodes(tree: &Value) -> Vec<Value> {

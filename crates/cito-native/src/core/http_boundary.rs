@@ -79,6 +79,81 @@ pub(super) fn read_head(
     })
 }
 
+// Keep the wire spelling and HTTP mapping together. Only the legacy HubEngine
+// and verifier adapters decode string prefixes; unknown errors fail closed.
+macro_rules! error_codes {
+    ($($variant:ident => $wire:literal, $status:literal;)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(super) enum ErrorCode { $($variant),* }
+
+        impl ErrorCode {
+            pub(super) fn from_wire(code: &str) -> Option<Self> {
+                match code {
+                    $($wire => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+
+            pub(super) fn wire(self) -> &'static str {
+                match self { $(Self::$variant => $wire,)* }
+            }
+
+            pub(super) fn status(self) -> u16 {
+                match self { $(Self::$variant => $status,)* }
+            }
+        }
+    };
+}
+
+error_codes! {
+    AmbiguousReply => "AMBIGUOUS_REPLY", 400;
+    AuthUnavailable => "AUTH_UNAVAILABLE", 503;
+    AuthorizationViolation => "AUTHORIZATION_VIOLATION", 401;
+    BindingRequired => "BINDING_REQUIRED", 400;
+    Conflict => "CONFLICT", 400;
+    ControlRevisionConflict => "CONTROL_REVISION_CONFLICT", 409;
+    DestinationInUse => "DESTINATION_IN_USE", 400;
+    Forbidden => "FORBIDDEN", 403;
+    ForbiddenTargetScope => "FORBIDDEN_TARGET_SCOPE", 403;
+    HubDisabled => "HUB_DISABLED", 400;
+    HubUnavailable => "HUB_UNAVAILABLE", 400;
+    IdempotencyConflict => "IDEMPOTENCY_CONFLICT", 400;
+    InternalError => "INTERNAL_ERROR", 500;
+    InvalidInput => "INVALID_INPUT", 400;
+    MessageNotFound => "10037", 404;
+    StreamNotFound => "10059", 404;
+    KvRevisionConflict => "10071", 409;
+    ListenerNotFound => "LISTENER_NOT_FOUND", 404;
+    NotFound => "NOT_FOUND", 404;
+    OidcLoginTimeout => "OIDC_LOGIN_TIMEOUT", 400;
+    PermissionsViolation => "PERMISSIONS_VIOLATION", 403;
+    PluginExecFailed => "PLUGIN_EXEC_FAILED", 400;
+    ResourceLimit => "RESOURCE_LIMIT", 400;
+    SelfSendForbidden => "SELF_SEND_FORBIDDEN", 400;
+    StaleDiscovery => "STALE_DISCOVERY", 400;
+    StaleGeneration => "STALE_GENERATION", 400;
+    StateError => "STATE_ERROR", 500;
+    Unauthorized => "UNAUTHORIZED", 401;
+    Unavailable => "UNAVAILABLE", 503;
+}
+
+pub(super) const OIDC_ROLE_DENIAL: &str = "Account lacks required OIDC role";
+
+// HubEngine still returns legacy string errors for in-process callers.
+pub(super) fn legacy_hub_error(error: &str) -> (ErrorCode, Option<serde_json::Value>) {
+    let (prefix, detail) = coded_error(error);
+    let code = ErrorCode::from_wire(prefix).unwrap_or(ErrorCode::InternalError);
+    let snapshot = if code == ErrorCode::ControlRevisionConflict {
+        serde_json::from_str(detail)
+            .ok()
+            .filter(serde_json::Value::is_object)
+    } else {
+        None
+    };
+    (code, snapshot)
+}
+
+// The daemon's public MCP error envelope also carries codes outside the Hub RPC domain.
 pub(super) fn coded_error(error: &str) -> (&str, &str) {
     error
         .split_once(':')
@@ -94,6 +169,7 @@ pub(super) fn coded_error(error: &str) -> (&str, &str) {
 pub(super) fn write_json(stream: &mut impl Write, status: u16, body: &[u8]) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -103,7 +179,8 @@ pub(super) fn write_json(stream: &mut impl Write, status: u16, body: &[u8]) -> s
         415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
-        _ => "Service Unavailable",
+        503 => "Service Unavailable",
+        _ => "Unknown Status",
     };
     write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len())?;
     stream.write_all(body)?;

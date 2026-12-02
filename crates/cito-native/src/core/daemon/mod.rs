@@ -86,12 +86,37 @@ struct OidcRecovery {
     worker: thread::JoinHandle<Result<(String, Value), String>>,
 }
 
+fn same_profile_authority(before: &Value, after: &Value) -> bool {
+    ["url", "authMode", "issuer", "clientId"]
+        .iter()
+        .all(|key| before[*key] == after[*key])
+}
+
 #[derive(Default)]
 struct HubControl {
+    login_cancelled_at: Option<Instant>,
     login: Option<Arc<InteractiveLogin>>,
     recovery: Option<OidcRecovery>,
     backoff: crate::support::RetryBackoff,
+    auth_retry_at: u64,
     discovery_stop: Arc<AtomicU64>,
+}
+
+#[derive(Default)]
+struct HubRuntime {
+    control: Option<HubControl>,
+    last_error: Option<(String, bool)>,
+    channel_inventory: Option<Arc<ChannelInventory>>,
+    observations: HashMap<HubWorker, (u64, Instant)>,
+}
+
+impl HubRuntime {
+    fn is_empty(&self) -> bool {
+        self.control.is_none()
+            && self.last_error.is_none()
+            && self.channel_inventory.is_none()
+            && self.observations.is_empty()
+    }
 }
 
 fn discovered_after_stop(candidate: &Value, stop: &AtomicU64) -> bool {
@@ -182,11 +207,10 @@ type HubWorkerKey = (String, HubWorker);
 pub struct DaemonService {
     access: HubAccess,
     pub local: Arc<HubEngine>,
-    hub_controls: HashMap<String, HubControl>,
+    hubs: HashMap<String, HubRuntime>,
     events: Vec<thread::JoinHandle<()>>,
     workers: HashMap<HubWorkerKey, thread::JoinHandle<()>>,
     probes: HashMap<String, EndpointProbe>,
-    observations: HashMap<HubWorkerKey, (u64, Instant)>,
     session_activity: Option<super::session_activity::SessionActivity>,
     ui: Option<Arc<UiMailbox>>,
     ui_generation: u64,
@@ -209,8 +233,6 @@ pub struct DaemonService {
     setup_inspections: HashMap<String, SetupInspection>,
     setup_completion: Arc<(Mutex<u64>, std::sync::Condvar)>,
     host_hub_error: Option<HostHubError>,
-    last_hub_errors: HashMap<String, (String, bool)>,
-    channel_inventories: HashMap<String, Arc<ChannelInventory>>,
     activity_filter: String,
     activity_hub: String,
     activity_query: String,
@@ -295,7 +317,9 @@ fn run_daemon_inner(
             handle_daemon_sig as *const () as libc::sighandler_t,
         )
     };
-    let mut ui = spawn_ui(service.clone());
+    let mut ui: Option<UiChild> = None;
+    let mut ui_launch: Option<thread::JoinHandle<()>> = None;
+    let (ui_ready, ui_result) = std::sync::mpsc::channel();
     let mut retired_ui: Vec<UiChild> = Vec::new();
     let health = Arc::new(
         json!({"ok":true,"pid":std::process::id(),"stateDir":config.state_dir,"version":CITO_VERSION}),
@@ -305,8 +329,7 @@ fn run_daemon_inner(
     let mut poll_requested = true;
     let mut poll_worker: Option<thread::JoinHandle<()>> = None;
     let mut ui_backoff = crate::support::RetryBackoff::default();
-    let mut ui_retry = (ui.is_none() && std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1"))
-        .then(|| Instant::now() + ui_backoff.failed());
+    let mut ui_retry = (std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1")).then(Instant::now);
     let mut ui_started = Instant::now();
     let serving = 'running: loop {
         if shutdown_requested() {
@@ -384,14 +407,29 @@ fn run_daemon_inner(
                 ui_retry = Some(Instant::now() + ui_backoff.failed());
             }
         }
-        if ui.is_none() && ui_retry.is_some_and(|at| at <= Instant::now()) {
-            ui = spawn_ui(service.clone());
+        let next_ui = ui_result.try_recv().ok().or_else(|| {
+            // A failed worker must not leave the launch permanently in flight.
+            ui_launch.as_ref().filter(|worker| worker.is_finished())?;
+            Some(ui_result.try_recv().ok().flatten())
+        });
+        if let Some(next) = next_ui {
+            if let Some(worker) = ui_launch.take() {
+                let _ = worker.join();
+            }
+            ui = next;
             ui_started = Instant::now();
-            ui_retry = if ui.is_none() {
-                Some(Instant::now() + ui_backoff.failed())
-            } else {
-                None
-            };
+            ui_retry = ui.is_none().then(|| ui_started + ui_backoff.failed());
+        }
+        if ui_retry.is_some_and(|at| at <= Instant::now()) {
+            ui_retry = None;
+            let service = service.clone();
+            let ready = ui_ready.clone();
+            // Process creation and waiting to attach the mailbox must not hold
+            // up the accept loop, even if another request owns the service lock.
+            ui_launch = Some(thread::spawn(move || {
+                let _ = ready.send(spawn_ui(service));
+                wake_daemon();
+            }));
         }
         let mut pending_ui = Vec::new();
         for old in retired_ui.drain(..) {
@@ -450,6 +488,10 @@ fn run_daemon_inner(
         s.cancel_logins();
         s.directory_worker.take()
     });
+    if let Some(worker) = ui_launch {
+        let _ = worker.join();
+        ui = ui_result.try_recv().ok().flatten();
+    }
     if let Some(worker) = directory_worker {
         let _ = worker.join();
     }
@@ -535,11 +577,10 @@ impl DaemonService {
                 directory_flights: Arc::default(),
             },
             local,
-            hub_controls: HashMap::new(),
+            hubs: HashMap::new(),
             events: Vec::new(),
             workers: HashMap::new(),
             probes: HashMap::new(),
-            observations: HashMap::new(),
             session_activity: Some(super::session_activity::SessionActivity::new(
                 config, plugins,
             )),
@@ -569,8 +610,6 @@ impl DaemonService {
                 .collect(),
             setup_completion: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
             host_hub_error: None,
-            last_hub_errors: HashMap::new(),
-            channel_inventories: HashMap::new(),
             activity_filter: "all".into(),
             activity_hub: String::new(),
             activity_query: String::new(),
@@ -664,19 +703,65 @@ impl DaemonService {
     }
 
     fn remove_slot(&mut self, name: &str) -> Result<(), String> {
-        if let Some(slot) = self.slots.remove(name) {
-            if slot.local.is_some() {
-                self.reconcile_local_channels_active();
+        let closed = self.retire_slot(name);
+        self.reconcile_local_channels_active();
+        closed
+    }
+
+    fn hub_control(&self, name: &str) -> Option<&HubControl> {
+        self.hubs.get(name).and_then(|hub| hub.control.as_ref())
+    }
+
+    fn hub_control_mut(&mut self, name: &str) -> &mut HubControl {
+        self.hubs
+            .entry(name.to_owned())
+            .or_default()
+            .control
+            .get_or_insert_with(HubControl::default)
+    }
+
+    fn hub_error(&self, name: &str) -> Option<&(String, bool)> {
+        self.hubs.get(name).and_then(|hub| hub.last_error.as_ref())
+    }
+
+    fn set_hub_error(&mut self, name: &str, error: String, transient: bool) {
+        self.hubs.entry(name.to_owned()).or_default().last_error = Some((error, transient));
+    }
+
+    fn clear_hub_error(&mut self, name: &str) {
+        if let Some(hub) = self.hubs.get_mut(name) {
+            hub.last_error = None;
+            if hub.is_empty() {
+                self.hubs.remove(name);
             }
-            slot.close_and_drain()?;
         }
-        Ok(())
+    }
+
+    // Reload reconciles channel activity after publishing the replacement, so a
+    // same-engine swap does not briefly take the embedded channels offline.
+    fn retire_slot(&mut self, name: &str) -> Result<(), String> {
+        let slot = self.slots.remove(name);
+        let closed = slot.as_ref().map_or(Ok(()), HubClient::close_and_drain);
+        if let Some(hub) = self.hubs.get_mut(name) {
+            hub.channel_inventory = None;
+            hub.observations.clear();
+        }
+        let workers: Vec<_> = self
+            .workers
+            .keys()
+            .filter(|(hub, _)| hub == name)
+            .cloned()
+            .collect();
+        for key in workers {
+            // Retire the old generation without delaying admission of its successor.
+            self.events.extend(self.workers.remove(&key));
+        }
+        closed
     }
 
     fn reject_slot_authority(&mut self, name: &str, error: String) -> Result<(), String> {
-        self.last_hub_errors.insert(name.to_owned(), (error, false));
-        self.remove_slot(name)?;
-        self.channel_inventories.remove(name);
+        self.set_hub_error(name, error, false);
+        self.retire_slot(name)?;
         for row in self.state.db.query(
             "SELECT * FROM local_listeners WHERE hub=? AND status='ACTIVE'",
             &[json!(name)],
@@ -729,10 +814,10 @@ impl DaemonService {
         // Only a previously configured profile proves removal. Unconfigured
         // legacy recovery rows are retained; disabled profiles remain configured.
         let removed: Vec<_> = self
-            .hub_controls
-            .keys()
-            .filter(|name| !hubs.contains_key(*name))
-            .cloned()
+            .hubs
+            .iter()
+            .filter(|(name, runtime)| runtime.control.is_some() && !hubs.contains_key(*name))
+            .map(|(name, _)| name.clone())
             .collect();
         if !removed.is_empty() {
             let default_hub = self.config.default_hub.clone();
@@ -749,14 +834,21 @@ impl DaemonService {
             .cloned()
             .collect();
         for name in inactive {
-            self.channel_inventories.remove(&name);
-            self.remove_slot(&name)?;
+            self.retire_slot(&name)?;
         }
         let mut keep = HashSet::new();
         for (name, mut hub) in hubs {
             crate::plugins::apply_hub_url_override(&name, &self.config.default_hub, &mut hub)?;
-            let control = self.hub_controls.entry(name.clone()).or_default();
+            let control = self
+                .hubs
+                .entry(name.clone())
+                .or_default()
+                .control
+                .get_or_insert_with(HubControl::default);
             if hub["enabled"] == false {
+                if let Some(attempt) = control.login.take() {
+                    attempt.cancelled.store(true, Ordering::SeqCst);
+                }
                 continue;
             }
             if name != "local" && host_hub::is_own_host_hub_url(string(&hub, "url"), address) {
@@ -780,12 +872,10 @@ impl DaemonService {
             };
             keep.insert(name.clone());
             let old_slot = access.slots.get(&name);
-            let rejected_hash = old_slot.filter(|old| old.config == hub).and_then(|old| {
-                old.rejected_bearer
-                    .lock()
-                    .ok()
-                    .and_then(|hash| hash.clone())
-            });
+            let rejection = old_slot
+                .filter(|old| old.config == hub)
+                .and_then(HubClient::rejection);
+            let rejected_hash = rejection.as_ref().map(|r| r.hash.clone());
             let mut recovered = None;
             if let Some(pending) = control.recovery.take() {
                 if pending.config != hub || pending.rejected != rejected_hash {
@@ -800,7 +890,7 @@ impl DaemonService {
                     if old_slot.is_some_and(|old| {
                         old.config == hub
                             && rejected_hash.is_none()
-                            && old.expires_at > now_ms() / 1000
+                            && old.expires_at() > now_ms() / 1000
                     }) {
                         continue;
                     }
@@ -808,19 +898,19 @@ impl DaemonService {
             }
             if recovered.is_none()
                 && old_slot.is_some_and(|old| {
+                    let expires_at = old.expires_at();
                     old.config == hub
                         && (auth == "oidc" || string(&old.identity, "owner_user") == user)
                         && (auth != "oidc"
-                            || (old.auth_retry_at > now_ms()
-                                && (old.expires_at == 0
-                                    || (rejected_hash.is_none()
-                                        && old.expires_at > now_ms() / 1000)))
-                            || (rejected_hash.is_none() && old.expires_at > now_ms() / 1000 + 30))
+                            || (control.auth_retry_at > now_ms()
+                                && (expires_at == 0
+                                    || (rejected_hash.is_none() && expires_at > now_ms() / 1000)))
+                            || (rejected_hash.is_none() && expires_at > now_ms() / 1000 + 30))
                 })
             {
                 continue;
             }
-            let mut previous = old_slot.cloned();
+            let previous = old_slot.cloned();
             let mut retired_rows = Vec::new();
             if let Some(old) = &previous {
                 let changed = old.config["url"] != hub["url"]
@@ -902,40 +992,28 @@ impl DaemonService {
                 if recovered.as_ref().is_none_or(|result| result.is_err())
                     && rejected_hash.is_none()
                     && previous.as_ref().is_some_and(|old| {
-                        old.config == hub
-                            && old.expires_at > now_ms() / 1000
-                            && old.bearer.is_some()
+                        old.config == hub && old.expires_at() > now_ms() / 1000 && old.has_bearer()
                     })
                 {
-                    if let Some(mut old) = previous.take() {
-                        old.auth_retry_at = now_ms() + retry_delay;
-                        self.slots.insert(name.clone(), old);
-                    }
+                    control.auth_retry_at = now_ms() + retry_delay;
                     continue;
                 }
                 match recovered.unwrap_or_else(|| Err("AUTH_UNAVAILABLE: recovery pending".into()))
                 {
                     Ok((token, identity)) => {
                         control.backoff.reset();
-                        client.expires_at = jwt_exp(&token).unwrap_or(0);
-                        client.bearer = Some(token);
+                        control.auth_retry_at = 0;
+                        let expires_at = jwt_exp(&token).unwrap_or(0);
+                        client.set_credentials(Some(token), expires_at);
                         client.identity = identity;
                     }
                     Err(_) => {
-                        client.bearer = None;
-                        client.expires_at = 0;
-                        client.auth_retry_at = now_ms() + retry_delay;
-                        *client
-                            .rejected_bearer
-                            .lock()
-                            .map_err(|_| "Rejected bearer lock poisoned")? = rejected_hash.clone();
+                        control.auth_retry_at = now_ms() + retry_delay;
+                        client.clear_credentials(rejection)?;
                         if let Some(identity) =
                             super::login::offline_identity(&self.config.state_dir, &name, &hub)
                         {
                             client.identity = identity;
-                        }
-                        if let Ok(mut status) = client.status.lock() {
-                            *status = "auth_required".into();
                         }
                     }
                 }
@@ -968,30 +1046,41 @@ impl DaemonService {
             // A formerly suppressed slot has recovered. Preserve unrelated
             // diagnostics from rejected edits on disabled or disconnected hubs.
             if previous.is_none()
-                && self.last_hub_errors.get(&name).is_some_and(|(err, _)| {
+                && self.hub_error(&name).is_some_and(|(err, _)| {
                     err == host_hub::OWN_HUB_ERROR || err.starts_with(host_hub::DUPLICATE_HUB_ERROR)
                 })
             {
-                self.last_hub_errors.remove(&name);
+                self.clear_hub_error(&name);
             }
-            let retained = previous.as_ref().is_some_and(|old| {
-                old.config["url"] == client.config["url"]
-                    && rejected_hash.is_none()
-                    && old.expires_at > now_ms() / 1000
-                    && client.expires_at > now_ms() / 1000
+            let now = now_ms() / 1000;
+            let same_authority = previous.as_ref().filter(|old| {
+                !old.closed.load(Ordering::Acquire)
+                    && same_profile_authority(&old.config, &client.config)
+                    && established(old)
+                    && established(&client)
                     && super::auth::principal_ids_equal(
                         string(&old.identity, "principal_id"),
                         string(&client.identity, "principal_id"),
                     )
             });
-            if let Some(old) = &previous {
-                if retained {
-                    client.inherit_authority(old);
+            let retained = same_authority.is_some_and(|old| {
+                if auth == "oidc" {
+                    rejected_hash.is_none()
+                        && old.auth_valid()
+                        && old.expires_at() > now
+                        && client.expires_at() > now
                 } else {
-                    old.close_and_drain()?;
-                    // A failed fence must leave the replacement eligible for retry.
-                    self.slots.remove(&name);
+                    old.config["token"].as_str() == client.config["token"].as_str()
                 }
+            });
+            if let Some(old) = previous.as_ref().filter(|_| retained) {
+                client.inherit_authority(old);
+            } else {
+                if let Some(old) = same_authority.filter(|_| auth == "oidc") {
+                    client.carry_rpc_observation(old);
+                }
+                // A failed fence must leave the replacement eligible for retry.
+                self.retire_slot(&name)?;
             }
             // Cleanup uses the old profile and channel token. Tie cancellation to
             // the replacement's lifetime so a further switch or shutdown reaps it.
@@ -1035,21 +1124,18 @@ impl DaemonService {
                     self.state.db.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=? AND hub_url IS NULL", &[hub["url"].clone(),row["hub"].clone(),row["listener_id"].clone()])?;
                 }
             }
-            if !retained {
-                self.channel_inventories.remove(&name);
-            }
-            if !retained && (auth != "oidc" || client.bearer.is_some()) {
+            if !retained && client.can_schedule_rpc() {
                 if let Some(events) = client.start_events() {
                     self.events.push(events);
                 }
             }
             self.slots.insert(name.clone(), client);
         }
-        for (name, control) in &mut self.hub_controls {
+        for (name, runtime) in &mut self.hubs {
             if keep.contains(name) {
                 continue;
             }
-            if let Some(pending) = control.recovery.take() {
+            if let Some(pending) = runtime.control.as_mut().and_then(|c| c.recovery.take()) {
                 pending.cancelled.store(true, Ordering::SeqCst);
                 self.retired_auth.push(pending);
             }
@@ -1057,7 +1143,7 @@ impl DaemonService {
         if self
             .active_settings_hub
             .as_ref()
-            .is_some_and(|hub| !self.hub_controls.contains_key(hub))
+            .is_some_and(|hub| self.hub_control(hub).is_none())
         {
             self.active_settings_hub = None;
         }
@@ -1240,7 +1326,7 @@ impl DaemonService {
             } else {
                 None
             };
-            if client.config["authMode"] == "oidc" && client.bearer.is_none() {
+            if !client.can_schedule_rpc() {
                 continue;
             }
             if super::registration::local_node(&self.state, &client, "human", "default")?
@@ -1312,17 +1398,24 @@ impl DaemonService {
         self.events.retain(|event| !event.is_finished());
         self.refresh_setup_inspections();
         self.reload_slots()?;
-        self.flush_acks();
+        self.poll_current_slots()
+    }
+
+    fn poll_current_slots(&mut self) -> Result<(), String> {
         // Successful background RPCs or event reconnection supersede transport
         // errors, but cannot resolve a rejected configuration edit.
-        self.last_hub_errors.retain(|hub, (_, transient)| {
-            !*transient
-                || self
-                    .access
-                    .slots
-                    .get(hub)
-                    .is_none_or(|slot| slot.connection_status() != "connected")
-        });
+        for (hub, runtime) in &mut self.hubs {
+            if runtime.last_error.as_ref().is_some_and(|(_, transient)| {
+                *transient
+                    && self
+                        .access
+                        .slot(hub)
+                        .is_ok_and(|slot| slot.connection_status() == "connected")
+            }) {
+                runtime.last_error = None;
+            }
+        }
+        self.hubs.retain(|_, runtime| !runtime.is_empty());
         let finished: Vec<_> = self
             .workers
             .iter()
@@ -1337,6 +1430,7 @@ impl DaemonService {
                 let _ = worker.join();
             }
         }
+        self.flush_acks();
         // The registry owns background tasks; the per-hub owner serializes these
         // tasks with explicit reads and mutations outside the service mutex.
         if let Some(selected) = &self.active_settings_hub {
@@ -1373,17 +1467,19 @@ impl DaemonService {
             let key = (hub.clone(), HubWorker::Directory);
             let revision = slot.event_revision();
             let due = self
-                .observations
-                .get(&key)
+                .hubs
+                .get(hub)
+                .and_then(|runtime| runtime.observations.get(&HubWorker::Directory))
                 .is_none_or(|(seen, at)| *seen != revision || *at <= Instant::now());
-            if due
-                && !self.workers.contains_key(&key)
-                && (slot.config["authMode"] != "oidc" || slot.bearer.is_some())
-            {
-                self.observations.insert(
-                    key.clone(),
-                    (revision, Instant::now() + Duration::from_secs(30)),
-                );
+            if due && !self.workers.contains_key(&key) && slot.can_schedule_rpc() {
+                self.hubs
+                    .entry(hub.clone())
+                    .or_default()
+                    .observations
+                    .insert(
+                        HubWorker::Directory,
+                        (revision, Instant::now() + Duration::from_secs(30)),
+                    );
                 let slot = slot.clone();
                 let state = self.state.clone();
                 let host_id = self.host_id.clone();
@@ -1417,21 +1513,23 @@ impl DaemonService {
         }
         self.schedule_probes()?;
         let active = self.state.active()?;
-        let keys: HashSet<_> = active
+        let active_listeners: HashSet<(String, String)> = active
             .iter()
             .map(|row| {
                 (
                     string(row, "hub").to_owned(),
-                    HubWorker::Listener(string(row, "listener_id").to_owned()),
+                    string(row, "listener_id").to_owned(),
                 )
             })
-            .chain(
-                self.slots
-                    .keys()
-                    .map(|hub| (hub.clone(), HubWorker::Directory)),
-            )
             .collect();
-        self.observations.retain(|key, _| keys.contains(key));
+        for (hub, runtime) in &mut self.hubs {
+            let live_slot = self.access.slots.contains_key(hub);
+            runtime.observations.retain(|kind, _| match kind {
+                HubWorker::Directory => live_slot,
+                HubWorker::Listener(id) => active_listeners.contains(&(hub.clone(), id.clone())),
+                _ => false,
+            });
+        }
         for row in active {
             let hub = string(&row, "hub");
             let key = (
@@ -1444,7 +1542,7 @@ impl DaemonService {
             let Ok(slot) = self.slot(hub).cloned() else {
                 continue;
             };
-            if slot.config["authMode"] == "oidc" && slot.bearer.is_none() {
+            if !slot.can_schedule_rpc() {
                 continue;
             }
             let revision = slot.event_revision();
@@ -1468,16 +1566,21 @@ impl DaemonService {
             if !retry_due
                 && !heartbeat_due
                 && self
-                    .observations
-                    .get(&key)
+                    .hubs
+                    .get(hub)
+                    .and_then(|runtime| runtime.observations.get(&key.1))
                     .is_some_and(|(seen, at)| *seen == revision && *at > Instant::now())
             {
                 continue;
             }
-            self.observations.insert(
-                key.clone(),
-                (revision, Instant::now() + Duration::from_secs(30)),
-            );
+            self.hubs
+                .entry(hub.to_owned())
+                .or_default()
+                .observations
+                .insert(
+                    key.1.clone(),
+                    (revision, Instant::now() + Duration::from_secs(30)),
+                );
             let state = self.state.clone();
             let state_dir = self.config.state_dir.clone();
             let host_id = self.host_id.clone();
@@ -1736,18 +1839,16 @@ impl DaemonService {
     }
 
     fn auto_listen_profile(&self, hub: &str) -> Result<Value, String> {
-        match self.slots.get(hub) {
-            Some(slot) => Ok(slot.config.clone()),
-            None => self
+        match self.slot(hub) {
+            Ok(slot) => Ok(slot.config.clone()),
+            Err(_) => self
                 .normalized_hub_profile(&self.raw_config()?, hub)?
                 .ok_or_else(|| format!("INVALID_INPUT: Unknown hub: {hub}")),
         }
     }
 
     fn stop_discovery(&mut self, hub: &str) {
-        self.hub_controls
-            .entry(hub.to_owned())
-            .or_default()
+        self.hub_control_mut(hub)
             .discovery_stop
             .fetch_max(now_ms(), Ordering::Release);
     }
@@ -1873,13 +1974,14 @@ impl DaemonService {
             })?;
             if retired {
                 self.state.invalidate_discovery(string(&row, "harness"))?;
-                if let Some(slot) = self.slots.get(hub) {
+                if let Ok(slot) = self.slot(hub) {
                     if slot.local.is_some() {
                         Self::reconcile_unlistened_locked(&self.state, slot, &self.host_id)?;
                     } else {
                         // The directory worker drains remote detaches outside the service mutex.
-                        self.observations
-                            .remove(&(hub.to_owned(), HubWorker::Directory));
+                        if let Some(runtime) = self.hubs.get_mut(hub) {
+                            runtime.observations.remove(&HubWorker::Directory);
+                        }
                     }
                 }
             }
@@ -1912,7 +2014,7 @@ impl DaemonService {
             }
             for (hub, slot) in &self.slots {
                 if slot.connection_status() != "connected"
-                    || self.hub_controls.get(hub).is_some_and(|control| {
+                    || self.hub_control(hub).is_some_and(|control| {
                         !discovered_after_stop(&candidate, &control.discovery_stop)
                     })
                 {
@@ -2059,12 +2161,7 @@ impl DaemonService {
             let slot = self.slot(&hub)?.clone();
             let state = self.state.clone();
             let host = self.host_id.clone();
-            let stop = self
-                .hub_controls
-                .entry(hub.clone())
-                .or_default()
-                .discovery_stop
-                .clone();
+            let stop = self.hub_control_mut(&hub).discovery_stop.clone();
             let lock = state.registration_lock(&hub)?;
             self.workers.insert(
                 key,
@@ -2134,6 +2231,10 @@ impl DaemonService {
     }
 
     fn set_ui(&mut self, mailbox: Arc<UiMailbox>) {
+        if self.closing || shutdown_requested() {
+            mailbox.close();
+            return;
+        }
         self.disconnect_ui();
         self.ui_generation += 1;
         self.ui = Some(mailbox);
@@ -2269,13 +2370,17 @@ impl DaemonService {
     fn cancel_logins(&self) {
         // Wake callback and lock waits before joining workers. Do not acquire
         // publication locks here: login workers release them before re-entering service.
-        for attempt in self.hub_controls.values().filter_map(|c| c.login.as_ref()) {
+        for attempt in self
+            .hubs
+            .values()
+            .filter_map(|hub| hub.control.as_ref()?.login.as_ref())
+        {
             attempt.cancelled.store(true, Ordering::SeqCst);
         }
         for pending in self
-            .hub_controls
+            .hubs
             .values()
-            .filter_map(|c| c.recovery.as_ref())
+            .filter_map(|hub| hub.control.as_ref()?.recovery.as_ref())
             .chain(self.retired_auth.iter())
         {
             pending.cancelled.store(true, Ordering::SeqCst);
@@ -2284,9 +2389,9 @@ impl DaemonService {
 
     fn join_recoveries(&mut self) {
         for pending in self
-            .hub_controls
+            .hubs
             .values_mut()
-            .filter_map(|c| c.recovery.take())
+            .filter_map(|hub| hub.control.as_mut()?.recovery.take())
             .chain(self.retired_auth.drain(..))
         {
             let _ = pending.worker.join();

@@ -2897,6 +2897,74 @@ fn activity_reply_tracks_the_senders_current_scope() {
 }
 
 #[test]
+fn mcp_status_distinguishes_rejected_token_signed_out_oidc_and_disabled_local() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let hub_port = port();
+    let hub_url = format!("http://127.0.0.1:{hub_port}");
+    let oidc_url = format!("http://127.0.0.1:{}", port());
+    remote.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            remote.state.to_str().unwrap(),
+            "--auth",
+            "token",
+            "--token",
+            "expected-token",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://","enabled":false},
+        "work":{"url":hub_url,"authMode":"token","token":"wrong-token"},
+        "personal":{"url":oidc_url,"authMode":"oidc","issuer":oidc_url,"clientId":"fixture-client"}
+    }}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    // Trigger a real rejection, not just missing-credential admission.
+    let find = f.tool("cito_find", json!({"hub":"work"}), json!({}));
+    assert_eq!(find["warnings"][0]["hub"], "work", "{find}");
+    let status = f.tool("cito_status", json!({"hub":"work"}), meta.clone());
+    assert_eq!(status["registered"], false);
+    let hubs = status["hubs"].as_array().unwrap();
+    assert_eq!(hubs.len(), 3, "{status}");
+    assert_eq!(
+        hubs[0],
+        json!({"name":"local","status":"disabled","auth_mode":"none","error":null,"enabled":false,"is_default":false})
+    );
+    assert_eq!(hubs[1]["name"], "personal");
+    assert_eq!(hubs[1]["status"], "auth_required");
+    assert_eq!(hubs[1]["auth_mode"], "oidc");
+    assert!(hubs[1]["error"].as_str().unwrap().contains("Sign In"));
+    assert_eq!(hubs[2]["name"], "work");
+    assert_eq!(hubs[2]["status"], "auth_required");
+    assert_eq!(hubs[2]["auth_mode"], "token");
+    assert_eq!(hubs[2]["is_default"], true);
+    let error = hubs[2]["error"].as_str().unwrap();
+    assert!(error.contains("shared access token") && error.contains("Hubs & Network"));
+    assert!(!error.contains("Sign In"), "{error}");
+    let wire = status.to_string();
+    for private in [
+        "wrong-token",
+        "expected-token",
+        "bearer token",
+        "UNAUTHORIZED",
+        "fixture-client",
+    ] {
+        assert!(!wire.contains(private), "{wire}");
+    }
+    let disabled = f.tool_result("cito_status", json!({"hub":"local"}), meta);
+    assert_eq!(disabled["isError"], true, "{disabled}");
+}
+
+#[test]
 fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -2934,9 +3002,10 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
             "unread_count"
         ]
     );
-    for hub in status["hubs"].as_array().unwrap() {
-        assert_eq!(hub.as_object().unwrap().len(), 3);
-    }
+    assert_eq!(
+        status["hubs"],
+        json!([{"name":"local","status":"connected","auth_mode":"none","error":null,"enabled":true,"is_default":true}])
+    );
     for forbidden in [
         "cito_setup",
         "cito_rename",
@@ -3007,6 +3076,7 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
     for (harness, count) in [("fixture", 1), ("fix", 0)] {
         let found = f.tool("cito_find", json!({"harness":harness}), json!({}));
         assert_eq!(found["matched_count"], count, "{found}");
+        assert_eq!(found["shown_count"], count, "{found}");
     }
     let find = f.tool("cito_find", json!({"query":"Native receiver"}), json!({}));
     assert!(find["listeners"]
@@ -3308,6 +3378,7 @@ fn find_round_robins_distinct_nodes_on_their_selected_hubs() {
     assert_eq!(found["online_count"], 2, "{found}");
     let rows = found["listeners"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{found}");
+    assert_eq!(found["shown_count"], rows.len(), "{found}");
     assert_eq!(
         rows[0]["scoped_id"], "primary:bob-2000000000000000",
         "{found}"

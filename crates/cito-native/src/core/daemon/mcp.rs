@@ -1,8 +1,9 @@
 use super::{
-    projection::{directory_identity, wire_status},
-    shutdown_requested, DaemonService, HubAccess, HubWorker,
+    projection::directory_identity, shutdown_requested, DaemonService, HubAccess, HubWorker,
 };
 use crate::core::{
+    http_boundary::{coded_error, ErrorCode, OIDC_ROLE_DENIAL},
+    hub::configured_auth_mode,
     identity::{hash, iso, listener_id, local_host_name, normalize_slug, sanitize_message, string},
     registration::{distinct_label, is_generic_session_label},
 };
@@ -16,6 +17,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) const STALE_HUB: &str = "STALE_GENERATION: Request authority changed";
+
+// Decode the legacy String error interface once before making tool decisions.
+fn legacy_code(error: &str) -> Option<ErrorCode> {
+    ErrorCode::from_wire(coded_error(error).0)
+}
+
+fn requires_auth_retry(error: &str) -> bool {
+    matches!(
+        legacy_code(error),
+        Some(ErrorCode::Unauthorized | ErrorCode::AuthorizationViolation)
+    )
+}
 
 type DirectoryId = (String, String);
 type DirectoryRoute<'a> = ((u8, bool), &'a DirectoryId, &'a Value, &'a [(Value, bool)]);
@@ -126,7 +139,7 @@ impl Detaches {
         reason: &str,
     ) -> Result<bool, String> {
         let active = s.retire_local_locked(hub, id, reason, None)?;
-        if s.slots.contains_key(hub) {
+        if s.slot(hub).is_ok() {
             self.0.insert(hub.into());
         }
         Ok(active)
@@ -195,7 +208,12 @@ pub(super) enum ToolCall {
 }
 impl ToolCall {
     pub(super) fn execute(&self, snapshot: &HubAccess) -> Result<Value, String> {
-        match self {
+        self.execute_with_retry_hint(snapshot)
+            .map(|(value, _)| value)
+    }
+
+    fn execute_with_retry_hint(&self, snapshot: &HubAccess) -> Result<(Value, bool), String> {
+        let value = match self {
             Self::Ready(v) => Ok(v.clone()),
             Self::RegistrationEdit { .. } => {
                 Err("STATE_ERROR: Registration edit requires a service owner".into())
@@ -238,12 +256,12 @@ impl ToolCall {
                 }
                 Ok(result)
             }
-            Self::McpFind(args) => snapshot.find_listeners(args, None),
+            Self::McpFind(args) => return snapshot.find_listeners(args, None),
             Self::Find {
                 args,
                 harness,
                 mine,
-            } => snapshot.find_listeners(args, Some((harness.as_deref(), *mine))),
+            } => return snapshot.find_listeners(args, Some((harness.as_deref(), *mine))),
             Self::Listen { hub, args, caller } => snapshot.listen(hub, args, caller),
             Self::Send { hub, args, caller } => snapshot.send_from(hub, args, caller.clone()),
             Self::McpSend {
@@ -272,7 +290,8 @@ impl ToolCall {
                 stops.apply(snapshot, hubs, caller);
                 stops.result()
             }
-        }
+        }?;
+        Ok((value, false))
     }
     pub(super) fn degraded(
         &self,
@@ -294,7 +313,8 @@ impl ToolCall {
                 }
                 Ok(value)
             }
-            Err(e) if e.starts_with("DETACH_PENDING:") => Err(e),
+            // DETACH_PENDING is a daemon-only receipt, not a Hub ErrorCode.
+            Err(e) if coded_error(&e).0 == "DETACH_PENDING" => Err(e),
             _ => Err(reason.to_owned()),
         }
     }
@@ -305,16 +325,15 @@ impl ToolCall {
             && s.slots
                 .keys()
                 .filter(|hub| self.targets(hub))
-                .all(|hub| access.slots.contains_key(hub))
+                .all(|hub| access.slot(hub).is_ok())
             && access
                 .slots
                 .iter()
                 .filter(|(hub, _)| self.targets(hub))
                 .all(|(hub, old)| {
                     !old.closed.load(Ordering::Acquire)
-                        && s.slots
-                            .get(hub)
-                            .is_some_and(|live| Arc::ptr_eq(&old.closed, &live.closed))
+                        && s.slot(hub)
+                            .is_ok_and(|live| Arc::ptr_eq(&old.closed, &live.closed))
                 })
     }
     fn targets(&self, name: &str) -> bool {
@@ -502,7 +521,10 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
     }
     let mut retried = false;
     loop {
-        let result = work.execute(&access);
+        let (result, retry_find_auth) = match work.execute_with_retry_hint(&access) {
+            Ok((value, retry)) => (Ok(value), retry),
+            Err(error) => (Err(error), false),
+        };
         let mut guard = match service.lock() {
             Ok(guard) => guard,
             Err(_) => return work.degraded(result, "Daemon lock poisoned during settlement"),
@@ -513,25 +535,9 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
         if !same(s) {
             return stale(result);
         }
-        let unauthorized =
-            |e: &str| e.starts_with("UNAUTHORIZED:") || e.starts_with("AUTHORIZATION_VIOLATION:");
-        if !retried
-            && match (work, &result) {
-                (ToolCall::Send { .. } | ToolCall::McpSend { .. }, Err(e)) => unauthorized(e),
-                (ToolCall::Find { .. } | ToolCall::McpFind(_), Ok(value)) => {
-                    value["warnings"].as_array().is_some_and(|ws| {
-                        ws.iter().any(|w| {
-                            access
-                                .slots
-                                .get(string(w, "hub"))
-                                .is_some_and(|slot| slot.config["authMode"] == "oidc")
-                                && unauthorized(string(w, "message"))
-                        })
-                    })
-                }
-                _ => false,
-            }
-        {
+        let retry_send_auth = matches!(work, ToolCall::Send { .. } | ToolCall::McpSend { .. })
+            && result.as_ref().is_err_and(|e| requires_auth_retry(e));
+        if !retried && (retry_send_auth || retry_find_auth) {
             retried = true;
             s.reload_slots()?;
             if !same(s) {
@@ -848,11 +854,11 @@ impl HubAccess {
                     }
                     return Ok(Some(caller));
                 }
-                Ok(reply) if reply["error_code"] == "INVALID_INPUT" => {
-                    return Err(format!("INVALID_INPUT: {}", string(&reply, "message")));
-                }
                 Ok(reply) => {
-                    if explicit_pid && reply["error_code"] != "BINDING_REQUIRED" {
+                    let code = ErrorCode::from_wire(string(&reply, "error_code"));
+                    if code == Some(ErrorCode::InvalidInput)
+                        || (explicit_pid && code != Some(ErrorCode::BindingRequired))
+                    {
                         return Err(format!(
                             "{}: {}",
                             string(&reply, "error_code"),
@@ -1082,7 +1088,7 @@ impl HubAccess {
         reason: &str,
     ) -> Result<bool, String> {
         let lock = self.state.registration_lock(hub)?;
-        let client = self.slots.get(hub);
+        let client = self.slot(hub).ok();
         let guard = client
             .filter(|s| !s.closed.load(Ordering::Acquire))
             .map(|_| {
@@ -1108,7 +1114,7 @@ impl HubAccess {
         reason: &str,
         replaced: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<bool, String> {
-        let client = self.slots.get(hub);
+        let client = self.slot(hub).ok();
         let row = self.state.listener(hub, id)?;
         if row
             .as_ref()
@@ -1138,7 +1144,7 @@ impl HubAccess {
             c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
             if row.is_some() {
                 c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='unlistened',dispatcher_token=NULL WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL AND state IN ('RECEIVED','DISPATCHING')", &[json!(hub),json!(id)])?;
-                c.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?,user_stopped=CASE WHEN harness!='human' AND ?='user' THEN 1 ELSE user_stopped END,retirement_reason=CASE WHEN harness!='human' THEN ? ELSE NULL END,retired_activity_revision=CASE WHEN ?='idle' THEN last_activity_revision ELSE retired_activity_revision END,dispatcher_token=NULL,lease_until_ms=0 WHERE hub=? AND listener_id=?", &[json!(now_ms()),json!(reason),json!(reason),json!(reason),json!(hub),json!(id)])?;
+                c.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?,listen_mode=CASE WHEN ?='auto_disabled' THEN 'auto' ELSE listen_mode END,user_stopped=CASE WHEN harness!='human' AND ?='user' THEN 1 ELSE user_stopped END,retirement_reason=CASE WHEN harness!='human' THEN ? ELSE NULL END,retired_activity_revision=CASE WHEN ?='idle' THEN last_activity_revision ELSE retired_activity_revision END,dispatcher_token=NULL,lease_until_ms=0 WHERE hub=? AND listener_id=?", &[json!(now_ms()),json!(reason),json!(reason),json!(reason),json!(reason),json!(hub),json!(id)])?;
             } else if let Some(client) = client.filter(|client|id==listener_id(string(&client.identity,"principal_id"),"human","default")) {
                 // Persist intent before queued automatic enrollment can obtain the lock.
                 c.execute("INSERT OR IGNORE INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES(?,?,?,?,?,?,?,'human','default','','','Human','self','UNLISTENED')",&[
@@ -1170,11 +1176,11 @@ impl HubAccess {
         Ok(active)
     }
 
-    pub(super) fn find_listeners(
+    fn find_listeners(
         &self,
         args: &Value,
         ui_filters: Option<(Option<&str>, bool)>,
-    ) -> Result<Value, String> {
+    ) -> Result<(Value, bool), String> {
         let hub = args["hub"]
             .as_str()
             .unwrap_or(&self.config.default_hub)
@@ -1214,6 +1220,7 @@ impl HubAccess {
         };
         let mut groups = BTreeMap::<_, Vec<(Value, bool)>>::new();
         let mut warnings = Vec::new();
+        let mut retry_auth = false;
         let mut snapshots = thread::scope(|scope| {
             let workers: Vec<_> = self
                 .slots
@@ -1433,7 +1440,10 @@ impl HubAccess {
                         }
                     }
                 }
-                Err(e) => warnings.push(json!({"hub":name,"message":e})),
+                Err(e) => {
+                    retry_auth |= slot.config["authMode"] == "oidc" && requires_auth_retry(&e);
+                    warnings.push(json!({"hub":name,"message":e}));
+                }
             }
         }
         let matched_count = groups.len();
@@ -1556,9 +1566,10 @@ impl HubAccess {
                 next_round.push_back(queue);
             }
         }
-        Ok(
-            json!({"ok":true,"listeners":rows,"warnings":warnings,"matched_count":matched_count,"online_count":online_count}),
-        )
+        Ok((
+            json!({"ok":true,"shown_count":rows.len(),"listeners":rows,"warnings":warnings,"matched_count":matched_count,"online_count":online_count}),
+            retry_auth,
+        ))
     }
 }
 impl DaemonService {
@@ -1625,8 +1636,7 @@ impl DaemonService {
                 } else {
                     json!(0)
                 };
-                let mut hubs: Vec<_> = self.slots.iter().map(|(name, slot)|json!({"name":name,"status":wire_status(&slot.connection_status()),"is_default":name == &self.config.default_hub})).collect();
-                hubs.sort_by(|a, b| string(a, "name").cmp(string(b, "name")));
+                let hubs = self.mcp_status_hubs();
                 let address = row.as_ref().map(|r| {
                     let address = self.display_address(&hub, r);
                     if self.slots.len() > 1 {
@@ -1652,7 +1662,7 @@ impl DaemonService {
                 // A disabled Hub has no live generation to capture. Settle its
                 // local intent here while it cannot be re-enabled.
                 let (live, offline): (Vec<_>, _) =
-                    hubs.into_iter().partition(|h| self.slots.contains_key(h));
+                    hubs.into_iter().partition(|h| self.slot(h).is_ok());
                 let mut stops = Stops::default();
                 stops.apply(&self.access, &offline, &caller);
                 Ok(ToolCall::Unlisten {
@@ -1677,6 +1687,52 @@ impl DaemonService {
                 .map(ToolCall::Ready),
             _ => Err(format!("INVALID_INPUT: Unknown tool: {name}")),
         }
+    }
+
+    fn mcp_status_hubs(&self) -> Vec<Value> {
+        let (mut names, configs, _) = self.hub_projection_config();
+        names.sort();
+        names
+            .iter()
+            .map(|name| {
+                let configured = &configs[name];
+                let enabled = configured["enabled"] != false;
+                let slot = self.slot(name).ok().filter(|_| enabled);
+                let auth_mode = configured_auth_mode(slot.map_or(configured, |s| &s.config));
+                let capabilities = slot.map(|slot| slot.capability_state());
+                let status = match (enabled, capabilities) {
+                    (false, _) => "disabled",
+                    (true, Some(c)) => c.status(),
+                    (true, None) => "disconnected",
+                };
+                // Never expose raw remote diagnostics or credentials in MCP status.
+                let error = match (status, auth_mode) {
+                    ("auth_required", Some("token")) => Some(
+                        "Check or replace the shared access token in Cito Settings → Hubs & Network.",
+                    ),
+                    ("auth_required", Some("oidc")) => {
+                        let role_denied = capabilities.is_some_and(|c| c.role_denied())
+                            || self.hub_error(name).is_some_and(|(raw, _)| {
+                                let (code, detail) = coded_error(raw);
+                                ErrorCode::from_wire(code) == Some(ErrorCode::Forbidden)
+                                    && detail.trim() == OIDC_ROLE_DENIAL
+                            });
+                        Some(if role_denied {
+                            "Account lacks required OIDC role. Choose Switch Account in Cito."
+                        } else {
+                            "Sign-in required. Choose Sign In… or Switch Account in Cito."
+                        })
+                    }
+                    ("auth_required", _) => {
+                        Some("Authentication required. Check Cito Settings → Hubs & Network.")
+                    }
+                    ("disconnected", _) => Some("Hub is disconnected."),
+                    _ => None,
+                };
+                json!({"name":name,"status":status,"auth_mode":auth_mode,"error":error,
+                    "enabled":enabled,"is_default":name == &self.config.default_hub})
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -1882,7 +1938,7 @@ impl HubAccess {
                 match slot.kv_get(id) {
                     Ok(Some((row, _))) => matches.push(row),
                     Ok(None) => {}
-                    Err(error) if error.starts_with("FORBIDDEN:") => {
+                    Err(error) if legacy_code(&error) == Some(ErrorCode::Forbidden) => {
                         return Err("FORBIDDEN_TARGET_SCOPE: Target is private".into())
                     }
                     Err(error) => return Err(error),
@@ -2115,7 +2171,7 @@ impl HubAccess {
         };
         let implicit_default =
             hub != "local" && hub == self.config.default_hub && implicit_send(args, caller);
-        let local_slot = self.slots.get("local").filter(|slot| {
+        let local_slot = self.slot("local").ok().filter(|slot| {
             implicit_default
                 && slot.local.is_some()
                 && !slot.closed.load(Ordering::Acquire)
@@ -2217,7 +2273,10 @@ impl HubAccess {
         } else {
             let (hub, prepared, fallback_error) = match prepare(hub, None, None) {
                 Ok(prepared) => (hub, prepared, None),
-                Err(error) if local_slot.is_some() && error.starts_with("HUB_UNAVAILABLE:") => {
+                Err(error)
+                    if local_slot.is_some()
+                        && legacy_code(&error) == Some(ErrorCode::HubUnavailable) =>
+                {
                     self.state
                         .db
                         .read(|db| guard_fallback(db, &error, now_ms()))?;
@@ -2374,7 +2433,7 @@ impl DaemonService {
             if args["hub"].is_string() && name != hub {
                 continue;
             }
-            if slot.config["authMode"] == "oidc" && slot.bearer.is_none() {
+            if slot.config["authMode"] == "oidc" && !slot.has_bearer() {
                 if args["hub"].is_string() {
                     return Err("UNAUTHORIZED: Hub requires authentication".into());
                 }
@@ -2521,6 +2580,9 @@ impl DaemonService {
     }
     pub(super) fn flush_acks(&mut self) {
         for (hub, slot) in &self.access.slots {
+            if !slot.can_schedule_rpc() {
+                continue;
+            }
             let key = json!([hub, slot.config["url"], slot.identity["principal_id"]]).to_string();
             if self.ack_backoff.lock().is_ok_and(|retries| {
                 retries
@@ -2571,7 +2633,11 @@ impl DaemonService {
                         Ok(_) => {},
                         // This targeted 403 means the deleted registration cannot
                         // accept its ACK. Unrelated auth failures remain retryable.
-                        Err(e) if e == "FORBIDDEN: target registration not found" => {},
+                        Err(e) if {
+                            let (code, detail) = coded_error(&e);
+                            ErrorCode::from_wire(code) == Some(ErrorCode::Forbidden)
+                                && detail == " target registration not found"
+                        } => {},
                         Err(_) => { failed = true; break; }
                     }
                     let _ = db.execute("DELETE FROM pending_hub_acks WHERE hub=? AND node_id=? AND signal_id=? AND hub_url=? AND principal_id=? AND acked_at_ms=? AND channel_id=?", &[row["hub"].clone(),row["node_id"].clone(),row["signal_id"].clone(),row["hub_url"].clone(),row["principal_id"].clone(),row["acked_at_ms"].clone(),row["channel_id"].clone()]);

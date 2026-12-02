@@ -615,13 +615,12 @@ impl SessionActivity {
             {
                 continue;
             }
-            provider.flight.started_revision = provider
+            let started_revision = provider
                 .revision
                 .as_ref()
                 .map(|revision| revision.load(Ordering::SeqCst))
                 .unwrap_or(0);
-            provider.flight.started_at = now_ms();
-            provider.flight.started_generation = provider.requested_generation;
+            let started_at = now_ms();
             let plugin = provider.plugin.clone();
             // Restoration must not depend on a provider's recent/display slices.
             let retained: Vec<Value> = state.db.query(
@@ -638,16 +637,14 @@ impl SessionActivity {
                 "recent_window_ms":plugin.auto_listen.recent_window_ms.unwrap_or(900_000),"plugin_dir":selected_plugin_dir(&self.state_dir, &plugin)});
             let stopping = self.stopping.clone();
             let cancelled = provider.cancelled.clone();
-            provider.flight.complete.store(false, Ordering::Release);
-            let finished = CompletionNotice {
-                done: provider.flight.complete.clone(),
-                completion: self.completion.clone(),
-            };
-            provider.flight.worker = Some(
+            let complete = Arc::new(AtomicBool::new(false));
+            let done = complete.clone();
+            let completion = self.completion.clone();
+            let worker = Some(
                 thread::Builder::new()
                     .name("cito-discovery".into())
                     .spawn(move || {
-                        let _finished = finished;
+                        let _finished = CompletionNotice { done, completion };
                         let response = plugin_request_with_progress(
                             &plugin,
                             &request,
@@ -692,6 +689,14 @@ impl SessionActivity {
                     })
                     .map_err(|e| format!("Cannot start discovery worker: {e}"))?,
             );
+            // Only an admitted worker can consume an explicit refresh generation.
+            provider.flight = DiscoveryFlight {
+                started_at,
+                started_revision,
+                started_generation: provider.requested_generation,
+                worker,
+                complete,
+            };
             capacity -= 1;
         }
         Ok(changed)
@@ -1652,6 +1657,50 @@ print(json.dumps(response), flush=True)
         pump(&mut activity, &f, &[], |a| !a.discovery_pending())?;
         assert_eq!(activity.discovery_status()[0]["status"], "ready");
         assert!(activity.available(&[], 1).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_discovery_preparation_leaves_explicit_refresh_pending() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.provider(
+            "agent",
+            json!({"sessions":[{"harness":"agent","session_id":"ready","cwd":"/repo"}]}),
+        )?;
+        let mut activity = SessionActivity::new(&f.config, &f.plugins);
+        activity.discovery_demand(false, HashSet::from(["agent".into()]));
+        activity.tick(&f.state, &[])?;
+        activity.refresh_discovery();
+
+        // DDL does not advance the row-mutation counter, so badge reconciliation
+        // stays idle and the retained-session query fails during discovery admission.
+        f.state.db.execute(
+            "ALTER TABLE local_listeners RENAME TO hidden_listeners",
+            &[],
+        )?;
+        assert!(activity
+            .tick(&f.state, &[])
+            .is_err_and(|error| error.contains("no such table: local_listeners")));
+        assert!(!activity.discovery_pending());
+        assert!(f.calls("agent", "discover_sessions").is_empty());
+        f.state.db.execute(
+            "ALTER TABLE hidden_listeners RENAME TO local_listeners",
+            &[],
+        )?;
+
+        // Recover without another refresh request or enabling background scans.
+        activity.tick(&f.state, &[])?;
+        assert!(
+            activity.discovery_pending(),
+            "The failed admission consumed the refresh"
+        );
+        pump(&mut activity, &f, &[], |a| !a.discovery_pending())?;
+        assert!(activity
+            .candidates()
+            .any(|row| row["session_id"] == "ready"));
+        activity.tick(&f.state, &[])?;
+        assert!(!activity.discovery_pending());
+        assert_eq!(f.calls("agent", "discover_sessions").len(), 1);
         Ok(())
     }
 

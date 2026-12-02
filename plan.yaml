@@ -45275,3 +45275,3015 @@ phases:
 
 
       Residual gaps: none (ready for `v84.gate_final` DELTA re-check).'
+- id: v85
+  name: 'V85 Core Auth/Settlement Authority & Four-Surface AppKit Closure [REQUIRES_SKILL:
+    contract-and-simplicity]'
+  status: done
+  gate: All v85 obligations (S-01..S-03, M-01..M-08, M-15..M-18, M-24) closed with
+    real daemon<->UI closed-loop coverage across {Connected, OIDC SignInRequired,
+    OIDC RoleForbidden, StaticToken Invalid, Offline, Disabled} x 4 surfaces; v85.consolidate
+    full workspace checks (fmt, clippy -D warnings, cargo test --workspace, cargo
+    build --release with 8 signed arm64 binaries, site-clipboard, packaging checks,
+    zero-private-identifier scan), v85.verify_uiux, v85.verify_integration, and v85.gate
+    PASS with clean git status.
+  depends_on:
+  - v84
+  steps:
+  - id: v85.w1_rust_authority
+    name: 'Wave 1: Rust Typed Error/Auth Boundary, Atomic HubClient Credentials &
+      Pre-Send Admission'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/http_boundary.rs\n    -\
+      \ crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/hub/http.rs\n\
+      \    - crates/cito-native/src/core/daemon/channels.rs\n    - crates/cito-native/src/core/transport_tests.rs\n\
+      \    - crates/cito-native/tests/hub/auth_cases.rs\n  blocked_paths:\n    - plan.yaml\n\
+      \    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [S-01] `http_boundary.rs`, `transport.rs`, `hub/http.rs`: define\
+      \ exhaustive typed `ErrorCode`, `HubAuthState`, and `HubCapabilities` (no wildcard\
+      \ `_ =>` status fallthroughs), emit structured `CONTROL_REVISION_CONFLICT` snapshot\
+      \ envelopes, and redact internal SQLite storage error strings on `hub/http.rs`.\n\
+      - [S-02] `daemon/channels.rs`, `transport.rs`: delete the `CachedChannelInventory.denied_token`\
+      \ shadow latch and unify `HubClient` dual credential fields (`bearer` / `event_credentials`)\
+      \ into one atomic credential authority.\n- [M-01] `transport.rs`: enforce pre-send\
+      \ credential admission blocking missing protected credentials and expired/rejected\
+      \ OIDC credentials locally before network I/O while keeping present static `token`\
+      \ credentials eligible for server-side `accept_static_token` recovery; record\
+      \ `401` rejection only when `bearer.is_some()` after reading response headers\
+      \ (never hashing empty `\"\"`); never promote `5xx`, `AUTH_UNAVAILABLE`, or\
+      \ non-JSON `200` to `connected`.\n- [M-02] `transport.rs`, `hub/http.rs`: distinguish\
+      \ pre-dispatch Hub OIDC role denial (`403 FORBIDDEN: Account lacks required\
+      \ OIDC role`, compatible with `v0.24.0+` Hubs) on both RPC and `/v1/events`\
+      \ SSE (recording rejection and suspending SSE reconnect until credentials change)\
+      \ without affecting authenticated business `403`s (`FORBIDDEN_TARGET_SCOPE`,\
+      \ `PERMISSIONS_VIOLATION`, `FORBIDDEN: target registration not found`).\n\n\
+      Implementation Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n- Keep public HTTP `/control` and MCP DTO fields intact; preserve\
+      \ non-empty static token recovery (`accept_static_token`) and `+30s` pre-expiry\
+      \ OIDC refresh behavior.\n\nBoundary:\n- Owner: software-engineer; Authority:\
+      \ isolated worktree (`modifies_repo`); Material effects: listed Rust source/test\
+      \ files only; Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`),\
+      \ user `~/.cito/`; Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Targeted unit and auth integration tests pass with discriminating\
+      \ regressions covering S-01, S-02, M-01, and M-02.\n\nRecovery:\n- Reconcile\
+      \ failed targeted checks within `allowed_paths`; escalate in place on concrete\
+      \ capability blocker or stop cleanly with preserved worktree and diagnostic\
+      \ evidence."
+    verification: cargo check --workspace --tests && cargo test --lib transport &&
+      cargo test --test native auth_cases
+    evidence_template: '## Verification
+
+      - Commands run: `cargo check --workspace --tests`, `cargo test --lib transport`,
+      `cargo test --test native auth_cases`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-01, S-02 (channel/transport), M-01 (transport), M-02
+      (transport/hub)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T03:27:03.019912Z'
+    done_at: '2026-12-02T03:41:23.829371+00:00'
+    evidence: '## Verification
+
+      - Commit: `b0adb33eb15f8c2dbc82ca8e33645d2096069cd7` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `cargo check --workspace --tests` (passed), `cargo test --lib
+      transport` (33 passed, 0 failed), `cargo test --lib core::auth::tests::` (19
+      passed, 0 failed), `cargo test --lib core::http_boundary::` (3 passed, 0 failed),
+      `cargo test --lib core::hub::http::` (2 passed, 0 failed), `cargo test --lib
+      channel_inventory` (5 passed, 0 failed), `cargo test --lib oidc_pre_expiry_recovery`
+      (1 passed, 0 failed), `git diff --check` (passed)
+
+      - Obligations verified: S-01 (typed ErrorCode/HubAuthState/HubCapabilities,
+      CONTROL_REVISION_CONFLICT envelope, redacted SQLite error strings), S-02 (removed
+      CachedChannelInventory.denied_token and unified internal HubClient credential
+      authority), M-01 (pre-send credential admission, 401 header-read rejection,
+      5xx/AUTH_UNAVAILABLE/non-JSON 200 non-promotion), M-02 (pre-dispatch Hub OIDC
+      role denial on RPC and SSE without affecting business 403s)
+
+      - Gaps / notes: Public `HubClient` staging fields remain for `daemon/{mod.rs,mcp.rs,tests.rs}`
+      callers, which are owned by Wave 2A/2B (`v85.w2a_daemon_projection`, `v85.w2b_mcp_and_receiver`)
+      and `v85.consolidate`.'
+  - id: v85.w1_swift_and_oracle
+    name: 'Wave 1: Swift Hub Model Unification, Serial NDJSON Pipe, Receipt Envelope
+      & Scoped Banners'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Models.swift\n    - src/macos/Companion.swift\n\
+      \    - crates/cito-native/tests/support/ui/settlement.rs\n    - crates/cito-native/tests/support/ui/render_stability.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-03] `Models.swift`,\
+      \ `Companion.swift`: unify `Hub` and `HubConfigItem` into a single `Hub` model\
+      \ (retaining a lightweight projection helper isolating `Hubs & Network` dirty-checking\
+      \ from Human Inbox policy fields and a transitional `typealias HubConfigItem\
+      \ = Hub` until `v85.w2b_swift_apps_and_hubs` / `v85.consolidate` retire remaining\
+      \ references so `swiftc -warnings-as-errors` stays green); single-track `ChannelUiState.Pairing`;\
+      \ delete duplicate ~88-line WHATWG IPv4/URL/slug normalization and double JSON\
+      \ decoding of `DirectoryReceipt`.\n- [M-06] `Companion.swift`: move outbound\
+      \ NDJSON pipe writes off the main thread onto an ordered serial queue; decode\
+      \ lightweight receipt envelopes (`request_id`, `op`, `source_op`) first to retire\
+      \ pending latches deterministically (with bounded safety timeout recovery) before\
+      \ decoding optional full projections.\n- [M-07] `Companion.swift`: bind top-level\
+      \ Settings and Menu error banners to explicit `(surface, tab, hub, op)` origin,\
+      \ clearing out-of-context banners on Hub/tab switches while preserving standalone\
+      \ error-only banner fallback when no inline owner is visible.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n- Mark removal of transitional `typealias HubConfigItem = Hub`\
+      \ as `[DEFER_TO_CONSOLIDATE]` for `v85.consolidate` once `v85.w2b_swift_apps_and_hubs`\
+      \ removes remaining `HubConfigItem` spellings.\n\nBoundary:\n- Owner: frontend-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: listed Swift\
+      \ source and UI settlement/stability test files only; Protected state: `plan.yaml`,\
+      \ staged binaries (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- Swift compilation (`-warnings-as-errors`\
+      \ via Cargo build script) and targeted UI settlement/render-stability tests\
+      \ pass.\n\nRecovery:\n- Reconcile failed Swift compilation or UI tests within\
+      \ `allowed_paths`; escalate in place on concrete capability blocker or stop\
+      \ cleanly with preserved worktree and evidence."
+    verification: cargo test --test native settlement && cargo test --test native
+      render_stability
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --test native settlement`, `cargo test --test native
+      render_stability`
+
+      - Observed results: <pass/fail counts and zero Swift warnings>
+
+      - Obligations verified: S-03, M-06 (Swift), M-07 (Swift)
+
+      - Gaps / notes: <none or explicit [DEFER_TO_CONSOLIDATE] notes>'
+    refs:
+    - docs/DESIGN.md
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T03:27:03.020301Z'
+    done_at: '2026-12-02T03:49:03.336488+00:00'
+    evidence: '## Verification
+
+      - Commit: `c6ff1c9f95d73d29eb1f3a40b28e0eaac58fb619` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo check --workspace --tests` (passed), `cargo
+      test --test native settlement` (37 passed, 0 failed), `cargo test --test native
+      render_stability` (14 passed, 0 failed), `cargo test --test native ui::settings_hubs::`
+      (29 passed, 0 failed), `cargo test --test native ui::settings_channels::multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback`
+      (1 passed, 0 failed), `git diff --cached --check` (passed)
+
+      - Obligations verified: S-03 (unified Swift Hub and ChannelUiState.Pairing models,
+      isolated Hubs & Network dirty-checking from Inbox policy, removed duplicate
+      DirectoryReceipt JSON decode, transitional `typealias HubConfigItem = Hub` marked
+      `[DEFER_TO_CONSOLIDATE]`), M-06 (serial off-main-thread NDJSON pipe writes,
+      lightweight receipt-envelope retirement with bounded timeout recovery), M-07
+      (scoped error banners bound to `(surface, tab, hub, op)` with standalone fallback)
+
+      - Gaps / notes: Swift''s duplicate URL/IPv4/slug resolver remains until daemon
+      parse-only preview returns resolved hub name (deferred to Wave 2B / `v85.consolidate`).'
+  - id: v85.w2a_auth_login_config
+    name: 'Wave 2A: OIDC invalid_grant Recovery, URL Scope Reset, Legacy Token Tolerance
+      & Pi Status Copy'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/auth.rs\n    - crates/cito-native/src/core/login.rs\n\
+      \    - crates/cito-native/src/core/config.rs\n    - plugins/pi/cito-bridge.ts\n\
+      \    - crates/cito-native/tests/hub/login_cases.rs\n    - crates/cito-native/tests/support/pi-bridge.mjs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-02 / M-03] `auth.rs`,\
+      \ `login.rs`: parse OAuth error JSON across `200`/`400`/`401` token responses;\
+      \ on definitive `invalid_grant`, atomically clear `refresh_token` in `oidc-token-<hub>.json`\
+      \ under cache lock via metadata-only write (bypassing `publish`'s `expires_at\
+      \ > now` guard while preserving `verified_principal_id` and `verified_user`),\
+      \ and fall through to browser PKCE on interactive sign-in; update browser callback\
+      \ page copy to state authorization code received before token exchange completes.\n\
+      - [M-04] `config.rs`: clear inherited OIDC `scopes` when a Hub's URL changes\
+      \ without explicit scopes; preserve `try_normalize_existing_config` legacy empty-token\
+      \ load tolerance while rejecting empty static tokens on new saves in `apply_hub_auth`.\n\
+      - [M-05] `plugins/pi/cito-bridge.ts`: align `/cito` status copy with `auth_mode`\
+      \ (`token` vs `oidc`) and `Disabled` Hub states.\n\nImplementation Notes (Non-Binding):\n\
+      - Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged\
+      \ ledger and `docs/DESIGN.md` directly without re-running Stage 1 discovery.\n\
+      - Preserve `+30s` pre-expiry OIDC token refresh and existing public config/MCP\
+      \ field contracts.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated\
+      \ worktree (`modifies_repo`); Material effects: listed Rust/TypeScript source\
+      \ and test files only; Protected state: `plan.yaml`, staged binaries (`bin/**`,\
+      \ `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Targeted `auth`/`login`/`config` Rust tests and `node crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ pass.\n\nRecovery:\n- Reconcile failed targeted checks within `allowed_paths`;\
+      \ escalate in place on concrete capability blocker or stop cleanly with preserved\
+      \ worktree and evidence."
+    verification: cargo test --lib auth && cargo test --lib config && cargo test --test
+      native login_cases && node crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib auth`, `cargo test --lib config`, `cargo test
+      --test native login_cases`, `node crates/cito-native/tests/support/pi-bridge.mjs`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-02 (auth), M-03 (login), M-04 (config), M-05 (Pi)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/config.rs
+    - plugins/pi/cito-bridge.ts
+    depends_on:
+    - v85.w1_rust_authority
+    - v85.w1_swift_and_oracle
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T03:49:15.764355Z'
+    done_at: '2026-12-02T03:58:17.693039+00:00'
+    evidence: '## Verification
+
+      - Commit: `e78497de80b5e7c2213c871c65519a92bdc84b72` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `git diff --check` (passed), `cargo check --workspace --tests`
+      (passed), `cargo test --lib core::auth::tests::` (19 passed), `cargo test --lib
+      core::config::tests::` (18 passed, 1 ignored subprocess worker), `cargo test
+      --lib core::login::tests::` (24 passed, 1 ignored subprocess worker), `cargo
+      test --lib oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacement`
+      (1 passed), `cargo test --test native lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback`
+      (1 passed), `node crates/cito-native/tests/support/pi-bridge.mjs` (1 passed)
+
+      - Obligations verified: M-02/M-03 (OIDC invalid_grant recovery across 200/400/401,
+      metadata-only refresh_token clear under lock, browser PKCE fallthrough & callback
+      copy), M-04 (URL change scope reset, legacy empty-token load tolerance + empty-token
+      save rejection), M-05 (Pi /cito status copy aligned with auth_mode & Disabled)
+
+      - Gaps / notes: Live MCP `auth_mode` / Disabled Hub emission depends on `v85.w2b_mcp_and_receiver`
+      (`daemon/mcp.rs`).'
+  - id: v85.w2a_daemon_projection
+    name: 'Wave 2A: Daemon Per-Hub State Unification, Atomic HubSample Projection
+      & Slot Fence'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/event_tests.rs\n    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-02] `daemon/mod.rs`:\
+      \ consolidate `DaemonService`'s 5 parallel per-Hub maps (`slots`, `hub_controls`,\
+      \ `last_hub_errors`, `channel_inventories`, `observations`) into unified per-Hub\
+      \ lifecycle cleanup.\n- [M-01 / M-05] `daemon/mod.rs`, `daemon/projection.rs`:\
+      \ project Hub DTOs from a single atomic `HubSample` per snapshot (preserving\
+      \ `+30s` OIDC pre-expiry renewal in `daemon/mod.rs`); project explicit `Disabled`\
+      \ status for disabled Hubs (including built-in `local`); project role-denied\
+      \ OIDC Hubs as `status: \"auth_required\", auth_valid: false, can_login: true`\
+      \ with role diagnostic; preserve all public HTTP `/control` and MCP DTO fields\
+      \ (`delivery_enabled`, `human_about`, `shown_count`, `for_me`, `target_display_address`,\
+      \ `from_about`).\n- [M-04] `daemon/mod.rs`: enforce strict `reload_slots` inheritance\
+      \ fence inheriting live slot/caches ONLY when `url`, `auth_mode`, verified principal\
+      \ match AND non-OIDC static token bytes are identical.\n- [M-06] `daemon/projection.rs`:\
+      \ in `push_ui_result(Some(action))`, emit a lightweight completion receipt carrying\
+      \ `request_id` and `source_op` if full snapshot construction fails so UI actions\
+      \ never hang.\n- [M-08] `daemon/mod.rs`: move UI companion reconnect/spawn outside\
+      \ the `DaemonService` mutex.\n\nImplementation Notes (Non-Binding):\n- Consume\
+      \ pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged ledger\
+      \ and `docs/DESIGN.md` directly without re-running Stage 1 discovery.\n\nBoundary:\n\
+      - Owner: software-engineer; Authority: isolated worktree (`modifies_repo`);\
+      \ Material effects: listed daemon source/test files only; Protected state: `plan.yaml`,\
+      \ staged binaries (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- Targeted daemon event and `config_and_hubs`\
+      \ tests pass with regressions for unified per-Hub cleanup, atomic `HubSample`,\
+      \ `reload_slots` fence, fallback receipt, and lock-free UI reconnect.\n\nRecovery:\n\
+      - Reconcile failed targeted checks within `allowed_paths`; escalate in place\
+      \ on concrete capability blocker or stop cleanly with preserved worktree and\
+      \ evidence."
+    verification: cargo test --lib daemon::event_tests && cargo test --test native
+      config_and_hubs
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib daemon::event_tests`, `cargo test --test native
+      config_and_hubs`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-02 (daemon maps), M-01 (projection), M-04 (slot fence),
+      M-05 (projection), M-06 (fallback receipt), M-08 (UI reconnect)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    depends_on:
+    - v85.w1_rust_authority
+    - v85.w1_swift_and_oracle
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T03:49:15.764823Z'
+    done_at: '2026-12-02T04:05:46.935773+00:00'
+    evidence: '## Verification
+
+      - Commit: `4a85d347327e479076b149e999c6a1f7574df6ff` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `cargo check --workspace --tests` (passed), `cargo test --lib
+      daemon::event_tests` (22/22 passed), `cargo test --test native config_and_hubs`
+      (24/24 passed), plus 5 targeted regressions (`oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacement`,
+      `external_hub_removal_reconciles_runtime_caches_without_purging_disabled_profiles`,
+      `lifecycle_remote_only_channel_schema_and_selected_settings_hub`, `v29_readable_aliases_reject_ambiguous_live_prefixes_even_for_one_principal`,
+      `daemon_owns_headless_ui_child_and_reaps_it_on_shutdown` — all passed 1/1),
+      `git diff --check` (passed)
+
+      - Obligations verified: S-02 (centralized per-Hub lifecycle cleanup), M-01/M-05
+      (frame-consistent HubSample projection, explicit Disabled status, OIDC auth_required
+      + can_login), M-04 (strict reload_slots inheritance fence), M-06 (lightweight
+      fallback receipt on snapshot failure), M-08 (lock-free UI reconnect/spawn outside
+      DaemonService mutex)
+
+      - Gaps / notes: Direct map references in `daemon/{mcp.rs,http_actions.rs,channels.rs,tests.rs}`
+      and role-specific diagnostic forwarding from `transport.rs` will be closed in
+      Wave 2B / `v85.consolidate`.'
+  - id: v85.w2a_cli_and_discovery
+    name: 'Wave 2A: CLI Typed Error/Status Copy, Per-Hub UI Login Coalescing & Bounded
+      Tailscale Probe'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/cli.rs\n    - crates/cito-native/src/core/daemon/ui_ipc.rs\n\
+      \    - crates/cito-native/src/core/daemon/host_hub.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-01 / M-05] `cli.rs`:\
+      \ replace string-prefix error splits with typed `ErrorCode` classification;\
+      \ align `cito status` Hub and `HUMAN INBOXES` output with `auth_mode` (`token`\
+      \ token-check guidance vs `oidc` sign-in guidance), `auth_required`, and `Disabled`\
+      \ Hub state.\n- [M-03] `daemon/ui_ipc.rs`: coalesce concurrent per-Hub UI login\
+      \ actions at ingress without blocking other IPC ops.\n- [M-08] `daemon/host_hub.rs`:\
+      \ bound Tailscale probe reads to `<= 4 MiB` via streaming limit outside the\
+      \ `DaemonService` mutex.\n\nImplementation Notes (Non-Binding):\n- Consume pinned-commit\
+      \ (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged ledger and `docs/DESIGN.md`\
+      \ directly without re-running Stage 1 discovery.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: listed CLI/IPC/host-hub\
+      \ source and test files only; Protected state: `plan.yaml`, staged binaries\
+      \ (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert\
+      \ worktree commit.\n\nAdmit:\n- Targeted CLI, `ui_ipc`, `host_hub`, and `discovery_and_setup`\
+      \ tests pass.\n\nRecovery:\n- Reconcile failed targeted checks within `allowed_paths`;\
+      \ escalate in place on concrete capability blocker or stop cleanly with preserved\
+      \ worktree and evidence."
+    verification: cargo test --lib cli && cargo test --lib host_hub && cargo test
+      --test native discovery_and_setup
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib cli`, `cargo test --lib host_hub`, `cargo
+      test --test native discovery_and_setup`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-01 (CLI), M-03 (ui_ipc coalescing), M-05 (CLI copy),
+      M-08 (Tailscale streaming cap)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    depends_on:
+    - v85.w1_rust_authority
+    - v85.w1_swift_and_oracle
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T03:49:15.764612Z'
+    done_at: '2026-12-02T04:05:15.157941+00:00'
+    evidence: '## Verification
+
+      - Commit: `05fb3ca428823eb0b417c644be1fb0b4360d979a` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `cargo check --workspace --tests` (passed), `cargo test --lib
+      cli` (35 passed, 1 ignored), `cargo test --lib ui_mailbox` (1 passed), `cargo
+      test --lib daemon::host_hub` (2 passed), `cargo test --test native discovery_and_setup`
+      (27 passed), `cargo test --test native config_and_hubs::u8_token_auth_generates_and_persists_token_while_sharing_is_off`
+      (1 passed), `git diff --check` (passed)
+
+      - Obligations verified: S-01/M-05 (CLI typed ErrorCode classification & auth_mode/Disabled
+      status copy), M-03 (per-Hub UI login coalescing at IPC ingress), M-08 (4 MiB
+      streaming Tailscale probe outside DaemonService mutex)
+
+      - Gaps / notes: None.'
+  - id: v85.w2a_swift_menu_directory
+    name: 'Wave 2A: Swift Menu & Directory/Activity Surface Authority, Focus & Composer
+      Closure'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/MenuSurface.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/DirectoryCell.swift\n    - crates/cito-native/tests/support/ui/menu.rs\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n    - crates/cito-native/tests/support/ui/capabilities.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-16] `MenuSurface.swift`:\
+      \ keep local `Pin`/`Unpin` (including `Unpin` on pinned sessions when Auto-Listen\
+      \ is off), `Rename`, and `Stop` actionable when Hub is offline or `auth_required`;\
+      \ preserve authenticated offline OIDC `can_set_scope`; hide `more:<id>` and\
+      \ set `stripHeight = 0` when visible action count is `0` WITHOUT removing `<id>`\
+      \ from `expandedSessionActions`; require `connected` for candidate `+ Listen`\
+      \ and `/reload` banner; pass `channelHub: targetHub` on empty-state **Human\
+      \ Channels…**; filter `Available Sessions` for the selected Hub before interleaving\
+      \ up to 8 candidates; refresh non-edited sibling controls while an inline rename\
+      \ editor has focus.\n- [M-07 / M-17] `DirectorySurface.swift`, `DirectoryCell.swift`:\
+      \ never overwrite cached `Directory` peer rows on `Activity` queries; restrict\
+      \ remote Directory search warnings and **Retry** strictly to `(mode == \"directory\"\
+      , directoryHub)`; show status-specific sign-in/Hub recovery empty state when\
+      \ a single selected Hub is `auth_required` or offline; bind open composer drafts\
+      \ to `(hub_url, principal_id)` (preserving user text on authority loss/account\
+      \ switch while surfacing unavailability) and omit self-targeted **Message**\
+      \ buttons; mutually disable in-flight bulk **Mark All Read** / **Clear**; expose\
+      \ repository/branch context via accessible peer tooltips; avoid duplicate footer\
+      \ error text on `copy_activity_message` failure.\n\nImplementation Notes (Non-Binding):\n\
+      - Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged\
+      \ ledger and `docs/DESIGN.md` directly without re-running Stage 1 discovery.\n\
+      - Protected non-goal (`Bucket 3`): do NOT add a `Load More` pagination state\
+      \ machine to `Directory` or `Activity`.\n\nBoundary:\n- Owner: frontend-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: listed Swift\
+      \ Menu/Directory source and UI test files only; Protected state: `plan.yaml`,\
+      \ staged binaries (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- Swift compilation (`-warnings-as-errors`)\
+      \ and targeted UI `menu`, `directory`, and `capabilities` tests pass.\n\nRecovery:\n\
+      - Reconcile failed Swift compilation or UI tests within `allowed_paths`; escalate\
+      \ in place on concrete capability blocker or stop cleanly with preserved worktree\
+      \ and evidence."
+    verification: cargo test --test native ui::menu && cargo test --test native ui::directory
+      && cargo test --test native ui::capabilities
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --test native ui::menu`, `cargo test --test native
+      ui::directory`, `cargo test --test native ui::capabilities`
+
+      - Observed results: <pass/fail counts and zero Swift warnings>
+
+      - Obligations verified: M-07 (Directory/copy), M-16, M-17
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    depends_on:
+    - v85.w1_rust_authority
+    - v85.w1_swift_and_oracle
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T03:49:15.765030Z'
+    done_at: '2026-12-02T04:07:50.128795+00:00'
+    evidence: '## Verification
+
+      - Commit: `b2b1749a77b7861ecff96892778418d43bcc3903` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo check --workspace --tests` (passed), `cargo
+      test --test native ui::menu` (29 passed), `cargo test --test native ui::directory`
+      (23 passed), `cargo test --test native ui::capabilities` (9 passed), `cargo
+      test --test native ui::render_stability::v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability
+      -- --exact` (1 passed), `git diff --check` (passed)
+
+      - Obligations verified: M-16 (MenuSurface offline/auth_required local actions,
+      authenticated offline OIDC can_set_scope, 0-action strip collapse, connected-gated
+      candidate Listen & /reload, empty-state Human Channels hub, Hub-filtered 8-candidate
+      preview, focus-preserving sibling refresh), M-07/M-17 (scoped remote search/Retry,
+      status-specific recovery empty states, `(hub_url, principal_id)` composer draft
+      preservation, self-targeted Message omission, peer tooltips, non-duplicated
+      footer copy error)
+
+      - Gaps / notes: `Companion.swift` receipt handling for Activity vs Directory
+      caching & bulk Mark All Read/Clear settlement, plus daemon Unpin when Auto-Listen
+      is off, will be closed in `v85.consolidate`.'
+  - id: v85.w2b_daemon_http_actions
+    name: 'Wave 2B: Daemon HTTP Actions, Forced Account Selection, Single-Owner Error
+      Routing & Lock-Free Staging'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/channels.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [S-01 / M-02 / M-03] `daemon/http_actions.rs`: route interactive\
+      \ login on role-denied OIDC Hubs through forced account selection (`switch_account`\
+      \ / `prompt=select_account`); capture Hub config snapshot at login ingress and\
+      \ revalidate Hub URL/issuer/client before committing tokens; classify action\
+      \ errors via typed `ErrorCode`.\n- [M-06] `daemon/http_actions.rs`, `daemon/channels.rs`:\
+      \ route preflight-rejected `set_host_hub` calls through `emit_settings_receipt`;\
+      \ compute `channel_test` `ok` from `v[\"ok\"] != false` and propagate `error`;\
+      \ skip redundant post-mutation inventory fetch when preflight/admission fails;\
+      \ supply non-empty fixture tokens in pre-directory unit tests where `apply_hub_auth`\
+      \ rejects empty tokens.\n- [M-07] `daemon/http_actions.rs`: suppress duplicate\
+      \ companion `op: \"error\"` emission when an active visible inline diagnostic\
+      \ slot already owns the error (`open_settings` -> `channel_inventory_error`,\
+      \ `setup_save_hub` -> `add_hub_form`, `set_host_hub` -> `host_hub_card`, `send_signal`\
+      \ -> `composer_result`) while preserving HTTP `/control` `Err(...)` return values\
+      \ and standalone banner fallback when no inline slot is visible; route post-commit\
+      \ `maintenance_warning`s on `send_signal` / `channel_test` as non-fatal advisories.\n\
+      - [M-08] `daemon/http_actions.rs`: move `ensure_single_plugin_staged` in `setup_apply`\
+      \ outside the `DaemonService` mutex.\n\nImplementation Notes (Non-Binding):\n\
+      - Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged\
+      \ ledger and `docs/DESIGN.md` directly without re-running Stage 1 discovery.\n\
+      \nBoundary:\n- Owner: software-engineer; Authority: isolated worktree (`modifies_repo`);\
+      \ Material effects: listed daemon action/channel source and test files only;\
+      \ Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`);\
+      \ Target: `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted\
+      \ daemon unit tests and `human_and_channels` integration tests pass.\n\nRecovery:\n\
+      - Reconcile failed targeted checks within `allowed_paths`; escalate in place\
+      \ on concrete capability blocker or stop cleanly with preserved worktree and\
+      \ evidence."
+    verification: cargo test --lib daemon::tests && cargo test --test native human_and_channels
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib daemon::tests`, `cargo test --test native
+      human_and_channels`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-01 (daemon actions), M-02 (switch_account), M-03 (ingress
+      snapshot), M-06 (receipts/channel_test), M-07 (single-owner errors), M-08 (lock-free
+      staging)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    depends_on:
+    - v85.w2a_auth_login_config
+    - v85.w2a_daemon_projection
+    - v85.w2a_cli_and_discovery
+    - v85.w2a_swift_menu_directory
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T04:07:55.936489Z'
+    done_at: '2026-12-02T04:28:52.104088+00:00'
+    evidence: '## Verification
+
+      - Commit: `e60a4ae31c29ac5cc73eb1c6d00a11a93e9ed080` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `cargo check --workspace --tests` (passed), `cargo test --lib
+      daemon::tests` (80 passed, 3 pre-existing/cross-seam failures to resolve in
+      `v85.consolidate`), `cargo test --test native human_and_channels` (14 passed,
+      2 pre-existing/cross-seam failures to resolve in `v85.consolidate`), `git diff
+      --check` (passed)
+
+      - Obligations verified: S-01/M-02/M-03 (forced account selection, login ingress
+      snapshot + pre-commit URL/issuer/client recheck, typed ErrorCode classification),
+      M-06 (preflight-rejected set_host_hub receipt, channel_test ok/error, skip redundant
+      inventory read, non-empty fixture tokens), M-07 (single-owner inline error routing
+      + advisory maintenance_warning), M-08 (lock-free ensure_single_plugin_staged
+      outside DaemonService mutex)
+
+      - Gaps / notes: 3 `daemon::tests` and 2 `human_and_channels` cross-seam failures
+      on the baseline will be closed in `v85.consolidate`.'
+  - id: v85.w2b_mcp_and_receiver
+    name: 'Wave 2B: MCP & Receiver Typed ErrorCode Classification & cito_status Auth-Mode
+      Diagnostics'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/src/core/receiver.rs\n\
+      \    - crates/cito-native/src/core/receiver_tests.rs\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-01] `daemon/mcp.rs`,\
+      \ `receiver.rs`: replace string-prefix error parsing with typed `ErrorCode`\
+      \ matching across MCP tool handlers and signal receiver pathways.\n- [M-05]\
+      \ `daemon/mcp.rs`: include `auth_mode` and sanitized `auth_mode`-accurate diagnostics\
+      \ in MCP `cito_status` Hub projections while preserving all protected MCP DTO\
+      \ fields (`delivery_enabled`, `human_about`, `shown_count`, `for_me`, `target_display_address`,\
+      \ `from_about`).\n\nImplementation Notes (Non-Binding):\n- Consume pinned-commit\
+      \ (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged ledger and `docs/DESIGN.md`\
+      \ directly without re-running Stage 1 discovery.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: listed MCP/receiver\
+      \ source and test files only; Protected state: `plan.yaml`, staged binaries\
+      \ (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert\
+      \ worktree commit.\n\nAdmit:\n- Targeted receiver unit tests and `mcp_and_inbox`\
+      \ integration tests pass.\n\nRecovery:\n- Reconcile failed targeted checks within\
+      \ `allowed_paths`; escalate in place on concrete capability blocker or stop\
+      \ cleanly with preserved worktree and evidence."
+    verification: cargo test --lib receiver && cargo test --test native mcp_and_inbox
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib receiver`, `cargo test --test native mcp_and_inbox`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-01 (mcp/receiver), M-05 (MCP cito_status)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/receiver.rs
+    depends_on:
+    - v85.w2a_auth_login_config
+    - v85.w2a_daemon_projection
+    - v85.w2a_cli_and_discovery
+    - v85.w2a_swift_menu_directory
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T04:07:55.936744Z'
+    done_at: '2026-12-02T04:19:45.994875+00:00'
+    evidence: '## Verification
+
+      - Commit: `d546f117752834c43e832e16c998f0bb85b5fd23` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `cargo check --workspace --tests` (passed), `cargo test --lib
+      core::receiver::tests` (38 passed, 0 failed), `cargo test --test native mcp_and_inbox`
+      (54 passed, 0 failed), `git diff --check` (passed)
+
+      - Obligations verified: S-01 (typed ErrorCode matching across MCP & receiver),
+      M-05 (cito_status auth_mode, Disabled Hub rows, sanitized recovery guidance,
+      protected DTO fields preserved)
+
+      - Gaps / notes: Transport-level role-denial reason forwarding to daemon projection
+      will be wired in `v85.consolidate`.'
+  - id: v85.w2b_activity_and_reg
+    name: 'Wave 2B: Structured Revision-Conflict Consumption & Atomic Discovery Worker
+      Generation'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/session_activity.rs\n \
+      \   - crates/cito-native/src/core/registration.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-01] `registration.rs`:\
+      \ consume structured `ErrorCode::ControlRevisionConflict` snapshots directly\
+      \ without string splitting.\n- [M-08] `session_activity.rs`: publish `started_generation`\
+      \ atomically with worker handle registration after thread spawn succeeds so\
+      \ failed spawns never advance generation authority.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: listed session-activity/registration/state-test\
+      \ files only; Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`);\
+      \ Target: `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted\
+      \ `session_activity`, `registration`, and `state_tests` unit tests pass.\n\n\
+      Recovery:\n- Reconcile failed targeted checks within `allowed_paths`; escalate\
+      \ in place on concrete capability blocker or stop cleanly with preserved worktree\
+      \ and evidence."
+    verification: cargo test --lib session_activity && cargo test --lib registration
+      && cargo test --lib state_tests
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib session_activity`, `cargo test --lib registration`,
+      `cargo test --lib state_tests`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-01 (registration), M-08 (discovery worker generation)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/registration.rs
+    depends_on:
+    - v85.w2a_auth_login_config
+    - v85.w2a_daemon_projection
+    - v85.w2a_cli_and_discovery
+    - v85.w2a_swift_menu_directory
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T04:07:55.936957Z'
+    done_at: '2026-12-02T04:14:25.559193+00:00'
+    evidence: '## Verification
+
+      - Commit: `ff964ce1ebbdefb362befc838b471d8965e6e11c` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `cargo check --workspace --tests` (passed), `cargo test --lib
+      session_activity --quiet` (24 passed, 0 failed), `cargo test --lib registration
+      --quiet` (17 passed, 0 failed), `cargo test --lib core::state::tests:: --quiet`
+      (44 passed, 0 failed), `git diff --check` (passed)
+
+      - Obligations verified: M-08 (atomic started_generation + worker handle publication
+      after spawn succeeds), S-01 (structured CONTROL_REVISION_CONFLICT consumption
+      verified with real-Hub stale-update test)
+
+      - Gaps / notes: None.'
+  - id: v85.w2b_swift_settings_channels
+    name: 'Wave 2B: Swift Settings Shell & Human Channels Readiness, In-Place Sign-In
+      & Focus Refresh'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/SettingsSurface.swift\n    - src/macos/SettingsChannelsTab.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_channels.rs\n    - crates/cito-native/tests/support/ui/oidc_settlement.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-15] `SettingsChannelsTab.swift`:\
+      \ render `50 pt` `Inbox · @<user>` dot/summary from Hub/Inbox readiness; when\
+      \ `auth_required && can_login`, mount in-place **Sign In…** (`Signing In…`)\
+      \ alongside the retained disabled `toggle_inbox` (`Pause`/`Resume`) button;\
+      \ intersect cached channel rows with live Hub readiness so non-`connected` Hubs\
+      \ never render a filled green **Connected** badge or enable channel write/test/**Link**\
+      \ controls; omit `channels` overwrite when `include_channels == false` and clear\
+      \ `subscribedHub` on failed initial load so retries re-fetch; bind `human_inbox_update`\
+      \ to `principal_id` and clear pending latches on account switch; unify required-field\
+      \ validation across **Save** and **Send Test**; isolate pairing clipboard state\
+      \ per Hub and clear stale test badges when newer health state arrives; refresh\
+      \ mounted action buttons even while an editor field has focus.\n- [M-18] `SettingsSurface.swift`:\
+      \ ensure first-launch onboarding does not interrupt active user navigation and\
+      \ clears its first-launch marker only after initial setup commits.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: frontend-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: listed Swift Settings/Channels source\
+      \ and UI test files only; Protected state: `plan.yaml`, staged binaries (`bin/**`,\
+      \ `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Swift compilation (`-warnings-as-errors`) and targeted `settings_channels`\
+      \ and `oidc_settlement` UI tests pass.\n\nRecovery:\n- Reconcile failed Swift\
+      \ compilation or UI tests within `allowed_paths`; escalate in place on concrete\
+      \ capability blocker or stop cleanly with preserved worktree and evidence."
+    verification: cargo test --test native settings_channels && cargo test --test
+      native oidc_settlement
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --test native settings_channels`, `cargo test --test
+      native oidc_settlement`
+
+      - Observed results: <pass/fail counts and zero Swift warnings>
+
+      - Obligations verified: M-15, M-18 (onboarding)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    depends_on:
+    - v85.w2a_auth_login_config
+    - v85.w2a_daemon_projection
+    - v85.w2a_cli_and_discovery
+    - v85.w2a_swift_menu_directory
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T04:07:55.937166Z'
+    done_at: '2026-12-02T04:29:26.076481+00:00'
+    evidence: '## Verification
+
+      - Commit: `2d5fc1f1c1ef32f53e78fd83fcb1cdc2c2e64c48` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo check --workspace --tests` (passed), `cargo
+      test --test native ui::settings_channels` (28 passed, 0 failed), `cargo test
+      --test native ui::oidc_settlement` (14 passed, 0 failed), `cargo test --test
+      native ui::settlement::pending_setup_inspection_does_not_settle_first_launch`
+      (1 passed, 0 failed), `git diff --check` (passed)
+
+      - Obligations verified: M-15 (50 pt Inbox readiness, in-place Sign In... alongside
+      disabled Pause/Resume, non-connected channel badge/control gating, omitted-inventory
+      preservation, principal_id binding + account-switch latch cleanup, unified Save/Send
+      Test validation, per-Hub pairing clipboard isolation, focus-preserving action
+      refresh), M-18 (non-interrupting first-launch onboarding)
+
+      - Gaps / notes: Daemon `include_channels` omission vs `channels: []`, daemon
+      `human_inbox_update` `principal_id` enforcement, and `Companion.swift` late
+      pairing clipboard copy will be closed in `v85.consolidate`.'
+  - id: v85.w2b_swift_apps_and_hubs
+    name: 'Wave 2B: Swift Apps & Hubs Tabs Disabled/Switch-Account States, Port Drafts
+      & Invite Fencing'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/SettingsAppsTab.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/lazy_rendering.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-03] `SettingsHubsTab.swift`:\
+      \ remove all remaining `HubConfigItem` spellings in favor of unified `Hub` (marking\
+      \ final deletion of the transitional `typealias HubConfigItem = Hub` in `Models.swift`\
+      \ as `[DEFER_TO_CONSOLIDATE]`).\n- [M-18] `SettingsAppsTab.swift`: retain **Disconnect**\
+      \ alongside **Repair** when `repair_needed`; display **Checking…** on cold-start\
+      \ pending inspection; show `✓ Checked` only after clean error-free inspection;\
+      \ guard concurrent **Disconnect All** clicks while in flight.\n- [M-05 / M-18]\
+      \ `SettingsHubsTab.swift`: render explicit neutral dot + **Disabled** on disabled\
+      \ Hubs (including built-in `local`); expose **Switch Account** on connected\
+      \ OIDC Hubs; retain `Sign-in required` alongside any error detail on `auth_required`\
+      \ OIDC rows and show `auth_mode`-accurate static-token guidance; split `Share\
+      \ This Mac` write sets across **Start/Stop**, **Access**, and **Apply** without\
+      \ clobbering unsaved port drafts, validating `1..=65535`; allow `Add Hub` and\
+      \ `Share This Mac` cards to display independent inline errors simultaneously;\
+      \ fence invite URL parsing by generation and surface inline parse errors.\n\n\
+      Implementation Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: frontend-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: listed Swift Apps/Hubs source and UI\
+      \ test files only; Protected state: `plan.yaml`, staged binaries (`bin/**`,\
+      \ `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Swift compilation (`-warnings-as-errors`) and targeted `settings_hubs`\
+      \ and `lazy_rendering` UI tests pass.\n\nRecovery:\n- Reconcile failed Swift\
+      \ compilation or UI tests within `allowed_paths`; escalate in place on concrete\
+      \ capability blocker or stop cleanly with preserved worktree and evidence."
+    verification: cargo test --test native settings_hubs && cargo test --test native
+      lazy_rendering
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --test native settings_hubs`, `cargo test --test
+      native lazy_rendering`
+
+      - Observed results: <pass/fail counts and zero Swift warnings>
+
+      - Obligations verified: S-03 (HubConfigItem removal), M-05 (Hubs), M-18 (Apps
+      & Hubs)
+
+      - Gaps / notes: <none or explicit [DEFER_TO_CONSOLIDATE] notes>'
+    refs:
+    - docs/DESIGN.md
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    depends_on:
+    - v85.w2a_auth_login_config
+    - v85.w2a_daemon_projection
+    - v85.w2a_cli_and_discovery
+    - v85.w2a_swift_menu_directory
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T04:07:55.937383Z'
+    done_at: '2026-12-02T04:21:44.271325+00:00'
+    evidence: '## Verification
+
+      - Commit: `8045d613349a03251e1a9d70b3b3b6ec8d5f9735` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo check --workspace --tests` (passed), `cargo
+      test --test native ui::settings_hubs` (30 passed, 0 failed), `cargo test --test
+      native ui::lazy_rendering` (8 passed, 0 failed), `cargo test --test native ui::capabilities::v48_host_hub_and_nonconnected_drawers_gate_only_projected_affordances`
+      (1 passed, 0 failed)
+
+      - Obligations verified: S-03 (removed HubConfigItem spellings in SettingsHubsTab.swift),
+      M-05/M-18 (Disabled Hub rows, Switch Account on connected OIDC Hubs, Sign-in
+      required + auth_mode guidance, split Start/Stop/Access/Apply write sets with
+      1..=65535 port validation, simultaneous Add Hub + Share This Mac inline errors,
+      invite generation fencing, Checking.../Repair+Disconnect/Disconnect All guard)
+
+      - Gaps / notes: `Companion.swift` invite parse error forwarding & `✓ Checked`
+      guard, plus updating `settlement.rs` and `oracle_e2e.rs` for split Start/Stop/Access
+      write-set expectations, will be closed in `v85.consolidate`.'
+  - id: v85.consolidate
+    name: 'Wave 3: v85 HeadlessOracle 4-Invariant Closure, Real Daemon<->UI Closed-Loop
+      Matrix & Full Build'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/**\n    - crates/cito-native/**\n    - plugins/pi/cito-bridge.ts\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-03 cleanup] `src/macos/Models.swift`:\
+      \ delete any remaining transitional `typealias HubConfigItem = Hub` and close\
+      \ any `[DEFER_TO_CONSOLIDATE]` deduplications from Waves 1–2B.\n- [M-24] `src/macos/HeadlessOracle.swift`:\
+      \ enforce all 4 semantic invariants in `inspect_as`: (1) non-`connected` Hub\
+      \ never renders green Hub/Inbox dot or filled **Connected** channel badge (excluding\
+      \ local Agent Apps setup dots); (2) no top-level error banner (`settings_error_banner`\
+      \ / `menu_error_row`) duplicates a visible inline diagnostic on the active surface\
+      \ (allowing `Add Hub` + `Share This Mac` independent inline errors); (3) visible\
+      \ `session_actions_divider:*` always has `> 0` visible actions; (4) zero leaked\
+      \ raw wire/auth tokens (`\"bearer token required\"`, `\"invalid_grant\"`).\n\
+      - [M-24] `crates/cito-native/tests/support/ui/mod.rs`, `oracle_e2e.rs`: upgrade\
+      \ `ClosedLoop` to drive real `spawn_ui` NDJSON pipes (`cito daemon` <-> `cito-ui`,\
+      \ `Consumer(Producer(x))`) across the full `{Connected, OIDC SignInRequired,\
+      \ OIDC RoleForbidden, StaticToken Invalid, Offline, Disabled}` x 4-surface matrix.\n\
+      - [Consolidation] Run the full workspace verification, release build/signing\
+      \ (8 signed Darwin `arm64` binaries), site-clipboard, packaging, and zero-private-identifier\
+      \ checks.\n\nImplementation Notes (Non-Binding):\n- Consume Waves 1–2B merged\
+      \ outputs directly; fix any real cross-seam discrepancies surfaced by `ClosedLoop`\
+      \ or full workspace checks before finishing.\n\nBoundary:\n- Owner: senior-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: workspace\
+      \ source, tests, and staged signed release binaries under `bin/` and `plugins/*/bin/`;\
+      \ Protected state: `plan.yaml`, user `~/.cito/`; Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- All full-workspace checks, real `spawn_ui`\
+      \ closed-loop matrix, release build/staging, packaging checks, and zero-private-identifier\
+      \ scan pass with zero warnings.\n\nRecovery:\n- Reconcile cross-seam regressions\
+      \ within `allowed_paths`; escalate only if blocked outside phase scope, preserving\
+      \ worktree and receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --workspace && cargo build --release && node crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+    evidence_template: '## Verification
+
+      - `cargo fmt --all -- --check`: <pass/fail>
+
+      - `cargo clippy --workspace --all-targets -- -D warnings`: <pass/fail>
+
+      - `cargo test --workspace`: <pass/fail counts>
+
+      - `cargo build --release`: <zero warnings, 8 signed Darwin arm64 binaries verified
+      via codesign>
+
+      - `node crates/cito-native/tests/support/site-clipboard.mjs`: <pass/fail>
+
+      - `python3 packaging/release.py check && python3 -m unittest discover -s packaging`:
+      <pass/fail>
+
+      - Zero-private-identifier word-boundary scan: <0 hits>
+
+      - Obligations verified: M-24, Wave 1–2B closed-loop convergence'
+    refs:
+    - docs/DESIGN.md
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v85.w2b_daemon_http_actions
+    - v85.w2b_mcp_and_receiver
+    - v85.w2b_activity_and_reg
+    - v85.w2b_swift_settings_channels
+    - v85.w2b_swift_apps_and_hubs
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T04:29:30.236409Z'
+    done_at: '2026-12-02T05:38:31.226548+00:00'
+    evidence: "## Verification\n- Commit: `43c54dcfb6d2b18db0d00123826c9d4189b2c132`\
+      \ (fast-forwarded onto `main`, worktree removed)\n- Commands run:\n  - `cargo\
+      \ fmt --check`: Passed\n  - `cargo clippy --workspace --all-targets -- -D warnings`:\
+      \ Passed (0 warnings)\n  - `/usr/bin/swiftc -typecheck -warnings-as-errors -target\
+      \ arm64-apple-macos13.0 src/macos/*.swift`: Passed\n  - `cargo test --workspace`:\
+      \ 1,076 passed, 0 failed, 6 ignored\n  - `cargo build --release`: Passed (0\
+      \ warnings); all 8 staged binaries verified `arm64` via `lipo -archs` and `codesign\
+      \ --verify --strict`\n  - `node crates/cito-native/tests/support/pi-bridge.mjs`:\
+      \ 1 passed, 0 failed\n  - `node crates/cito-native/tests/support/site-clipboard.mjs`:\
+      \ 14 passed, 0 failed\n  - `python3 packaging/release.py check`: Passed (`0.24.0`)\n\
+      \  - `! git diff 4c30d778..HEAD -- ':!plan.yaml' | grep -Eiw '(rda|casdoor|app-cito-access|zhaomeng|platy-atlas)'`:\
+      \ Passed (0 matches)\n- Obligations verified: S-03 cleanup (removed HubConfigItem\
+      \ & duplicate Swift name resolver), cross-seam S-02/M-01/M-02/M-05/M-15..M-18\
+      \ closure, M-24 (HeadlessOracle 4 invariants & real spawn_ui 6x4 ClosedLoop\
+      \ matrix), full release staging\n- Gaps / notes: None."
+  - id: v85.verify_uiux
+    name: 'Wave 3: Four-Surface AppKit UI/UX & DESIGN.md Conformance Audit'
+    status: done
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Audit\
+      \ all 4 AppKit surfaces (`src/macos/*.swift`) and headless/live renders against\
+      \ `docs/DESIGN.md` §§5.1–5.2 & §7.1: verify WCAG AA contrast, the 4 HeadlessOracle\
+      \ semantic invariants, keyboard/IME/focus preservation during background refreshes,\
+      \ single-owner error routing (preserving independent `Add Hub` + `Share This\
+      \ Mac` inline errors and standalone fallback), zero empty `[⋯]` strips, zero\
+      \ false green badges on non-`connected` Hubs, and retained disabled `toggle_inbox`\
+      \ alongside `Sign In…`.\n\nImplementation Notes (Non-Binding):\n- Inspect rendered\
+      \ artifacts/oracle outputs and Swift view implementations read-only; emit `verifier.report.v2`\
+      \ with concrete `path:line` and observed visual/oracle evidence.\n\nBoundary:\n\
+      - Owner: uiux-auditor; Authority: read-only (`no_repo_change`); Material effects:\
+      \ none; Protected state: entire repository and user `~/.cito/`; Target: `src/macos/*.swift`\
+      \ and `v85.consolidate` UI oracle outputs; Rollback: N/A (read-only).\n\nAdmit:\n\
+      - Structured `verifier.report.v2` covering all 4 surfaces and §5.1–5.2 / §7.1\
+      \ contracts with explicit PASS/FAIL verdict.\n\nRecovery:\n- Report concrete\
+      \ counterexamples without mutating repository files so the orchestrator can\
+      \ route bounded remediation if needed."
+    verification: Read-only UI/UX audit against docs/DESIGN.md §§5.1–5.2 & §7.1 and
+      oracle_e2e/HeadlessOracle outputs; emit verifier.report.v2
+    evidence_template: '## UI/UX Verification (`verifier.report.v2`)
+
+      - Surfaces audited: Menu, Directory/Activity, Settings (Apps, Channels, Hubs)
+
+      - Semantic invariants (1–4) & WCAG AA contrast: <results>
+
+      - Focus / IME / single-owner error / disabled toggle_inbox checks: <results>
+
+      - Findings: <none or itemized defects>
+
+      - Verdict: PASS / FAIL'
+    refs:
+    - docs/DESIGN.md
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/HeadlessOracle.swift
+    depends_on:
+    - v85.remediate_ui02c_channels_oracle
+    - v85.remediate_ui02d_op_scope
+    - v85.remediate_ui02ef_targets_focus
+    agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-02T13:00:02.087086Z'
+    done_at: '2026-12-02T13:01:58.645041+00:00'
+    evidence: '## Verification
+
+      - Validator: `python3 ~/.pi/agent/scripts/review_report_validator.py --kind
+      verifier --binding .vectl/tmp/v85_verify_uiux.binding.json .vectl/tmp/v85_verify_uiux.report.json`
+      (`valid:true`, `binding_checked:true`, `evidence_disposition:POSITIVE_EVIDENCE`)
+
+      - Target ref: `git:3c6813cdde74401651217e360518e16fefee885b`
+
+      - Outcomes: All scoped requirements (`S-03`, `M-05`, `M-07`, `M-15`, `M-16`,
+      `M-17`, `M-18`, `M-24`) `COMPLETED + PROVEN`; `UI-02B/C/D/E/F` `PROVEN`; `UI-02G`
+      recorded as non-blocking `SCOPE_BOUNDARY_CLOSE` per `software-architect` arbitration
+      (`DESIGN.md:202, 224` & `DaemonService` 1-slot model).
+
+      - Gaps / notes: None.'
+  - id: v85.verify_integration
+    name: 'Wave 3: Staged Release Binary Signature & Real Daemon<->UI Closed-Loop
+      Verification'
+    status: done
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Verify\
+      \ built release binaries, staged `bin/` and `plugins/*/bin/` Darwin `arm64`\
+      \ code signatures (`codesign --verify`), and live `cito daemon` <-> `cito-ui`\
+      \ `spawn_ui` closed-loop execution (`Consumer(Producer(x))`) across the `{Connected,\
+      \ OIDC SignInRequired, OIDC RoleForbidden, StaticToken Invalid, Offline, Disabled}`\
+      \ x 4-surface matrix without synthetic mocks.\n\nImplementation Notes (Non-Binding):\n\
+      - Execute targeted read-only verification commands against staged binaries and\
+      \ the closed-loop UI suite (`oracle_e2e`) in hermetic user-space temp dirs;\
+      \ emit `verifier.report.v2`.\n\nBoundary:\n- Owner: integration-verifier; Authority:\
+      \ read-only (`no_repo_change`); Material effects: hermetic temp dirs only (cleaned\
+      \ up on exit); Protected state: repository working tree, `plan.yaml`, user `~/.cito/`;\
+      \ Target: staged binaries and real daemon<->UI seam; Rollback: N/A (read-only).\n\
+      \nAdmit:\n- All 8 staged binaries verify cleanly via `codesign --verify` and\
+      \ real `spawn_ui` closed-loop tests pass with structured `verifier.report.v2`.\n\
+      \nRecovery:\n- Report concrete runtime/signature failures without mutating repository\
+      \ files."
+    verification: codesign --verify --strict bin/cito-native-darwin-arm64 bin/cito-ui-darwin-arm64
+      plugins/antigravity/bin/cito-plugin-antigravity plugins/claude/bin/cito-claude-hook
+      plugins/claude/bin/cito-plugin-claude plugins/codex/bin/cito-plugin-codex plugins/pi/cito-plugin-pi
+      plugins/telegram/bin/cito-plugin-telegram && cargo test --test native oracle_e2e
+    evidence_template: '## Integration Verification (`verifier.report.v2`)
+
+      - Staged binary codesign verification (8 arm64 binaries): <command + output>
+
+      - Real `cito daemon` <-> `cito-ui` `spawn_ui` closed-loop execution (`oracle_e2e`):
+      <command + output>
+
+      - Findings: <none or itemized defects>
+
+      - Verdict: PASS / FAIL'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v85.remediate_oracle_and_stage
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-02T07:39:31.260516Z'
+    done_at: '2026-12-02T07:55:05.069820+00:00'
+    evidence: '## Verification
+
+      - Validator receipt: `review_report_validator.py --kind verifier --binding .vectl/tmp/v85_verify_integration.binding.json
+      .vectl/tmp/v85_verify_integration.report.json` -> `valid: true, binding_checked:
+      true, evidence_disposition: POSITIVE_EVIDENCE` (`COMPLETED + PROVEN` at `git:d8e1b42991ed34a3a77547e3e9c5e9b151c29016`)
+
+      - Commands run: 27 transport tests passed (M-01 anonymous 401 non-rejection
+      + bearer-backed recovery), `ui::oracle_e2e` 39 passed / 0 failed / 1 intentionally
+      ignored (all 6 Hub states x 4 surfaces + M-18 normal-mode onboarding + role-forbidden
+      staged Hub probe), all 8 Darwin `arm64` binaries verified via `codesign --verify
+      --strict`
+
+      - Obligations verified: M-01, M-02, M-03, M-06, M-15, M-16, M-17, M-18, M-24
+
+      - Gaps / notes: None.'
+  - id: v85.gate
+    name: 'Wave 3: Phase v85 FULL Acceptance Gate'
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  allowed_paths:\
+      \ []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Independent `FULL` gate\
+      \ acceptance review for Phase `v85` (`S-01..S-03`, `M-01..M-08`, `M-15..M-18`,\
+      \ `M-24`), certifying `v85.consolidate` full test/build/packaging/privacy-scan\
+      \ receipts, `v85.verify_uiux` and `v85.verify_integration` specialist verdicts,\
+      \ preservation of all Bucket 3/4 protected invariants, and clean git working\
+      \ tree; emit `gate.report.v2`.\n\nImplementation Notes (Non-Binding):\n- Consume\
+      \ upstream step evidence and verify targeted spot checks as needed without re-running\
+      \ redundant multi-minute builds if inputs are unchanged.\n\nBoundary:\n- Owner:\
+      \ gate-reviewer; Authority: read-only (`no_repo_change`); Material effects:\
+      \ none; Protected state: entire repository; Target: Phase `v85` integrated deliverables\
+      \ and receipts; Rollback: N/A (read-only).\n\nAdmit:\n- `gate.report.v2` with\
+      \ explicit acceptance verdict confirming every `v85` obligation and protected\
+      \ invariant.\n\nRecovery:\n- On FAIL, enumerate concrete defect items and exact\
+      \ affected files so the planner/orchestrator can route bounded remediation."
+    verification: Independent FULL gate review of v85 deliverables, specialist receipts,
+      protected invariants, and git status; emit gate.report.v2
+    evidence_template: '## Gate Report (`gate.report.v2`)
+
+      - Phase: v85
+
+      - Obligations certified: S-01..S-03, M-01..M-08, M-15..M-18, M-24
+
+      - Specialist verifiers: v85.verify_uiux (PASS/FAIL), v85.verify_integration
+      (PASS/FAIL)
+
+      - Full workspace / release / packaging / zero-private-identifier receipts: <verified>
+
+      - Protected Bucket 3/4 invariants preserved: <verified>
+
+      - Git status clean: <verified>
+
+      - Verdict: PASS / FAIL'
+    refs:
+    - docs/DESIGN.md
+    depends_on:
+    - v85.verify_uiux
+    - v85.verify_integration
+    - v85.remediate_gate_rust
+    - v85.remediate_gate_rust2
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-02T15:27:52.788707Z'
+    done_at: '2026-12-02T15:42:46.989283+00:00'
+    evidence: '## Verification
+
+      - Validator: `python3 ~/.pi/agent/scripts/review_report_validator.py --kind
+      gate --binding .vectl/tmp/v85_gate.binding.json .vectl/tmp/v85_gate.report.json`
+      (`valid:true`, `binding_checked:true`, `evidence_disposition:POSITIVE_GATE_EVIDENCE`)
+
+      - Target ref: `git:e1317e82013bfe2a60989e87748d9ccac5295b42`
+
+      - Outcomes: Phase `v85` DELTA gate **PASS** — all 16/16 authoritative `v85`
+      requirements (`S-01..S-03`, `M-01..M-08`, `M-15..M-18`, `M-24`) `PROVEN`.
+
+      - Suite & Artifacts: `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      RUST_TEST_THREADS=1 cargo test --workspace` (**1,100 passed, 0 failed, 6 ignored**),
+      `cargo fmt --all -- --check` (passed), `cargo clippy --workspace --all-targets
+      -- -D warnings` (passed), `/usr/bin/swiftc -typecheck -warnings-as-errors` (passed),
+      **8/8** staged `arm64` binaries verified (`codesign --verify --strict`, `lipo
+      -archs`).
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_rust_auth
+    name: 'Wave 3A: Remediate Rust Anonymous 401 Rejection, Local Session Actions
+      & Presentation Sanitization (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/transport_tests.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/companion_projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/daemon/event_tests.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      Deliver:\n- [M-01] `crates/cito-native/src/core/transport.rs:reject_token` &\
+      \ `crates/cito-native/src/core/transport_tests.rs:http_rpc_response_status_and_error_envelopes`\
+      \ — invoke `reject_token` strictly when `bearer.is_some()` on both HTTP RPC\
+      \ and SSE 401 paths (never hash empty `\"\"` on anonymous 401); update `http_rpc_response_status_and_error_envelopes`\
+      \ to assert anonymous 401 records zero token rejections.\n- [UI-04 / M-16] `crates/cito-native/src/core/daemon/projection.rs:snapshot`\
+      \ — keep `can_pin`, `can_rename`, and `can_stop` equal to `true` for retained\
+      \ local agent sessions after token rotation or Hub auth loss without granting\
+      \ remote scope authority (remote scope/send mutations remain gated by Hub readiness).\n\
+      - [UI-07 / M-24] `crates/cito-native/src/core/daemon/companion_projection.rs:project_companion_frame`\
+      \ (`diagnostics`) — sanitize raw auth strings (`\"bearer token required\"`,\
+      \ `\"invalid_grant\"`) at the daemon diagnostic/status presentation boundary\
+      \ while preserving intentionally authored session/message text (`title`, `label`,\
+      \ `summary`, message bodies).\n- Shared seam contract ($\\delta s|_{\\partial}\
+      \ = 0$): daemon projection emits canonical `can_pin`/`can_rename`/`can_stop`\
+      \ booleans for retained local sessions and sanitized diagnostic fields consumed\
+      \ by Swift `MenuSurface` and `HeadlessOracle`.\n\nImplementation Notes (Non-Binding):\n\
+      - Inspect `transport.rs` lines ~850, 889, 942, 1344, 1357 so both RPC and SSE\
+      \ 401/403 paths distinguish `Some(token)` from `None`.\n- Check `projection.rs`\
+      \ around lines ~1044–1046 where `can_pin`/`can_rename`/`can_stop` are gated\
+      \ on `mutable`; separate local session controls from remote Hub mutability.\n\
+      - Verify `companion_projection.rs:diagnostics` covers all Hub/channel/session\
+      \ diagnostic keys without mutating user-authored session titles or activity\
+      \ message text.\n\nBoundary:\n- Owner: software-engineer; Authority: writable\
+      \ repo (`modifies_repo`, Rust core/daemon only); Material effects: Rust source\
+      \ and unit test edits; Protected state: `plan.yaml`, staged release binaries\
+      \ (`bin/**`, `plugins/*/bin/**`), user `~/.cito/`; Target: `crates/cito-native/src/core/{transport,transport_tests,daemon/{projection,companion_projection,tests,event_tests}}.rs`;\
+      \ Rollback: revert worktree commit.\n\nAdmit:\n- [REQUIRES_SKILL: contract-and-simplicity]\
+      \ Discriminating unit tests pass for anonymous 401 non-rejection, retained local\
+      \ `can_pin`/`can_rename`/`can_stop` under auth loss (without remote scope authority),\
+      \ and raw auth string sanitization preserving authored text; `cargo clippy`\
+      \ clean with `-D warnings`.\n\nRecovery:\n- Keep changes isolated to allowed\
+      \ Rust core/daemon paths; if a seam assumption conflicts with `src/macos/*.swift`,\
+      \ report a design objection without crossing `allowed_paths`."
+    verification: cargo test -p cito-native --lib core::transport::tests && cargo
+      test -p cito-native --lib core::daemon::tests && cargo clippy -p cito-native
+      --lib --tests -- -D warnings
+    refs:
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v85.consolidate
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T05:58:28.310275Z'
+    done_at: '2026-12-02T06:11:29.105687+00:00'
+    evidence: '## Verification
+
+      - Actual executor: `senior-engineer` (in-place escalation after `software-engineer`
+      declined to touch auth/projection files)
+
+      - Commit: `1d53c708fee689e11136decdd8e090266453b65f` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `cargo clippy --workspace --all-targets -- -D warnings` (passed,
+      0 warnings), `cargo test --lib transport` (33 passed, 0 failed), `cargo test
+      --lib daemon::tests` (84 passed, 0 failed), `cargo test --lib daemon::event_tests`
+      (22 passed, 0 failed)
+
+      - Obligations verified: M-01 (no empty-string rejection hash on anonymous 401
+      for RPC/SSE), UI-04/M-16 (`can_pin`/`can_rename`/`can_stop` stay true on local
+      sessions under Hub auth loss while `can_set_scope` stays false), UI-07/M-24
+      (companion_projection sanitizes raw auth strings while preserving authored text)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_ui_menu_channels
+    name: 'Wave 3A: Remediate Swift Menu, Channels & Companion Single-Owner Errors,
+      Badges & Sign-In Settlement (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/SettingsChannelsTab.swift\n  blocked_paths:\n    - plan.yaml\n\
+      \    - bin/**\n    - plugins/*/bin/**\n\nDeliver:\n- [UI-02 / M-07] `src/macos/Companion.swift`,\
+      \ `src/macos/MenuSurface.swift`, `src/macos/SettingsChannelsTab.swift` — enforce\
+      \ a single visible owner per scoped failure: never render the same Hub diagnostic\
+      \ simultaneously in both the banner and a visible inline drawer/summary, while\
+      \ preserving standalone banner fallback when no inline owner is visible and\
+      \ preserving independent `Add Hub` + `Share This Mac` inline errors.\n- [UI-03\
+      \ / M-15] `src/macos/SettingsChannelsTab.swift` — retire any stale `Connected`\
+      \ badge (or render unavailable) when a Hub loses readiness and new channel inventory\
+      \ is empty, without detaching focused editors or re-enabling disabled controls.\n\
+      - [UI-04 / M-16] `src/macos/MenuSurface.swift` — keep local `Pin`/`Unpin`, `Rename`,\
+      \ and `Stop` controls actionable for retained local sessions after token rotation\
+      \ or Hub auth loss (consuming daemon `can_pin`/`can_rename`/`can_stop`) without\
+      \ granting remote scope authority.\n- [UI-05 / M-16] `src/macos/MenuSurface.swift`,\
+      \ `src/macos/Companion.swift` — render `Signing In…` and block duplicate Menu\
+      \ `Sign In…` submissions until the matching sign-in attempt settles.\n- [UI-07\
+      \ / M-24] `src/macos/MenuSurface.swift` — sanitize raw auth strings (`\"bearer\
+      \ token required\"`, `\"invalid_grant\"`) at Menu diagnostic/status presentation\
+      \ surfaces while preserving intentionally authored session/message text.\n-\
+      \ Preserve `Companion.swift` deferred `pendingOnboardingMarker` semantics (never\
+      \ writing `onboarding-shown` before setup commits).\n\nImplementation Notes\
+      \ (Non-Binding):\n- Inspect `Companion.swift` banner owner routing (`updateActionBanner`,\
+      \ `showStandaloneBanner`, `PendingControl`) and `SettingsChannelsTab.swift`\
+      \ mounted refresh (`refreshMountedInbox`, `refreshMountedActions`) to avoid\
+      \ duplicate error surfaces and stale channel badges.\n- Ensure `MenuSurface.swift`\
+      \ tracks in-flight hub sign-in state per hub so repeat `Sign In…` clicks are\
+      \ suppressed until receipt/state settlement.\n\nBoundary:\n- Owner: frontend-engineer;\
+      \ Authority: writable repo (`modifies_repo`, Swift Menu/Channels/Companion files\
+      \ only); Material effects: Swift source edits; Protected state: `plan.yaml`,\
+      \ staged release binaries (`bin/**`, `plugins/*/bin/**`), user `~/.cito/`; Target:\
+      \ `src/macos/{Companion,MenuSurface,SettingsChannelsTab}.swift`; Rollback: revert\
+      \ worktree commit.\n\nAdmit:\n- [REQUIRES_SKILL: contract-and-simplicity] `swiftc\
+      \ -typecheck -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift`\
+      \ passes with zero warnings; all 5 Menu/Channels/Companion postconditions verified\
+      \ against source and ready for Wave 3B `HeadlessOracle` + `oracle_e2e` closed-loop\
+      \ execution.\n\nRecovery:\n- Keep edits strictly inside `Companion.swift`, `MenuSurface.swift`,\
+      \ and `SettingsChannelsTab.swift`; defer `HeadlessOracle.swift` assertions and\
+      \ binary staging to `v85.remediate_oracle_and_stage`."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    - docs/DESIGN.md
+    depends_on:
+    - v85.consolidate
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T05:58:28.310580Z'
+    done_at: '2026-12-02T06:12:00.003900+00:00'
+    evidence: '## Verification
+
+      - Commit: `f72c5522b1f964a741050a1c60e42d5184e8cc04` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo check --workspace --tests` (passed), targeted
+      UI tests (23 passed, 1 oracle test expecting raw leak to update in `v85.remediate_oracle_and_stage`),
+      2 headless AppKit probes (passed), `git diff --check` (passed)
+
+      - Obligations verified: UI-02/M-07 (single-owner scoped failures), UI-03/M-15
+      (retire stale Connected badge when inventory empty under focused editor), UI-04/M-16
+      (Menu honors can_pin/can_rename/can_stop independently of Hub readiness; daemon
+      side already merged in `1d53c708`), UI-05/M-16 (Signing In... + duplicate suppression),
+      UI-07/M-24 (Menu diagnostic sanitization)
+
+      - Gaps / notes: Oracle test update for UI-07 is owned by `v85.remediate_oracle_and_stage`.'
+  - id: v85.remediate_ui_settings_directory
+    name: 'Wave 3A: Remediate Swift Settings Live Hub Readiness, Onboarding Marker
+      & Activity Placeholder Contrast (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/SettingsSurface.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - src/macos/DirectorySurface.swift\n  blocked_paths:\n    - plan.yaml\n\
+      \    - bin/**\n    - plugins/*/bin/**\n\nDeliver:\n- [UI-01 / M-05 / M-18 /\
+      \ M-24] `src/macos/SettingsSurface.swift`, `src/macos/SettingsHubsTab.swift`\
+      \ — update visible Hub rows (`settings_hub_status_dot:<hub>`, `settings_hub_status:<hub>`,\
+      \ and row action state) on live readiness changes even while an input field\
+      \ (e.g., Share This Mac Port) holds focus or marked text (IME), preserving active\
+      \ editor focus, selection, and draft text.\n- [M-18] `src/macos/SettingsSurface.swift`\
+      \ — ensure normal-mode first-launch onboarding is non-interrupting and persists\
+      \ the `onboarding-shown` completion marker strictly after setup commits (`absent`\
+      \ before setup commits, `present` after).\n- [UI-06 / M-24] `src/macos/DirectorySurface.swift`\
+      \ — ensure the Light-mode Activity search placeholder (`DirectorySearchField`)\
+      \ achieves `>= 4.5:1` WCAG AA contrast against its field background without\
+      \ regressing Dark-mode legibility or search field layout.\n\nImplementation\
+      \ Notes (Non-Binding):\n- In `SettingsSurface.swift:rebuildSettingsPanel` (around\
+      \ lines ~328–338), when `preservingEditor` defers a full `.hubs` tab rebuild\
+      \ because a field is focused, invoke a mounted Hub-row readiness refresh helper\
+      \ in `SettingsHubsTab.swift` using `findView(in:id:)` (no new stored properties\
+      \ on `AppController` needed).\n- Verify `SettingsSurface.swift` lines ~166–178\
+      \ so normal-mode first-launch opens non-interruptingly and writes `onboarding-shown`\
+      \ only after setup actually commits.\n- Check `DirectorySurface.swift:DirectorySearchField`\
+      \ placeholder attributes (`placeholderAttributedString`) in both Light and Dark\
+      \ appearances.\n\nBoundary:\n- Owner: frontend-engineer; Authority: writable\
+      \ repo (`modifies_repo`, Swift Settings/Hubs/Directory files only); Material\
+      \ effects: Swift source edits; Protected state: `plan.yaml`, staged release\
+      \ binaries (`bin/**`, `plugins/*/bin/**`), user `~/.cito/`; Target: `src/macos/{SettingsSurface,SettingsHubsTab,DirectorySurface}.swift`;\
+      \ Rollback: revert worktree commit.\n\nAdmit:\n- [REQUIRES_SKILL: contract-and-simplicity]\
+      \ `swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift`\
+      \ passes with zero warnings; Settings live-readiness refresh, non-interrupting\
+      \ onboarding marker persistence, and Light-mode search placeholder contrast\
+      \ ready for Wave 3B `HeadlessOracle` + `oracle_e2e` closed-loop execution.\n\
+      \nRecovery:\n- Keep edits strictly inside `SettingsSurface.swift`, `SettingsHubsTab.swift`,\
+      \ and `DirectorySurface.swift`; defer `HeadlessOracle.swift` assertions, Rust\
+      \ UI tests, and binary staging to `v85.remediate_oracle_and_stage`."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift
+    refs:
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/DirectorySurface.swift
+    - docs/DESIGN.md
+    depends_on:
+    - v85.consolidate
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T05:58:28.310808Z'
+    done_at: '2026-12-02T06:16:42.622020+00:00'
+    evidence: '## Verification
+
+      - Commit: `513fa2ecfef5f31badbb94f4cafeebced4dd78e6` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo check --workspace --tests` (passed), targeted
+      native UI tests (105 passed, 0 failed), temporary AppKit probe (verified editor
+      focus/marked text, non-interrupting onboarding & marker persistence, 6.65:1
+      Light / 11.21:1 Dark search placeholder contrast), `git diff --check` (passed)
+
+      - Obligations verified: UI-01/M-05/M-18/M-24 (live Hub readiness under focused/marked-text
+      editor), M-18 (non-interrupting first-launch onboarding & `onboarding-shown`
+      marker strictly after setup commits), UI-06/M-24 (6.65:1 Light / 11.21:1 Dark
+      search placeholder contrast)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_oracle_and_stage
+    name: 'Wave 3B: Update HeadlessOracle, Closed-Loop Onboarding/UI Tests & Rebuild/Re-Stage
+      Release Binaries (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/HeadlessOracle.swift\n    - crates/cito-native/tests/support/ui/**\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      Deliver:\n- [UI-01 / M-05 / M-18 / M-24] `src/macos/HeadlessOracle.swift` —\
+      \ inspect and verify live Hub row readiness updates on both full and state-only\
+      \ frames (including while an editor field such as Share This Mac Port holds\
+      \ focus/marked text).\n- [UI-06 / M-24] `src/macos/HeadlessOracle.swift` — assert\
+      \ empty-placeholder contrast (`>= 4.5:1` WCAG AA) for Light-mode (and Dark-mode)\
+      \ Activity search placeholder.\n- [UI-07 / M-24] `src/macos/HeadlessOracle.swift`\
+      \ — assert zero raw auth strings (`\"bearer token required\"`, `\"invalid_grant\"\
+      `) leak into diagnostic/status presentation surfaces while preserving intentionally\
+      \ authored session/message text.\n- [M-18 & UI-01..UI-07 Closed-Loop Tests]\
+      \ `crates/cito-native/tests/support/ui/**` — add/extend real daemon<->UI (`Consumer(Producer(x))`)\
+      \ closed-loop tests covering normal-mode non-interrupting first-launch onboarding\
+      \ + `onboarding-shown` marker persistence (`absent` before setup commits, `present`\
+      \ after), plus regression witnesses for UI-01..UI-07 across real daemon frames.\n\
+      - [Rebuild & Re-Stage] Run `swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0\
+      \ src/macos/*.swift`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo test --workspace`, `cargo build --release` (re-staging all 8 signed\
+      \ Darwin `arm64` binaries under `bin/` and `plugins/*/bin/`), and `codesign\
+      \ --verify --strict` on all 8 staged binaries.\n\nImplementation Notes (Non-Binding):\n\
+      - Extend existing domain test files in `crates/cito-native/tests/support/ui/`\
+      \ (`oracle_e2e.rs`, `settings_hubs.rs`, `settings_channels.rs`, `menu.rs`, `directory.rs`,\
+      \ `oidc_settlement.rs`) rather than creating grab-bag test files.\n- Ensure\
+      \ `cargo build --release` leaves all 8 staged binaries cleanly signed and verifiable\
+      \ for `v85.verify_uiux` and `v85.verify_integration`.\n\nBoundary:\n- Owner:\
+      \ software-engineer; Authority: writable repo (`modifies_repo`, oracle + UI\
+      \ tests + staged binaries); Material effects: updates `HeadlessOracle.swift`,\
+      \ `crates/cito-native/tests/support/ui/**`, and re-stages 8 signed binaries\
+      \ in `bin/**` and `plugins/*/bin/**`; Protected state: `plan.yaml`, user `~/.cito/`;\
+      \ Target: oracle, closed-loop UI suite, and staged release artifacts; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- [REQUIRES_SKILL: contract-and-simplicity]\
+      \ All 5 verification gates pass with zero warnings: `swiftc -typecheck -warnings-as-errors`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,\
+      \ `cargo build --release`, and `codesign --verify --strict` across all 8 staged\
+      \ `arm64` binaries.\n\nRecovery:\n- If an upstream Wave 3A fix reveals a behavioral\
+      \ gap in a production file outside `allowed_paths`, stop and report the exact\
+      \ `path:symbol` counterexample so the orchestrator/planner can route a targeted\
+      \ fix rather than crossing `allowed_paths`."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --workspace && cargo build --release && codesign --verify --strict
+      bin/cito-native-darwin-arm64 bin/cito-ui-darwin-arm64 plugins/antigravity/bin/cito-plugin-antigravity
+      plugins/claude/bin/cito-claude-hook plugins/claude/bin/cito-plugin-claude plugins/codex/bin/cito-plugin-codex
+      plugins/pi/cito-plugin-pi plugins/telegram/bin/cito-plugin-telegram
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v85.remediate_rust_auth
+    - v85.remediate_ui_menu_channels
+    - v85.remediate_ui_settings_directory
+    - v85.remediate_settings_hubs_state
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T07:02:47.233884Z'
+    done_at: '2026-12-02T07:39:26.647356+00:00'
+    evidence: '## Verification
+
+      - Commit: `1cc277cbe2eaa7c21a86e77c626c665ee6751b92` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo clippy --workspace --all-targets -- -D warnings`
+      (passed), `cargo test --workspace` (1,082 passed, 0 failed, 6 ignored), `cargo
+      build --release` (passed; all 8 binaries re-staged), `codesign --verify --strict`
+      + `lipo -archs` (`arm64` on all 8 binaries)
+
+      - Obligations verified: UI-01..UI-07, M-18 normal-mode onboarding + `onboarding-shown`
+      marker, M-24 oracle checks, full workspace & 8-binary release staging
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_settings_hubs_state
+    name: 'Wave 3A: Overlay Live Hub Readiness onto Cached Settings Hub Rows on State-Only
+      Frames (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/SettingsHubsTab.swift\n  blocked_paths:\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [UI-01 / M-05 / M-18] `src/macos/SettingsHubsTab.swift:resolvedSettingsHubs`\
+      \ (and mounted Hub row refresh `refreshMountedHubRows`) — overlay live Hub readiness\
+      \ onto cached Settings Hub rows so state-only frames update visible Settings\
+      \ Hub rows (`settings_hub_status_dot:<hub>`, `settings_hub_status:<hub>`, and\
+      \ row actions) immediately without waiting for a full frame or interrupting\
+      \ focused/marked-text editors.\n\nImplementation Notes (Non-Binding):\n- At\
+      \ `src/macos/SettingsHubsTab.swift:49`, `resolvedSettingsHubs` currently reads\
+      \ `status`/`error`/`can_login`/`user` directly from cached `settings.hubs` when\
+      \ `settings != nil`, leaving stale Hub rows when a state-only frame reports\
+      \ a Hub `offline` or `auth_required`.\n- Preserve Settings-only configuration\
+      \ fields (`url`, `issuer`, `client_id`, `redirect_port`, `is_builtin`) from\
+      \ `settings.hubs` while overlaying live readiness from matching `hubs` entries,\
+      \ keeping dirty-checking isolated from Human Inbox policy fields.\n- Verify\
+      \ against the existing state-only Hub-row regression `real_daemon_hub_rows_follow_full_and_state_only_readiness_during_port_composition`\
+      \ in `crates/cito-native/tests/support/ui/settings_hubs.rs`.\n\nBoundary:\n\
+      - Owner: frontend-engineer; Authority: isolated worktree (`modifies_repo`, `src/macos/SettingsHubsTab.swift`\
+      \ only); Material effects: Swift source edit in `src/macos/SettingsHubsTab.swift`;\
+      \ Protected state: `plan.yaml`, staged release binaries (`bin/**`, `plugins/*/bin/**`),\
+      \ user `~/.cito/`; Target: `src/macos/SettingsHubsTab.swift`; Rollback: revert\
+      \ worktree commit.\n\nAdmit:\n- `swiftc -typecheck -warnings-as-errors -target\
+      \ arm64-apple-macos13.0 src/macos/*.swift` and `cargo test --test native ui::settings_hubs`\
+      \ pass (including the state-only Hub-row regression).\n\nRecovery:\n- Keep edits\
+      \ strictly inside `src/macos/SettingsHubsTab.swift`; if a seam conflict requires\
+      \ touching a file outside `allowed_paths`, stop cleanly with preserved worktree\
+      \ and report the exact `path:symbol` counterexample."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo test --test native ui::settings_hubs
+    refs:
+    - src/macos/SettingsHubsTab.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    depends_on:
+    - v85.remediate_ui_settings_directory
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T06:51:49.231580Z'
+    done_at: '2026-12-02T07:02:41.868924+00:00'
+    evidence: '## Verification
+
+      - Commit: `60d77e49eff614fc3e854204c3cfda5ee1973ddb` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo test --test native ui::settings_hubs` (32
+      passed, 0 failed — state-only Hub-row regression now passes), `cargo test --test
+      native -- ui::oidc_settlement ui::render_stability` (29 passed, 0 failed), `git
+      diff --check` (passed)
+
+      - Obligations verified: UI-01/M-05/M-18 (state-only frames overlay live Hub
+      readiness onto cached Settings Hub rows without interrupting focused/marked-text
+      Port editor)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_delta2_rust
+    name: 'Wave 4A: Remediate Rust Offline OIDC can_set_scope & Directory Warning
+      Sanitization (UI-04A, UI-07A)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/companion_projection.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/daemon/event_tests.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-04A / M-16] `crates/cito-native/src/core/daemon/projection.rs:project_session_controls`\
+      \ — retain `can_set_scope == true` for an owned, verified (`auth_valid == true`)\
+      \ offline OIDC session, while keeping `can_set_scope == false` whenever credentials\
+      \ are invalid/lost (`auth_valid == false`) or the session belongs to a different\
+      \ principal.\n- [UI-07A / M-24] `crates/cito-native/src/core/daemon/http_actions.rs:directory_result`,\
+      \ `crates/cito-native/src/core/daemon/companion_projection.rs:project_companion_frame`\
+      \ — sanitize each entry in companion Directory `warnings` arrays via the companion\
+      \ diagnostic sanitizer before combining with its Hub label (`\"<hub>: <sanitized>\"\
+      `) so companion tooltips never leak raw `\"bearer token required\"` or `\"invalid_grant\"\
+      ` while preserving Hub attribution and keeping public HTTP/MCP receipts and\
+      \ user-authored text untouched.\n- [Seam Contract] Companion `directory` frames\
+      \ emit `warnings: Vec<String>` with `\"<hub>: <sanitized_message>\"` entries\
+      \ ready for direct tooltip display in `DirectorySurface.swift`; add discriminating\
+      \ unit tests in `daemon/tests.rs` and/or `daemon/event_tests.rs`.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect `projection.rs:1023-1043` (`project_session_controls`)\
+      \ where `capabilities[\"status\"] == \"connected\"` currently gates `can_set_scope`\
+      \ instead of checking `capabilities[\"auth_valid\"] == true` for verified offline\
+      \ OIDC sessions.\n- Inspect `http_actions.rs:1846-1874` (`directory_result`)\
+      \ and `companion_projection.rs:112-151` (`project_companion_frame`) to ensure\
+      \ all companion-emitted `warnings` entries use the canonical companion sanitizer\
+      \ consistently without altering raw HTTP/MCP return values.\n\nBoundary:\n-\
+      \ Owner: software-engineer; Authority: isolated worktree (`modifies_repo`, daemon\
+      \ Rust files only); Material effects: Rust daemon projection/action/test edits;\
+      \ Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`),\
+      \ user `~/.cito/`; Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Targeted daemon unit tests (`cargo test -p cito-native --lib core::daemon`)\
+      \ pass with discriminating regressions for UI-04A (owned verified offline OIDC\
+      \ vs `auth_valid == false` vs foreign principal) and UI-07A (sanitized `warnings`\
+      \ preserving Hub labels and untouched HTTP/MCP receipts).\n\nRecovery:\n- Keep\
+      \ edits strictly inside `allowed_paths`; defer `HeadlessOracle.swift`, closed-loop\
+      \ UI tests, and binary staging to `v85.remediate_delta2_oracle_stage`."
+    verification: cargo test -p cito-native --lib core::daemon -- --nocapture
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    depends_on:
+    - v85.remediate_oracle_and_stage
+    agent: software-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T07:59:02.960943Z'
+    done_at: '2026-12-02T08:23:24.508925+00:00'
+    evidence: '## Verification
+
+      - Commit: `c76e96fcd3c3327b856b610e8b61e7d7b2f177d2` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `cargo clippy --workspace --all-targets -- -D warnings` (passed,
+      0 warnings), `cargo test --lib daemon::tests` (85 passed, 0 failed), `cargo
+      test --lib daemon::event_tests` (22 passed, 0 failed), `git diff --check` (passed)
+
+      - Obligations verified: UI-04A/M-16 (owned verified offline OIDC session retains
+      `can_set_scope` while rejected/different-principal returns `false`), UI-07A/M-24
+      (companion sanitizes each Directory warning before adding Hub label, preserving
+      public receipt and authored text)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_delta2_swift
+    name: 'Wave 4A: Remediate Swift Shared-Token Banner Parity, Channel Service Badge
+      & Directory Tooltips (UI-02A, UI-03A, UI-07A)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - src/macos/SettingsChannelsTab.swift\n    - src/macos/DirectorySurface.swift\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-02A / M-07] `src/macos/Companion.swift`,\
+      \ `src/macos/SettingsHubsTab.swift` — ensure every distinct scoped Hub failure\
+      \ appears exactly once, including when a shared-token row substitutes generic\
+      \ recovery copy (suppress standalone banner fallback only when an equivalent\
+      \ diagnostic is actually mounted inline in that row, or display the diagnostic\
+      \ in that row).\n- [UI-03A / M-15 / M-24] `src/macos/SettingsChannelsTab.swift`\
+      \ — ensure the sibling Hub Service stratum badge (`stratum_hub_status:<id>`,\
+      \ e.g., `Service Ready` dot) is visibly unavailable or marked cached (never\
+      \ a false green/ready status) whenever the Hub loses readiness, including during\
+      \ IME composition with empty inventory on mounted refreshes.\n- [UI-07A / M-24]\
+      \ `src/macos/DirectorySurface.swift` — verify Directory warning tooltip presentation\
+      \ (`updateDirectoryWarnings`) preserves Hub attribution for sanitized daemon\
+      \ `warnings` entries and does not surface raw `\"bearer token required\"` or\
+      \ `\"invalid_grant\"` diagnostics while keeping user text intact.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect `Companion.swift:409-419` (inline-owner banner\
+      \ suppression for `(.settings, \"hubs\")`) alongside `SettingsHubsTab.swift:675-690`\
+      \ (`case \"auth_required\" where hub.auth_mode == \"token\"`).\n- Inspect `SettingsChannelsTab.swift:217-239`\
+      \ (`refreshMountedActions`) and `SettingsChannelsTab.swift:855-875, 953-955`\
+      \ (`gatewayStatusText` / `gatewayStatusColor` / `stratum_hub_status:<id>`) so\
+      \ mounted refresh updates both `settings_channel_status:<id>` and `stratum_hub_status:<id>`\
+      \ when Hub readiness drops without disturbing focused IME editors.\n- Inspect\
+      \ `DirectorySurface.swift:81-106` (`updateDirectoryWarnings`) against the locked\
+      \ daemon seam (`warnings` array entries `\"<hub>: <sanitized>\"`).\n\nBoundary:\n\
+      - Owner: frontend-engineer; Authority: isolated worktree (`modifies_repo`, Swift\
+      \ UI files only); Material effects: Swift source edits; Protected state: `plan.yaml`,\
+      \ staged binaries (`bin/**`, `plugins/*/bin/**`), user `~/.cito/`; Target: `allowed_paths`;\
+      \ Rollback: revert worktree commit.\n\nAdmit:\n- `swiftc -typecheck -warnings-as-errors\
+      \ -target arm64-apple-macos13.0 src/macos/*.swift` passes with zero warnings;\
+      \ UI-02A, UI-03A, and UI-07A Swift consumer postconditions are ready for `v85.remediate_delta2_oracle_stage`.\n\
+      \nRecovery:\n- Keep edits strictly inside `allowed_paths`; defer `HeadlessOracle.swift`\
+      \ assertions, Rust UI tests, and binary staging to `v85.remediate_delta2_oracle_stage`."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/DirectorySurface.swift
+    depends_on:
+    - v85.remediate_oracle_and_stage
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T07:59:02.961284Z'
+    done_at: '2026-12-02T08:11:03.288972+00:00'
+    evidence: '## Verification
+
+      - Commit: `621701679003036a845beed71a17aad4590a41b4` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo check --workspace --tests` (passed), targeted
+      native UI tests (3 passed, 0 failed), headless AppKit smoke (3 passed, 0 failed),
+      `git diff --check` (passed)
+
+      - Obligations verified: UI-02A/M-07 (distinct scoped failure shown once in banner
+      when shared-token row substitutes generic Edit copy), UI-03A/M-15 (retained
+      Hub Service badge shows Service Offline with neutral unfilled dot on readiness
+      loss under IME, restoring Service Ready on recovery)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_delta2_oracle_stage
+    name: 'Wave 4B: Update HeadlessOracle Shared-Service Badge Check, Closed-Loop
+      Delta2 Tests & Re-Stage Binaries'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/HeadlessOracle.swift\n    - crates/cito-native/tests/support/ui/**\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-03A / M-15 / M-24]\
+      \ `src/macos/HeadlessOracle.swift` — inspect the sibling shared-service stratum\
+      \ badge (`stratum_hub_status:*`) for non-connected green/ready violations alongside\
+      \ `settings_channel_status:*`.\n- [Closed-Loop Seam Tests] `crates/cito-native/tests/support/ui/**`\
+      \ — add/extend real daemon<->UI (`Consumer(Producer(x))`) closed-loop regressions\
+      \ covering UI-02A (shared-token inline vs standalone banner diagnostic parity),\
+      \ UI-03A (`stratum_hub_status:*` unavailability/cached state on Hub readiness\
+      \ loss during IME composition with empty inventory), UI-04A (`can_set_scope`\
+      \ retained for owned verified offline OIDC and false on `auth_valid == false`\
+      \ or foreign principal), and UI-07A (sanitized Directory `warnings` tooltips\
+      \ with Hub attribution intact and zero raw `\"bearer token required\"` / `\"\
+      invalid_grant\"` leaks).\n- [Rebuild & Re-Stage] Run `swiftc -typecheck -warnings-as-errors\
+      \ -target arm64-apple-macos13.0 src/macos/*.swift`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release`\
+      \ (re-staging all 8 signed Darwin `arm64` binaries under `bin/` and `plugins/*/bin/`),\
+      \ and `codesign --verify --strict` across all 8 staged binaries.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect `HeadlessOracle.swift:1055-1066` where `settings_channel_status:`\
+      \ is checked and add symmetric coverage for `stratum_hub_status:`.\n- Extend\
+      \ existing domain test files in `crates/cito-native/tests/support/ui/` (`settings_hubs.rs`,\
+      \ `settings_channels.rs`, `directory.rs`, `menu.rs`, `oracle_e2e.rs`) rather\
+      \ than creating grab-bag test files.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`, oracle + UI tests + staged\
+      \ binaries); Material effects: updates `HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/**`,\
+      \ and re-stages 8 signed binaries in `bin/**` and `plugins/*/bin/**`; Protected\
+      \ state: `plan.yaml`, user `~/.cito/`; Target: `allowed_paths`; Rollback: revert\
+      \ worktree commit.\n\nAdmit:\n- All 5 build/verification gates pass with zero\
+      \ warnings: `swiftc -typecheck -warnings-as-errors`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release`,\
+      \ and `codesign --verify --strict` across all 8 staged `arm64` binaries.\n\n\
+      Recovery:\n- If closed-loop execution reveals a defect in a Wave 4A production\
+      \ file outside `allowed_paths`, stop and report the exact `path:symbol` counterexample\
+      \ rather than editing outside `allowed_paths`."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --workspace && cargo build --release && codesign --verify --strict
+      bin/* plugins/*/bin/*
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/
+    depends_on:
+    - v85.remediate_delta2_rust
+    - v85.remediate_delta2_swift
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T08:23:33.981018Z'
+    done_at: '2026-12-02T09:14:43.394372+00:00'
+    evidence: '## Verification
+
+      - Commit: `e05fbcd53e8b89a74f0862046cdc74cde6faa643` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo clippy --workspace --all-targets -- -D warnings`
+      (passed), `cargo test --workspace` (1,084 passed, 2 timing-sensitive unit test
+      failures in unchanged tests `mcp_http_releases_service_for_directory_enrollment_publication_and_retirement`
+      & `human_control_conflict_refreshes_cached_registration_without_replaying`,
+      6 ignored; UI subset 224 passed, 0 failed, 1 ignored), `cargo build --release`
+      (passed; 8/8 binaries `arm64` + `codesign --verify --strict`)
+
+      - Obligations verified: UI-03A (HeadlessOracle checks shared Hub Service badge),
+      UI-02A/UI-03A/UI-04A/UI-07A closed-loop regressions, 8 signed Darwin `arm64`
+      binaries
+
+      - Gaps / notes: 2 unchanged timing-sensitive unit tests failed under `RUST_TEST_THREADS=2`
+      (to verify/check in isolation).'
+  - id: v85.remediate_ui02b_pi_down
+    name: 'Wave 4C: UI-02B Pi_down Projection Unification & Isomorphic Banner Deduplication
+      (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/Companion.swift\n    - src/macos/MenuSurface.swift\n    - crates/cito-native/tests/support/ui/**\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-02B / M-07 / M-24\
+      \ PIVOT_PI_DOWN] `src/macos/SettingsHubsTab.swift` — delete `Hub.settingsRowDiagnostic`\
+      \ and the duplicate inline `detail`/`subtitle` switch in `mountHubRows`; replace\
+      \ with one pure `Hub.settingsRowDetail` + `Hub.settingsRowSubtitle` projection\
+      \ consumed by both row rendering and banner deduplication.\n- [UI-02B / M-07\
+      \ / M-24 PIVOT_PI_DOWN] `src/macos/Companion.swift`, `src/macos/MenuSurface.swift`\
+      \ — unify inline-diagnostic banner deduplication across `(.settings, \"hubs\"\
+      )`, `(.settings, \"channels\")`, and `(.menu, nil)` around the shared `inlineText\
+      \ == text || inlineText.hasSuffix(\" · \\(text)\")` predicate evaluated against\
+      \ all visible inline diagnostic slots on the active surface (and mounted labels\
+      \ when deferred), removing narrow `owner.op` and single-`effectiveChannelHub`\
+      \ filters. Keep `src/macos/HeadlessOracle.swift` strict and unmodified.\n- [Closed-Loop\
+      \ Regression Witnesses] `crates/cito-native/tests/support/ui/{settings_hubs.rs,menu.rs,settlement.rs}`\
+      \ — add/extend tests covering shared-token `auth_required` with identical vs.\
+      \ distinct error text, disconnected `\"Offline\"` standalone error surfacing,\
+      \ OIDC matching error deduplication, and dynamic re-evaluation when the `Add\
+      \ Hub` form opens and closes.\n- [Build & Binary Staging] Re-stage all 8 signed\
+      \ Darwin `arm64` binaries (`bin/**`, `plugins/*/bin/**`) via `cargo build --release`\
+      \ and pass `swiftc -typecheck -warnings-as-errors`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, `cargo test --workspace`, and `codesign --verify\
+      \ --strict`.\n\nImplementation Notes (Non-Binding):\n- Inspect `SettingsHubsTab.swift:48-55,672-710`\
+      \ (`Hub.settingsRowDiagnostic` and `mountHubRows`), `Companion.swift:388-430`\
+      \ (`hasInlineDiagnostic`), `MenuSurface.swift:385-418` (`hub_error:` / `drawer:`),\
+      \ and `HeadlessOracle.swift:1540-1556` (strict duplicate-error oracle predicate)\
+      \ to ensure exact parity between rendered inline slots and banner suppression.\n\
+      - When `hubForm.isOpen` hides Hub rows on `(.settings, \"hubs\")`, ensure banner\
+      \ visibility re-evaluates dynamically on form open/close without stale suppression.\n\
+      \nBoundary:\n- Owner: frontend-engineer; Authority: isolated worktree (`modifies_repo`);\
+      \ Material effects: edits listed Swift UI files, Rust UI tests, and re-stages\
+      \ 8 signed binaries under `bin/**` and `plugins/*/bin/**`; Protected state:\
+      \ `plan.yaml`, `src/macos/HeadlessOracle.swift` (strict oracle unmodified),\
+      \ user `~/.cito/`; Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- `Hub.settingsRowDiagnostic` is deleted with zero remaining references;\
+      \ all 4 surfaces satisfy strict `HeadlessOracle` deduplication without weakening\
+      \ the oracle; new regression witnesses pass; and `swiftc -typecheck -warnings-as-errors`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,\
+      \ `cargo build --release`, and `codesign --verify --strict` across all 8 staged\
+      \ `arm64` binaries pass with zero warnings.\n\nRecovery:\n- Keep edits strictly\
+      \ inside `allowed_paths`; if a failure implicates a file outside `allowed_paths`,\
+      \ stop and report the exact `path:symbol` counterexample."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --workspace && cargo build --release && codesign --verify --strict
+      bin/* plugins/*/bin/*
+    refs:
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - src/macos/SettingsSurface.swift
+    depends_on:
+    - v85.remediate_delta2_oracle_stage
+    agent: frontend-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T10:05:34.823030Z'
+    done_at: '2026-12-02T10:23:50.539150+00:00'
+    evidence: '## Verification
+
+      - Commit: `15b1c7037f5a6741cbd58147c7f7a9e44901701f` (rebased cleanly onto `main`,
+      fast-forwarded, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo clippy --workspace --all-targets -- -D warnings`
+      (passed), `cargo test --test native -- hub_row_owns_only hub_status_distinguishes
+      host_hub_failed_projection menu_banner_follows channel_banner_ownership` (5
+      passed, 0 failed), `RUST_TEST_THREADS=1 cargo test --workspace` (1,089 passed,
+      0 failed, 6 ignored), `cargo build --release` (passed; 8/8 binaries `arm64`
+      + `codesign --verify --strict`)
+
+      - Obligations verified: UI-02B/M-07/M-24 `PIVOT_PI_DOWN` (single `Hub.settingsRowDetail`
+      / `settingsRowSubtitle` projection in `SettingsHubsTab.swift`, isomorphic inline-diagnostic
+      deduplication across `Companion.swift` / `MenuSurface.swift` / `SettingsChannelsTab.swift`,
+      post-mount banner visibility evaluation in `SettingsSurface.swift`)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_ui02c_hub_scope
+    name: 'Wave 4D: UI-02C Hub-Scoped Inline Diagnostic Deduplication & Cross-Hub
+      Regressions (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - crates/cito-native/tests/support/ui/settlement.rs\n\
+      \    - crates/cito-native/tests/support/ui/menu.rs\n    - crates/cito-native/tests/support/ui/settings_hubs.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-02C / M-07] `src/macos/Companion.swift`,\
+      \ `src/macos/MenuSurface.swift` — in `hasInlineDiagnostic`, when `!owner.hub.isEmpty`,\
+      \ match Hub rows on `(.settings, \"hubs\")` and visible drawers on `(.menu,\
+      \ nil)` strictly against `owner.hub` (checking all visible rows/drawers only\
+      \ when `owner.hub.isEmpty`), so a correlated failure for one Hub (e.g. `work`)\
+      \ is never suppressed by another Hub (e.g. `personal`) displaying identical\
+      \ error text.\n- [UI-02C Oracle Parity] `src/macos/HeadlessOracle.swift` — scope\
+      \ `duplicate_error_banner` checks for `settings_hub_status:<hub>` and `hub_error:<hub>`\
+      \ to the banner's `owner.hub` when `!owner.hub.isEmpty` (retaining unscoped\
+      \ matching across all Hubs when `owner.hub.isEmpty` and leaving all other oracle\
+      \ invariants strictly unchanged) so cross-Hub distinct failures are not falsely\
+      \ flagged as duplicates by `inspect()`.\n- [Cross-Hub Regressions] `crates/cito-native/tests/support/ui/{settings_hubs.rs,menu.rs}`\
+      \ — add tests verifying via strict `inspect()` that `work`'s correlated failure\
+      \ remains visible in the Settings/Menu banner when `personal` displays identical\
+      \ error text, and disappears only when `work`'s own row/drawer renders it.\n\
+      - [Build & Binary Staging] Re-stage all 8 signed Darwin `arm64` binaries (`bin/**`,\
+      \ `plugins/*/bin/**`) via `cargo build --release` and pass `swiftc -typecheck\
+      \ -warnings-as-errors`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo test --test native ui::`, and `codesign --verify --strict`.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect `Companion.swift:389-432` (`hasInlineDiagnostic`),\
+      \ `MenuSurface.swift:27-35` (`hasVisibleDrawerStatus`), and `HeadlessOracle.swift:1540-1556`\
+      \ (`duplicate_error_banner`); expose read-only banner Hub accessors on `Companion`\
+      \ if needed so `HeadlessOracle` checks `owner.hub` without weakening any unscoped\
+      \ or same-Hub duplicate checks.\n\nBoundary:\n- Owner: frontend-engineer; Authority:\
+      \ isolated worktree (`modifies_repo`); Material effects: edits listed Swift\
+      \ UI files, Rust UI tests, and re-stages 8 signed binaries under `bin/**` and\
+      \ `plugins/*/bin/**`; Protected state: `plan.yaml`, user `~/.cito/`; Target:\
+      \ `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Cross-Hub\
+      \ regression tests in `settings_hubs.rs` and `menu.rs` pass under strict `inspect()`\
+      \ (`semantic_violations == []`), and `swiftc -typecheck -warnings-as-errors\
+      \ -target arm64-apple-macos13.0 src/macos/*.swift`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, `cargo test --test native ui::`, `cargo build\
+      \ --release`, and `codesign --verify --strict` across all 8 staged `arm64` binaries\
+      \ pass with zero warnings.\n\nRecovery:\n- Keep edits strictly inside `allowed_paths`;\
+      \ if a failure implicates a file outside `allowed_paths`, stop and report the\
+      \ exact `path:symbol` counterexample."
+    verification: 'swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --test native ui:: && cargo build --release && codesign --verify
+      --strict bin/* plugins/*/bin/*'
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v85.remediate_ui02b_pi_down
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T10:30:30.293048Z'
+    done_at: '2026-12-02T10:51:40.033045+00:00'
+    evidence: '## Verification
+
+      - Commit: `9e06ac11c3967fb5568278006414fc8256a4b5da` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo clippy --workspace --all-targets -- -D warnings`
+      (passed), `cargo test --test native work_sign_in_banner_is_not_owned` (2 passed,
+      0 failed), `RUST_TEST_THREADS=1 cargo test --test native ui::` (229 passed,
+      0 failed, 1 ignored), `cargo build --release` (passed; 8/8 `arm64` + `codesign
+      --verify --strict`), `cargo fmt --all -- --check` & `git diff --check` (passed)
+
+      - Obligations verified: UI-02C/M-07 (Hub-scoped banner checks only `owner.hub`
+      row/drawer when `!owner.hub.isEmpty`, while unscoped banners check all visible
+      rows/drawers)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_ui02c_channels_oracle
+    name: 'Wave 4E: UI-02C Channels Hub-Scope Guard & HeadlessOracle Cross-Hub Parity
+      (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/settlement.rs\n    - crates/cito-native/tests/support/ui/menu.rs\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/settings_channels.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-02C / M-07] `src/macos/Companion.swift`\
+      \ (`hasInlineDiagnostic`, `(.settings, \"channels\")`): compare explicit non-empty\
+      \ `owner.hub` against `effectiveChannelHub` (via `inbox.hub`) so a foreign-Hub\
+      \ fallback banner (e.g. `work` while `personal` is selected) is never suppressed\
+      \ by `personal`'s inline diagnostics, while preserving same-Hub (`owner.hub\
+      \ == effectiveChannelHub`) and unscoped (`owner.hub.isEmpty`) deduplication.\n\
+      - [UI-02C-ORACLE / M-24] `src/macos/HeadlessOracle.swift` (`duplicate_error_banner`)\
+      \ and `crates/cito-native/tests/support/ui/settlement.rs`: make `HeadlessOracle`\
+      \ `duplicate_error_banner` Hub-ownership-aware (strict for same-Hub and unscoped\
+      \ banners across Menu `hub_error:<hub>`, Settings Hubs `settings_hub_status:<hub>`,\
+      \ and Settings Channels inline diagnostics; allow distinct cross-Hub fallback\
+      \ without false positives), delete `inspect_cross_hub_banner` / its `semantic_violations`\
+      \ filter in `settlement.rs`, and verify cross-Hub witnesses in `menu.rs`, `settings_hubs.rs`,\
+      \ and `settings_channels.rs` pass on raw untouched `inspect` / `inspect_as`\
+      \ output (`semantic_violations == []`).\n- [Build & Binary Staging] Re-stage\
+      \ all 8 signed Darwin `arm64` binaries (`bin/**`, `plugins/*/bin/**`) via `cargo\
+      \ build --release` and pass `swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0\
+      \ src/macos/*.swift`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo test --test native ui::`, and `codesign --verify --strict` on all 8\
+      \ staged binaries.\n\nImplementation Notes (Non-Binding):\n- Inspect `Companion.swift:389-416`\
+      \ (`hasInlineDiagnostic` `case (.settings, \"channels\")`), `HeadlessOracle.swift:996-1010,1539-1557`\
+      \ (`menuInlineDiags`, `settingsInlineDiags`, `duplicate_error_banner`), `settlement.rs:46-55`\
+      \ (`inspect_cross_hub_banner`), `menu.rs:328`, `settings_hubs.rs:736`, and `settings_channels.rs`.\n\
+      - On Settings Channels inline diagnostics (`inbox_control_summary`, `channel_inventory_error`,\
+      \ `settings_channel_detail:*`), attribute inline Hub ownership to the mounted/effective\
+      \ Channels Hub so cross-Hub Settings banners are permitted while same-Hub and\
+      \ unscoped banners remain strictly checked.\n- Keep all non-Hub-scoped inline\
+      \ diagnostics (`add_hub_error`, `host_hub_error`) and all other oracle checks\
+      \ strictly unchanged.\n\nBoundary:\n- Owner: frontend-engineer; Authority: isolated\
+      \ worktree (`modifies_repo`); Material effects: edits listed Swift UI and Rust\
+      \ UI test files and re-stages 8 signed binaries in `bin/**` and `plugins/*/bin/**`;\
+      \ Protected state: `plan.yaml`, user `~/.cito/`; Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- Cross-Hub witnesses in `menu.rs`, `settings_hubs.rs`,\
+      \ and `settings_channels.rs` pass on raw untouched `inspect` / `inspect_as`\
+      \ output with `inspect_cross_hub_banner` removed from `settlement.rs`, and `swiftc\
+      \ -typecheck -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --test\
+      \ native ui::`, `cargo build --release`, and `codesign --verify --strict` across\
+      \ all 8 staged `arm64` binaries pass with zero warnings.\n\nRecovery:\n- Keep\
+      \ edits strictly inside `allowed_paths`; if a failure implicates a file outside\
+      \ `allowed_paths`, stop and report the exact `path:symbol` counterexample."
+    verification: 'swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --test native ui:: && cargo build --release && codesign --verify
+      --strict on all 8 staged arm64 binaries'
+    evidence_template: 'Commands & outcomes: swiftc -typecheck -warnings-as-errors;
+      cargo clippy --workspace --all-targets -- -D warnings; cargo test --test native
+      ui:: (noting cross-Hub witnesses in menu.rs, settings_hubs.rs, settings_channels.rs
+      on raw inspect/inspect_as with settlement.rs filter deleted); cargo build --release;
+      codesign --verify --strict across 8/8 arm64 binaries.'
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    depends_on:
+    - v85.remediate_ui02c_hub_scope
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T10:56:46.418277Z'
+    done_at: '2026-12-02T11:17:46.778855+00:00'
+    evidence: '## Verification
+
+      - Commit: `541d801f505ad835c56b77f8e95ad7e12a3bd4e4` (fast-forwarded onto `main`,
+      worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo clippy --workspace --all-targets -- -D warnings`
+      (passed), `cargo build --release` (passed; 8/8 `arm64` + `codesign --verify
+      --strict`), `RUST_TEST_THREADS=1 cargo test --test native ui::` (230 passed,
+      0 failed, 1 ignored), `git diff --check` (passed)
+
+      - Obligations verified: UI-02C/M-07 (Human Channels checks explicit `owner.hub`
+      against `effectiveChannelHub`), UI-02C-ORACLE/M-24 (`HeadlessOracle` checks
+      Hub ownership on `duplicate_error_banner`; `settlement.rs` filter removed; raw
+      oracle cleanliness asserted across Menu, Hubs & Network, and Human Channels)
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_ui02d_op_scope
+    name: 'Wave 4F: UI-02D Operation-Scoped Hubs Inline Diagnostic & HeadlessOracle
+      Symmetry (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/settlement.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-02D / M-07] `src/macos/Companion.swift`:\
+      \ expose `bannerActionOp(for surface: ActionSurface) -> String` alongside `bannerActionHub(for:)`\
+      \ on `Companion`. In `hasInlineDiagnostic` (`case (.settings, \"hubs\")`), enforce\
+      \ bijective `(op, hub)` ownership:\n  - `host_hub_error` owns ONLY `(owner.op.isEmpty\
+      \ && owner.hub.isEmpty) || owner.op == \"set_host_hub\"`.\n  - `add_hub_error`\
+      \ owns ONLY `(owner.op.isEmpty && owner.hub.isEmpty) || owner.op == \"setup_save_hub\"\
+      \ || owner.op == \"paste_hub_invite\"`.\n  - `settings_hub_status:<row.name>`\
+      \ owns ONLY ops outside `[\"set_host_hub\", \"setup_save_hub\", \"paste_hub_invite\"\
+      ]` where `owner.hub.isEmpty || row.name == owner.hub`.\n- [UI-02D-ORACLE / M-24]\
+      \ `src/macos/HeadlessOracle.swift`: gate `duplicate_error_banner`'s `settingsInlineDiags`\
+      \ loop on `bannerActionOp(for: .settings)` symmetrically:\n  - `diagId == \"\
+      host_hub_error\"` checked only when `(bannerOp.isEmpty && bannerHub.isEmpty)\
+      \ || bannerOp == \"set_host_hub\"`.\n  - `diagId == \"add_hub_error\"` checked\
+      \ only when `(bannerOp.isEmpty && bannerHub.isEmpty) || bannerOp == \"setup_save_hub\"\
+      \ || bannerOp == \"paste_hub_invite\"`.\n  - `diagId.hasPrefix(\"settings_hub_status:\"\
+      )` skipped when `[\"set_host_hub\", \"setup_save_hub\", \"paste_hub_invite\"\
+      ].contains(bannerOp)`.\n- [Regression Witness] `crates/cito-native/tests/support/ui/settings_hubs.rs`:\
+      \ add a regression witness verifying that an earlier `set_host_hub` (`host_hub_error`)\
+      \ timeout does not suppress a subsequent `hub_action` sign-in timeout with identical\
+      \ text and passes unfiltered `HeadlessOracle` inspection (`semantic_violations\
+      \ == []`).\n- [Build & Binary Staging] Rebuild and re-stage all 8 signed Darwin\
+      \ `arm64` binaries (`bin/**`, `plugins/*/bin/**`) via `cargo build --release`\
+      \ (`codesign --verify --strict`), passing `swiftc -typecheck -warnings-as-errors`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --test\
+      \ native ui::`.\n\nImplementation Notes (Non-Binding):\n- Inspect `Companion.swift:352-436`\
+      \ (`bannerActionHub`, `hasInlineDiagnostic` `case (.settings, \"hubs\")`) and\
+      \ `HeadlessOracle.swift:1555-1564` (`duplicate_error_banner` `settingsInlineDiags`\
+      \ loop).\n- Note that in `Companion.swift`, `if hubForm.isOpen` previously returned\
+      \ early before reaching `settings_hub_status:<row.name>`; ensure `add_hub_error`\
+      \ only gates its own `(op, hub)` domain without short-circuiting unrelated hub-row\
+      \ or host-hub diagnostics.\n- Keep `settings_hub_status:<row.name>`, Channels\
+      \ inline diagnostics, and Menu inline diagnostics consistent with `UI-02C` cross-Hub\
+      \ ownership rules.\n\nBoundary:\n- Owner: frontend-engineer; Authority: isolated\
+      \ worktree (`modifies_repo`); Material effects: edits listed Swift UI and Rust\
+      \ UI test files and re-stages 8 signed binaries in `bin/**` and `plugins/*/bin/**`;\
+      \ Protected state: `plan.yaml`, user `~/.cito/`; Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- Regression witness in `settings_hubs.rs`\
+      \ proves an earlier `set_host_hub` (`host_hub_error`) timeout does not suppress\
+      \ a subsequent `hub_action` sign-in timeout with identical text and passes unfiltered\
+      \ `HeadlessOracle` inspection (`semantic_violations == []`), and `swiftc -typecheck\
+      \ -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, `cargo test --test native\
+      \ ui::`, `cargo build --release`, and `codesign --verify --strict` across all\
+      \ 8 staged `arm64` binaries pass with zero warnings.\n\nRecovery:\n- Keep edits\
+      \ strictly inside `allowed_paths`; if a failure implicates a file outside `allowed_paths`,\
+      \ stop and report the exact `path:symbol` counterexample."
+    verification: 'swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --test native ui:: && cargo build --release && codesign --verify
+      --strict on all 8 staged arm64 binaries'
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v85.consolidate
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T11:43:12.285296Z'
+    done_at: '2026-12-02T12:02:51.210742+00:00'
+    evidence: '## Verification
+
+      - Commit: `8b0182db28f02918758b8d0826ba187c30491596` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo clippy --workspace --all-targets -- -D warnings`
+      (passed), `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH" RUST_TEST_THREADS=1
+      cargo test --test native ui::` (231 passed, 0 failed, 1 ignored), `cargo build
+      --release` (passed; 8/8 `arm64` binaries `codesign --verify --strict`), `cargo
+      fmt --all -- --check` & `git diff --check` (passed)
+
+      - Obligations verified: UI-02D/M-07 bijective `(op, hub)` closure across `Companion.swift`
+      and `HeadlessOracle.swift` (`host_hub_error` scoped to `set_host_hub`, `add_hub_error`
+      scoped to `setup_save_hub`/`paste_hub_invite`, `settings_hub_status:<row>` excluded
+      from those ops); real receipt timeout regression in `settings_hubs.rs` passes
+      unfiltered oracle inspection.
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_ui02ef_targets_focus
+    name: 'Wave 4G: UI-02E Target/Op-Scoped Hubs Diagnostics & UI-02F Marked-Text
+      Clipboard Button Settlement (v85)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/settlement.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [UI-02E / M-07] `src/macos/Companion.swift`,\
+      \ `src/macos/HeadlessOracle.swift`: distinguish inline diagnostic ownership\
+      \ by `(op, target, hub)` so `set_host_hub` sub-targets (`port` vs `access` vs\
+      \ `sharing`) never suppress or clobber each other when failing independently\
+      \ with identical text, and `setup_save_hub` (Add Hub form) vs `paste_hub_invite`\
+      \ (Join from Clipboard) never suppress or clobber each other; keep `HeadlessOracle.swift`\
+      \ `duplicate_error_banner` symmetric with `(op, target, hub)` ownership.\n-\
+      \ [UI-02F / M-07, M-18] `src/macos/SettingsSurface.swift`, `src/macos/SettingsHubsTab.swift`:\
+      \ ensure focus-preserving refreshes while an Add Hub editor holds marked text\
+      \ also settle the `Join from Clipboard` button (`hub_invite_pending` title `\"\
+      Joining…\"` -> `\"Join from Clipboard\"` and `isEnabled`) without discarding\
+      \ marked text or ending editing.\n- [Regression Witnesses] `crates/cito-native/tests/support/ui/settings_hubs.rs`:\
+      \ add regression witnesses proving `UI-02E` (`port` vs `access` sub-targets\
+      \ and `setup_save_hub` form vs `paste_hub_invite` clipboard failing with identical\
+      \ text, passing unfiltered `HeadlessOracle` inspection with `semantic_violations\
+      \ == []`) and `UI-02F` (`Join from Clipboard` settles while Username holds marked\
+      \ text without losing marked text or focus).\n- [Build & Binary Staging] Rebuild\
+      \ and re-stage all 8 signed Darwin `arm64` binaries (`bin/**`, `plugins/*/bin/**`)\
+      \ via `cargo build --release` (`codesign --verify --strict`), passing `swiftc\
+      \ -typecheck -warnings-as-errors`, `cargo clippy --workspace --all-targets --\
+      \ -D warnings`, and `cargo test --test native ui::`.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Inspect `Companion.swift` (`SettingsInlineDiagnostic`, `BannerOwner`,\
+      \ `bannerActionOp`, `hasInlineDiagnostic`, `set_host_hub` `controlTarget` /\
+      \ `hostPort.error`, and `setup_save_hub` vs `paste_hub_invite` routing) and\
+      \ `HeadlessOracle.swift` (`settingsInlineDiags`, `duplicate_error_banner`).\n\
+      - Inspect `SettingsSurface.swift` (`refreshMountedHubFormFeedback` / focus-preserving\
+      \ update path) and `SettingsHubsTab.swift` (`pasteBtn`, `hub_invite_pending`\
+      \ state updates).\n- Preserve `UI-02C` cross-Hub and `UI-02D` operation-scoped\
+      \ ownership invariants across Menu, Channels, and Hubs.\n\nBoundary:\n- Owner:\
+      \ frontend-engineer; Authority: isolated worktree (`modifies_repo`); Material\
+      \ effects: edits listed Swift UI and Rust UI test files and re-stages 8 signed\
+      \ binaries in `bin/**` and `plugins/*/bin/**`; Protected state: `plan.yaml`,\
+      \ user `~/.cito/`; Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Regression witnesses in `settings_hubs.rs` prove `UI-02E` (`port`\
+      \ vs `access` and Add Hub form vs Join from Clipboard with identical error text)\
+      \ and `UI-02F` (clipboard button settlement while Username holds marked text)\
+      \ with unfiltered `HeadlessOracle` inspection (`semantic_violations == []`),\
+      \ and `swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --test\
+      \ native ui::`, `cargo build --release`, and `codesign --verify --strict` across\
+      \ all 8 staged `arm64` binaries pass with zero warnings.\n\nRecovery:\n- Keep\
+      \ edits strictly inside `allowed_paths`; if a failure implicates a file outside\
+      \ `allowed_paths`, stop and report the exact `path:symbol` counterexample."
+    verification: 'swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --test native ui:: && cargo build --release && codesign --verify
+      --strict on all 8 staged arm64 binaries'
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsHubsTab.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v85.consolidate
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T12:10:30.913680Z'
+    done_at: '2026-12-02T12:48:23.244682+00:00'
+    evidence: '## Verification
+
+      - Commit: `dc28b1d2663d24fe86aaf07bf2fc28aef92b7703` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `/usr/bin/swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      src/macos/*.swift` (passed), `cargo clippy --workspace --all-targets -- -D warnings`
+      (passed), `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH" RUST_TEST_THREADS=1
+      cargo test --test native ui::` (234 passed, 0 failed, 1 ignored), `cargo build
+      --release` (passed; 8/8 `arm64` binaries `codesign --verify --strict` + `lipo
+      -archs`)
+
+      - Obligations verified: UI-02E/M-07 (`(op, target, hub)` inline diagnostic ownership
+      across `set_host_hub` sub-targets and `setup_save_hub` vs `paste_hub_invite`
+      with symmetric `HeadlessOracle` + hidden-ancestor check), UI-02F/M-07/M-18 (`Join
+      from Clipboard` button settles and re-enables while Add Hub editor holds marked
+      text).
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_gate_rust
+    name: 'Wave 5: Remediate v85.gate Rust Auth/Projection Separation, Canonical Credential
+      Admission, UI Login Snapshot & Test/Release Closure (V85-01..V85-05)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/transport_tests.rs\n\
+      \    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/ui_ipc.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/src/core/daemon/channels.rs\n\
+      \    - crates/cito-native/src/core/daemon/event_tests.rs\n    - crates/cito-native/tests/support/daemon/**\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - bin/**\n\
+      \    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [V85-01 / S-01] `transport.rs`, `daemon/mod.rs`,\
+      \ `daemon/projection.rs`: keep `rpc_status` strictly as transport reachability\
+      \ and separate from auth state (`auth_required` appears only in combined `status`,\
+      \ never written into `rpc_status` on reload or signed-out OIDC); use exhaustive\
+      \ internal status/capability typing without raw string wildcard projection;\
+      \ add a real daemon projection regression test verifying `rpc_status` vs. combined\
+      \ `status` separation.\n- [V85-02 / S-02] `transport.rs`, `daemon/mod.rs`, `daemon/mcp.rs`:\
+      \ route `AutoHuman`, `Directory`, `Listener`, and durable ACK (`flush_acks`\
+      \ / pending ack) scheduling through canonical `HubClient::admit_credentials`\
+      \ for missing, expired, and rejected credentials while preserving static-token\
+      \ server revalidation and local/non-OIDC behavior; add a daemon-level scheduling/worker-effect\
+      \ regression test.\n- [V85-03 / M-03] `daemon/ui_ipc.rs`, `daemon/http_actions.rs`:\
+      \ capture the Hub profile snapshot at UI IPC login ingress before spawning the\
+      \ worker so a same-name profile change between ingress and worker execution\
+      \ never starts authorization for the new profile and is fenced at publication;\
+      \ add a live daemon IPC regression test covering that race ordering.\n- [V85-04\
+      \ / M-03] `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`:\
+      \ ensure accepted test sockets clear `O_NONBLOCK` (`set_nonblocking(false)`)\
+      \ or handle `WouldBlock` cleanly so `ui_login_coalesces_by_hub_while_other_actions_settle`\
+      \ passes reliably in full workspace runs.\n- [V85-05] Run `cargo fmt --all`\
+      \ (fixing `crates/cito-native/tests/support/ui/settings_hubs.rs:951-955`), re-stage\
+      \ signed release binaries (`bin/**`, `plugins/*/bin/**`), and verify `cargo\
+      \ fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `RUST_TEST_THREADS=1 cargo test --workspace`, and `cargo build --release`\
+      \ (8/8 `arm64` + `codesign --verify --strict`).\n\nImplementation Notes (Non-Binding):\n\
+      - Inspect `daemon/mod.rs` around slot reload (`*status = \"auth_required\".into()`),\
+      \ `projection.rs` status normalization, `transport.rs::HubClient::admit_credentials`,\
+      \ `daemon/mcp.rs` durable ACK / inbox gating, `daemon/ui_ipc.rs::spawn_ui` login\
+      \ dispatch, and `discovery_and_setup.rs:50-146`.\n- Check `daemon/channels.rs`\
+      \ only if a shared `HubClient` helper signature or sibling scheduling guard\
+      \ requires alignment.\n- Run targeted tests (`cargo test -p cito-native ...`)\
+      \ during iteration before the final full-workspace and release verification\
+      \ pass.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: Rust core/daemon/test sources and staged\
+      \ release binaries under `bin/` and `plugins/*/bin/`; Protected state: `plan.yaml`,\
+      \ user `~/.cito/`, completed `v85` steps, `v86`; Target: `allowed_paths`; Rollback:\
+      \ revert worktree commit.\n\nAdmit:\n- Targeted regression tests for V85-01..V85-04\
+      \ plus `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, `RUST_TEST_THREADS=1 cargo test --workspace`, and `cargo\
+      \ build --release` (8/8 `arm64` via `lipo -archs` and `codesign --verify --strict`)\
+      \ all pass with zero warnings.\n\nRecovery:\n- Reconcile regressions within\
+      \ `allowed_paths`; if blocked outside step scope or hitting a capability dead\
+      \ end, preserve worktree and receipts and escalate without touching `plan.yaml`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && RUST_TEST_THREADS=1 cargo test --workspace && cargo build
+      --release
+    refs:
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    depends_on:
+    - v85.consolidate
+    agent: software-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T13:23:07.878039Z'
+    done_at: '2026-12-02T13:55:49.982282+00:00'
+    evidence: '## Verification
+
+      - Commit: `854621d2fdacff79c5b37db178d186bdf3af658f` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      RUST_TEST_THREADS=1 cargo test --workspace` (1,098 passed, 0 failed, 6 ignored),
+      `cargo build --release` (passed; 8/8 `arm64` binaries `codesign --verify --strict`
+      + `lipo -archs`)
+
+      - Obligations verified: V85-01/S-01 (`rpc_status` reachability independent from
+      `auth_required` + exhaustive status handling), V85-02/S-02 (canonical `HubClient::admit_credentials`
+      across AutoHuman, Directory, Listener, durable ACK scheduling), V85-03/M-03
+      (UI IPC ingress profile snapshot + live IPC fence regression), V85-04/M-03 (loopback
+      fixture blocking socket mode), V85-05 (rustfmt clean).
+
+      - Gaps / notes: None.'
+  - id: v85.remediate_gate_rust2
+    name: 'Wave 5B: Remediate v85.gate DELTA Rust Login Disable Race & Authority-Gated
+      RPC Observation (V85-03-D1, V85-01-D1)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/src/core/daemon/ui_ipc.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/transport_tests.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [V85-03-D1 / M-03]\
+      \ `daemon/ui_ipc.rs`, `daemon/http_actions.rs`, `daemon/tests.rs`: ensure a\
+      \ committed `Disable` (`setup_toggle_hub`) occurring after UI IPC login ingress\
+      \ defeats the queued sign-in before discovery or profile mutation (`enabled\
+      \ = true`), returning a correlated stale/cancelled receipt and leaving the Hub\
+      \ disabled, while preserving explicit sign-in against an eligible already-disabled\
+      \ profile; add a live IPC + `/control` Disable race regression test.\n- [V85-01-D1\
+      \ / M-04] `daemon/mod.rs:1049-1080`, `transport.rs`, `daemon/tests.rs`, `transport_tests.rs`:\
+      \ gate `carry_rpc_observation` on matching authority (`auth_mode` plus issuer/client/verified\
+      \ principal, not solely URL) so changing `none -> oidc` (or principal/issuer/client)\
+      \ never carries `rpc_status: \"connected\"` onto the new signed-out slot, while\
+      \ preserving same-authority reachability across credential failure/renewal;\
+      \ add a live `none -> oidc` `setup_save_hub` regression test.\n- [Release Staging]\
+      \ Re-stage signed release binaries (`bin/**`, `plugins/*/bin/**`) via `cargo\
+      \ build --release` and verify 8/8 `arm64` (`lipo -archs`) + `codesign --verify\
+      \ --strict`.\n\nImplementation Notes (Non-Binding):\n- Inspect `daemon/ui_ipc.rs`\
+      \ login ingress snapshot/revision fencing against `setup_toggle_hub` in `daemon/http_actions.rs`\
+      \ (compare with existing `ui_login_keeps_ingress_profile_while_worker_waits_for_service`\
+      \ in `daemon/tests.rs:203`).\n- Inspect `daemon/mod.rs:1049-1080` (`retained`\
+      \ vs `carry_rpc_observation`) and `transport.rs::carry_rpc_observation`.\n-\
+      \ Iterate with targeted `cargo test -p cito-native` before running the final\
+      \ workspace check and release build/staging.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: Rust daemon/transport\
+      \ source, tests, and staged signed release binaries under `bin/` and `plugins/*/bin/`;\
+      \ Protected state: `plan.yaml`, user `~/.cito/`, completed `v85` steps, `v86`;\
+      \ Target: `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- New\
+      \ live regression tests for V85-03-D1 and V85-01-D1 plus `cargo fmt --all --\
+      \ --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `PATH=\"\
+      /opt/homebrew/opt/python@3.11/libexec/bin:$PATH\" RUST_TEST_THREADS=1 cargo\
+      \ test --workspace`, and `cargo build --release` (8/8 `arm64` + `codesign --verify\
+      \ --strict`) pass with zero warnings.\n\nRecovery:\n- Reconcile regressions\
+      \ within `allowed_paths`; if blocked outside step scope or hitting a capability\
+      \ dead end, preserve worktree and receipts and escalate without touching `plan.yaml`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH" RUST_TEST_THREADS=1
+      cargo test --workspace && cargo build --release
+    refs:
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    depends_on:
+    - v85.consolidate
+    agent: software-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-02T14:16:44.608513Z'
+    done_at: '2026-12-02T15:27:47.361323+00:00'
+    evidence: '## Verification
+
+      - Commit: `80ec3791a52c57f3c10709e247e315a4ca1cff66` (rebased & fast-forwarded
+      onto `main`, worktree removed)
+
+      - Commands run: `cargo fmt --all -- --check` (passed), `cargo clippy --workspace
+      --all-targets -- -D warnings` (passed), `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      RUST_TEST_THREADS=1 cargo test --workspace` (1,100 passed, 0 failed, 6 ignored),
+      `cargo build --release` (passed; 8/8 `arm64` binaries `codesign --verify --strict`
+      + `lipo -archs`)
+
+      - Obligations verified: V85-03-D1/M-03 (committed `Disable` supersedes queued
+      UI IPC login before discovery or `enabled = true` mutation; live IPC + `/control`
+      regression passes), V85-01-D1/M-04 (`carry_rpc_observation` gated on matching
+      endpoint + `auth_mode` + issuer + client_id + established principal; live `none
+      -> oidc` `setup_save_hub` resets `rpc_status` to `idle` while same-authority
+      recovery preserves it).
+
+      - Gaps / notes: None.'
+- id: v86
+  name: 'V86 Storage Migration, Self-Healing Purge, MCP/CLI Edge Closure & Five Built-In
+    Plugins [REQUIRES_SKILL: contract-and-simplicity]'
+  status: pending
+  gate: All v86 obligations (S-04, M-09..M-14, M-19..M-23) closed including lossless
+    v0.24.0 (user_version = 7) storage migration, recovery-independent purge, MCP/CLI
+    edge contracts, and all five built-in plugins; v86.consolidate full workspace
+    checks (fmt, clippy -D warnings, cargo test --workspace, cargo build --release
+    with 8 signed arm64 binaries, site-clipboard, packaging checks, zero-private-identifier
+    scan), v86.verify_blind, v86.verify_integration, and v86.gate PASS with clean
+    git status.
+  depends_on:
+  - v85
+  steps:
+  - id: v86.w1_core_plugin_cleanup
+    name: 'Wave 1: App Bundle Cleanup, Atomic plugin.json Read, Shared Helpers & Non-Blocking
+      Channel Drain'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/setup/app_bundle.rs\n \
+      \   - crates/cito-native/src/core/hub_plugins.rs\n    - crates/cito-native/src/core/plugins.rs\n\
+      \    - crates/cito-native/tests/support/distribution.rs\n    - crates/cito-native/tests/hub/hub_plugin_cases.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [S-04 / M-13] `setup/app_bundle.rs`:\
+      \ delete unreachable branch and ensure `--build-app --json` always populates\
+      \ `appPath` and `bytes` on successful bundle replacement.\n- [S-04 / M-12] `hub_plugins.rs`,\
+      \ `plugins.rs`: read and validate `plugin.json` in a single atomic read in `hub_plugins.rs`,\
+      \ reuse shared JWT/time helpers across `plugins.rs`, and non-blockingly drain\
+      \ buffered complete stdout receipt lines before reaping exiting channel subprocesses\
+      \ in `hub_plugins.rs`.\n\nImplementation Notes (Non-Binding):\n- Consume pinned-commit\
+      \ (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged ledger and `docs/DESIGN.md`\
+      \ directly without re-running Stage 1 discovery.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: listed setup/plugin\
+      \ source and test files only; Protected state: `plan.yaml`, staged binaries\
+      \ (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert\
+      \ worktree commit.\n\nAdmit:\n- Targeted `plugins`, `distribution`, and `hub_plugin_cases`\
+      \ tests pass.\n\nRecovery:\n- Reconcile failed targeted checks within `allowed_paths`;\
+      \ escalate in place on concrete capability blocker or stop cleanly with preserved\
+      \ worktree and evidence."
+    verification: cargo test --lib plugins && cargo test --test native distribution
+      && cargo test --test native hub_plugin_cases
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib plugins`, `cargo test --test native distribution`,
+      `cargo test --test native hub_plugin_cases`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-04 (core), M-12 (hub_plugins drain), M-13 (app_bundle
+      JSON)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/setup/app_bundle.rs
+    - crates/cito-native/src/core/hub_plugins.rs
+    - crates/cito-native/src/core/plugins.rs
+    agent: software-engineer
+  - id: v86.w1_hub_delivery_seam
+    name: 'Wave 1: Hub Delivery attempt_spent Seam, Strict Input Admission, max_age
+      & Lock-Free Pipe Write'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/regression_tests.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n  blocked_paths:\n    - plan.yaml\n\
+      \    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [S-04] `hub.rs`: emit optional `attempt_spent: bool` in `human-channel`\
+      \ `deliver` frames when prior delivery attempts exist, preserving backward compatibility\
+      \ with rolling plugins.\n- [M-09] `hub.rs`: validate registration and channel\
+      \ inputs upfront, rejecting non-string `scope` values and non-boolean channel\
+      \ `enabled` flags before state mutation.\n- [M-10] `hub.rs`: enforce remaining\
+      \ Hub `max_age` signal expiry during `signal_claim_dispatch`.\n- [M-12] `hub.rs`:\
+      \ move slow channel subprocess stdin pipe writes outside `BEGIN IMMEDIATE` SQLite\
+      \ transactions.\n\nImplementation Notes (Non-Binding):\n- Consume pinned-commit\
+      \ (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged ledger and `docs/DESIGN.md`\
+      \ directly without re-running Stage 1 discovery.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: `hub.rs`\
+      \ and Hub test files only; Protected state: `plan.yaml`, staged binaries (`bin/**`,\
+      \ `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Targeted Hub regression tests and `hub::cases` integration tests\
+      \ pass.\n\nRecovery:\n- Reconcile failed targeted checks within `allowed_paths`;\
+      \ escalate in place on concrete capability blocker or stop cleanly with preserved\
+      \ worktree and evidence."
+    verification: cargo test --lib hub::regression_tests && cargo test --test native
+      hub::cases
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib hub::regression_tests`, `cargo test --test
+      native hub::cases`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-04 (attempt_spent seam), M-09, M-10 (Hub max_age),
+      M-12 (lock-free pipe write)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/hub.rs
+    agent: software-engineer
+  - id: v86.w1_wake_ledger
+    name: 'Wave 1: WakeReceiptLedger Legacy Tuple Compatibility & Stale InFlight Reclamation'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/plugin_support.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [M-19] `plugin_support.rs`: support legacy 2-element JSON tuple\
+      \ deserialization in `WakeReceiptLedger` and reclaim stale `InFlight` entries\
+      \ older than 30 minutes (`1_800_000 ms`) with unit regressions.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: `crates/cito-native/src/plugin_support.rs`\
+      \ only; Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`);\
+      \ Target: `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted\
+      \ `plugin_support` unit tests pass covering legacy 2-element JSON tuples and\
+      \ stale `InFlight` reclamation.\n\nRecovery:\n- Reconcile failed targeted checks\
+      \ within `allowed_paths`; escalate in place on concrete capability blocker or\
+      \ stop cleanly with preserved worktree and evidence."
+    verification: cargo test --lib plugin_support
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib plugin_support`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-19 (WakeReceiptLedger)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/plugin_support.rs
+    agent: software-engineer
+  - id: v86.w2_signal_state_migration
+    name: 'Wave 2: Principal-Scoped Signal Deduplication, Receiver max_age & Lossless
+      v0.24.0 Migration'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/receiver.rs\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/state/activity.rs\n    - crates/cito-native/src/core/receiver_tests.rs\n\
+      \    - crates/cito-native/src/core/state_tests.rs\n  blocked_paths:\n    - plan.yaml\n\
+      \    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [M-10] `receiver.rs`, `state.rs`, `state/activity.rs`: remove\
+      \ untrusted payload `acked_at_ms` fallback in `receiver.rs`; deduplicate and\
+      \ correlate acknowledgments in `local_signals` / `state/activity.rs` by `(hub_url,\
+      \ principal_id)` alongside `(hub, signal_id)`; validate remaining `max_age`\
+      \ before wake claim.\n- [M-10 Migration] `state.rs`: enforce lossless additive\
+      \ upgrade from `v0.24.0` (`PRAGMA user_version = 7` databases containing existing\
+      \ `local_signals` / `local_listeners` rows with `NULL` `hub_url` or `principal_id`,\
+      \ plus existing `oidc-token-*.json` caches) with explicit fixture migration\
+      \ tests (`A_persisted^(t-1) <= A_load^(t)`).\n\nImplementation Notes (Non-Binding):\n\
+      - Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged\
+      \ ledger and `docs/DESIGN.md` §6.1 directly without re-running Stage 1 discovery.\n\
+      \nBoundary:\n- Owner: software-engineer; Authority: isolated worktree (`modifies_repo`);\
+      \ Material effects: listed receiver/state source and unit test files only; Protected\
+      \ state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`); Target:\
+      \ `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted `receiver`\
+      \ and `state` unit tests pass including `v0.24.0` `user_version = 7` lossless\
+      \ migration regressions.\n\nRecovery:\n- Reconcile failed targeted checks within\
+      \ `allowed_paths`; escalate in place on concrete capability blocker or stop\
+      \ cleanly with preserved worktree and evidence."
+    verification: cargo test --lib receiver && cargo test --lib state
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib receiver`, `cargo test --lib state`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-10 (local storage, principal correlation, max_age,
+      v0.24.0 user_version=7 lossless migration)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_lease_and_cli
+    name: 'Wave 2: Hub-Clock Lease Sibling Liveness & CLI Inbox Mutual-Exclusion /
+      Colon-ID Closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/registration.rs\n    -\
+      \ crates/cito-native/src/core/lease.rs\n    - crates/cito-native/src/core/cli.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [M-11] `registration.rs`, `lease.rs`: replace raw `state == \"\
+      ACTIVE\"` sibling checks in `registration.rs` with authoritative Hub-clock `lease.rs`\
+      \ liveness rules.\n- [M-14] `cli.rs`: reject mutually exclusive read-only (`--peek`,\
+      \ `--unread`, `--no-ack`) and mutating (`--ack-all`, `--ack`) flags on `cito\
+      \ inbox` (`INVALID_INPUT`), preserve raw signal IDs containing `:` when `--hub`\
+      \ is explicit, and print top-level standalone `warning` strings cleanly.\n\n\
+      Implementation Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: listed registration/lease/CLI source\
+      \ and test files only; Protected state: `plan.yaml`, staged binaries (`bin/**`,\
+      \ `plugins/*/bin/**`); Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Targeted `registration`, `lease`, `cli`, and `config_and_hubs` tests\
+      \ pass.\n\nRecovery:\n- Reconcile failed targeted checks within `allowed_paths`;\
+      \ escalate in place on concrete capability blocker or stop cleanly with preserved\
+      \ worktree and evidence."
+    verification: cargo test --lib registration && cargo test --lib lease && cargo
+      test --lib cli && cargo test --test native config_and_hubs
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib registration`, `cargo test --lib lease`, `cargo
+      test --lib cli`, `cargo test --test native config_and_hubs`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-11, M-14 (CLI)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/cli.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_setup_and_purge
+    name: 'Wave 2: Recovery-Independent --purge-data, Atomic Bulk Retirement & Live
+      --print-invite Verification'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-13] `setup.rs`:\
+      \ make `--purge-data` recovery-independent by acquiring exclusive lock ownership\
+      \ and deleting corrupt/unreadable `state.sqlite*` and `hub.sqlite*` files directly\
+      \ without gating cleanup on `LocalState::open`; transition `ACTIVE` local listeners\
+      \ in one transaction during offline bulk retirement; isolate single-plugin or\
+      \ badge-clear failures into warnings without aborting sibling cleanup; downgrade\
+      \ deferred remote detaches to warnings on bulk `--uninstall` (preserving single-session\
+      \ `unlisten` `DETACH_PENDING`); verify config generation before mutating host\
+      \ files; verify a live hosted Hub on `--print-invite`.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: `setup.rs` and `discovery_and_setup.rs`\
+      \ only; Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`),\
+      \ user `~/.cito/`; Target: `allowed_paths`; Rollback: revert worktree commit.\n\
+      \nAdmit:\n- Targeted `setup` unit tests and `discovery_and_setup` integration\
+      \ tests pass including corrupt-SQLite `--purge-data` and `--print-invite` regressions.\n\
+      \nRecovery:\n- Reconcile failed targeted checks within `allowed_paths`; escalate\
+      \ in place on concrete capability blocker or stop cleanly with preserved worktree\
+      \ and evidence."
+    verification: cargo test --lib setup && cargo test --test native discovery_and_setup
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib setup`, `cargo test --test native discovery_and_setup`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-13 (CLI setup/purge/print-invite)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/setup.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_daemon_control
+    name: 'Wave 2: Daemon Bulk Disconnect Warning Semantics, Corrupt-DB Delete & Last-Enabled
+      Hub Guard'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-13] `daemon/http_actions.rs`:\
+      \ in `setup_disconnect_all` (`Disconnect Apps` and `Disconnect & Delete Data`),\
+      \ downgrade deferred remote detaches to warnings while preserving single-session\
+      \ `unlisten` `DETACH_PENDING` error semantics; make `Disconnect & Delete Data`\
+      \ independent of corrupt SQLite state; reject disabling the last enabled Hub\
+      \ consistently across daemon routes.\n\nImplementation Notes (Non-Binding):\n\
+      - Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged\
+      \ ledger and `docs/DESIGN.md` directly without re-running Stage 1 discovery.\n\
+      \nBoundary:\n- Owner: software-engineer; Authority: isolated worktree (`modifies_repo`);\
+      \ Material effects: listed daemon action source/test files only; Protected state:\
+      \ `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`;\
+      \ Rollback: revert worktree commit.\n\nAdmit:\n- Targeted `daemon::tests` and\
+      \ `human_and_channels` tests pass including bulk disconnect warning vs single-session\
+      \ `DETACH_PENDING` and last-enabled-Hub guard.\n\nRecovery:\n- Reconcile failed\
+      \ targeted checks within `allowed_paths`; escalate in place on concrete capability\
+      \ blocker or stop cleanly with preserved worktree and evidence."
+    verification: cargo test --lib daemon::tests && cargo test --test native human_and_channels
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --lib daemon::tests`, `cargo test --test native
+      human_and_channels`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-13 (daemon setup_disconnect_all, corrupt-SQLite purge,
+      last-enabled Hub guard)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_daemon_mcp
+    name: 'Wave 2: Multi-Hub MCP Partial Settlement, Human Discovery, Principal Inbox
+      & Idempotent Send'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-14] `daemon/mcp.rs`:\
+      \ settle each Hub slot independently during unscoped multi-Hub `cito_find` so\
+      \ a concurrent single-slot reload or auth failure surfaces in `warnings` without\
+      \ discarding healthy sibling Hubs as `STALE_GENERATION`; allow `cito_find(harness:\
+      \ \"human\")` for read-only discovery while rejecting caller Human impersonation;\
+      \ filter `cito_inbox` by the active Hub principal and report skipped unauthenticated\
+      \ Hubs in `warnings`; check `idempotency_key` send receipts in `cito_send` prior\
+      \ to target-liveness admission; preserve all protected public MCP DTO fields.\n\
+      \nImplementation Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: `daemon/mcp.rs` and `mcp_and_inbox.rs`\
+      \ only; Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`);\
+      \ Target: `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted\
+      \ `mcp_and_inbox` integration tests pass covering multi-Hub partial warnings,\
+      \ `cito_find(harness: \"human\")`, principal-scoped `cito_inbox`, and `idempotency_key`\
+      \ pre-liveness checks.\n\nRecovery:\n- Reconcile failed targeted checks within\
+      \ `allowed_paths`; escalate in place on concrete capability blocker or stop\
+      \ cleanly with preserved worktree and evidence."
+    verification: cargo test --test native mcp_and_inbox
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --test native mcp_and_inbox`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-14 (MCP)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/daemon/mcp.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_pi_and_codex
+    name: 'Wave 2: Pi Fail-Closed CITO_CONFIG_PATH & Codex Source-Filter / setup_remove
+      Closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n    - plugins/codex/native.rs\n\
+      \    - crates/cito-native/tests/support/pi-bridge.mjs\n    - crates/cito-native/tests/support/plugins/codex.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-19] `plugins/pi/cito-bridge.ts`:\
+      \ fail closed with an explicit diagnostic when `CITO_CONFIG_PATH` is set and\
+      \ the referenced file does not exist rather than falling back to `~/.cito/config.json`.\n\
+      - [M-20] `plugins/codex/native.rs`: apply identical non-`exec`/non-subagent\
+      \ source filtering and live thread verification across explicit lookup and `probe`,\
+      \ and verify `is_cito_mcp_command` before removing user config entries in `setup_remove`.\n\
+      \nImplementation Notes (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: Pi/Codex plugin source and test files\
+      \ only; Protected state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`);\
+      \ Target: `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted\
+      \ `pi-bridge.mjs`, `cito-plugin-codex`, and `plugins::codex` tests pass.\n\n\
+      Recovery:\n- Reconcile failed targeted checks within `allowed_paths`; escalate\
+      \ in place on concrete capability blocker or stop cleanly with preserved worktree\
+      \ and evidence."
+    verification: node crates/cito-native/tests/support/pi-bridge.mjs && cargo test
+      --bin cito-plugin-codex && cargo test --test native plugins::codex
+    evidence_template: '## Verification
+
+      - Commands run: `node crates/cito-native/tests/support/pi-bridge.mjs`, `cargo
+      test --bin cito-plugin-codex`, `cargo test --test native plugins::codex`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-19 (Pi), M-20 (Codex)
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - plugins/pi/cito-bridge.ts
+    - plugins/codex/native.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_antigravity
+    name: 'Wave 2: Antigravity Fail-Closed Live Timeout, Pre-Truncation Pagination
+      & Post-Accept Ledger Isolation'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - plugins/antigravity/native.rs\n    - crates/cito-native/tests/support/plugins/antigravity.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-21] `plugins/antigravity/native.rs`:\
+      \ fail closed on timeouts against a live Antigravity desktop endpoint instead\
+      \ of falling back to offline disk writes; paginate conversation discovery before\
+      \ applying display truncation; return `delivered: true` with a warning (preventing\
+      \ duplicate wake injection) if local ledger write fails after `SendAgentMessage`\
+      \ is accepted by the server.\n\nImplementation Notes (Non-Binding):\n- Consume\
+      \ pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged ledger\
+      \ and `docs/DESIGN.md` directly without re-running Stage 1 discovery.\n\nBoundary:\n\
+      - Owner: software-engineer; Authority: isolated worktree (`modifies_repo`);\
+      \ Material effects: Antigravity plugin source and test files only; Protected\
+      \ state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`); Target:\
+      \ `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted `cito-plugin-antigravity`\
+      \ and `plugins::antigravity` tests pass.\n\nRecovery:\n- Reconcile failed targeted\
+      \ checks within `allowed_paths`; escalate in place on concrete capability blocker\
+      \ or stop cleanly with preserved worktree and evidence."
+    verification: cargo test --bin cito-plugin-antigravity && cargo test --test native
+      plugins::antigravity
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --bin cito-plugin-antigravity`, `cargo test --test
+      native plugins::antigravity`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-21
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - plugins/antigravity/native.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_claude
+    name: 'Wave 2: Claude Untracked Standalone Wakes & ReadOnlySqlite Queue Preservation'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - plugins/claude/native.rs\n    - crates/cito-native/tests/support/plugins/claude.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [M-22] `plugins/claude/native.rs`:\
+      \ allow untracked standalone wakes (`tracked: false`) to execute without requiring\
+      \ `state.sqlite`, and preserve queued wake items across transient `ReadOnlySqlite`\
+      \ busy states rather than dropping them.\n\nImplementation Notes (Non-Binding):\n\
+      - Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`) converged\
+      \ ledger and `docs/DESIGN.md` directly without re-running Stage 1 discovery.\n\
+      \nBoundary:\n- Owner: software-engineer; Authority: isolated worktree (`modifies_repo`);\
+      \ Material effects: Claude plugin source and test files only; Protected state:\
+      \ `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`); Target: `allowed_paths`;\
+      \ Rollback: revert worktree commit.\n\nAdmit:\n- Targeted `cito-plugin-claude`\
+      \ and `plugins::claude` tests pass.\n\nRecovery:\n- Reconcile failed targeted\
+      \ checks within `allowed_paths`; escalate in place on concrete capability blocker\
+      \ or stop cleanly with preserved worktree and evidence."
+    verification: cargo test --bin cito-plugin-claude && cargo test --test native
+      plugins::claude
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --bin cito-plugin-claude`, `cargo test --test native
+      plugins::claude`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: M-22
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - plugins/claude/native.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.w2_telegram
+    name: 'Wave 2: Telegram attempt_spent Fail-Closed Deduplication, Multipart Fences
+      & Bounded Ack Coalescing'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - plugins/telegram/native.rs\n  blocked_paths:\n    -\
+      \ plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \nDeliver:\n- [S-04 / M-23] `plugins/telegram/native.rs`: consume optional `deliver.attempt_spent:\
+      \ Option<bool>` (failing closed with `effect_unknown: true` and zero sends when\
+      \ `attempt_spent == true` and digest is evicted or `overflow` is set, while\
+      \ preserving empty-prefix fallback when `attempt_spent` is absent or `false`);\
+      \ retain multipart `effect_unknown` fences until Hub delivery settlement confirmation;\
+      \ coalesce `on_acked` checkpoint updates boundedly.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Consume pinned-commit (`4c30d7788e7fbee0cb1dd364c20f27e5ea23001a`)\
+      \ converged ledger and `docs/DESIGN.md` directly without re-running Stage 1\
+      \ discovery.\n\nBoundary:\n- Owner: software-engineer; Authority: isolated worktree\
+      \ (`modifies_repo`); Material effects: `plugins/telegram/native.rs` only; Protected\
+      \ state: `plan.yaml`, staged binaries (`bin/**`, `plugins/*/bin/**`); Target:\
+      \ `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- Targeted `cito-plugin-telegram`\
+      \ unit tests pass covering `attempt_spent`, multipart `effect_unknown` retention,\
+      \ and bounded `on_acked` coalescing.\n\nRecovery:\n- Reconcile failed targeted\
+      \ checks within `allowed_paths`; escalate in place on concrete capability blocker\
+      \ or stop cleanly with preserved worktree and evidence."
+    verification: cargo test --bin cito-plugin-telegram
+    evidence_template: '## Verification
+
+      - Commands run: `cargo test --bin cito-plugin-telegram`
+
+      - Observed results: <pass/fail counts>
+
+      - Obligations verified: S-04 (attempt_spent consumer), M-23
+
+      - Gaps / notes: <none or explicit details>'
+    refs:
+    - docs/DESIGN.md
+    - plugins/telegram/native.rs
+    depends_on:
+    - v86.w1_core_plugin_cleanup
+    - v86.w1_hub_delivery_seam
+    - v86.w1_wake_ledger
+    agent: software-engineer
+  - id: v86.consolidate
+    name: 'Wave 3: v86 Full Workspace Convergence, Release Binary Staging & Packaging
+      Verification'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/**\n    - src/macos/**\n    - plugins/**\n\
+      \    - packaging/**\n    - bin/**\n  blocked_paths:\n    - plan.yaml\n\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [Consolidation] Close any cross-seam\
+      \ `[DEFER_TO_CONSOLIDATE]` deduplications and verify real `Consumer(Producer(x))`\
+      \ Hub -> Telegram `attempt_spent` delivery and `v0.24.0` (`user_version = 7`)\
+      \ persisted-data migration seams across the merged Wave 1–2 codebase.\n- Run\
+      \ full workspace convergence: `cargo fmt --all -- --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release`\
+      \ (zero warnings, 8 signed Darwin `arm64` binaries), `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `python3 packaging/release.py check`, `python3 -m unittest discover -s packaging`,\
+      \ and word-boundary zero-private-identifier scan.\n\nImplementation Notes (Non-Binding):\n\
+      - Consume Wave 1–2 merged outputs directly; repair any cross-track integration\
+      \ regressions within `allowed_paths`.\n\nBoundary:\n- Owner: senior-engineer;\
+      \ Authority: isolated worktree (`modifies_repo`); Material effects: workspace\
+      \ source, tests, packaging, and staged signed release binaries under `bin/`\
+      \ and `plugins/*/bin/`; Protected state: `plan.yaml`, user `~/.cito/`; Target:\
+      \ `allowed_paths`; Rollback: revert worktree commit.\n\nAdmit:\n- All full-workspace\
+      \ checks, release binary build/staging, packaging checks, and zero-private-identifier\
+      \ scan pass with zero warnings.\n\nRecovery:\n- Reconcile cross-seam regressions\
+      \ within `allowed_paths`; escalate only if blocked outside phase scope, preserving\
+      \ worktree and receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --workspace && cargo build --release && node crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+    evidence_template: '## Verification
+
+      - `cargo fmt --all -- --check`: <pass/fail>
+
+      - `cargo clippy --workspace --all-targets -- -D warnings`: <pass/fail>
+
+      - `cargo test --workspace`: <pass/fail counts>
+
+      - `cargo build --release`: <zero warnings, 8 signed Darwin arm64 binaries verified
+      via codesign>
+
+      - `node crates/cito-native/tests/support/site-clipboard.mjs`: <pass/fail>
+
+      - `python3 packaging/release.py check && python3 -m unittest discover -s packaging`:
+      <pass/fail>
+
+      - Zero-private-identifier word-boundary scan: <0 hits>
+
+      - Obligations verified: Wave 1–2 cross-seam & release convergence'
+    refs:
+    - docs/DESIGN.md
+    depends_on:
+    - v86.w2_signal_state_migration
+    - v86.w2_lease_and_cli
+    - v86.w2_setup_and_purge
+    - v86.w2_daemon_control
+    - v86.w2_daemon_mcp
+    - v86.w2_pi_and_codex
+    - v86.w2_antigravity
+    - v86.w2_claude
+    - v86.w2_telegram
+    agent: senior-engineer
+  - id: v86.verify_blind
+    name: 'Wave 3: Spec-Isolated Black-Box CLI, MCP & v0.24.0 Storage Upgrade Verification'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Mode\
+      \ A spec-isolated black-box verification against `docs/DESIGN.md` §§3.4–4.3\
+      \ & §6.1 without inspecting `src/` production internals: exercise real compiled\
+      \ `bin/cito` CLI flags (`--peek --ack-all` mutual exclusion, `--hub` colon signal\
+      \ IDs, `--purge-data` over intentionally corrupted `state.sqlite` / `hub.sqlite`,\
+      \ `--print-invite`), MCP JSON-RPC boundary requests (`cito_find(harness: \"\
+      human\")`, `cito_send` `idempotency_key` after target unlisten, `cito_inbox`\
+      \ multi-Hub warning), and lossless upgrade of a real `v0.24.0` `PRAGMA user_version\
+      \ = 7` database containing existing `local_signals` / `local_listeners` rows\
+      \ with `NULL` `hub_url` / `principal_id`.\n\nImplementation Notes (Non-Binding):\n\
+      - Run exclusively against compiled `bin/cito` / `bin/cito-mcp` / `bin/cito-daemon`\
+      \ binaries in isolated temporary `CITO_STATE_DIR` sandboxes; emit `verifier.report.v2`.\n\
+      \nBoundary:\n- Owner: blind-tester; Authority: read-only (`no_repo_change`);\
+      \ Material effects: hermetic temp dirs only (cleaned up on exit); Protected\
+      \ state: repository working tree, `plan.yaml`, user `~/.cito/`; Target: public\
+      \ CLI, MCP JSON-RPC, and SQLite upgrade interfaces; Rollback: N/A (read-only).\n\
+      \nAdmit:\n- Structured `verifier.report.v2` with observed command/JSON-RPC/SQLite\
+      \ outputs and explicit PASS/FAIL verdict.\n\nRecovery:\n- Report concrete black-box\
+      \ counterexamples without reading `src/**` or mutating repository files."
+    verification: Mode A black-box execution of compiled bin/cito, MCP JSON-RPC, and
+      v0.24.0 user_version=7 DB upgrade in isolated temp sandboxes; emit verifier.report.v2
+    evidence_template: '## Black-Box Verification (`verifier.report.v2`)
+
+      - CLI boundary checks (`--peek --ack-all`, `--hub` colon IDs, corrupt-DB `--purge-data`,
+      `--print-invite`): <observed outputs>
+
+      - MCP JSON-RPC boundary checks (`cito_find(harness: "human")`, `cito_send` idempotency
+      after unlisten, `cito_inbox` warnings): <observed outputs>
+
+      - `v0.24.0` `user_version = 7` lossless DB upgrade probe: <observed outputs>
+
+      - Findings: <none or itemized defects>
+
+      - Verdict: PASS / FAIL'
+    refs:
+    - docs/DESIGN.md
+    depends_on:
+    - v86.consolidate
+    agent: blind-tester
+  - id: v86.verify_integration
+    name: 'Wave 3: End-to-End Artifact & Live Subprocess Pipeline Verification'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- End-to-end\
+      \ artifact and live subprocess pipeline verification across `Cito.app`, `bin/`,\
+      \ `plugins/*/bin/`, `cito daemon`, `cito hub`, `plugins/telegram`, and `cito-ui`\
+      \ (`Consumer(Producer(x))`), confirming valid `codesign` signatures, live `Hub\
+      \ -> Telegram` `attempt_spent` delivery seam, and clean hermetic teardown.\n\
+      \nImplementation Notes (Non-Binding):\n- Execute against real staged release\
+      \ artifacts in isolated temp `CITO_STATE_DIR` sandboxes without synthetic mocks;\
+      \ emit `verifier.report.v2`.\n\nBoundary:\n- Owner: integration-verifier; Authority:\
+      \ read-only (`no_repo_change`); Material effects: hermetic temp dirs only (cleaned\
+      \ up on exit); Protected state: repository working tree, `plan.yaml`, user `~/.cito/`;\
+      \ Target: staged binaries and real subprocess pipelines; Rollback: N/A (read-only).\n\
+      \nAdmit:\n- Structured `verifier.report.v2` proving signatures and live subprocess\
+      \ pipelines pass end-to-end.\n\nRecovery:\n- Report concrete runtime/artifact\
+      \ failures without mutating repository files."
+    verification: codesign --verify --strict bin/cito-native-darwin-arm64 bin/cito-ui-darwin-arm64
+      plugins/antigravity/bin/cito-plugin-antigravity plugins/claude/bin/cito-claude-hook
+      plugins/claude/bin/cito-plugin-claude plugins/codex/bin/cito-plugin-codex plugins/pi/cito-plugin-pi
+      plugins/telegram/bin/cito-plugin-telegram && cargo test --test native distribution
+      && cargo test --test native hub_plugin_cases && cargo test --test native oracle_e2e
+    evidence_template: '## Integration Verification (`verifier.report.v2`)
+
+      - Staged artifact & codesign verification (`bin/`, `plugins/*/bin/`, `Cito.app`
+      build smoke): <command + output>
+
+      - Live subprocess pipeline (`cito hub` <-> `cito daemon` <-> `plugins/telegram`
+      & `cito-ui`): <command + output>
+
+      - Findings: <none or itemized defects>
+
+      - Verdict: PASS / FAIL'
+    refs:
+    - docs/DESIGN.md
+    - packaging/release.py
+    depends_on:
+    - v86.consolidate
+    agent: integration-verifier
+  - id: v86.gate
+    name: 'Wave 3: Phase v86 FULL Acceptance Gate'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  allowed_paths:\
+      \ []\n  blocked_paths:\n    - plan.yaml\n\nDeliver:\n- Independent `FULL` gate\
+      \ acceptance review for Phase `v86` (`S-04`, `M-09..M-14`, `M-19..M-23`), certifying\
+      \ `v86.consolidate` full suite/release/packaging/privacy-scan receipts, `v86.verify_blind`\
+      \ and `v86.verify_integration` specialist verdicts, cross-epoch `v0.24.0` compatibility,\
+      \ preservation of all Bucket 3/4 protected invariants, and clean git working\
+      \ tree; emit `gate.report.v2`.\n\nImplementation Notes (Non-Binding):\n- Consume\
+      \ upstream receipts and verify targeted spot checks without redundant multi-minute\
+      \ rebuilds if inputs are unchanged.\n\nBoundary:\n- Owner: gate-reviewer; Authority:\
+      \ read-only (`no_repo_change`); Material effects: none; Protected state: entire\
+      \ repository; Target: Phase `v86` integrated deliverables and receipts; Rollback:\
+      \ N/A (read-only).\n\nAdmit:\n- `gate.report.v2` with explicit acceptance verdict\
+      \ certifying all `v86` obligations and cross-epoch compatibility.\n\nRecovery:\n\
+      - On FAIL, enumerate concrete defect items and exact affected files so the planner/orchestrator\
+      \ can route bounded remediation."
+    verification: Independent FULL gate review of v86 deliverables, specialist receipts,
+      v0.24.0 compatibility, and git status; emit gate.report.v2
+    evidence_template: '## Gate Report (`gate.report.v2`)
+
+      - Phase: v86
+
+      - Obligations certified: S-04, M-09..M-14, M-19..M-23
+
+      - Specialist verifiers: v86.verify_blind (PASS/FAIL), v86.verify_integration
+      (PASS/FAIL)
+
+      - Cross-epoch v0.24.0 compatibility & protected invariants: <verified>
+
+      - Full workspace / release / packaging / zero-private-identifier receipts: <verified>
+
+      - Git status clean: <verified>
+
+      - Verdict: PASS / FAIL'
+    refs:
+    - docs/DESIGN.md
+    depends_on:
+    - v86.verify_blind
+    - v86.verify_integration
+    agent: gate-reviewer

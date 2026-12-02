@@ -45,19 +45,19 @@ fn deferred_channel_editor_keeps_its_rendered_hub_across_passive_reselection() {
         .iter()
         .any(|a| a["op"] == "open_settings" && a["hub"] == "work"));
 
-    // Both a continued edit and Return belong to the still-mounted field.
+    // The retired Hub's editor remains mounted, but Return cannot write to it.
+    assert_eq!(deferred.settings("save_channel:channel")["enabled"], false);
+    assert_eq!(deferred.settings("test_channel:channel")["enabled"], false);
     input("Latest personal draft");
     f.send(
         p,
         json!({"op":"test_settings_key","key":"return","via":"field"}),
     );
     inspect(&f, p);
-    let saves: Vec<_> = f.frames_for(p, "channel_save").collect();
-    assert_eq!(saves.len(), 1);
-    assert_eq!(saves[0]["hub"], "personal");
+    assert!(f.frames_for(p, "channel_save").next().is_none());
     assert_eq!(
-        saves[0]["values"],
-        json!({"account":"Latest personal draft"})
+        inspect(&f, p).settings(field)["text"],
+        "Latest personal draft"
     );
 
     f.send(p, json!({"op":"test_end_editing"}));
@@ -66,6 +66,95 @@ fn deferred_channel_editor_keeps_its_rendered_hub_across_passive_reselection() {
     assert_eq!(work["settings_channel_hub"], "work");
     assert_eq!(work.settings(field)["text"], "Work account");
     assert_eq!(work.settings("save_channel:channel")["enabled"], true);
+}
+
+#[test]
+fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["settings_hub"] = json!("personal");
+    let mut initial = cfg.clone();
+    initial.as_object_mut().unwrap().remove("channels");
+    open_settings(&f, p, &initial, "channels");
+    let mut failed = initial;
+    failed["channels"] = json!([]);
+    failed["channel_inventory_error"] = json!("Inventory unavailable");
+    // Deliver the terminal projection after the tab actually subscribes.
+    let count = f.frames_for(p, "open_settings").count();
+    f.send(
+        p,
+        json!({"op":"settings","hub":"personal","settings":failed}),
+    );
+    let unavailable = inspect(&f, p);
+    assert!(unavailable.settings("settings_channel:channel").is_null());
+    assert_eq!(
+        unavailable.settings("channel_inventory_error")["text"],
+        "Inventory unavailable"
+    );
+    assert_eq!(f.frames_for(p, "open_settings").count(), count);
+    f.send(p, json!({"op":"test_settings_key","key":"command-2"}));
+    inspect(&f, p);
+    assert_eq!(f.frames_for(p, "open_settings").count(), count + 1);
+
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    assert!(inspect(&f, p)
+        .settings("settings_channel:channel")
+        .is_object());
+    cfg.as_object_mut().unwrap().remove("channels");
+    cfg["launch_at_login"] = json!(true);
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    let partial = inspect(&f, p);
+    assert_eq!(partial["settings_launch_at_login"], true);
+    assert!(partial.settings("settings_channel:channel").is_object());
+    cfg["channels"] = json!([]);
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    assert!(inspect(&f, p)
+        .settings("settings_channel:channel")
+        .is_null());
+}
+
+#[test]
+fn work_banner_is_not_owned_by_the_personal_channel_diagnostic() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    open_settings(&f, p, &cfg, "channels");
+    let receipt = settlement::rejected_hub_action(
+        &f,
+        &json!({"op":"hub_action","hub":"work","action":"login"}),
+    );
+    let error = receipt["error"].as_str().unwrap().to_owned();
+    let inventory_error = "channel_inventory_error";
+    let banner = "settings_error_label";
+
+    cfg["channel_inventory_error"] = json!(error);
+    cfg["settings_hub"] = json!("personal");
+    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    let personal = inspect(&f, p);
+    assert_eq!(personal["settings_channel_hub"], "personal");
+    assert_eq!(personal.settings(inventory_error)["text"], error);
+    assert!(personal.settings(banner).is_null());
+
+    f.send(p, receipt.clone());
+    let foreign = inspect(&f, p);
+    assert_eq!(foreign["settings_channel_hub"], "personal");
+    assert_eq!(foreign.settings(inventory_error)["text"], error);
+    assert_eq!(foreign.settings(banner)["text"], error);
+
+    send_companion(&f, p, json!({"op":"error","error":error}));
+    let unscoped = inspect(&f, p);
+    assert_eq!(unscoped.settings(inventory_error)["text"], error);
+    assert!(unscoped.settings(banner).is_null());
+
+    control(&f, p, "channel_hub_selector:work");
+    cfg["settings_hub"] = json!("work");
+    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    f.send(p, receipt);
+    let own = inspect(&f, p);
+    assert_eq!(own["settings_channel_hub"], "work");
+    assert_eq!(own.settings(inventory_error)["text"], error);
+    assert!(own.settings(banner).is_null());
 }
 
 #[test]
@@ -222,6 +311,7 @@ fn inbox_acknowledgement_uses_committed_value_and_serializes_inbox_cas() {
     let id = "inbox_ack_on_delivery";
     let mut cfg = settings();
     cfg["hubs"][0]["human_state_status"] = json!("stale");
+    cfg["hubs"][0]["principal_id"] = json!("oidc:https://id.example.com|alice");
     cfg["hubs"][0]["human_control_revision"] = json!(4);
     cfg["hubs"][0]["human_listener_id"] = json!("inbox");
     cfg["hubs"][0]["human_can_set_scope"] = json!(true);
@@ -259,6 +349,7 @@ fn inbox_acknowledgement_uses_committed_value_and_serializes_inbox_cas() {
         assert_eq!(f.frames_for(p, "human_inbox_update").count(), index + 1);
         let action = latest(&f, p, "human_inbox_update");
         assert_eq!(action["hub"], "personal");
+        assert_eq!(action["principal_id"], cfg["hubs"][0]["principal_id"]);
         assert_eq!(action["expected_control_revision"], 4 + index);
         assert_eq!(action["ack_on_delivery"], enabled);
         assert!(action.get("scope").is_none());
@@ -276,6 +367,11 @@ fn inbox_acknowledgement_uses_committed_value_and_serializes_inbox_cas() {
     control(&f, p, id);
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "human_inbox_update").count(), 3);
+    cfg["hubs"][0]["principal_id"] = json!("oidc:https://id.example.com|another-account");
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    let switched = inspect(&f, p);
+    assert_checkbox(&switched, true, true);
+    assert_eq!(switched["pending_controls"], json!([]));
 }
 
 #[test]
@@ -284,16 +380,37 @@ fn real_daemon_failed_channel_test_projects_settings_without_a_duplicate_banner(
     let f = Fixture::new(json!({}));
     let plugin = f.state.join("plugins/channel");
     fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("driver.py"),
+        r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request['op'] == 'shutdown':
+        break
+    if request['op'] != 'test':
+        continue
+    credential = request['hub_config']['credential']
+    failure = {'rejected': 'invalid_grant', 'missing': 'bearer token required'}.get(credential)
+    reply = {'op': 'rpc_result', 'req_id': request['req_id'], 'ok': failure is None}
+    if failure is not None:
+        reply['error'] = failure
+    else:
+        reply.update(detail='Fixture test succeeded', service_label='@fixture')
+    print(json.dumps(reply), flush=True)
+"#,
+    )
+    .unwrap();
     fs::write(plugin.join("plugin.json"), json!({
         "id":"channel", "kind":"human-channel", "scope":"hub", "displayName":"Messenger",
-        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],
+        "command":["python3","./driver.py"],
         "pairing":{"supported":true},
         "fields":[
             {"key":"credential","label":"Gateway Token","scope":"hub","type":"secret","required":true},
             {"key":"address","label":"Personal Address","scope":"user","type":"string","required":true}
         ]
     }).to_string()).unwrap();
-    let mut cycle = ClosedLoop::new(&f);
+    let mut cycle = RelayLoop::new(&f);
     cycle.until(|s| s.menu("header").is_object());
     cycle.control("open_settings");
     cycle.control("settings_tab:channels");
@@ -315,15 +432,27 @@ fn real_daemon_failed_channel_test_projects_settings_without_a_duplicate_banner(
         .find(|frame| frame["op"] == "channel_test_result")
         .unwrap()
         .clone();
-    cycle.control("edit_hub_service:channel");
-    cycle.input("channel_field:channel:credential", "invalid");
-    cycle.control("save_hub_service:channel");
-    cycle.until(|s| s.settings("stratum_hub:channel")["height"] == 36);
-    cycle.control("test_channel:channel");
-    let failed =
-        cycle.until(|s| s.settings("settings_channel_detail:channel")["text"] == "Invalid token");
-    assert!(failed.settings("settings_error_banner").is_null());
-    assert_eq!(failed["pending_controls"], json!([]));
+    for (credential, message) in [
+        ("rejected", "Sign in to this Hub again in Cito."),
+        (
+            "missing",
+            "Check the Hub access settings in Settings → Hubs & Network.",
+        ),
+    ] {
+        cycle.control("edit_hub_service:channel");
+        cycle.input("channel_field:channel:credential", credential);
+        cycle.control("save_hub_service:channel");
+        cycle.until(|s| s.settings("stratum_hub:channel")["height"] == 36);
+        cycle.control("test_channel:channel");
+        let failed =
+            cycle.until(|s| s.settings("settings_channel_detail:channel")["text"] == message);
+        assert_eq!(
+            failed.settings("settings_channel_detail:channel")["tooltip"],
+            message
+        );
+        assert!(failed.settings("settings_error_banner").is_null());
+        assert_eq!(failed["pending_controls"], json!([]));
+    }
     let request_id = cycle
         .results
         .iter()
@@ -1008,6 +1137,107 @@ fn channel_hub_strip_keyboard_and_accessibility_reach_offscreen_hubs() {
 }
 
 #[test]
+fn shared_service_badge_retires_during_marked_edit_with_empty_inventory_and_recovers() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let plugin = remote.state.join("hub/plugins/channel");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.json"), json!({
+        "id":"channel", "kind":"human-channel", "scope":"hub", "displayName":"Messenger",
+        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],
+        "fields":[
+            {"key":"credential","label":"Service Token","scope":"hub","type":"secret","required":true},
+            {"key":"address","label":"Personal Address","scope":"user","type":"string","required":true}
+        ]
+    }).to_string()).unwrap();
+    let hub_port = port();
+    remote.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            remote.state.join("hub").to_str().unwrap(),
+            "--auth",
+            "token",
+            "--token",
+            "fixture-token",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+    let url = format!("http://127.0.0.1:{hub_port}");
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"local":{"url":"local://"},
+        "work":{"url":url,"authMode":"token","token":"fixture-token"}}}),
+    );
+    let mut cycle = RelayLoop::new(&f);
+    f.action_ok(json!({"op":"save_hub_service","hub":"work","channel_id":"channel","values":{"credential":"saved"}}));
+    cycle.until(|s| s.menu("header").is_object());
+    cycle.control("open_settings");
+    cycle.control("settings_tab:channels");
+    let badge = "stratum_hub_status:channel";
+    let field = "channel_field:channel:address";
+    cycle.until(|s| s.settings(badge)["text"] == "Service Ready");
+    cycle.control("edit_hub_service:channel");
+    cycle.until(|s| s.settings(field).is_object());
+    f.send(cycle.ui, json!({"op":"test_focus_field","id":field}));
+    f.send(
+        cycle.ui,
+        json!({"op":"test_editor_marked","surface":"settings","value":"room"}),
+    );
+    let before = inspect(&f, cycle.ui);
+    assert_eq!(before["field_editors"][0]["id"], field);
+    assert_eq!(before["field_editors"][0]["marked"], true);
+    let dot = |s: &Value| s.settings(badge)["children"][0]["background"].clone();
+    let ready_dot = dot(&before);
+    let [r, g, b, a] = [0, 1, 2, 3].map(|i| ready_dot[i].as_f64().unwrap());
+    assert!(a > 0.5 && g > r + 0.1 && g > b + 0.1, "{ready_dot}");
+    let set_token = |token| {
+        f.action_ok(
+            json!({"op":"setup_save_hub","name":"work","edit":true,"original_name":"work",
+        "url":url,"authMode":"token","token":token}),
+        )
+    };
+    let start = cycle.frames.len();
+    set_token("wrong-token");
+    wait(|| {
+        ui_frames(&f).iter().skip(start).any(|frame| {
+            frame["settings"]["channels"] == json!([])
+                && frame["settings"]["hubs"].as_array().is_some_and(|hubs| {
+                    hubs.iter()
+                        .any(|hub| hub["name"] == "work" && hub["status"] == "auth_required")
+                })
+        })
+    });
+    let offline = cycle.until(|s| s.settings(badge)["text"] == "Service Offline");
+    assert!(dot(&offline)[3].as_f64().is_some_and(|alpha| alpha < 0.5));
+    let assert_same_composition = |snapshot: &Value| {
+        for key in [
+            "instance",
+            "id",
+            "marked",
+            "selection_location",
+            "selection_length",
+        ] {
+            assert_eq!(
+                snapshot["field_editors"][0][key], before["field_editors"][0][key],
+                "{key}"
+            );
+        }
+    };
+    assert_same_composition(&offline);
+    assert_eq!(offline["settings_rebuild_deferred"], true);
+    set_token("fixture-token");
+    let recovered = cycle.until(|s| s.settings(badge)["text"] == "Service Ready");
+    assert_eq!(dot(&recovered), ready_dot);
+    assert_same_composition(&recovered);
+}
+
+#[test]
 fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -1036,6 +1266,17 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     let link = "reuse_channel_binding:channel";
     assert_eq!(s.settings(toggle)["text"], "Use Outbound-Only");
     assert_eq!(s.settings(link)["text"], "Link @alice (from 'work')");
+    let mut live = state();
+    for index in [0, 1] {
+        live["hubs"][index]["status"] = json!("disconnected");
+        f.send(p, live.clone());
+        assert_eq!(inspect(&f, p).settings(link)["enabled"], false);
+        control(&f, p, link);
+        assert_eq!(f.frames_for(p, "channel_save").count(), 0);
+        live["hubs"][index]["status"] = json!("connected");
+        f.send(p, live.clone());
+        assert_eq!(inspect(&f, p).settings(link)["enabled"], true);
+    }
     control(&f, p, "manual_channel:channel");
     assert!(inspect(&f, p).settings(link).is_null());
     control(&f, p, "manual_channel:channel");
@@ -1216,10 +1457,9 @@ fn v41_new_test_receipts_override_health_until_the_next_changed_health_frame() {
     cfg["channels"][0]["warning"] = json!(false);
     cfg["channels"][0]["status"] = json!("ready");
     f.send(p, json!({"op":"settings","settings":cfg}));
-    assert_eq!(
-        inspect(&f, p).settings("settings_channel_detail:channel")["text"],
-        "Test accepted"
-    );
+    assert!(inspect(&f, p)
+        .settings("settings_channel_detail:channel")
+        .is_null());
     control(&f, p, "settings_tab:hubs");
     control(&f, p, "open_add_hub");
     control(&f, p, "settings_tab:channels");
@@ -1248,14 +1488,14 @@ fn v39_manifest_pairing_first_correlates_copy_and_preserves_feedback_on_refresh(
     control(&f, p, "manual_channel:channel");
     let s = inspect(&f, p);
     assert_eq!(s.settings("test_channel:channel")["enabled"], false);
+    assert_eq!(s.settings("save_channel:channel")["enabled"], false);
     f.send(
         p,
         json!({"op":"test_settings_input","id":"channel_field:channel:account","value":"42"}),
     );
-    assert_eq!(
-        inspect(&f, p).settings("test_channel:channel")["enabled"],
-        true
-    );
+    let complete = inspect(&f, p);
+    assert_eq!(complete.settings("test_channel:channel")["enabled"], true);
+    assert_eq!(complete.settings("save_channel:channel")["enabled"], true);
     f.send(
         p,
         json!({"op":"test_settings_input","id":"channel_field:channel:account","value":""}),
@@ -1288,6 +1528,21 @@ fn v39_manifest_pairing_first_correlates_copy_and_preserves_feedback_on_refresh(
         inspect(&f, p).settings("copy_pair_command:channel")["text"],
         "✓ Copied"
     );
+
+    cfg["settings_hub"] = json!("work");
+    cfg["channels"][0]["pairing_instruction"] = json!("Send the work command");
+    cfg["channels"][0]["pairing_command"] = json!("/start work-code");
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    control(&f, p, "channel_hub_selector:work");
+    assert_eq!(
+        inspect(&f, p).settings("copy_pair_command:channel")["text"],
+        "Copy Command"
+    );
+    control(&f, p, "copy_pair_command:channel");
+    assert_eq!(inspect(&f, p)["clipboard"], "/start work-code");
+    control(&f, p, "channel_hub_selector:personal");
+    control(&f, p, "copy_pair_command:channel");
+    assert_eq!(inspect(&f, p)["clipboard"], "/start cito-example");
 }
 #[test]
 fn inbox_attachments_pause_agents_and_unavailable_details_follow_live_state() {
@@ -1427,6 +1682,7 @@ fn v39_personal_edit_unpair_repair_and_cancel_reset_transient_ui() {
             inspect(&f, p).settings("copy_pair_command:channel")["text"],
             "✓ Copied"
         );
+        f.send(p, json!({"op":"settings","source_op":"channel_pair","hub":request["hub"],"channel_id":"channel","request_id":request["request_id"],"ok":true,"committed":true}));
         if round == 0 {
             control(&f, p, "cancel_pair_channel:channel");
             confirm_channel_action(&f, p, "channel_cancel_pair");
@@ -1468,7 +1724,12 @@ fn a_pending_pair_survives_a_refresh_and_a_committed_cancel_rejects_late_codes()
     cfg["channels"][0]["status"] = json!("ready");
     f.send(p, json!({"op":"settings","settings":cfg}));
     let code = json!({"op":"pair_code","hub":pair["hub"],"channel_id":"channel","request_id":pair["request_id"],"instruction":"Link your account","pairing_command":"/link example"});
+    control(&f, p, "channel_hub_selector:work");
+    f.send(p, json!({"op":"test_clipboard","text":"Work draft"}));
     f.send(p, code.clone());
+    assert_eq!(inspect(&f, p)["clipboard"], "Work draft");
+    control(&f, p, "channel_hub_selector:personal");
+    control(&f, p, "copy_pair_command:channel");
     assert_eq!(inspect(&f, p)["clipboard"], "/link example");
     control(&f, p, "cancel_pair_channel:channel");
     confirm_channel_action(&f, p, "channel_cancel_pair");
@@ -1544,11 +1805,7 @@ fn v39_live_channel_health_overrides_stored_test_success_and_recovers() {
             s.settings("settings_channel_status:channel")["text"],
             "Connected"
         );
-        // The last test receipt remains useful after health recovers, until the next mutation.
-        assert_eq!(
-            s.settings("settings_channel_detail:channel")["text"],
-            tested
-        );
+        assert!(s.settings("settings_channel_detail:channel").is_null());
     }
 }
 
@@ -1748,6 +2005,7 @@ fn a_channel_mutation_retires_test_feedback_that_survived_a_passive_refresh() {
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
     cfg["channels"][0]["status"] = json!("ready");
+    cfg["channels"][0]["fields"][1]["value"] = json!("saved-account");
     open_settings(&f, p, &cfg, "channels");
     control(&f, p, "edit_user_channel:channel");
     control(&f, p, "test_channel:channel");
@@ -1940,13 +2198,11 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     f.send(p, json!({"op":"settings","settings":cfg}));
     let s = inspect(&f, p);
     assert_eq!(s.settings("channel_field:channel:account"), Value::Null);
+    assert_eq!(s.settings("save_hub_service:channel")["enabled"], false);
+    let saves = f.frames_for(p, "save_hub_service").count();
     control(&f, p, "save_hub_service:channel");
     inspect(&f, p);
-    assert_eq!(
-        latest("save_hub_service")["values"],
-        json!({"secret":""}),
-        "An unconfigured gateway submits the empty field, never the discarded secret draft"
-    );
+    assert_eq!(f.frames_for(p, "save_hub_service").count(), saves);
     cfg["channels"][0]["fields"][0]["configured"] = json!(true);
     cfg["channels"][0]["hub_ready"] = json!(true);
     cfg["channels"][0]["status"] = json!("hub_ready");

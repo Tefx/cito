@@ -113,6 +113,141 @@ fn assert_same_active_editor(before: &Value, after: &Value, field: &str, scroll:
 }
 
 #[test]
+fn real_sign_in_stays_pending_across_menu_and_settings_until_correlated_receipt() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    fs::write(&f.config, json!({"default_hub":"work", "hubs":{"local":{"url":"local://"},
+        "work":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}}).to_string()).unwrap();
+    let browser = f.dir.join("browser");
+    script(
+        &browser,
+        r#"#!/usr/bin/env python3
+import pathlib, sys, time, urllib.parse as u, urllib.request as r
+home = pathlib.Path.home()
+with (home / 'browser-invocations').open('a') as log:
+    log.write('opened\n')
+deadline = time.monotonic() + 8
+while not (home / 'complete-sign-in').exists():
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.01)
+args = u.parse_qs(u.urlparse(sys.argv[1]).query)
+r.urlopen(args['redirect_uri'][0] + '?' + u.urlencode({'state': args['state'][0], 'code': args['nonce'][0]}), timeout=5).read()
+"#,
+    );
+    let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", browser.to_str().unwrap())]);
+    cycle.until(|s| s.menu("login:work")["text"] == "Sign In…");
+    cycle.control("login:work");
+    wait(|| f.home.join("browser-invocations").exists());
+    cycle.control("open_settings");
+    cycle.control("settings_tab:channels");
+    let pending = cycle.until(|s| s.settings("sign_in_inbox")["text"] == "Signing In…");
+    assert_eq!(pending.menu("login:work")["enabled"], false);
+    assert_eq!(pending.settings("sign_in_inbox")["enabled"], false);
+    cycle.control("sign_in_inbox");
+    fs::write(f.home.join("complete-sign-in"), "").unwrap();
+    let denied = cycle.until(|s| {
+        s["pending_controls"] == json!([])
+            && s.settings("sign_in_inbox")["text"] == "Sign In…"
+            && s.menu("hub_error:work")["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("Account lacks required OIDC role"))
+    });
+    assert_eq!(denied.menu("login:work")["enabled"], true);
+    assert_eq!(
+        fs::read_to_string(f.home.join("browser-invocations")).unwrap(),
+        "opened\n"
+    );
+}
+
+#[test]
+fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["hubs"][0]["auth_mode"] = json!("oidc");
+    cfg["hubs"][0]["can_login"] = json!(true);
+    cfg["hubs"][0]["human_state_status"] = json!("current");
+    cfg["channels"][0]["configured"] = json!(true);
+    cfg["channels"][0]["status"] = json!("ready");
+    cfg["channels"][0]["fields"][1]["value"] = json!("saved");
+    open(&f, p, &cfg, "channels");
+    control(&f, p, "edit_user_channel:channel");
+    let field = "channel_field:channel:account";
+    input(&f, p, field, "draft");
+    focus(&f, p, field);
+    let before = inspect(&f, p);
+    assert_eq!(
+        before.settings("settings_channel_status:channel")["text"],
+        "Connected"
+    );
+    assert_eq!(before.settings("save_channel:channel")["enabled"], true);
+
+    let mut live = state();
+    live["hubs"][0]["auth_mode"] = json!("token");
+    for (status, summary) in [
+        ("connecting", "Connecting…"),
+        ("disconnected", "Hub unavailable"),
+        ("auth_required", "Check the Hub access token"),
+    ] {
+        live["hubs"][0]["status"] = json!(status);
+        f.send(p, live.clone());
+        let unavailable = inspect(&f, p);
+        assert_eq!(
+            unavailable.settings("inbox_control_summary")["text"],
+            summary
+        );
+        assert_eq!(unavailable.settings("toggle_inbox")["enabled"], false);
+        assert!(unavailable.settings("sign_in_inbox").is_null());
+    }
+    live["hubs"][0]["auth_mode"] = json!("oidc");
+    live["hubs"][0]["can_login"] = json!(true);
+    f.send(p, live.clone());
+    let signed_out = inspect(&f, p);
+    assert_same_active_editor(&before, &signed_out, field, "settings_channels_tab");
+    assert_eq!(signed_out.settings("inbox_control_bar")["height"], 50);
+    assert_eq!(
+        signed_out.settings("inbox_control_summary")["text"],
+        "Sign-in required"
+    );
+    assert_eq!(
+        signed_out.settings("settings_channel_status:channel")["text"],
+        "Offline"
+    );
+    for id in [
+        "toggle_inbox",
+        "save_channel:channel",
+        "test_channel:channel",
+        "toggle_channel:channel",
+        "unpair_channel:channel",
+    ] {
+        assert_eq!(signed_out.settings(id)["enabled"], false, "{id}");
+    }
+    assert_eq!(signed_out.settings("sign_in_inbox")["text"], "Sign In…");
+    control(&f, p, "test_channel:channel");
+    assert!(f.frames_for(p, "channel_test").next().is_none());
+    control(&f, p, "sign_in_inbox");
+    let pending = inspect(&f, p);
+    assert_eq!(pending.settings("sign_in_inbox")["text"], "Signing In…");
+    assert_eq!(pending.settings("sign_in_inbox")["enabled"], false);
+    let login = latest(&f, p, "hub_action");
+    assert_eq!(login["hub"], "personal");
+    assert_eq!(login["action"], "login");
+
+    live["hubs"][0]["status"] = json!("connected");
+    live["source_op"] = json!("hub_action");
+    live["request_id"] = login["request_id"].clone();
+    live["ok"] = json!(true);
+    f.send(p, live);
+    let recovered = inspect(&f, p);
+    assert!(recovered.settings("sign_in_inbox").is_null());
+    assert_eq!(recovered.settings(field)["text"], "draft");
+    assert_eq!(recovered.settings("save_channel:channel")["enabled"], true);
+    assert_eq!(recovered.settings("test_channel:channel")["enabled"], true);
+}
+
+#[test]
 fn delayed_hub_save_failure_preserves_the_active_draft_editor() {
     let _lock = serial();
     for marked in [false, true] {
@@ -207,9 +342,12 @@ fn delayed_sibling_save_failures_keep_the_active_editor() {
             let mut cfg = settings();
             cfg["host_hub"]["enabled"] = json!(true);
             open(&f, p, &cfg, tab);
-            if tab == "hubs" {
-                input(&f, p, field, "5301");
-            }
+            input(
+                &f,
+                p,
+                field,
+                if tab == "hubs" { "5301" } else { "submitted" },
+            );
             control(&f, p, save);
             let request = latest(&f, p, op);
             focus(&f, p, field);
@@ -721,6 +859,7 @@ fn delayed_inventory_error_settles_origin_without_leaking_into_selected_hub() {
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");
     open(&f, p, &cfg, "channels");
+    input(&f, p, "channel_field:channel:account", "personal-account");
     control(&f, p, "save_channel:channel");
     let request = latest(&f, p, "channel_save");
     control(&f, p, "channel_hub_selector:work");

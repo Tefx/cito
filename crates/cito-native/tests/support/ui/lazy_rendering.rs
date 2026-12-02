@@ -291,6 +291,32 @@ fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
 }
 
 #[test]
+fn cold_settings_apps_wait_for_inspection_before_enabling_setup() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.send(p, state());
+    assert_eq!(render_state(&f, p)["settings_rebuilds"], 0);
+    f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
+    let cold = inspect(&f, p);
+    assert_eq!(
+        cold.settings("settings_app_status:fixture")["text"],
+        "Checking…"
+    );
+    assert_eq!(cold.settings("setup_app:fixture")["enabled"], false);
+    control(&f, p, "setup_app:fixture");
+    inspect(&f, p);
+    assert_eq!(f.frames_for(p, "setup_apply").count(), 0);
+
+    let mut cfg = settings();
+    cfg["apps"] = json!([{"id":"fixture","display_name":"Fixture","tier":"stable",
+        "configured":false,"status":"not_configured","detail":"Click Set Up to connect","paths":[]}]);
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    let inspected = inspect(&f, p);
+    assert_eq!(inspected.settings("setup_app:fixture")["text"], "Set Up");
+    assert_eq!(inspected.settings("setup_app:fixture")["enabled"], true);
+}
+
+#[test]
 fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
     let _lock = serial();
     let (f, p) = ui_fixture();

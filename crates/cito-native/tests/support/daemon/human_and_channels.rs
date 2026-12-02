@@ -124,23 +124,19 @@ fn title_bearing_cli_and_mcp_enrollment_preserves_siblings_on_remote_failure() {
                 .execute("UPDATE hub_kv SET value=CAST('invalid-json' AS BLOB)", &[])
                 .unwrap();
         }
+        let message = if fault == "cas" {
+            "Hub internal error"
+        } else {
+            "expected value at line 1 column 1"
+        };
         for route in ["mcp", "cli"] {
             if route == "mcp" {
                 let result = f.tool_result("cito_listen", json!({"hub":"work","about":"Attempted enrollment","title":"Uncommitted title"}), meta.clone());
                 assert_eq!(result["isError"], true, "{result}");
                 let payload: Value =
                     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-                assert!(
-                    payload["error"]["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains(if fault == "cas" {
-                            "registration unavailable"
-                        } else {
-                            "expected value"
-                        }),
-                    "{payload}"
-                );
+                assert_eq!(payload["error"]["code"], "INTERNAL_ERROR", "{payload}");
+                assert_eq!(payload["error"]["message"], message);
             } else {
                 let (ok, out, err) = f.command(
                     NATIVE,
@@ -160,14 +156,7 @@ fn title_bearing_cli_and_mcp_enrollment_preserves_siblings_on_remote_failure() {
                     "",
                 );
                 assert!(!ok, "{out} {err}");
-                assert!(
-                    err.contains(if fault == "cas" {
-                        "registration unavailable"
-                    } else {
-                        "expected value"
-                    }),
-                    "{err}"
-                );
+                assert!(err.contains(message), "{err}");
             }
             assert_eq!(titles(), before.0);
             assert_eq!(customs(), before.1);
@@ -524,6 +513,11 @@ fn lifecycle_channel_test_failures_emit_results_before_configured_refresh() {
                 }) else {
                     return false;
                 };
+                if op == "settings" {
+                    assert_eq!(refresh["ok"], false);
+                    assert_ne!(refresh["committed"], true);
+                    assert_eq!(refresh["error"], frames[index]["detail"]);
+                }
                 let channel = refresh["settings"]["channels"]
                     .as_array()
                     .unwrap()
@@ -536,6 +530,72 @@ fn lifecycle_channel_test_failures_emit_results_before_configured_refresh() {
             true
         });
     }
+}
+
+#[test]
+fn role_denied_login_selects_account_and_fences_a_changed_hub() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let (provider, issuer) = spawn_oidc_role_denied_provider(&f, true);
+    let mut config = json!({"hubs":{"local":{"url":"local://"},"work":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}});
+    fs::write(&f.config, config.to_string()).unwrap();
+    let opener = f.dir.join("browser");
+    script(
+        &opener,
+        r#"#!/usr/bin/env python3
+import pathlib, sys, urllib.parse as u, urllib.request as r
+record = pathlib.Path.home() / 'authorization-url'
+if record.exists():
+    record.with_suffix('.retry').write_text(sys.argv[1])
+else:
+    record.write_text(sys.argv[1])
+    p = u.parse_qs(u.urlparse(sys.argv[1]).query)
+    r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()
+"#,
+    );
+    f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
+    let login = json!({"op":"hub_action","action":"login","hub":"work"});
+    f.action_ok(login.clone());
+    wait(|| {
+        f.frames(provider).contains(&json!("denied"))
+            && f.snapshot()["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["name"] == "work" && h["capabilities"]["auth_valid"] == false)
+    });
+    let cache = f.state.join("oidc-token-work.json");
+    let before = fs::read(&cache).unwrap();
+    let port = f.port;
+    let pending = std::thread::spawn(move || http(port, "/control", Some(&login)));
+    let retry = f.home.join("authorization-url.retry");
+    wait(|| fs::metadata(&retry).is_ok_and(|m| m.len() > 0));
+    let url = url::Url::parse(&fs::read_to_string(retry).unwrap()).unwrap();
+    let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(pairs["prompt"], "select_account");
+    let mut callback = url::Url::parse(&pairs["redirect_uri"]).unwrap();
+    callback
+        .query_pairs_mut()
+        .append_pair("state", &pairs["state"])
+        .append_pair("code", &pairs["nonce"]);
+    ureq::get(callback.as_str())
+        .timeout(std::time::Duration::from_secs(2))
+        .call()
+        .unwrap();
+    wait(|| f.frames(provider).contains(&json!("exchanging")));
+    config["hubs"]["work"]["url"] = json!("http://127.0.0.1:1");
+    fs::write(&f.config, config.to_string()).unwrap();
+    ureq::get(&format!("{issuer}/release")).call().unwrap();
+    let (status, result) = pending.join().unwrap();
+    assert_eq!(status, 400, "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("Hub changed during login"),
+        "{result}"
+    );
+    assert_eq!(fs::read(cache).unwrap(), before);
 }
 
 #[test]
@@ -874,10 +934,9 @@ server.serve_forever()
         .into_json()
         .unwrap();
     assert_eq!(snapshot["settings"]["settings_hub"], "shared");
-    assert_eq!(
-        snapshot["settings"]["channels"][0]["configured"], true,
-        "Same-principal credential renewal retains the confirmed personal inventory"
-    );
+    // Switching from trusted-network to token auth creates a new authority,
+    // even when the displayed username is unchanged. Its list is still held.
+    assert_eq!(snapshot["settings"]["channels"], json!([]));
     // Replace the slot again while Alice's response is in flight. Bob must never
     // receive Alice's configured personal binding, including after its late reply.
     config["hubs"]["shared"]["user"] = json!("bob");
@@ -1581,7 +1640,40 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
     assert!(f
         .rows("SELECT * FROM local_listeners WHERE harness='fixture' AND status='ACTIVE'")
         .is_empty());
-    f.action_ok(json!({"op":"setup_apply","harness":"fixture"}));
+    let staging_path = f.state.join("runtime/staging.lock");
+    let staging = cito_native::support::FileLock::acquire(&staging_path).unwrap();
+    let port = f.port;
+    let (started, starting) = std::sync::mpsc::channel();
+    let (finished, completion) = std::sync::mpsc::channel();
+    let setup = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        let result = http(
+            port,
+            "/control",
+            Some(&json!({"op":"setup_apply","harness":"fixture"})),
+        );
+        finished.send(result).unwrap();
+    });
+    starting
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    let blocked = matches!(
+        completion.recv_timeout(std::time::Duration::from_millis(150)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+    let unrelated = ureq::post(&format!("http://127.0.0.1:{port}/control"))
+        .timeout(std::time::Duration::from_millis(750))
+        .send_json(json!({"op":"close_menu"}));
+    drop(staging);
+    setup.join().unwrap();
+    assert!(blocked, "setup_apply did not wait for the staging lock");
+    let (status, result) = completion.try_recv().unwrap();
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["committed"], true);
+    assert!(
+        unrelated.is_ok(),
+        "Staging blocked an unrelated control action: {unrelated:?}"
+    );
     f.action_ok(json!({"op":"listen_session","hub":"work","harness":"fixture","session_id":"session-1","about":"IPC receiver","scope":"workspace"}));
     let sent = f.action(json!({"op":"send_signal","hub":"work","to":id,"message":"Agent inbox"}));
     assert_eq!(sent.0, 200, "{}", sent.1);

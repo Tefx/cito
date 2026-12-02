@@ -17,7 +17,6 @@ pub(super) struct CachedChannelInventory {
     pub(super) completed_gen: u64,
     refreshed_at: Instant,
     event_revision: u64,
-    denied_token: Option<String>,
 }
 
 impl CachedChannelInventory {
@@ -28,7 +27,7 @@ impl CachedChannelInventory {
     }
 
     pub(super) fn refresh_due(&self, slot: &HubClient, selected: bool) -> bool {
-        self.authorized_for_retry(slot)
+        slot.auth_valid()
             && (self.completed_gen == 0
                 || if self.value["status"] == "error" {
                     self.refreshed_at.elapsed() >= Duration::from_secs(1)
@@ -36,12 +35,6 @@ impl CachedChannelInventory {
                     !self.current_for(slot)
                         || (selected && self.refreshed_at.elapsed() >= Duration::from_secs(1))
                 })
-    }
-
-    fn authorized_for_retry(&self, slot: &HubClient) -> bool {
-        self.denied_token.as_ref().is_none_or(|denied| {
-            *denied != crate::core::identity::hash(slot.bearer.as_deref().unwrap_or(""))
-        })
     }
 }
 
@@ -55,19 +48,16 @@ impl ChannelInventory {
                 completed_gen: 0,
                 refreshed_at: Instant::now(),
                 event_revision: 0,
-                denied_token: None,
             }),
         }
     }
     pub(super) fn refresh(&self, slot: &HubClient, observed_gen: u64) -> Result<(), String> {
         let _serial = self.serial.lock().map_err(|e| e.to_string())?;
         // A read queued behind an inventory request or mutation shares its result.
-        let cached = self.cached.lock().map_err(|e| e.to_string())?;
-        if !cached.authorized_for_retry(slot) {
-            return Err(string(&cached.value, "detail").into());
+        let current = self.cached.lock().map_err(|e| e.to_string())?.completed_gen;
+        if !slot.auth_valid() {
+            return Ok(());
         }
-        let current = cached.completed_gen;
-        drop(cached);
         if current == observed_gen {
             self.fetch_locked(slot)?;
         }
@@ -83,13 +73,13 @@ impl ChannelInventory {
         if slot.closed.load(Ordering::SeqCst) || shutdown_requested() {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
-        let mut result = run_channel_action(slot, plugins, action);
-        // The same owner spans schema lookup, mutation, and the post-mutation read.
-        // No pre-mutation inventory can satisfy or overwrite this acknowledgement.
-        if let (Err(error), Ok(value)) = (self.fetch_locked(slot), &mut result) {
-            super::mcp::add_warning(value, "maintenance_warning", &error);
+        let mut result = run_channel_action(slot, plugins, action)?;
+        // A Hub result (including a delivered test failure) can change inventory.
+        // Preflight and admission errors never reach this post-operation read.
+        if let Err(error) = self.fetch_locked(slot) {
+            super::mcp::add_warning(&mut result, "maintenance_warning", &error);
         }
-        result
+        Ok(result)
     }
     // Both callers hold serial; cached is never held across remote I/O.
     fn fetch_locked(&self, slot: &HubClient) -> Result<(), String> {
@@ -108,21 +98,6 @@ impl ChannelInventory {
             .checked_add(1)
             .ok_or("Channel inventory generation exhausted")?;
         let refresh_error = result.as_ref().err().cloned();
-        cached.denied_token = refresh_error
-            .as_deref()
-            .filter(|err| {
-                matches!(
-                    err.split_once(':').map(|(code, _)| code),
-                    Some(
-                        "UNAUTHORIZED"
-                            | "FORBIDDEN"
-                            | "AUTHORIZATION_VIOLATION"
-                            | "PERMISSIONS_VIOLATION"
-                            | "FORBIDDEN_TARGET_SCOPE"
-                    )
-                )
-            })
-            .map(|_| crate::core::identity::hash(slot.bearer.as_deref().unwrap_or("")));
         cached.value = match result {
             Ok(value) => value,
             Err(error) => {
@@ -415,7 +390,7 @@ pub(super) fn dispatch_channel_action(
         if kind == ChannelActionKind::Mutation {
             s.finish_channel_action(&slot.name, action, &result, true, false);
             settled = true;
-        } else {
+        } else if result.is_ok() {
             s.emit(
                 json!({"op":"settings","hub":slot.name,"settings":s.settings_for_hub(&slot.name)}),
             );
@@ -452,9 +427,11 @@ impl DaemonService {
     pub(super) fn channel_inventory(&mut self, slot: &HubClient) -> Arc<ChannelInventory> {
         let identity = remote_channels_identity(slot);
         let entry = self
-            .channel_inventories
+            .hubs
             .entry(slot.name.clone())
-            .or_insert_with(|| Arc::new(ChannelInventory::new(identity.clone())));
+            .or_default()
+            .channel_inventory
+            .get_or_insert_with(|| Arc::new(ChannelInventory::new(identity.clone())));
         if entry.identity != identity {
             *entry = Arc::new(ChannelInventory::new(identity));
         }
@@ -470,12 +447,13 @@ impl DaemonService {
         authority_changed: bool,
     ) {
         let id = channel_id(action).unwrap_or_default();
-        let rpc = channel_rpc(action).unwrap_or_default();
+        let op = string(action, "op");
         match result {
             _ if authority_changed => {}
-            Ok(result) if matches!(rpc, "human_channel_pair_start" | "human_channels_test") => {
+            Ok(result) if matches!(op, "channel_pair" | "channel_test") => {
                 let mut frame = result.clone();
-                frame["op"] = json!(if rpc == "human_channel_pair_start" {
+                frame["ok"] = json!(result["ok"] != false);
+                frame["op"] = json!(if op == "channel_pair" {
                     "pair_code"
                 } else {
                     "channel_test_result"
@@ -484,21 +462,31 @@ impl DaemonService {
                 frame["hub"] = json!(hub);
                 frame["source_op"] = action["op"].clone();
                 frame["request_id"] = action["request_id"].clone();
+                if op == "channel_test" && frame["ok"] == true {
+                    if let Some(warning) = result["maintenance_warning"].as_str() {
+                        let detail = result["detail"].as_str().unwrap_or("Test sent");
+                        let warning = crate::core::cli::companion_error(warning);
+                        frame["detail"] = json!(format!("{detail}; {warning}"));
+                    }
+                }
                 self.emit(frame);
             }
-            Err(error) if rpc == "human_channels_test" => {
+            Err(error) if op == "channel_test" => {
                 self.emit(json!({"op":"channel_test_result","channel_id":id,"hub":hub,"action":action["op"],"source_op":action["op"],"request_id":action["request_id"],"ok":false,"error":error}));
             }
             _ => {}
         }
-        let mut settlement = json!({"op":"settings","hub":hub,"channel_id":id,"action":action["op"],"ok":result.is_ok(),"source_op":action["op"],"request_id":action["request_id"],"authority_changed":authority_changed});
+        let ok = result.as_ref().is_ok_and(|value| value["ok"] != false);
+        let mut settlement = json!({"op":"settings","hub":hub,"channel_id":id,"action":action["op"],"ok":ok,"source_op":action["op"],"request_id":action["request_id"],"authority_changed":authority_changed});
         if !authority_changed {
-            if let Err(error) = result {
-                settlement["error"] = json!(error);
+            match result {
+                Err(error) => settlement["error"] = json!(error),
+                Ok(value) if !ok => settlement["error"] = value["error"].clone(),
+                _ => {}
             }
         }
         if let Ok(value) = result {
-            settlement["committed"] = json!(value["ok"] != false);
+            settlement["committed"] = json!(ok);
             if let Some(warning) = value.get("maintenance_warning") {
                 settlement["maintenance_warning"] = warning.clone();
             }

@@ -4,8 +4,8 @@ use super::{
         host_hub_server_config, parse_hub_invite, prepare_host_hub_server, validate_hub_endpoints,
     },
     mcp::{run_captured, validate_tool_input, Detaches, ToolCall},
-    request_shutdown, shutdown_requested, wake_daemon, ConfigSnapshot, DaemonService, HubWorker,
-    SHUTDOWN_REQUESTED,
+    request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
+    DaemonService, HubWorker, SHUTDOWN_REQUESTED,
 };
 use crate::core::{
     config::{
@@ -13,6 +13,7 @@ use crate::core::{
         ordered_hub_names, repair_default_hub, valid_advertised_name,
     },
     database::Connection,
+    http_boundary::{coded_error, ErrorCode},
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
 use crate::plugins::{apply_hub_url_override, now_ms, validate_nats_url};
@@ -38,29 +39,52 @@ const HUB_TABLES: &[&str] = &[
     "wake_retries",
 ];
 
-#[derive(Default)]
+#[cfg_attr(test, derive(Default))]
 pub(super) struct InteractiveLogin {
     pub(super) cancelled: crate::core::login::Cancellation,
-    serial: Mutex<()>,
-}
-
-fn login_cache_snapshot(path: &std::path::Path) -> Option<(Value, Value)> {
-    let file = fs::File::open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    let cache = serde_json::from_reader(file).ok()?;
-    // Atomic cache publication replaces the inode even when an issuer returns
-    // the same bearer bytes. Bind queued login intent to that publication.
-    let generation = json!([
-        metadata.dev(),
-        metadata.ino(),
-        metadata.mtime(),
-        metadata.mtime_nsec()
-    ]);
-    Some((cache, generation))
+    profile: Value,
+    published: Mutex<bool>,
 }
 
 mod transport;
 pub(super) use transport::{handle_http, respond};
+
+fn action_error_code(error: &str) -> Option<ErrorCode> {
+    // Action APIs still carry legacy diagnostics. Decode once at classification sites.
+    ErrorCode::from_wire(error).or_else(|| {
+        let (code, detail) = coded_error(error);
+        if detail == error {
+            None
+        } else {
+            ErrorCode::from_wire(code)
+        }
+    })
+}
+
+pub(super) struct LoginRequest {
+    received_at: Instant,
+    profile: Value,
+}
+
+impl LoginRequest {
+    pub(super) fn capture(path: &Path, hub: &str) -> Result<Self, String> {
+        Ok(Self {
+            received_at: Instant::now(),
+            profile: login_profile(path, hub)?,
+        })
+    }
+}
+
+fn login_profile(path: &Path, hub: &str) -> Result<Value, String> {
+    let (default, mut hubs, _) = ConfigSnapshot::read(path)?.normalized()?;
+    let default = std::env::var("CITO_HUB")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or(default);
+    let mut profile = hubs.remove(hub).ok_or("NOT_FOUND: Unknown hub")?;
+    apply_hub_url_override(hub, &default, &mut profile)?;
+    Ok(profile)
+}
 
 fn edited_hub(action: &Value) -> Option<String> {
     if action["edit"] != true {
@@ -250,6 +274,16 @@ pub(super) fn dispatch_action(
         }
         return Ok(json!({"ok":true}));
     }
+    if interactive_login(action) {
+        let path = service
+            .lock()
+            .map_err(|_| "Daemon lock poisoned")?
+            .config
+            .config_path
+            .clone();
+        let profile = action_hub(action).and_then(|hub| LoginRequest::capture(&path, hub));
+        return dispatch_login(service, action, ui_generation, profile);
+    }
     let serial = if refreshes_setup(action) {
         Some(
             service
@@ -265,8 +299,27 @@ pub(super) fn dispatch_action(
         .as_ref()
         .map(|lock| lock.lock().map_err(|_| "Setup lock poisoned"))
         .transpose()?;
-    let mut result = dispatch_action_inner(service, action, ui_generation);
+    let result = dispatch_action_inner(service, action, ui_generation);
     drop(_setup);
+    settle_action(service, action, ui_generation, result)
+}
+
+pub(super) fn dispatch_login(
+    service: &Arc<Mutex<DaemonService>>,
+    action: &Value,
+    ui_generation: Option<u64>,
+    request: Result<LoginRequest, String>,
+) -> Result<Value, String> {
+    let result = request.and_then(|request| run_login(service, action, ui_generation, request));
+    settle_action(service, action, ui_generation, result)
+}
+
+fn settle_action(
+    service: &Arc<Mutex<DaemonService>>,
+    action: &Value,
+    ui_generation: Option<u64>,
+    mut result: Result<Value, String>,
+) -> Result<Value, String> {
     let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
     if refreshes_setup(action) {
         let (guard, inspection) = settle_setup(service, s, ui_generation)?;
@@ -292,12 +345,46 @@ pub(super) fn dispatch_action(
         s.record_hub_result(action, &result, None);
     }
     if let Err(error) = &result {
-        if channel_action_kind(action) != Some(super::channels::ChannelActionKind::Mutation)
-            && !matches!(string(action, "op"), "set_host_hub" | "send_signal")
-        {
-            s.emit(
-            json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}),
-        );
+        let op = string(action, "op");
+        let has_receipt = match op {
+            "open_settings" => s.active_settings_hub.as_deref().is_some_and(|hub| {
+                if action["hub"].as_str().unwrap_or(&s.config.default_hub) != hub {
+                    return false;
+                }
+                let settings = s.settings_for_hub(hub);
+                if settings["channel_inventory_error"] != error.as_str() {
+                    return false;
+                }
+                // Carry both projections in one frame. The companion knows the
+                // active tab and can fall back to a banner from this receipt.
+                s.emit(
+                    json!({"op":"settings","ok":false,"settings":settings,"hub":hub,
+                    "source_op":op,"request_id":action["request_id"],"error":error}),
+                );
+                true
+            }),
+            "set_host_hub" => true,
+            "setup_save_hub" => {
+                // The companion correlates the receipt to the current form, or
+                // presents it as a standalone error if no form owns the request.
+                if s.active_settings_hub.is_some() {
+                    s.emit_settings_receipt(action, &result, None);
+                    true
+                } else {
+                    false
+                }
+            }
+            "send_signal" => s.composer_owns_action(action),
+            _ => channel_action_kind(action) == Some(super::channels::ChannelActionKind::Mutation),
+        };
+        if !has_receipt {
+            let mut frame = json!({"op":"error","error":error,"request_id":action["request_id"],"hub":action["hub"]});
+            // A standalone error must not be discarded as a stale form or
+            // composer result by the companion's request-correlation guards.
+            if !matches!(op, "send_signal" | "setup_save_hub") {
+                frame["source_op"] = action["op"].clone();
+            }
+            s.emit(frame);
         }
     }
     if refreshes_setup(action) && result.is_ok() {
@@ -373,18 +460,23 @@ fn dispatch_action_inner(
         let id = action["harness"]
             .as_str()
             .ok_or("INVALID_INPUT: harness required")?;
-        let (descriptor, retired, inspections) = {
-            let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
-            s.validate_ui_generation(ui_generation)?;
-            if s.closing || shutdown_requested() {
-                return Err("Shutting down".into());
-            }
-            let p = s
+        let (state_dir, plugin) = {
+            let s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+            s.check_action(ui_generation)?;
+            let plugin = s
                 .plugins
                 .find_by_id(id)
+                .cloned()
                 .ok_or("UNSUPPORTED_HARNESS: Unknown harness")?;
-            ensure_single_plugin_staged(&s.config.state_dir, p)?;
-            let plugins = crate::plugins::load_plugins(&s.config.state_dir);
+            (s.config.state_dir.clone(), plugin)
+        };
+        // setup_serial spans staging and applying, but health and unrelated actions
+        // must not wait for the filesystem or the cross-process staging lock.
+        ensure_single_plugin_staged(&state_dir, &plugin)?;
+        let plugins = crate::plugins::load_plugins(&state_dir);
+        let (descriptor, retired, inspections) = {
+            let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+            s.check_action(ui_generation)?;
             let changed: std::collections::HashSet<_> = plugins
                 .agent_plugins()
                 .into_iter()
@@ -450,15 +542,44 @@ fn dispatch_action_inner(
     if let Some(kind) = channel_action_kind(action) {
         return dispatch_channel_action(service, action, kind, ui_generation);
     }
-    if !interactive_login(action) {
-        return execute_action(service, action, ui_generation);
-    }
-    let (hub, config, state_dir, attempt, snapshot) = {
+    execute_action(service, action, ui_generation)
+}
+
+fn run_login(
+    service: &Arc<Mutex<DaemonService>>,
+    action: &Value,
+    ui_generation: Option<u64>,
+    LoginRequest {
+        received_at,
+        profile: config,
+    }: LoginRequest,
+) -> Result<Value, String> {
+    let (hub, config_path, state_dir, attempt, force_account_select, recovery) = {
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         s.check_action(ui_generation)?;
         let hub = action_hub(action)?.to_owned();
-        s.reload_slots()?;
+        let config_path = s.config.config_path.clone();
+        // Even if the profile has since been restored, a committed cancellation
+        // applies to requests already queued at ingress, not just active workers.
+        if s.hub_control(&hub)
+            .and_then(|c| c.login_cancelled_at)
+            .is_some_and(|at| received_at <= at)
+        {
+            return Err("STALE_GENERATION: Hub changed during login".into());
+        }
+        if config["authMode"] != "oidc" {
+            return Err("INVALID_INPUT: Hub does not use OIDC sign-in".into());
+        }
+        // RPC and SSE gate a rejected OIDC bearer through the same state.
+        // Do not silently refresh that account on an explicit interactive login.
+        let force_account_select = action["action"] == "switch_account"
+            || s.slot(&hub).is_ok_and(|slot| {
+                same_profile_authority(&config, &slot.config) && slot.rejection().is_some()
+            });
         s.mutate_config(|v| {
+            if config != login_profile(&config_path, &hub)? {
+                return Err("STALE_GENERATION: Hub changed during login".into());
+            }
             if !v["hubs"].is_object() || !v["hubs"][&hub].is_object() {
                 return Err("INVALID_INPUT: Unknown hub".into());
             }
@@ -470,65 +591,111 @@ fn dispatch_action_inner(
             )
         })?;
         s.reload_slots()?;
-        let config = s.slot(&hub)?.config.clone();
-        let snapshot =
-            login_cache_snapshot(&s.config.state_dir.join(format!("oidc-token-{hub}.json")));
-        let attempt = s
-            .hub_controls
-            .entry(hub.clone())
-            .or_default()
+        if !same_profile_authority(&config, &s.slot(&hub)?.config) {
+            return Err("STALE_GENERATION: Hub changed during login".into());
+        }
+        let control = s.hub_control_mut(&hub);
+        let recovery = control.recovery.take();
+        if let Some(recovery) = &recovery {
+            recovery.cancelled.store(true, Ordering::SeqCst);
+        }
+        if let Some(retired) = control
             .login
-            .get_or_insert_with(Default::default)
+            .as_ref()
+            .filter(|attempt| !same_profile_authority(&attempt.profile, &config))
+        {
+            retired.cancelled.store(true, Ordering::SeqCst);
+            control.login = None;
+        }
+        let attempt = control
+            .login
+            .get_or_insert_with(|| {
+                Arc::new(InteractiveLogin {
+                    profile: config,
+                    cancelled: Default::default(),
+                    published: Mutex::new(false),
+                })
+            })
             .clone();
-        (hub, config, s.config.state_dir.clone(), attempt, snapshot)
+        (
+            hub,
+            config_path,
+            s.config.state_dir.clone(),
+            attempt,
+            force_account_select,
+            recovery,
+        )
+    };
+    let config = &attempt.profile;
+    let authority_current = || {
+        login_profile(&config_path, &hub)
+            .is_ok_and(|current| hub_enabled(&current) && same_profile_authority(config, &current))
     };
     // Browser callbacks and cache-lock waits never hold the daemon's global mutex.
-    // Same-hub UI logins share publication, even when the provider returns
-    // identical bearer bytes. Neither this queue nor the browser holds service.
-    let _serial = attempt.serial.lock().map_err(|_| "Login lock poisoned")?;
-    let result = {
-        let current = login_cache_snapshot(&state_dir.join(format!("oidc-token-{hub}.json")));
-        let changed = snapshot.as_ref().map(|(_, generation)| generation)
-            != current.as_ref().map(|(_, generation)| generation);
-        let rejected = if changed {
-            None
-        } else {
-            snapshot
-                .as_ref()
-                .and_then(|(cache, _)| cache["token_sha256"].as_str())
-        };
+    // Only a completed interactive attempt can discharge a queued account
+    // switch; unrelated background cache writes cannot satisfy that intent.
+    let mut published = attempt
+        .published
+        .lock()
+        .map_err(|_| "Login lock poisoned")?;
+    let result = (|| {
+        if let Some(recovery) = recovery {
+            let _ = recovery.worker.join();
+        }
+        let cache: Option<Value> = (!*published)
+            .then(|| fs::File::open(state_dir.join(format!("oidc-token-{hub}.json"))).ok())
+            .flatten()
+            .and_then(|file| serde_json::from_reader(file).ok());
+        let rejected = cache
+            .as_ref()
+            .and_then(|cache| cache["token_sha256"].as_str());
         crate::core::login::recover_cancellable(
             &state_dir,
             &hub,
-            &config,
+            config,
             rejected,
             true,
-            action["action"] == "switch_account",
+            !*published && force_account_select,
             (
-                &|| shutdown_requested() || attempt.cancelled.load(Ordering::SeqCst),
+                // The recovery writer calls this again in its checked atomic
+                // write, immediately before publishing the credential cache.
+                &|| {
+                    shutdown_requested()
+                        || attempt.cancelled.load(Ordering::SeqCst)
+                        || !authority_current()
+                },
                 Some(attempt.cancelled.fd()?),
             ),
         )
-    };
+    })();
     // Release per-Hub publication before re-entering the service mutex. Purge
     // may hold service while cancelling and waiting for this publication lock.
-    drop(_serial);
+    *published |= result.is_ok();
+    drop(published);
     let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
-    let current = s.hub_controls.get_mut(&hub).is_some_and(|control| {
-        let current = control
-            .login
-            .as_ref()
-            .is_some_and(|login| Arc::ptr_eq(login, &attempt));
-        if current && Arc::strong_count(&attempt) == 2 {
-            control.login = None;
-        }
-        current
-    });
+    let current = s
+        .hubs
+        .get_mut(&hub)
+        .and_then(|h| h.control.as_mut())
+        .is_some_and(|control| {
+            let current = control
+                .login
+                .as_ref()
+                .is_some_and(|login| Arc::ptr_eq(login, &attempt));
+            if current && Arc::strong_count(&attempt) == 2 {
+                control.login = None;
+            }
+            current
+        });
     if !current || attempt.cancelled.load(Ordering::SeqCst) || s.closing || shutdown_requested() {
         return Err("OIDC_LOGIN_TIMEOUT: OIDC login cancelled".into());
     }
     s.reload_slots()?;
-    if !s.slots.get(&hub).is_some_and(|slot| slot.config == config) {
+    if !s
+        .slots
+        .get(&hub)
+        .is_some_and(|slot| same_profile_authority(config, &slot.config))
+    {
         return Err("OIDC_LOGIN_TIMEOUT: Hub changed during login".into());
     }
     let (token, identity) = result?;
@@ -643,6 +810,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let result = Err(error);
         if send {
             s.emit_composer_result(action, &result);
+        } else if op == "set_host_hub" && s.validate_ui_generation(ui).is_ok() {
+            s.emit_settings_receipt(action, &result, None);
         }
         return result;
     }
@@ -853,6 +1022,20 @@ pub(super) fn hub_control(
         Ok(committed_projection(result, projection))
     };
     if action["op"] == "human_inbox_update" {
+        if let Some(expected) = action.get("principal_id") {
+            if !expected.as_str().is_some_and(|id| {
+                !id.is_empty()
+                    && crate::core::auth::principal_ids_equal(
+                        id,
+                        string(&slot.identity, "principal_id"),
+                    )
+            }) {
+                return Err(
+                    "STALE_GENERATION: The selected Hub account changed. Refresh before retrying."
+                        .into(),
+                );
+            }
+        }
         if action.get("scope").is_some_and(|v| {
             !v.is_null()
                 && !v
@@ -912,7 +1095,12 @@ pub(super) fn hub_control(
                 let _ = slot.directory();
                 break;
             }
-            Err(error) if attempt == 2 || !error.starts_with("10071:") => return Err(error),
+            Err(error)
+                if attempt == 2
+                    || action_error_code(&error) != Some(ErrorCode::KvRevisionConflict) =>
+            {
+                return Err(error)
+            }
             Err(_) => {}
         }
     }
@@ -973,9 +1161,11 @@ impl DaemonService {
                 self.events.push(worker);
             }
         }
-        self.last_hub_errors.remove(hub);
-        self.channel_inventories.remove(hub);
-        self.observations.retain(|(name, _), _| name != hub);
+        if let Some(runtime) = self.hubs.get_mut(hub) {
+            runtime.last_error = None;
+            runtime.channel_inventory = None;
+            runtime.observations.clear();
+        }
         if let Ok(mut retries) = self.ack_backoff.lock() {
             retries.retain(|key, _| {
                 serde_json::from_str::<Value>(key).is_ok_and(|value| value[0] != hub)
@@ -1008,7 +1198,7 @@ impl DaemonService {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.to_string()),
         };
-        self.hub_controls.remove(hub);
+        self.hubs.remove(hub);
         token_cleanup
     }
 
@@ -1401,11 +1591,12 @@ impl DaemonService {
                 })?;
                 return Err(error);
             }
-            if let Some(previous) = self.hub_controls.remove(&original) {
-                self.hub_controls
-                    .entry(name.clone())
-                    .or_default()
-                    .discovery_stop = previous.discovery_stop;
+            if let Some(previous) = self
+                .hubs
+                .get_mut(&original)
+                .and_then(|hub| hub.control.take())
+            {
+                self.hub_control_mut(name).discovery_stop = previous.discovery_stop;
             }
             if self.activity_hub == original {
                 self.activity_hub.clone_from(name);
@@ -1517,10 +1708,14 @@ impl DaemonService {
         {
             s.emit_settings_receipt(action, &result, resolved_hub);
         }
-        if action["op"] != "paste_hub_invite" && !refreshes_setup(action) {
+        if action["op"] != "paste_hub_invite"
+            && (action["op"] != "send_signal" || !s.composer_owns_action(action))
+            && !refreshes_setup(action)
+        {
             if let Some(warning) = result
                 .as_ref()
                 .ok()
+                .filter(|value| value["ok"] != false)
                 .and_then(|value| {
                     value
                         .get("warning")
@@ -1564,11 +1759,15 @@ impl DaemonService {
         self.emit(frame);
     }
 
+    fn composer_owns_action(&self, action: &Value) -> bool {
+        self.directory_open && action["request_id"].is_string()
+    }
+
     fn emit_composer_result(&self, action: &Value, result: &Result<Value, String>) {
         self.emit(match result {
             Ok(value) => {
-                let mut frame = json!({"op":"composer_result","ok":true,"error":null,"request_id":action["request_id"]});
-                if let Some(warning) = value["maintenance_warning"].as_str().filter(|s| !s.is_empty()) {
+                let mut frame = json!({"op":"composer_result","ok":value["ok"] != false,"error":value["error"],"request_id":action["request_id"]});
+                if let Some(warning) = value["maintenance_warning"].as_str().or_else(|| value["warning"].as_str()).filter(|s| !s.is_empty()) {
                     frame["warning"] = json!(warning);
                 }
                 frame
@@ -1614,19 +1813,20 @@ impl DaemonService {
             for hub in hubs {
                 match result {
                     Ok(_) => {
-                        self.last_hub_errors.remove(&hub);
+                        self.clear_hub_error(&hub);
                     }
                     Err(error) => {
-                        let transient = [
-                            "HUB_UNAVAILABLE:",
-                            "UNAVAILABLE:",
-                            "INTERNAL_ERROR:",
-                            "AUTH_UNAVAILABLE:",
-                            "UNAUTHORIZED:",
-                        ]
-                        .iter()
-                        .any(|prefix| error.starts_with(prefix));
-                        self.last_hub_errors.insert(hub, (error.clone(), transient));
+                        let transient = matches!(
+                            action_error_code(error),
+                            Some(
+                                ErrorCode::HubUnavailable
+                                    | ErrorCode::Unavailable
+                                    | ErrorCode::InternalError
+                                    | ErrorCode::AuthUnavailable
+                                    | ErrorCode::Unauthorized
+                            )
+                        );
+                        self.set_hub_error(&hub, error.clone(), transient);
                     }
                 }
             }
@@ -1699,39 +1899,40 @@ impl DaemonService {
         let mut result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
         let shown =
             super::projection::project_directory_peers(hub, result["listeners"].as_array_mut());
-        let warnings: Vec<_> = result["warnings"]
+        let (warnings, companion_warnings): (Vec<_>, Vec<_>) = result["warnings"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|w| format!("{}: {}", string(w, "hub"), string(w, "message")))
-            .collect();
+            .map(|warning| {
+                let name = string(warning, "hub");
+                let message = string(warning, "message");
+                let mode = self
+                    .slots
+                    .get(name)
+                    .and_then(|s| crate::core::hub::configured_auth_mode(&s.config));
+                let diagnostic = super::companion_projection::diagnostic(message, mode);
+                (
+                    format!("{name}: {message}"),
+                    format!("{name}: {diagnostic}"),
+                )
+            })
+            .unzip();
         let mut frame = json!({"op":"directory","hub":hub,"request_id":action["request_id"],"query":string(action,"query"),"scope":action["scope"].as_str().unwrap_or("all"),"harness":action["harness"].as_str().unwrap_or("all"),"matched_count":result["matched_count"],"online_count":result["online_count"],"shown_count":shown,"peers":result["listeners"],"warnings":warnings});
         if let Some(mode @ ("all" | "human" | "plugin")) = action["harness_mode"].as_str() {
             frame["harness_mode"] = json!(mode);
         }
         self.project_activity(&mut frame, &self.address_book())?;
         let mut projection = frame.clone();
-        projection["warnings"] = json!(result["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|warning| {
-                format!(
-                    "{}: {}",
-                    string(warning, "hub"),
-                    crate::core::cli::companion_error(string(warning, "message"))
-                )
-            })
-            .collect::<Vec<_>>());
+        projection["warnings"] = json!(companion_warnings);
         self.emit(projection);
         Ok(frame)
     }
 
     fn stop_hub_recovery(&mut self, hub: &str) {
         if let Some(pending) = self
-            .hub_controls
+            .hubs
             .get_mut(hub)
-            .and_then(|c| c.recovery.take())
+            .and_then(|h| h.control.as_mut()?.recovery.take())
         {
             pending.cancelled.store(true, Ordering::SeqCst);
             self.retired_auth.push(pending);
@@ -1743,10 +1944,12 @@ impl DaemonService {
     }
 
     fn cancel_hub_interaction(&mut self, hub: &str) {
-        if let Some(attempt) = self.hub_controls.get_mut(hub).and_then(|c| c.login.take()) {
+        let control = self.hub_control_mut(hub);
+        control.login_cancelled_at = Some(Instant::now());
+        if let Some(attempt) = control.login.take() {
             attempt.cancelled.store(true, Ordering::SeqCst);
-            // The lock guards no data; wait for any in-flight publication to finish.
-            drop(attempt.serial.lock().unwrap_or_else(|e| e.into_inner()));
+            // Drain the attempt before moving or deleting its credential cache.
+            drop(attempt.published.lock().unwrap_or_else(|e| e.into_inner()));
         }
     }
 
@@ -1898,8 +2101,9 @@ impl DaemonService {
         match op {
             "get_snapshot" => {
                 self.refresh_available()?;
-                self.observations
-                    .retain(|(_, kind), _| *kind != HubWorker::Directory);
+                for hub in self.hubs.values_mut() {
+                    hub.observations.remove(&HubWorker::Directory);
+                }
                 wake_daemon();
                 return self.snapshot().map(ToolCall::Ready);
             }
@@ -1917,6 +2121,16 @@ impl DaemonService {
                 });
             }
             "set_scope" | "human_inbox_update" => {
+                // The companion edits a previously mounted account. Direct CLI
+                // calls without a projection continue to target the current account.
+                if op == "human_inbox_update"
+                    && ui_generation.is_some()
+                    && !action["principal_id"].is_string()
+                {
+                    return Err(
+                        "INVALID_INPUT: Inbox updates require the selected Hub account".into(),
+                    );
+                }
                 if op == "set_scope"
                     && !action["scope"]
                         .as_str()
@@ -2096,6 +2310,20 @@ impl DaemonService {
                     .cloned()
                 {
                     invite["redirect_port"] = port;
+                }
+                if action["parse_only"] == true {
+                    let raw_config = self.raw_config().ok();
+                    let editing = action["original_name"].as_str().filter(|s| !s.is_empty());
+                    let preview_url = crate::plugins::validate_nats_url(string(&invite, "url"))
+                        .map(Value::String)
+                        .unwrap_or_else(|_| invite["url"].clone());
+                    let resolved = available_hub_name(
+                        None,
+                        raw_config.as_ref().and_then(|raw| raw["hubs"].as_object()),
+                        &preview_url,
+                        editing,
+                    );
+                    invite["resolved_name"] = json!(resolved);
                 }
                 self.emit(json!({"op":"hub_invite","source_op":"paste_hub_invite","request_id":action["request_id"],"config":invite}));
                 return Ok(ToolCall::Ready(json!({"ok":true})));
@@ -2286,7 +2514,12 @@ impl DaemonService {
         if matches!(string(action, "op"), "set_auto_listen" | "set_listen_mode") {
             return Ok(vec![self.config.default_hub.clone()]);
         }
-        let mut hubs: std::collections::HashSet<_> = self.hub_controls.keys().cloned().collect();
+        let mut hubs: std::collections::HashSet<_> = self
+            .hubs
+            .iter()
+            .filter(|(_, hub)| hub.control.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
         hubs.extend(self.slots.keys().cloned());
         hubs.extend(
             self.state
@@ -2486,17 +2719,17 @@ impl DaemonService {
                 if !matches!(mode, "auto" | "manual") {
                     return Err("INVALID_INPUT: listen_mode must be auto or manual".into());
                 }
-                let slot = self.slot(&hub)?;
-                if mode == "auto" && slot.config["autoListen"] != true {
-                    return Err(
-                        "INVALID_INPUT: Enable Auto-Listen before unpinning a session".into(),
-                    );
-                }
+                let retire_unpinned =
+                    mode == "auto" && self.slot(&hub)?.config["autoListen"] != true;
                 let row = self
                     .state
                     .listener(&hub, string(action, "listener_id"))?
                     .filter(|r| r["harness"] != "human" && r["status"] == "ACTIVE")
                     .ok_or("LISTENER_NOT_FOUND: Session is not active")?;
+                if retire_unpinned {
+                    detaches.retire(self, &hub, string(&row, "listener_id"), "auto_disabled")?;
+                    return Ok(detaches.settle(json!({"ok":true,"committed":true}), false));
+                }
                 let activity = self
                     .session_activity
                     .as_ref()
@@ -2567,15 +2800,20 @@ impl DaemonService {
                 before.reset_hubs_locked(&self.config.config_path, &target)
             })?;
             let logins = self
-                .hub_controls
+                .hubs
                 .values_mut()
-                .filter_map(|control| control.login.take())
+                .filter_map(|hub| hub.control.as_mut()?.login.take())
                 .collect::<Vec<_>>();
             for attempt in &logins {
                 attempt.cancelled.store(true, Ordering::SeqCst);
             }
             for attempt in &logins {
-                drop(attempt.serial.lock().map_err(|_| "Login lock poisoned")?);
+                drop(
+                    attempt
+                        .published
+                        .lock()
+                        .map_err(|_| "Login lock poisoned")?,
+                );
             }
             for slot in self.slots.values() {
                 slot.close_and_drain()?;
@@ -2599,7 +2837,10 @@ impl DaemonService {
 
     fn finish_purge(&mut self) -> Result<(), String> {
         self.slots.clear();
-        self.channel_inventories.clear();
+        for hub in self.hubs.values_mut() {
+            hub.channel_inventory = None;
+            hub.observations.clear();
+        }
         self.active_settings_hub = None;
         self.install_host_server(None);
         self.cancel_logins();
