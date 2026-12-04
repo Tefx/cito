@@ -128,7 +128,7 @@ extension Companion: NSMenuDelegate {
         dismiss.identifier = NSUserInterfaceItemIdentifier("dismiss_menu_error")
         dismiss.style = .subtleHeader
         dismiss.toolTip = "Dismiss notice"; dismiss.setAccessibilityLabel("Dismiss notice")
-        dismiss.pressed = { [weak self] in self?.menuBannerError = nil; self?.rebuild() }
+        dismiss.pressed = { [weak self] in self?.menuBannerError = nil; self?.rebuild(preservingEditor: true) }
         row.addSubview(dismiss)
         let item = NSMenuItem(); item.view = row
         cardMenu.insertItem(item, at: min(1, cardMenu.numberOfItems))
@@ -781,11 +781,22 @@ extension Companion: NSMenuDelegate {
             card.addSubview(path)
 
             if renamingSessionKey == id {
-                let field = existingRenameField ?? NSTextField(string: renameDraft ?? listener.title ?? title)
-                field.frame = NSRect(x: titleX, y: stripHeight + 20, width: textWidth, height: 16)
-                field.identifier = NSUserInterfaceItemIdentifier("rename_field:\(id)")
-                field.setAccessibilityLabel("Conversation title")
-                field.delegate = self; field.font = .systemFont(ofSize: 12.5)
+                let field: NSTextField
+                if let existingRenameField {
+                    field = existingRenameField
+                } else {
+                    field = NSTextField(string: renameDraft ?? listener.title ?? title)
+                    // The title slot fits a full line, but not AppKit's bezel insets.
+                    field.isBezeled = false
+                    field.isBordered = false
+                    field.drawsBackground = true
+                    field.cell?.usesSingleLineMode = true
+                    field.identifier = NSUserInterfaceItemIdentifier("rename_field:\(id)")
+                    field.setAccessibilityLabel("Conversation title")
+                    field.delegate = self
+                    field.font = .systemFont(ofSize: 12.5)
+                }
+                field.frame = NSRect(x: titleX, y: path.frame.maxY, width: textWidth, height: 16)
                 if field.superview !== card {
                     if let draft = renameDraft, field.stringValue != draft { field.stringValue = draft }
                     card.addSubview(field)

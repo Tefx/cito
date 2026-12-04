@@ -17,6 +17,13 @@ enum SettingsTab: String, CaseIterable {
 }
 
 final class SettingsCheckbox: NSButton {
+    convenience init(title: String, target: AnyObject?, action: Selector) {
+        self.init(checkboxWithTitle: title, target: target, action: action)
+        controlSize = .small
+        font = NSFont.systemFont(ofSize: 11)
+        if !title.isEmpty { sizeToFit() }
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
     override var canBecomeKeyView: Bool { isEnabled && acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
 }
@@ -546,7 +553,7 @@ extension Companion {
         let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 44))
         footerBar.identifier = NSUserInterfaceItemIdentifier("settings_footer")
         footerBar.addSubview(roundedView(NSRect(x: 0, y: 43, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
-        let loginBtn = SettingsCheckbox(checkboxWithTitle: "Start Cito at Login", target: self, action: #selector(toggleLaunchAtLogin(_:)))
+        let loginBtn = SettingsCheckbox(title: "Start Cito at Login", target: self, action: #selector(toggleLaunchAtLogin(_:)))
         loginBtn.identifier = NSUserInterfaceItemIdentifier("settings_launch_at_login")
         loginBtn.focusRingType = .default
         loginBtn.state = settings?.launch_at_login == true ? .on : .off

@@ -52714,3 +52714,421 @@ phases:
       \ preserved: `Cargo.toml` = `0.25.0`, no git tag, no `/Applications/Cito.app`\
       \ install or GCP deployment.\n\nSpec link:\n- `docs/DESIGN.md`, `AGENTS.md`,\
       \ `plan.yaml#v89.verify-runtime-delta3`."
+- id: v90
+  name: 'V90 macOS UI Native Controls & Hierarchy DSE Closure [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: All v90 steps DONE; v90.verify-runtime (integration-verifier) emits validated
+    verifier.report.v2 PASS and v90.gate (gate-reviewer) emits validated gate.report.v2
+    PASS over full git diff a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD verifying
+    [S1/M1], [M2], [M3], [M4], Explicit Non-Goals (SettingsAppsTab.swift:186 NSAlert.suppressionButton,
+    DirectorySurface.swift:270/415, SettingsChannelsTab 22 pt text fields, SettingsHubsTab
+    nested row card styling, Rust core/daemon/Hub/wire/schema untouched; crates/cito-native/Cargo.toml
+    = 0.25.0, no git tag, no /Applications/Cito.app install or deploy), English-only
+    vendor-neutral surfaces, 0-warning cargo test --workspace and cargo build --release
+    with 8/8 strict codesign and 0 HeadlessOracle symbols in release bin/cito-ui-darwin-arm64,
+    and canonical /private/tmp isolated signed Cito.app smoke check.
+  context: '[DISPATCH: macOS UI Native Controls & Hierarchy DSE Closure] anchored
+    on base_commit a4c3c744b062266671e622f70a37f1ea3a3726f8 (v0.25.0). Clean 3-step
+    sequential DAG (v90.s1-controls-hierarchy-oracle-stage -> v90.verify-runtime ->
+    v90.gate) because all four Swift files compile as a single swiftc -warnings-as-errors
+    target, HeadlessOracle.swift directly enforces the new native control/editor invariants,
+    and crates/cito-native/tests/support/ui/*.rs mount into tests/native.rs. Closes
+    [S1/M1] Unified Compact SettingsCheckbox, [M2] Subordinate Inbox Hierarchy / Section
+    Clearance / bindCard Height, [M3] Unclipped Menu Inline rename_field, and [M4]
+    Targeted Native Control & Editor Clip Observability.'
+  depends_on:
+  - v89
+  steps:
+  - id: v90.s1-controls-hierarchy-oracle-stage
+    name: 'S1: Unified Compact SettingsCheckbox, Subordinate Inbox Hierarchy, Unclipped
+      Menu Rename Field, HeadlessOracle Observability & Release Staging ([S1/M1..M4])'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/SettingsChannelsTab.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - crates/cito-native/tests/support/ui/settings_channels.rs\n\
+      \    - crates/cito-native/tests/support/ui/settlement.rs\n    - crates/cito-native/tests/support/ui/render_stability.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - crates/cito-native/Cargo.toml\n    - crates/cito-native/src/**\n    -\
+      \ crates/cito-native/tests/hub/**\n    - crates/cito-native/tests/support/daemon/**\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - docs/**\n\
+      \    - site/**\n    - deploy/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Deliver:**\n  - **`[S1 / M1]` Unified Compact `SettingsCheckbox` (`src/macos/SettingsSurface.swift:19-22,\
+      \ 549-559`, `src/macos/SettingsChannelsTab.swift:891-900, 1085-1092`)**:\n \
+      \   - Route all non-`NSAlert` Settings checkboxes (`inbox_ack_on_delivery`,\
+      \ `settings_launch_at_login`, and titleless `channel_field:<id>:<key>`) through\
+      \ one `SettingsCheckbox` configuration path enforcing `acceptsFirstMouse ->\
+      \ false`, deterministic `canBecomeKeyView`, `controlSize = .small`, explicit\
+      \ `11 pt` system font (`NSFont.systemFont(ofSize: 11)` — setting `controlSize\
+      \ = .small` alone on macOS 26/27 leaves `button.font` at `13.0 pt`), and `sizeToFit()`\
+      \ on titled checkboxes prior to layout (`layoutBar` / `ChannelsSettingsView`).\n\
+      \    - Preserve `AXCheckBox` role/value, unfocused first-click safety, Tab key-view\
+      \ loop, and unclipped switch geometry in `18 pt` boolean rows.\n  - **`[M2]`\
+      \ Subordinate Inbox Hierarchy, Section Clearance & `bindCard` Height (`src/macos/SettingsChannelsTab.swift:271-274,\
+      \ 299-339, 888-906`, `crates/cito-native/tests/support/ui/settings_channels.rs:216-231`)**:\n\
+      \    - Keep `inbox_control_bar` at `50 pt` height and preserve principal/Hub/revision-bound\
+      \ `human_inbox_update` receipt state.\n    - Place compact `inbox_ack_on_delivery`\
+      \ subordinate to `Inbox` (`4–5 pt` gap) with a clear section break (`>= 10–12\
+      \ pt` gap) above `EXTERNAL CHANNELS` (`14 pt` height, matching `CONNECTED HUBS`)\
+      \ and `5–6 pt` gap to the first card (`gap(inbox, checkbox) < gap(checkbox,\
+      \ heading)` and `gap(checkbox, heading) >= 10.0`).\n    - Verify `ChannelsSettingsView.bindCard`\
+      \ (around lines `299-339`, `delta != 0` branch) updates `frame.size.height =\
+      \ documentHeight(...)` directly when `delta != 0`.\n    - Verify resting single-channel\
+      \ states retain `scroll_required == false` in both `368 pt` (1 Hub) and `330\
+      \ pt` (2+ Hubs) viewports, verify `320 pt` error-banner viewport, both `.overlay`\
+      \ and `.legacy` `NSScroller.Style` widths, and mounted-editor diagnostic expansion/collapse\
+      \ retiling.\n    - Update `crates/cito-native/tests/support/ui/settings_channels.rs:216-231`\
+      \ and extend coverage for the new hierarchy, viewports, scroller styles, and\
+      \ retiling.\n  - **`[M3]` Unclipped Menu Inline `rename_field` (`src/macos/MenuSurface.swift:783-795`,\
+      \ `crates/cito-native/tests/support/ui/render_stability.rs:620`)**:\n    - Ensure\
+      \ inline session Rename (`rename_field:<id>`) in a mounted menu window renders\
+      \ the full `12.5 pt` single-line glyph height unclipped (both `cell.drawingRect(forBounds:\
+      \ bounds)` and active `NSTextView` field-editor clip rect on descender text\
+      \ such as `\"Example agjpqy\"`) without overlapping `session_detail`, exceeding\
+      \ card/scroll viewport bounds, or regressing live editor reuse, selection, and\
+      \ commit/cancel settlement.\n  - **`[M4]` Targeted Native Control & Editor Clip\
+      \ Observability (`src/macos/HeadlessOracle.swift:1059-1062, 1588-1592`, `crates/cito-native/tests/support/ui/{settings_channels.rs,\
+      \ settlement.rs, render_stability.rs}`)**:\n    - Without introducing a global\
+      \ spacing engine or screenshot comparator, expose `control_size` and effective\
+      \ rendered title `font_size` on `NSButton` plus `font_size` on `NSTextField`\
+      \ in `HeadlessOracle`.\n    - Verify titled `NSButton` horizontal fit under\
+      \ both `.overlay` and `.legacy` scroller styles.\n    - Flag visible editable\
+      \ single-line `NSTextField`s whose `cell.drawingRect(forBounds: bounds).height`\
+      \ (or mounted field-editor clip height) is shorter than single-line font height.\n\
+      \    - Keep `HeadlessOracle.swift` strictly behind `#if CITO_HEADLESS_ORACLE`\
+      \ so release `bin/cito-ui-darwin-arm64` exports zero `HeadlessOracle` symbols.\n\
+      \    - Extend existing tests in `settings_channels.rs`, `settlement.rs`, and\
+      \ `render_stability.rs` (zero patch-named test files).\n- **Explicit Non-Goals:**\n\
+      \  - Leave `NSAlert.suppressionButton` (`SettingsAppsTab.swift:186`), `DirectorySearchField`\
+      \ / `composer_input` (`DirectorySurface.swift:270, 415`), `SettingsChannelsTab`\
+      \ `22 pt` text-field height (`1095`), and `SettingsHubsTab` nested row card\
+      \ styling (`911`) untouched.\n  - Keep English-only strings/comments and vendor-neutral\
+      \ fixtures (`personal`, `work`, `alice`, `bob`, `https://id.example.com`).\n\
+      \  - Keep `crates/cito-native/Cargo.toml` at `0.25.0`; no git tag, no `/Applications/Cito.app`\
+      \ install or deploy.\n- **Implementation Notes:**\n  - The Cargo UI test target\
+      \ in this repo is `--test native` (with `ui::` filters), NOT `--test ui` — run\
+      \ `cargo test -p cito-native --test native ui::settings_channels`, `ui::settlement`,\
+      \ `ui::render_stability`, and `ui::oracle_e2e` for fast inner-loop checks.\n\
+      \  - In `src/macos/SettingsChannelsTab.swift`, `ChannelsSettingsView.bindCard`\
+      \ spans lines `299-339` (`if delta != 0` around `324-327`); mirror `refreshMountedInbox`'s\
+      \ `frame.size.height = documentHeight(for: scroll.contentSize.height)` update\
+      \ directly when `delta != 0`.\n- **Verification & Staging:**\n  1. Inner-loop\
+      \ targeted UI tests: `cargo test -p cito-native --test native ui::settings_channels`,\
+      \ `ui::settlement`, `ui::render_stability`, `ui::oracle_e2e`.\n  2. `cargo fmt\
+      \ --all -- --check` and `git diff --check`.\n  3. Full suite: `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=2 cargo test --workspace` (0 failures,\
+      \ 0 warnings).\n  4. Release build & staging: `cargo build --release` (0 warnings,\
+      \ staging `bin/**` and `plugins/*/bin/**`).\n  5. Artifact integrity: 8/8 `codesign\
+      \ --verify --strict` on staged arm64 binaries and `! nm -gU bin/cito-ui-darwin-arm64\
+      \ | grep -q HeadlessOracle`.\n- **Boundary:** Owner `frontend-engineer`; modifies\
+      \ ONLY `allowed_paths`. Never edit `plan.yaml`, `crates/cito-native/Cargo.toml`,\
+      \ Rust production code, or blocked UI test files.\n- **Admit:** All `[S1/M1]..[M4]`\
+      \ invariants and regressions pass with 0 warnings across full `cargo test --workspace`\
+      \ and `cargo build --release`, 8/8 strict codesign, 0 `HeadlessOracle` symbols\
+      \ in `bin/cito-ui-darwin-arm64`, and all Non-Goals preserved.\n- **Recovery:**\
+      \ Fix Swift, `HeadlessOracle`, or in-scope UI test regressions within `allowed_paths`;\
+      \ if `HeadlessOracle` catches a real defect outside `allowed_paths`, pause and\
+      \ report the concrete counterexample rather than weakening assertions."
+    verification: cargo fmt --all -- --check && git diff --check && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=2 cargo test --workspace && cargo build
+      --release && ! nm -gU bin/cito-ui-darwin-arm64 | grep -q HeadlessOracle
+    evidence_template: "## Verification\n- Commit: <sha>\n- Modified files: <list>\n\
+      - Inner-loop UI tests (`--test native`):\n  - `ui::settings_channels`: <pass/fail\
+      \ counts>\n  - `ui::settlement`: <pass/fail counts>\n  - `ui::render_stability`:\
+      \ <pass/fail counts>\n  - `ui::oracle_e2e`: <pass/fail counts>\n- Formatting\
+      \ & diff cleanliness:\n  - `cargo fmt --all -- --check`: <exit code>\n  - `git\
+      \ diff --check`: <exit code>\n- Full workspace suite (`PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=2 cargo test --workspace`):\n  - Counts\
+      \ & warnings: <passed / failed / ignored, 0 warnings>\n- Release build & staging\
+      \ (`cargo build --release`):\n  - Warnings: <0 warnings>\n  - 8/8 `codesign\
+      \ --verify --strict`: <pass list>\n  - `! nm -gU bin/cito-ui-darwin-arm64 |\
+      \ grep -q HeadlessOracle`: <exit 0 / 0 matches>\n- Requirements & Non-Goals\
+      \ confirmed:\n  - [ ] `[S1/M1]` Unified compact `SettingsCheckbox` (`controlSize\
+      \ = .small`, `11 pt` font, `sizeToFit()`, `acceptsFirstMouse -> false`, `canBecomeKeyView`)\n\
+      \  - [ ] `[M2]` Subordinate Inbox hierarchy (`4-5 pt` / `>= 10-12 pt` / `5-6\
+      \ pt`), `14 pt` heading, `bindCard` `documentHeight` update, `368/330/320 pt`\
+      \ viewports & `.overlay`/`.legacy` scroller styles\n  - [ ] `[M3]` Unclipped\
+      \ `rename_field:<id>` (`12.5 pt` descenders, no overlap with `session_detail`,\
+      \ live editor/selection/commit/cancel intact)\n  - [ ] `[M4]` `HeadlessOracle`\
+      \ `control_size` / `font_size` + titled `NSButton` horizontal fit + editable\
+      \ single-line `NSTextField` clip check + extended existing tests (0 patch-named\
+      \ files)\n  - [ ] Non-Goals intact (`SettingsAppsTab.swift:186`, `DirectorySurface.swift`,\
+      \ `22 pt` channel fields, `SettingsHubsTab` nested cards, `Cargo.toml` = `0.25.0`,\
+      \ no tag/install/deploy)"
+    refs:
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-04T14:32:28.021064Z'
+    done_at: '2026-12-04T15:05:08.779078+00:00'
+    evidence: 'Implemented and integrated commit a095a3440defbef4f91a8f3df7189a5df7376d4f
+      from isolated worktree .vectl/worktrees/v90-s1 (branch vectl/v90-s1).
+
+
+      Changes verified in diff:
+
+      - [S1/M1] SettingsSurface.swift & SettingsChannelsTab.swift: added SettingsCheckbox.init(title:target:action:)
+      enforcing controlSize = .small, explicit 11 pt system font, and sizeToFit()
+      when title is non-empty, routing settings_launch_at_login, inbox_ack_on_delivery,
+      and titleless channel_field:<id>:<key> toggles through one path while preserving
+      acceptsFirstMouse -> false and canBecomeKeyView.
+
+      - [M2] SettingsChannelsTab.swift & settings_channels.rs: kept inbox_control_bar
+      at 50 pt and receipt authority intact; positioned inbox_ack_on_delivery 4 pt
+      below Inbox with a 10 pt section break above 14 pt EXTERNAL CHANNELS and 5 pt
+      to the first card; added documentHeight update in ChannelsSettingsView.bindCard
+      when delta != 0; adjusted unconfigured userHeaderHeight from 40 to 32 pt (retaining
+      40 pt for configured cards); updated and extended settings_channels.rs for 368/330/320
+      pt viewports under overlay and legacy scroller styles and mounted-editor diagnostic
+      retiling.
+
+      - [M3] MenuSurface.swift & render_stability.rs: set rename_field unbordered/unbezeled
+      with single-line mode in the 16 pt title slot so 12.5 pt descender glyphs fit
+      unclipped without moving session_detail or card height, preserved editor across
+      dismiss_menu_error, and verified descender geometry, selection, and commit/cancel
+      settlement.
+
+      - [M4] HeadlessOracle.swift, settlement.rs, settings_channels.rs, render_stability.rs:
+      exposed NSButton control_size/font_size/intrinsic_width/switch_fits and single-line
+      editable NSTextField font_size/line_height/drawing_height/visible_height/editor_clip_height
+      behind #if CITO_HEADLESS_ORACLE, flagging title and single-line editor clipping
+      while respecting wrapped NSAlert titles.
+
+
+      Producer verification receipts:
+
+      - cargo test -p cito-native --test native ui::settings_channels: 34 passed,
+      0 failed
+
+      - cargo test -p cito-native --test native ui::settlement: 31 passed, 0 failed
+
+      - cargo test -p cito-native --test native ui::render_stability: 14 passed, 0
+      failed
+
+      - cargo test -p cito-native --test native ui::oracle_e2e: 40 passed, 1 ignored
+
+      - cargo test --workspace (CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=2): 1,158 passed,
+      0 failed, 7 ignored, 0 warnings
+
+      - cargo fmt --all -- --check & git diff --check: passed
+
+      - cargo build --release (0 warnings), 8/8 strict codesign verified, 0 HeadlessOracle
+      exported symbols in bin/cito-ui-darwin-arm64.'
+  - id: v90.verify-runtime
+    name: 'Verify Runtime: Independent Isolated Workspace Suite, Pi Bridge, Release
+      Integrity, Signed Cito.app Smoke & Non-Goals'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n\
+      \    - site/**\n    - docs/**\n    - deploy/**\n```\n\n- **Deliver:**\n  - Execute\
+      \ independent runtime, packaging, and isolated `Cito.app` verification at post-`s1`\
+      \ `HEAD` and emit a validated `verifier.report.v2` `PASS`:\n    1. `cargo fmt\
+      \ --all -- --check`\n    2. `git diff --check a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD`\n\
+      \    3. `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\" CARGO_BUILD_JOBS=4\
+      \ RUST_TEST_THREADS=2 cargo test --workspace` executed in an isolated `umask\
+      \ 022` `git archive HEAD` copy (0 failures, 0 compiler warnings)\n    4. `node\
+      \ --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs`\n\
+      \    5. 8/8 `codesign --verify --strict` on staged `bin/` and `plugins/*/bin/`\
+      \ arm64 binaries\n    6. 0 `HeadlessOracle` exported symbols in `bin/cito-ui-darwin-arm64`\
+      \ (`! nm -gU bin/cito-ui-darwin-arm64 | grep -q HeadlessOracle`)\n    7. `0.25.0`\
+      \ version parity (`crates/cito-native/Cargo.toml`, `bin/cito --version`, and\
+      \ `/health`)\n    8. Canonical `/private/tmp` isolated signed `Cito.app` smoke\
+      \ check (clean launch in isolated `CITO_STATE_DIR`, `/health` HTTP 200, Settings\
+      \ round-trip, correlated Directory forwarding, clean teardown with 0 lingering\
+      \ PIDs)\n    9. Non-Goals check (`crates/cito-native/Cargo.toml` = `0.25.0`,\
+      \ no git tag, `/Applications/Cito.app` and `~/.cito` untouched, no deploy, blocked\
+      \ paths untouched in `git diff --name-only a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD`).\n\
+      - **Boundary:** Owner `integration-verifier`; strictly read-only on repository\
+      \ (`allowed_paths: []`). Use only isolated `/private/tmp` sandboxes cleaned\
+      \ up in `try/finally`.\n- **Admit:** Validated `verifier.report.v2` `PASS` with\
+      \ witnessed command outputs for all 9 verification items and 0 lingering PIDs.\n\
+      - **Recovery:** Report concrete failing checks and reproduction commands in\
+      \ `verifier.report.v2` `FAIL`/`BLOCKED`."
+    verification: cargo fmt --all -- --check && git diff --check a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD
+      && node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: '## Verification (verifier.report.v2)
+
+      - Validator receipt: <command, exit 0, valid: true, binding_checked: true, verdict:
+      PASS>
+
+      - Verified `HEAD` SHA: <sha>
+
+      - `cargo fmt --all -- --check`: <exit 0>
+
+      - `git diff --check a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD`: <exit 0>
+
+      - Isolated `umask 022` `git archive HEAD` `cargo test --workspace`: <passed
+      / 0 failed / ignored, 0 warnings>
+
+      - `node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs`:
+      <pass>
+
+      - Release binary integrity: <8/8 codesign --verify --strict, 0 HeadlessOracle
+      exported symbols in bin/cito-ui-darwin-arm64>
+
+      - Version parity (`0.25.0`): <Cargo.toml, cito --version, /health>
+
+      - `/private/tmp` isolated signed `Cito.app` smoke check: <clean launch, /health,
+      Settings round-trip, correlated Directory forwarding, 0 lingering PIDs>
+
+      - Non-Goals check: <confirmed>'
+    refs:
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/Cargo.toml
+    depends_on:
+    - v90.s1-controls-hierarchy-oracle-stage
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-04T15:05:17.237463Z'
+    done_at: '2026-12-04T15:29:54.067809+00:00'
+    evidence: '## Verification (verifier.report.v2)
+
+      - Validator receipt: `python3 ~/.pi/agent/scripts/review_report_validator.py
+      --kind verifier --binding /tmp/cito-v90-bindings/verify-runtime.binding.json
+      /tmp/cito-v90-bindings/verify-runtime.report.json` -> exit 0, valid: true, binding_checked:
+      true, evidence_disposition: POSITIVE_EVIDENCE (report: `/tmp/cito-v90-bindings/verify-runtime.report.json`)
+
+      - Verified `HEAD` SHA: `adb8e6abaf9633a0e3e52645dff3494b42bd00c7`
+
+      - `cargo fmt --all -- --check`: exit 0
+
+      - `git diff --check a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD`: exit 0
+
+      - Isolated `umask 022` `git archive HEAD` `cargo test --workspace` (`CARGO_BUILD_JOBS=4
+      RUST_TEST_THREADS=2`): 1,158 passed, 0 failed, 7 ignored, 0 warnings
+
+      - `node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs`:
+      1 passed, 0 failed, 0 skipped
+
+      - Release binary integrity: 8/8 `codesign --verify --strict` verified, 0 `HeadlessOracle`
+      exported symbols in `bin/cito-ui-darwin-arm64`
+
+      - Version parity (`0.25.0`): `Cargo.toml`, `bin/cito-native-darwin-arm64 --version`,
+      bundled CLI, and `/health` all report `0.25.0`; no new git tag
+
+      - `/private/tmp` isolated signed `Cito.app` smoke check: deep strict signature
+      verified, HTTP 200 `/health` before/after, `reopen_ui` -> `open_settings` ->
+      daemon Settings projection, correlated Directory forwarding (`1` match and `0`
+      matches), clean daemon exit `0`, 0 lingering PIDs, all temporary `/private/tmp`
+      artifacts removed
+
+      - Non-Goals check: confirmed only the 7 Swift/UI-test files, 8 staged binaries,
+      and `plan.yaml` differed from `a4c3c744`; protected paths untouched.'
+  - id: v90.gate
+    name: 'Gate: Phase v90 Terminal Acceptance Gate (a4c3c744..HEAD)'
+    status: done
+    description: "```yaml\nstep_type: gate\neffect_class: no_repo_change\nrepo_change_policy:\
+      \ no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\
+      \    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n    - site/**\n\
+      \    - docs/**\n    - deploy/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Deliver:**\n  - Execute terminal `PHASE_GATE` (`FULL` mode) over `git\
+      \ diff a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD` and emit a validated\
+      \ `gate.report.v2` `PASS`:\n    1. **`[S1 / M1]` Unified Compact `SettingsCheckbox`**:\
+      \ verify all non-`NSAlert` Settings checkboxes (`inbox_ack_on_delivery`, `settings_launch_at_login`,\
+      \ titleless `channel_field:<id>:<key>`) share one `SettingsCheckbox` configuration\
+      \ path enforcing `acceptsFirstMouse -> false`, deterministic `canBecomeKeyView`,\
+      \ `controlSize = .small`, explicit `11 pt` system font, and `sizeToFit()` on\
+      \ titled checkboxes prior to layout; verify `AXCheckBox` role/value, unfocused\
+      \ first-click safety, Tab key-view loop, and unclipped `18 pt` boolean rows.\n\
+      \    2. **`[M2]` Subordinate Inbox Hierarchy, Section Clearance & `bindCard`\
+      \ Height**: verify `50 pt` `inbox_control_bar`, principal/Hub/revision-bound\
+      \ `human_inbox_update` receipt state, compact subordinate checkbox (`4–5 pt`\
+      \ gap), section break (`>= 10–12 pt` gap) above `14 pt` `EXTERNAL CHANNELS`\
+      \ heading, `5–6 pt` gap to first card, `ChannelsSettingsView.bindCard` updating\
+      \ `frame.size.height = documentHeight(...)` directly on `delta != 0`, `scroll_required\
+      \ == false` at `368 pt` and `330 pt` resting single-channel viewports, `320\
+      \ pt` error-banner viewport, `.overlay`/`.legacy` scroller styles, and mounted-editor\
+      \ diagnostic retiling.\n    3. **`[M3]` Unclipped Menu Inline `rename_field`**:\
+      \ verify `rename_field:<id>` renders full `12.5 pt` single-line glyph height\
+      \ unclipped (both `cell.drawingRect(forBounds: bounds)` and mounted `NSTextView`\
+      \ field-editor clip rect on descender text) without overlapping `session_detail`,\
+      \ exceeding card/scroll viewport bounds, or regressing live editor reuse, selection,\
+      \ and commit/cancel settlement.\n    4. **`[M4]` Targeted Native Control & Editor\
+      \ Clip Observability**: verify `HeadlessOracle` exposes `control_size` and effective\
+      \ rendered title `font_size` on `NSButton` plus `font_size` on `NSTextField`,\
+      \ checks titled `NSButton` horizontal fit under `.overlay` and `.legacy` scroller\
+      \ styles, flags under-height visible editable single-line `NSTextField`s (drawing\
+      \ rect and field-editor clip height), avoids global spacing engine or screenshot\
+      \ comparator bloat, stays behind `#if CITO_HEADLESS_ORACLE`, and extends existing\
+      \ tests (`settings_channels.rs`, `settlement.rs`, `render_stability.rs`) with\
+      \ zero patch-named test files.\n    5. **Explicit Non-Goals & Untouched Surfaces**:\
+      \ confirm `SettingsAppsTab.swift:186` (`NSAlert.suppressionButton`), `DirectorySurface.swift`\
+      \ (`270, 415`), `SettingsChannelsTab` `22 pt` text-field height, `SettingsHubsTab`\
+      \ nested row card styling, and Rust core/daemon/Hub/wire/schema are untouched.\n\
+      \    6. **Surfaces, Runtime Receipt, Release Integrity & Non-Goals**: confirm\
+      \ English-only vendor-neutral surfaces, `v90.verify-runtime` `POSITIVE_EVIDENCE`\
+      \ receipt, 0-warning build/tests, 8/8 strict codesign, 0 `HeadlessOracle` symbols\
+      \ in `bin/cito-ui-darwin-arm64`, `crates/cito-native/Cargo.toml` = `0.25.0`,\
+      \ no git tag, and no `/Applications/Cito.app` install or deploy.\n- **Boundary:**\
+      \ Owner `gate-reviewer`; strictly read-only inspection (`allowed_paths: []`).\n\
+      - **Admit:** Validated `gate.report.v2` `PASS` with zero blocking findings across\
+      \ all 6 audit areas.\n- **Recovery:** Emit validated `gate.report.v2` `FAIL`\
+      \ with file-anchored blockers if any obligation, invariant, or verification\
+      \ receipt fails."
+    verification: git diff --stat a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD
+    evidence_template: "## Gate Verdict (gate.report.v2)\n- Verdict: PASS\n- Validator\
+      \ receipt: <command, exit 0, valid: true, binding_checked: true, evidence_disposition:\
+      \ POSITIVE_GATE_EVIDENCE>\n- Diff range & `HEAD` SHA: `a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD`\
+      \ (<sha>)\n- Obligations verified:\n  - [ ] `[S1/M1]` Unified compact `SettingsCheckbox`\n\
+      \  - [ ] `[M2]` Subordinate Inbox hierarchy, section clearance, `bindCard` height\
+      \ & viewport/scroller matrices\n  - [ ] `[M3]` Unclipped Menu inline `rename_field`\n\
+      \  - [ ] `[M4]` `HeadlessOracle` observability & existing-file test extensions\
+      \ (0 patch-named files)\n  - [ ] Explicit Non-Goals & untouched surfaces (`SettingsAppsTab.swift:186`,\
+      \ `DirectorySurface.swift`, `22 pt` fields, `SettingsHubsTab` nested cards,\
+      \ Rust core/daemon/Hub/wire/schema)\n  - [ ] English-only vendor-neutral surfaces,\
+      \ `v90.verify-runtime` `POSITIVE_EVIDENCE`, 8/8 strict codesign, 0 `HeadlessOracle`\
+      \ symbols, `0.25.0` / no tag / no deploy\n- Findings / Blockers: None (0 blocking\
+      \ findings)"
+    refs:
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    depends_on:
+    - v90.verify-runtime
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-04T15:29:58.467928Z'
+    done_at: '2026-12-04T15:33:03.085179+00:00'
+    evidence: "## Gate Verdict (gate.report.v2)\n- Verdict: PASS\n- Validator receipt:\
+      \ `python3 ~/.pi/agent/scripts/review_report_validator.py --kind gate --binding\
+      \ /tmp/cito-v90-bindings/gate.binding.json /tmp/cito-v90-bindings/gate.report.json`\
+      \ -> exit 0, valid: true, binding_checked: true, evidence_disposition: POSITIVE_GATE_EVIDENCE\
+      \ (report: `/tmp/cito-v90-bindings/gate.report.json`)\n- Diff range & `HEAD`\
+      \ SHA: `a4c3c744b062266671e622f70a37f1ea3a3726f8..HEAD` (`d841e04a423080ce530f941a0b29fb71084822ae`)\n\
+      - Obligations verified:\n  - [x] `[S1/M1]` Unified compact `SettingsCheckbox`\
+      \ (`.small`, explicit 11 pt system font, `sizeToFit()` on titled controls, `acceptsFirstMouse\
+      \ -> false`, `canBecomeKeyView`, Tab loop, 18 pt boolean row unclipped)\n  -\
+      \ [x] `[M2]` Subordinate Inbox hierarchy (`50 pt` bar, `4 pt` Inbox gap, `10\
+      \ pt` section break above `14 pt` `EXTERNAL CHANNELS`, `5 pt` to card), `ChannelsSettingsView.bindCard`\
+      \ `documentHeight` update, consistent unconfigured `32 pt` vs configured `40\
+      \ pt` `userHeaderHeight`, `368/330/320 pt` viewports under `.overlay` & `.legacy`\
+      \ scroller styles, mounted-editor diagnostic expansion/collapse retiling\n \
+      \ - [x] `[M3]` Unclipped Menu inline `rename_field` (`12.5 pt` unbordered/unbezeled\
+      \ single-line slot fits descender text `\"Example agjpqy\"` in both cell drawing\
+      \ rect and active `NSTextView` field-editor clip rect without overlapping `session_detail`\
+      \ or regressing editor reuse across `dismiss_menu_error`, selection, and commit/cancel\
+      \ settlement)\n  - [x] `[M4]` `HeadlessOracle` native control sizing & single-line\
+      \ clip observability behind `#if CITO_HEADLESS_ORACLE` + extensions in existing\
+      \ `settings_channels.rs`, `settlement.rs`, and `render_stability.rs` (0 patch-named\
+      \ files)\n  - [x] Explicit Non-Goals & untouched surfaces (`SettingsAppsTab.swift:186`,\
+      \ `DirectorySurface.swift`, `SettingsChannelsTab` `22 pt` text fields, `SettingsHubsTab`\
+      \ nested cards, Rust core/daemon/Hub/wire/schema, docs/site/deploy, `0.25.0`\
+      \ version/tags)\n  - [x] English-only vendor-neutral surfaces, `v90.verify-runtime`\
+      \ `POSITIVE_EVIDENCE`, 8/8 strict codesign, 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`,\
+      \ `0.25.0` parity."

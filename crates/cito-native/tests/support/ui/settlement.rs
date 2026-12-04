@@ -1377,13 +1377,25 @@ fn local_key_monitor_accepts_only_exact_command_shortcuts() {
     }
 }
 
+pub(super) fn assert_compact_checkbox(checkbox: &Value) {
+    assert_eq!(checkbox["native_button"], true);
+    assert_eq!(checkbox["control_size"], 1); // NSControl.ControlSize.small
+    assert_eq!(checkbox["font_size"], 11);
+    assert_eq!(checkbox["accessibility_role"], "AXCheckBox");
+    assert_eq!(checkbox["accepts_first_mouse"], false);
+    assert_eq!(checkbox["switch_fits"], true, "{checkbox}");
+    assert!(checkbox["width"].as_f64().unwrap() >= checkbox["intrinsic_width"].as_f64().unwrap());
+}
+
 #[test]
 fn settings_checkbox_first_mouse_activates_without_changing_launch_preference() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "apps");
     let id = "settings_launch_at_login";
-    assert_eq!(inspect(&f, p).settings(id)["accepts_first_mouse"], false);
+    let button = inspect(&f, p).settings(id);
+    assert_compact_checkbox(&button);
+    assert_eq!(button["can_become_key_view"], true);
     f.send(p, json!({"op":"test_window_button_events","id":id}));
     wait(|| {
         f.output(p, true)

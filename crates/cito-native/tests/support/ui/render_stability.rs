@@ -1,4 +1,4 @@
-use super::settlement::latest;
+use super::settlement::{input, latest};
 use super::*;
 
 #[test]
@@ -621,6 +621,7 @@ fn invalid_rename_shows_banner_without_replacing_the_focused_editor() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
+    f.send(p, json!({"op":"test_menu_open"}));
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "rename:personal:repo-abcdefghijkl");
     f.send(p, json!({"op":"test_settings_input","id":"rename_field:personal:repo-abcdefghijkl","value":"   "}));
@@ -657,6 +658,17 @@ fn invalid_rename_shows_banner_without_replacing_the_focused_editor() {
         dismissed["field_editors"][0]["instance"],
         before["field_editors"][0]["instance"]
     );
+    let id = "rename_field:personal:repo-abcdefghijkl";
+    f.send(p, json!({"op":"test_menu_key","key":"escape"}));
+    assert!(inspect(&f, p).menu(id).is_null());
+    control(&f, p, "rename:personal:repo-abcdefghijkl");
+    input(&f, p, id, "Example agjpqy");
+    f.send(p, json!({"op":"test_focus_field","id":id}));
+    f.send(p, json!({"op":"test_menu_key","key":"return"}));
+    assert!(inspect(&f, p).menu(id).is_null());
+    let action = latest(&f, p, "rename_session");
+    assert_eq!(action["title"], "Example agjpqy");
+    assert_eq!(f.frames_for(p, "rename_session").count(), 1);
 }
 
 #[test]
@@ -819,17 +831,40 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     assert!(reconnect.menu("open_hub_settings:personal").is_null());
     f.send(p, json!({"op":"test_menu_open"}));
     frame["hubs"][0]["status"] = json!("connected");
-    frame["listeners"] = json!([listener()]);
-    let mut remote = peer("other-host");
-    remote["is_self_principal"] = json!(true);
-    frame["remote_fleet_fixture"] = json!([remote]);
+    let title = "Example agjpqy";
+    let mut local = listener();
+    local["title"] = json!(title);
+    frame["listeners"] = json!([local]);
+    frame["remote_fleet_fixture"] = json!(["other-host", "updates", "alerts", "notes"].map(|id| {
+        let mut remote = peer(id);
+        remote["is_self_principal"] = json!(true);
+        remote
+    }));
     send_ui_fixture(&f, p, frame.clone());
-    control(&f, p, "more:personal:repo-abcdefghijkl");
-    control(&f, p, "rename:personal:repo-abcdefghijkl");
-    f.send(
-        p,
-        json!({"op":"test_focus_field","id":"rename_field:personal:repo-abcdefghijkl"}),
-    );
+    let session = "personal:repo-abcdefghijkl";
+    let id = format!("rename_field:{session}");
+    control(&f, p, &format!("more:{session}"));
+    control(&f, p, &format!("rename:{session}"));
+    f.send(p, json!({"op":"test_focus_field","id":id}));
+    let mounted = inspect(&f, p);
+    let field = mounted.menu(&id);
+    let detail = mounted.menu(&format!("session_detail:{session}"));
+    let card = mounted.menu(&format!("session_card:{session}"));
+    let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
+    assert_eq!(field["text"], title);
+    assert_eq!(field["font_size"], 12.5);
+    assert!(number(&field, "drawing_height") >= number(&field, "line_height"));
+    assert!(number(&field, "editor_clip_height") >= number(&field, "line_height"));
+    assert_eq!(field["visible_height"], field["height"]);
+    assert!(number(&field, "y") >= number(&detail, "y") + number(&detail, "height"));
+    assert!(number(&field, "y") + number(&field, "height") <= number(&card, "height"));
+    assert!(number(&field, "x") + number(&field, "width") <= number(&card, "width"));
+    assert!(mounted.menu("active_scroll")["fully_visible_rows"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(format!("session:{session}"))));
+    assert_eq!(mounted["field_editors"][0]["attached"], true);
+    assert_eq!(mounted["field_editors"][0]["selection_length"], title.len());
     f.send(
         p,
         json!({"op":"test_editor_marked","surface":"menu","value":"draft"}),
@@ -868,7 +903,6 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
         .is_null());
     f.send(p, json!({"op":"test_end_editing"}));
     f.send(p, json!({"op":"test_menu_key","key":"escape"}));
-    assert!(inspect(&f, p)
-        .menu("rename_field:personal:repo-abcdefghijkl")
-        .is_null());
+    assert!(inspect(&f, p).menu(&id).is_null());
+    assert!(f.frames_for(p, "rename_session").next().is_none());
 }

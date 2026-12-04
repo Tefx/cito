@@ -324,6 +324,9 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             if delta != 0 {
                 reserveSpace(delta, below: card.frame.maxY)
                 card.frame.size.height += delta
+                if let scroll = enclosingScrollView {
+                    frame.size.height = documentHeight(for: scroll.contentSize.height)
+                }
             }
             label.frame = NSRect(x: 44, y: card.bounds.height - 32 - height, width: card.bounds.width - 58, height: height)
             guard shown, let detail else { label.removeFromSuperview(); return }
@@ -889,23 +892,24 @@ extension Companion {
         channelsView.addSubview(inboxBar)
 
         let ackTitle = "Mark read when delivered to an external channel"
-        let ack = SettingsCheckbox(checkboxWithTitle: ackTitle, target: channelsView,
+        let ack = SettingsCheckbox(title: ackTitle, target: channelsView,
                                    action: #selector(ChannelsSettingsView.toggleInboxAcknowledgement(_:)))
         ack.identifier = NSUserInterfaceItemIdentifier("inbox_ack_on_delivery")
         ack.toolTip = "Clear unread badges on your Macs once an alert is delivered to an enabled external channel"
         ack.setAccessibilityLabel(ackTitle)
         ack.state = inbox.ackOnDelivery ? .on : .off
         ack.isEnabled = inbox.current && !inboxUpdatePending(hub: renderedHub)
-        ack.sizeToFit()
-        ack.frame.origin = NSPoint(x: 16, y: inboxBar.frame.minY - 3 - ack.frame.height)
+        ack.frame.origin = NSPoint(x: inboxBar.frame.minX + CitoMetrics.cardInset,
+                                   y: inboxBar.frame.minY - 4 - ack.frame.height)
         channelsView.addSubview(ack)
 
-        let section = textLabel("EXTERNAL CHANNELS", NSRect(x: 16, y: ack.frame.minY - 14, width: cardWidth, height: 12),
+        let headingHeight: CGFloat = 14
+        let section = textLabel("EXTERNAL CHANNELS", NSRect(x: 16, y: ack.frame.minY - 10 - headingHeight, width: cardWidth, height: headingHeight),
                                 size: 10, weight: .semibold, color: CitoPalette.secondaryText)
         section.identifier = NSUserInterfaceItemIdentifier("external_channels_heading")
         section.autoresizingMask = [.width]
         channelsView.addSubview(section)
-        var cursorY = section.frame.minY - 3
+        var cursorY = section.frame.minY - 5
 
         if !resolvedChannels.isEmpty && !resolvedChannels.contains(where: { $0.can_configure_hub == true || $0.hub_ready == true }) && inbox.error == nil {
             let detail = visibleChannels.isEmpty ? "None are enabled yet." : "No shared services are ready."
@@ -977,7 +981,9 @@ extension Companion {
             let collapsedSummary = "Paired · \(ch.display_label ?? userFields.first?.value ?? "")"
             let confirmedSummary = collapsedSummary + " · ✓ Saved"
             let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: stratumTextWidth - allowance, font: .systemFont(ofSize: 10)))
-            let userStratumH: CGFloat = !gatewayActive ? 0 : (personalCollapsed ? 44 + collapsedSummaryHeight : 40 + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
+            // Only a configured account has header actions above the fields.
+            let userHeaderHeight: CGFloat = ch.configured ? 40 : 32
+            let userStratumH: CGFloat = !gatewayActive ? 0 : (personalCollapsed ? 44 + collapsedSummaryHeight : userHeaderHeight + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
             let channelResult = channelTestResult(ch, ui: channelUi)
             let showDetail = ch.warning == true || channelResult != nil
             let detail = channelResult?.detail ?? ch.detail
@@ -1070,7 +1076,7 @@ extension Companion {
             if !personalCollapsed { userStratum.addSubview(userTitle) }
             // Keep manual fields near Save even when the pairing instructions exceed the viewport.
             let manualBelowInstruction = disclosure && manualExpanded && !instruction.isEmpty && !formFields.isEmpty
-            let personalFieldsTop = userStratumH - 40 - (manualBelowInstruction ? instructionHeight + 4 : 0)
+            let personalFieldsTop = userStratumH - userHeaderHeight - (manualBelowInstruction ? instructionHeight + 4 : 0)
             for (container, fields, top) in [(hubStratum,hubGatewayExpanded ? hubFields : [],hubStratumH-34-gatewayRoleH-guideH),(userStratum,gatewayActive && !personalCollapsed ? formFields : [],personalFieldsTop)] {
                 let labelW = max(56, min(110, (fields.map { ceil(measureTextWidth($0.label, font: .systemFont(ofSize: 11, weight: .medium))) }.max() ?? 56) + 6))
                 let inputX = 12 + labelW + 10
@@ -1082,7 +1088,7 @@ extension Companion {
                     labelView.toolTip=f.label; container.addSubview(labelView)
                     let initialVal=channelUi.drafts[channelDraftKey(scope: f.scope, key: f.key)] ?? (f.value ?? "")
                     if f.type == "boolean" {
-                        let toggle = NSButton(checkboxWithTitle: "", target: channelsView, action: #selector(ChannelsSettingsView.toggleBooleanField(_:)))
+                        let toggle = SettingsCheckbox(title: "", target: channelsView, action: #selector(ChannelsSettingsView.toggleBooleanField(_:)))
                         toggle.frame = NSRect(x: inputX, y: fieldY + 2, width: 22, height: 18)
                         toggle.identifier = NSUserInterfaceItemIdentifier(fieldId)
                         toggle.setAccessibilityLabel(f.label)
@@ -1102,7 +1108,7 @@ extension Companion {
             if showHubStratum { chCard.addSubview(hubStratum) }
             if gatewayActive { chCard.addSubview(userStratum) }
             if !instruction.isEmpty {
-                let instructionTop = userStratumH - 40 - (manualBelowInstruction ? 0 : CGFloat(formFields.count) * 26)
+                let instructionTop = userStratumH - userHeaderHeight - (manualBelowInstruction ? 0 : CGFloat(formFields.count) * 26)
                 let instrLabel = textLabel(instruction, NSRect(x: 12, y: instructionTop - instructionHeight, width: stratumTextWidth, height: instructionHeight), size: 10.5, weight: .semibold, color: CitoPalette.infoText)
                 instrLabel.autoresizingMask = [.width]
                 instrLabel.maximumNumberOfLines = 0

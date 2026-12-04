@@ -1,4 +1,4 @@
-use super::settlement::{input, latest, open_settings};
+use super::settlement::{assert_compact_checkbox, input, latest, open_settings};
 use super::*;
 
 #[test]
@@ -217,18 +217,15 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     let checkbox = before.settings("inbox_ack_on_delivery");
     let heading = before.settings("external_channels_heading");
     let card = before.settings("settings_channel:channel");
-    assert_eq!(
-        number(&inbox, "y") - number(&checkbox, "y") - number(&checkbox, "height"),
-        3.0
-    );
-    assert_eq!(
-        number(&checkbox, "y") - number(&heading, "y") - number(&heading, "height"),
-        2.0
-    );
-    assert_eq!(
-        number(&heading, "y") - number(&card, "y") - number(&card, "height"),
-        3.0
-    );
+    let gap = |upper: &Value, lower: &Value| {
+        number(upper, "y") - number(lower, "y") - number(lower, "height")
+    };
+    let inbox_gap = gap(&inbox, &checkbox);
+    let section_gap = gap(&checkbox, &heading);
+    assert!((4.0..=5.0).contains(&inbox_gap));
+    assert!(section_gap >= 10.0 && section_gap > inbox_gap);
+    assert_eq!(heading["height"], 14);
+    assert!((5.0..=6.0).contains(&gap(&heading, &card)));
     control(&f, p, "edit_hub_service:channel");
     assert!(inspect(&f, p)
         .settings("save_hub_service:channel")
@@ -320,6 +317,7 @@ fn inbox_acknowledgement_uses_committed_value_and_serializes_inbox_cas() {
     open_settings(&f, p, &cfg, "channels");
     let assert_checkbox = |snapshot: &Value, enabled: bool, checked: bool| {
         let checkbox = snapshot.settings(id);
+        assert_compact_checkbox(&checkbox);
         assert_eq!(checkbox["enabled"], enabled);
         assert_eq!(checkbox["can_become_key_view"], enabled);
         assert_eq!(checkbox["accessibility_value"], u8::from(checked));
@@ -2239,12 +2237,46 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
         control(&f, p, "settings_tab:channels");
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
         let tab = "settings_channels_tab";
-        let viewport = inspect(&f, p).settings(tab);
-        assert_eq!(viewport["scroller_style"], raw_style);
-        assert!(
-            viewport["document_height"].as_f64().unwrap()
-                <= viewport["content_height"].as_f64().unwrap() + 0.75
+        let check_resting_viewport = |snapshot: &Value, height| {
+            let viewport = snapshot.settings(tab);
+            assert_eq!(viewport["height"], height, "{style}");
+            assert_eq!(viewport["content_height"], height, "{style}");
+            assert_eq!(viewport["scroller_style"], raw_style);
+            assert_eq!(viewport["scroll_required"], false);
+            assert_eq!(viewport["document_width"], viewport["content_width"]);
+            assert_eq!(
+                viewport["width"] == viewport["content_width"],
+                style == "overlay"
+            );
+            for id in ["inbox_ack_on_delivery", "settings_launch_at_login"] {
+                let checkbox = snapshot.settings(id);
+                assert_compact_checkbox(&checkbox);
+                let right = checkbox["x"].as_f64().unwrap() + checkbox["width"].as_f64().unwrap();
+                let available = if id == "inbox_ack_on_delivery" {
+                    "content_width"
+                } else {
+                    "width"
+                };
+                assert!(
+                    right <= viewport[available].as_f64().unwrap(),
+                    "{style}: {id}"
+                );
+            }
+        };
+        check_resting_viewport(&inspect(&f, p), 330);
+        cfg["hubs"][1]["enabled"] = json!(false);
+        send_companion(&f, p, state_with_settings(cfg.clone()));
+        check_resting_viewport(&inspect(&f, p), 368);
+        send_companion(
+            &f,
+            p,
+            json!({"op":"error","source_op":"set_launch_at_login","error":"Could not update login preference."}),
         );
+        let banner = inspect(&f, p);
+        assert!(banner.settings("settings_error_banner").is_object());
+        check_resting_viewport(&banner, 320);
+        control(&f, p, "dismiss_settings_error");
+        check_resting_viewport(&inspect(&f, p), 368);
 
         cfg["channels"][0]["warning"] = json!(true);
         cfg["channels"][0]["detail"] = json!(detail);
@@ -2299,6 +2331,74 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
                 .contains(&json!(id)),
             "{style}: {}",
             narrow["truncated_labels"]
+        );
+    }
+}
+
+#[test]
+fn sibling_channel_diagnostic_retiles_document_without_replacing_the_editor() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let mut sibling = cfg["channels"][0].clone();
+    sibling["id"] = json!("alerts");
+    sibling["configured"] = json!(true);
+    sibling["status"] = json!("ready");
+    sibling["fields"][1]["configured"] = json!(true);
+    sibling["fields"][1]["value"] = json!("42");
+    cfg["channels"].as_array_mut().unwrap().push(sibling);
+    open_settings(&f, p, &cfg, "channels");
+    f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
+    let field = "channel_field:channel:account";
+    f.send(p, json!({"op":"test_focus_field","id":field}));
+    f.send(p, json!({"op":"test_editor_marked","value":"draft"}));
+    let before = inspect(&f, p);
+    let scroll = "settings_channels_tab";
+    let card = "settings_channel:alerts";
+    let detail = "settings_channel_detail:alerts";
+    let height = |node: Value, key: &str| node[key].as_f64().unwrap();
+    assert_eq!(before["field_editors"][0]["id"], field);
+    assert_eq!(before["field_editors"][0]["marked"], true);
+    assert_eq!(before.settings(scroll)["scroll_required"], true);
+    assert!(before.settings(detail).is_null());
+    for warning in [true, false] {
+        cfg["channels"][1]["warning"] = json!(warning);
+        cfg["channels"][1]["detail"] = json!("Check the destination before sending another alert.");
+        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+        let mounted = inspect(&f, p);
+        assert_eq!(mounted["settings_rebuild_deferred"], true);
+        for key in [
+            "id",
+            "instance",
+            "attached",
+            "marked",
+            "can_undo",
+            "selection_location",
+            "selection_length",
+        ] {
+            assert_eq!(
+                mounted["field_editors"][0][key], before["field_editors"][0][key],
+                "{key}"
+            );
+        }
+        assert_eq!(
+            mounted.settings(field)["instance"],
+            before.settings(field)["instance"]
+        );
+        assert_eq!(
+            mounted.settings(card)["instance"],
+            before.settings(card)["instance"]
+        );
+        assert_eq!(mounted.settings(detail).is_object(), warning);
+        let delta = if warning { 14.0 } else { 0.0 };
+        assert_eq!(
+            height(mounted.settings(card), "height") - height(before.settings(card), "height"),
+            delta
+        );
+        assert_eq!(
+            height(mounted.settings(scroll), "document_height")
+                - height(before.settings(scroll), "document_height"),
+            delta
         );
     }
 }
@@ -2668,17 +2768,22 @@ fn channel_test_excludes_collapsed_shared_drafts_and_personal_save_sends_boolean
     assert!(inspect(&f, p)
         .settings("channel_field:channel:secret")
         .is_null());
-    // Toggle the now-visible personal boolean.
-    control(&f, p, "channel_field:channel:notify_replies");
-    let toggled = inspect(&f, p);
-    assert_eq!(
-        toggled.settings("channel_field:channel:notify_replies")["native_button"],
-        true
+    // Tab from the adjacent field to the titleless native checkbox.
+    let checkbox = "channel_field:channel:notify_replies";
+    f.send(
+        p,
+        json!({"op":"test_focus_field","id":"channel_field:channel:account"}),
     );
-    assert_eq!(
-        toggled.settings("channel_field:channel:notify_replies")["accessibility_value"],
-        1
-    );
+    f.send(p, json!({"op":"test_tab","surface":"settings"}));
+    let focused = inspect(&f, p).settings(checkbox);
+    assert_compact_checkbox(&focused);
+    assert_eq!(focused["height"], 18);
+    assert_eq!(focused["text"], "");
+    assert_eq!(focused["accessibility_label"], "Notify Replies");
+    assert_eq!(focused["accessibility_value"], 0);
+    assert_eq!(focused["focused"], true);
+    control(&f, p, checkbox);
+    assert_eq!(inspect(&f, p).settings(checkbox)["accessibility_value"], 1);
     // Manual personal Save includes CAS expected_service_identity and JSON boolean true.
     control(&f, p, "save_channel:channel");
     let save = latest(&f, p, "channel_save");

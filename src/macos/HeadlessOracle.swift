@@ -1563,6 +1563,27 @@ extension Companion {
                         : label.textColor == CitoPalette.dangerText ? "error" : "neutral"
                 }
                 result["text"] = label is NSSecureTextField ? "••••" : label.stringValue
+                result["font_size"] = label.font?.pointSize
+                if label.isEditable, let cell = label.cell, let font = label.font,
+                   cell.usesSingleLineMode || label.maximumNumberOfLines == 1 || !cell.wraps {
+                    let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+                    let drawingHeight = cell.drawingRect(forBounds: label.bounds).height
+                    let visibleHeight = label.bounds.intersection(label.visibleRect).height
+                    result["line_height"] = lineHeight
+                    result["drawing_height"] = drawingHeight
+                    result["visible_height"] = visibleHeight
+                    if visible, drawingHeight < lineHeight {
+                        clippedViews.append("\(name(label)): cell clips single-line text (\(drawingHeight) < \(lineHeight) pt)")
+                    }
+                    if let editor = label.currentEditor() as? NSTextView, editor.superview != nil {
+                        let clipHeight = editor.bounds.intersection(editor.visibleRect).height
+                        result["editor_clip_height"] = clipHeight
+                        // A scrolled-out field is not an intrinsic editor clipping defect.
+                        if visible, visibleHeight >= label.bounds.height, clipHeight < lineHeight {
+                            clippedViews.append("\(name(label)): field editor clips single-line text (\(clipHeight) < \(lineHeight) pt)")
+                        }
+                    }
+                }
                 result["secure"] = label is NSSecureTextField
                 result["editable"] = label.isEditable
                 result["wraps"] = label.cell?.wraps ?? false
@@ -1586,8 +1607,29 @@ extension Companion {
                 result["accepts_first_mouse"] = control.acceptsFirstMouse(for: nil)
             }
             if let button = view as? NSButton {
+                let title = button.attributedTitle
+                let titleFont = title.length > 0 ? title.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
                 result["text"] = button.title
                 result["native_button"] = true
+                result["control_size"] = button.controlSize.rawValue
+                result["font_size"] = (titleFont ?? button.font)?.pointSize
+                if let cell = button.cell {
+                    let requiredWidth = cell.cellSize.width
+                    result["intrinsic_width"] = requiredWidth
+                    if visible, title.length > 0, requiredWidth > button.bounds.width {
+                        // AppKit can intentionally lay an alert's title out on multiple lines.
+                        let titleRect = cell.titleRect(forBounds: button.bounds)
+                        let wrapped = title.boundingRect(with: NSSize(width: titleRect.width, height: .greatestFiniteMagnitude),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading])
+                        if !cell.wraps || wrapped.width > titleRect.width || wrapped.height > titleRect.height {
+                            clippedViews.append("\(name(button)): native button title does not fit")
+                        }
+                    }
+                    if button is SettingsCheckbox {
+                        let mark = cell.imageRect(forBounds: button.bounds)
+                        result["switch_fits"] = !mark.isEmpty && button.bounds.contains(mark)
+                    }
+                }
             }
             if let control = view as? MenuControl {
                 result["text"] = control.label.stringValue; result["tooltip"] = control.toolTip ?? ""
