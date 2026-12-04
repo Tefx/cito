@@ -11,7 +11,7 @@ fn detached_device_requires_a_new_generation() {
     let dir = temp();
     let e = test_engine(&dir);
     let owner = principal("alice");
-    let mut req = json!({"host_id":"device","channel_id":"device:human","owner_token":"token","binding_generation":2});
+    let mut req = json!({"host_id":"device","channel_id":"device:human","host_name":"device.local","owner_token":"token","binding_generation":2});
     for op in [
         "human_device_attach",
         "human_device_attach",
@@ -293,7 +293,7 @@ fn human_mutations_fence_expired_devices_without_prior_reads() {
         let e = test_engine(&dir);
         e.pause_worker();
         let owner = principal("alice");
-        let request = json!({"channel_id":"device:human","host_id":"device","binding_generation":3,"owner_token":"old"});
+        let request = json!({"channel_id":"device:human","host_id":"device","host_name":"device.local","binding_generation":3,"owner_token":"old"});
         let mut row = e
             .rpc("human_device_attach", &request, Some(&owner))
             .unwrap()["record"]
@@ -681,27 +681,198 @@ fn pruned_device_cannot_reattach_a_superseded_generation() {
     let dir = temp();
     let e = test_engine(&dir);
     e.set_plugin_roots(&[]).unwrap();
-    let owner = json!({"principal_id":"none#alice","owner_user":"alice"});
-    let mut old = json!({"channel_id":"old:human","host_id":"old","host_name":"Laptop","binding_generation":5,"owner_token":"old-owner"});
-    let attached = e.rpc("human_device_attach", &old, Some(&owner)).unwrap();
-    old["node_id"] = attached["record"]["listener_id"].clone();
-    e.rpc("human_device_detach", &old, Some(&owner)).unwrap();
-    let sibling = json!({"channel_id":"new:human","host_id":"new","host_name":"Laptop","binding_generation":1,"owner_token":"new-owner"});
-    let fresh = e
-        .rpc("human_device_attach", &sibling, Some(&owner))
-        .unwrap();
-    assert!(fresh["record"]["channels"].get("old:human").is_none());
-    assert!(e
-        .rpc("human_device_attach", &old, Some(&owner))
-        .unwrap_err()
-        .starts_with("STALE_GENERATION:"));
-    old["binding_generation"] = json!(6);
-    let replaced = e.rpc("human_device_attach", &old, Some(&owner)).unwrap();
+    let owner = principal("alice");
+    let rpc = |op, request: &Value| e.rpc(op, request, Some(&owner));
+    // The legacy producer sent only the raw OS name; the two modern devices
+    // use unrelated labels even though one is a new incarnation of that host.
+    let machine = "studio.local.example.com.local";
+    let mut legacy = json!({"channel_id":"legacy:human","host_id":"legacy","host_name":machine,"binding_generation":5,"owner_token":"legacy-owner"});
+    let mut old = json!({"channel_id":"old:human","host_id":"old","os_host_name":machine,"host_name":"Old label","binding_generation":6,"owner_token":"old-owner"});
+    let mut different = json!({"channel_id":"different:human","host_id":"different","os_host_name":"desk-b.local","host_name":"desk-b.local","display_host_name":"Office","binding_generation":7,"owner_token":"different-owner"});
+    let attached = rpc("human_device_attach", &legacy).unwrap();
+    let id = &attached["record"]["listener_id"];
+    let projected =
+        super::super::lease::attachments(&attached["record"], "legacy", now_ms() as u64);
+    assert_eq!(projected[0]["host_name"], "studio.local.example.com");
+    assert_eq!(projected[0]["display_name"], "studio.local.example.com");
+    legacy["node_id"] = id.clone();
+    different["node_id"] = id.clone();
+    let attached = rpc("human_device_attach", &different).unwrap();
     assert_eq!(
-        replaced["record"]["channels"]["new:human"]["owner_token"],
-        "new-owner"
+        attached["record"]["channels"]["different:human"]["host_name"],
+        "Office"
     );
-    assert_eq!(replaced["record"]["human_control_revision"], 1);
+    assert_eq!(
+        attached["record"]["channels"]["different:human"]["os_host_name"],
+        "desk-b.local"
+    );
+    let detached = rpc("human_device_detach", &different).unwrap();
+    let stored = || {
+        e.inner
+            .db
+            .transaction(|c| kv_row(c, id.as_str().unwrap()))
+            .unwrap()
+    };
+    let rejected = |op, request: &Value, expected: &str| {
+        let before = stored();
+        let error = rpc(op, request).expect_err("Device operation unexpectedly succeeded");
+        assert!(error.starts_with(expected), "{op}: {error}");
+        // Includes the row JSON (sibling and fences) and the SQLite revision.
+        assert_eq!(stored(), before);
+    };
+    let device_writes = ["human_device_attach", "human_device_heartbeat"];
+    let mut display_update = legacy.clone();
+    display_update["display_host_name"] = json!("desk-b.local");
+    for op in device_writes {
+        rejected(op, &display_update, "INVALID_INPUT:");
+    }
+    for blank in ["", "   "] {
+        let mut invalid = display_update.clone();
+        invalid["os_host_name"] = json!(blank);
+        for op in device_writes {
+            rejected(op, &invalid, "INVALID_INPUT:");
+        }
+        let mut invalid = legacy.clone();
+        invalid["host_name"] = json!(blank);
+        rejected("human_device_attach", &invalid, "INVALID_INPUT:");
+    }
+    let mut missing = legacy.clone();
+    missing.as_object_mut().unwrap().remove("host_name");
+    rejected("human_device_attach", &missing, "INVALID_INPUT:");
+
+    // Emulate rows written by a Hub that admitted blank raw names. The legacy
+    // host_name remains the machine key until the owner supplies a valid one.
+    for blank in ["", "   "] {
+        let seeded = e
+            .inner
+            .db
+            .transaction(|c| {
+                let key = id.as_str().unwrap();
+                let mut reg = parse(&kv_row(c, key)?.unwrap(), "value");
+                reg["channels"]["legacy:human"]["os_host_name"] = json!(blank);
+                save_human(c, key, &mut reg)?;
+                Ok(reg)
+            })
+            .unwrap();
+        let projected = super::super::lease::attachments(&seeded, "legacy", now_ms() as u64);
+        assert_eq!(projected[0]["host_name"], "studio.local.example.com");
+        let mut wrong_owner = display_update.clone();
+        wrong_owner["owner_token"] = json!("wrong-owner");
+        for op in device_writes {
+            rejected(op, &display_update, "INVALID_INPUT:");
+            rejected(op, &wrong_owner, "STALE_GENERATION:");
+        }
+    }
+    let renewed = rpc("human_device_heartbeat", &legacy).unwrap();
+    assert_eq!(
+        renewed["record"]["channels"]["legacy:human"]["host_name"],
+        machine
+    );
+    assert_eq!(
+        renewed["record"]["channels"]["different:human"],
+        detached["record"]["channels"]["different:human"]
+    );
+    assert_eq!(
+        renewed["record"]["device_generation_fences"],
+        detached["record"]["device_generation_fences"]
+    );
+    rpc("human_device_attach", &legacy).unwrap();
+    rpc("human_device_detach", &legacy).unwrap();
+    old["node_id"] = id.clone();
+    let upgraded = rpc("human_device_attach", &old).unwrap();
+    assert_eq!(
+        upgraded["record"]["device_generation_fences"]["legacy:human"],
+        5
+    );
+    assert!(upgraded["record"]["channels"].get("legacy:human").is_none());
+    assert_eq!(
+        upgraded["record"]["channels"]["old:human"]["host_name"],
+        "Old label"
+    );
+    old.as_object_mut().unwrap().remove("host_name");
+    for op in device_writes {
+        rejected(op, &old, "INVALID_INPUT:");
+    }
+    for label in ["Direct RPC label", " "] {
+        old["host_name"] = json!(label);
+        let direct = rpc("human_device_heartbeat", &old).unwrap();
+        assert_eq!(
+            direct["record"]["channels"]["old:human"]["host_name"],
+            label
+        );
+    }
+    rpc("human_device_detach", &old).unwrap();
+
+    let mut sibling = json!({"node_id":id,"channel_id":"new:human","host_id":"new","os_host_name":machine,"host_name":machine,"display_host_name":"Office","binding_generation":1,"owner_token":"new-owner"});
+    let fresh = rpc("human_device_attach", &sibling).unwrap();
+    let record = &fresh["record"];
+    assert!(record["channels"].get("old:human").is_none());
+    assert_eq!(record["device_generation_fences"]["old:human"], 6);
+    assert_eq!(record["channels"]["different:human"]["state"], "UNLISTENED");
+    assert_eq!(record["channels"]["new:human"]["os_host_name"], machine);
+    assert_eq!(record["channels"]["new:human"]["host_name"], "Office");
+    assert!(record["device_generation_fences"]
+        .get("different:human")
+        .is_none());
+    for field in ["host_name", "os_host_name", "display_host_name"] {
+        let mut invalid = sibling.clone();
+        invalid[field] = json!(false);
+        for op in device_writes {
+            rejected(op, &invalid, "INVALID_INPUT:");
+        }
+    }
+    for stale in [&legacy, &old] {
+        let mut stale = stale.clone();
+        stale.as_object_mut().unwrap().remove("os_host_name");
+        stale["display_host_name"] = json!("desk-b.local");
+        for op in device_writes {
+            rejected(op, &stale, "STALE_GENERATION:");
+        }
+    }
+    let unchanged = rpc("human_device_heartbeat", &json!({"node_id":id,"channel_id":"new:human","binding_generation":1,"owner_token":"new-owner"})).unwrap();
+    assert_eq!(
+        unchanged["record"]["channels"]["new:human"]["host_name"],
+        "Office"
+    );
+    sibling["display_host_name"] = json!(" ");
+    for op in device_writes {
+        let updated = rpc(op, &sibling).unwrap();
+        let device = &updated["record"]["channels"]["new:human"];
+        assert_eq!(device["host_name"], " ");
+        assert_eq!(device["os_host_name"], machine);
+        assert_eq!(device["binding_generation"], 1);
+        assert_eq!(device["owner_token"], "new-owner");
+        assert_eq!(updated["record"]["human_control_revision"], 1);
+    }
+    sibling.as_object_mut().unwrap().remove("os_host_name");
+    sibling["display_host_name"] = json!("desk-b.local");
+    let mut replacement = sibling.clone();
+    replacement["binding_generation"] = json!(2);
+    replacement["owner_token"] = json!("replacement-owner");
+    rejected("human_device_attach", &replacement, "INVALID_INPUT:");
+
+    sibling.as_object_mut().unwrap().remove("host_name");
+    for op in device_writes {
+        let display_only = rpc(op, &sibling).unwrap();
+        let record = &display_only["record"];
+        assert_eq!(record["channels"]["new:human"]["host_name"], "desk-b.local");
+        assert_eq!(record["channels"]["new:human"]["os_host_name"], machine);
+        assert_eq!(
+            record["channels"]["different:human"],
+            detached["record"]["channels"]["different:human"]
+        );
+        assert_eq!(
+            record["device_generation_fences"],
+            fresh["record"]["device_generation_fences"]
+        );
+    }
+    different["binding_generation"] = json!(8);
+    different["owner_token"] = json!("different-next-owner");
+    let reattached = rpc("human_device_attach", &different).unwrap();
+    let device = &reattached["record"]["channels"]["different:human"];
+    assert_eq!(device["state"], "ACTIVE");
+    assert_eq!(device["binding_generation"], 8);
+    assert_eq!(device["os_host_name"], "desk-b.local");
 }
 #[test]
 fn human_device_fencing_inbox_cas_and_publish_pause_are_atomic() {
@@ -858,7 +1029,7 @@ fn human_creation_scope_uses_hub_trust_on_both_entrypaths() {
             let e = TestEngine(HubEngine::open_with_auth_mode(&dir, mode).unwrap());
             e.set_plugin_roots(&[]).unwrap();
             let owner = json!({"principal_id":"none#alice","owner_user":"alice","auth_mode":mode});
-            let device = json!({"host_id":"mac","channel_id":"mac:human","binding_generation":1,"owner_token":"owner"});
+            let device = json!({"host_id":"mac","channel_id":"mac:human","host_name":"desk.local","binding_generation":1,"owner_token":"owner"});
             if device_first {
                 e.rpc("human_device_attach", &device, Some(&owner)).unwrap();
             }
@@ -956,7 +1127,7 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
             None,
         )
     };
-    let device = json!({"host_id":"mac","channel_id":"mac:human","binding_generation":1,"owner_token":"owner"});
+    let device = json!({"host_id":"mac","channel_id":"mac:human","host_name":"desk.local","binding_generation":1,"owner_token":"owner"});
     let trusted = json!({"principal_id":"none#local","owner_user":"local"});
     let local = e
         .rpc("human_device_attach", &device, Some(&trusted))
@@ -1053,7 +1224,7 @@ fn idle_and_policy_only_hubs_prune_expired_audit_rows_without_channels() {
     let e = test_engine(&dir);
     e.set_plugin_roots(&[]).unwrap();
     let owner = json!({"principal_id":"none#alice","owner_user":"alice"});
-    let device = json!({"host_id":"mac","channel_id":"mac:human","binding_generation":1,"owner_token":"owner"});
+    let device = json!({"host_id":"mac","channel_id":"mac:human","host_name":"desk.local","binding_generation":1,"owner_token":"owner"});
     e.rpc("human_device_attach", &device, Some(&owner)).unwrap();
     e.rpc("human_device_detach", &device, Some(&owner)).unwrap();
     assert!(e

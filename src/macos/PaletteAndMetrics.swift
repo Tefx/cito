@@ -173,25 +173,27 @@ func measureWrappedHeight(_ text: String, width: CGFloat, font: NSFont,
     let label = NSTextField(wrappingLabelWithString: text)
     label.font = font
     label.lineBreakMode = lineBreakMode
-    let bounds = NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
-    return ceil(label.cell!.cellSize(forBounds: bounds).height)
+    return label.measuredHeight(forWidth: width)
 }
 
 func cleanHostDisplay(_ raw: String) -> String {
-    raw.replacingOccurrences(of: "\\.local\\b", with: "", options: [.regularExpression, .caseInsensitive])
+    guard let suffix = raw.range(of: ".local", options: [.caseInsensitive, .anchored, .backwards]) else { return raw }
+    return String(raw[..<suffix.lowerBound])
 }
 func diagnostic(_ message: String) {
     FileHandle.standardError.write(Data(("cito-ui: " + message + "\n").utf8))
 }
 
 func displayAttachments(_ attachments: [ChannelAttachment]) -> [ChannelAttachment] {
-    var unique: [String: ChannelAttachment] = [:]
+    var unique: [String: [String: ChannelAttachment]] = [:]
     for item in attachments where ["ACTIVE", "DISCONNECTED_RETAINED"].contains(item.availability) {
-        let key = item.location + "|" + (item.channel_id ?? item.host_id ?? "\(item.is_local ? "local" : "remote")|\(item.display_name)")
-        if let old = unique[key], (old.is_local ? 2 : 0) + (old.availability == "ACTIVE" ? 1 : 0) >= (item.is_local ? 2 : 0) + (item.availability == "ACTIVE" ? 1 : 0) { continue }
-        unique[key] = item
+        let host = item.host_id.flatMap { $0.isEmpty ? nil : $0 }
+        let identity = (item.location == "device" ? host ?? item.channel_id : item.channel_id ?? host)
+            ?? "\(item.is_local ? "local" : "remote")|\(item.display_name)"
+        if let old = unique[item.location]?[identity], (old.is_local ? 2 : 0) + (old.availability == "ACTIVE" ? 1 : 0) >= (item.is_local ? 2 : 0) + (item.availability == "ACTIVE" ? 1 : 0) { continue }
+        unique[item.location, default: [:]][identity] = item
     }
-    return unique.values.sorted { ($0.location, $0.display_name) < ($1.location, $1.display_name) }
+    return unique.values.flatMap(\.values).sorted { ($0.location, $0.display_name) < ($1.location, $1.display_name) }
 }
 
 func inboxDeliveryDetail(_ attachments: [ChannelAttachment]) -> (summary: String, tooltip: String) {

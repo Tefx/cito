@@ -430,11 +430,32 @@ fn menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it() {
     let action = latest(&f, p, "set_auto_listen");
     f.send(p, json!({"op":"error","source_op":"set_auto_listen","request_id":action["request_id"],"error":"Auto-Listen could not be changed."}));
     let failed = inspect(&f, p);
-    assert!(failed.menu("menu_error_row").is_object());
+    let child = |s: &Value| {
+        nodes(&s.menu("menu_error_row")["children"])
+            .into_iter()
+            .find(|node| node["diagnostic_tone"] == "error")
+            .unwrap()
+    };
+    assert_eq!(child(&failed)["height"], 13);
     assert!(failed.settings("settings_error_banner").is_null());
     control(&f, p, "toggle_auto_listen");
+    let rejected = latest(&f, p, "set_auto_listen");
+    assert_ne!(rejected["request_id"], action["request_id"]);
+    let long = "Auto-Listen could not be changed. Check the connection to the Hub and try again.";
+    f.send(p, json!({"op":"error","source_op":"set_auto_listen","request_id":rejected["request_id"],"error":long}));
+    let wrapped = inspect(&f, p);
+    let label = child(&wrapped);
+    assert_eq!(label["text"], long);
+    assert_eq!(label["height"], 26, "{label}");
+    assert!(label["y"].as_i64().unwrap() >= 0);
+    assert!(
+        label["y"].as_i64().unwrap() + 26
+            <= wrapped.menu("menu_error_row")["height"].as_i64().unwrap()
+    );
+
+    control(&f, p, "toggle_auto_listen");
     let retry = latest(&f, p, "set_auto_listen");
-    assert_ne!(retry["request_id"], action["request_id"]);
+    assert_ne!(retry["request_id"], rejected["request_id"]);
     assert!(inspect(&f, p).menu("menu_error_row").is_object());
     let mut settled = state();
     settled["ok"] = json!(true);
@@ -444,7 +465,7 @@ fn menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it() {
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
 
     control(&f, p, "toggle_auto_listen");
-    wait(|| f.frames_for(p, "set_auto_listen").count() == 3);
+    wait(|| f.frames_for(p, "set_auto_listen").count() == 4);
     let late = f.frames_for(p, "set_auto_listen").next_back().unwrap();
     control(&f, p, "hub:work");
     f.send(p, json!({"op":"error","source_op":"set_auto_listen","request_id":late["request_id"],"error":"Previous Hub failed."}));
@@ -665,6 +686,165 @@ fn swift_decodes_daemon_fleet_after_host_name_and_directory_reference_commits() 
         }
     }
     assert_eq!(recorded_frame["settings"]["host_name"], copied["host_name"]);
+}
+
+#[test]
+fn human_device_names_and_machine_supersession_reach_the_directory_cell() {
+    let _lock = serial();
+    let hub = Fixture::new(json!({}));
+    let (_, port) = hub.hub();
+    let url = format!("http://127.0.0.1:{port}");
+    let mut f = Fixture::new(
+        json!({"default_hub":"work","host_name":"Configured name","hubs":{
+            "work":{"url":url,"authMode":"none"},"local":{"url":"local://","enabled":false}
+        }}),
+    );
+    f.env
+        .insert("CITO_HOST_NAME".into(), "Office override".into());
+    let device = |op, host, name| {
+        let receipt: Value = ureq::post(&format!("{url}/v1/rpc"))
+            .set("X-Cito-User", "alice")
+            .send_json(json!({"op":op,"params":{
+                "channel_id":format!("{host}:human"),"host_id":host,
+                "host_name":name,"os_host_name":"desktop.local",
+                "binding_generation":1,"owner_token":host
+            }}))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        receipt["result"]["record"].clone()
+    };
+    let mut cycle = RelayLoop::new(&f);
+    f.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
+    let local = f.rows("SELECT host_id FROM local_listeners WHERE hub='work' AND harness='human' AND status='ACTIVE'");
+    let local_host = local[0]["host_id"].as_str().unwrap();
+    let old = device("human_device_attach", "retired", "Retired label");
+    assert_eq!(
+        old["channels"]["retired:human"]["os_host_name"],
+        "desktop.local"
+    );
+    cycle.until(|s| s.menu("header").is_object());
+    cycle.control("open_directory");
+    let ui = cycle.ui;
+    f.send(ui, json!({"op":"test_directory_query","query":"@alice"}));
+    let before = cycle.until(|s| {
+        s["directory_matched_count"] == 1
+            && s["directory_selected_id"].as_str().is_some_and(|id| {
+                s.directory(&format!("dir_meta:{id}"))["text"]
+                    .as_str()
+                    .is_some_and(|text| text.ends_with("Office override, Retired label"))
+            })
+    });
+    let scoped = before["directory_selected_id"].as_str().unwrap();
+    let meta = format!("dir_meta:{scoped}");
+
+    // Changing the UUID-like host identity and friendly label does not change
+    // the underlying machine. Preserve an interior suffix through both layers.
+    let replacement = "studio.local.example.com.local";
+    device("human_device_attach", "replacement", replacement);
+    let settled = device("human_device_detach", "retired", "Retired label");
+    assert_eq!(settled["listener_id"], old["listener_id"]);
+    assert!(
+        settled["channels"].get("retired:human").is_none(),
+        "{settled}"
+    );
+    assert_eq!(settled["device_generation_fences"]["retired:human"], 1);
+    assert_eq!(
+        settled["channels"]["replacement:human"]["host_name"],
+        replacement
+    );
+    assert_eq!(
+        settled["channels"]["replacement:human"]["os_host_name"],
+        "desktop.local"
+    );
+
+    f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
+    let updated = cycle.until(|s| {
+        s.directory(&meta)["text"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("Office override, studio.local.example.com"))
+    });
+    assert_eq!(updated["directory_selected_id"], scoped);
+    let frame = cycle
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame["op"] == "directory" && frame["query"] == "@alice")
+        .unwrap();
+    let peer = &frame["peers"][0];
+    assert_eq!(peer["scoped_id"], scoped);
+    assert_eq!(peer["host_name"], "Office override");
+    let attachments =
+        cito_native::core::lease::attachments(&settled, local_host, cito_native::plugins::now_ms());
+    assert_eq!(peer["attachments"], json!(attachments));
+    assert_eq!(attachments.len(), 2);
+    let remote = attachments
+        .iter()
+        .find(|a| a["host_id"] == "replacement")
+        .unwrap();
+    assert_eq!(remote["display_name"], replacement); // Swift, not Rust, stripped this suffix.
+    let text = updated.directory(&meta)["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(text.matches("Office override").count(), 1);
+    assert_eq!(text.matches("studio.local.example.com").count(), 1);
+    assert!(!text.contains("Configured name") && !text.contains("Retired label"));
+}
+
+#[test]
+fn attachment_dedup_uses_device_host_before_channel_and_hub_channel_before_host() {
+    use cito_native::core::lease::attachments;
+
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let now = 100_000;
+    let channels = json!({
+        "legacy-route":{"host_id":"desktop","host_name":"Retained","state":"ACTIVE","updated_at_ms":1},
+        "current-route":{"host_id":"desktop","host_name":"Active","state":"ACTIVE","updated_at_ms":now},
+        "hub:alerts":{"host_id":"hub","display_name":"Alerts","state":"ACTIVE"},
+        "hub:messages":{"host_id":"hub","display_name":"Messages","state":"ACTIVE"}
+    });
+    let project = |channels| attachments(&json!({"channels":channels}), "desktop", now);
+    let expected = project(channels.clone())
+        .into_iter()
+        .map(|row| row["channel_id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(expected, ["current-route", "hub:alerts", "hub:messages"]);
+    // Project each route through the actual wire producer before merging the
+    // candidates. A normal daemon frame has already deduplicated them and
+    // therefore cannot detect a Swift regression in the choice of key.
+    let mut candidates: Vec<_> = channels
+        .as_object()
+        .unwrap()
+        .iter()
+        .flat_map(|(id, channel)| project(json!({id:channel})))
+        .collect();
+    assert_eq!(candidates.len(), 4);
+    for count in 1..=2 {
+        f.send(
+            p,
+            json!({"op":"test_attachment_display","attachments":candidates}),
+        );
+        let mut response = String::new();
+        wait(|| {
+            response = f.output(p, true);
+            response
+                .lines()
+                .filter(|line| line.starts_with("cito-ui: attachment-display "))
+                .count()
+                >= count
+        });
+        let payload = response
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("cito-ui: attachment-display "))
+            .unwrap();
+        let displayed: Vec<Value> = serde_json::from_str(payload).unwrap();
+        assert_eq!(displayed, expected);
+        candidates.reverse();
+    }
 }
 
 #[test]

@@ -4374,6 +4374,38 @@ fn human_operation(
         }
         json!({"listener_id":id,"public_id":super::identity::public_listener_id(s(caller,"owner_user"),&id),"principal_id":pid,"owner_user":caller["owner_user"],"harness":"human","session_id":"default","title":"Human","about":"Human","scope":default_scope,"human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"binding_generation":1,"channels":{}})
     };
+    let (machine, display, legacy) = if matches!(
+        op,
+        "human_device_attach" | "human_device_heartbeat"
+    ) {
+        let (machine, display, legacy) = (
+            p.get("os_host_name"),
+            p.get("display_host_name"),
+            p.get("host_name"),
+        );
+        if [machine, display, legacy]
+            .into_iter()
+            .flatten()
+            .any(|name| !name.is_string())
+        {
+            return Err("INVALID_INPUT: Device host names must be strings".into());
+        }
+        if machine.is_some_and(|name| {
+            super::lease::raw_machine_name(name).is_none() || display.or(legacy).is_none()
+        }) {
+            return Err("INVALID_INPUT: A raw OS host name must be non-blank and accompanied by a display host name".into());
+        }
+        if op == "human_device_attach"
+            && machine.is_none()
+            && display.is_none()
+            && legacy.and_then(super::lease::raw_machine_name).is_none()
+        {
+            return Err("INVALID_INPUT: Device attachment requires a raw host name".into());
+        }
+        (machine, display, legacy)
+    } else {
+        (None, None, None)
+    };
     if reg["human_control_revision"].is_null() {
         reg["human_control_revision"] = json!(1);
     }
@@ -4424,12 +4456,9 @@ fn human_operation(
             .filter(|n| *n > 0 && *n <= i64::MAX as u64)
             .ok_or("INVALID_INPUT: binding_generation required")?;
         let token = required(p, "owner_token")?;
-        if !reg["channels"].is_object() {
-            reg["channels"] = json!({});
-        }
         let existing = &reg["channels"][channel];
         let same = existing["binding_generation"] == generation && existing["owner_token"] == token;
-        if op == "human_device_attach" {
+        let attach_host = if op == "human_device_attach" {
             let host = required(p, "host_id")?;
             if host == "hub" || channel != format!("{host}:human") {
                 return Err("INVALID_INPUT: Device channel must match host_id".into());
@@ -4445,19 +4474,48 @@ fn human_operation(
             {
                 return Err("STALE_GENERATION: Human device attachment superseded".into());
             }
-            reg["channels"][channel] = json!({"channel_id":channel,"host_id":host,"host_name":p["host_name"],"kind":"human","delivery_mode":"notify_fanout","priority":100,"state":"ACTIVE","updated_at_ms":now,"binding_generation":generation,"owner_token":token});
+            Some(host)
         } else {
             if !same {
                 return Err("STALE_GENERATION: Human device attachment superseded".into());
             }
-            if op == "human_device_heartbeat" {
-                if reg["channels"][channel]["state"] != "ACTIVE" {
-                    return Err("STALE_GENERATION: Human device attachment is inactive".into());
-                }
-                reg["channels"][channel]["updated_at_ms"] = json!(now);
-            } else {
-                reg["channels"][channel]["state"] = json!("UNLISTENED");
+            if op == "human_device_heartbeat" && existing["state"] != "ACTIVE" {
+                return Err("STALE_GENERATION: Human device attachment is inactive".into());
             }
+            None
+        };
+        let display_only = display.is_some() && machine.is_none();
+        if display_only
+            && (!same || super::lease::raw_machine_name(&existing["os_host_name"]).is_none())
+        {
+            return Err("INVALID_INPUT: Display host name requires a raw OS host name".into());
+        }
+        if let Some(host) = attach_host {
+            let mut attachment = json!({"channel_id":channel,"host_id":host,"kind":"human","delivery_mode":"notify_fanout","priority":100,"state":"ACTIVE","updated_at_ms":now,"binding_generation":generation,"owner_token":token});
+            if display_only {
+                attachment["os_host_name"] = existing["os_host_name"].clone();
+            }
+            if !reg["channels"].is_object() {
+                reg["channels"] = json!({});
+            }
+            reg["channels"][channel] = attachment;
+        } else if op == "human_device_heartbeat" {
+            reg["channels"][channel]["updated_at_ms"] = json!(now);
+        } else {
+            reg["channels"][channel]["state"] = json!("UNLISTENED");
+        }
+        let attachment = &mut reg["channels"][channel];
+        if let Some(machine) = machine {
+            attachment["os_host_name"] = machine.clone();
+        }
+        // Legacy heartbeats with no modern metadata only renew the lease.
+        let label = if op == "human_device_attach" || machine.is_some() {
+            display.or(legacy)
+        } else {
+            display
+        };
+        if let Some(label) = label {
+            attachment["host_name"] = label.clone();
         }
     }
     events.push(save_human(c, &id, &mut reg)?);

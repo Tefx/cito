@@ -53,13 +53,15 @@ pub fn evaluate_node_lease(registration: &Value, now: u64) -> &'static str {
     }
 }
 
+pub(crate) fn raw_machine_name(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
 fn machine_name(channel: &Value) -> Option<&str> {
-    // Human attachment producers send the OS name as host_name; accept a
-    // separate OS name when a channel carries both machine and display names.
+    // Older Human device records used host_name for the raw OS name.
     ["os_host_name", "host_name"]
         .into_iter()
-        .filter_map(|key| channel[key].as_str())
-        .find(|name| !name.trim().is_empty())
+        .find_map(|key| raw_machine_name(&channel[key]))
 }
 
 pub fn reconcile_registration_state(reg: &mut Value, now: u64) {
@@ -135,10 +137,28 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
         }
         let hub = channel["host_id"] == "hub";
         let host = channel["host_id"].as_str().unwrap_or("");
+        let host_name = channel["host_name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                (!hub && !host.is_empty() && reg["host_id"] == host)
+                    .then(|| super::identity::string(reg, "host_name"))
+                    .filter(|name| !name.is_empty())
+            })
+            .map(|name| {
+                if !hub
+                    && id.ends_with(":human")
+                    && raw_machine_name(&channel["os_host_name"]).is_none()
+                {
+                    super::identity::clean_host_display(name)
+                } else {
+                    name
+                }
+            });
         let display = channel["display_name"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .or_else(|| channel["host_name"].as_str().filter(|s| !s.is_empty()))
+            .or(host_name)
             .unwrap_or(if hub { "Channel" } else { "Device" });
         let location = if hub { "hub" } else { "device" };
         let mut attachment = json!({"channel_id":id,"location":location,"display_name":display,"availability":availability,"is_local":!hub && host==local_host});
@@ -147,6 +167,7 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
             id.as_str()
         } else {
             attachment["host_id"] = json!(host);
+            attachment["host_name"] = json!(host_name.unwrap_or(display));
             channel["host_id"]
                 .as_str()
                 .filter(|id| !id.is_empty())

@@ -3579,6 +3579,7 @@ fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default(
         "hub":{"url":format!("http://127.0.0.1:{pa}")},
         "secondary":{"url":format!("http://127.0.0.1:{pb}")}
     }}));
+    let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
     let now = cito_native::plugins::now_ms();
     for (port, title, age) in [(pa, "Retained", 90_000), (pb, "Reachable", 0)] {
@@ -3592,7 +3593,7 @@ fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default(
             }}),
         );
     }
-    let find = |query| {
+    let find = |query: &str| {
         f.tool(
             "cito_find",
             json!({"query":query,"harness":"agent"}),
@@ -3618,6 +3619,281 @@ fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default(
     let page = f.action_ok(json!({"op":"query_directory","harness":"agent","query":copy}));
     assert_eq!(page["matched_count"], 1, "{page}");
     assert_eq!(page["peers"][0]["hub"], "hub");
+
+    let addresses = [
+        "hub:@alice",
+        "@alice",
+        "hub:bob/agent#0123",
+        "hub:agent#0123",
+        "hub:c_0123456789abcdef",
+        "hub:bob-0123456789abcdef",
+        "bob/agent#0123",
+        "c_0123456789abcdef",
+        "bob-0123456789abcdef",
+    ];
+    rpc(
+        pa,
+        "kv_create",
+        json!({"key":"c_1123456789abcdef","data":{
+            "listener_id":"c_1123456789abcdef","public_id":"alice-1123456789abcdef",
+            "principal_id":"none#alice","owner_user":"alice","harness":"agent","session_id":"notes",
+            "title":"Notes","about":addresses.join(" "),"scope":"workspace","state":"ACTIVE","updated_at_ms":now
+        }}),
+    );
+    wait(|| find("hub:hub harness:agent user:alice scope:workspace")["matched_count"] == 1);
+    wait(|| {
+        f.tool(
+            "cito_find",
+            json!({"hub":"hub","harness":"human"}),
+            json!({}),
+        )["matched_count"]
+            == 1
+    });
+    for address in addresses {
+        let human = address.contains('@');
+        let query = format!("{address} hub:hub");
+        let mcp = f.tool("cito_find", json!({"query":query}), json!({}));
+        let ui = f.action_ok(json!({"op":"query_directory","query":query}));
+        for (result, rows) in [(&mcp, &mcp["listeners"]), (&ui, &ui["peers"])] {
+            assert_eq!(result["matched_count"], 1, "{query}: {result}");
+            assert_eq!(rows[0]["hub"], "hub", "{query}: {result}");
+            if human {
+                assert_eq!(rows[0]["harness"], "human", "{query}: {result}");
+                assert_eq!(rows[0]["user"], "alice", "{query}: {result}");
+            } else {
+                assert_eq!(
+                    rows[0]["listener_id"], "c_0123456789abcdef",
+                    "{query}: {result}"
+                );
+            }
+        }
+    }
+    assert_eq!(find("secondary:bob/agent#0123 hub:hub")["matched_count"], 0);
+
+    for (port, suffix) in [
+        (pa, "abcdefabcdef"),
+        (pa, "abcdefabcdef2345"),
+        (pb, "abcdefabcdef2345"),
+    ] {
+        let id = format!("c_{suffix}");
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":id,"data":{
+                "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+                "owner_user":"bob","harness":"agent","session_id":suffix,"scope":"workspace",
+                "state":"ACTIVE","updated_at_ms":now,"binding_generation":1
+            }}),
+        );
+    }
+    let alias = "bob/agent#abcdefabcdef";
+    let directory =
+        |query: &str| f.action_ok(json!({"op":"query_directory","harness":"agent","query":query}));
+    let short = "bob/agent#abcd";
+    wait(|| directory(short)["matched_count"] == 3);
+    let short_find = find(short);
+    assert_eq!(short_find["matched_count"], 2, "{short_find}");
+    assert_eq!(
+        short_find["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["addresses"].as_array().unwrap().len())
+            .sum::<usize>(),
+        3,
+        "{short_find}"
+    );
+    let mcp = find(alias);
+    let ui = directory(alias);
+    for (page, field) in [(&mcp, "listeners"), (&ui, "peers")] {
+        assert_eq!(page["matched_count"], 2, "{page}");
+        let mut routes: Vec<_> = page[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["hub"].as_str().unwrap(),
+                    row["listener_id"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        routes.sort_unstable();
+        assert_eq!(
+            routes,
+            [
+                ("hub", "c_abcdefabcdef"),
+                ("secondary", "c_abcdefabcdef2345")
+            ]
+        );
+    }
+    for row in mcp["listeners"].as_array().unwrap() {
+        assert_eq!(row["addresses"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(row["addresses"][0]["hub"], row["hub"]);
+    }
+    f.tool(
+        "cito_listen",
+        json!({"hub":"hub","about":"Review"}),
+        meta.clone(),
+    );
+    f.tool(
+        "cito_listen",
+        json!({"hub":"secondary","about":"Review"}),
+        meta.clone(),
+    );
+    for (hub, suffix) in [("hub", "abcdefabcdef"), ("secondary", "abcdefabcdef2345")] {
+        let id = format!("c_{suffix}");
+        let explicit = f.tool("cito_find", json!({"hub":hub,"query":alias}), json!({}));
+        let facet = find(&format!("{alias} hub:{hub}"));
+        let qualified = format!("{hub}:{alias}");
+        let ui =
+            f.action_ok(json!({"op":"query_directory","hub":hub,"harness":"agent","query":alias}));
+        for (page, field) in [
+            (&explicit, "listeners"),
+            (&facet, "listeners"),
+            (&find(&qualified), "listeners"),
+            (&ui, "peers"),
+            (&directory(&qualified), "peers"),
+        ] {
+            assert_eq!(page["matched_count"], 1, "{page}");
+            assert_eq!(page[field][0]["listener_id"], id);
+            assert_eq!(page[field][0]["hub"], hub);
+        }
+        if hub == "hub" {
+            assert_eq!(ui["peers"][0]["copy_address"], alias);
+        }
+        let receipt = f.tool(
+            "cito_send",
+            json!({"hub":hub,"to":alias,"message":"Alias routing"}),
+            meta.clone(),
+        );
+        assert_eq!(receipt["to"], ui["peers"][0]["scoped_id"]);
+    }
+}
+
+#[test]
+fn find_host_filters_use_eligible_projected_attachments() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(
+        json!({"defaultHub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}")}}}),
+    );
+    let now = cito_native::plugins::now_ms();
+    // Seed a historical Human record whose same-host device inherits its label.
+    let id = "c_0123456789abcdef";
+    let mut row = json!({"listener_id":id,"public_id":"bob-0123456789abcdef","owner_user":"bob",
+    "principal_id":"none#bob","harness":"human","session_id":"default","scope":"workspace",
+    "host_id":"desk-device","host_name":"Studio.local","state":"ACTIVE","channels":{
+        "desk-device:human":{"host_id":"desk-device","state":"ACTIVE","updated_at_ms":now},
+        "expired:human":{"host_id":"expired","host_name":"Expired label","state":"ACTIVE","updated_at_ms":now-1_800_001},
+        "unlistened:human":{"host_id":"unlistened","host_name":"Unlistened label","state":"UNLISTENED","updated_at_ms":now}
+    }});
+    let db = host.db("hub/hub.sqlite");
+    db.execute("INSERT INTO hub_kv(key,revision,created_ms,value,principal_id,scope) VALUES(?,1,?,CAST(? AS BLOB),'none#bob','workspace')", &[json!(id),json!(now),json!(row.to_string())]).unwrap();
+    f.daemon(&[]);
+    let find = |term: &str, facet: bool| {
+        let mut args = json!({"hub":"work","harness":"human","user":"bob"});
+        if facet {
+            args["query"] = json!(format!("host:{term}"));
+        } else {
+            args["host"] = json!(term);
+        }
+        f.tool("cito_find", args, json!({}))
+    };
+    for facet in [true, false] {
+        let positive = find("studio", facet);
+        assert_eq!(positive["matched_count"], 1, "{positive}");
+        let peer = &positive["listeners"][0];
+        assert_eq!(peer["listener_id"], id);
+        assert_eq!(peer["attachments"][0]["display_name"], "Studio");
+        for term in ["studio.local", "expired", "unlistened"] {
+            assert_eq!(find(term, facet)["matched_count"], 0, "{term}");
+        }
+    }
+    row["host_id"] = json!("wrong-host");
+    db.execute(
+        "UPDATE hub_kv SET value=CAST(? AS BLOB),revision=revision+1 WHERE key=?",
+        &[json!(row.to_string()), json!(id)],
+    )
+    .unwrap();
+    // Wait for the new row to be observed via its actual projected fallback.
+    wait(|| find("device", true)["listeners"][0]["attachments"][0]["display_name"] == "Device");
+    for facet in [true, false] {
+        assert_eq!(find("studio", facet)["matched_count"], 0);
+        assert_eq!(find("wrong-host", facet)["matched_count"], 0);
+    }
+}
+
+#[test]
+fn find_ranks_text_globally_by_liveness_then_weakest_token_match() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let (_, primary) = a.hub();
+    let (_, secondary) = b.hub();
+    let f = Fixture::new(json!({"default_hub":"primary","hubs":{
+        "primary":{"url":format!("http://127.0.0.1:{primary}")},
+        "secondary":{"url":format!("http://127.0.0.1:{secondary}")}
+    }}));
+    f.daemon(&[]);
+    let now = cito_native::plugins::now_ms();
+    let prose = format!(
+        "{}İ. File the ARCHIVE by Friday. {}",
+        "Earlier notes. ".repeat(8),
+        "Later notes. ".repeat(8)
+    );
+    for (port, number, title, about, age) in [
+        (primary, 1, "Review", prose.as_str(), 0),
+        (primary, 2, "Prearchive Review", "", 0),
+        (secondary, 3, "Release: Archive Review", "", 0),
+        (primary, 4, "Archive Review", "", 90_000),
+    ] {
+        let suffix = format!("{number:016x}");
+        let id = format!("c_{suffix}");
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":id,"data":{
+                "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+                "owner_user":"bob","harness":"agent","session_id":format!("review-{number}"),"scope":"workspace",
+                "title":title,"about":about,"state":"ACTIVE","updated_at_ms":now-age
+            }}),
+        );
+    }
+    let mcp = f.tool("cito_find", json!({"query":"review archive"}), json!({}));
+    let ui = f.action_ok(json!({"op":"query_directory","query":"review archive"}));
+    for (result, rows) in [(&mcp, &mcp["listeners"]), (&ui, &ui["peers"])] {
+        assert_eq!(result["matched_count"], 4, "{result}");
+        assert_eq!(result["online_count"], 3, "{result}");
+        let titles: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Release: Archive Review",
+                "Prearchive Review",
+                "Review",
+                "Archive Review"
+            ]
+        );
+    }
+    assert!(mcp["listeners"][2].get("display_about").is_none());
+    assert_eq!(ui["peers"][2]["about"], prose);
+    let snippet = ui["peers"][2]["display_about"].as_str().unwrap();
+    assert!(
+        snippet.starts_with('…') && snippet.ends_with('…'),
+        "{snippet}"
+    );
+    assert!(
+        snippet.contains("İ. File the ARCHIVE by Friday"),
+        "{snippet}"
+    );
+    assert!(snippet.chars().count() <= 66, "{snippet}");
 }
 
 #[test]
@@ -3978,7 +4254,22 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
             .iter()
             .any(|row| row["listener_id"] == remote_id)
     });
+    let remote_peer = |snapshot: &Value| {
+        snapshot["my_remote_listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["listener_id"] == remote_id)
+            .unwrap()
+            .clone()
+    };
+    let remote_before = remote_peer(&f.snapshot());
+    f.action_ok(json!({"op":"record_directory_reference","scoped_id":remote_before["scoped_id"]}));
+    let page = f.action_ok(json!({"op":"query_directory","hub":"work","query":"other-device"}));
+    // Directory query and history must not change the unfiltered remote fleet DTO.
+    assert_eq!(page["matched_count"], 0);
     let snapshot = f.snapshot();
+    assert_eq!(remote_peer(&snapshot), remote_before);
     assert_eq!(snapshot["settings"]["host_hub"]["token"], token);
     assert!(snapshot["settings"]["host_hub"]["invite_command"]
         .as_str()

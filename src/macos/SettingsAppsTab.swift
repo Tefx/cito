@@ -22,7 +22,7 @@ extension Companion {
         let map = harnessMap
         // The selected tab already names the section. Keep the introduction to
         // one line so four built-in app cards and the shortcut fit together.
-        let intro = textLabel("Connect your coding apps, then choose sessions to listen.", NSRect(x:16,y:350,width:cardWidth,height:14), size:11,color:CitoPalette.secondaryText)
+        let intro = textLabel("Connect your coding apps, then choose sessions to listen.", NSRect(x:16,y:351,width:cardWidth,height:14), size:11,color:CitoPalette.secondaryText)
         intro.autoresizingMask = [.width]
         appsView.addSubview(intro)
         let cardGap: CGFloat = 5
@@ -118,18 +118,19 @@ extension Companion {
             if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
             appsView.addSubview(card); appTop -= cardGap
         }
-        appsView.addSubview(makeGlobalShortcutRow(frame: NSRect(x: 16, y: min(9, appTop - 24), width: cardWidth, height: 24)))
+        let shortcutHeight: CGFloat = 26
+        appsView.addSubview(makeGlobalShortcutRow(frame: NSRect(x: 16, y: min(9, appTop - shortcutHeight), width: cardWidth, height: shortcutHeight)))
         mountSettingsCards(appsView, on: scroll)
     }
 
     private func makeGlobalShortcutRow(frame: NSRect) -> NSView {
-        let row = NSView(frame: frame)
+        let row = WidthRelayoutView(frame: frame)
         row.autoresizingMask = [.width]
         row.identifier = NSUserInterfaceItemIdentifier("global_shortcut_row")
-        let title = textLabel("Global Shortcut", NSRect(x: 0, y: 0, width: 96, height: 16), size: 11, weight: .semibold)
+        let title = textLabel("Global Shortcut", NSRect(x: 0, y: 0, width: 96, height: 0), size: 11, weight: .semibold)
         let detail = globalHotKeyError ?? (recordingGlobalHotKey ? "Press a shortcut or Esc to cancel." :
             globalHotKeyBinding.map { "\($0.title) · Open Directory" } ?? "Open Directory from any app")
-        let summary = textLabel(detail, NSRect(x: 0, y: 0, width: 0, height: 24), size: 10,
+        let summary = textLabel(detail, .zero, size: 10,
                                 color: globalHotKeyError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
         summary.identifier = NSUserInterfaceItemIdentifier("global_shortcut_status")
         summary.maximumNumberOfLines = 2
@@ -160,8 +161,10 @@ extension Companion {
             rebuildSettingsPanel(tabs: [.apps])
         }
         for control in [title, summary, record, clear] as [NSView] { row.addSubview(control) }
-        layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: 24,
-                  leading: [title], flexible: summary, trailing: [record, clear])
+        row.layoutForWidth = { row in
+            layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: row.bounds.height,
+                      leading: [title], flexible: summary, trailing: [record, clear])
+        }
         return row
     }
 

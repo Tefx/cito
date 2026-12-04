@@ -591,6 +591,20 @@ fn v025_v7_gains_directory_mru_without_rewriting_existing_state() -> Result<(), 
 #[test]
 fn directory_mru_updates_and_prunes_with_deterministic_ties() -> Result<(), String> {
     let f = Fixture::new()?;
+    for (id, created_at, seq) in [
+        ("older", "2026-01-01T00:00:00Z", 2),
+        ("newer", "2026-01-02T00:00:00Z", 1),
+    ] {
+        assert!(f.state.admit(
+            "local",
+            &f.listener()?,
+            &signal(id, "none#bob", 1),
+            seq,
+            created_at,
+            now_ms() + 60_000,
+            &Value::Null,
+        )?);
+    }
     for n in (0..128).rev() {
         f.state
             .record_directory_reference(&format!("work:alice-{n:03}"), 10)?;
@@ -607,6 +621,13 @@ fn directory_mru_updates_and_prunes_with_deterministic_ties() -> Result<(), Stri
     assert_eq!(rows[1]["scoped_id"], "local:alice-127");
     assert_eq!(rows[2]["scoped_id"], "work:alice-000");
     assert_eq!(rows[127]["scoped_id"], "work:alice-125");
+    let activity = f.state.query_activity("all", "", "")?;
+    let ordered: Vec<_> = activity
+        .rows
+        .iter()
+        .map(|row| string(row, "signal_id"))
+        .collect();
+    assert_eq!(ordered, ["newer", "older"]);
     assert_eq!(
         f.state
             .db

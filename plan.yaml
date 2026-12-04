@@ -51226,3 +51226,1491 @@ phases:
       matches
 
       - node --test crates/cito-native/tests/support/site-clipboard.mjs -> 14/14 passed'
+- id: v89
+  name: 'V89 Tier 2 Architecture & DSE Closure: Host Identity, Directory Ranking/Matching,
+    AppKit Ink Alignment, Selector Reset & HeadlessOracle Enforcement [REQUIRES_SKILL:
+    contract-and-simplicity]'
+  status: done
+  gate: All v89 steps DONE; v89.verify-runtime (integration-verifier) emits verifier.report.v2
+    PASS and v89.gate (gate-reviewer) emits gate.report.v2 PASS over full git diff
+    26119fabc90476d5382f023db3765003b6dfa06c..HEAD verifying [M1]..[M6] and [S1]..[S5],
+    all 4 discriminating regression areas, docs/DESIGN.md parity (Directory ranking
+    + seedDirectoryPeersIfEmpty removed), full cargo test --workspace, 0-warning cargo
+    build --release with 8/8 staged signed binaries and 0 HeadlessOracle symbols in
+    release bin/cito-ui-darwin-arm64, unstubbed live Cito.app smoke check, protected
+    invariants (FleetEntry.withoutRecency/last_referenced_at_ms, Companion.directoryMembershipChanged,
+    chronological Activity search, my_remote_listeners, English-only vendor-neutral
+    surfaces, zero core/macOS integration branches), and Non-Goals (version = 0.25.0,
+    no git tag, no /Applications/Cito.app or GCP deploy).
+  context: Tier 2 Architecture & DSE Closure Handoff anchored on base_commit 26119fabc90476d5382f023db3765003b6dfa06c
+    (v0.25.0). Closes [M1]..[M6] and [S1]..[S5] across Rust core/daemon/Hub and macOS
+    AppKit/HeadlessOracle with zero mutable-file overlap across parallel Wave 1 tracks,
+    strict two-stage Wave 2 Swift foundation->surface ordering, Wave 3 HeadlessOracle
+    enforcement + full regressions + release staging, and Wave 4 independent runtime
+    verification and acceptance gate.
+  depends_on:
+  - v88
+  steps:
+  - id: v89.s1-host-identity-status
+    name: 'S1 (Wave 1): Human Device Machine Identity vs. Display Host Name Anti-Conflation
+      & Single-Source Host Status Projection ([M6] Rust + [S3])'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/identity.rs\n\
+      \    - crates/cito-native/src/core/cli.rs\n    - crates/cito-native/src/core/setup.rs\n\
+      \    - crates/cito-native/src/core/registration.rs\n    - crates/cito-native/src/core/lease.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n  blocked_paths:\n    - plan.yaml\n\
+      \    - crates/cito-native/Cargo.toml\n    - src/macos/**\n    - docs/**\n  \
+      \  - bin/**\n    - plugins/*/bin/**\n    - crates/cito-native/src/core/daemon/mcp.rs\n\
+      \    - crates/cito-native/src/core/daemon/companion_projection.rs\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/state_tests.rs\n    - crates/cito-native/src/core/daemon/event_tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - crates/cito-native/tests/support/ui/**\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Deliver:**\n  - **[M6]\
+      \ Human Device Machine Identity vs. Display Host Name Anti-Conflation (Rust\
+      \ core/daemon/Hub)**:\n    - Separate machine supersession identity (`os_host_name`:\
+      \ raw `identity::os_host_name()` used by `lease::reconcile_registration_state`\
+      \ to supersede prior `:human` device channels on the same OS host while preserving\
+      \ `binding_generation` and `owner_token` fences) from user-facing display host\
+      \ name (`host_name`: `effective_host_name`, honoring `CITO_HOST_NAME > config.host_name\
+      \ > .local-stripped os_host_name`).\n    - Update `registration::attach_human_device`,\
+      \ `DaemonService::heartbeat_human` (`daemon/mod.rs`), and `HubEngine::human_device_attach`\
+      \ (`hub.rs`) to store BOTH `os_host_name` and `host_name` (updating `host_name`\
+      \ on `set_host_name` + heartbeat), while `lease.rs` preserves the `[\"os_host_name\"\
+      , \"host_name\"]` fallback for `v_{t-1} -> v_t` persisted/remote records.\n\
+      \    - Ensure Human and Agent attachments expose identical, `.local`-free, override-respecting\
+      \ `display_name`/`host_name` in `cito_find`, `hubs[*].attachments`, and `host:<name>`\
+      \ queries (keeping `listener_id` and readable addresses independent of mutable\
+      \ `host_name`).\n  - **[S3] Single-Source `host_name` Status Projection (`Π_↓`)**:\n\
+      \    - Consolidate the duplicated `{effective, configured, os_default, environment}`\
+      \ JSON builder into one shared helper in `crates/cito-native/src/core/identity.rs`,\
+      \ consumed by both CLI `status`/`setup` (`cli.rs`, `setup.rs`) and daemon settings\
+      \ projection (`daemon/projection.rs`), deleting the duplicate copy.\n  - **Discriminating\
+      \ Regressions (`daemon/tests.rs`, `tests/hub/cases.rs`, plus `lease.rs`/`identity.rs`\
+      \ unit tests)**:\n    - Prove Human device attachment `effective_host_name`\
+      \ sync across `set_host_name` + heartbeat, `os_host_name` same-machine `:human`\
+      \ supersession (with `binding_generation` and `owner_token` fences intact),\
+      \ `v_{t-1} -> v_t` records missing `os_host_name` falling back to `host_name`,\
+      \ Human/Agent `.local`-free override-respecting `display_name`/`host_name` parity\
+      \ in `cito_find`/`hubs[*].attachments`/`host:<name>`, and CLI vs. daemon `host_name`\
+      \ status JSON parity.\n- **Boundary:** Owner `software-engineer`; modifies ONLY\
+      \ `allowed_paths`. Zero overlap with parallel `v89.s2-directory-ranking-matching`.\
+      \ Keep `crates/cito-native/Cargo.toml` at `0.25.0`, zero integration-specific\
+      \ branches in `core/`, English-only code/messages with vendor-neutral examples.\n\
+      - **Admit:** All targeted Rust unit/integration suites pass with 0 compiler\
+      \ warnings (`cargo check --workspace --tests` clean), and every `[M6]` (Rust)\
+      \ and `[S3]` invariant is proven by discriminating tests.\n- **Recovery:** Fix\
+      \ failures in place inside the isolated worktree; never edit `plan.yaml` or\
+      \ touch files owned by `v89.s2` or Wave 2 Swift steps."
+    verification: cargo test -p cito-native --lib -- core::identity core::lease core::registration
+      core::hub core::daemon::tests && cargo test -p cito-native --test native hub::cases
+    evidence_template: "## Verification\n- Commits / diff summary:\n- Commands run\
+      \ & observed counts (0 warnings):\n  - `cargo test -p cito-native --lib -- core::identity\
+      \ core::lease core::registration core::hub core::daemon::tests`\n  - `cargo\
+      \ test -p cito-native --test native hub::cases`\n  - `cargo check --workspace\
+      \ --tests`\n- Invariants proven:\n  - [ ] [M6] attach_human_device, heartbeat_human,\
+      \ HubEngine::human_device_attach store both os_host_name and host_name (updated\
+      \ on set_host_name + heartbeat)\n  - [ ] [M6] lease::reconcile_registration_state\
+      \ supersedes same-machine :human channels via os_host_name with [\"os_host_name\"\
+      , \"host_name\"] v_{t-1}->v_t fallback and preserves binding_generation + owner_token\
+      \ fences\n  - [ ] [M6] Human and Agent attachments expose identical, .local-free,\
+      \ override-respecting display_name/host_name in cito_find, hubs[*].attachments,\
+      \ and host:<name> queries\n  - [ ] [S3] Single-source host_name status JSON\
+      \ builder in identity.rs consumed by CLI status/setup and daemon settings projection\n\
+      - Gaps:"
+    refs:
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/identity.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-04T06:15:39.802834Z'
+    done_at: '2026-12-04T06:31:11.500312+00:00'
+    evidence: Implemented [M6] Rust Human device machine vs. display host name separation
+      (os_host_name vs. host_name across registration.rs, daemon/mod.rs, hub.rs, lease.rs
+      with v_{t-1}->v_t fallback and binding_generation/owner_token fences) and [S3]
+      single-source identity::host_name_status consumed by cli.rs, setup.rs, and daemon/projection.rs.
+      Verified with cargo fmt --all -- --check (exit 0), cargo check --workspace --tests
+      (0 warnings), and RUST_TEST_THREADS=1 cargo test -p cito-native --lib -- core::identity
+      core::lease core::registration core::hub core::daemon::tests (249 passed, 0
+      failed, 1 pre-existing ignored). Integrated at fe30a1a2d6d02e687c8d3c7cd03b631c02d28941.
+  - id: v89.s2-directory-ranking-matching
+    name: 'S2 (Wave 1): Directory & cito_find Structured Address Isolation, MatchTier
+      Ranking, UI directory_mru Tie-Breaking, Presentation Deduplication & DESIGN.md
+      Sync ([M3 + M4 + S1 + S4] Rust + Docs)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/mcp.rs\n\
+      \    - crates/cito-native/src/core/daemon/companion_projection.rs\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/state_tests.rs\n    - crates/cito-native/src/core/daemon/event_tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - docs/DESIGN.md\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - src/macos/**\n    - bin/**\n    - plugins/*/bin/**\n    - crates/cito-native/src/core/identity.rs\n\
+      \    - crates/cito-native/src/core/cli.rs\n    - crates/cito-native/src/core/setup.rs\n\
+      \    - crates/cito-native/src/core/registration.rs\n    - crates/cito-native/src/core/lease.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - crates/cito-native/tests/support/ui/**\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Deliver:**\n  - **[M4]\
+      \ Structured Address Isolation (`crates/cito-native/src/core/daemon/mcp.rs`)**:\n\
+      \    - When a query token matches a structured node address (`[<hub>:]@<user>`,\
+      \ `[<hub>:][<user>/]<harness>#<fp>`, `[<hub>:]c_<id>`, or `[<hub>:]<public_id>`),\
+      \ match exclusively against structured node identity/address predicates—NEVER\
+      \ falling through to `about` substring matching on sibling rows on the same\
+      \ Hub.\n    - Preserve all explicit operators (`hub:`, `host:`, `repo:`, `user:`,\
+      \ `harness:`, `scope:`) and eligibility/scope filters.\n  - **[M3] Empty-Query\
+      \ Discovery vs. Non-Empty `MatchTier` Ranking (`mcp.rs`, `state.rs`)**:\n  \
+      \  - Empty text query (including facet/operator-only filters): preserve documented\
+      \ class order (`Human self -> Human peers -> Active Agents -> Retained Agents`)\
+      \ and fair cross-Hub interleaving (`docs/DESIGN.md`); in UI Directory (`ui_filters.is_some()`),\
+      \ break ties within equal `(class_rank, hub)` by `LocalState::directory_mru()`\
+      \ (`mru_rank`) before deterministic `listener_id`.\n    - Non-empty bare text\
+      \ tokens: compute deterministic zero-dependency `MatchTier` across all tokens:\n\
+      \      - `Tier 0`: exact or token-boundary prefix match on primary identity\
+      \ (`display_title`/`title`, `repo` full or `/`-basename, `display_address`/`full_alias`,\
+      \ `owner_user`, `#fp`/ID prefix);\n      - `Tier 1`: substring match on primary\
+      \ identity or workspace context (`display_title`/`title`, `repo`, `cwd`, `branch`,\
+      \ `owner_user`, `host_name`/attachment `display_name`, `harness`, `hub_name`,\
+      \ IDs);\n      - `Tier 2`: matched **only** via `about` prose (preserve `about`\
+      \ searchability).\n    - Order non-empty queries globally by `(liveness_tier\
+      \ [ACTIVE < RETAINED], match_tier, mru_rank [UI mode only], class_rank, hub_turn,\
+      \ listener_id)`.\n  - **[S1] UI Route-Coverage Bypass (`mcp.rs`)**:\n    - In\
+      \ `find_listeners`, bypass the multi-Hub route-coverage lookahead loop when\
+      \ `ui_filters.is_some()`, retaining it for cross-Hub deduplicated MCP `cito_find`.\n\
+      \  - **[M3 + S4] Single-Source Human Title & `Tier 2` Match Snippet (`companion_projection.rs`,\
+      \ `mcp.rs`)**:\n    - Emit `display_title` for non-custom Human nodes directly\
+      \ from `companion_projection::node_presentation` so Swift `DirectoryCell.swift`\
+      \ drops its duplicate `\"@\\(user) (You)\"` branch in Wave 2.\n    - When a\
+      \ Directory peer matched in `Tier 2` (`about`-only), project a compact windowed\
+      \ `display_about` snippet centered around the first matched token (with leading\
+      \ `…` when leading prose is elided) so `DirectoryCell` `line2MetaLabel` visibly\
+      \ surfaces why the row matched.\n  - **Documentation Sync (`docs/DESIGN.md`)**:\n\
+      \    - Update `docs/DESIGN.md` Directory ranking specification (`MatchTier`,\
+      \ structured address isolation, UI `directory_mru` tie-breaking, `Tier 2` snippet)\
+      \ and remove the stale `seedDirectoryPeersIfEmpty` reference.\n  - **Discriminating\
+      \ Regressions (`daemon/event_tests.rs`, `core/state_tests.rs`, `tests/support/daemon/mcp_and_inbox.rs`)**:\n\
+      \    - Prove `MatchTier` (`Tier 0 < Tier 1 < Tier 2`) ordering across ACTIVE/RETAINED\
+      \ rows, `Tier 2` windowed `display_about` snippet with leading `…`, pasted/structured\
+      \ address non-impersonation (sibling row mentioning the address in `about` is\
+      \ excluded), UI `directory_mru` tie-breaking in both empty-query and non-empty-query\
+      \ Directory modes, and preserved Activity chronological ordering + `my_remote_listeners`\
+      \ contract.\n- **Boundary:** Owner `software-engineer`; modifies ONLY `allowed_paths`.\
+      \ Zero overlap with parallel `v89.s1-host-identity-status`. Protected invariants:\
+      \ keep Activity search chronological, keep `my_remote_listeners` intact, keep\
+      \ `PRAGMA user_version = 7` unchanged, English-only docs/code with vendor-neutral\
+      \ examples, zero integration-specific branches in `core/`.\n- **Admit:** All\
+      \ targeted unit/integration suites pass with 0 compiler warnings (`cargo check\
+      \ --workspace --tests` clean), `docs/DESIGN.md` has zero `seedDirectoryPeersIfEmpty`\
+      \ references and matches implemented ranking behavior.\n- **Recovery:** Fix\
+      \ failures in place inside the isolated worktree; never edit `plan.yaml` or\
+      \ touch files owned by `v89.s1` or Wave 2 Swift steps."
+    verification: cargo test -p cito-native --lib -- core::state core::daemon::companion_projection
+      core::daemon::event_tests && cargo test -p cito-native --test native daemon::mcp_and_inbox
+    evidence_template: "## Verification\n- Commits / diff summary:\n- Commands run\
+      \ & observed counts (0 warnings):\n  - `cargo test -p cito-native --lib -- core::state\
+      \ core::daemon::companion_projection core::daemon::event_tests`\n  - `cargo\
+      \ test -p cito-native --test native daemon::mcp_and_inbox`\n  - `cargo check\
+      \ --workspace --tests`\n- Invariants proven:\n  - [ ] [M4] Structured address\
+      \ tokens ([<hub>:]@<user>, [<hub>:][<user>/]<harness>#<fp>, [<hub>:]c_<id>,\
+      \ [<hub>:]<public_id>) match exclusively against structured node identity/address\
+      \ predicates with zero fallthrough to sibling about prose\n  - [ ] [M3] Empty-query\
+      \ discovery preserves class order + fair cross-Hub interleaving + UI directory_mru\
+      \ tie-breaking before listener_id\n  - [ ] [M3] Non-empty bare text queries\
+      \ rank globally by (liveness_tier [ACTIVE < RETAINED], match_tier [0 < 1 < 2],\
+      \ mru_rank [UI only], class_rank, hub_turn, listener_id)\n  - [ ] [S1] Multi-Hub\
+      \ route-coverage lookahead loop bypassed when ui_filters.is_some(), preserved\
+      \ for MCP cito_find\n  - [ ] [M3 + S4] companion_projection::node_presentation\
+      \ emits display_title for non-custom Human nodes and compact windowed display_about\
+      \ snippet (with leading ellipsis when elided) for Tier 2 about-only Directory\
+      \ matches\n  - [ ] docs/DESIGN.md updated with Directory ranking spec and stale\
+      \ seedDirectoryPeersIfEmpty reference removed; Activity search remains chronological\
+      \ and my_remote_listeners intact\n- Gaps:"
+    refs:
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - docs/DESIGN.md
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-04T06:15:39.803123Z'
+    done_at: '2026-12-04T06:31:16.231680+00:00'
+    evidence: Implemented [M4] structured address isolation, [M3] empty-query class
+      order + cross-Hub interleaving + UI directory_mru tie-breaking & non-empty MatchTier
+      (0/1/2) global ordering, [S1] UI route-coverage lookahead bypass, [M3+S4] single-source
+      Human display_title + Tier 2 windowed display_about snippet, and docs/DESIGN.md
+      update (removing stale seedDirectoryPeersIfEmpty). Verified with cargo fmt --all
+      -- --check (exit 0), cargo check --workspace --tests (0 warnings), core::state/companion_projection/event_tests
+      (73 passed, 0 failed), daemon::mcp_and_inbox (58 passed, 0 failed), and core::daemon::tests
+      (93 passed, 0 failed). Integrated at 259e1f357b87ac4d326d45e6665bffbe691d24c6.
+  - id: v89.s3-swift-primitives-settings
+    name: 'S3 (Wave 2A): AppKit Primitives Ink-Centering, Settings Surfaces 2-Line
+      Capacity & Palette Host/Attachment Parity ([M1 + S5] Primitives/Settings + [M6
+      + S4] Palette)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/UIPrimitives.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - src/macos/PaletteAndMetrics.swift\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - crates/cito-native/src/**\n    - crates/cito-native/tests/**\n    - src/macos/Companion.swift\n\
+      \    - src/macos/DirectoryCell.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/MenuSurface.swift\n    - src/macos/HeadlessOracle.swift\n \
+      \   - bin/**\n    - plugins/*/bin/**\n    - docs/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Deliver:**\n  - **[M1 + S5] Flipped `NSTextField` Rendered-Ink Vertical\
+      \ Centering & Full 2-Line Slot Capacity — Primitives & Settings Surfaces (`UIPrimitives.swift`,\
+      \ `SettingsAppsTab.swift`, `SettingsHubsTab.swift`, `SettingsSurface.swift`)**:\n\
+      \    - `UIPrimitives.swift`: update `textLabel` so default `height == 0` measures\
+      \ single-line `ceil(cellSize.height)`. Update `layoutBar` to measure non-editable\
+      \ wrapping `flexible` `NSTextField`s at resolved width (`min(maxSlotHeight,\
+      \ ceil(cellSize(forBounds:).height))`) before centering `(barHeight - labelHeight)\
+      \ / 2`.\n    - `SettingsAppsTab.swift`: close `makeGlobalShortcutRow` `global_shortcut_status`\
+      \ — 1-line glyph-block center aligns `<= 1.5 pt` with sibling titles/`MenuControl`s,\
+      \ 2-line state allocates full 2-line capacity (`>= 26 pt` for `10 pt` font,\
+      \ `>= 28 pt` for `11 pt` font) in both label and enclosing row/card without\
+      \ truncating on line 1, AND preserve `368 pt` non-scrolling `defaultLayout`\
+      \ when `<= 4` apps are rendered.\n    - `SettingsHubsTab.swift`: close `makeHostNameRow`\
+      \ `host_name_override_value`, `updateHostNameFeedback` `host_name_error` (width\
+      \ `min(170, measuredWidth)`), and mounted `refreshMountedHubFormFeedback` `add_hub_error`\
+      \ — 1-line glyph-block center `<= 1.5 pt` with sibling titles/`MenuControl`s;\
+      \ 2-line states allocate full 2-line capacity (`>= 26 pt` for `10 pt` font,\
+      \ `>= 28 pt` for `11 pt` font) in both label and enclosing row/card without\
+      \ truncating on line 1; eliminate the hardcoded `oidcExpanded ? 32 : 48` caption\
+      \ guess (`[S5]`).\n    - `SettingsSurface.swift`: close `updateSettingsChrome`\
+      \ `settings_error_label` — 1-line glyph-block center `<= 1.5 pt` and full 2-line\
+      \ capacity (`>= 26 pt` for `10 pt` font, `>= 28 pt` for `11 pt` font) in both\
+      \ label and enclosing banner/card without truncating on line 1.\n  - **[M6 +\
+      \ S4] Swift Host Display & Attachment Key Parity (`PaletteAndMetrics.swift`)**:\n\
+      \    - Narrow `cleanHostDisplay` to strip ONLY a trailing `.local` suffix (`\\\
+      .local$` case-insensitive), NEVER interior `.local` (e.g., `studio.local.example.com`\
+      \ stays `studio.local.example.com`).\n    - Align `displayAttachments` device\
+      \ deduplication key order (`host_id ?? channel_id`) with Rust `lease::attachments`.\n\
+      - **Boundary:** Owner `frontend-engineer`; modifies ONLY `allowed_paths`. Keep\
+      \ `swiftc -warnings-as-errors` clean across the entire `src/macos/*.swift` module\
+      \ (`cargo test -p cito-native --test native ui::settings_hubs`). Zero integration-specific\
+      \ branches in `src/macos/`; English-only UI text with vendor-neutral examples.\n\
+      - **Admit:** `cargo test -p cito-native --test native ui::settings_hubs` and\
+      \ `cargo test -p cito-native --test native ui::settlement` pass with 0 Rust/Swift\
+      \ compiler warnings (`-warnings-as-errors`).\n- **Recovery:** Fix Swift compile/layout\
+      \ failures in place within `allowed_paths`; do not touch `Companion.swift`,\
+      \ `MenuSurface.swift`, `DirectorySurface.swift`, `DirectoryCell.swift`, or `HeadlessOracle.swift`\
+      \ (owned by `v89.s4` and `v89.s5`)."
+    verification: cargo test -p cito-native --test native ui::settings_hubs && cargo
+      test -p cito-native --test native ui::settlement
+    evidence_template: "## Verification\n- Commits / diff summary:\n- Commands run\
+      \ & observed counts (0 Rust/Swift warnings):\n  - `cargo test -p cito-native\
+      \ --test native ui::settings_hubs`\n  - `cargo test -p cito-native --test native\
+      \ ui::settlement`\n- Invariants proven:\n  - [ ] [M1 + S5] UIPrimitives textLabel\
+      \ default height==0 measures single-line ceil(cellSize.height); layoutBar measures\
+      \ non-editable wrapping flexible NSTextFields at resolved width before centering\n\
+      \  - [ ] [M1] SettingsAppsTab global_shortcut_status 1-line ink alignment <=\
+      \ 1.5 pt + 2-line capacity + preserves 368 pt non-scrolling defaultLayout for\
+      \ <= 4 apps\n  - [ ] [M1 + S5] SettingsHubsTab host_name_override_value, host_name_error\
+      \ (width min(170, measuredWidth)), mounted add_hub_error 1-line/2-line closure\
+      \ + hardcoded oidcExpanded ? 32 : 48 caption guess removed\n  - [ ] [M1] SettingsSurface\
+      \ settings_error_label 1-line/2-line closure\n  - [ ] [M6 + S4] PaletteAndMetrics\
+      \ cleanHostDisplay strips only trailing .local (case-insensitive) and displayAttachments\
+      \ dedup key order aligned to host_id ?? channel_id\n- Gaps:"
+    refs:
+    - src/macos/UIPrimitives.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/PaletteAndMetrics.swift
+    depends_on:
+    - v89.s1-host-identity-status
+    - v89.s2-directory-ranking-matching
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-04T06:31:27.544200Z'
+    done_at: '2026-12-04T06:44:30.128094+00:00'
+    evidence: 'Implemented [M1+S5] UIPrimitives textLabel height==0 single-line measurement
+      & layoutBar wrapped flexible measurement/centering, SettingsAppsTab global_shortcut_status
+      (26pt slot + 368pt 4-app layout preserved), SettingsHubsTab host_name_override_value
+      (28pt), host_name_error (min(170, measuredWidth)), mounted add_hub_error, measured
+      hub_visibility_caption (removing oidcExpanded ? 32 : 48 guess), SettingsSurface
+      settings_error_label, and [M6+S4] PaletteAndMetrics cleanHostDisplay trailing-only
+      \.local$ + displayAttachments host_id??channel_id parity. Verified with cargo
+      check --workspace --tests (0 Rust/Swift warnings), ui::settings_hubs (43 passed),
+      ui::settlement (29 passed), ui::capabilities (9 passed), and 0.0pt ink-center
+      separation probe. Note: v29_canonical_four_surface_retina_states_in_both_appearances
+      still expects legacy 32pt OIDC caption height (now measured 28pt); to be updated
+      under v89.s5-oracle-ui-regressions-stage. Integrated at 63c92e39c71621bb0760816b212c059551edfb34.'
+  - id: v89.s4-swift-companion-menu-directory
+    name: 'S4 (Wave 2B): Companion S_pre Selector Reset, Unified Pasteboard Verification,
+      Menu/Directory Layout Closure & DirectoryCell Deduplication ([M5 + S2] + [M1
+      + S5 + S4] Menu/Directory)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/Companion.swift\n\
+      \    - src/macos/DirectorySurface.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/DirectoryCell.swift\n  blocked_paths:\n    - plan.yaml\n  \
+      \  - crates/cito-native/Cargo.toml\n    - crates/cito-native/src/**\n    - crates/cito-native/tests/**\n\
+      \    - src/macos/UIPrimitives.swift\n    - src/macos/SettingsAppsTab.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/PaletteAndMetrics.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - bin/**\n    - plugins/*/bin/**\n    - docs/**\n```\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\n- **Deliver:**\n  - **[M5] Directory / Quick-Select\
+      \ `S_pre` Selector Transition Reset (`Companion.swift`, `DirectorySurface.swift`)**:\n\
+      \    - Capture `selectorChanged` (`S_pre` comparison of `(query, scope, harness,\
+      \ hub)` against `serverDirectory*`) **before** updating `serverDirectory*` in\
+      \ `Companion.swift` (`frame.op == \"directory\"`).\n    - On a correlated receipt\
+      \ settling a changed selector, reset `directorySelectedIndex = 0` and scroll\
+      \ to top (even when `previousSelectedId` survives at a lower rank in the new\
+      \ result set).\n    - Preserve `previousSelectedId` and viewport on passive\
+      \ same-selector refreshes and user arrow navigation; keep `request_id`, IME\
+      \ `hasMarkedText()`, `composerOpen`, `directoryMembershipChanged` re-query trigger,\
+      \ and pasteboard commit fences intact.\n  - **[S2] Unified Pasteboard Commit\
+      \ Verification (`Companion.swift`, `MenuSurface.swift`, `DirectorySurface.swift`)**:\n\
+      \    - Make `@discardableResult func copyText(...) -> Bool` in `Companion.swift`\
+      \ perform the `appPasteboard.changeCount` + readback verification once and return\
+      \ `true` iff pasteboard commit succeeded.\n    - Gate both `\"✓ Copied\"` feedback\
+      \ and `recordDirectoryReference` in `MenuSurface.swift` and `DirectorySurface.swift`\
+      \ on `copyText(...) == true`.\n  - **[M1 + S5] Menu & Directory Bar Ink Alignment\
+      \ & Workaround Removal (`MenuSurface.swift`, `DirectorySurface.swift`)**:\n\
+      \    - `MenuSurface.swift`: close `updateMenuErrorRow` — 1-line glyph-block\
+      \ center aligns `<= 1.5 pt` with sibling titles/`MenuControl`s, and 2-line states\
+      \ allocate full 2-line capacity (`>= 26 pt` for `10 pt` font, `>= 28 pt` for\
+      \ `11 pt` font) in both label and enclosing row/card without truncating on line\
+      \ 1.\n    - `DirectorySurface.swift`: eliminate the manual two-pass `layoutBar`\
+      \ workaround (`[S5]`) now handled canonically by `UIPrimitives.swift`.\n  -\
+      \ **[S4] Single-Source Human Title & `Tier 2` Snippet Presentation (`DirectoryCell.swift`)**:\n\
+      \    - Drop the duplicate `\"@\\(user) (You)\"` branch in `DirectoryCell.swift`\
+      \ (now emitted directly as `display_title` by `companion_projection::node_presentation`\
+      \ from `v89.s2`).\n    - Ensure `DirectoryCell` `line2MetaLabel` cleanly displays\
+      \ the projected windowed `display_about` snippet for `Tier 2` (`about`-only)\
+      \ matches.\n- **Boundary:** Owner `frontend-engineer`; modifies ONLY `allowed_paths`.\
+      \ Protected invariants: keep `FleetEntry.withoutRecency` / `last_referenced_at_ms`\
+      \ intact; preserve `Companion.swift` `directoryMembershipChanged` re-query trigger;\
+      \ keep `swiftc -warnings-as-errors` clean; zero integration-specific branches\
+      \ in `src/macos/`; English-only UI text with vendor-neutral examples.\n- **Admit:**\
+      \ `cargo test -p cito-native --test native ui::directory` and `cargo test -p\
+      \ cito-native --test native ui::menu` pass with 0 Rust/Swift compiler warnings\
+      \ (`-warnings-as-errors`).\n- **Recovery:** Fix Swift compile or behavioral\
+      \ failures in place within `allowed_paths`; do not edit `HeadlessOracle.swift`\
+      \ or Rust tests (owned by `v89.s5`)."
+    verification: cargo test -p cito-native --test native ui::directory && cargo test
+      -p cito-native --test native ui::menu
+    evidence_template: "## Verification\n- Commits / diff summary:\n- Commands run\
+      \ & observed counts (0 Rust/Swift warnings):\n  - `cargo test -p cito-native\
+      \ --test native ui::directory`\n  - `cargo test -p cito-native --test native\
+      \ ui::menu`\n- Invariants proven:\n  - [ ] [M5] Companion.swift captures S_pre\
+      \ selectorChanged before mutating serverDirectory*; correlated changed-selector\
+      \ receipts reset directorySelectedIndex=0 and scroll to top while passive same-selector\
+      \ refreshes & arrow navigation preserve selection/viewport\n  - [ ] [S2] Companion.copyText(...)\
+      \ -> Bool verifies appPasteboard.changeCount + readback once and gates \"✓ Copied\"\
+      \ feedback + recordDirectoryReference in MenuSurface and DirectorySurface\n\
+      \  - [ ] [M1 + S5] MenuSurface updateMenuErrorRow 1-line/2-line closure; DirectorySurface\
+      \ manual two-pass layoutBar workaround deleted\n  - [ ] [S4] DirectoryCell duplicate\
+      \ \"@(user) (You)\" branch deleted and line2MetaLabel surfaces Tier 2 display_about\
+      \ snippet\n  - [ ] Protected invariants preserved: FleetEntry.withoutRecency/last_referenced_at_ms,\
+      \ directoryMembershipChanged, request_id/IME/composerOpen fences\n- Gaps:"
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectoryCell.swift
+    depends_on:
+    - v89.s3-swift-primitives-settings
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-04T06:44:36.550734Z'
+    done_at: '2026-12-04T06:54:42.389247+00:00'
+    evidence: Implemented [M5] Companion.swift S_pre selectorChanged capture before
+      serverDirectory* mutation + correlated reset to directorySelectedIndex=0 and
+      scroll-to-top while preserving passive/arrow state, request_id, IME hasMarkedText(),
+      composerOpen, and directoryMembershipChanged requery; [S2] unified @discardableResult
+      copyText(...) -> Bool with appPasteboard.changeCount + readback verification
+      gating "✓ Copied" and recordDirectoryReference in MenuSurface/DirectorySurface;
+      [M1+S5] MenuSurface updateMenuErrorRow 1-line/2-line closure and DirectorySurface
+      two-pass layoutBar workaround deletion; [S4] DirectoryCell duplicate "@(user)
+      (You)" branch deletion. Verified with cargo check --workspace --tests (0 warnings),
+      ui::directory (27 passed), ui::menu (35 passed), ui::render_stability (14 passed),
+      and headless AppKit probes (0.75 pt 1-line ink alignment, 26pt/32pt 2-line Menu
+      notice, y=136 passive preserve vs y=0 correlated rank-1 survivor reset). Integrated
+      at 606ee58957df540d72390f06176d9b42f73eeffe.
+  - id: v89.s5-oracle-ui-regressions-stage
+    name: 'S5 (Wave 3): HeadlessOracle Ink-Center & 2-Line Capacity Enforcement, 4-Area
+      UI/Daemon Regressions & Release Binary Staging ([M2] + Staging)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - crates/cito-native/src/**\n    - src/macos/Companion.swift\n    - src/macos/DirectoryCell.swift\n\
+      \    - src/macos/DirectorySurface.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/PaletteAndMetrics.swift\n    - src/macos/SettingsAppsTab.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/UIPrimitives.swift\n    - docs/**\n    - deploy/**\n```\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\n- **Deliver:**\n  - **[M2] `HeadlessOracle` Rendered-Ink\
+      \ Vertical Center & 2-Line Capacity Enforcement (`src/macos/HeadlessOracle.swift`)**:\n\
+      \    - Upgrade `HeadlessOracle.swift` to verify rendered text-cell vertical\
+      \ center alignment (`<= 1.5 pt` against sibling titles/`MenuControl`s) rather\
+      \ than raw frame bounds alone.\n    - Reject `maximumNumberOfLines == 2` slots\
+      \ whose `bounds.height` cannot fit 2 lines when wrapped, closing the `intentionallyTruncatedLabel`\
+      \ loophole.\n    - Keep `HeadlessOracle.swift` strictly behind `#if CITO_HEADLESS_ORACLE`\
+      \ so release `bin/cito-ui-darwin-arm64` contains zero `HeadlessOracle` symbols.\n\
+      \  - **Four Discriminating Regression Areas (`crates/cito-native/tests/support/ui/{oracle_e2e.rs,\
+      \ settings_hubs.rs, directory.rs, settlement.rs}`)**:\n    1. **1-Line Ink Alignment\
+      \ + 2-Line Non-Clipping + Negative-Control Oracle Detection**: verify all 6\
+      \ action-bar/banner sites (`global_shortcut_status`, `host_name_override_value`,\
+      \ `host_name_error`, `add_hub_error`, `settings_error_label`, `updateMenuErrorRow`)\
+      \ meet `<= 1.5 pt` 1-line ink alignment and full 2-line slot capacity (`>= 26\
+      \ pt` for `10 pt` font, `>= 28 pt` for `11 pt` font) in both label and enclosing\
+      \ row/card without line-1 truncation; verify `SettingsAppsTab` preserves `368\
+      \ pt` non-scrolling `defaultLayout` for `<= 4` apps; include negative-control\
+      \ oracle assertions proving `HeadlessOracle` rejects misaligned 1-line ink and\
+      \ under-height wrapped 2-line slots.\n    2. **`MatchTier` + `Tier 2` `display_about`\
+      \ Snippet + Pasted-Address Non-Impersonation + UI `directory_mru` Tie-Breaking**:\
+      \ real daemon->UI closed-loop regressions verifying `MatchTier` ordering, `Tier\
+      \ 2` windowed `display_about` snippet (with leading `…`) visibly rendered in\
+      \ `DirectoryCell` `line2MetaLabel`, pasted structured address excluding sibling\
+      \ rows that only mention the address in `about`, and UI `directory_mru` tie-breaking.\n\
+      \    3. **Quick-Select 2-Survivor Rank Inversion & Pasteboard Verification**:\
+      \ prove a correlated receipt settling a changed selector resets `directorySelectedIndex\
+      \ = 0` and scrolls to top even when the previously selected peer survives at\
+      \ index 1, while passive same-selector refreshes and user arrow navigation preserve\
+      \ `previousSelectedId` and viewport, and `copyText` pasteboard verification\
+      \ gates `\"✓ Copied\"` + `recordDirectoryReference`.\n    4. **Human Device\
+      \ Attachment `effective_host_name` Sync + `os_host_name` Supersession + `studio.local.example.com`\
+      \ Preservation**: real daemon->UI tests proving Human device attachments display\
+      \ `.local`-free override-respecting `effective_host_name`, `cleanHostDisplay`\
+      \ preserves interior `.local` in `studio.local.example.com` while stripping\
+      \ trailing `.local`, and `displayAttachments` dedup key order matches `lease::attachments`.\n\
+      \  - **Consolidation & Release Binary Staging (`bin/**`, `plugins/*/bin/**`)**:\n\
+      \    - Run full `cargo test --workspace && cargo build --release` (0 warnings\
+      \ in Rust and Swift `-warnings-as-errors`), staging all 8 signed Mach-O binaries\
+      \ (`bin/`, `plugins/*/bin/`).\n    - Verify `crates/cito-native/Cargo.toml`\
+      \ remains `version = \"0.25.0\"` and release `bin/cito-ui-darwin-arm64` has\
+      \ zero `HeadlessOracle` symbols (`nm -gU` / `strings`).\n- **Boundary:** Owner\
+      \ `software-engineer`; modifies ONLY `allowed_paths`. Do NOT bump version (`0.25.0`),\
+      \ create git tags, modify `/Applications/Cito.app`, or deploy to GCP.\n- **Admit:**\
+      \ Full `cargo test --workspace && cargo build --release` passes with 0 warnings;\
+      \ all 4 discriminating regression areas pass; 8/8 staged signed binaries pass\
+      \ `codesign --verify --strict` and release `bin/cito-ui-darwin-arm64` has 0\
+      \ `HeadlessOracle` symbols.\n- **Recovery:** Fix oracle or UI test issues within\
+      \ `allowed_paths`; if upgraded `HeadlessOracle` uncovers a real Swift layout\
+      \ violation in a blocked file, stop and report the concrete counterexample rather\
+      \ than weakening oracle assertions."
+    verification: cargo test --workspace && cargo build --release
+    evidence_template: "## Verification\n- Commits / diff summary:\n- Commands run\
+      \ & observed counts (0 warnings):\n  - `cargo test --workspace`\n  - `cargo\
+      \ build --release`\n  - `cargo fmt --all -- --check`\n  - `codesign --verify\
+      \ --strict` on all 8 staged binaries (`bin/`, `plugins/*/bin/`)\n  - `nm -gU`\
+      \ / `strings` check confirming 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`\n\
+      - Regressions proven:\n  - [ ] Area 1: 1-line ink alignment + 2-line non-clipping\
+      \ across all 6 sites + SettingsAppsTab 368 pt non-scrolling layout + negative-control\
+      \ oracle detection\n  - [ ] Area 2: MatchTier + Tier 2 display_about snippet\
+      \ + pasted-address non-impersonation + UI directory_mru tie-breaking (daemon->UI)\n\
+      \  - [ ] Area 3: Quick-Select 2-survivor rank inversion + passive refresh/arrow\
+      \ preservation + pasteboard commit verification\n  - [ ] Area 4: Human device\
+      \ effective_host_name sync + os_host_name supersession + studio.local.example.com\
+      \ preservation + displayAttachments key parity\n  - [ ] Non-goals preserved:\
+      \ version = \"0.25.0\", no git tag, no /Applications/Cito.app or GCP deploy\n\
+      - Gaps:"
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v89.s4-swift-companion-menu-directory
+    - v89.s3b-settings-scroller-reflow
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-04T07:20:56.697723Z'
+    done_at: '2026-12-04T07:56:42.047075+00:00'
+    evidence: "## Verification\n- Commit: 99ad4e75b2c245787ae4cea202ae15ba46557f0a\
+      \ (fast-forwarded onto main; worktree removed and CodeGraph synced).\n- Modified\
+      \ files: src/macos/HeadlessOracle.swift, crates/cito-native/tests/support/ui/{directory,oracle_e2e,settings_hubs,settlement}.rs,\
+      \ plus 8 staged release binaries (bin/, plugins/*/bin/).\n- Commands run & observed\
+      \ counts (0 compiler warnings):\n  - `cargo fmt --all -- --check`: exit 0\n\
+      \  - `cargo build --release`: finished in 1m 41s, 0 warnings\n  - `codesign\
+      \ --verify --strict` on all 8 staged arm64 binaries: 8/8 `valid on disk` and\
+      \ `satisfies its Designated Requirement`\n  - `nm -gU` and `strings` on `bin/cito-ui-darwin-arm64`:\
+      \ 0 `HeadlessOracle` or probe symbol matches\n  - `crates/cito-native/Cargo.toml`:\
+      \ `version = \"0.25.0\"`\n  - `cargo test --workspace` (unfiltered initial pass):\
+      \ lib + bins 639 passed (587+3+6+9+3+0+3+28), 0 failed, 4 ignored; `tests/native.rs`\
+      \ 514 passed, 2 failed, 3 ignored (259/259 UI tests passed)\n  - `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ RUST_TEST_THREADS=1 cargo test -p cito-native --test native distribution::`:\
+      \ 8 passed, 0 failed (resolved host `/usr/bin/python3` 3.9 lacking `tomllib`).\n\
+      - Known remaining failure outside s5 `allowed_paths` (tracked for upstream test-sync\
+      \ `v89.s1b` before `v89.verify-runtime`):\n  - `daemon::human_and_channels::scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection`\
+      \ (`crates/cito-native/tests/support/daemon/human_and_channels.rs:2148`) still\
+      \ asserts pre-M6 `\"other-mac.local\"` on a legacy `:human` channel without\
+      \ `os_host_name`, whereas `lease.rs:146-149` intentionally projects `\"other-mac\"\
+      `.\n- Regressions proven:\n  - [x] Area 1: `ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center`,\
+      \ `failed_state_and_directory_receipts_route_errors_before_projection_guards`,\
+      \ `add_hub_errors_wrap_below_fields_and_above_actions`, `v29_canonical_four_surface_retina_states_in_both_appearances`,\
+      \ `host_name_override_reflows_when_scroller_style_changes`, `host_name_errors_fit_the_inline_row_and_align_with_save`,\
+      \ `menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it`,\
+      \ `settings_four_agent_apps_fit_without_scrolling`.\n  - [x] Area 2: `directory_search_renders_ranked_daemon_snippets_and_pasted_addresses`.\n\
+      \  - [x] Area 3: `quick_select_resets_on_correlated_rank_inversion_but_not_same_selector_refresh`\
+      \ + `copy_dir` pasteboard commit verification.\n  - [x] Area 4: `human_device_names_and_machine_supersession_reach_the_directory_cell`,\
+      \ `attachment_dedup_uses_device_host_before_channel_and_hub_channel_before_host`."
+  - id: v89.verify-runtime
+    name: 'Verify Runtime (Wave 4A): Independent Full Suite, Release Artifact Integrity,
+      CLI Parity & Live Cito.app Smoke Check'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n\
+      \    - site/**\n    - docs/**\n```\n\n- **Deliver:**\n  - Execute independent\
+      \ runtime, packaging, CLI, and live `Cito.app` verification on merged `HEAD`,\
+      \ emitting structured `verifier.report.v2`:\n    1. Full `cargo test --workspace`\
+      \ and release artifact integrity (`bin/cito`, `bin/cito-ui-darwin-arm64`, `plugins/*/bin/`):\
+      \ 0 compiler warnings, 8/8 strict codesign, `arm64` architecture, clean `nm\
+      \ -gU` exports, 0 `HeadlessOracle` symbols in release `bin/cito-ui-darwin-arm64`,\
+      \ and `crates/cito-native/Cargo.toml` still `0.25.0`.\n    2. Live CLI & daemon\
+      \ parity probe in an isolated temp `CITO_STATE_DIR` (never touching real `~/.cito`\
+      \ or `/Applications/Cito.app`): verify `cito status`, `cito setup --status`,\
+      \ `cito setup --host-name`, and `CITO_HOST_NAME` override precedence match the\
+      \ single-source `host_name` status projection (`[S3]`) and Human device attachment\
+      \ `.local`-free `effective_host_name` (`[M6]`).\n    3. Unstubbed live `Cito.app`\
+      \ / daemon↔UI NDJSON smoke check in an isolated `CITO_STATE_DIR` sandbox verifying\
+      \ clean launch, handshake, zero AppKit/runtime errors, and clean teardown (`try/finally`,\
+      \ 0 lingering processes or keychain/OS prompts).\n    4. Verify formatting/diff\
+      \ cleanliness (`cargo fmt --all -- --check`, `git diff --check`) and Non-Goals\
+      \ (`version = \"0.25.0\"`, no git tag, no `/Applications/Cito.app` or GCP deploy).\n\
+      - **Boundary:** Owner `integration-verifier`; strictly read-only on repository\
+      \ (`allowed_paths: []`). Use only isolated temp `CITO_STATE_DIR` sandboxes cleaned\
+      \ up on exit.\n- **Admit:** `verifier.report.v2` `PASS` with witnessed command\
+      \ outputs for workspace tests, release binary inspection, CLI/daemon host-name\
+      \ probe, and isolated live `Cito.app` smoke check.\n- **Recovery:** Report concrete\
+      \ failing checks and reproduction commands in `verifier.report.v2` `FAIL`/`BLOCKED`."
+    verification: cargo test --workspace
+    evidence_template: '## Verification (verifier.report.v2)
+
+      - Verdict: PASS | FAIL | BLOCKED
+
+      - Commit verified:
+
+      - Full `cargo test --workspace` summary (0 warnings):
+
+      - Release binary integrity (8/8 codesign, nm -gU, 0 HeadlessOracle symbols):
+
+      - Isolated CLI & daemon host-name/status probe:
+
+      - Isolated live Cito.app smoke check (0 lingering PIDs):
+
+      - Non-goals check (version = "0.25.0", no tag, no /Applications/Cito.app or
+      GCP deploy):
+
+      - Gaps:'
+    depends_on:
+    - v89.s5-oracle-ui-regressions-stage
+    - v89.s1b-human-attachment-test-sync
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-04T08:04:08.836414Z'
+    done_at: '2026-12-04T08:26:48.361731+00:00'
+    evidence: "## Verification (verifier.report.v2)\n- Validator: `python3 ~/.pi/agent/scripts/review_report_validator.py\
+      \ --kind verifier --binding /tmp/cito-v89-bindings/verify-runtime.binding.json\
+      \ /tmp/cito-v89-bindings/verify-runtime.report.json` -> exit 0, `valid: true`,\
+      \ `binding_checked: true`, `evidence_disposition: INCONCLUSIVE` (`execution_status:\
+      \ COMPLETED`, `verification_outcome: UNPROVEN` solely on headless companion-origin\
+      \ Directory click; `M1..M6` and `S1..S5` all `PROVEN`).\n- Commit verified:\
+      \ `git:ab665f3e28149808af061237f6732c927a8db846`\n- Full `cargo test --workspace`\
+      \ summary (0 warnings, `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      ` since host `/usr/bin/python3` is 3.9.6 lacking `tomllib`):\n  - `1,155 passed;\
+      \ 0 failed; 7 ignored` (lib 587, bins 3+6+9+3+0+3+28, `tests/native.rs` 516\
+      \ passed / 3 ignored).\n  - `cargo fmt --all -- --check`: exit 0; `git diff\
+      \ --check 26119fab..HEAD`: exit 0; Pi extension `node --experimental-strip-types\
+      \ --test crates/cito-native/tests/support/pi-bridge.mjs`: 1/1 pass.\n- Release\
+      \ binary integrity: 8/8 native arm64 Mach-O executables (`bin/cito-native-darwin-arm64`,\
+      \ `bin/cito-ui-darwin-arm64`, 6 `plugins/*/bin/*`) pass `codesign --verify --strict`;\
+      \ `bin/cito` is POSIX shell launcher; `nm -gU` and `strings` on `bin/cito-ui-darwin-arm64`:\
+      \ 0 `HeadlessOracle`/probe symbol matches.\n- Isolated CLI & daemon host-name/status\
+      \ probe: 4/4 parity cases passed (OS `.local` strip on fallback, saved interior\
+      \ `.local` preservation, `CITO_HOST_NAME` override precedence, `host:` query\
+      \ parity).\n- Isolated live `Cito.app` smoke check (0 lingering PIDs): temporary\
+      \ `Cito.app` built via `bin/cito setup --build-app`, deep strict codesign exit\
+      \ 0, `/health` HTTP 200 (`version: \"0.25.0\"`), initial NDJSON state decoded,\
+      \ `reopen_ui -> companion open_settings -> daemon settings` round-trip verified,\
+      \ Directory HTTP query forwarded (`matched=1`), daemon & UI exited 0 with 0\
+      \ lingering PIDs.\n- Non-goals check: `crates/cito-native/Cargo.toml` `version\
+      \ = \"0.25.0\"`, no `v0.26*` tag, `/Applications/Cito.app` and `~/.cito` untouched,\
+      \ no cloud deploy.\n- Scope note / gap: Under `CITO_UI_HEADLESS=1` on the stripped\
+      \ release `Cito.app` (no test input hooks), no companion-origin Directory click\
+      \ was synthesized (covered at L2 by instrumented AppKit `HeadlessOracle` UI\
+      \ tests)."
+  - id: v89.gate
+    name: 'Gate (Wave 4B): Phase v89 Terminal Acceptance Gate (26119fab..HEAD)'
+    status: done
+    description: "```yaml\nstep_type: gate\neffect_class: no_repo_change\nrepo_change_policy:\
+      \ no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\
+      \    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n    - site/**\n\
+      \    - docs/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Deliver:**\n\
+      \  - Execute terminal Phase `v89` acceptance gate over `git diff 26119fabc90476d5382f023db3765003b6dfa06c..HEAD`,\
+      \ consuming `v89.s1..s5` and `v89.verify-runtime` receipts, and emit structured\
+      \ `gate.report.v2`:\n    1. **`[M6 + S3]` Host Identity & Status Projection**:\
+      \ verify `os_host_name` vs. `host_name` separation across `registration.rs`,\
+      \ `daemon/mod.rs`, `hub.rs`, `lease.rs` (with `[\"os_host_name\", \"host_name\"\
+      ]` `v_{t-1}->v_t` fallback and `binding_generation`/`owner_token` fences), single-source\
+      \ `host_name` status helper in `identity.rs` consumed by CLI & daemon, and `PaletteAndMetrics.cleanHostDisplay`\
+      \ trailing-only `\\.local$` stripping (`studio.local.example.com` preserved).\n\
+      \    2. **`[M3 + M4 + S1 + S4]` Directory & `cito_find` Ranking, Structured\
+      \ Address Isolation & Presentation Deduplication**: verify structured address\
+      \ token non-fallthrough to sibling `about` prose, empty-query class order +\
+      \ cross-Hub interleaving + UI `directory_mru` tie-breaking, non-empty `MatchTier`\
+      \ (`Tier 0/1/2`) global ordering, UI route-coverage lookahead bypass (`ui_filters.is_some()`),\
+      \ single-source Human `display_title` (duplicate `DirectoryCell` branch removed),\
+      \ `Tier 2` windowed `display_about` snippet with leading `…`, `displayAttachments`\
+      \ key order (`host_id ?? channel_id`), and `docs/DESIGN.md` updated with `seedDirectoryPeersIfEmpty`\
+      \ removed.\n    3. **`[M1 + S5 + M5 + S2 + M2]` AppKit Ink-Center Alignment,\
+      \ 2-Line Slot Capacity, Selector Reset, Unified Pasteboard & `HeadlessOracle`\
+      \ Enforcement**: verify `UIPrimitives` `textLabel`/`layoutBar` fixes, all 6\
+      \ action-bar/banner sites (`<= 1.5 pt` 1-line ink alignment, `>= 26/28 pt` 2-line\
+      \ capacity, `SettingsAppsTab` `368 pt` non-scrolling layout for `<= 4` apps,\
+      \ `DirectorySurface` two-pass workaround and `SettingsHubsTab` hardcoded caption\
+      \ guess removed), `Companion.swift` `S_pre` `selectorChanged` transition reset\
+      \ with passive-refresh/arrow/request_id/IME/composerOpen preservation, `Companion.copyText(...)\
+      \ -> Bool` pasteboard commit verification gating `\"✓ Copied\"` and `recordDirectoryReference`,\
+      \ and `HeadlessOracle.swift` rendered-ink center + 2-line capacity enforcement\
+      \ (closing `intentionallyTruncatedLabel` loophole) + all 4 discriminating regression\
+      \ areas.\n    4. **Protected Invariants, Runtime Verification & Non-Goals**:\
+      \ confirm `FleetEntry.withoutRecency`/`last_referenced_at_ms` intact, `Companion.swift`\
+      \ `directoryMembershipChanged` re-query trigger preserved, Activity search chronological\
+      \ and `my_remote_listeners` intact, English-only UI/code/docs with vendor-neutral\
+      \ examples, zero integration-specific logic in `core/`/`src/macos/`, `v89.verify-runtime`\
+      \ `PASS` receipt, `cargo fmt --all -- --check` + `git diff --check` clean, 8/8\
+      \ staged signed binaries with 0 `HeadlessOracle` symbols in release `bin/cito-ui-darwin-arm64`,\
+      \ and Non-Goals (`version = \"0.25.0\"`, no git tag, no `/Applications/Cito.app`\
+      \ or GCP deploy).\n- **Boundary:** Owner `gate-reviewer`; strictly read-only\
+      \ inspection (`allowed_paths: []`).\n- **Admit:** `gate.report.v2` `PASS` with\
+      \ all obligations `[M1]..[M6]`, `[S1]..[S5]`, 4 regression areas, protected\
+      \ invariants, runtime receipts, and Non-Goals verified.\n- **Recovery:** Emit\
+      \ structured `gate.report.v2` `FAIL` with file-anchored blockers if any obligation,\
+      \ invariant, or verification receipt fails."
+    verification: git diff --stat 26119fabc90476d5382f023db3765003b6dfa06c..HEAD
+    evidence_template: "## Gate Verdict (gate.report.v2)\n- Verdict: PASS | FAIL\n\
+      - Diff range: `26119fabc90476d5382f023db3765003b6dfa06c..HEAD`\n- Obligations\
+      \ verified:\n  - [ ] [M6 + S3] Host identity separation, v_{t-1}->v_t fallback,\
+      \ cleanHostDisplay trailing .local$, single-source host_name status\n  - [ ]\
+      \ [M3 + M4 + S1 + S4] Structured address isolation, MatchTier, directory_mru\
+      \ tie-breaking, UI lookahead bypass, display_title/Tier-2 snippet, displayAttachments\
+      \ parity, DESIGN.md sync\n  - [ ] [M1 + S5 + M5 + S2 + M2] Ink-center & 2-line\
+      \ capacity across all 6 sites, S_pre selector reset, unified copyText pasteboard\
+      \ verification, HeadlessOracle enforcement & 4 regression areas\n  - [ ] Protected\
+      \ invariants, v89.verify-runtime PASS receipt, 8/8 staged binaries (0 HeadlessOracle\
+      \ symbols), and Non-Goals (version = \"0.25.0\", no tag/install/GCP deploy)\n\
+      - Findings / Blockers:"
+    depends_on:
+    - v89.verify-runtime-delta3
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-04T11:56:16.800837Z'
+    done_at: '2026-12-04T11:58:27.017100+00:00'
+    evidence: "## Gate Verdict (gate.report.v2)\n- Verdict: PASS\n- Report: `/tmp/cito-v89-bindings/gate-delta3.report.json`\
+      \ (validated against `/tmp/cito-v89-bindings/gate-delta3.binding.json` at `git:1301d8beeca11b0a51d3b09dc96c80d7c3687789`,\
+      \ `valid:true`, `binding_checked:true`, `evidence_disposition:\"POSITIVE_GATE_EVIDENCE\"\
+      `).\n- Diff range: `26119fabc90476d5382f023db3765003b6dfa06c..HEAD` (`1301d8beeca11b0a51d3b09dc96c80d7c3687789`,\
+      \ byte-identical on all code/tests/docs/binaries to `v89.verify-runtime-delta3`\
+      \ `d1fd74c76899a5e85ee7b7e0e874c02a4b07275e`).\n- Obligations verified:\n  -\
+      \ [x] `[M6 + S3]` Host identity separation (`raw_machine_name`, `os_host_name`\
+      \ vs `host_name`, blank/missing raw-key rejection preserving row/revision/detached\
+      \ sibling/fences, legacy-only heartbeat lease renewal, `[\"os_host_name\", \"\
+      host_name\"]` `v_{t-1}->v_t` fallback, fenced baseline-Hub raw-name drift repair,\
+      \ `cleanHostDisplay` trailing-only `\\.local$`, single-source `identity::host_name_status`,\
+      \ `localhost` fallback on blank OS name).\n  - [x] `[M3 + M4 + S1 + S4]` Structured\
+      \ address isolation, `MatchTier` (`Tier 0/1/2`), UI `directory_mru` tie-breaking,\
+      \ UI lookahead bypass (`ui_filters.is_some()`), per-Hub exact legacy 12-char\
+      \ alias narrowing, single-source Human `display_title` + `Tier 2` windowed `display_about`\
+      \ snippet, `displayAttachments` key order (`host_id ?? channel_id`), `docs/DESIGN.md`\
+      \ parity (`seedDirectoryPeersIfEmpty` removed).\n  - [x] `[M1 + S5 + M5 + S2\
+      \ + M2]` Ink-center (`<= 1.5 pt`) & 2-line capacity across all 6 sites + dynamic\
+      \ Settings scroller reflow, `Companion.swift` `S_pre` `selectorChanged` transition\
+      \ reset, `Companion.copyText(...) -> Bool` pasteboard commit verification, `HeadlessOracle.swift`\
+      \ enforcement & 4 discriminating regression areas.\n  - [x] Protected invariants,\
+      \ `v89.verify-runtime-delta3` `POSITIVE_EVIDENCE` receipt (1,157 passed, 0 failed,\
+      \ 7 ignored, 0 compiler warnings at `RUST_TEST_THREADS=2`; `pi-bridge.mjs` 1/1;\
+      \ 8/8 strict signatures + 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`;\
+      \ live `F1`/`F2a`/`F2b` & isolated signed `Cito.app` smoke), and Non-Goals (`version\
+      \ = \"0.25.0\"`, no git tag, no `/Applications/Cito.app` install or GCP deploy).\n\
+      - Findings / Blockers: None (11/11 requirements `PROVEN`, 0 blocking findings)."
+  - id: v89.s3b-settings-scroller-reflow
+    name: 'S3b (Wave 2C): Mounted Settings Bar & Form Dynamic Width Reflow on Scroller/Width
+      Transitions'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/UIPrimitives.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - crates/cito-native/src/**\n    - crates/cito-native/tests/**\n    - src/macos/HeadlessOracle.swift\n\
+      \    - src/macos/Companion.swift\n    - src/macos/DirectoryCell.swift\n    -\
+      \ src/macos/DirectorySurface.swift\n    - src/macos/MenuSurface.swift\n    -\
+      \ src/macos/PaletteAndMetrics.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - bin/**\n    - plugins/*/bin/**\n    - docs/**\n```\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\n- **Deliver:**\n  - **Dynamic Width Reflow & Ink-Centering\
+      \ on Mounted Settings Bars/Forms (`UIPrimitives.swift`, `SettingsAppsTab.swift`,\
+      \ `SettingsHubsTab.swift`)**:\n    - When `SettingsScrollView.tile()` resizes\
+      \ the mounted Settings document width (e.g., `.overlay <-> .legacy` scrollbar\
+      \ transitions or window width changes) without rebuilding rows:\n      - `makeGlobalShortcutRow`\
+      \ (`global_shortcut_row` / `global_shortcut_status` in `SettingsAppsTab.swift`),\n\
+      \      - `makeHostNameRow` (`host_name_row` / `host_name_override_value` and\
+      \ editable `host_name_error` + `host_name` placeholder fit in `SettingsHubsTab.swift`),\
+      \ and\n      - `SettingsHubForm` (`add_hub_error` in `SettingsHubsTab.swift`)\n\
+      \      MUST recompute wrapped label height and vertical centering on width changes\
+      \ so wrapped `flexible` / inline-error labels remain full-height (`>= 26 pt`\
+      \ for `10 pt` font, `>= 28 pt` for `11 pt` font, clamped to enclosing row/slot\
+      \ capacity) and ink-centered (`<= 1.5 pt` against sibling titles/`MenuControl`s)\
+      \ without infinite layout loops or detaching active field editors.\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - A lightweight `RelayoutView` / `onLayout` (or\
+      \ `resizeSubviews(withOldSize:)`) container primitive in `UIPrimitives.swift`\
+      \ guarding against unchanged width / re-entrant layout passes can re-invoke\
+      \ `layoutBar` in `makeGlobalShortcutRow` and `makeHostNameRow` (both `env_override`\
+      \ and editable/feedback branches), while `SettingsHubForm.resizeSubviews(withOldSize:)`\
+      \ can re-measure and vertically re-center `add_hub_error` using its stored slot\
+      \ frame without replacing the label or disturbing an active field editor.\n\
+      - **Boundary:** Owner `frontend-engineer`; modifies ONLY `allowed_paths`. Keep\
+      \ `swiftc -warnings-as-errors` clean across `src/macos/*.swift`. Zero integration-specific\
+      \ branches in `src/macos/`; English-only UI text with vendor-neutral examples.\
+      \ Do NOT touch `.vectl/worktrees/v89.s5-oracle-ui-regressions-stage`.\n- **Admit:**\
+      \ `cargo check --workspace --tests` (0 Rust/Swift warnings), `RUST_TEST_THREADS=1\
+      \ cargo test -p cito-native --test native ui::settings_hubs`, and `RUST_TEST_THREADS=1\
+      \ cargo test -p cito-native --test native ui::settlement` all pass.\n- **Recovery:**\
+      \ Fix Swift compile or dynamic-reflow regressions in place within `allowed_paths`;\
+      \ do not touch `SettingsSurface.swift`, `HeadlessOracle.swift`, or any other\
+      \ blocked path."
+    verification: cargo check --workspace --tests && RUST_TEST_THREADS=1 cargo test
+      -p cito-native --test native ui::settings_hubs && RUST_TEST_THREADS=1 cargo
+      test -p cito-native --test native ui::settlement
+    refs:
+    - src/macos/UIPrimitives.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    depends_on:
+    - v89.s3-swift-primitives-settings
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-04T07:09:26.301534Z'
+    done_at: '2026-12-04T07:20:35.977930+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 211d3dfbf0387eaa8e40939c4cbfadf99c480ef5 (fast-forwarded onto main)
+
+      - Modified files: src/macos/UIPrimitives.swift, src/macos/SettingsAppsTab.swift,
+      src/macos/SettingsHubsTab.swift (diff verified; zero blocked-path mutations)
+
+
+      Changes:
+
+      - Added `WidthRelayoutView` in `src/macos/UIPrimitives.swift` (`resizeSubviews(withOldSize:)`
+      triggers `layoutForWidth` only when `bounds.width != oldSize.width`) to repack
+      mounted bar rows after native autoresizing changes available width without layout
+      loops.
+
+      - Wired `makeGlobalShortcutRow` (`src/macos/SettingsAppsTab.swift`) and `makeHostNameRow`
+      (`env_override` + `updateHostNameFeedback` error sizing and placeholder fit
+      in `src/macos/SettingsHubsTab.swift`) through `WidthRelayoutView`.
+
+      - Updated `SettingsHubForm` (`src/macos/SettingsHubsTab.swift`) to retain `errorSlot`
+      (`label, midY, height`) and re-measure/center `add_hub_error` in `resizeSubviews(withOldSize:)`
+      without replacing the label or detaching active field editors.
+
+
+      Verification:
+
+      - `cargo check --workspace --tests`: pass, 0 Rust/Swift warnings (`swiftc -warnings-as-errors`
+      clean).
+
+      - `RUST_TEST_THREADS=1 cargo test -p cito-native --test native ui::settings_hubs`:
+      `43 passed; 0 failed; 0 ignored`.
+
+      - `RUST_TEST_THREADS=1 cargo test -p cito-native --test native ui::settlement`:
+      `29 passed; 0 failed; 0 ignored`.
+
+      - Headless AppKit dynamic-reflow probe: `host_name_override_value` overlay->legacy->overlay
+      `[(236, 14), (219, 28), (236, 14)] pt`; `hub_visibility_caption` `[(460, 28),
+      (443, 28), (460, 28)] pt`; `add_hub_error` `[(308, 13), (291, 26), (308, 13)]
+      pt` with same centered label & active editor; `host_name` placeholder full->fallback->full;
+      `global_shortcut_status` wide->narrow->wide `[(228, 13), (91, 26), (228, 13)]
+      pt`.
+
+
+      Spec link:
+
+      - v89 M1/S5/M2 AppKit rendered-ink centering, 2-line capacity, and dynamic scroller-transition
+      reflow.'
+  - id: v89.s1b-human-attachment-test-sync
+    name: 'S1b (Wave 1 Repair): Sync Human Attachment Projection Test with M6 .local
+      Stripping'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - crates/cito-native/src/**\n    - crates/cito-native/tests/support/ui/**\n\
+      \    - src/**\n    - plugins/**\n    - bin/**\n    - docs/**\n```\n\n- **Deliver:**\n\
+      \  - Update `scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection`\
+      \ in `crates/cito-native/tests/support/daemon/human_and_channels.rs` (`:2137-2158`):\n\
+      \    - Keep the injected legacy `:human` channel record lacking `os_host_name`\
+      \ (`\"host_name\":\"other-mac.local\"`) and update its projection assertion\
+      \ so it expects trailing-`.local`-stripped `\"other-mac\"` (matching `crates/cito-native/src/core/lease.rs:146-149`\
+      \ under `v89.s1` `[M6]`).\n    - Add/keep a modern `:human` channel check (with\
+      \ `\"os_host_name\"` present) verifying that an effective `host_name` containing\
+      \ interior `.local` (e.g. `\"studio.local.example.com\"`) is preserved verbatim\
+      \ in the human attachment projection without double-stripping.\n- **Boundary:**\
+      \ Owner `software-engineer`; modifies ONLY `crates/cito-native/tests/support/daemon/human_and_channels.rs`.\
+      \ Do NOT modify production Rust/Swift sources, UI tests, manifests, staged binaries,\
+      \ or `plan.yaml`. Keep test inputs English-only and vendor-neutral.\n- **Admit:**\
+      \ Both `RUST_TEST_THREADS=1 cargo test -p cito-native --test native daemon::human_and_channels::scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection`\
+      \ and `RUST_TEST_THREADS=1 cargo test -p cito-native --test native daemon::human_and_channels`\
+      \ pass with 0 compiler warnings and clean `cargo fmt --all -- --check`.\n- **Recovery:**\
+      \ Fix assertion or fixture discrepancies in place inside `crates/cito-native/tests/support/daemon/human_and_channels.rs`;\
+      \ if a production defect in `lease.rs` is observed, stop and report the counterexample\
+      \ instead of editing blocked paths."
+    verification: RUST_TEST_THREADS=1 cargo test -p cito-native --test native daemon::human_and_channels::scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection
+      && RUST_TEST_THREADS=1 cargo test -p cito-native --test native daemon::human_and_channels
+    refs:
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/src/core/lease.rs
+    depends_on:
+    - v89.s1-host-identity-status
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-04T08:00:45.400571Z'
+    done_at: '2026-12-04T08:04:00.636396+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 692d787c1ce7496e2c07bee4a634c2b195fd20b3 (fast-forwarded onto main;
+      worktree removed).
+
+      - Modified file: crates/cito-native/tests/support/daemon/human_and_channels.rs
+      (diff verified).
+
+
+      Verification:
+
+      - `cargo fmt --all -- --check`: exit 0.
+
+      - `RUST_TEST_THREADS=1 cargo test -p cito-native --test native daemon::human_and_channels::scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection`:
+      1 passed; 0 failed (legacy `:human` without `os_host_name` -> `other-mac`; modern
+      `:human` with `os_host_name` preserves `studio.local.example.com.local`).
+
+      - `RUST_TEST_THREADS=1 cargo test -p cito-native --test native daemon::human_and_channels`:
+      18 passed; 0 failed; 0 warnings.
+
+
+      Spec link:
+
+      - v89 M6 Human attachment projection legacy fallback vs modern os_host_name
+      preservation.'
+  - id: v89.s6-gate-f1-f2-f3-remediation
+    name: 'S6 (Wave 4 Repair): Gate F1/F2/F3 Remediation (Legacy Alias Narrowing,
+      Rolling-Upgrade Host Key Separation, Attachment Host Filter Parity) & DESIGN.md
+      Sync'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/mcp.rs\n\
+      \    - crates/cito-native/src/core/registration.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/lease.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - docs/DESIGN.md\n    - bin/**\n\
+      \    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n\
+      \    - src/macos/**\n    - crates/cito-native/tests/support/ui/**\n    - deploy/**\n\
+      \    - site/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Deliver:**\n\
+      \  - `[v89-F1]` `crates/cito-native/src/core/daemon/mcp.rs`: share exact-12-char\
+      \ legacy alias narrowing (`c_<12-hex>` vs coexisting `c_<12-hex><4-hex>`) between\
+      \ `prepare_send` and `find_listeners`, narrowing eligible candidates per query/Hub\
+      \ scope when an eligible exact 12-char match exists while preserving Hub scoping,\
+      \ visibility, `ui_filters`, and non-prose structured-address matching; add discriminating\
+      \ regression tests in `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`\
+      \ (covering `cito_find` and `ui::directory` parity).\n  - `[v89-F2]` `crates/cito-native/src/core/registration.rs`,\
+      \ `crates/cito-native/src/core/daemon/mod.rs`, `crates/cito-native/src/core/hub.rs`:\
+      \ preserve raw `machine_name` in `host_name` on `attach_human_device` and `heartbeat_human`\
+      \ while carrying `display_host_name` alongside `os_host_name` so baseline `26119fab`\
+      \ Hubs never collapse distinct machines sharing a display label onto one legacy\
+      \ machine key; update `hub.rs` `human_operation` to store `display_host_name`\
+      \ (falling back to `host_name` for direct RPC/existing callers) as `attachment[\"\
+      host_name\"]` and `os_host_name` as `attachment[\"os_host_name\"]`; guard `daemon/mod.rs`\
+      \ `heartbeat_human` metadata-drift detection so old Hubs omitting `os_host_name`\
+      \ do not trigger constant drift heartbeats; add rolling-upgrade non-collision\
+      \ and drift-guard regression tests in `crates/cito-native/tests/hub/cases.rs`\
+      \ and `crates/cito-native/tests/support/daemon/human_and_channels.rs`.\n  -\
+      \ `[v89-F3]` `crates/cito-native/src/core/daemon/mcp.rs` ↔ `crates/cito-native/src/core/lease.rs`:\
+      \ reuse `crate::core::lease::attachments` inside `mcp.rs` `host_matches` (with\
+      \ top-level fallback when `channels` is empty) so `host:<term>` and explicit\
+      \ `host` filters match the exact eligible attachment names projected to callers\
+      \ (including active same-host channels inheriting top-level `reg[\"host_name\"\
+      ]`); add real-Hub positive and wrong-host/inactive negative regression tests.\n\
+      \  - `[v89-Doc]` `docs/DESIGN.md`: update the two neighboring legacy wording\
+      \ lines (`~L107,L111`) to match `os_host_name` (falling back to legacy `host_name`)\
+      \ supersession and `(location, identity)` dedup keys.\n  - `[Staging]` Rebuild\
+      \ and stage release binaries (`cargo build --release`) so `bin/**` and `plugins/*/bin/**`\
+      \ reflect the fixes with 8/8 `codesign --verify --strict` and 0 `HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`.\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Check `mcp.rs:93,1527-1539,2185-2191` and `identity.rs:225` for legacy\
+      \ 12-char `c_<12-hex>` alias narrowing; verify `mcp.rs:1487` vs `lease.rs:137`\
+      \ attachment projection; verify `registration.rs:326`, `daemon/mod.rs:1722-1731`,\
+      \ and `hub.rs:4448` wire fields so existing direct-RPC Hub tests remain backward-compatible.\n\
+      - **Boundary:** Owner `software-engineer`; mutable repo changes confined strictly\
+      \ to `allowed_paths`. Preserve Non-Goals (`crates/cito-native/Cargo.toml` stays\
+      \ `0.25.0`, no git tag, no `/Applications/Cito.app` install or deploy).\n- **Admit:**\
+      \ `cargo fmt --all -- --check`, `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ cargo test --workspace` (0 warnings, all new discriminating regressions passing),\
+      \ `cargo build --release`, 8/8 `codesign --verify --strict`, and 0 `HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`.\n- **Recovery:** Revert uncommitted\
+      \ partial edits on blocker and report concrete failing invariant or test output."
+    verification: cargo fmt --all -- --check && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      cargo test --workspace && cargo build --release && for b in bin/cito-native-darwin-arm64
+      bin/cito-ui-darwin-arm64 plugins/*/bin/*; do codesign --verify --strict "$b";
+      done && ! nm -gU bin/cito-ui-darwin-arm64 | grep -q HeadlessOracle
+    refs:
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v89.s5-oracle-ui-regressions-stage
+    - v89.s1b-human-attachment-test-sync
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-04T08:35:02.935132Z'
+    done_at: '2026-12-04T08:59:12.487560+00:00'
+    evidence: 'Artifact:
+
+      - Commit: e5c035cca9759a111272c561e2a4601775963316 (fast-forwarded onto main;
+      isolated worktree .vectl/worktrees/v89.s6-gate-f1-f2-f3-remediation removed
+      cleanly)
+
+
+      Fixes:
+
+      - [v89-F1] crates/cito-native/src/core/daemon/mcp.rs: shared `exact_legacy_alias`
+      narrowing between `prepare_send` and `find_listeners` so 12-char legacy aliases
+      resolve identically across `cito_send`, `cito_find`, and `query_directory` while
+      preserving prefix matching on Hubs lacking an exact 12-char match; regression
+      added in `find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default`
+      (`crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`).
+
+      - [v89-F2] crates/cito-native/src/core/{registration.rs,daemon/mod.rs,hub.rs}:
+      preserved raw `machine_name` in `host_name` while carrying `os_host_name` +
+      `display_host_name`, updated `hub.rs` `human_operation` to project `display_host_name`
+      (falling back to `host_name` for direct RPC) while rejecting non-string names,
+      and guarded `daemon/mod.rs` `heartbeat_human` drift detection when an old Hub
+      omits `os_host_name`; regressions added in `crates/cito-native/tests/hub/cases.rs`
+      (`pruned_device_cannot_reattach_a_superseded_generation`) and `crates/cito-native/tests/support/daemon/human_and_channels.rs`
+      (`human_daemon_registers_and_renews_through_legacy_host_metadata`).
+
+      - [v89-F3] crates/cito-native/src/core/daemon/mcp.rs: replaced raw channel field
+      inspection in `host_matches` with `crate::core::lease::attachments` (plus top-level
+      fallback when `channels` is empty); added `find_host_filters_use_eligible_projected_attachments`
+      in `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`.
+
+      - [v89-Doc] docs/DESIGN.md: updated supersession and attachment deduplication
+      lines to reflect `os_host_name` (legacy `host_name` fallback) and `(location,
+      identity)` keys.
+
+
+      Verification:
+
+      - cargo fmt --all -- --check + git diff --check: passed
+
+      - PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH" cargo test --workspace:
+      1,157 passed, 0 failed, 7 ignored, 0 warnings (verified by child run + Orchestrator
+      diff/binary check)
+
+      - cargo build --release + 8/8 codesign --verify --strict (bin/cito-native-darwin-arm64,
+      bin/cito-ui-darwin-arm64, plugins/*/bin/*) + 0 HeadlessOracle symbols in bin/cito-ui-darwin-arm64:
+      passed.
+
+
+      Spec link:
+
+      - docs/DESIGN.md §§3.3-3.4; v89.gate findings v89-F1, v89-F2, v89-F3.'
+  - id: v89.verify-runtime-delta
+    name: 'Verify Runtime Delta (Wave 4C): Post-Remediation Suite, Release Integrity,
+      CLI Parity & Isolated Cito.app Smoke Check'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n\
+      \    - site/**\n    - docs/**\n```\n\n- **Deliver:**\n  - Execute delta runtime\
+      \ verification on post-remediation `HEAD` and emit structured `verifier.report.v2`\
+      \ `PASS`:\n    1. Formatting, diff hygiene, and full workspace suite: `cargo\
+      \ fmt --all -- --check`, `git diff --check`, and `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ cargo test --workspace` with 0 warnings.\n    2. Rebuilt release artifact\
+      \ integrity: 8/8 `codesign --verify --strict` across `bin/cito-native-darwin-arm64`,\
+      \ `bin/cito-ui-darwin-arm64`, and `plugins/*/bin/*`, plus 0 `HeadlessOracle`\
+      \ symbols in rebuilt `bin/cito-ui-darwin-arm64`.\n    3. Isolated CLI & daemon\
+      \ parity probe (temp `CITO_STATE_DIR`, never touching `~/.cito`): verify host-name/status\
+      \ projection, rolling-upgrade `host_name`/`display_host_name`/`os_host_name`\
+      \ parity, `host:` attachment filter parity, and legacy 12-char alias narrowing\
+      \ parity.\n    4. Isolated live `Cito.app` smoke check (temp `CITO_STATE_DIR`,\
+      \ `try/finally` teardown with 0 lingering PIDs): clean launch, `/health`, Settings\
+      \ round-trip, and Directory NDJSON forwarding, explicitly acknowledging headless\
+      \ `CITO_UI_HEADLESS=1` stripped-release bounds where companion-origin Directory\
+      \ click is L2-covered by instrumented `HeadlessOracle` tests.\n    5. Non-Goals\
+      \ check: `crates/cito-native/Cargo.toml` remains `0.25.0`, no git tag, no `/Applications/Cito.app`\
+      \ install or GCP deploy.\n- **Boundary:** Owner `integration-verifier`; strictly\
+      \ read-only on repository (`allowed_paths: []`). Use only isolated temp `CITO_STATE_DIR`\
+      \ sandboxes cleaned up on exit.\n- **Admit:** `verifier.report.v2` `PASS` with\
+      \ witnessed command outputs for workspace tests, 8/8 strict codesign + 0 `HeadlessOracle`\
+      \ symbols, CLI/daemon parity probe, isolated `Cito.app` smoke check (noting\
+      \ L2 coverage of companion-origin Directory click under stripped headless bounds),\
+      \ and Non-Goals.\n- **Recovery:** Report concrete failing checks and reproduction\
+      \ commands in `verifier.report.v2` `FAIL`/`BLOCKED`."
+    verification: cargo fmt --all -- --check && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      cargo test --workspace
+    depends_on:
+    - v89.s6-gate-f1-f2-f3-remediation
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-04T08:59:20.159617Z'
+    done_at: '2026-12-04T09:23:38.168017+00:00'
+    evidence: 'Artifact:
+
+      - Validated verifier.report.v2: /tmp/cito-v89-bindings/verify-runtime-delta.report.json
+
+      - Binding: /tmp/cito-v89-bindings/verify-runtime-delta.binding.json (target_ref:
+      git:be45eb05ea321bfdfc80b51f2af7da5469ef871b)
+
+      - Validator result: {"valid":true,"binding_checked":true,"kind":"verifier","schema_version":"verifier.report.v2","evidence_disposition":"POSITIVE_EVIDENCE","errors":[]}
+
+
+      Verification (observed by integration-verifier 5184bd42 on git:be45eb05ea321bfdfc80b51f2af7da5469ef871b):
+
+      - Workspace & formatting: cargo fmt --all -- --check, git diff --check, and
+      PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH" cargo test --workspace
+      passed 1,157 passed, 0 failed, 7 ignored, 0 compiler warnings (including all
+      new F1/F2/F3 regressions); Pi bridge suite (`crates/cito-native/tests/support/pi-bridge.mjs`)
+      passed 1/1.
+
+      - Release artifacts: 8/8 arm64 binaries strict-signed (`codesign --verify --strict`),
+      0 `HeadlessOracle`/probe symbols in `bin/cito-ui-darwin-arm64`.
+
+      - Live CLI/daemon/Hub parity: confirmed `cito v0.25.0`, four-field host-name
+      projection parity (`env > config`, interior `.local` preserved), F1 12-char
+      legacy alias parity across `cito_find`/`query_directory`/`cito_send`, F2 raw
+      `host_name` + `os_host_name` + `display_host_name` rolling-upgrade metadata,
+      and F3 `host:` / explicit `host` / Directory parity.
+
+      - Isolated signed `Cito.app` smoke: `/health`, initial state decode, Settings
+      NDJSON round-trip, and Directory NDJSON forwarding passed with 0 stderr errors
+      and 0 lingering PIDs (companion-origin Directory actions/settlement L2-covered
+      by instrumented `HeadlessOracle` AppKit tests).
+
+      - Non-Goals: version remains 0.25.0; no git tag, `/Applications/Cito.app` install,
+      or production deploy.
+
+
+      Spec link:
+
+      - docs/DESIGN.md §§3.3-3.4; v89.verify-runtime-delta.'
+  - id: v89.s7-gate-delta-remediation
+    name: 'S7 (Wave 4 Delta Repair): Per-Hub Legacy Alias Narrowing, Display Host
+      Guard & Baseline-Hub Raw-Name Drift Repair'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/mcp.rs\n\
+      \    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/src/core/registration.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/tests/hub/cases.rs\n\
+      \    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n    -\
+      \ crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - bin/**\n \
+      \   - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n\
+      \    - src/macos/**\n    - crates/cito-native/tests/support/ui/**\n    - deploy/**\n\
+      \    - site/**\n    - docs/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Deliver:**\n  - `[v89-F1-delta]` `crates/cito-native/src/core/daemon/mcp.rs`\
+      \ (`find_listeners`): resolve `exact_legacy_alias` per Hub inside the Hub loop\
+      \ before inserting into `groups` so an exact 12-char legacy match `c_<12>` on\
+      \ one Hub (e.g. `work`) narrows only that Hub without suppressing modern prefix\
+      \ matches `c_<12><4>` on another Hub (e.g. `secondary`), preserving per-Hub\
+      \ deduplication, UI/MCP counts, visibility, and qualified/facet behavior; update\
+      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs` to assert all-Hub\
+      \ `cito_find` and `query_directory` keep `secondary`'s modern row while single-Hub\
+      \ `work` narrows to `c_<12>`.\n  - `[v89-F2-delta-a]` `crates/cito-native/src/core/hub.rs`\
+      \ (`human_operation`): reject `display_host_name` with `INVALID_INPUT` unless\
+      \ `os_host_name` is present in the request or already stored as a string on\
+      \ that attachment (and require `os_host_name` or `host_name` on `human_device_attach`)\
+      \ so a display label never overwrites a legacy attachment's sole `host_name`\
+      \ key or fences another machine's detached sibling (`desk-a.local`); add a cross-device\
+      \ negative control in `crates/cito-native/tests/hub/cases.rs`.\n  - `[v89-F2-delta-b]`\
+      \ `crates/cito-native/src/core/registration.rs` (`attach_human_device`) & `crates/cito-native/src/core/daemon/mod.rs`\
+      \ (`heartbeat_human`): pass `node_id: Option<&str>` in `attach_human_device`;\
+      \ in `heartbeat_human`, when `!ch[\"os_host_name\"].is_string() && ch[\"host_name\"\
+      ] != machine_name`, check `slot.kv_get(id)?` for active owned drift and repair\
+      \ via fenced same-`(binding_generation, owner_token)` `attach_human_device`\
+      \ without advancing generation or disturbing siblings; prove end-to-end against\
+      \ a faithful `26119fab`-wire proxy (where `human_device_heartbeat` ignores `host_name`)\
+      \ in `crates/cito-native/tests/support/daemon/human_and_channels.rs`.\n  - `[Staging]`\
+      \ Run `cargo build --release` so `bin/**` and `plugins/*/bin/**` reflect the\
+      \ fixes with 8/8 `codesign --verify --strict` and 0 `HeadlessOracle` symbols\
+      \ in `bin/cito-ui-darwin-arm64`.\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Check `mcp.rs:1676-1684` (per-Hub `exact_legacy_alias` narrowing before\
+      \ `groups`), `hub.rs:4462-4483` (`human_operation` `display_host_name`/`os_host_name`\
+      \ guards), `registration.rs:318-328` (`attach_human_device` `node_id`), and\
+      \ `daemon/mod.rs:1724-1736` (`heartbeat_human` drift repair).\n- **Boundary:**\
+      \ Owner `software-engineer`; mutable repo changes confined strictly to `allowed_paths`.\
+      \ Preserve Non-Goals (`crates/cito-native/Cargo.toml` stays `0.25.0`, no git\
+      \ tag, no `/Applications/Cito.app` install or deploy).\n- **Admit:** `cargo\
+      \ fmt --all -- --check`, `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ cargo test --workspace` (0 warnings, all new discriminating regressions passing),\
+      \ `cargo build --release`, 8/8 `codesign --verify --strict`, and 0 `HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`.\n- **Recovery:** Revert uncommitted\
+      \ partial edits on blocker and report concrete failing invariant or test output."
+    verification: cargo fmt --all -- --check && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      cargo test --workspace && cargo build --release && for b in bin/cito-native-darwin-arm64
+      bin/cito-ui-darwin-arm64 plugins/*/bin/*; do codesign --verify --strict "$b";
+      done && ! nm -gU bin/cito-ui-darwin-arm64 | grep -q HeadlessOracle
+    refs:
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v89.s6-gate-f1-f2-f3-remediation
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-04T09:30:17.487402Z'
+    done_at: '2026-12-04T09:53:26.194893+00:00'
+    evidence: 'Artifact:
+
+      - Commit: `4b6b844f87a54871221295085477e3bc6999e7cb` (fast-forwarded onto `main`,
+      worktree and temp branch removed)
+
+
+      Changes (`15 files, +327/-85`):
+
+      - `crates/cito-native/src/core/daemon/mcp.rs`: moved `exact_legacy_alias` narrowing
+      inside the per-Hub loop before inserting into `groups` so an exact 12-char legacy
+      route on one Hub (`work`/`hub`) never hides a longer valid prefix match (`c_<12><4>`)
+      on `secondary` in unqualified all-Hub `cito_find` or `Directory`, while preserving
+      per-Hub deduplication, UI/MCP counts, and qualified/single-Hub routing.
+
+      - `crates/cito-native/src/core/hub.rs`: `human_operation` now rejects `display_host_name`
+      with `INVALID_INPUT` unless `os_host_name` is supplied or already stored as
+      a string on that attachment, and requires `os_host_name` or `host_name` on `human_device_attach`,
+      preventing a display label from overwriting a legacy attachment''s sole raw
+      machine key and pruning/fencing detached cross-device siblings.
+
+      - `crates/cito-native/src/core/registration.rs`, `crates/cito-native/src/core/daemon/mod.rs`:
+      added `node_id: Option<&str>` to `attach_human_device` and restored `kv_get`-verified
+      active-ownership check + fenced same-`(binding_generation, owner_token)` `attach_human_device`
+      raw-name repair in `heartbeat_human` when talking to baseline `26119fab`-semantics
+      Hubs (`!ch["os_host_name"].is_string() && ch["host_name"] != machine_name`).
+
+      - Regressions: `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `crates/cito-native/tests/hub/cases.rs`,
+      `crates/cito-native/tests/support/daemon/human_and_channels.rs` (using a faithful
+      `26119fab` HTTP+SSE wire proxy where `human_device_heartbeat` forwards only
+      lease renewal fields).
+
+
+      Verification:
+
+      - `software-engineer` (`237aa2ca`): targeted regressions, `cargo fmt --all --
+      --check`, `git diff --check`, `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      cargo test --workspace` -> 1,157 passed, 0 failed, 7 ignored, 0 warnings; `cargo
+      build --release` staged all 8 binaries.
+
+      - Orchestrator verified `git diff HEAD~1..HEAD` on `main` (`4b6b844f`), 8/8
+      `codesign --verify --strict` across `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,
+      and `plugins/*/bin/*`, and 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`.'
+  - id: v89.verify-runtime-delta2
+    name: 'Verify Runtime Delta 2 (Wave 4D): Post-S7 Suite, Release Integrity, CLI/Daemon/Hub
+      Parity & Isolated Cito.app Smoke Check'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n\
+      \    - site/**\n    - docs/**\n```\n\n- **Deliver:**\n  - Execute DELTA runtime\
+      \ verification at post-`s7` `HEAD` and emit structured `verifier.report.v2`\
+      \ `PASS`:\n    1. Formatting, diff hygiene, and full workspace suite: `cargo\
+      \ fmt --all -- --check`, `git diff --check`, and `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ cargo test --workspace` (0 warnings).\n    2. Rebuilt release artifact integrity:\
+      \ 8/8 `codesign --verify --strict` across `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ and `plugins/*/bin/*`, plus 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`.\n\
+      \    3. Isolated CLI/daemon/Hub parity probe (temp `CITO_STATE_DIR`, never touching\
+      \ `~/.cito`): verify `F1-delta` (all-Hub vs single-Hub legacy 12-char alias\
+      \ lookup across `cito_find` and `query_directory`), `F2-delta-a` (`display_host_name`\
+      \ admission guard without `os_host_name`), and `F2-delta-b` (baseline-Hub raw-name\
+      \ drift repair via fenced same-`(generation, owner_token)` `attach_human_device`).\n\
+      \    4. Isolated live `Cito.app` smoke check (temp `CITO_STATE_DIR`, `try/finally`\
+      \ teardown with 0 lingering PIDs): clean launch, `/health`, Settings round-trip,\
+      \ and Directory NDJSON forwarding (acknowledging headless stripped-release bounds\
+      \ where companion-origin Directory click is L2-covered by `HeadlessOracle`).\n\
+      \    5. Non-Goals check: `crates/cito-native/Cargo.toml` stays `0.25.0`, no\
+      \ git tag, no `/Applications/Cito.app` install or GCP deploy.\n- **Boundary:**\
+      \ Owner `integration-verifier`; strictly read-only on repository (`allowed_paths:\
+      \ []`). Use only isolated temp `CITO_STATE_DIR` sandboxes cleaned up on exit.\n\
+      - **Admit:** `verifier.report.v2` `PASS` with witnessed command outputs for\
+      \ workspace tests, 8/8 strict codesign + 0 `HeadlessOracle` symbols, CLI/daemon/Hub\
+      \ parity for `F1-delta`/`F2-delta-a`/`F2-delta-b`, isolated `Cito.app` smoke\
+      \ check, and Non-Goals.\n- **Recovery:** Report concrete failing checks and\
+      \ reproduction commands in `verifier.report.v2` `FAIL`/`BLOCKED`."
+    verification: cargo fmt --all -- --check && git diff --check && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      cargo test --workspace
+    depends_on:
+    - v89.s7-gate-delta-remediation
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-04T09:53:32.238996Z'
+    done_at: '2026-12-04T10:16:19.225781+00:00'
+    evidence: "Artifact:\n- Report: `/tmp/cito-v89-bindings/verify-runtime-delta2.report.json`\
+      \ (validated against `/tmp/cito-v89-bindings/verify-runtime-delta2.binding.json`\
+      \ at `git:0e89da9d60f1a120ab178ca41235bf629a7d4cb9`, `valid:true`, `binding_checked:true`,\
+      \ `evidence_disposition:\"POSITIVE_EVIDENCE\"`).\n\nVerification (`integration-verifier`\
+      \ `2f3f9073`):\n- Formatting & diff hygiene: `cargo fmt --all -- --check` and\
+      \ `git diff --check` passed.\n- Workspace suite: `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ cargo test --workspace` -> 1,157 passed, 0 failed, 7 ignored, 0 warnings;\
+      \ `node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ -> 1/1 passed.\n- Release artifacts: 8/8 `codesign --verify --strict`, 0 exported\
+      \ `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`, CLI `--version` and\
+      \ `/health` both `0.25.0`.\n- Live runtime parity:\n  - `v89-F1-delta`: live\
+      \ multi-Hub `cito_find` and `query_directory` each returned `work/c_abcdefabcdef`\
+      \ and `secondary/c_abcdefabcdef2345`, while single-Hub filters retained only\
+      \ their own route.\n  - `v89-F2-delta-a`: both `human_device_attach` and `human_device_heartbeat`\
+      \ returned `HTTP 400 INVALID_INPUT` for display metadata without raw OS key\
+      \ on the legacy binding, preserving row, revision, detached sibling, and generation\
+      \ fences.\n  - `v89-F2-delta-b`: against the actual `26119fab` Hub binary over\
+      \ a transparent HTTP/SSE proxy, daemon repaired raw-name drift with one fenced\
+      \ attach preserving generation/owner_token/sibling/fences, sent zero extra attaches/heartbeats\
+      \ on two fresh-event polls, and renewed due equal-name lease by heartbeat.\n\
+      \  - Canonical `/private/tmp` isolated signed `Cito.app` smoke: passed `/health`,\
+      \ initial state decode, companion-origin Settings round trip, and correlated\
+      \ Directory forwarding with zero stderr runtime errors and zero lingering PIDs\
+      \ (companion-origin Directory click and independent companion exit code not\
+      \ exercised in stripped headless smoke).\n\nSpec link:\n- `docs/DESIGN.md`,\
+      \ `AGENTS.md`, `plan.yaml#v89.verify-runtime-delta2`."
+  - id: v89.s8-gate-delta2-remediation
+    name: 'S8 (Wave 4 Delta2 Repair): Shared raw_machine_name Helper, Identity Fallback
+      & Blank-Key Hub/Daemon Closure'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/lease.rs\n\
+      \    - crates/cito-native/src/core/identity.rs\n    - crates/cito-native/src/core/hub.rs\n\
+      \    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/tests/hub/cases.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - crates/cito-native/Cargo.toml\n    - src/macos/**\n    - crates/cito-native/tests/support/ui/**\n\
+      \    - deploy/**\n    - site/**\n    - docs/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Deliver:**\n  - `[v89-F2-delta-a-blank-key / Pi_down]` `crates/cito-native/src/core/lease.rs`:\
+      \ expose one shared crate-internal helper `pub(crate) fn raw_machine_name(value:\
+      \ &Value) -> Option<&str>` (`value.as_str().filter(|s| !s.trim().is_empty())`)\
+      \ and reuse it across `lease::machine_name`, `lease::attachments` (`raw_machine_name(&channel[\"\
+      os_host_name\"]).is_none()`), `crates/cito-native/src/core/hub.rs` (`human_operation`),\
+      \ and `crates/cito-native/src/core/daemon/mod.rs` (`heartbeat_human`).\n  -\
+      \ `[Identity fallback]` `crates/cito-native/src/core/identity.rs` (`os_host_name`):\
+      \ fall back to `\"localhost\"` when the `gethostname` buffer is empty or whitespace-only\
+      \ (`name.trim().is_empty()`).\n  - `[M6 / hub admission]` `crates/cito-native/src/core/hub.rs`\
+      \ (`human_operation`):\n    1. Require every supplied field among `os_host_name`,\
+      \ `display_host_name`, and `host_name` to be a JSON string (`INVALID_INPUT`\
+      \ otherwise).\n    2. Whenever `os_host_name` is supplied, require `lease::raw_machine_name(machine).is_some()`\
+      \ AND `display.or(legacy).is_some()` (`INVALID_INPUT` otherwise).\n    3. On\
+      \ `human_device_attach` with omitted `os_host_name` and omitted `display_host_name`,\
+      \ require `legacy` (`host_name`) to satisfy `lease::raw_machine_name(legacy).is_some()`\
+      \ (`INVALID_INPUT` otherwise).\n    4. After ownership/generation fencing (`STALE_GENERATION`\
+      \ checks, so stale/unowned callers still receive `STALE_GENERATION`), whenever\
+      \ `display_host_name` is supplied without `os_host_name`, require `same && lease::raw_machine_name(&existing[\"\
+      os_host_name\"]).is_some()` (`INVALID_INPUT` otherwise).\n    5. Anti-regression\
+      \ guard: do NOT require `display_host_name` (or `host_name` when `os_host_name`\
+      \ is non-blank) to be non-whitespace (`config::validate_host_name` permits `\"\
+      \ \"` as a display override).\n  - `[Regression]` `crates/cito-native/tests/hub/cases.rs`\
+      \ (`pruned_device_cannot_reattach_a_superseded_generation`): cover empty `\"\
+      \"` and whitespace `\"   \"` supplied `os_host_name`, stored `os_host_name`,\
+      \ and legacy `host_name` on both `human_device_attach` and `human_device_heartbeat`,\
+      \ plus `!same` replacement attach with `display_host_name` without `os_host_name`\
+      \ and positive whitespace display override `\" \"` with valid `os_host_name`,\
+      \ asserting row, revision, detached sibling, and generation fences remain untouched\
+      \ on rejection.\n  - `[Staging]` Run `cargo build --release` so `bin/**` and\
+      \ `plugins/*/bin/**` reflect the fixes with 8/8 `codesign --verify --strict`\
+      \ and 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`.\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Check `lease.rs:56-61` (`machine_name`), `lease.rs:146`\
+      \ (`attachments`), `identity.rs:5-12` (`os_host_name`), `hub.rs:4436-4495` (`human_operation`\
+      \ type checks, fencing order, `same` check, and display-label handling), and\
+      \ `daemon/mod.rs:1728,1760` (`heartbeat_human` `needs_raw_name_repair` and `metadata_drift`\
+      \ checks).\n- **Boundary:** Owner `software-engineer`; mutable repo changes\
+      \ confined strictly to `allowed_paths`. Preserve Non-Goals (`crates/cito-native/Cargo.toml`\
+      \ stays `0.25.0`, no git tag, no `/Applications/Cito.app` install or deploy).\n\
+      - **Admit:** `cargo fmt --all -- --check`, `git diff --check`, `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ cargo test --workspace` (0 warnings), `cargo build --release`, 8/8 `codesign\
+      \ --verify --strict`, and 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`.\n\
+      - **Recovery:** Revert uncommitted partial edits on blocker and report concrete\
+      \ failing invariant or test output."
+    verification: cargo fmt --all -- --check && git diff --check && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      cargo test --workspace && cargo build --release && for b in bin/cito-native-darwin-arm64
+      bin/cito-ui-darwin-arm64 plugins/*/bin/*; do codesign --verify --strict "$b";
+      done && ! nm -gU bin/cito-ui-darwin-arm64 | grep -q HeadlessOracle
+    refs:
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/src/core/identity.rs
+    depends_on:
+    - v89.verify-runtime-delta2
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-04T10:41:50.355219Z'
+    done_at: '2026-12-04T11:12:00.490735+00:00'
+    evidence: 'Artifact:
+
+      - Commit: d5ee26676fc1354cff3eb16ccb5ca927af2ea617 (fast-forwarded onto main;
+      worktree and temporary branch removed, freeing 2,097 MB; CodeGraph synced across
+      5 changed files).
+
+
+      Implementation & Diff Inspection:
+
+      - `crates/cito-native/src/core/lease.rs`: promoted shared `pub(crate) fn raw_machine_name(value:
+      &Value) -> Option<&str>` (`value.as_str().filter(|s| !s.trim().is_empty())`)
+      and reused it in `machine_name` and `attachments` (`raw_machine_name(&channel["os_host_name"]).is_none()`).
+
+      - `crates/cito-native/src/core/identity.rs`: `os_host_name()` falls back to
+      `"localhost"` when the `gethostname` buffer is empty or whitespace-only (`name.trim().is_empty()`).
+
+      - `crates/cito-native/src/core/hub.rs`: `human_operation` validates string types
+      envelope-first, rejects blank `os_host_name` or missing `display.or(legacy)`
+      when `os_host_name` is supplied, rejects missing/blank `host_name` on legacy
+      `human_device_attach`, enforces `same && raw_machine_name(&existing["os_host_name"]).is_some()`
+      for `display_host_name`-without-`os_host_name` after `STALE_GENERATION` fencing,
+      and preserves whitespace `display_host_name` (`" "`) when `os_host_name` is
+      non-blank.
+
+      - `crates/cito-native/src/core/daemon/mod.rs`: `heartbeat_human` uses `super::lease::raw_machine_name(&ch["os_host_name"])`
+      for both `legacy_drift` and `metadata_drift`.
+
+      - `crates/cito-native/tests/hub/cases.rs` (`pruned_device_cannot_reattach_a_superseded_generation`):
+      tests empty `""` and `"   "` supplied `os_host_name`, seeded stored `os_host_name`
+      in `hub_kv`, legacy `host_name`, `!same` replacement attach with `display_host_name`
+      without `os_host_name`, wrong-owner `STALE_GENERATION`, whitespace display override
+      `" "`, and sibling reattach at generation 8, asserting `stored() == before`
+      on every rejection.
+
+
+      Verification:
+
+      - Targeted suites (`hub::cases`, `daemon`, `lease`, `identity`): 97 + 121 +
+      4 + 6 passed, 0 failed.
+
+      - `cargo fmt --all -- --check` and `git diff --check`: exit 0.
+
+      - `PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH" cargo test --workspace`:
+      1,157 passed, 0 failed, 7 ignored, 0 compiler warnings on full rerun (log `/var/folders/ys/2d4sgty550d0jzkc5j76lm340000gn/T/cito-v89-gate.LCmVZl/workspace-retry.log`;
+      an initial OIDC UI timeout at `oracle_e2e.rs:4901` passed standalone in 2.89s
+      and in the full rerun).
+
+      - `cargo build --release`: finished in 1m 38s; staged `bin/**` and `plugins/*/bin/**`
+      (8/8 `codesign --verify --strict` passed, 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`).
+
+      - Non-goals preserved: `crates/cito-native/Cargo.toml` remains `0.25.0`, no
+      git tag, no `/Applications/Cito.app` install or GCP deployment.
+
+
+      Spec link:
+
+      - `software-architect` `PIVOT_PI_DOWN` verdict (`30165d34`), `docs/DESIGN.md`,
+      `plan.yaml#v89.s8-gate-delta2-remediation`.'
+  - id: v89.verify-runtime-delta3
+    name: 'Verify Runtime Delta 3 (Wave 4E): Post-S8 Suite, Release Integrity, Blank-Key
+      Hub/Daemon Parity & Isolated Cito.app Smoke Check'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n\
+      \    - site/**\n    - docs/**\n```\n\n- **Deliver:**\n  - Execute DELTA runtime\
+      \ verification at post-`s8` `HEAD` and emit validated `verifier.report.v2` `PASS`:\n\
+      \    1. Formatting, diff hygiene, workspace tests, and Pi bridge test: `cargo\
+      \ fmt --all -- --check`, `git diff --check`, `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=2 cargo test --workspace` (0 warnings;\
+      \ bounded concurrency avoids starving the 1.5s `refresh_available` UI responsiveness\
+      \ deadline in `daemon::discovery_and_setup::setup_apply_uses_reloaded_command_and_leaves_snapshot_available`),\
+      \ and `node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs`.\n\
+      \    2. Rebuilt release artifact integrity & version parity: 8/8 `codesign --verify\
+      \ --strict` across `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ and `plugins/*/bin/*`; 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`;\
+      \ version `0.25.0` across `Cargo.toml`, CLI `--version`, and daemon `/health`.\n\
+      \    3. Isolated live Hub/daemon/CLI parity probes (temp `CITO_STATE_DIR`, never\
+      \ touching `~/.cito`): verify `v89-F2-delta-a-blank-key` aligned with S8 rule\
+      \ 3 and `hub.rs` — (a) empty `\"\"` and whitespace `\"   \"` request `os_host_name`\
+      \ on both `human_device_attach` and `human_device_heartbeat` rejected with `INVALID_INPUT`\
+      \ (row/revision/detached sibling/fences unchanged), (b) blank stored `os_host_name`\
+      \ when `display_host_name` is supplied without `os_host_name` on both `human_device_attach`\
+      \ and `human_device_heartbeat` rejected with `INVALID_INPUT` (row/revision/detached\
+      \ sibling/fences unchanged), (c) blank/missing legacy `host_name` (when `os_host_name`\
+      \ and `display_host_name` are omitted) on `human_device_attach` rejected with\
+      \ `INVALID_INPUT` (row/revision/detached sibling/fences unchanged), and (d)\
+      \ legacy-only `human_device_heartbeat` (with `os_host_name` and `display_host_name`\
+      \ omitted) preserves existing `host_name` and `os_host_name` untouched and only\
+      \ renews the lease (`updated_at_ms`), rather than rejecting bare legacy `host_name`\
+      \ or overwriting/corrupting names; also verify `v89-F2-delta-b` (baseline-Hub\
+      \ raw-name drift repair) and `v89-F1-delta` (per-Hub legacy 12-char alias narrowing).\n\
+      \    4. Canonical `/private/tmp` isolated signed `Cito.app` smoke check (`try/finally`\
+      \ teardown with 0 lingering PIDs): clean launch, `/health`, Settings round-trip,\
+      \ and correlated Directory forwarding.\n    5. Non-Goals check: `crates/cito-native/Cargo.toml`\
+      \ stays `0.25.0`, no git tag, no `/Applications/Cito.app` install or GCP deploy.\n\
+      - **Boundary:** Owner `integration-verifier`; strictly read-only on repository\
+      \ (`allowed_paths: []`). Use only isolated temp `CITO_STATE_DIR` sandboxes cleaned\
+      \ up on exit.\n- **Admit:** Validated `verifier.report.v2` `PASS` with witnessed\
+      \ outputs for formatting/diff hygiene, concurrency-bounded workspace (`CARGO_BUILD_JOBS=4\
+      \ RUST_TEST_THREADS=2`) + `pi-bridge.mjs` tests, 8/8 strict codesign + 0 `HeadlessOracle`\
+      \ symbols + `0.25.0`, live `v89-F2-delta-a-blank-key` (blank request/stored\
+      \ `os_host_name` on attach+heartbeat and blank/missing legacy `host_name` on\
+      \ attach rejected with `INVALID_INPUT`; legacy-only heartbeat lease-renewal\
+      \ preservation) / `v89-F2-delta-b` / `v89-F1-delta` probes, canonical `/private/tmp`\
+      \ isolated `Cito.app` smoke check, and Non-Goals.\n- **Recovery:** Report concrete\
+      \ failing checks and reproduction commands in `verifier.report.v2` `FAIL`/`BLOCKED`."
+    verification: cargo fmt --all -- --check && git diff --check && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=2 cargo test --workspace && node --experimental-strip-types
+      --test crates/cito-native/tests/support/pi-bridge.mjs
+    refs:
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v89.s8-gate-delta2-remediation
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-04T11:39:24.408340Z'
+    done_at: '2026-12-04T11:56:07.584741+00:00'
+    evidence: "Artifact:\n- Report: `/tmp/cito-v89-bindings/verify-runtime-delta3.report.json`\
+      \ (validated against `/tmp/cito-v89-bindings/verify-runtime-delta3.binding.json`\
+      \ at `git:d1fd74c76899a5e85ee7b7e0e874c02a4b07275e`, `valid:true`, `binding_checked:true`,\
+      \ `evidence_disposition:\"POSITIVE_EVIDENCE\"`).\n\nVerification (`integration-verifier`\
+      \ `dd899943`, resumed epoch `dcf4e124`):\n- Target & byte identity: `git rev-parse\
+      \ HEAD` = `d1fd74c76899a5e85ee7b7e0e874c02a4b07275e`; `git diff --exit-code\
+      \ aae4540e44033e7f7488a78f5c4be07631970020..HEAD -- . ':!plan.yaml'` exited\
+      \ 0 (only `plan.yaml` changed since prior probes).\n- Formatting & diff hygiene:\
+      \ `cargo fmt --all -- --check` and `git diff --check` passed.\n- Full workspace\
+      \ suite (`umask 022` `git archive HEAD` copy): `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=2 cargo test --workspace` -> 1,157 passed,\
+      \ 0 failed, 7 ignored, 0 compiler warnings (including `daemon::discovery_and_setup::setup_apply_uses_reloaded_command_and_leaves_snapshot_available`).\n\
+      - Pi bridge & release artifacts (byte-identical from `aae4540e`): `node --experimental-strip-types\
+      \ --test crates/cito-native/tests/support/pi-bridge.mjs` -> 1/1 passed; 8/8\
+      \ `codesign --verify --strict`; 0 exported `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`;\
+      \ `Cargo.toml`, CLI `--version`, and isolated `/health` all `0.25.0`.\n- Live\
+      \ runtime parity:\n  - `v89-F2-delta-a-blank-key`: fresh HTTP/SQLite probe confirmed\
+      \ blank/whitespace request `os_host_name` on attach+heartbeat, blank stored\
+      \ `os_host_name` on display update (attach+heartbeat), and blank/missing legacy\
+      \ `host_name` on `human_device_attach` rejected with `INVALID_INPUT` leaving\
+      \ row, revision, detached sibling, and fences untouched; legacy-only `human_device_heartbeat`\
+      \ renewed `updated_at_ms` without altering `host_name`, `os_host_name`, or other\
+      \ attachment fields; positive controls (`\" \"` display override, same-owner\
+      \ display update, sibling reattach) passed.\n  - `v89-F1-delta` & `v89-F2-delta-b`:\
+      \ retained byte-identical receipts from `aae4540e` (per-Hub legacy 12-char alias\
+      \ route preservation; `26119fab` baseline Hub fenced drift repair with 0 redundant\
+      \ writes on fresh polls and due renewal).\n  - Canonical `/private/tmp` isolated\
+      \ signed `Cito.app` smoke check (`aae4540e` byte-identical): `/health`, initial\
+      \ state decode, companion-origin Settings round-trip, and correlated Directory\
+      \ forwarding passed with 0 unexpected stderr and 0 lingering PIDs.\n- Non-goals\
+      \ preserved: `Cargo.toml` = `0.25.0`, no git tag, no `/Applications/Cito.app`\
+      \ install or GCP deployment.\n\nSpec link:\n- `docs/DESIGN.md`, `AGENTS.md`,\
+      \ `plan.yaml#v89.verify-runtime-delta3`."

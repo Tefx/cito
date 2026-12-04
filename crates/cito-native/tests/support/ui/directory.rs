@@ -29,6 +29,194 @@ fn real_daemon_empty_search_placeholder_meets_aa_in_both_modes_and_appearances()
     }
 }
 
+fn register_search_peer(port: u16, suffix: &str, title: &str, repo: &str, about: &str) {
+    let id = format!("c_{suffix}");
+    let now = cito_native::plugins::now_ms();
+    let (status, receipt) = http(
+        port,
+        "/v1/rpc",
+        Some(&json!({"op":"kv_create","key":id,"data":{
+            "listener_id":id,"public_id":format!("bob-{suffix}"),"principal_id":"none#bob",
+            "owner_user":"bob","harness":"agent","session_id":suffix,"scope":"workspace",
+            "title":title,"repo":repo,"about":about,"state":"ACTIVE","updated_at_ms":now
+        }})),
+    );
+    assert_eq!((status, &receipt["ok"]), (200, &json!(true)), "{receipt}");
+}
+
+#[test]
+fn directory_search_renders_ranked_daemon_snippets_and_pasted_addresses() {
+    let _lock = serial();
+    let hub = Fixture::new(json!({}));
+    let (_, port) = hub.hub();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"},
+        "local":{"url":"local://","enabled":false}
+    }}));
+    let address = "work:bob/agent#2000";
+    let about = format!(
+        "{}File the archive by Friday. {}Reference: {address}",
+        "It is in a list. ".repeat(8),
+        "I will file it. ".repeat(8)
+    );
+    let ids = ["1000000000000000", "2000000000000000", "0000000000000000"];
+    for (suffix, title, repo, prose) in [
+        (ids[0], "Archive review", "", ""),
+        (ids[1], "Release review", "acme/archive", ""),
+        (ids[2], "Notes", "", about.as_str()),
+    ] {
+        register_search_peer(port, suffix, title, repo, prose);
+    }
+    let mut cycle = RelayLoop::new(&f);
+    cycle.until(|s| s.menu("header").is_object());
+    cycle.control("open_directory");
+    let ui = cycle.ui;
+    let query = |text| f.send(ui, json!({"op":"test_directory_query","query":text}));
+    query("archive");
+    let scope_ids = ids.map(|suffix| format!("work:bob-{suffix}"));
+    let [title_id, repo_id, about_id] = scope_ids.each_ref();
+    let initial = cycle
+        .until(|s| s["directory_matched_count"] == 3 && s["directory_selected_id"] == *title_id);
+    let snippet_id = format!("dir_meta:{about_id}");
+    let meta = initial.directory(&snippet_id);
+    assert_eq!(meta["hidden"], false);
+    let frame = cycle
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame["op"] == "directory" && frame["query"] == "archive")
+        .unwrap();
+    let peers = frame["peers"].as_array().unwrap();
+    assert_eq!(
+        peers
+            .iter()
+            .map(|p| p["scoped_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        scope_ids
+    );
+    let snippet = peers[2]["display_about"].as_str().unwrap();
+    assert!(
+        snippet.starts_with('…') && snippet.contains("File the archive by Friday"),
+        "{snippet}"
+    );
+    assert!(meta["text"].as_str().unwrap().ends_with(snippet), "{meta}");
+    assert!(!meta["text"].as_str().unwrap().contains(&about));
+    assert!(
+        meta["label_measured_width"].as_f64().unwrap() <= meta["label_width"].as_f64().unwrap(),
+        "{meta}"
+    );
+
+    let key = |key| f.send(ui, json!({"op":"test_directory_key","key":key}));
+    key("down");
+    let selected = inspect(&f, cycle.ui);
+    assert_eq!(selected["directory_selected_id"], *repo_id);
+    key("down");
+    assert_eq!(inspect(&f, cycle.ui)["directory_selected_id"], *about_id);
+    let copy = format!("copy_dir:{repo_id}");
+    f.send(
+        ui,
+        json!({"op":"test_clipboard","text":"Previous clipboard contents"}),
+    );
+    assert_eq!(inspect(&f, ui)["clipboard"], "Previous clipboard contents");
+    assert!(f.rows("SELECT scoped_id FROM directory_mru").is_empty());
+    cycle.control(&copy);
+    let copied = inspect(&f, cycle.ui);
+    assert_eq!(copied["clipboard"], address);
+    assert_eq!(copied.directory(&copy)["text"], "✓ Copied");
+    cycle.pump();
+    let history = f.rows("SELECT scoped_id FROM directory_mru");
+    assert_eq!(history, vec![json!({"scoped_id":repo_id})]);
+
+    for gesture in ["command-f", "command-a", "command-v"] {
+        key(gesture);
+    }
+    let exact = cycle
+        .until(|s| s["directory_matched_count"] == 1 && s["directory_selected_id"] == *repo_id);
+    assert_eq!(exact.directory("directory_search")["text"], address);
+    assert!(exact.directory(&snippet_id).is_null());
+
+    query("archive");
+    let ranked = cycle
+        .until(|s| s["directory_matched_count"] == 3 && s["directory_selected_id"] == *repo_id);
+    assert_eq!(ranked["directory_selected_index"], 0);
+    key("down");
+    assert_eq!(inspect(&f, cycle.ui)["directory_selected_id"], *title_id);
+}
+
+#[test]
+fn quick_select_resets_on_correlated_rank_inversion_but_not_same_selector_refresh() {
+    let _lock = serial();
+    let hub = Fixture::new(json!({}));
+    let (_, port) = hub.hub();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"},
+        "local":{"url":"local://","enabled":false}
+    }}));
+    // Enough rows to scroll at the actual Quick-Select viewport size.
+    for i in 0..9 {
+        register_search_peer(port, &format!("{i:016x}"), "Notes", "", "");
+    }
+    let previous = "work:bob-a000000000000000";
+    let first = "work:bob-b000000000000000";
+    register_search_peer(port, "a000000000000000", "Notes", "", "File the archive");
+    register_search_peer(port, "b000000000000000", "Archive review", "", "");
+    let mut cycle = RelayLoop::new(&f);
+    cycle.until(|s| s.menu("header").is_object());
+    let ui = cycle.ui;
+    let open = || f.send(ui, json!({"op":"test_open_quick_select"}));
+    let key = |key| f.send(ui, json!({"op":"test_directory_key","key":key}));
+    open();
+    let initial = cycle.until(|s| {
+        s["directory_matched_count"]
+            .as_u64()
+            .is_some_and(|n| n >= 11)
+    });
+    let count = initial["directory_matched_count"].as_u64().unwrap();
+    let mut before = initial;
+    for _ in 1..count {
+        if before["directory_selected_id"] == previous {
+            break;
+        }
+        key("down");
+        let after = inspect(&f, ui);
+        assert_eq!(
+            after["directory_selected_index"].as_u64().unwrap(),
+            before["directory_selected_index"].as_u64().unwrap() + 1
+        );
+        before = after;
+    }
+    let offset = before.directory("directory_scroll")["content_y"]
+        .as_f64()
+        .unwrap();
+    assert!(offset > 0.0);
+    assert_eq!(before["directory_selected_id"], previous);
+    assert_eq!(before["directory_selection_visible"], true);
+
+    register_search_peer(port, "f000000000000000", "Notes", "", "");
+    open(); // Same-selector request against a changed real daemon inventory.
+    let refreshed = cycle.until(|s| s["directory_matched_count"] == count + 1);
+    assert_eq!(refreshed["directory_selected_id"], previous);
+    assert_eq!(
+        refreshed["directory_selected_index"],
+        before["directory_selected_index"]
+    );
+    assert_eq!(refreshed.directory("directory_scroll")["content_y"], offset);
+
+    f.send(ui, json!({"op":"test_directory_query","query":"archive"}));
+    let pending = inspect(&f, ui);
+    assert_eq!(pending["directory_selected_id"], previous);
+    assert_eq!(pending.directory("directory_scroll")["content_y"], offset);
+    let settled = cycle.until(|s| s["directory_matched_count"] == 2);
+    assert_eq!(settled["directory_selected_id"], first);
+    assert_eq!(settled["directory_selected_index"], 0);
+    assert_eq!(settled.directory("directory_scroll")["content_y"], 0);
+    key("down");
+    let survivor = inspect(&f, ui);
+    assert_eq!(survivor["directory_selected_id"], previous);
+    assert_eq!(survivor["directory_selected_index"], 1);
+    assert_eq!(survivor.directory("directory_scroll")["content_y"], 0);
+}
+
 #[test]
 fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
     let _lock = serial();

@@ -4,7 +4,10 @@ use super::{
 use crate::core::{
     http_boundary::{coded_error, ErrorCode, OIDC_ROLE_DENIAL},
     hub::configured_auth_mode,
-    identity::{hash, iso, listener_id, normalize_slug, sanitize_message, string},
+    identity::{
+        canonical_node_id, hash, iso, listener_id, normalize_slug, readable_alias,
+        sanitize_message, string,
+    },
     registration::{distinct_label, is_generic_session_label},
 };
 use crate::plugins::{now_ms, random_uuid_v4};
@@ -30,8 +33,170 @@ fn requires_auth_retry(error: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MatchTier {
+    IdentityPrefix,
+    Context,
+    About,
+}
+
+struct DirectoryCandidate {
+    row: Value,
+    active: bool,
+    tier: MatchTier,
+    mru_rank: usize,
+}
+
 type DirectoryId = (String, String);
-type DirectoryRoute<'a> = ((u8, bool), &'a DirectoryId, &'a Value, &'a [(Value, bool)]);
+type DirectoryRank = (bool, MatchTier, usize, u8);
+type DirectoryRoute<'a> = (
+    &'a DirectoryId,
+    &'a DirectoryCandidate,
+    &'a [DirectoryCandidate],
+);
+
+enum NodeAddress<'a> {
+    Human(&'a str),
+    Alias(&'a str, Option<&'a str>, &'a str),
+    Canonical(String),
+}
+
+impl<'a> NodeAddress<'a> {
+    fn parse(address: &'a str) -> Option<Self> {
+        if let Some(handle) = address.strip_prefix('@') {
+            return (!handle.is_empty()
+                && handle.chars().count() <= 64
+                && !handle
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, ':' | '@' | '/')))
+            .then_some(Self::Human(handle));
+        }
+        if let Some((user, harness, prefix)) = readable_alias(address) {
+            return Some(Self::Alias(user, harness, prefix));
+        }
+        canonical_node_id(address).ok().map(Self::Canonical)
+    }
+
+    fn matches(&self, row: &Value, is_self: bool) -> bool {
+        let user = string(row, "owner_user");
+        let harness = string(row, "harness");
+        let id = string(row, "listener_id");
+        match *self {
+            Self::Human(handle) => {
+                harness == "human"
+                    && if handle == "self" {
+                        is_self
+                    } else {
+                        user.to_lowercase() == handle
+                    }
+            }
+            Self::Alias(owner, app, prefix) => {
+                id.strip_prefix("c_")
+                    .is_some_and(|id| id.starts_with(prefix))
+                    && if let Some(app) = app {
+                        harness == app
+                            && (user.eq_ignore_ascii_case(owner) || normalize_slug(user) == owner)
+                    } else {
+                        harness == owner
+                            || user.eq_ignore_ascii_case(owner)
+                            || normalize_slug(user) == owner
+                    }
+            }
+            Self::Canonical(ref target) => {
+                id == target || canonical_node_id(string(row, "public_id")).as_ref() == Ok(target)
+            }
+        }
+    }
+}
+
+// An emitted 12-character legacy alias denotes the exact ID if that ID is
+// eligible in the current scope; otherwise it remains a prefix.
+fn exact_legacy_alias<'a>(prefix: &str, ids: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    if prefix.len() != 12 {
+        return None;
+    }
+    ids.into_iter()
+        .find(|id| id.strip_prefix("c_") == Some(prefix))
+}
+
+enum DirectoryToken<'a> {
+    Address(Option<&'a str>, NodeAddress<'a>),
+    Hub(&'a str),
+    Host(&'a str),
+    Field(&'static str, &'a str),
+    ExactField(&'static str, &'a str),
+    Text(&'a str),
+}
+
+impl<'a> DirectoryToken<'a> {
+    fn parse(token: &'a str, known_hub: impl FnOnce(&str) -> bool) -> Self {
+        if let Some((hub, value)) = token.split_once(':').filter(|(_, value)| !value.is_empty()) {
+            // A pasted address wins on a configured Hub named after an operator.
+            let facet = match hub {
+                "hub" => Some(Self::Hub(value)),
+                "host" => Some(Self::Host(value)),
+                "user" => Some(Self::Field("owner_user", value)),
+                "repo" => Some(Self::Field("repo", value)),
+                "harness" => Some(Self::Field("harness", value)),
+                "is" => Some(Self::ExactField("harness", value)),
+                "scope" => Some(Self::ExactField("scope", value)),
+                _ => None,
+            };
+            if (facet.is_none() || known_hub(hub)) && crate::plugins::validate_hub_name(hub) {
+                if let Some(address) = NodeAddress::parse(value) {
+                    return Self::Address(Some(hub), address);
+                }
+            }
+            if let Some(facet) = facet {
+                return facet;
+            }
+        }
+        NodeAddress::parse(token).map_or(Self::Text(token), |address| Self::Address(None, address))
+    }
+
+    fn hub(&self) -> Option<&'a str> {
+        match *self {
+            Self::Address(hub, _) => hub,
+            Self::Hub(hub) => Some(hub),
+            _ => None,
+        }
+    }
+}
+
+fn boundary_prefix(field: &str, token: &str) -> bool {
+    field.starts_with(token)
+        || field.char_indices().any(|(offset, ch)| {
+            !ch.is_alphanumeric() && field[offset + ch.len_utf8()..].starts_with(token)
+        })
+}
+
+fn about_snippet(about: &str, matched: std::ops::Range<usize>) -> String {
+    const WIDTH: usize = 64;
+    // Walk original characters while counting the corresponding UTF-8 bytes
+    // in the lowercased text. A lowercase expansion can span several bytes.
+    let mut folded_offset = 0;
+    let (mut before, mut through) = (0, 0);
+    for ch in about.chars() {
+        if folded_offset >= matched.end {
+            break;
+        }
+        through += 1;
+        folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        before += usize::from(folded_offset <= matched.start);
+    }
+    let count = about.chars().count();
+    let context = WIDTH.saturating_sub(through - before) / 2;
+    let start = before
+        .saturating_sub(context)
+        .min(count.saturating_sub(WIDTH));
+    let window: String = about.chars().skip(start).take(WIDTH).collect();
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        window.split_whitespace().collect::<Vec<_>>().join(" "),
+        if start + WIDTH < count { "…" } else { "" }
+    )
+}
 type DirectorySnapshot<'a> = (
     &'a crate::core::transport::HubClient,
     Result<Vec<Value>, String>,
@@ -49,7 +214,7 @@ fn max_hub_coverage(upcoming: &[&VecDeque<DirectoryRoute<'_>>], excluded: &Direc
         // IDs are occupied by other Hubs, so an earlier edge can replace it.
         for id in upcoming[hub]
             .iter()
-            .map(|(_, id, _, _)| *id)
+            .map(|(id, _, _)| *id)
             .filter(|id| *id != excluded)
             .take(upcoming.len() + 1)
         {
@@ -1235,27 +1400,53 @@ impl HubAccess {
         let hub_rank = |name: &str| ranks.get(name).copied().unwrap_or(usize::MAX);
         let default_priority = |name: &str| ui_filters.is_none() && name != self.config.default_hub;
         let query = string(args, "query").to_lowercase();
-        // A pasted Directory address takes precedence over field syntax, even
-        // on a Hub named after a query field (for example, `hub:@alice`).
-        let copied_hub = ui_filters
-            .and_then(|_| query.trim().split_once(':'))
-            .filter(|(name, address)| {
-                self.slots.keys().any(|hub| hub.eq_ignore_ascii_case(name))
-                    && !address.contains(char::is_whitespace)
-                    && (address.starts_with('@')
-                        || crate::core::identity::readable_alias(address).is_some()
-                        || crate::core::identity::canonical_node_id(address).is_ok())
+        let tokens: Vec<_> = query
+            .split_whitespace()
+            .map(|token| {
+                DirectoryToken::parse(token, |name| {
+                    self.slots.keys().any(|hub| hub.eq_ignore_ascii_case(name))
+                })
             })
-            .map(|(name, _)| name);
-        let hub_filters: Vec<_> = if let Some(name) = copied_hub {
-            vec![name]
+            .collect();
+        let hub_filters: Vec<_> = tokens.iter().filter_map(DirectoryToken::hub).collect();
+        // All address tokens must match; distinct 12-character prefixes cannot
+        // both match a row, so only one legacy prefix can narrow the result.
+        let legacy_prefix = tokens.iter().find_map(|token| match token {
+            DirectoryToken::Address(_, NodeAddress::Alias(_, _, prefix)) if prefix.len() == 12 => {
+                Some(*prefix)
+            }
+            _ => None,
+        });
+        let text: Vec<_> = tokens
+            .iter()
+            .filter_map(|token| match *token {
+                DirectoryToken::Text(term) => Some(term),
+                _ => None,
+            })
+            .collect();
+        let searching = !text.is_empty();
+        let labels =
+            searching.then(|| super::companion_projection::NodeLabels::new(&self.config.home_dir));
+        let history = if ui_filters.is_some() {
+            self.state.directory_mru()?
         } else {
-            query
-                .split_whitespace()
-                .filter_map(|token| token.strip_prefix("hub:").filter(|hub| !hub.is_empty()))
-                .collect()
+            Vec::new()
         };
-        let mut groups = BTreeMap::<_, Vec<(Value, bool)>>::new();
+        let mru: HashMap<_, _> = history
+            .iter()
+            .enumerate()
+            .map(|(rank, row)| (string(row, "scoped_id"), rank))
+            .collect();
+        let mru_rank = |hub: &str, row: &Value| {
+            // Presentation IDs can omit the Hub; history keys never do.
+            if mru.is_empty() {
+                return usize::MAX;
+            }
+            mru.get(format!("{hub}:{}", string(row, "public_id")).as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        };
+        let mut groups = BTreeMap::<_, Vec<DirectoryCandidate>>::new();
         let mut warnings = Vec::new();
         let mut retry_auth = false;
         let mut snapshots = thread::scope(|scope| {
@@ -1297,40 +1488,39 @@ impl HubAccess {
                     let peers = super::projection::address_peers(&self.state, slot);
                     let sample = super::projection::HubSample::capture(slot, directory);
                     let hub_name = name.to_ascii_lowercase();
+                    let mut hub_candidates = Vec::new();
                     for row in &sample.directory {
-                        let availability = crate::core::lease::evaluate_node_lease(row, now_ms());
+                        let now = now_ms();
+                        let availability = crate::core::lease::evaluate_node_lease(row, now);
+                        let own = crate::core::auth::principal_ids_equal(
+                            string(row, "principal_id"),
+                            string(&slot.identity, "principal_id"),
+                        );
                         if !matches!(availability, "ACTIVE" | "DISCONNECTED_RETAINED")
-                            || (row["scope"] == "self"
-                                && !crate::core::auth::principal_ids_equal(
-                                    string(row, "principal_id"),
-                                    string(&slot.identity, "principal_id"),
-                                ))
+                            || (row["scope"] == "self" && !own)
+                            || ui_filters.is_some_and(|(harness, mine)| {
+                                harness.is_some_and(|h| row["harness"] != h) || (mine && !own)
+                            })
                         {
                             continue;
                         }
+                        let attachments = std::cell::OnceCell::new();
                         let host_matches = |term: &str| {
                             let term = term.to_lowercase();
-                            (row["channels"].as_object().is_none_or(|c| c.is_empty())
-                                && (string(row, "host_name").to_lowercase().contains(&term)
-                                    || string(row, "host_id").to_lowercase().contains(&term)))
-                                || row["channels"]
-                                    .as_object()
-                                    .into_iter()
-                                    .flat_map(|channels| channels.values())
-                                    .filter(|channel| {
-                                        matches!(
-                                            crate::core::lease::attachment_availability(
-                                                channel,
-                                                crate::core::lease::registration_now(row, now_ms())
-                                            ),
-                                            "ACTIVE" | "DISCONNECTED_RETAINED"
-                                        )
-                                    })
-                                    .any(|channel| {
-                                        ["display_name", "host_name", "host_id"].iter().any(|key| {
-                                            string(channel, key).to_lowercase().contains(&term)
-                                        })
-                                    })
+                            let contains = |source: &Value, key: &str| {
+                                string(source, key).to_lowercase().contains(&term)
+                            };
+                            if row["channels"].as_object().is_none_or(|c| c.is_empty()) {
+                                return contains(row, "host_name") || contains(row, "host_id");
+                            }
+                            attachments
+                                .get_or_init(|| crate::core::lease::attachments(row, "", now))
+                                .iter()
+                                .any(|attachment| {
+                                    ["display_name", "host_name", "host_id"]
+                                        .iter()
+                                        .any(|key| contains(attachment, key))
+                                })
                         };
                         if ["user", "harness", "repo", "host"].iter().any(|key| {
                             let filter = string(args, key);
@@ -1348,7 +1538,19 @@ impl HubAccess {
                         }) {
                             continue;
                         }
-                        let scoped_id = self.scoped(name, string(row, "public_id"));
+                        if !tokens.iter().all(|token| match token {
+                            DirectoryToken::Address(_, address) => address.matches(row, own),
+                            DirectoryToken::Host(term) => host_matches(term),
+                            DirectoryToken::Field(key, term) => {
+                                string(row, key).to_lowercase().contains(term)
+                            }
+                            DirectoryToken::ExactField(key, term) => {
+                                string(row, key).eq_ignore_ascii_case(term)
+                            }
+                            DirectoryToken::Hub(_) | DirectoryToken::Text(_) => true,
+                        }) {
+                            continue;
+                        }
                         let display_address = crate::core::identity::display_address(
                             name,
                             &self.config.default_hub,
@@ -1362,119 +1564,120 @@ impl HubAccess {
                         } else {
                             &display_address
                         };
-                        let full_alias = format!(
-                            "{}/{}#{}",
-                            normalize_slug(string(row, "owner_user")),
-                            string(row, "harness"),
-                            string(row, "listener_id").strip_prefix("c_").unwrap_or("")
-                        );
-                        let attachment_names =
-                            crate::core::lease::attachments(row, &self.host_id, now_ms())
-                                .iter()
-                                .map(|a| {
-                                    format!(
-                                        "{} {}",
-                                        string(a, "display_name"),
-                                        string(a, "host_id")
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                        let legacy_host =
-                            if row["channels"].as_object().is_none_or(|c| c.is_empty()) {
-                                format!("{} {}", string(row, "host_name"), string(row, "host_id"))
-                            } else {
-                                String::new()
-                            };
-                        let haystack = [
-                            full_alias.as_str(),
-                            string(row, "title"),
-                            string(row, "about"),
-                            string(row, "repo"),
-                            string(row, "cwd"),
-                            string(row, "branch"),
-                            string(row, "owner_user"),
-                            &legacy_host,
-                            &attachment_names,
-                            &hub_name,
-                            string(row, "harness"),
-                            string(row, "public_id"),
-                            &scoped_id,
-                            display_address,
-                            &qualified_address,
-                            string(row, "listener_id"),
-                        ]
-                        .join(" ")
-                        .to_lowercase();
-                        if !query.split_whitespace().all(|token| {
-                            let contains =
-                                |field, value| string(row, field).to_lowercase().contains(value);
-                            if copied_hub.is_some() && qualified_address.to_lowercase() == token {
+                        let (mut tier, mut prose_match) = (MatchTier::IdentityPrefix, None);
+                        if let Some(labels) = &labels {
+                            let user = string(row, "owner_user");
+                            let id = string(row, "listener_id");
+                            let fingerprint = id.strip_prefix("c_").unwrap_or(id);
+                            let harness = string(row, "harness");
+                            let full_alias =
+                                format!("{}/{harness}#{fingerprint}", normalize_slug(user));
+                            let title = labels.title(row, user, own);
+                            let repo = string(row, "repo");
+                            let primary = [
+                                title.as_deref().unwrap_or_default(),
+                                string(row, "title"),
+                                repo,
+                                repo.rsplit('/').next().unwrap_or_default(),
+                                display_address,
+                                &qualified_address,
+                                &full_alias,
+                                user,
+                            ]
+                            .map(str::to_lowercase);
+                            let scoped_id = self.scoped(name, string(row, "public_id"));
+                            let ids = [fingerprint, id, string(row, "public_id"), &scoped_id]
+                                .map(str::to_lowercase);
+                            let context = [
+                                string(row, "cwd"),
+                                string(row, "branch"),
+                                &hub_name,
+                                harness,
+                            ]
+                            .map(str::to_lowercase);
+                            let about = string(row, "about").to_lowercase();
+                            if !text.iter().all(|term| {
+                                let matched = if let Some(id) =
+                                    term.strip_prefix('#').filter(|id| !id.is_empty())
+                                {
+                                    if ids.iter().any(|field| boundary_prefix(field, id)) {
+                                        MatchTier::IdentityPrefix
+                                    } else if ids.iter().any(|field| field.contains(id)) {
+                                        MatchTier::Context
+                                    } else {
+                                        return false;
+                                    }
+                                } else if primary
+                                    .iter()
+                                    .chain(&ids)
+                                    .any(|field| boundary_prefix(field, term))
+                                {
+                                    MatchTier::IdentityPrefix
+                                } else if primary
+                                    .iter()
+                                    .chain(&ids)
+                                    .chain(&context)
+                                    .any(|field| field.contains(term))
+                                    || host_matches(term)
+                                {
+                                    MatchTier::Context
+                                } else if let Some(start) = about.find(term) {
+                                    prose_match.get_or_insert(start..start + term.len());
+                                    MatchTier::About
+                                } else {
+                                    return false;
+                                };
+                                tier = tier.max(matched);
                                 true
-                            } else if let Some(user) =
-                                token.strip_prefix('@').filter(|s| !s.is_empty())
-                            {
-                                contains("owner_user", user)
-                            } else if let Some(user) =
-                                token.strip_prefix("user:").filter(|s| !s.is_empty())
-                            {
-                                contains("owner_user", user)
-                            } else if let Some(repo) =
-                                token.strip_prefix("repo:").filter(|s| !s.is_empty())
-                            {
-                                contains("repo", repo)
-                            } else if let Some(host) =
-                                token.strip_prefix("host:").filter(|s| !s.is_empty())
-                            {
-                                host_matches(host)
-                            } else if let Some(hub) =
-                                token.strip_prefix("hub:").filter(|s| !s.is_empty())
-                            {
-                                hub_name == hub
-                            } else if let Some(harness) =
-                                token.strip_prefix("is:").filter(|s| !s.is_empty())
-                            {
-                                string(row, "harness").to_lowercase() == harness
-                            } else if let Some(harness) =
-                                token.strip_prefix("harness:").filter(|s| !s.is_empty())
-                            {
-                                contains("harness", harness)
-                            } else if let Some(id) =
-                                token.strip_prefix('#').filter(|s| !s.is_empty())
-                            {
-                                contains("public_id", id)
-                                    || scoped_id.to_lowercase().contains(id)
-                                    || contains("listener_id", id)
-                            } else {
-                                haystack.contains(token)
-                            }
-                        }) {
-                            continue;
-                        }
-                        let dto = self.peer_dto(name, row, display_address, &sample);
-                        let (hub, id) = directory_identity(&dto);
-                        let key = if let Some((harness, mine)) = ui_filters {
-                            if harness.is_some_and(|h| dto["harness"] != h)
-                                || (mine && dto["is_self_principal"] != true)
-                            {
+                            }) {
                                 continue;
                             }
-                            (hub, id)
-                        } else {
-                            (String::new(), id)
-                        };
+                        }
+                        let mut dto = self.peer_dto(name, row, display_address, &sample);
+                        if let Some(matched) = prose_match.filter(|_| ui_filters.is_some()) {
+                            dto["display_about"] =
+                                json!(about_snippet(string(row, "about"), matched));
+                        }
+                        hub_candidates.push(DirectoryCandidate {
+                            mru_rank: mru_rank(name, &dto),
+                            row: dto,
+                            active: availability == "ACTIVE",
+                            tier,
+                        });
+                    }
+                    if let Some(exact_id) = legacy_prefix
+                        .and_then(|prefix| {
+                            exact_legacy_alias(
+                                prefix,
+                                hub_candidates.iter().map(|c| string(&c.row, "listener_id")),
+                            )
+                        })
+                        .map(str::to_owned)
+                    {
+                        hub_candidates.retain(|c| c.row["listener_id"] == exact_id);
+                    }
+                    for candidate in hub_candidates {
+                        let (hub, id) = directory_identity(&candidate.row);
+                        let key = (
+                            if ui_filters.is_some() {
+                                hub
+                            } else {
+                                String::new()
+                            },
+                            id,
+                        );
                         let group = groups.entry(key).or_default();
-                        let active = availability == "ACTIVE";
-                        if let Some((previous, was_active)) = group
+                        if let Some(previous) = group
                             .last_mut()
-                            .filter(|(previous, _)| previous["hub"] == name)
+                            .filter(|previous| previous.row["hub"] == name)
                         {
-                            if active && !*was_active {
-                                *previous = dto;
-                                *was_active = true;
+                            if (!candidate.active, candidate.tier)
+                                < (!previous.active, previous.tier)
+                            {
+                                *previous = candidate;
                             }
                         } else {
-                            group.push((dto, active));
+                            group.push(candidate);
                         }
                     }
                 }
@@ -1486,122 +1689,149 @@ impl HubAccess {
         }
         let matched_count = groups.len();
         let mut online_count = 0;
-        let mut by_hub = BTreeMap::<_, Vec<DirectoryRoute<'_>>>::new();
+        let rank = |candidate: &DirectoryCandidate| -> DirectoryRank {
+            let class = match (
+                candidate.row["harness"] == "human",
+                candidate.row["is_self_principal"] == true,
+                candidate.active,
+            ) {
+                (true, true, _) => 0,
+                (true, false, _) => 1,
+                (false, _, true) => 2,
+                (false, _, false) => 3,
+            };
+            if searching {
+                (!candidate.active, candidate.tier, candidate.mru_rank, class)
+            } else {
+                (false, MatchTier::IdentityPrefix, 0, class)
+            }
+        };
+        let mut bands = BTreeMap::<_, BTreeMap<_, Vec<DirectoryRoute<'_>>>>::new();
         for (id, group) in &groups {
-            online_count += usize::from(group.iter().any(|(_, active)| *active));
-            let routes = group.iter().map(|(row, active)| {
-                let name = string(row, "hub");
-                let rank = match (
-                    row["harness"] == "human",
-                    row["is_self_principal"] == true,
-                    active,
-                ) {
-                    (true, true, _) => (0, !active),
-                    (true, false, _) => (1, !active),
-                    (false, _, true) => (2, false),
-                    (false, _, false) => (3, false),
-                };
-                (rank, (hub_order(name), name), row)
-            });
+            online_count += usize::from(group.iter().any(|candidate| candidate.active));
+            let route_rank = |candidate: &DirectoryCandidate| (rank(candidate), !candidate.active);
             // A Node may take a turn on any Hub tied for its best route rank.
-            if let Some(best_rank) = routes.clone().map(|(rank, _, _)| rank).min() {
-                for (rank, hub, row) in routes.filter(|(rank, _, _)| *rank == best_rank) {
-                    by_hub.entry(hub).or_default().push((rank, id, row, group));
+            if let Some(best) = group.iter().map(route_rank).min() {
+                let band = bands.entry(searching.then_some(best.0)).or_default();
+                for candidate in group
+                    .iter()
+                    .filter(|candidate| route_rank(candidate) == best)
+                {
+                    let name = string(&candidate.row, "hub");
+                    band.entry((hub_order(name), name))
+                        .or_default()
+                        .push((id, candidate, group));
                 }
             }
         }
-        let mut round_remaining: VecDeque<_> = by_hub
-            .into_values()
-            .map(|mut group| {
-                group.sort_by_key(|(rank, id, _, _)| (*rank, *id));
-                VecDeque::from(group)
-            })
-            .collect();
-        let mut next_round = VecDeque::new();
         let mut rows = Vec::new();
-        let mut seen = HashSet::new();
-        while rows.len() < limit as usize {
-            for queues in [&mut round_remaining, &mut next_round] {
-                queues.retain_mut(|queue| {
-                    queue.retain(|(_, id, _, _)| !seen.contains(id));
-                    !queue.is_empty()
-                });
-            }
-            if round_remaining.is_empty() {
-                round_remaining = std::mem::take(&mut next_round);
-            }
-            let Some(mut queue) = round_remaining.pop_front() else {
+        // Discovery takes turns across Hubs regardless of class. Text search
+        // takes turns only among routes tied on the preceding global keys.
+        for band in bands.into_values() {
+            if rows.len() == limit as usize {
                 break;
-            };
-            let remaining_budget = limit as usize - rows.len() - 1;
-            let chosen = if remaining_budget == 0 || queue.len() == 1 {
-                queue.pop_front()
-            } else {
-                let unserved_target = remaining_budget.min(round_remaining.len());
-                let later_count = remaining_budget
-                    .saturating_sub(round_remaining.len())
-                    .min(next_round.len());
-                let upcoming: Vec<_> = round_remaining
-                    .iter()
-                    .chain(next_round.iter().take(later_count))
-                    .collect();
-                let unserved = &upcoming[..round_remaining.len()];
-                let total_target = remaining_budget.min(upcoming.len());
-                let mut best = (0, (0, 0));
-                // Protect this round's unserved Hubs before considering later turns.
-                // Keep route order among equally good choices.
-                for (idx, (_, id, _, _)) in queue.iter().take(upcoming.len() + 1).enumerate() {
-                    let unserved_cov = max_hub_coverage(unserved, id).min(remaining_budget);
-                    let total_cov = if later_count > 0 {
-                        max_hub_coverage(&upcoming, id).min(remaining_budget)
-                    } else {
-                        unserved_cov
-                    };
-                    let coverage = (unserved_cov, total_cov);
-                    if coverage > best.1 {
-                        best = (idx, coverage);
-                    }
-                    if coverage == (unserved_target, total_target) {
-                        break;
-                    }
-                }
-                queue.remove(best.0)
-            };
-            if let Some((_, id, selected, group)) = chosen {
-                seen.insert(id);
-                let mut row = selected.clone();
-                if ui_filters.is_none() {
-                    let routes = group.iter().map(|(peer, active)| {
-                        let name = string(peer, "hub");
-                        (*active, peer["hub"] == selected["hub"], json!({
-                            "hub": name,
-                            "display_address": crate::core::identity::qualify_address(name, string(peer, "display_address").into()),
-                            "scoped_id": format!("{name}:{}", string(peer, "public_id")),
-                            "availability": if *active { "ACTIVE" } else { "DISCONNECTED_RETAINED" }
-                        }))
+            }
+            let mut round_remaining: VecDeque<_> = band
+                .into_values()
+                .map(|mut queue| {
+                    queue.sort_by_cached_key(|(id, candidate, _)| {
+                        (
+                            rank(candidate),
+                            candidate.mru_rank,
+                            ui_filters.is_none() && !candidate.active,
+                            *id,
+                        )
                     });
-                    if args["hub"].is_null() {
-                        row["hubs"] = json!(group
-                            .iter()
-                            .map(|(peer, _)| &peer["hub"])
-                            .collect::<Vec<_>>());
-                    }
-                    let mut routes: Vec<_> = routes.collect();
-                    routes.sort_by_key(|(active, primary, _)| (!active, !primary));
-                    row["addresses"] = json!(routes
-                        .into_iter()
-                        .map(|(_, _, route)| route)
-                        .collect::<Vec<_>>());
-                    if let Some(fields) = row.as_object_mut() {
-                        fields.retain(|key, _| {
-                            !key.starts_with("can_") && key != "human_can_set_scope"
+                    VecDeque::from(queue)
+                })
+                .collect();
+            let mut next_round = VecDeque::new();
+            let mut seen = HashSet::new();
+            while rows.len() < limit as usize {
+                if ui_filters.is_none() {
+                    for queues in [&mut round_remaining, &mut next_round] {
+                        queues.retain_mut(|queue| {
+                            queue.retain(|(id, _, _)| !seen.contains(id));
+                            !queue.is_empty()
                         });
                     }
                 }
-                rows.push(row);
-            }
-            if !queue.is_empty() {
-                next_round.push_back(queue);
+                if round_remaining.is_empty() {
+                    round_remaining = std::mem::take(&mut next_round);
+                }
+                let Some(mut queue) = round_remaining.pop_front() else {
+                    break;
+                };
+                let remaining_budget = limit as usize - rows.len() - 1;
+                let chosen = if ui_filters.is_some() || remaining_budget == 0 || queue.len() == 1 {
+                    queue.pop_front()
+                } else {
+                    let unserved_target = remaining_budget.min(round_remaining.len());
+                    let later_count = remaining_budget
+                        .saturating_sub(round_remaining.len())
+                        .min(next_round.len());
+                    let upcoming: Vec<_> = round_remaining
+                        .iter()
+                        .chain(next_round.iter().take(later_count))
+                        .collect();
+                    let unserved = &upcoming[..round_remaining.len()];
+                    let total_target = remaining_budget.min(upcoming.len());
+                    let mut best = (0, (0, 0));
+                    // Protect this round's unserved Hubs before considering later turns.
+                    // Keep route order among equally good choices.
+                    for (idx, (id, _, _)) in queue.iter().take(upcoming.len() + 1).enumerate() {
+                        let unserved_cov = max_hub_coverage(unserved, id).min(remaining_budget);
+                        let total_cov = if later_count > 0 {
+                            max_hub_coverage(&upcoming, id).min(remaining_budget)
+                        } else {
+                            unserved_cov
+                        };
+                        let coverage = (unserved_cov, total_cov);
+                        if coverage > best.1 {
+                            best = (idx, coverage);
+                        }
+                        if coverage == (unserved_target, total_target) {
+                            break;
+                        }
+                    }
+                    queue.remove(best.0)
+                };
+                if let Some((id, selected, group)) = chosen {
+                    let mut row = selected.row.clone();
+                    if ui_filters.is_none() {
+                        seen.insert(id);
+                        let routes = group.iter().map(|peer| {
+                        let name = string(&peer.row, "hub");
+                        (peer.active, peer.row["hub"] == selected.row["hub"], json!({
+                            "hub": name,
+                            "display_address": crate::core::identity::qualify_address(name, string(&peer.row, "display_address").into()),
+                            "scoped_id": format!("{name}:{}", string(&peer.row, "public_id")),
+                            "availability": if peer.active { "ACTIVE" } else { "DISCONNECTED_RETAINED" }
+                        }))
+                    });
+                        if args["hub"].is_null() {
+                            row["hubs"] = json!(group
+                                .iter()
+                                .map(|peer| &peer.row["hub"])
+                                .collect::<Vec<_>>());
+                        }
+                        let mut routes: Vec<_> = routes.collect();
+                        routes.sort_by_key(|(active, primary, _)| (!active, !primary));
+                        row["addresses"] = json!(routes
+                            .into_iter()
+                            .map(|(_, _, route)| route)
+                            .collect::<Vec<_>>());
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.retain(|key, _| {
+                                !key.starts_with("can_") && key != "human_can_set_scope"
+                            });
+                        }
+                    }
+                    rows.push(row);
+                }
+                if !queue.is_empty() {
+                    next_round.push_back(queue);
+                }
             }
         }
         Ok((
@@ -1934,6 +2164,7 @@ impl HubAccess {
                 })
                 .collect()
         } else if let Some((user, harness, prefix)) = alias {
+            let address = NodeAddress::Alias(user, harness, prefix);
             let mut found: Vec<_> = directory
                 .into_iter()
                 .filter(|row| {
@@ -1944,21 +2175,7 @@ impl HubAccess {
                             crate::core::lease::evaluate_node_lease(row, slot.server_now()),
                             "ACTIVE" | "DISCONNECTED_RETAINED"
                         ))
-                        && string(row, "listener_id")
-                            .strip_prefix("c_")
-                            .is_some_and(|s| s.starts_with(prefix))
-                        && match harness {
-                            Some(h) => {
-                                string(row, "harness") == h
-                                    && (string(row, "owner_user").eq_ignore_ascii_case(user)
-                                        || normalize_slug(string(row, "owner_user")) == user)
-                            }
-                            None => {
-                                string(row, "harness") == user
-                                    || string(row, "owner_user").eq_ignore_ascii_case(user)
-                                    || normalize_slug(string(row, "owner_user")) == user
-                            }
-                        }
+                        && address.matches(row, false)
                 })
                 .collect();
             // Bare harness aliases prefer the caller's principal; ambiguity within
@@ -1980,12 +2197,11 @@ impl HubAccess {
                         )
                 });
             }
-            if prefix.len() == 12
-                && found
-                    .iter()
-                    .any(|r| string(r, "listener_id").strip_prefix("c_") == Some(prefix))
+            if let Some(exact_id) =
+                exact_legacy_alias(prefix, found.iter().map(|row| string(row, "listener_id")))
+                    .map(str::to_owned)
             {
-                found.retain(|r| string(r, "listener_id").strip_prefix("c_") == Some(prefix));
+                found.retain(|row| row["listener_id"] == exact_id);
             }
             found
         } else {

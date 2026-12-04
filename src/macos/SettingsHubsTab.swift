@@ -3,29 +3,44 @@ import AppKit
 private final class SettingsHubForm: SurfaceView {
     var settlementFocus: [String]?
     var equalColumns: (left: [NSView], right: [NSView])? { didSet { layoutEqualColumns() } }
+    private var errorSlot: (label: NSTextField, midY: CGFloat, height: CGFloat)?
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         super.resizeSubviews(withOldSize: oldSize)
-        if bounds.width != oldSize.width { layoutEqualColumns() }
+        guard bounds.width != oldSize.width else { return }
+        layoutEqualColumns()
+        layoutError()
     }
 
     func setError(_ error: Companion.HubInlineError?, frame: NSRect, maximumLines: Int = 0) {
-        let id = NSUserInterfaceItemIdentifier("add_hub_error")
-        let existing = subviews.first { $0.identifier == id } as? NSTextField
-        guard let error else { existing?.removeFromSuperview(); return }
-        let label = existing ?? NSTextField(labelWithString: error.message)
+        guard let error else {
+            errorSlot?.label.removeFromSuperview()
+            errorSlot = nil
+            return
+        }
+        let label = errorSlot?.label ?? NSTextField(labelWithString: error.message)
         label.stringValue = error.message; label.toolTip = error.message
         label.font = .systemFont(ofSize: 10)
         label.textColor = CitoPalette.dangerText
-        label.frame = frame
         label.maximumNumberOfLines = maximumLines
         label.lineBreakMode = .byWordWrapping
         label.cell?.truncatesLastVisibleLine = maximumLines > 0
-        if existing == nil {
-            label.identifier = id
+        label.frame = frame
+        if errorSlot == nil {
+            label.identifier = NSUserInterfaceItemIdentifier("add_hub_error")
             label.autoresizingMask = [.width]
             addSubview(label)
         }
+        errorSlot = (label, frame.midY, frame.height)
+        layoutError()
+    }
+
+    private func layoutError() {
+        guard let (label, midY, capacity) = errorSlot else { return }
+        var frame = label.frame
+        frame.size.height = min(capacity, label.measuredHeight(forWidth: frame.width))
+        frame.origin.y = midY - frame.height / 2
+        label.frame = frame
     }
 
     private func layoutEqualColumns() {
@@ -217,7 +232,9 @@ extension Companion {
            let cancel: MenuControl = findView(in: form, id: "cancel_add_hub") {
             // Use the space beside the actions until the full layout can expand
             // without moving the clip view or detaching the field editor.
-            form.setError(hubForm.error, frame: NSRect(x: 14, y: 9, width: cancel.frame.minX - 20, height: 26), maximumLines: 2)
+            let height: CGFloat = 26
+            form.setError(hubForm.error, frame: NSRect(x: 14, y: cancel.frame.midY - height / 2,
+                                                     width: cancel.frame.minX - 14 - CitoMetrics.gap, height: height), maximumLines: 2)
         }
     }
 
@@ -355,13 +372,13 @@ extension Companion {
     }
 
     private func makeHostNameRow(frame: NSRect, projection: HostNameSettings, delegate: SettingsHubsView) -> NSView {
-        let row = NSView(frame: frame)
+        let row = WidthRelayoutView(frame: frame)
         row.autoresizingMask = [.width]
         row.identifier = NSUserInterfaceItemIdentifier("host_name_row")
-        let title = textLabel("Host Name", NSRect(x: 0, y: 0, width: 66, height: 16), size: 11, weight: .semibold)
+        let title = textLabel("Host Name", NSRect(x: 0, y: 0, width: 66, height: 0), size: 11, weight: .semibold)
         row.addSubview(title)
         if projection.env_override {
-            let value = textLabel(projection.effective, NSRect(x: 0, y: 0, width: 0, height: 24), size: 11)
+            let value = textLabel(projection.effective, .zero, size: 11)
             value.identifier = NSUserInterfaceItemIdentifier("host_name_override_value")
             value.isSelectable = true
             value.maximumNumberOfLines = 2
@@ -371,11 +388,14 @@ extension Companion {
             value.setAccessibilityLabel("Host Name: \(projection.effective)")
             let explanation = "CITO_HOST_NAME override"
             let width = ceil(measureTextWidth(explanation, font: .systemFont(ofSize: 10))) + 6
-            let override = textLabel(explanation, NSRect(x: 0, y: 0, width: width, height: 16), size: 10, color: CitoPalette.secondaryText)
+            let override = textLabel(explanation, NSRect(x: 0, y: 0, width: width, height: 0), size: 10, color: CitoPalette.secondaryText)
             override.identifier = NSUserInterfaceItemIdentifier("host_name_env_override")
             override.toolTip = "The host name is read-only while CITO_HOST_NAME is set."
             row.addSubview(value); row.addSubview(override)
-            layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: 24, leading: [title], flexible: value, trailing: [override])
+            row.layoutForWidth = { row in
+                layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: row.bounds.height,
+                          leading: [title], flexible: value, trailing: [override])
+            }
             return row
         }
 
@@ -383,7 +403,7 @@ extension Companion {
                                       placeholder: "System name", value: hostNameEditor.draft ?? projection.configured ?? "",
                                       accessibilityLabel: "Host Name")
         field.delegate = delegate
-        let error = textLabel("", NSRect(x: 0, y: 0, width: 170, height: 24), size: 10, color: CitoPalette.dangerText)
+        let error = textLabel("", .zero, size: 10, color: CitoPalette.dangerText)
         error.identifier = NSUserInterfaceItemIdentifier("host_name_error")
         error.maximumNumberOfLines = 2
         error.lineBreakMode = .byWordWrapping
@@ -403,14 +423,14 @@ extension Companion {
 
     func refreshMountedHostNameFeedback() {
         guard let projection = hostNameSettings, !projection.env_override,
-              let field = settingsFieldControls["host_name"], let row = field.superview,
+              let field = settingsFieldControls["host_name"], let row = field.superview as? WidthRelayoutView,
               let title = row.subviews.first,
               let save: MenuControl = findView(in: row, id: "save_host_name"),
               let error = row.subviews.first(where: { $0.identifier?.rawValue == "host_name_error" }) as? NSTextField else { return }
         updateHostNameFeedback(field: field, save: save, title: title, error: error, in: row, projection: projection)
     }
 
-    private func updateHostNameFeedback(field: NSTextField, save: MenuControl, title: NSView, error: NSTextField, in row: NSView,
+    private func updateHostNameFeedback(field: NSTextField, save: MenuControl, title: NSView, error: NSTextField, in row: WidthRelayoutView,
                                         projection: HostNameSettings) {
         let help = "Leave blank to use the system name: \(projection.os_default)."
         field.toolTip = help
@@ -433,9 +453,18 @@ extension Companion {
         error.isHidden = message == nil
         error.stringValue = message ?? ""
         error.toolTip = message
-        layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: 24, leading: [title], flexible: field, trailing: [error, save])
-        field.placeholderString = measureTextWidth(projection.os_default, font: .systemFont(ofSize: 12)) <= field.bounds.width - 8
-            ? projection.os_default : "System name"
+        let defaultName = projection.os_default
+        row.layoutForWidth = { row in
+            if !error.isHidden, let font = error.font {
+                let width = min(170, measureTextWidth(error.stringValue, font: font))
+                error.frame.size = NSSize(width: width, height: min(row.bounds.height, error.measuredHeight(forWidth: width)))
+            }
+            layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: row.bounds.height,
+                      leading: [title], flexible: field, trailing: [error, save])
+            let placeholder = measureTextWidth(defaultName, font: .systemFont(ofSize: 12)) <= field.bounds.width - 8
+                ? defaultName : "System name"
+            if field.placeholderString != placeholder { field.placeholderString = placeholder }
+        }
     }
 
     func buildHubsTab(in scroll: NSScrollView, handoffs: [String: SegmentedPillStrip.Handoff]) {
@@ -458,7 +487,8 @@ extension Companion {
         let noticeHeight = hostError.map {
             max(18, measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 11)))
         } ?? 0
-        let nameSpace: CGFloat = hostNameSettings == nil ? 0 : 30
+        let nameHeight: CGFloat = 28
+        let nameSpace: CGFloat = hostNameSettings == nil ? 0 : nameHeight + 6
         let addressHeight: CGFloat = hasAddressChoice ? (nameSpace == 0 ? 160 : 146) : (nameSpace == 0 ? 120 : 112)
         let sharingHeight: CGFloat = hostExpanded ? addressHeight + (noticeHeight == 0 ? 0 : noticeHeight + 10) : 46
         let hostHeight = sharingHeight + nameSpace
@@ -582,7 +612,7 @@ extension Companion {
         }
         if let projection = hostNameSettings {
             let y = hostExpanded ? sharingHeight - 34 + 3 : sharingHeight
-            hostCard.addSubview(makeHostNameRow(frame: NSRect(x: 14, y: y, width: fieldWidth, height: 24),
+            hostCard.addSubview(makeHostNameRow(frame: NSRect(x: 14, y: y, width: fieldWidth, height: nameHeight),
                                                projection: projection, delegate: hubsView))
         }
         hubsView.addSubview(hostCard)
@@ -617,7 +647,24 @@ extension Companion {
             let errorSpace: CGFloat = error == nil ? 0 : errorHeight + 6
             let isOIDC = !editingBuiltinHub && hubForm.auth == "oidc"
             let oidcExpanded = isOIDC && hubForm.oidcExpanded
-            let formHeight: CGFloat = (editingBuiltinHub ? 124 : oidcExpanded ? 298 : 252) + errorSpace
+            let caption: NSTextField?
+            if editingBuiltinHub {
+                caption = nil
+            } else {
+                let text = "Personal Hubs connect your Macs automatically; Team Sign-In (OIDC) Hubs start private to your account (@user) until shared with Everyone."
+                let label = textLabel(text, NSRect(x: 14, y: oidcExpanded ? 40 : 60, width: fieldWidth, height: 0),
+                                      size: 11, color: CitoPalette.secondaryText)
+                label.identifier = NSUserInterfaceItemIdentifier("hub_visibility_caption")
+                label.maximumNumberOfLines = 0
+                label.lineBreakMode = .byWordWrapping
+                label.frame.size.height = label.measuredHeight(forWidth: fieldWidth - allowance)
+                caption = label
+            }
+            let captionHeight = caption?.frame.height ?? 0
+            let manualFieldSpace: CGFloat = oidcExpanded ? 62 : 0
+            // Preserve the minimum form footprint without giving that spare space to the caption.
+            let minimumFormHeight: CGFloat = oidcExpanded ? 298 : 252
+            let formHeight = (editingBuiltinHub ? 124 : max(minimumFormHeight, 204 + manualFieldSpace + captionHeight)) + errorSpace
             let form = SettingsHubForm(frame: NSRect(x: 16, y: 180 + hubOffset - formHeight, width: cardWidth, height: formHeight), radius: 10,
                 color: .labelColor.withAppearanceAlpha(0.045), border: .labelColor.withAppearanceAlpha(0.08))
             form.autoresizingMask = [.width]
@@ -674,7 +721,7 @@ extension Companion {
                     add(makeEditableField("settings_hub_user",frame:NSRect(x:userX,y:71,width:170,height:24),placeholder:"e.g. alice",value:hubForm.user,accessibilityLabel:"Hub username"), sizing: [.minXMargin])
                 } else if isOIDC {
                     if oidcExpanded {
-                        for control in form.subviews { control.frame.origin.y += 62 }
+                        for control in form.subviews { control.frame.origin.y += manualFieldSpace }
                         fieldLabel("OIDC Issuer URL",NSRect(x:14,y:118,width:fieldWidth,height:14))
                         add(makeEditableField("settings_hub_issuer",frame:NSRect(x:14,y:92,width:fieldWidth,height:24),placeholder:"Auto-discovered",value:hubForm.issuer,accessibilityLabel:"OIDC issuer URL"))
                         let labelFrame = NSRect(x:14,y:70,width:0,height:14)
@@ -717,14 +764,9 @@ extension Companion {
                 }
             }
 
-            if !editingBuiltinHub {
-                let captionHeight: CGFloat = oidcExpanded ? 32 : 48
+            if let caption {
                 for control in form.subviews { control.frame.origin.y += captionHeight }
-                let visibility = textLabel("Personal Hubs connect your Macs automatically; Team Sign-In (OIDC) Hubs start private to your account (@user) until shared with Everyone.", NSRect(x: 14, y: oidcExpanded ? 40 : 60, width: fieldWidth, height: captionHeight), size: 11, color: CitoPalette.secondaryText)
-                visibility.identifier = NSUserInterfaceItemIdentifier("hub_visibility_caption")
-                visibility.maximumNumberOfLines = 3
-                visibility.cell?.wraps = true
-                add(visibility)
+                add(caption)
             }
             // Keep the error between the fields/caption and the fixed action row.
             for control in form.subviews { control.frame.origin.y += errorSpace }

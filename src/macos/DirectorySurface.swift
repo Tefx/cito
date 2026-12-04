@@ -157,18 +157,19 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         label.toolTip = notice?.message ?? warnings.joined(separator: "\n")
         label.textColor = error != nil ? CitoPalette.dangerText : CitoPalette.warningText
         let top = directoryFacetBar?.frame.minY ?? 362
+        let bottom: CGFloat = directoryComposerBar?.isHidden == false ? directoryComposerBar?.frame.maxY ?? 72 : 28
         var warningHeight: CGFloat = 0
         if hasWarning {
-            layoutBar(in: warning, insetLeft: 16, insetRight: 16, y: 0, height: 28, flexible: label, trailing: [retry])
-            // The warning sits outside the scroll view; use the width left by Retry.
-            label.frame.size.height = measureWrappedHeight(label.stringValue, width: label.bounds.width,
-                font: label.font ?? .systemFont(ofSize: 11), lineBreakMode: label.lineBreakMode)
-            warningHeight = max(retry.isHidden ? 20 : retry.frame.height, label.frame.height) + 8
-            layoutBar(in: warning, insetLeft: 16, insetRight: 16, y: 0, height: warningHeight, flexible: label, trailing: [retry])
+            let padding: CGFloat = 8
+            let availableHeight = max(0, top - bottom - padding)
+            layoutBar(in: warning, insetLeft: 16, insetRight: 16, y: 0, height: availableHeight, flexible: label, trailing: [retry])
+            warningHeight = max(retry.isHidden ? 20 : retry.frame.height, label.frame.height) + padding
+            let shift = (warningHeight - availableHeight) / 2
+            label.frame.origin.y += shift
+            if !retry.isHidden { retry.frame.origin.y += shift }
         }
         warning.frame.origin.y = top - warningHeight
         warning.frame.size.height = warningHeight
-        let bottom: CGFloat = directoryComposerBar?.isHidden == false ? directoryComposerBar?.frame.maxY ?? 72 : 28
         scroll.frame = NSRect(x: 0, y: bottom, width: warning.frame.width, height: max(0, warning.frame.minY - bottom))
         if !matchesCurrentProjection { updateDirectoryEmptyState() }
     }
@@ -741,8 +742,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private var matchesCurrentProjection: Bool {
         if directoryMode == "activity" { return matchesActivityProjection }
-        return serverDirectoryHub == directoryHub && serverDirectoryQuery == directoryQuery && serverDirectoryScope == directoryScopeFilter &&
-            serverDirectoryHarness == directoryHarnessFilter
+        return matchesDirectoryProjection
     }
 
     private var canReadAllActivity: Bool {
@@ -1014,13 +1014,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryFacetStyles()
     }
 
-    func refreshDirectoryViews() {
+    func refreshDirectoryViews(resetDirectoryViewport: Bool = false) {
         refreshComposerAvailability()
         updateDirectoryModePills()
         rebuildDirectoryFacetBar()
         updateDirectoryWarnings()
         if directoryMode == "activity" { renderActivityRows() }
-        else { renderDirectoryRows() }
+        else { renderDirectoryRows(resetViewport: resetDirectoryViewport) }
     }
 
     func openDirectoryPanel(mode: String = "directory", session: DirectorySessionMode = .standard) {
@@ -1057,15 +1057,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         emit(["op": "close_directory"])
     }
 
-    private func renderDirectoryRows() {
+    private func renderDirectoryRows(resetViewport: Bool) {
         guard directoryVisible || renderingForInspection, directoryPanel != nil else { directoryDirty = true; return }
         let previous = directoryDirty ? nil : directoryFilteredPeers
-        let viewport = directoryViewportForRender()
+        let viewport = resetViewport ? DirectoryViewport() : directoryViewportForRender()
         let top = viewport.anchorRow
         let anchorId = directoryFilteredPeers.indices.contains(top) ? directoryFilteredPeers[top].scoped_id : nil
         let previousSelectedId = directoryFilteredPeers.indices.contains(directorySelectedIndex) ? directoryFilteredPeers[directorySelectedIndex].scoped_id : nil
         directoryFilteredPeers = serverDirectoryHub == directoryHub ? directoryAllPeers : []
-        if directoryFilteredPeers.isEmpty {
+        if resetViewport || directoryFilteredPeers.isEmpty {
             directorySelectedIndex = 0
         } else if let prev = previousSelectedId, let idx = directoryFilteredPeers.firstIndex(where: { $0.scoped_id == prev }) {
             directorySelectedIndex = idx
@@ -1081,7 +1081,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directorySummaryLabel?.stringValue = "\(directoryFilteredPeers.count) shown · \(matched) matched · \(online) online"
         let returning = mountedDirectoryMode != directoryMode && viewport.offset != nil
         updateTableRows(from: previous, to: directoryFilteredPeers, id: { $0.scoped_id },
-            revealSelection: !returning && selectionChanged, offset: viewport.offset,
+            revealSelection: !resetViewport && !returning && selectionChanged, offset: viewport.offset,
             anchorIndex: anchorId.flatMap { id in directoryFilteredPeers.firstIndex { $0.scoped_id == id } }, deltaY: viewport.deltaY)
     }
 
@@ -1186,14 +1186,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     @discardableResult
     func copyPeer(_ peer: RemotePeer, control: MenuControl?) -> Bool {
         let address = peer.directoryCopyAddress
-        guard !address.isEmpty else { return false }
-        let previousChange = appPasteboard.changeCount
-        copyText(address, control: control, key: peer.copyFeedbackKey)
-        // Companion's copy helper does not return AppKit's write result.
-        guard appPasteboard.changeCount != previousChange, readPasteboardString() == address else {
-            feedback.expire(peer.copyFeedbackKey)
-            return false
-        }
+        guard !address.isEmpty, copyText(address, control: control, key: peer.copyFeedbackKey) else { return false }
         recordDirectoryReference(scopedID: peer.scoped_id)
         return true
     }

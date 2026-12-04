@@ -1639,14 +1639,18 @@ impl DaemonService {
             let host_id = self.host_id.clone();
             let plugin = self.plugins.find_by_id(string(&row, "harness")).cloned();
             let machine_name = machine_name.clone();
+            let host_name = self.host_name.clone();
             self.workers.insert(
                 key,
                 thread::spawn(move || {
-                    let channel = format!("{}:{}", host_id, string(&row, "harness"));
                     if row["harness"] == "human" {
-                        if let Err(error) =
-                            Self::heartbeat_human(&slot, &host_id, &channel, &row, &machine_name)
-                        {
+                        if let Err(error) = Self::heartbeat_human(
+                            &slot,
+                            &host_id,
+                            &row,
+                            &machine_name,
+                            &host_name.current(),
+                        ) {
                             if error.starts_with("STALE_GENERATION:") {
                                 let _ = slot.with_current(|| {
                                     state.fence_listener_for(&row, "fenced_before_dispatch")
@@ -1654,10 +1658,13 @@ impl DaemonService {
                             }
                             return;
                         }
-                    } else if !Self::heartbeat_agent(&state, &slot, &host_id, &channel, &row)
-                        .unwrap_or(false)
-                    {
-                        return;
+                    } else {
+                        let channel = format!("{}:{}", host_id, string(&row, "harness"));
+                        if !Self::heartbeat_agent(&state, &slot, &host_id, &channel, &row)
+                            .unwrap_or(false)
+                        {
+                            return;
+                        }
                     }
                     if let Err(error) =
                         poll_listener(&state, &slot, &row, plugin.as_ref(), &state_dir, |_| {})
@@ -1706,44 +1713,61 @@ impl DaemonService {
     fn heartbeat_human(
         slot: &HubClient,
         host_id: &str,
-        channel: &str,
         row: &Value,
         machine_name: &str,
+        host_name: &str,
     ) -> Result<(), String> {
+        let id = string(row, "listener_id");
+        let channel = format!("{host_id}:human");
         let cached = slot.cached_directory();
-        let attachment = cached
+        let mut attachment = cached
             .iter()
-            .find(|record| record["listener_id"] == row["listener_id"])
-            .and_then(|record| record["channels"].get(channel));
-        if attachment.is_some_and(|ch| ch["host_name"] != machine_name) {
-            let id = string(row, "listener_id");
-            // Refresh only an existing, owned attachment. A stale cache must
-            // not turn heartbeat into enrollment or renew a replaced device.
-            if let Some((remote, _)) = slot.kv_get(id)? {
-                if remote["channels"][channel]["state"] == "ACTIVE"
-                    && registration::remote_matches_listener(&remote, row, channel)
-                    && remote["channels"][channel]["host_name"] != machine_name
+            .find(|record| record["listener_id"] == id)
+            .and_then(|record| record["channels"].get(&channel));
+        let legacy_drift = |ch: &Value| {
+            super::lease::raw_machine_name(&ch["os_host_name"]).is_none()
+                && ch["host_name"] != machine_name
+        };
+        let observed;
+        if attachment.is_some_and(legacy_drift) {
+            // Baseline Hubs only renew the lease on heartbeat. Repair the raw
+            // name with an idempotent attach, but only on the still-owned device.
+            observed = slot.kv_get(id)?;
+            attachment = None;
+            if let Some((remote, _)) = &observed {
+                let ch = &remote["channels"][&channel];
+                if ch["state"] == "ACTIVE"
+                    && registration::remote_matches_listener(remote, row, &channel)
                 {
-                    let generation = row["binding_generation"]
-                        .as_u64()
-                        .ok_or("STATE_ERROR: Invalid Human binding generation")?;
-                    registration::attach_human_device(
-                        slot,
-                        host_id,
-                        machine_name,
-                        Some(id),
-                        generation,
-                        string(row, "owner_token"),
-                    )?;
-                    return Ok(());
+                    if legacy_drift(ch) {
+                        let generation = row["binding_generation"]
+                            .as_u64()
+                            .ok_or("STATE_ERROR: Invalid Human binding generation")?;
+                        registration::attach_human_device(
+                            slot,
+                            host_id,
+                            machine_name,
+                            host_name,
+                            Some(id),
+                            generation,
+                            string(row, "owner_token"),
+                        )?;
+                        return Ok(());
+                    }
+                    attachment = Some(ch);
                 }
             }
         }
-        if attachment
-            .and_then(|ch| ch["updated_at_ms"].as_u64())
-            .is_none_or(|updated| slot.server_now().saturating_sub(updated) >= 20_000)
-        {
-            slot.human_request("human_device_heartbeat", &json!({"node_id":row["listener_id"],"channel_id":channel,"binding_generation":row["binding_generation"],"owner_token":row["owner_token"]}))?;
+        if attachment.is_none_or(|ch| {
+            let metadata_drift = super::lease::raw_machine_name(&ch["os_host_name"]).is_some()
+                && (ch["os_host_name"] != machine_name || ch["host_name"] != host_name);
+            metadata_drift
+                || ch["updated_at_ms"]
+                    .as_u64()
+                    .is_none_or(|updated| slot.server_now().saturating_sub(updated) >= 20_000)
+        }) {
+            // The Hub admits the metadata update only on the still-owned, live binding.
+            slot.human_request("human_device_heartbeat", &json!({"node_id":row["listener_id"],"channel_id":channel,"binding_generation":row["binding_generation"],"owner_token":row["owner_token"],"host_name":machine_name,"os_host_name":machine_name,"display_host_name":host_name}))?;
         }
         Ok(())
     }

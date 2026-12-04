@@ -580,7 +580,7 @@ extension Companion {
         if let message = notice?.message {
             let banner=roundedView(NSRect(x:CitoMetrics.settingsInset,y:368,width:480,height:40),radius:6,color:ink.withAppearanceAlpha(0.10))
             banner.identifier=NSUserInterfaceItemIdentifier("settings_error_banner")
-            let label=textLabel(message,NSRect(x:10,y:7,width:432,height:26),size:10,color:ink)
+            let label=textLabel(message,.zero,size:10,color:ink)
             label.maximumNumberOfLines = 2; label.lineBreakMode = .byWordWrapping
             label.cell?.truncatesLastVisibleLine = true; label.toolTip = label.stringValue
             label.identifier=NSUserInterfaceItemIdentifier("settings_error_label"); banner.addSubview(label)
@@ -588,7 +588,10 @@ extension Companion {
             dismiss.identifier=NSUserInterfaceItemIdentifier("dismiss_settings_error")
             dismiss.style = .subtleHeader
             dismiss.pressed={ [weak self] in self?.settingsBannerError=nil; self?.rebuildSettingsPanel(tabs: []) }
-            banner.addSubview(dismiss); root.addSubview(banner)
+            banner.addSubview(dismiss)
+            layoutBar(in: banner, insetLeft: 10, insetRight: 8, y: 7, height: 26, spacing: 8,
+                      flexible: label, trailing: [dismiss])
+            root.addSubview(banner)
         }
         return true
     }

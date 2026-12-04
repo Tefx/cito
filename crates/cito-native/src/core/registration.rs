@@ -319,15 +319,17 @@ pub(super) fn attach_human_device(
     client: &HubClient,
     host_id: &str,
     machine_name: &str,
+    host_name: &str,
     node_id: Option<&str>,
     generation: u64,
     token: &str,
 ) -> Result<Value, String> {
-    let mut params = json!({"channel_id":format!("{host_id}:human"),"host_id":host_id,"host_name":machine_name,"binding_generation":generation,"owner_token":token});
+    // Older Hubs use host_name as the machine supersession key.
+    let mut request = json!({"channel_id":format!("{host_id}:human"),"host_id":host_id,"host_name":machine_name,"os_host_name":machine_name,"display_host_name":host_name,"binding_generation":generation,"owner_token":token});
     if let Some(id) = node_id {
-        params["node_id"] = json!(id);
+        request["node_id"] = json!(id);
     }
-    client.human_request("human_device_attach", &params)
+    client.human_request("human_device_attach", &request)
 }
 
 fn register_human_device(
@@ -389,7 +391,15 @@ fn register_human_device(
     let token = reuse
         .map(|r| string(r, "owner_token").to_owned())
         .unwrap_or_else(random_uuid_v4);
-    let result = attach_human_device(client, host, &os_host_name(), None, generation, &token)?;
+    let result = attach_human_device(
+        client,
+        host,
+        &os_host_name(),
+        &name.current(),
+        None,
+        generation,
+        &token,
+    )?;
     let record = &result["record"];
     let id = record["listener_id"]
         .as_str()

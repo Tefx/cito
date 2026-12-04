@@ -596,7 +596,20 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
         assert_eq!(label["text"], "Mutation failed");
         assert_eq!(label["wraps"], true);
         assert_eq!(label["maximum_lines"], 2);
+        assert_eq!(label["height"], 13);
     }
+    control(&f, p, "toggle_inbox");
+    let request = latest(&f, p, "human_inbox_update");
+    let long =
+        "This change could not be saved. Check the connection to the Hub and try again.".repeat(2);
+    f.send(p, json!({"op":"state","ok":false,"source_op":"human_inbox_update","request_id":request["request_id"],"error":long}));
+    let wrapped = inspect(&f, p);
+    let label = wrapped.settings("settings_error_label");
+    assert_eq!(label["text"], long);
+    assert_eq!(label["height"], 26, "{label}");
+    let banner = wrapped.settings("settings_error_banner");
+    assert!(label["y"].as_i64().unwrap() >= 0);
+    assert!(label["y"].as_i64().unwrap() + 26 <= banner["height"].as_i64().unwrap());
     control(&f, p, "open_directory");
     let query = latest(&f, p, "open_directory");
     for (op, source) in [
@@ -617,7 +630,7 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
         assert_eq!(warning["tooltip"], error);
         assert_eq!(
             s.settings("settings_error_label")["text"],
-            "Mutation failed",
+            long,
             "Directory failures must not replace the Settings banner"
         );
     }
@@ -832,6 +845,50 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
 }
 
 #[test]
+fn ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    super::settlement::open_settings(&f, p, &settings(), "apps");
+    let id = "global_shortcut_status";
+    let baseline = inspect(&f, p).settings(id);
+    assert_eq!(baseline["height"], 13);
+    let changed = inspect_frame(
+        &f,
+        p,
+        json!({"op":"test_inspect_label_height","id":id,"height":21}),
+    );
+    let center =
+        |node: &Value| node["y"].as_f64().unwrap() + node["height"].as_f64().unwrap() / 2.0;
+    assert_eq!(center(&changed.settings(id)), center(&baseline));
+    assert!(changed["non_anchored_action_bars"].as_array().unwrap().iter().any(|issue| {
+        issue.as_str().unwrap().starts_with("global_shortcut_row > global_shortcut_status / Global Shortcut: rendered centers")
+    }), "{}", changed["non_anchored_action_bars"]);
+    let restored = inspect(&f, p).settings(id);
+    assert_eq!(restored["y"], baseline["y"]);
+    assert_eq!(restored["height"], baseline["height"]);
+
+    control(&f, p, "record_global_shortcut");
+    f.send(p, json!({"op":"test_key_event","surface":"settings","character":"k","key_code":40,"modifiers":["command"]}));
+    let snapshot = inspect(&f, p);
+    let wrapped = snapshot.settings(id);
+    assert_eq!(wrapped["height"], 26, "{wrapped}");
+    assert_eq!(snapshot.settings("global_shortcut_row")["height"], 26);
+    assert_eq!(wrapped["maximum_lines"], 2);
+    assert_eq!(wrapped["truncates_last_visible_line"], true);
+    assert_eq!(wrapped["tooltip"], wrapped["text"]);
+    let clipped = inspect_frame(
+        &f,
+        p,
+        json!({"op":"test_inspect_label_height","id":id,"height":13}),
+    );
+    assert_eq!(center(&clipped.settings(id)), center(&wrapped));
+    assert_eq!(clipped["truncated_labels"], json!([id]));
+    let restored = inspect(&f, p).settings(id);
+    assert_eq!(restored["y"], wrapped["y"]);
+    assert_eq!(restored["height"], wrapped["height"]);
+}
+
+#[test]
 fn add_hub_errors_wrap_below_fields_and_above_actions() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -851,10 +908,16 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
         p,
         json!({"op":"error","source_op":"setup_save_hub","request_id":submitted["request_id"],"error":format!("10071: {clean}")}),
     );
-    let editing = inspect_unchecked(&f, p, None);
+    let editing = inspect(&f, p);
     assert_eq!(editing["field_editors"][0]["id"], "settings_hub_url");
     assert_eq!(editing["settings_rebuild_deferred"], true);
-    assert_eq!(editing.settings("add_hub_error")["tooltip"], clean.trim());
+    let inline = editing.settings("add_hub_error");
+    assert_eq!(inline["tooltip"], clean.trim());
+    assert_eq!(inline["maximum_lines"], 2);
+    assert_eq!(inline["height"], 26, "{inline}");
+    let form = editing.settings("add_hub_form");
+    assert!(inline["y"].as_i64().unwrap() >= 0);
+    assert!(inline["y"].as_i64().unwrap() + 26 <= form["height"].as_i64().unwrap());
     f.send(p, json!({"op":"test_end_editing"}));
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
@@ -865,7 +928,7 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
             error["width"].as_f64().unwrap(),
             s.settings("add_hub_form")["width"].as_f64().unwrap() - 28.0
         );
-        assert!(error["height"].as_f64().unwrap() > 15.0);
+        assert!(error["height"].as_f64().unwrap() >= 26.0);
         let submit = s.settings("submit_add_hub");
         assert!(
             submit["y"].as_f64().unwrap() + submit["height"].as_f64().unwrap()
@@ -3639,7 +3702,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert!(expanded.settings("hub_oidc_discovery_summary").is_null());
     let caption = expanded.settings("hub_visibility_caption");
     assert_eq!(caption["y"], 40);
-    assert_eq!(caption["height"], 32);
+    assert_eq!(caption["height"], 28);
     let form = expanded.settings("add_hub_form");
     let children = form["children"].as_array().unwrap();
     for (i, child) in children.iter().enumerate() {
@@ -3673,6 +3736,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     let mounted_error = inspect(&f, p);
     assert_eq!(mounted_error["settings_rebuild_deferred"], true);
     assert_eq!(mounted_error.settings("add_hub_form")["height"], 124);
+    assert_eq!(mounted_error.settings("add_hub_error")["height"], 13);
     f.send(p, json!({"op":"test_end_editing"}));
     let local_error = inspect(&f, p);
     let error = local_error.settings("add_hub_error");

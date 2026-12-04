@@ -2157,6 +2157,10 @@ fn set_host_name_commits_and_replies_while_a_hub_cannot_answer() -> Result<(), S
     let channel = format!("{}:human", service.host_id);
     assert_eq!(
         remote_human["channels"][&channel]["host_name"],
+        human["host_name"]
+    );
+    assert_eq!(
+        remote_human["channels"][&channel]["os_host_name"],
         os_host_name()
     );
     let mailbox = Arc::new(UiMailbox::default());
@@ -2205,7 +2209,7 @@ fn set_host_name_commits_and_replies_while_a_hub_cannot_answer() -> Result<(), S
 }
 
 #[test]
-fn poll_syncs_owned_agent_names_and_repairs_human_machine_name() -> Result<(), String> {
+fn poll_syncs_human_and_agent_display_names_without_rebinding() -> Result<(), String> {
     let (dir, mut service) = TestService::local()?;
     let slot = service.slot("local")?.clone();
     let host = service.host_id.clone();
@@ -2215,11 +2219,36 @@ fn poll_syncs_owned_agent_names_and_repairs_human_machine_name() -> Result<(), S
     let human_id = string(&human, "listener_id");
     let (initial, _) = slot.kv_get(human_id)?.ok_or("Missing Human record")?;
     assert_eq!(
-        initial["channels"][&human_channel]["host_name"],
+        initial["channels"][&human_channel]["os_host_name"],
         os_host_name()
     );
-    // Model an attachment written by an older client using a display label.
-    slot.human_request("human_device_attach", &json!({"channel_id":human_channel,"host_id":host,"host_name":"Legacy display name","binding_generation":human["binding_generation"],"owner_token":human["owner_token"]}))?;
+    let join_heartbeat = |service: &mut DaemonService, node: &str| -> Result<(), String> {
+        service
+            .workers
+            .remove(&("local".into(), HubWorker::Listener(node.into())))
+            .ok_or("Missing scheduled heartbeat")?
+            .join()
+            .map_err(|_| "Heartbeat worker panicked".into())
+    };
+    // A legacy attachment can already have the right display name. Missing
+    // machine identity alone must be enough to repair it before the lease is due.
+    let legacy = slot.human_request("human_device_attach", &json!({"channel_id":human_channel,"host_id":host,"host_name":human["host_name"],"binding_generation":human["binding_generation"],"owner_token":human["owner_token"]}))?;
+    assert!(legacy["record"]["channels"][&human_channel]
+        .get("os_host_name")
+        .is_none());
+    service.poll()?;
+    join_heartbeat(&mut service, human_id)?;
+    let (repaired, _) = slot
+        .kv_get(human_id)?
+        .ok_or("Missing repaired Human record")?;
+    assert_eq!(
+        repaired["channels"][&human_channel]["os_host_name"],
+        os_host_name()
+    );
+    assert_eq!(
+        repaired["channels"][&human_channel]["host_name"],
+        human["host_name"]
+    );
 
     let args = json!({"about":"Review"});
     let caller = json!({"harness":"fixture","session_id":"shared","title":"Review"});
@@ -2241,14 +2270,9 @@ fn poll_syncs_owned_agent_names_and_repairs_human_machine_name() -> Result<(), S
     service.action(&json!({"op":"set_host_name","host_name":"Review Mac"}))?;
     service.poll()?;
     for node in [id, human_id] {
-        service
-            .workers
-            .remove(&("local".into(), HubWorker::Listener(node.into())))
-            .ok_or("Missing scheduled heartbeat")?
-            .join()
-            .map_err(|_| "Heartbeat worker panicked")?;
+        join_heartbeat(&mut service, node)?;
     }
-    let expected = effective_host_name(Some("Review Mac"));
+    let previous_name = effective_host_name(Some("Review Mac"));
     let (record, _) = slot.kv_get(id)?.ok_or("Missing agent record")?;
     assert_eq!(record["host_id"], "other-mac");
     assert_eq!(record["host_name"], "Other Mac");
@@ -2256,12 +2280,19 @@ fn poll_syncs_owned_agent_names_and_repairs_human_machine_name() -> Result<(), S
         record["channels"]["other-mac:fixture"]["host_name"],
         "Other Mac"
     );
-    assert_eq!(record["channels"][&local_channel]["host_name"], expected);
+    assert_eq!(
+        record["channels"][&local_channel]["host_name"],
+        previous_name
+    );
     let (record, _) = slot
         .kv_get(human_id)?
         .ok_or("Missing repaired Human record")?;
     assert_eq!(
         record["channels"][&human_channel]["host_name"],
+        previous_name
+    );
+    assert_eq!(
+        record["channels"][&human_channel]["os_host_name"],
         os_host_name()
     );
     assert_eq!(
@@ -2273,24 +2304,24 @@ fn poll_syncs_owned_agent_names_and_repairs_human_machine_name() -> Result<(), S
         human["owner_token"]
     );
 
-    // The same heartbeat must update the top-level name once this Mac owns it.
+    let find = |service: &mut DaemonService, query: &str| {
+        service.tool("cito_find", &json!({"query":query}), &json!({}))
+    };
+    let before = find(&mut service, "")?;
+    // The same heartbeat must update the Agent summary once this device owns it.
     service.listen("local", &args, &caller)?;
-    service.action(&json!({"op":"set_host_name","host_name":"New Review Mac"}))?;
+    let configured = "studio.local.example.com";
+    service.action(&json!({"op":"set_host_name","host_name":configured}))?;
     service.poll()?;
-    service
-        .workers
-        .remove(&("local".into(), HubWorker::Listener(id.into())))
-        .ok_or("Missing scheduled heartbeat")?
-        .join()
-        .map_err(|_| "Heartbeat worker panicked")?;
+    for node in [id, human_id] {
+        join_heartbeat(&mut service, node)?;
+    }
+    let expected = effective_host_name(Some(configured));
     let (record, _) = slot
         .kv_get(id)?
         .ok_or("Missing agent record after rename")?;
     assert_eq!(record["host_id"], host);
-    assert_eq!(
-        record["host_name"],
-        effective_host_name(Some("New Review Mac"))
-    );
+    assert_eq!(record["host_name"], expected);
     assert_eq!(
         record["channels"][&local_channel]["host_name"],
         record["host_name"]
@@ -2299,6 +2330,61 @@ fn poll_syncs_owned_agent_names_and_repairs_human_machine_name() -> Result<(), S
         record["channels"]["other-mac:fixture"]["host_name"],
         "Other Mac"
     );
+
+    let found = find(
+        &mut service,
+        &format!(
+            "host:{}",
+            expected
+                .split_whitespace()
+                .next()
+                .ok_or("Missing host filter")?
+        ),
+    )?;
+    if previous_name != expected {
+        assert_eq!(find(&mut service, "host:review")?["matched_count"], 0);
+    }
+    let snapshot = service.snapshot()?;
+    let cli = crate::core::cli::project_status(snapshot.clone(), None, Some(configured))?;
+    let setup = crate::core::setup::inspect_setup_json(
+        &service.config.state_dir,
+        &service.config.config_path,
+        &service.config.home_dir,
+        &service.plugins,
+    );
+    assert_eq!(cli["host_name"], snapshot["settings"]["host_name"]);
+    assert_eq!(setup["host_name"], cli["host_name"]);
+    assert_eq!(cli["host_name"]["effective"], expected);
+    assert_eq!(cli["host_name"]["configured"], configured);
+    assert_eq!(cli["host_name"]["os_default"], os_host_name());
+    for node in [id, human_id] {
+        let row = |value: &Value| -> Result<Value, String> {
+            value["listeners"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["listener_id"] == node)
+                .cloned()
+                .ok_or_else(|| format!("Missing listener {node}"))
+        };
+        let after = row(&found)?;
+        assert_eq!(after["display_address"], row(&before)?["display_address"]);
+        assert_eq!(after["host_id"], host);
+        assert_eq!(after["host_name"], expected);
+        let attachment = after["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|device| device["host_id"] == host)
+            .ok_or("Missing local attachment")?;
+        assert_eq!(attachment["host_name"], expected);
+        assert_eq!(attachment["display_name"], expected);
+        assert!(attachment.get("os_host_name").is_none());
+        assert!(attachment.get("owner_token").is_none());
+        if node == human_id {
+            assert_eq!(cli["hubs"][0]["attachments"][0], *attachment);
+        }
+    }
     Ok(())
 }
 
@@ -6621,7 +6707,7 @@ fn fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames() -> Re
         assert_eq!(
             travel["attachments"],
             json!([{"channel_id":"travel:fixture","location":"device",
-            "host_id":"travel","display_name":"Travel laptop","availability":"ACTIVE","is_local":false}])
+            "host_id":"travel","host_name":"Travel laptop","display_name":"Travel laptop","availability":"ACTIVE","is_local":false}])
         );
         for entry in entries {
             assert_eq!(entry["scoped_id"], scoped);

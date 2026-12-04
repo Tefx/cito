@@ -10,7 +10,9 @@ use crate::core::{
     auth::principal_ids_equal,
     config::ordered_hub_names,
     hub::{channel_display_label, configured_auth_mode, HubServer},
-    identity::{canonical_node_id, hash, is_live_peer, iso, os_host_name, same_node_id, string},
+    identity::{
+        canonical_node_id, hash, host_name_status, is_live_peer, iso, same_node_id, string,
+    },
     lease::{attachment_availability, attachments, evaluate_node_lease, registration_now},
     plugins::PluginDescriptor,
     session_activity::AvailableInventory,
@@ -300,15 +302,10 @@ impl DaemonService {
 
     fn host_name_settings(&self) -> Value {
         let raw = self.raw_config().ok();
-        let environment = std::env::var("CITO_HOST_NAME")
-            .ok()
-            .filter(|name| !name.is_empty());
-        json!({
-            "effective": self.host_name.current(),
-            "configured": raw.as_ref().and_then(|raw| raw["host_name"].as_str()),
-            "os_default": os_host_name(),
-            "environment": environment,
-        })
+        host_name_status(
+            raw.as_ref().and_then(|raw| raw["host_name"].as_str()),
+            Some(&self.host_name.current()),
+        )
     }
 
     fn app_settings_snapshot(&self) -> Vec<Value> {
@@ -999,25 +996,22 @@ impl DaemonService {
                 entry
             };
             let auth_valid = sample.capabilities.auth_valid();
-            let project_device =
-                |mut entry: Value, mut attachment: Value, host_name: &str, listen_mode: &str| {
-                    let is_local = attachment["is_local"] == true;
-                    let host_name = if is_local {
-                        attachment["display_name"] = json!(effective_host_name);
-                        effective_host_name
-                    } else {
-                        host_name
-                    };
-                    entry["host_id"] = attachment["host_id"].clone();
-                    entry["host_name"] = json!(host_name);
-                    entry["availability"] = attachment["availability"].clone();
-                    entry["is_local"] = json!(is_local);
-                    entry["listen_mode"] = json!(listen_mode);
-                    entry["can_message"] =
-                        json!(!is_local && entry["harness"] != "human" && auth_valid);
-                    entry["attachments"] = json!([attachment]);
-                    entry
-                };
+            let project_device = |mut entry: Value, mut attachment: Value, listen_mode: &str| {
+                let is_local = attachment["is_local"] == true;
+                if is_local {
+                    attachment["display_name"] = json!(effective_host_name);
+                    attachment["host_name"] = json!(effective_host_name);
+                }
+                entry["host_id"] = attachment["host_id"].clone();
+                entry["host_name"] = attachment["host_name"].clone();
+                entry["availability"] = attachment["availability"].clone();
+                entry["is_local"] = json!(is_local);
+                entry["listen_mode"] = json!(listen_mode);
+                entry["can_message"] =
+                    json!(!is_local && entry["harness"] != "human" && auth_valid);
+                entry["attachments"] = json!([attachment]);
+                entry
+            };
             for row in &sample.directory {
                 if !principal_ids_equal(
                     string(row, "principal_id"),
@@ -1035,16 +1029,6 @@ impl DaemonService {
                             continue;
                         }
                         let channel = &row["channels"][string(&attachment, "channel_id")];
-                        let host_name = channel["host_name"]
-                            .as_str()
-                            .filter(|name| !name.is_empty())
-                            .or_else(|| {
-                                (row["host_id"] == host)
-                                    .then(|| string(row, "host_name"))
-                                    .filter(|name| !name.is_empty())
-                            })
-                            .unwrap_or_else(|| string(&attachment, "display_name"))
-                            .to_owned();
                         let mode = channel["listen_mode"]
                             .as_str()
                             .or_else(|| row["listen_mode"].as_str())
@@ -1052,7 +1036,7 @@ impl DaemonService {
                         let common = common.get_or_insert_with(|| project_node(row, false));
                         devices.insert(
                             (node, host),
-                            project_device(common.clone(), attachment, &host_name, mode),
+                            project_device(common.clone(), attachment, mode),
                         );
                     }
                 } else {
@@ -1071,7 +1055,6 @@ impl DaemonService {
                             project_device(
                                 project_node(row, false),
                                 attachment,
-                                name,
                                 row["listen_mode"].as_str().unwrap_or("manual"),
                             ),
                         );
@@ -1098,7 +1081,6 @@ impl DaemonService {
                     project_device(
                         project_node(row, true),
                         attachment,
-                        effective_host_name,
                         row["listen_mode"].as_str().unwrap_or("manual"),
                     ),
                 );
@@ -1164,7 +1146,7 @@ fn device_attachment(
     is_local: bool,
 ) -> Value {
     json!({"channel_id":format!("{host}:{}", string(row, "harness")), "location":"device",
-        "host_id":host, "display_name":name, "availability":availability, "is_local":is_local})
+        "host_id":host, "host_name":name, "display_name":name, "availability":availability, "is_local":is_local})
 }
 
 impl super::HubAccess {
@@ -1176,7 +1158,20 @@ impl super::HubAccess {
         sample: &HubSample,
     ) -> Value {
         let mut result = json!({"hub":hub,"listener_id":row["listener_id"],"public_id":row["public_id"],"scoped_id":self.scoped(hub,string(row,"public_id")),"display_address":display,"user":row["owner_user"],"host_id":string(row,"host_id"),"host_name":string(row,"host_name"),"harness":row["harness"],"session_id":row["session_id"],"listen_mode":row["listen_mode"].as_str().unwrap_or("manual"),"custom_title":row["custom_title"],"title":row["title"],"about":row["about"],"scope":row["scope"],"last_seen_at":row["updated_at_ms"].as_u64().into_iter().chain(row["channels"].as_object().into_iter().flat_map(|channels| channels.values()).filter_map(|channel| channel["updated_at_ms"].as_u64())).max().map(iso),"cwd":row["cwd"],"repo":row["repo"],"branch":row["branch"],"is_self_principal":self.slots.get(hub).is_some_and(|s|crate::core::auth::principal_ids_equal(string(row,"principal_id"),string(&s.identity,"principal_id")))});
-        let attachments = crate::core::lease::attachments(row, &self.host_id, now_ms());
+        let attachments = attachments(row, &self.host_id, now_ms());
+        // A Human Node has no canonical device. Show the local device or an
+        // unambiguous remote device without changing the Node's address.
+        if row["harness"] == "human" {
+            let mut devices = attachments.iter().filter(|a| a["location"] == "device");
+            if let Some(device) = devices
+                .clone()
+                .find(|a| a["is_local"] == true)
+                .or_else(|| devices.next().filter(|_| devices.next().is_none()))
+            {
+                result["host_id"] = device["host_id"].clone();
+                result["host_name"] = device["host_name"].clone();
+            }
+        }
         result["channels"] = json!(attachments
             .iter()
             .filter_map(|a| a["display_name"].as_str())

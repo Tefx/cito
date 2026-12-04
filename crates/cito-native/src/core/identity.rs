@@ -7,7 +7,10 @@ pub fn os_host_name() -> String {
     // SAFETY: gethostname writes at most the provided buffer; leave a final NUL.
     if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len() - 1) } == 0 {
         let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-        return String::from_utf8_lossy(&bytes[..end]).into_owned();
+        let name = String::from_utf8_lossy(&bytes[..end]);
+        if !name.trim().is_empty() {
+            return name.into_owned();
+        }
     }
     "localhost".into()
 }
@@ -21,6 +24,23 @@ pub fn effective_host_name(config_host_name: Option<&str>) -> String {
     )
 }
 
+/// Keep the daemon's applied name distinct from the saved override it reports.
+pub(super) fn host_name_status(configured: Option<&str>, applied: Option<&str>) -> Value {
+    let environment = std::env::var("CITO_HOST_NAME")
+        .ok()
+        .filter(|name| !name.is_empty());
+    let os_default = os_host_name();
+    let effective = applied.map_or_else(
+        || resolve_host_name(environment.as_deref(), configured, || os_default.clone()),
+        str::to_owned,
+    );
+    json!({"effective":effective,"configured":configured,"os_default":os_default,"environment":environment})
+}
+
+pub(super) fn clean_host_display(os_name: &str) -> &str {
+    os_name.strip_suffix(".local").unwrap_or(os_name)
+}
+
 fn resolve_host_name(
     env_host_name: Option<&str>,
     config_host_name: Option<&str>,
@@ -32,11 +52,7 @@ fn resolve_host_name(
     {
         return name.to_owned();
     }
-    let name = os_name();
-    match name.strip_suffix(".local") {
-        Some(short) => short.to_owned(),
-        None => name,
-    }
+    clean_host_display(&os_name()).to_owned()
 }
 
 pub fn normalize_slug(raw: &str) -> String {
@@ -358,8 +374,8 @@ mod tests {
         );
         assert_eq!(resolve_host_name(None, Some(""), os), "device");
         assert_eq!(
-            resolve_host_name(None, None, || "device.local.example.com".into()),
-            "device.local.example.com"
+            resolve_host_name(None, None, || "studio.local.example.com".into()),
+            "studio.local.example.com"
         );
     }
 

@@ -5,7 +5,7 @@ use crate::core::{
     registration::{distinct_label, is_generic_session_label},
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path};
+use std::{borrow::Cow, collections::HashMap, path::Path};
 
 pub(super) fn diagnostic(raw: &str, auth_mode: Option<&str>) -> String {
     let message = companion_error(raw);
@@ -53,47 +53,69 @@ fn basename(path: &Path) -> &str {
         .unwrap_or_default()
 }
 
-fn node_presentation(row: &mut Value, user: &str, process_home: &str, account_home: &str) {
-    let title = string(row, "title");
-    let about = string(row, "about");
-    let human = row["harness"] == "human";
-    let custom = row["custom_title"] == true;
-    let displayed_title =
-        if !custom && !human && is_generic_session_label(title, user, account_home) {
-            distinct_label(about, title, user, process_home)
+pub(super) struct NodeLabels<'a> {
+    process_home: &'a str,
+    account_home: String,
+}
+
+impl<'a> NodeLabels<'a> {
+    pub(super) fn new(process_home: &'a Path) -> Self {
+        Self {
+            process_home: basename(process_home),
+            account_home: account_home_dir()
+                .as_deref()
+                .map(Path::new)
+                .map(basename)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+
+    pub(super) fn title<'r>(
+        &self,
+        row: &'r Value,
+        user: &str,
+        is_self: bool,
+    ) -> Option<Cow<'r, str>> {
+        let title = string(row, "title");
+        if row["custom_title"] == true {
+            Some(title.into())
+        } else if row["harness"] == "human" {
+            let suffix = if is_self { " (You)" } else { "" };
+            Some(format!("@{user}{suffix}").into())
+        } else if is_generic_session_label(title, user, &self.account_home) {
+            distinct_label(string(row, "about"), title, user, self.process_home).map(Cow::Borrowed)
         } else {
-            Some(title)
-        };
-    let human_directory_title = if human && !custom {
-        Some(format!(
-            "@{user}{}",
-            if row["is_self_principal"] == true {
-                " (You)"
-            } else {
-                ""
-            }
-        ))
-    } else {
-        None
-    };
-    let display_about = distinct_label(about, title, user, process_home).filter(|about| {
-        let displayed = human_directory_title
-            .as_deref()
-            .or(displayed_title)
-            .unwrap_or_default();
-        about.to_lowercase() != displayed.trim().to_lowercase()
-    });
-    let use_app_title = displayed_title.is_none();
-    let shown = json!(displayed_title.filter(|display| *display != title));
-    let description = json!(display_about);
-    if !shown.is_null() {
-        row["display_title"] = shown;
+            Some(title.into())
+        }
     }
-    if use_app_title {
-        row["use_app_title"] = json!(true);
-    }
-    if !description.is_null() {
-        row["display_about"] = description;
+
+    fn node_presentation(&self, row: &mut Value, user: &str) {
+        let title = string(row, "title");
+        let displayed = self.title(row, user, row["is_self_principal"] == true);
+        let display_about = distinct_label(string(row, "about"), title, user, self.process_home)
+            .filter(|about| {
+                about.to_lowercase()
+                    != displayed
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_lowercase()
+            });
+        let use_app_title = displayed.is_none();
+        let human = row["harness"] == "human" && row["custom_title"] != true;
+        let shown = json!(displayed.filter(|display| human || *display != title));
+        let description = json!(display_about);
+        if !shown.is_null() {
+            row["display_title"] = shown;
+        }
+        if use_app_title {
+            row["use_app_title"] = json!(true);
+        }
+        // A Directory search may already have selected a match window.
+        if row.get("display_about").is_none() && !description.is_null() {
+            row["display_about"] = description;
+        }
     }
 }
 
@@ -110,13 +132,7 @@ pub(crate) fn available_session_uses_title_fallback(
 /// Project human-readable fields on the local companion wire, without changing
 /// the raw titles or the daemon's HTTP/MCP responses and stored state.
 pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
-    let account_home = account_home_dir();
-    let account_home = account_home
-        .as_deref()
-        .map(Path::new)
-        .map(basename)
-        .unwrap_or_default();
-    let process_home = basename(process_home);
+    let labels = NodeLabels::new(process_home);
     diagnostics(frame, &["warning", "maintenance_warning"]);
     if frame["op"] == "channel_test_result" {
         // Keep the wire diagnostic verbatim; the companion displays detail first.
@@ -167,25 +183,26 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
         .find(|user| !user.is_empty())
         .unwrap_or("local")
         .to_owned();
-        node_presentation(row, &user, process_home, account_home);
+        labels.node_presentation(row, &user);
     }
     for key in ["my_remote_listeners", "peers", "fleet"] {
         for row in rows(frame, key) {
             let user = string(row, "user").to_owned();
-            node_presentation(row, &user, process_home, account_home);
+            labels.node_presentation(row, &user);
         }
     }
     for row in rows(frame, "available") {
         if row["custom_title"] == true {
             continue;
         }
-        if available_session_uses_title_fallback(row, "", account_home) {
+        if available_session_uses_title_fallback(row, "", &labels.account_home) {
             row["generic_title"] = json!(true);
         } else {
             let mut fallback_hubs: Vec<_> = hub_users
                 .iter()
                 .filter_map(|(hub, user)| {
-                    available_session_uses_title_fallback(row, user, account_home).then_some(hub)
+                    available_session_uses_title_fallback(row, user, &labels.account_home)
+                        .then_some(hub)
                 })
                 .collect();
             if !fallback_hubs.is_empty() {
@@ -199,7 +216,32 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
             string(item, "from_title"),
             "",
             string(item, "from_user"),
-            process_home
+            labels.process_home
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_presentation_names_humans_and_preserves_search_snippets() {
+        let mut frame = json!({"op":"directory","peers":[
+            {"harness":"human","user":"alice","title":"Human","is_self_principal":true},
+            {"harness":"human","user":"bob","title":"Human","is_self_principal":false,
+                "about":"Long description with a useful match","display_about":"…a useful match"},
+            {"harness":"human","user":"bob","title":"Office","custom_title":true},
+        ]});
+        project_companion_frame(&mut frame, Path::new("/home/alice"));
+        assert_eq!(frame["peers"][0]["display_title"], "@alice (You)");
+        assert_eq!(frame["peers"][1]["display_title"], "@bob");
+        assert_eq!(frame["peers"][1]["display_about"], "…a useful match");
+        assert_eq!(
+            frame["peers"][1]["about"],
+            "Long description with a useful match"
+        );
+        assert_eq!(frame["peers"][2]["title"], "Office");
+        assert!(frame["peers"][2].get("display_title").is_none());
     }
 }

@@ -802,7 +802,7 @@ pub fn inspect_setup_json(
         "default_hub": default_hub,
         "hubs": hubs_out,
         "harnesses": harnesses,
-        "host_name": super::cli::host_name_status(rest_obj.get("host_name").and_then(Value::as_str)),
+        "host_name": super::identity::host_name_status(rest_obj.get("host_name").and_then(Value::as_str), None),
         "host_hub": host_hub,
         "launchAtLogin": inspect_launch_at_login(home_dir),
     })

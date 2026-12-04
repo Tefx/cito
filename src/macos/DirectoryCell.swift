@@ -245,9 +245,8 @@ final class DirectoryPeerCellView: NSTableCellView {
             msgControl.pressed = onMessage == nil ? nil : { [weak self] in self?.messageAction?() }
         }
 
-        let normalizedTitle = normalizedSessionTitle(peer.title, displayTitle: peer.display_title,
+        let displayTitle = normalizedSessionTitle(peer.title, displayTitle: peer.display_title,
             useAppTitle: peer.use_app_title, appName: visual.name)
-        let displayTitle = peer.harness == "human" && peer.custom_title != true ? "@\(peer.user)" + (peer.is_self_principal == true ? " (You)" : "") : normalizedTitle
         line1TitleLabel.stringValue = displayTitle
         line1TitleLabel.frame = NSRect(x: 52, y: 26, width: 0, height: 18)
         line1TitleLabel.identifier = NSUserInterfaceItemIdentifier("dir_title:\(peer.scoped_id)")

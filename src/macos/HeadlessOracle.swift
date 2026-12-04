@@ -208,6 +208,13 @@ extension Companion {
                 diagnostic("text-metrics " + String(data: try! JSONSerialization.data(withJSONObject: ["widths": widths, "dates": dates], options: [.sortedKeys]), encoding: .utf8)!)
                 return true
             }
+            if op == "test_attachment_display", let items = object["attachments"] as? [[String: Any]],
+               let json = try? JSONSerialization.data(withJSONObject: items),
+               let attachments = try? JSONDecoder().decode([ChannelAttachment].self, from: json) {
+                let ids = displayAttachments(attachments).compactMap(\.channel_id)
+                diagnostic("attachment-display " + String(decoding: try! JSONEncoder().encode(ids), as: UTF8.self))
+                return true
+            }
             if op == "test_directory_return_actions" {
                 let states = [false, true]
                 var actions: [String] = []
@@ -259,6 +266,17 @@ extension Companion {
             if op.hasPrefix("test_"), !["test_menu_open", "test_menu_close"].contains(op) { flushDirtyViews() }
             if op == "test_inspect" || op == "test_inspect_menu" {
                 observe(in: requestedAppearance()) { inspectMenu() }
+                return true
+            }
+            if op == "test_inspect_label_height", let root = settingsPanel?.contentView,
+               let id = object["id"] as? String, let height = object["height"] as? CGFloat,
+               let label: NSTextField = findView(in: root, id: id) {
+                // Change the ink center or line capacity without moving the frame center.
+                let original = label.frame
+                defer { label.frame = original }
+                label.frame = NSRect(x: original.minX, y: original.midY - height / 2,
+                                     width: original.width, height: height)
+                inspectMenu()
                 return true
             }
             if op == "test_render_png", let surface = object["surface"] as? String, let path = object["path"] as? String {
@@ -874,6 +892,36 @@ extension Companion {
             }
             return false
         }
+        // Return the top-aligned text cell's center in its parent's coordinates.
+        // The parent may be flipped, even though the cell sizes are unsigned.
+        func inkCenterY(_ view: NSView, measuredHeight: CGFloat) -> CGFloat {
+            let offset = min(view.bounds.height, measuredHeight) / 2
+            return view.superview?.isFlipped == true ? view.frame.minY + offset : view.frame.maxY - offset
+        }
+        func alignmentPeers(for label: NSTextField, in parent: NSView) -> [NSView] {
+            switch name(label) {
+            case "global_shortcut_status", "host_name_override_value", "host_name_error":
+                return parent.subviews.filter { $0 !== label }
+            case "add_hub_error" where label.maximumNumberOfLines == 2:
+                return parent.subviews.filter { ["cancel_add_hub", "submit_add_hub"].contains(name($0)) }
+            case "settings_error_label":
+                return parent.subviews.filter { $0 is MenuControl }
+            default:
+                return name(parent) == "menu_error_row" ? parent.subviews.filter { $0 is MenuControl } : []
+            }
+        }
+        func peerCenterY(_ peer: NSView, in parent: NSView) -> CGFloat? {
+            if let title = peer as? NSTextField, !title.isEditable {
+                return inkCenterY(title, measuredHeight: title.measuredHeight(forWidth: title.bounds.width))
+            }
+            guard let button = peer as? MenuControl else { return nil }
+            let title = button.label
+            if !title.isHidden, !title.stringValue.isEmpty {
+                let center = inkCenterY(title, measuredHeight: title.measuredHeight(forWidth: title.bounds.width))
+                return button.convert(NSPoint(x: 0, y: center), to: parent).y
+            }
+            return button.frame.midY
+        }
         func intentionallyTruncatedLabel(_ label: NSTextField) -> Bool {
             let hasTooltip = !(label.toolTip ?? "").isEmpty
             if label.maximumNumberOfLines > 1 {
@@ -1008,17 +1056,23 @@ extension Companion {
                 if label.frame.width < 48 || measureTextWidth(label.placeholderString ?? "", font:label.font ?? .systemFont(ofSize:12)) > label.frame.width - 8 { truncatedLabels.append(name(label)) }
             }
             if visible, let label = view as? NSTextField, !label.isEditable, let cell = label.cell {
-                let truncated: Bool
-                if label.maximumNumberOfLines == 1 || !cell.wraps {
-                    // Native cell insets and attributed glyph metrics determine
-                    // what AppKit can actually draw, not the outer field width.
-                    truncated = label.requiredSingleLineWidth > cell.drawingRect(forBounds: label.bounds).width
-                } else {
-                    let bounds = NSRect(x: 0, y: 0, width: label.bounds.width, height: .greatestFiniteMagnitude)
-                    truncated = ceil(cell.cellSize(forBounds: bounds).height) > ceil(label.bounds.height) + 0.5
-                }
-                if truncated && !intentionallyTruncatedLabel(label) {
+                let measuredHeight = label.measuredHeight(forWidth: label.bounds.width)
+                let wrapped = label.maximumNumberOfLines != 1 && cell.wraps
+                let truncated = wrapped
+                    ? measuredHeight > ceil(label.bounds.height) + 0.5
+                    : label.requiredSingleLineWidth > cell.drawingRect(forBounds: label.bounds).width
+                // AppKit caps the unconstrained-height query at maximumNumberOfLines.
+                // A tooltip can explain omitted extra lines, not a clipped admitted line.
+                let underHeight = wrapped && label.maximumNumberOfLines == 2 && measuredHeight > label.bounds.height
+                if underHeight || (truncated && !intentionallyTruncatedLabel(label)) {
                     truncatedLabels.append((label.superview as? MenuControl).map { name($0) } ?? name(label))
+                }
+                if !label.stringValue.isEmpty, let parent = label.superview {
+                    let center = inkCenterY(label, measuredHeight: measuredHeight)
+                    for peer in alignmentPeers(for: label, in: parent) where !peer.isHidden && !peer.frame.isEmpty {
+                        guard let peerCenter = peerCenterY(peer, in: parent), abs(center - peerCenter) > 1.5 else { continue }
+                        nonAnchoredActionBars.append("\(name(parent)) > \(name(label)) / \(name(peer)): rendered centers \(center) and \(peerCenter) pt")
+                    }
                 }
             }
             func hasJargon(_ text: String) -> Bool {

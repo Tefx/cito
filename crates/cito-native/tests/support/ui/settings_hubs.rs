@@ -58,6 +58,74 @@ fn host_name_editor_settles_daemon_projection_and_environment_override() {
 }
 
 #[test]
+fn host_name_override_reflows_when_scroller_style_changes() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let name = "Studio laptop for application design team";
+    let mut cycle = ClosedLoop::with_env(&f, &[("CITO_HOST_NAME", name)]);
+    cycle.send_command(json!({"op":"test_tile_scroll_views","style":"overlay"}));
+    cycle.open_panel("settings", None);
+    cycle.control("settings_tab:hubs");
+    let wide = cycle.until(|s| s.settings("host_name_override_value")["text"] == name);
+    let one_line = wide.settings("host_name_override_value");
+    assert_eq!(one_line["height"], 14, "{one_line}");
+
+    cycle.send_command(json!({"op":"test_tile_scroll_views","style":"legacy"}));
+    let narrow = cycle.inspect_unchecked(None);
+    let wrapped = narrow.settings("host_name_override_value");
+    assert_eq!(wrapped["text"], name);
+    assert!(wrapped["width"].as_f64().unwrap() < one_line["width"].as_f64().unwrap());
+    assert_eq!(narrow.settings("host_name_row")["height"], 28);
+    assert_eq!(
+        narrow["truncated_labels"],
+        json!([]),
+        "overlay={one_line}; legacy={wrapped}"
+    );
+    assert_eq!(wrapped["height"], 28, "{wrapped}");
+    assert_snapshot_clean(&narrow);
+
+    cycle.send_command(json!({"op":"test_tile_scroll_views","style":"overlay"}));
+    let restored = cycle.inspect();
+    for key in ["x", "y", "width", "height", "text"] {
+        assert_eq!(
+            restored.settings("host_name_override_value")[key],
+            one_line[key]
+        );
+    }
+}
+
+#[test]
+fn host_name_errors_fit_the_inline_row_and_align_with_save() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
+    open_settings(&f, p, &cfg, "hubs");
+    for (message, height) in [
+        ("Name unavailable", 13),
+        (
+            "The name is unavailable. Try a different name for this device.",
+            26,
+        ),
+    ] {
+        input(&f, p, "host_name", "Office");
+        control(&f, p, "save_host_name");
+        let request = latest(&f, p, "set_host_name");
+        f.send(p, json!({"op":"error","source_op":"set_host_name","request_id":request["request_id"],"error":message}));
+        let snapshot = inspect(&f, p);
+        let label = snapshot.settings("host_name_error");
+        assert_eq!(label["text"], message);
+        assert_eq!(label["height"], height, "{label}");
+        assert!(
+            snapshot.settings("host_name_row")["height"]
+                .as_i64()
+                .unwrap()
+                >= height
+        );
+    }
+}
+
+#[test]
 fn host_name_receipts_preserve_a_newer_scalar_distinct_draft() {
     let _lock = serial();
     let (f, p) = ui_fixture();

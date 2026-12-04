@@ -87,16 +87,23 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var serverActivityFilter: String?
     var serverActivityQuery = ""
     var activitySnapshot: String?
+    @discardableResult
     func copyText(_ text: String, control: MenuControl? = nil, feedback: String = "✓ Copied",
-                  key: TransientFeedbackStore.Key? = nil) {
+                  key: TransientFeedbackStore.Key? = nil) -> Bool {
         if let pending = pendingMessageCopy, latestDirectoryActionRequestId == pending.requestId { directoryActionOwner = nil }
         pendingMessageCopy = nil
+        let previousChange = appPasteboard.changeCount
         appPasteboard.clearContents()
-        appPasteboard.setString(text, forType: .string)
+        guard appPasteboard.setString(text, forType: .string),
+              appPasteboard.changeCount != previousChange, readPasteboardString() == text else {
+            if let key { self.feedback.expire(key) }
+            return false
+        }
         if let key {
             self.feedback.set(key, until: Date().addingTimeInterval(1.2))
             control?.showFeedback(feedback, key: key)
         } else { control?.copied(feedback) }
+        return true
     }
     func readPasteboardString() -> String {
         appPasteboard.string(forType: .string) ?? ""
@@ -154,8 +161,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var serverDirectoryQuery: String?
     var serverDirectoryScope = "all"
     var serverDirectoryHarness: DirectoryHarnessSelection = .all
-
     var serverDirectoryHub = ""
+    var matchesDirectoryProjection: Bool {
+        (serverDirectoryQuery, serverDirectoryScope, serverDirectoryHarness, serverDirectoryHub) ==
+            (directoryQuery, directoryScopeFilter, directoryHarnessFilter, directoryHub)
+    }
     struct ActivityClearConfirmation {
         let snapshot: String
         let count: Int
@@ -1656,10 +1666,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let online = frame.online_count ?? peers.count
             let menuChanged = activityPresenceChanged || (frame.unread_count ?? unreadCount) != unreadCount
             let activityProjectionChanged = updateActivity(frame)
+            let selectorChanged = directoryMode == "directory" && !matchesDirectoryProjection
             let rowsChanged = menuChanged || activityProjectionChanged || (directoryMode == "directory" && (
-                serverDirectoryQuery == nil || serverDirectoryQuery != directoryQuery ||
-                serverDirectoryScope != directoryScopeFilter || serverDirectoryHarness != directoryHarnessFilter || serverDirectoryHub != hub ||
-                directoryAllPeers != peers || directoryMatchedCount != (frame.matched_count ?? peers.count) ||
+                selectorChanged || directoryAllPeers != peers || directoryMatchedCount != (frame.matched_count ?? peers.count) ||
                 scopedDirectoryOnlineCount != online))
             if directoryMode == "directory" {
                 let warningsChanged = (frame.warnings ?? directoryWarnings) != directoryWarnings
@@ -1675,7 +1684,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             if hadQueryNotice { updateDirectoryWarnings() }
             if let u = frame.unread_count { unreadCount = u }
-            if rowsChanged { refreshDirectoryViews() }
+            if rowsChanged { refreshDirectoryViews(resetDirectoryViewport: selectorChanged) }
             if hasRenderedState && (menuChanged || settledControl) { rebuild(preservingEditor: true) }
             if headless { diagnostic("directory peers=\(peers.count) matched=\(directoryMatchedCount) online=\(scopedDirectoryOnlineCount)") }
         } else if frame.op == "state" {

@@ -109,14 +109,22 @@ extension Companion: NSMenuDelegate {
         }
         guard let notice = visibleMenuBanner else { return }
         let message = menuDiagnostic(notice.message)
-        let labelHeight = max(30, measureWrappedHeight(message, width: 320, font: .systemFont(ofSize: 10)))
-        let row = NSView(frame:NSRect(x:0,y:0,width:380,height:labelHeight+6))
+        let label = NSTextField(wrappingLabelWithString: message)
+        label.font = .systemFont(ofSize: 10)
+        label.textColor = notice.advisory ? CitoPalette.warningText : CitoPalette.dangerText
+        label.toolTip = message
+        let inset = CitoMetrics.menuInset
+        let dismissWidth: CGFloat = 26, dismissHeight: CGFloat = 22
+        let dismissX = CitoMetrics.menuWidth - inset - dismissWidth
+        let labelWidth = dismissX - CitoMetrics.gap - inset
+        let labelHeight = label.measuredHeight(forWidth: labelWidth)
+        let rowHeight = max(labelHeight, dismissHeight) + 6
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: rowHeight))
         row.identifier = NSUserInterfaceItemIdentifier("menu_error_row")
         row.appearance = testAppearance
-        let label = textLabel(message,NSRect(x:12,y:3,width:320,height:labelHeight),size:10,color:notice.advisory ? CitoPalette.warningText : CitoPalette.dangerText)
-        label.maximumNumberOfLines = 0; label.lineBreakMode = .byWordWrapping; label.cell?.wraps = true; label.toolTip = message
+        label.frame = NSRect(x: inset, y: (rowHeight - labelHeight) / 2, width: labelWidth, height: labelHeight)
         row.addSubview(label)
-        let dismiss = MenuControl("", frame:NSRect(x:340,y:row.bounds.midY-11,width:26,height:22), symbol:"xmark")
+        let dismiss = MenuControl("", frame: NSRect(x: dismissX, y: (rowHeight - dismissHeight) / 2, width: dismissWidth, height: dismissHeight), symbol: "xmark")
         dismiss.identifier = NSUserInterfaceItemIdentifier("dismiss_menu_error")
         dismiss.style = .subtleHeader
         dismiss.toolTip = "Dismiss notice"; dismiss.setAccessibilityLabel("Dismiss notice")
@@ -203,8 +211,7 @@ extension Companion: NSMenuDelegate {
         let key = TransientFeedbackStore.Key(.menuCopy, id, authority: authority)
         copy.showFeedback(key: key)
         copy.pressed = { [weak self, weak copy] in
-            guard let self else { return }
-            self.copyText(address, control: copy, key: key)
+            guard let self, self.copyText(address, control: copy, key: key) else { return }
             self.recordDirectoryReference(scopedID: scopedID)
         }
         return copy

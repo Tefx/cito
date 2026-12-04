@@ -607,7 +607,11 @@ fn available_on(candidate: &Value, hub: &Value) -> bool {
         .is_some_and(|hubs| hubs.contains(hub))
 }
 
-fn project_status(mut payload: Value, hub: Option<&Value>) -> Result<Value, String> {
+pub(super) fn project_status(
+    mut payload: Value,
+    hub: Option<&Value>,
+    configured_host_name: Option<&str>,
+) -> Result<Value, String> {
     // Daemon state lists routable Hubs only. Add disabled profiles from the
     // same snapshot's Settings projection without exposing Settings itself.
     if hub.is_none() {
@@ -648,6 +652,7 @@ fn project_status(mut payload: Value, hub: Option<&Value>) -> Result<Value, Stri
     if let Some(hub) = hub {
         scope_status(&mut payload, hub)?;
     }
+    payload["host_name"] = super::identity::host_name_status(configured_host_name, None);
     Ok(payload)
 }
 
@@ -705,18 +710,6 @@ fn hub_blocked_copy(hub: &Value) -> Option<(&'static str, Option<&'static str>)>
         ),
         Some("oidc") => ("Sign-in required", Some("Sign in to this Hub in Cito")),
         _ => ("Authentication required", None),
-    })
-}
-
-pub(super) fn host_name_status(configured: Option<&str>) -> Value {
-    let environment = std::env::var("CITO_HOST_NAME")
-        .ok()
-        .filter(|name| !name.is_empty());
-    json!({
-        "effective": super::identity::effective_host_name(configured),
-        "configured": configured,
-        "os_default": super::identity::os_host_name(),
-        "environment": environment,
     })
 }
 
@@ -1108,11 +1101,12 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             };
             let payload = control_request(config, &action)?;
             if cmd == "status" {
-                let mut status = project_status(payload, input.get("hub"))?;
                 let (_, _, rest) = super::setup::read_normalized_config(&config.config_path)?;
-                status["host_name"] =
-                    host_name_status(rest.get("host_name").and_then(Value::as_str));
-                status
+                project_status(
+                    payload,
+                    input.get("hub"),
+                    rest.get("host_name").and_then(Value::as_str),
+                )?
             } else {
                 payload
             }
@@ -1181,7 +1175,7 @@ mod tests {
             "activity":[{"message":"A private message"}], "activity_query":"private",
             "directory_online_count":4
         });
-        let unscoped = project_status(payload.clone(), None).unwrap();
+        let unscoped = project_status(payload.clone(), None, None).unwrap();
         assert!(unscoped.get("settings").is_none());
         assert!(unscoped.get("activity").is_none());
         assert!(unscoped.get("activity_query").is_none());
@@ -1192,8 +1186,9 @@ mod tests {
         );
         assert_eq!(unscoped["discovery"], payload["discovery"]);
         assert_eq!(
-            project_status(payload, Some(&json!("work"))).unwrap(),
+            project_status(payload, Some(&json!("work")), None).unwrap(),
             json!({
+                "host_name": unscoped["host_name"],
                 "hub":"work", "status":"idle", "hubs":[{"name":"work"}],
                 "listeners":[], "available":[{"listening_hubs":["local"]}],
                 "my_remote_listeners":[{"hub":"work"}],

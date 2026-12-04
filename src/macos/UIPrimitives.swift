@@ -40,6 +40,16 @@ func formatStatusButton(_ button: NSButton, unreadCount: Int, image: NSImage?) {
     }
 }
 
+/// Repack children after native autoresizing changes the available width.
+final class WidthRelayoutView: NSView {
+    var layoutForWidth: ((NSView) -> Void)? { didSet { layoutForWidth?(self) } }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if bounds.width != oldSize.width { layoutForWidth?(self) }
+    }
+}
+
 /// Edge packing is the only authority for horizontal bar positions. Item widths
 /// remain intrinsic; flexible content owns the interval between the two edges.
 func layoutBar(in container: NSView, insetLeft: CGFloat = CitoMetrics.cardInset, insetRight: CGFloat = CitoMetrics.cardInset,
@@ -69,8 +79,13 @@ func layoutBar(in container: NSView, insetLeft: CGFloat = CitoMetrics.cardInset,
     if let view = flexible, !view.isHidden {
         view.autoresizingMask.remove(.minXMargin)
         view.autoresizingMask.insert(.width)
-        view.frame = NSRect(x: left, y: y + (height - view.frame.height) / 2,
-                            width: max(0, right - left), height: view.frame.height)
+        let width = max(0, right - left)
+        var itemHeight = view.frame.height
+        if let field = view as? NSTextField, !field.isEditable,
+           field.maximumNumberOfLines != 1, field.lineBreakMode == .byWordWrapping {
+            itemHeight = min(height, field.measuredHeight(forWidth: width))
+        }
+        view.frame = NSRect(x: left, y: y + (height - itemHeight) / 2, width: width, height: itemHeight)
     }
 }
 
@@ -496,10 +511,18 @@ func textLabel(_ title: String, _ frame: NSRect, size: CGFloat = 11, weight: NSF
     let label = NSTextField(labelWithString: title)
     label.frame = frame; label.font = .systemFont(ofSize: size, weight: weight); label.textColor = color
     label.lineBreakMode = .byTruncatingTail; label.maximumNumberOfLines = 1
+    // An empty zero-height label can be an unallocated diagnostic slot.
+    if frame.height == 0 && !title.isEmpty { label.frame.size.height = ceil(label.cell?.cellSize.height ?? 0) }
     return label
 }
 
 extension NSTextField {
+    func measuredHeight(forWidth width: CGFloat) -> CGFloat {
+        // A height-constrained cell query can return the constraint rather than a full line box.
+        let bounds = NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
+        return ceil(cell?.cellSize(forBounds: bounds).height ?? 0)
+    }
+
     var requiredSingleLineWidth: CGFloat {
         // The native cell can retain a narrower cached width after an appearance update.
         max(cell?.cellSize.width ?? 0, attributedStringValue.size().width)

@@ -944,6 +944,82 @@ fn closed_ui_emits_light_status_without_activity_history_or_inventory() -> Resul
 }
 
 #[test]
+fn directory_reference_breaks_ties_without_reordering_activity_or_mcp() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    f.service.mutate_config(|raw| {
+        raw["hubs"]["work"]["enabled"] = json!(false);
+        Ok(())
+    })?;
+    f.service.reload_slots()?;
+    for session in ["alpha", "beta"] {
+        f.service.listen(
+            "local",
+            &json!({"title":format!("Review {session}"),"about":"Planning notes","scope":"workspace"}),
+            &json!({"harness":"agent","session_id":session}),
+        )?;
+    }
+    let directory = |service: &mut DaemonService, query: &str| {
+        service
+            .action(&json!({"op":"query_directory","hub":"local","harness":"agent","query":query}))
+    };
+    let before = directory(&mut f.service, "")?;
+    let first = &before["peers"][0];
+    let second = &before["peers"][1];
+    assert!(string(first, "listener_id") < string(second, "listener_id"));
+    let bare_id = string(second, "scoped_id");
+    assert_eq!(bare_id, string(second, "public_id"));
+    for (peer, signal_id, created_at) in [
+        (first, "newer", "2026-01-02T00:00:00Z"),
+        (second, "older", "2026-01-01T00:00:00Z"),
+    ] {
+        let listener = f
+            .service
+            .state
+            .listener("local", string(peer, "listener_id"))?
+            .ok_or("Missing listener")?;
+        assert!(f.service.state.admit(
+            "local", &listener,
+            &json!({"signal_id":signal_id,"target_generation":listener["binding_generation"],"message":"Review notes","from":{"user":"bob","host_name":"Desktop","harness":"human","principal_id":"none#bob"}}),
+            1, created_at, now_ms() + 60_000, &Value::Null,
+        )?);
+    }
+    f.service
+        .action(&json!({"op":"record_directory_reference","scoped_id":bare_id}))?;
+    assert_eq!(
+        f.service.state.directory_mru()?[0]["scoped_id"],
+        format!("local:{bare_id}")
+    );
+    for query in ["", "hub:local scope:workspace", "review"] {
+        let page = directory(&mut f.service, query)?;
+        assert_eq!(
+            page["peers"][0]["listener_id"], second["listener_id"],
+            "{page}"
+        );
+        assert_eq!(
+            page["peers"][1]["listener_id"], first["listener_id"],
+            "{page}"
+        );
+        assert_eq!(page["activity"][0]["signal_id"], "newer", "{page}");
+        assert_eq!(page["activity"][1]["signal_id"], "older", "{page}");
+        let mcp = f.service.tool(
+            "cito_find",
+            &json!({"query":query,"harness":"agent"}),
+            &json!({}),
+        )?;
+        assert_eq!(
+            mcp["listeners"][0]["listener_id"], first["listener_id"],
+            "{mcp}"
+        );
+    }
+    let activity = f
+        .service
+        .action(&json!({"op":"query_directory","mode":"activity","query":"review"}))?;
+    assert_eq!(activity["activity"][0]["signal_id"], "newer", "{activity}");
+    assert_eq!(activity["activity"][1]["signal_id"], "older", "{activity}");
+    Ok(())
+}
+
+#[test]
 fn closed_settings_poll_gate_preserves_state_changes() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let mailbox = Arc::new(UiMailbox::default());

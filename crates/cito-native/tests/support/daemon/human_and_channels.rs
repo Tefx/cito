@@ -2135,6 +2135,14 @@ fn scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection() {
         .unwrap()
         .contains_key(&format!("{}:human", human["host_id"].as_str().unwrap())));
     remote["channels"]["remote-host:human"] = json!({"state":"ACTIVE","host_id":"remote-host","host_name":"other-mac.local","updated_at_ms":cito_native::plugins::now_ms()});
+    // A modern display name keeps both interior and trailing `.local` intact.
+    remote["channels"]["studio-host:human"] = json!({
+        "state": "ACTIVE",
+        "host_id": "studio-host",
+        "os_host_name": "studio-box.local",
+        "host_name": "studio.local.example.com.local",
+        "updated_at_ms": cito_native::plugins::now_ms()
+    });
     remote["channels"]["hub:external"] =
         json!({"state":"ACTIVE","host_id":"hub","display_name":"Telegram","host_name":"Hub"});
     db.execute(
@@ -2151,7 +2159,8 @@ fn scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection() {
             .is_some_and(|row| {
                 row["channels"].as_array().is_some_and(|names| {
                     names.contains(&json!("Telegram"))
-                        && names.contains(&json!("other-mac.local"))
+                        && names.contains(&json!("other-mac"))
+                        && names.contains(&json!("studio.local.example.com.local"))
                         && !names.contains(&human["host_name"])
                 })
             })
@@ -2164,6 +2173,221 @@ fn scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection() {
         f.rows("SELECT * FROM local_listeners WHERE harness='human' AND status='ACTIVE'")
             .len(),
         2
+    );
+}
+
+#[test]
+fn human_daemon_registers_and_renews_through_legacy_host_metadata() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, hub_port) = host.hub();
+    let proxy_port = port();
+    let f = Fixture::new(
+        json!({"defaultHub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{proxy_port}")}}}),
+    );
+    // Forward the baseline device wire fields to the real Hub. In 26119fab,
+    // attach writes host_name, while heartbeat only renews the lease.
+    let proxy = f.spawn(
+        "python3",
+        &[
+            "-c",
+            r#"
+import http.server, json, sys, urllib.error, urllib.request
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def upstream(self, data=None):
+        return urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + self.path,
+            data=data, headers={'Content-Type': 'application/json',
+            'X-Cito-User': self.headers.get('X-Cito-User', 'alice')})
+    def do_GET(self):
+        try:
+            with urllib.request.urlopen(self.upstream(), timeout=30) as response:
+                self.send_response(response.code)
+                self.send_header('Content-Type', response.headers['Content-Type'])
+                self.end_headers()
+                print('{"op":"stream"}', flush=True)
+                for line in response:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+        except OSError: pass
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        op = body['op']
+        params = body.get('params', body)
+        if op in ('human_device_attach', 'human_device_heartbeat', 'consumer_add'):
+            print(json.dumps({'op': op, 'request': params}), flush=True)
+        if op.startswith('human_device_'):
+            fields = ['node_id', 'channel_id', 'binding_generation', 'owner_token']
+            if op == 'human_device_attach':
+                fields += ['host_id', 'host_name']
+            body = {'op': op, 'params': {k: params[k] for k in fields if k in params}}
+        request = self.upstream(json.dumps(body).encode())
+        try: response = urllib.request.urlopen(request, timeout=3)
+        except urllib.error.HTTPError as error: response = error
+        with response: data, status = response.read(), response.code
+        self.send_response(status)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+server = http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler)
+print('{"op":"ready"}', flush=True)
+server.serve_forever()
+"#,
+            &proxy_port.to_string(),
+            &hub_port.to_string(),
+        ],
+        &[],
+    );
+    wait(|| f.frames_for(proxy, "ready").next().is_some());
+    let machine = cito_native::core::identity::os_host_name();
+    let other_machine = if machine == "other-desk.local" {
+        "sibling-desk.local"
+    } else {
+        "other-desk.local"
+    };
+    let previous_machine = if machine == "previous-desk.local" {
+        "former-desk.local"
+    } else {
+        "previous-desk.local"
+    };
+    let sibling = json!({"channel_id":"sibling:human","host_id":"sibling","host_name":other_machine,
+        "binding_generation":3,"owner_token":"sibling-owner"});
+    rpc(proxy_port, "human_device_attach", sibling.clone());
+    rpc(proxy_port, "human_device_detach", sibling);
+
+    f.daemon(&[("CITO_HOST_NAME", "Office")]);
+    // The worker checks heartbeat drift before it calls consumer_add. Reaching
+    // that poll without a heartbeat distinguishes a fresh legacy response.
+    wait(|| f.frames_for(proxy, "consumer_add").next().is_some());
+    assert!(f
+        .frames_for(proxy, "human_device_heartbeat")
+        .next()
+        .is_none());
+    let attach = f.frames_for(proxy, "human_device_attach").last().unwrap();
+    let request = &attach["request"];
+    let channel = request["channel_id"].as_str().unwrap();
+    assert_ne!(channel, "sibling:human");
+    let attaches = || {
+        f.frames_for(proxy, "human_device_attach")
+            .filter(|frame| frame["request"]["channel_id"] == channel)
+    };
+    let assert_names = |request: &Value| {
+        assert_eq!(request["host_name"], machine);
+        assert_eq!(request["os_host_name"], machine);
+        assert_eq!(request["display_host_name"], "Office");
+    };
+    assert_names(request);
+    let db = host.db("hub/hub.sqlite");
+    let read_human = || {
+        let mut rows = db
+            .query(
+                "SELECT CAST(value AS TEXT) AS value FROM hub_kv WHERE principal_id='none#alice'",
+                &[],
+            )
+            .unwrap();
+        serde_json::from_str::<Value>(rows.remove(0)["value"].as_str().unwrap()).unwrap()
+    };
+    let record = read_human();
+    assert_eq!(record["channels"][channel]["host_name"], machine);
+    assert!(record["channels"][channel].get("os_host_name").is_none());
+    assert_eq!(
+        record["channels"]["sibling:human"]["host_name"],
+        other_machine
+    );
+    assert_eq!(record["channels"]["sibling:human"]["state"], "UNLISTENED");
+    assert!(record["device_generation_fences"]
+        .get("sibling:human")
+        .is_none());
+
+    let older = cito_native::plugins::now_ms() - 21_000;
+    let set_legacy_attachment = |name: &str| {
+        let mut changed = read_human();
+        changed["channels"][channel]["host_name"] = json!(name);
+        changed["channels"][channel]["updated_at_ms"] = json!(older);
+        db.execute(
+            "UPDATE hub_kv SET value=CAST(? AS BLOB),revision=revision+1 WHERE key=?",
+            &[json!(changed.to_string()), changed["listener_id"].clone()],
+        )
+        .unwrap();
+    };
+    let refresh_directory = || {
+        f.tool(
+            "cito_find",
+            json!({"hub":"work","harness":"human"}),
+            json!({}),
+        )
+    };
+    let polls = || f.frames_for(proxy, "consumer_add").count();
+    wait(|| f.frames_for(proxy, "stream").next().is_some());
+    set_legacy_attachment(previous_machine);
+    wait(|| {
+        refresh_directory();
+        read_human()["channels"][channel]["host_name"] == machine
+    });
+    let repaired = read_human();
+    let repair = attaches().last().unwrap();
+    assert_eq!(repair["request"]["node_id"], record["listener_id"]);
+    assert_names(&repair["request"]);
+    for field in ["channel_id", "binding_generation", "owner_token"] {
+        assert_eq!(repair["request"][field], request[field]);
+        assert_eq!(
+            repaired["channels"][channel][field],
+            record["channels"][channel][field]
+        );
+    }
+    assert_eq!(
+        repaired["channels"]["sibling:human"],
+        record["channels"]["sibling:human"]
+    );
+    assert_eq!(
+        repaired["device_generation_fences"],
+        record["device_generation_fences"]
+    );
+    assert!(repaired["channels"][channel].get("os_host_name").is_none());
+
+    // A real Hub event schedules a poll even while the repaired lease is fresh.
+    // Observe the repair worker's poll first, then a fresh poll with no writes.
+    wait(|| {
+        let mut seen_repair = false;
+        f.frames(proxy).into_iter().any(|frame| {
+            seen_repair |= frame == repair;
+            seen_repair && frame["op"] == "consumer_add"
+        })
+    });
+    let polled = polls();
+    rpc(
+        proxy_port,
+        "human_inbox_update",
+        json!({"node_id":record["listener_id"],
+        "expected_control_revision":repaired["human_control_revision"], "about":"Review"}),
+    );
+    wait(|| polls() > polled);
+    assert_eq!(attaches().count(), 2);
+    assert_eq!(f.frames_for(proxy, "human_device_heartbeat").count(), 0);
+
+    set_legacy_attachment(&machine);
+    wait(|| {
+        refresh_directory();
+        read_human()["channels"][channel]["updated_at_ms"]
+            .as_u64()
+            .is_some_and(|ms| ms > older)
+    });
+    assert_eq!(attaches().count(), 2);
+    let heartbeat = f
+        .frames_for(proxy, "human_device_heartbeat")
+        .next()
+        .unwrap();
+    assert_names(&heartbeat["request"]);
+    for field in ["channel_id", "binding_generation", "owner_token"] {
+        assert_eq!(heartbeat["request"][field], request[field]);
+    }
+    let renewed = read_human();
+    assert_eq!(renewed["channels"][channel]["state"], "ACTIVE");
+    assert_eq!(renewed["channels"][channel]["host_name"], machine);
+    assert!(renewed["channels"][channel].get("os_host_name").is_none());
+    assert_eq!(
+        renewed["channels"]["sibling:human"],
+        record["channels"]["sibling:human"]
     );
 }
 
