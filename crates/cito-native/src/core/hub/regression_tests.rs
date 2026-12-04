@@ -216,9 +216,9 @@ fn reservations_are_globally_bounded_and_local_backpressure_does_not_spend_attem
     }).unwrap();
     let reservations = f.hub.reserve_deliveries(&plugin).unwrap();
     assert_eq!(reservations.len(), 32);
-    assert!(reservations
-        .iter()
-        .all(|r| r.get("attempt_spent").is_none()));
+    assert!(reservations.iter().all(|r| r.get("attempt_spent").is_none()
+        && r.get("retry_safe").is_none()
+        && r.get("unsettled_retry").is_none()));
     assert!(reservations.iter().any(|r| r["user"] == "alice"));
     assert!(reservations.iter().any(|r| r["user"] == "bob"));
     assert!(f.hub.reserve_deliveries(&plugin).unwrap().is_empty());
@@ -286,6 +286,61 @@ fn reservations_are_globally_bounded_and_local_backpressure_does_not_spend_attem
     );
     assert!(retried[0].get("attempt_spent").is_none());
     assert_eq!(retried[1]["attempt_spent"], true);
+    assert!(retried
+        .iter()
+        .all(|frame| frame["retry_safe"] == true && frame.get("unsettled_retry").is_none()));
+}
+
+#[test]
+fn aborted_handoffs_preserve_expired_reservation_provenance() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    let node = listener_id(s(&owner, "principal_id"), "human", "default");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    f.hub.set_channels_active(true);
+    let plugin = f.hub.plugin("sample")?;
+    let process = f.hub.ensure_process(&plugin)?;
+    let db = &f.hub.inner.db;
+    for signal in ["disallowed", "unsent"] {
+        f.publish(&node, signal)?;
+        f.reserve("sample")?;
+    }
+    // Disable the binding after reservation, but before the final admission check.
+    db.execute("CREATE TRIGGER disallow_handoff AFTER UPDATE OF reservation_id ON hub_channel_deliveries WHEN NEW.signal_id='disallowed' AND NEW.reservation_id IS NOT NULL BEGIN UPDATE hub_human_channels SET enabled=0 WHERE plugin_id='sample'; END", &[])?;
+    db.execute(
+        "UPDATE hub_channel_deliveries SET delivered_ms=0 WHERE signal_id='disallowed'",
+        &[],
+    )?;
+    f.hub.replay(&plugin, &process)?;
+    let released = json!({"status":"in_flight","reservation_id":null,"delivered_ms":0});
+    let ledger = || {
+        db.query(
+            "SELECT status,reservation_id,delivered_ms FROM hub_channel_deliveries ORDER BY seq",
+            &[],
+        )
+    };
+    assert_eq!(ledger()?[0], released);
+    db.execute("DROP TRIGGER disallow_handoff", &[])?;
+    db.execute(
+        "UPDATE hub_human_channels SET enabled=1 WHERE plugin_id='sample'",
+        &[],
+    )?;
+    db.execute("UPDATE hub_channel_deliveries SET delivered_ms=0", &[])?;
+
+    process.shutdown();
+    assert!(f
+        .hub
+        .replay(&plugin, &process)
+        .unwrap_err()
+        .contains("exited"));
+    assert_eq!(ledger()?, vec![released; 2]);
+    let retried = f.hub.reserve_deliveries(&plugin)?;
+    assert_eq!(retried.len(), 2);
+    assert!(retried
+        .iter()
+        .all(|frame| frame["unsettled_retry"] == true && frame.get("retry_safe").is_none()));
+    Ok(())
 }
 
 #[test]
@@ -474,9 +529,14 @@ fn auto_ack_commits_and_notifies_in_both_inbound_modes() -> Result<(), String> {
         f.hub.set_channels_active(true);
         let process = f.hub.ensure_process(&f.hub.plugin("sample")?)?;
         f.publish(&node, "message")?;
-        let settled = json!({"delivery_id":f.reserve("sample")?,"ok":true,"external_msg_ids":["part-1","part-2"]});
+        let settled = json!({"delivery_id":f.reserve("sample")?,"ok":true,"acknowledge_settlement":true,"external_msg_ids":["part-1","part-2"]});
         let sub = f.hub.subscribe(None)?;
-        assert_eq!(f.hub.delivery_result("sample", &settled)?, Value::Null);
+        let progress = json!({"delivery_id":settled["delivery_id"],"progress":true,"acknowledge_settlement":true,"external_msg_ids":["part-1"]});
+        assert_eq!(f.hub.delivery_result("sample", &progress)?, Value::Null);
+        assert_eq!(
+            f.hub.delivery_result("sample", &settled)?,
+            json!({"op":"delivery_settled","delivery_id":settled["delivery_id"],"principal_id":owner["principal_id"],"signal_id":"message","status":"delivered"})
+        );
         let event = sub.try_recv().unwrap();
         assert_eq!(event["subject"], format!("cito.ack.{node}"));
         let ack: Value = serde_json::from_slice(&decode_payload(&event)?).unwrap();
@@ -486,7 +546,7 @@ fn auto_ack_commits_and_notifies_in_both_inbound_modes() -> Result<(), String> {
             ack,
             json!({"type":"node_ack","node_id":node,"signal_ids":["message"],"acked_at_ms":acked_at,"channel_id":"hub:sample"})
         );
-        f.hub.delivery_result("sample", &settled)?;
+        assert_eq!(f.hub.delivery_result("sample", &settled)?, Value::Null);
         assert!(sub.try_recv().is_err());
         let acks = f.ack_frames("sample", &process)?;
         assert_eq!(acks.len(), 1);

@@ -4,8 +4,9 @@ use self::ui_ipc::{spawn_ui, UiChild, UiMailbox};
 use crate::core::{
     config::{repair_default_hub, ConfigSnapshot},
     hub::HubEngine,
-    identity::{listener_id, string},
+    identity::{effective_host_name, listener_id, os_host_name, string},
     receiver::{detach_channel_expected, poll_listener},
+    registration::{self, HostName},
     state::LocalState,
     transport::HubClient,
 };
@@ -93,6 +94,8 @@ fn same_profile_authority(before: &Value, after: &Value) -> bool {
 
 #[derive(Default)]
 struct HubControl {
+    authority_epoch: u64,
+    static_token_hash: Option<String>,
     login_cancelled_at: Option<Instant>,
     login: Option<Arc<InteractiveLogin>>,
     recovery: Option<OidcRecovery>,
@@ -175,6 +178,7 @@ pub struct HubAccess {
     pub state: LocalState,
     pub slots: HashMap<String, HubClient>,
     host_id: String,
+    host_name: Arc<HostName>,
     caller_cache: Arc<Mutex<HashMap<u64, Value>>>,
     directory_flights: Arc<mcp::DirectoryFlights>,
 }
@@ -207,6 +211,7 @@ pub struct DaemonService {
     access: HubAccess,
     pub local: Arc<HubEngine>,
     hubs: HashMap<String, HubRuntime>,
+    last_authority_epoch: u64,
     events: Vec<thread::JoinHandle<()>>,
     workers: HashMap<HubWorkerKey, thread::JoinHandle<()>>,
     probes: HashMap<String, EndpointProbe>,
@@ -574,11 +579,13 @@ impl DaemonService {
                 state,
                 slots: HashMap::new(),
                 host_id,
+                host_name: Arc::default(),
                 caller_cache: Arc::default(),
                 directory_flights: Arc::default(),
             },
             local,
             hubs: HashMap::new(),
+            last_authority_epoch: 0,
             events: Vec::new(),
             workers: HashMap::new(),
             probes: HashMap::new(),
@@ -713,6 +720,11 @@ impl DaemonService {
         self.hubs.get(name).and_then(|hub| hub.control.as_ref())
     }
 
+    fn hub_authority_epoch(&self, name: &str) -> u64 {
+        self.hub_control(name)
+            .map_or(1, |c| c.authority_epoch.max(1))
+    }
+
     fn hub_control_mut(&mut self, name: &str) -> &mut HubControl {
         self.hubs
             .entry(name.to_owned())
@@ -805,6 +817,7 @@ impl DaemonService {
             .ok_or("INVALID_INPUT: Config must be an object")?;
         crate::plugins::validate_saved_profile(&hubs, map)?;
         self.config.user = self.global_user(&raw)?;
+        self.sync_local_host_name(rest.get("host_name").and_then(Value::as_str))?;
         let host = rest.get("host_hub").unwrap_or(&Value::Null);
         let _ = self.sync_host_hub(host);
         let address = self.host_server.as_ref().map(|server| server.address);
@@ -846,6 +859,19 @@ impl DaemonService {
                 .or_default()
                 .control
                 .get_or_insert_with(HubControl::default);
+            // Profile authority outlives a connected slot. Only a static token
+            // in active use is an authority coordinate not already in the DTO.
+            let fingerprint = hub["token"]
+                .as_str()
+                .filter(|_| hub["authMode"] == "token")
+                .filter(|token| !token.is_empty())
+                .map(super::identity::hash);
+            if control.authority_epoch == 0 || control.static_token_hash != fingerprint {
+                // A removed and re-created profile must not reuse its old epoch.
+                self.last_authority_epoch += 1;
+                control.authority_epoch = self.last_authority_epoch;
+                control.static_token_hash = fingerprint;
+            }
             if hub["enabled"] == false {
                 if let Some(attempt) = control.login.take() {
                     attempt.cancelled.store(true, Ordering::SeqCst);
@@ -1315,6 +1341,22 @@ impl DaemonService {
         Ok(())
     }
 
+    fn sync_local_host_name(&mut self, configured: Option<&str>) -> Result<(), String> {
+        if self
+            .host_name
+            .update(&self.state, &self.host_id, effective_host_name(configured))?
+        {
+            // Reconsider every active binding on the next poll, without waiting
+            // for the lease refresh interval or issuing RPCs from the edit.
+            for hub in self.hubs.values_mut() {
+                hub.observations
+                    .retain(|kind, _| !matches!(kind, HubWorker::Listener(_)));
+            }
+            wake_daemon();
+        }
+        Ok(())
+    }
+
     fn ensure_human_nodes(&mut self) -> Result<(), String> {
         for (slot_name, client) in self.slots.clone() {
             let registration = self.state.registration_lock(&slot_name)?;
@@ -1342,6 +1384,7 @@ impl DaemonService {
                     &self.state,
                     &client,
                     &self.host_id,
+                    &self.host_name,
                     &args,
                     &caller,
                 ) {
@@ -1360,11 +1403,12 @@ impl DaemonService {
             }
             let state = self.state.clone();
             let host = self.host_id.clone();
+            let host_name = self.host_name.clone();
             self.workers.insert(
                 key,
                 thread::spawn(move || {
-                    let _ = super::registration::register_automatic_human(
-                        &state, &client, &host, &args, &caller,
+                    let _ = registration::register_automatic_human_with_host_name(
+                        &state, &client, &host, &host_name, &args, &caller,
                     );
                 }),
             );
@@ -1377,6 +1421,13 @@ impl HubAccess {
         self.slots
             .get(name)
             .ok_or_else(|| format!("INVALID_INPUT: Unknown or disabled hub: {name}"))
+    }
+
+    fn record_directory_reference(&self, hub: &str, public_id: &str) -> Result<(), String> {
+        // Unlike a displayed address, history must stay scoped when another
+        // Hub is connected or the default changes.
+        self.state
+            .record_directory_reference(&format!("{hub}:{public_id}"), now_ms())
     }
 
     fn scoped(&self, hub: &str, id: &str) -> String {
@@ -1531,6 +1582,7 @@ impl DaemonService {
                 _ => false,
             });
         }
+        let machine_name = os_host_name();
         for row in active {
             let hub = string(&row, "hub");
             let key = (
@@ -1586,25 +1638,36 @@ impl DaemonService {
             let state_dir = self.config.state_dir.clone();
             let host_id = self.host_id.clone();
             let plugin = self.plugins.find_by_id(string(&row, "harness")).cloned();
-            self.workers.insert(key,thread::spawn(move||{
-                let channel=format!("{}:{}",host_id,string(&row,"harness"));
-                if row["harness"] == "human" {
-                    let updated = slot.cached_directory().iter()
-                        .find(|record| record["listener_id"] == row["listener_id"])
-                        .and_then(|record| record["channels"][&channel]["updated_at_ms"].as_u64());
-                    if updated.is_none_or(|updated| slot.server_now().saturating_sub(updated) >= 20_000) {
-                    if let Err(error) = slot.human_request("human_device_heartbeat",&json!({"node_id":row["listener_id"],"channel_id":channel,"binding_generation":row["binding_generation"],"owner_token":row["owner_token"]})) {
-                        if error.starts_with("STALE_GENERATION:") { let _ = slot.with_current(||state.fence_listener_for(&row,"fenced_before_dispatch")); }
+            let machine_name = machine_name.clone();
+            self.workers.insert(
+                key,
+                thread::spawn(move || {
+                    let channel = format!("{}:{}", host_id, string(&row, "harness"));
+                    if row["harness"] == "human" {
+                        if let Err(error) =
+                            Self::heartbeat_human(&slot, &host_id, &channel, &row, &machine_name)
+                        {
+                            if error.starts_with("STALE_GENERATION:") {
+                                let _ = slot.with_current(|| {
+                                    state.fence_listener_for(&row, "fenced_before_dispatch")
+                                });
+                            }
+                            return;
+                        }
+                    } else if !Self::heartbeat_agent(&state, &slot, &host_id, &channel, &row)
+                        .unwrap_or(false)
+                    {
                         return;
                     }
+                    if let Err(error) =
+                        poll_listener(&state, &slot, &row, plugin.as_ref(), &state_dir, |_| {})
+                    {
+                        if !slot.closed.load(Ordering::SeqCst) {
+                            eprintln!("cito receiver {}: {error}", slot.name);
+                        }
                     }
-                } else if !Self::heartbeat_agent(&state, &slot, &channel, &row).unwrap_or(false) {
-                    return;
-                }
-                if let Err(error)=poll_listener(&state,&slot,&row,plugin.as_ref(),&state_dir, |_| {}) {
-                    if !slot.closed.load(Ordering::SeqCst) { eprintln!("cito receiver {}: {error}",slot.name); }
-                }
-            }));
+                }),
+            );
         }
         self.update_discovery_demand();
         let live = self.live_receivers()?;
@@ -1640,9 +1703,55 @@ impl DaemonService {
             .is_none_or(|old| !self.ui_revision(None).is_ok_and(|new| new == *old))
     }
 
+    fn heartbeat_human(
+        slot: &HubClient,
+        host_id: &str,
+        channel: &str,
+        row: &Value,
+        machine_name: &str,
+    ) -> Result<(), String> {
+        let cached = slot.cached_directory();
+        let attachment = cached
+            .iter()
+            .find(|record| record["listener_id"] == row["listener_id"])
+            .and_then(|record| record["channels"].get(channel));
+        if attachment.is_some_and(|ch| ch["host_name"] != machine_name) {
+            let id = string(row, "listener_id");
+            // Refresh only an existing, owned attachment. A stale cache must
+            // not turn heartbeat into enrollment or renew a replaced device.
+            if let Some((remote, _)) = slot.kv_get(id)? {
+                if remote["channels"][channel]["state"] == "ACTIVE"
+                    && registration::remote_matches_listener(&remote, row, channel)
+                    && remote["channels"][channel]["host_name"] != machine_name
+                {
+                    let generation = row["binding_generation"]
+                        .as_u64()
+                        .ok_or("STATE_ERROR: Invalid Human binding generation")?;
+                    registration::attach_human_device(
+                        slot,
+                        host_id,
+                        machine_name,
+                        Some(id),
+                        generation,
+                        string(row, "owner_token"),
+                    )?;
+                    return Ok(());
+                }
+            }
+        }
+        if attachment
+            .and_then(|ch| ch["updated_at_ms"].as_u64())
+            .is_none_or(|updated| slot.server_now().saturating_sub(updated) >= 20_000)
+        {
+            slot.human_request("human_device_heartbeat", &json!({"node_id":row["listener_id"],"channel_id":channel,"binding_generation":row["binding_generation"],"owner_token":row["owner_token"]}))?;
+        }
+        Ok(())
+    }
+
     fn heartbeat_agent(
         state: &LocalState,
         slot: &HubClient,
+        host_id: &str,
         channel: &str,
         queued: &Value,
     ) -> Result<bool, String> {
@@ -1666,7 +1775,17 @@ impl DaemonService {
                 return Ok(false);
             }
             Self::project_listener_scope(state, slot, channel, &row, &remote)?;
+            let host_name = &row["host_name"];
+            let mode = row["listen_mode"].as_str().unwrap_or("manual");
             let mut changed = false;
+            if remote["host_id"] == host_id && remote["listen_mode"] != mode {
+                remote["listen_mode"] = json!(mode);
+                changed = true;
+            }
+            if remote["host_id"] == host_id && &remote["host_name"] != host_name {
+                remote["host_name"] = host_name.clone();
+                changed = true;
+            }
             if let Ok(Some(title)) =
                 state.custom_title(string(&row, "harness"), string(&row, "session_id"))
             {
@@ -1683,6 +1802,14 @@ impl DaemonService {
                 .get_mut(channel)
                 .and_then(Value::as_object_mut)
             {
+                if ch.get("listen_mode").and_then(Value::as_str) != Some(mode) {
+                    ch.insert("listen_mode".into(), json!(mode));
+                    changed = true;
+                }
+                if ch.get("host_name") != Some(host_name) {
+                    ch.insert("host_name".into(), host_name.clone());
+                    changed = true;
+                }
                 let now = slot.server_now();
                 if now.saturating_sub(ch.get("updated_at_ms").and_then(Value::as_u64).unwrap_or(0))
                     >= 20_000
@@ -2134,6 +2261,7 @@ impl DaemonService {
                             &self.state,
                             slot,
                             &self.host_id,
+                            &self.host_name,
                             &args,
                             &caller,
                         ) {
@@ -2162,6 +2290,7 @@ impl DaemonService {
             let slot = self.slot(&hub)?.clone();
             let state = self.state.clone();
             let host = self.host_id.clone();
+            let host_name = self.host_name.clone();
             let stop = self.hub_control_mut(&hub).discovery_stop.clone();
             let lock = state.registration_lock(&hub)?;
             self.workers.insert(
@@ -2176,7 +2305,7 @@ impl DaemonService {
                             continue;
                         }
                         if let Err(error) = super::registration::register_endpoint_locked(
-                            &state, &slot, &host, &args, &caller,
+                            &state, &slot, &host, &host_name, &args, &caller,
                         )
                         .map(|result| {
                             if let Some(warning) = result["warning"].as_str() {

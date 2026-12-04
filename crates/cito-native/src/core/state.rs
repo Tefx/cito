@@ -19,6 +19,7 @@ mod activity;
 
 pub(super) const INBOX_SIGNAL_BYTES: usize = 7 * 1024 * 1024 - 1024;
 const MAX_WAKE_CARD_BYTES: usize = 512 * 1024;
+const DIRECTORY_MRU_LIMIT: usize = 128;
 const LISTENER_LIFECYCLE_COLUMNS: &[(&str, &str)] = &[
     (
         "listen_mode",
@@ -110,12 +111,7 @@ impl LocalState {
                 && c.query("PRAGMA table_info(local_sent_idempotency)", &[])?
                     .iter()
                     .any(|r| r["name"] == "fallback_key")
-                && !c
-                    .query(
-                        "SELECT 1 FROM sqlite_master WHERE name='local_instance'",
-                        &[],
-                    )?
-                    .is_empty()
+                && c.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('local_instance','directory_mru')", &[])?.len() == 2
                 && c.query("PRAGMA table_info(local_hub_aliases)", &[])?
                     .iter()
                     .any(|r| r["name"] == "source_config")
@@ -165,6 +161,7 @@ impl LocalState {
                 CREATE TABLE IF NOT EXISTS pending_hub_acks(hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,channel_id TEXT NOT NULL,acked_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,node_id,signal_id));
                 CREATE TABLE IF NOT EXISTS pending_hub_detaches(hub TEXT NOT NULL,listener_id TEXT NOT NULL,hub_url TEXT,PRIMARY KEY(hub,listener_id));
                 CREATE TABLE IF NOT EXISTS wake_retries(hub TEXT NOT NULL,listener_id TEXT NOT NULL,retry_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,listener_id));
+                CREATE TABLE IF NOT EXISTS directory_mru(scoped_id TEXT PRIMARY KEY, last_referenced_at_ms INTEGER NOT NULL);
                 PRAGMA user_version=7;",&[])?;
             let alias_columns = c.query("PRAGMA table_info(local_hub_aliases)", &[])?;
             for (name, definition) in [
@@ -346,11 +343,45 @@ impl LocalState {
     }
     pub fn active(&self) -> Result<Vec<Value>, String> {
         self.db
-            .query("SELECT * FROM local_listeners WHERE status='ACTIVE'", &[])?
+            .query(
+                "SELECT * FROM local_listeners WHERE status='ACTIVE' ORDER BY hub, listener_id",
+                &[],
+            )?
             .into_iter()
             .map(Self::decode_listener)
             .collect()
     }
+
+    /// Most recently referenced addresses first, with stable ordering for ties.
+    pub fn directory_mru(&self) -> Result<Vec<Value>, String> {
+        self.db.query(
+            "SELECT scoped_id, last_referenced_at_ms FROM directory_mru
+             ORDER BY last_referenced_at_ms DESC, scoped_id",
+            &[],
+        )
+    }
+
+    /// Record a reference and prune the shared history in the same transaction.
+    pub fn record_directory_reference(&self, scoped_id: &str, at_ms: u64) -> Result<(), String> {
+        let at_ms = i64::try_from(at_ms).map_err(|_| "Invalid directory reference timestamp")?;
+        self.db.transaction(|c| {
+            c.execute(
+                "INSERT INTO directory_mru(scoped_id, last_referenced_at_ms) VALUES(?,?)
+                 ON CONFLICT(scoped_id) DO UPDATE SET last_referenced_at_ms = excluded.last_referenced_at_ms
+                 WHERE excluded.last_referenced_at_ms > directory_mru.last_referenced_at_ms",
+                &[json!(scoped_id), json!(at_ms)],
+            )?;
+            c.execute(
+                "DELETE FROM directory_mru WHERE scoped_id IN (
+                     SELECT scoped_id FROM directory_mru
+                     ORDER BY last_referenced_at_ms DESC, scoped_id LIMIT -1 OFFSET ?
+                 )",
+                &[json!(DIRECTORY_MRU_LIMIT)],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Convert the Hub's remaining lifetime once; all local queues and badge
     /// expiry queries then use this local deadline without client clock skew.
     pub(super) fn signal_deadline(

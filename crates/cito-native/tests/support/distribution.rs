@@ -556,25 +556,23 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         fs::read(app.join("Contents/Resources/AppIcon.icns")).unwrap()
     );
     let helper = f.spawn(ui.join("MacOS/cito-ui").to_str().unwrap(), &[], &[]);
-    f.send(helper,json!({"op":"state","hubs":[{"name":"local","status":"connected","auth_mode":"none","user":"alice"}],"listeners":[],"unread_count":0}));
+    f.send(helper, json!({"op":"state","hubs":[{"name":"local","status":"connected","auth_mode":"none","user":"alice"}],"listeners":[],"fleet":[],"unread_count":0}));
+    wait(|| f.output(helper, true).contains("state hubs=1 listeners=0"));
     f.send(helper, json!({"op":"test_inspect_menu"}));
-    wait(|| f.output(helper, true).contains("cito-ui: menu "));
-    let inspected: Value = serde_json::from_str(
-        f.output(helper, true)
-            .lines()
-            .find_map(|line| line.strip_prefix("cito-ui: menu "))
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(inspected["count"], 0);
-    assert!(inspected["items"]
-        .as_array()
-        .is_some_and(|items| !items.is_empty()));
-    assert!(inspected["button_tooltip"]
-        .as_str()
-        .is_some_and(|text| !text.is_empty()));
+    // Wait for the real state handler after the unsupported oracle command, so
+    // absence of an inspection response cannot be explained by an unread pipe.
+    f.send(
+        helper,
+        json!({"op":"state","hubs":[],"listeners":[],"fleet":[],"unread_count":0}),
+    );
+    wait(|| f.output(helper, true).contains("state hubs=0 listeners=0"));
+    assert!(!f.exited(helper), "{}", f.output(helper, true));
     f.eof(helper);
     wait(|| f.exited(helper));
+    for output in [f.output(helper, false), f.output(helper, true)] {
+        assert!(!output.contains("invalid frame envelope"), "{output}");
+        assert!(!output.contains("cito-ui: menu "), "{output}");
+    }
     for (source, manifest) in bundled_manifests(&root().join("plugins")) {
         for plugins in [
             app.join("Contents/Resources/plugins"),
@@ -693,7 +691,7 @@ fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
         .unwrap()
         .0
         .contains("Telegram &amp; Open NDJSON Plugin Protocol"));
-    for app in ["Pi Coding Agent", "Codex", "Antigravity", "Claude Code"] {
+    for app in ["Pi", "Codex", "Antigravity", "Claude Code"] {
         assert!(grid.contains(&format!(">{app}</h3>")), "Missing app: {app}");
         assert!(
             diagram.contains(&format!(">{app}</text>")),
@@ -703,7 +701,7 @@ fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
     for (path, width, height) in [
         ("apple-touch-icon.png", 180, 180),
         ("assets/og-card.png", 1200, 630),
-        ("assets/screenshots/menu-dark.png", 760, 740),
+        ("assets/screenshots/menu-dark.png", 760, 988),
         ("assets/screenshots/directory-dark.png", 1120, 880),
         ("assets/screenshots/activity-dark.png", 1120, 880),
         ("assets/screenshots/settings-apps-dark.png", 1040, 920),

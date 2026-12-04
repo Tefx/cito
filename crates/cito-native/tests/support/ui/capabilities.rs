@@ -164,7 +164,7 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     frame["listeners"][0]["harness"] = json!("human");
     frame["listeners"][0]["display_address"] = json!("@bob");
     frame["listeners"][0]["user"] = json!("bob");
-    f.send(ui, frame.clone());
+    send_ui_fixture(&f, ui, frame.clone());
     control(&f, ui, "open_directory");
     let loading = inspect(&f, ui);
     let id = "dir_title:personal:repo-abcdefghijkl";
@@ -181,9 +181,9 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     frame["hubs"][0]["status"] = json!("connected");
     frame["hubs"][0]["auth_mode"] = json!("oidc");
     frame["listeners"][0] = listener();
-    f.send(ui, frame.clone());
+    send_ui_fixture(&f, ui, frame.clone());
+    control(&f, ui, "hub:work");
     control(&f, ui, "hub:personal");
-    control(&f, ui, "more:personal:repo-abcdefghijkl");
     for (status, allowed, scope_allowed) in [
         ("connected", false, false),
         ("auth_required", true, false),
@@ -194,7 +194,14 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
             frame["listeners"][0][key] = json!(allowed);
         }
         frame["listeners"][0]["can_set_scope"] = json!(scope_allowed);
-        f.send(ui, frame.clone());
+        send_ui_fixture(&f, ui, frame.clone());
+        if allowed
+            && inspect(&f, ui)
+                .menu("stop:personal:repo-abcdefghijkl")
+                .is_null()
+        {
+            control(&f, ui, "more:personal:repo-abcdefghijkl");
+        }
         let s = inspect(&f, ui);
         for (prefix, expected) in [
             ("more", allowed),
@@ -217,7 +224,7 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
         );
     }
     frame["hubs"][0]["supports_workspace_scope"] = json!(false);
-    f.send(ui, frame);
+    send_ui_fixture(&f, ui, frame);
     assert!(inspect(&f, ui)
         .menu("scope:personal:repo-abcdefghijkl")
         .is_null());
@@ -240,9 +247,13 @@ fn v48_host_hub_and_nonconnected_drawers_gate_only_projected_affordances() {
         frame["hubs"][0]["can_login"] = json!(true);
         cfg["hubs"][0]["can_login"] = json!(true);
         frame["settings"] = cfg.clone();
-        f.send(ui, frame.clone());
+        send_ui_fixture(&f, ui, frame.clone());
         let s = inspect(&f, ui);
-        assert!(!s.menu("open_hub_settings:personal").is_null(), "{status}");
+        assert_eq!(
+            s.menu("open_hub_settings:personal").is_null(),
+            status == "connecting",
+            "{status}"
+        );
     }
     control(&f, ui, "open_settings");
     control(&f, ui, "settings_tab:hubs");
@@ -509,13 +520,16 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
 fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
     let _lock = serial();
     let (f, ui) = ui_fixture();
-    let mut frame = state();
+    f.send(ui, state());
+    control(&f, ui, "open_activity");
     let mut item = json!({"hub":"personal","signal_id":"reply","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_title":"Review","from_scoped_id":"personal:bob","from_display_address":"@bob","target_harness":"human","target_title":"Human","target_scoped_id":"personal:inbox","message":"Review ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":false});
     for allowed in [false, true] {
         item["can_reply"] = json!(allowed);
-        frame["activity"] = json!([item]);
-        f.send(ui, frame.clone());
-        control(&f, ui, "open_activity");
+        send_fixture(
+            &f,
+            ui,
+            json!({"op":"directory","peers":[],"activity":[item],"activity_filter":"me"}),
+        );
         let s = inspect(&f, ui);
         assert_eq!(
             s.directory("reply_activity:personal:reply")["hidden"],
@@ -530,8 +544,11 @@ fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
     blocked["signal_id"] = json!("blocked");
     blocked["can_reply"] = json!(false);
     blocked["created_at"] = json!("2029-01-01T00:00:00Z");
-    frame["activity"] = json!([item, blocked]);
-    f.send(ui, frame);
+    send_fixture(
+        &f,
+        ui,
+        json!({"op":"directory","peers":[],"activity":[item, blocked],"activity_filter":"me"}),
+    );
     let shortcuts = || inspect(&f, ui).directory("directory_shortcuts")["text"].clone();
     assert_eq!(shortcuts(), "↵ Reply    ⎋ Close");
     f.send(ui, json!({"op":"test_directory_key","key":"down"}));

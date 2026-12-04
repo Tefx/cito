@@ -120,6 +120,7 @@ private func placePillStrip(_ scroll: NSScrollView, in container: NSView, frame:
     let trackWidth = min(frame.width, totalWidth)
     let scrollFrame = NSRect(x: alignment == .trailing ? frame.maxX - trackWidth : frame.minX,
                              y: frame.minY, width: trackWidth, height: frame.height)
+    scroll.automaticallyAdjustsContentInsets = false
     scroll.frame = scrollFrame
     scroll.identifier = NSUserInterfaceItemIdentifier(id)
     scroll.drawsBackground = false
@@ -173,7 +174,7 @@ final class SegmentedPillStrip: NSScrollView {
 
     static func mount(in container: NSView, frame: NSRect, id: String, alignment: PillAlignment = .leading,
                       spacing: CGFloat = 4, geometry: PillTrackGeometry, pills: [MenuControl],
-                      selected: MenuControl?, handoff: Handoff? = nil) -> SegmentedPillStrip {
+                      selected: MenuControl?, handoff: Handoff? = nil, clipView: NSClipView? = nil) -> SegmentedPillStrip {
         let visible = pills.filter { !$0.isHidden }
         let stripWidth = max(0, frame.width)
         let pillLimit = max(0, stripWidth - 2 * PillTrackGeometry.inset)
@@ -186,10 +187,12 @@ final class SegmentedPillStrip: NSScrollView {
             pill.setFrameSize(NSSize(width: min(pill.frame.width, pill.maximumWidth), height: geometry.pillHeight))
             pill.layoutContents()
             pill.layer?.cornerRadius = geometry.pillRadius
+            pill.focusRingType = .none
         }
         let trackFrame = NSRect(x: frame.minX, y: frame.midY - geometry.trackHeight / 2,
                                 width: stripWidth, height: geometry.trackHeight)
         let strip = SegmentedPillStrip(pills: visible, geometry: geometry)
+        if let clipView { strip.contentView = clipView }
         placePillStrip(strip, in: container, frame: trackFrame, id: id, alignment: alignment,
                        spacing: spacing, trackRadius: geometry.trackRadius, pills: visible)
         if visible.count > 1 { strip.installOverflowButtons(id: id) }
@@ -207,17 +210,18 @@ final class SegmentedPillStrip: NSScrollView {
             }
         }
         if let handoff, let doc = strip.documentView {
-            let x = max(0, min(handoff.offset.x, doc.bounds.width - strip.contentView.bounds.width))
-            strip.contentView.scroll(to: NSPoint(x: x, y: 0))
-            strip.reflectScrolledClipView(strip.contentView)
             if let id = handoff.focusedID, let focused = visible.first(where: { $0.identifier == id }) {
                 focused.window?.makeFirstResponder(focused)
             }
+            // Restoring the responder can reveal it. The pre-image still owns
+            // the viewport when an accessibility press selected a different pill.
+            let x = max(0, min(handoff.offset.x, doc.bounds.width - strip.contentView.bounds.width))
+            strip.scrollHorizontally(to: x)
         }
         strip.selected = selected
         strip.applySelection()
         if let selected {
-            strip.reveal(selected)
+            if handoff?.selectedID != selected.identifier || handoff == nil { strip.reveal(selected) }
             if handoff?.selectedID == selected.identifier, let motion = handoff?.motion {
                 if motion.to == selected.frame { strip.slide(motion) }
                 else if let rect = handoff?.rect {
@@ -242,7 +246,7 @@ final class SegmentedPillStrip: NSScrollView {
 
     func select(_ pill: MenuControl, userInitiated: Bool = false) {
         guard pills.contains(where: { $0 === pill }) else { return }
-        reveal(pill)
+        if selected !== pill || userInitiated { reveal(pill) }
         guard selected !== pill else { return }
         let previous = thumbRect
         finishSlide()
@@ -343,8 +347,7 @@ final class SegmentedPillStrip: NSScrollView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard !isHiddenOrHasHiddenAncestor, bounds.contains(local) else { return nil }
-        // Settings may replace the clip view after mounting. Keep the rail's
-        // hit targets above the document regardless of the clip's insertion order.
+        // Keep the rail's hit targets above the scroll document.
         if let button = overflowButtons.first(where: { $0.isEnabled && $0.hitTest(local) != nil }) { return button }
         return super.hitTest(point)
     }
@@ -379,16 +382,16 @@ final class SegmentedPillStrip: NSScrollView {
 
     private func scrollHorizontally(to x: CGFloat) {
         let clip = contentView
-        var bounds = clip.bounds
-        bounds.origin.x = x
-        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        let maximum = max(0, (documentView?.bounds.width ?? 0) - clip.bounds.width)
+        clip.scroll(to: NSPoint(x: max(0, min(x, maximum)), y: 0))
         reflectScrolledClipView(clip)
     }
 
     fileprivate func reveal(_ pill: MenuControl) {
-        guard let doc = documentView else { return }
+        let viewport = contentView.bounds
         let target = pill.frame.insetBy(dx: -PillTrackGeometry.inset, dy: 0)
-        doc.scrollToVisible(target)
+        let x = min(target.minX, max(viewport.minX, target.maxX - viewport.width))
+        if x != viewport.minX || viewport.minY != 0 { scrollHorizontally(to: x) }
     }
 
     private func applySelection() {
@@ -426,15 +429,22 @@ final class SegmentedPillStrip: NSScrollView {
         border.borderWidth = 1
         overlay.addSublayer(border)
         for pill in pills {
-            let label = pill.label
-            if !label.isHidden, !label.bounds.isEmpty, let bitmap = label.bitmapImageRepForCachingDisplay(in: label.bounds) {
-                let color = label.textColor
-                label.textColor = .white
-                label.cacheDisplay(in: label.bounds, to: bitmap)
-                label.textColor = color
-                let ink = CALayer(); ink.frame = doc.convert(label.bounds, from: label)
+            func addInk(_ view: NSView, whiteInk: () -> Void, restore: () -> Void) {
+                guard !view.isHidden, !view.bounds.isEmpty,
+                      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                whiteInk()
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                restore()
+                let ink = CALayer(); ink.frame = doc.convert(view.bounds, from: view)
                 ink.contents = bitmap.cgImage
                 overlay.addSublayer(ink)
+            }
+            let label = pill.label
+            let textColor = label.textColor
+            addInk(label, whiteInk: { label.textColor = .white }, restore: { label.textColor = textColor })
+            if let symbol = pill.leadingSymbolView {
+                let tint = symbol.contentTintColor
+                addInk(symbol, whiteInk: { symbol.contentTintColor = .white }, restore: { symbol.contentTintColor = tint })
             }
             if let indicator = pill.segmentIndicator {
                 let dot = CALayer(); dot.frame = doc.convert(indicator.bounds, from: indicator)
@@ -810,7 +820,7 @@ final class MenuControl: NSControl {
         setLeadingSymbol(nil)
         toolTip = title
         pendingFrame.size.width = min(maximumWidth, max(minimum, reservedWidth))
-        pendingFrame.origin.x = frame.maxX - pendingFrame.width
+        if autoresizingMask.contains(.minXMargin) { pendingFrame.origin.x = frame.maxX - pendingFrame.width }
         frame = pendingFrame
     }
     private(set) var feedbackKey: TransientFeedbackStore.Key?
@@ -892,7 +902,13 @@ final class MenuControl: NSControl {
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
-        if segmentArrow != nil { (enclosingScrollView as? SegmentedPillStrip)?.reveal(self) }
+        if let strip = enclosingScrollView as? SegmentedPillStrip { strip.reveal(self) }
+        needsDisplay = true
+        return true
+    }
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        needsDisplay = true
         return true
     }
     override var focusRingMaskBounds: NSRect { bounds }
@@ -1053,6 +1069,10 @@ final class MenuControl: NSControl {
                     fade.duration = CitoMetrics.controlHoverDuration
                     layer.add(fade, forKey: "hover-" + property)
                 }
+            }
+            if focusRingType == .none, window?.firstResponder === self, isEnabled, !isPressed {
+                layer.borderColor = (renderedStyle == .prominent ? NSColor.white : CitoPalette.segmentFocus).cgColor
+                layer.borderWidth = CitoMetrics.segmentFocusWidth
             }
             CATransaction.commit()
         }

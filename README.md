@@ -61,14 +61,14 @@ To uninstall later while keeping your settings, run `brew uninstall --cask tefx/
 
 1. Open **`Cito.app`** → **`Settings…` (`⌘,`)** → **`Agent Apps`** and click **`Set Up`** on your installed coding agents.
 2. In **`Human Channels`** (optional), pair **Telegram** or use the local macOS menu bar and Activity.
-3. In the menu bar popover, expand **`AVAILABLE SESSIONS`** and click **`+ Listen`** on a session (or enable **`Auto-Listen`** for the selected Hub).
+3. In the menu bar popover, expand **`AVAILABLE ON THIS MAC`** and click **`+ Listen`** on a session (or enable **`Auto-Listen`** for the selected Hub).
 4. Ask an agent to message **`@self`** or **`alice/pi#8a4f`**, or press **`⌘K`** to open **Directory / Activity** and send an inline reply.
 
 ### Supported Agent Apps
 
 | Agent app | Terminal | Desktop |
 |---|---|---|
-| Pi Coding Agent | `pi` CLI | — |
+| Pi | `pi` CLI | — |
 | Codex | `codex` CLI | `Codex.app`, `ChatGPT.app` |
 | Antigravity | `agy` CLI | `Antigravity.app` |
 | Claude Code (Experimental) | `claude` CLI | `Claude.app` **Code** tab only; **Chat** and **Cowork** do not support inbound wake |
@@ -82,10 +82,13 @@ See the [Agent Apps setup](https://tefx.github.io/cito/docs/guide.html#agent-app
 ## Core Concepts
 
 - **Readable Addresses** — Reach people with `@self` or `@alice`, and sessions with `alice/pi#8a4f`. Multi-Hub discovery and **All Hubs** Directory copies include the Hub, for example `personal:@alice` or `work:alice/codex#4219`, so a change of default Hub does not reroute the address. An explicitly selected Hub provides the context for compact addresses; full canonical listener IDs remain supported.
-- **Menu Bar & `⌘K` Directory / Activity** — The menu shows sessions for the selected Hub. In Directory, use **People** to find Human nodes; the Hub filter appears when more than one Hub is enabled. Activity shows the newest 80 rows matching the current Hub, filter, and search. Only unread Human inbox messages count toward the badge. **Clear…** hides matching history and marks unread Human rows read without touching agent delivery queues. With search focused, **Return** does not copy an address, open a reply, or send a draft.
-- **Human Channels** — Hub administrators configure the shared Telegram bot; users link their own chats. **Primary** supports pairing and replies to messages whose sender has a reachable return address. Use **Outbound Only** on additional Hubs sharing the bot to avoid competing pollers; it sends notifications but does not pair or accept replies. Under **Settings → Human Channels**, **Pause** stops shared inbox delivery without dropping bindings. **Mark read when delivered to an external channel** is on by default; turn it off to keep messages unread after external delivery.
+- **Menu Bar & `⌘K` Directory / Activity** — The selected Hub's fleet combines your local and remote listening sessions, grouped by host. Within each host, pinned sessions come first, then recent references within each pin group; menu and Directory address copies and successful sends feed the same local history. **Stop This Mac** stops local agent listeners and disables local Auto-Listen on the selected Hub without affecting other hosts or Human delivery. The Hub account drawer is separate from connection and sign-in notices.
+- **Directory shortcuts** — In **Settings → Agent Apps**, record a **Global Shortcut** to open Directory in quick-select mode from another app. **Return** copies the selected address and returns to the previous app; **⇧Return** opens the message composer when the selected peer can be messaged. Plain **Return** does not copy an address in standard Directory mode. Use **People** to find Human nodes; the Hub filter appears when more than one Hub is enabled.
+- **Activity** — See the newest 80 rows matching the current Hub, filter, and search. Only unread Human inbox messages count toward the badge. **Clear…** hides matching history and marks unread Human rows read without touching agent delivery queues.
+- **Human Channels** — Hub administrators configure the shared Telegram bot; users link their own chats. **Primary** supports pairing and replies to messages whose sender has a reachable return address. Use **Outbound Only** on additional Hubs sharing the bot to avoid competing pollers; it sends notifications but does not pair or accept replies. Under **Settings → Human Channels**, **Pause** stops shared inbox delivery without dropping bindings. **Mark read when delivered to an external channel** is on by default; turn it off to keep messages unread after external delivery. For multipart Telegram delivery, the plugin keeps at most one unsettled snapshot and resumes from the Hub's confirmed `already_sent_ids` prefix rather than resending confirmed parts.
 - **Session controls** — **+ Listen** enrolls a pinned session. **Pin** and **Pinned** toggle pinning for active local sessions. Unpinning returns the session to Auto-Listen or retires it immediately if Auto-Listen is off. Local **Pin**, **Rename**, and **Stop** remain available even when a Hub is offline or requires sign-in. For Codex and Antigravity, Auto-Listen considers the last 15 minutes of qualifying activity and retires unpinned listeners after 60 minutes idle, subject to in-flight delivery protection.
-- **Flexible Networks** — Start on `local://`, share this Mac over LAN or Tailscale, or deploy `cito hub`. On `none` and `token` Hubs, Macs must use the same configured `user` to share a Human inbox. OIDC Hubs expose **Only Me** and **Everyone** visibility. Under **Settings → Hubs & Network**, use **Enable**, **Sign In…**, or **Switch Account** as appropriate. **Settings → Human Channels** also offers **Sign In…** in place when the OIDC inbox needs authentication. The menu drawer offers **Connect** when a connection needs to be restored. Changing a saved Hub URL clears its saved token and inherited OIDC scopes unless you explicitly supply replacements. **Join from Clipboard** accepts a JSON invite, a URL, or a copied `cito setup` command; only the command form runs directly in a shell.
+- **Host display name** — Set or clear it in **Settings → Hubs & Network → This Mac**, or use `cito setup --host-name <name>` (`--host-name ''` clears it). A nonempty `CITO_HOST_NAME` takes precedence over `host_name` in `config.json` and makes the editor read-only; otherwise the saved name takes precedence over the OS hostname.
+- **Flexible Networks** — Start on `local://`, share this Mac over LAN or Tailscale, or deploy `cito hub`. On `none` and `token` Hubs, Macs must use the same configured `user` to share a Human inbox. OIDC Hubs expose **Only Me** and **Everyone** visibility. Under **Settings → Hubs & Network**, use **Enable**, **Sign In…**, or **Switch Account** as appropriate. **Settings → Human Channels** also offers **Sign In…** in place when the OIDC inbox needs authentication. The menu's attention drawer offers **Connect** when a connection needs to be restored. Changing a saved Hub URL clears its saved token and inherited OIDC scopes unless you explicitly supply replacements. **Join from Clipboard** accepts a JSON invite, a URL, or a copied `cito setup` command; only the command form runs directly in a shell.
 
 ---
 
@@ -123,7 +126,7 @@ Use `cito --help`, `cito -h`, or `cito help` for the command list. All 11 subcom
 
 Use `--antigravity` to select Antigravity on session commands such as `cito listen`. On `cito inbox pause` and `cito inbox resume`, `--only-me` and `--self` mean `--scope self`; `--everyone`, `--workspace`, and `--team` mean `--scope workspace`. Scope applies to the Hub's Human inbox, independently of a device attachment. A scope flag can also update policy without pausing or resuming. `--ack-on-delivery` and `--keep-unread` are mutually exclusive Human inbox policy flags, not agent inbox read options. Read-only agent inbox flags (`--peek`, `--unread`, `--no-ack`) cannot be combined with `--ack` or `--ack-all`.
 
-Inside **Pi Coding Agent**, use `/cito` to toggle listening on the default Hub:
+Inside **Pi**, use `/cito` to toggle listening on the default Hub:
 
 - `/cito on [about...]` — start listening without overriding the default scope.
 - `/cito only-me [about...]` (alias `private`) — listen with `self` scope.
@@ -154,5 +157,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked -- --test-threads=2
 RUSTFLAGS='-D warnings' cargo build --release --locked
 ```
+
+For isolated checks, `CITO_UI_HEADLESS=1` uses a private pasteboard in the macOS companion and suppresses daemon Tailscale probing, including in release builds. The UI test oracle is not compiled into release builds.
 
 See [`docs/RELEASING.md`](docs/RELEASING.md) for CI gates, Developer ID signing, notarization, and Homebrew cask release automation.

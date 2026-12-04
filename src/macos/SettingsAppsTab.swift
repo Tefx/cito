@@ -19,9 +19,10 @@ extension Companion {
         appsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.apps.scrollId)
         appsView.isHidden = settingsActiveTab != "apps"
 
-        appsView.addSubview(textLabel("AGENT APPS", NSRect(x:16,y:342,width:240,height:14),size:10,weight:.semibold,color:CitoPalette.secondaryText))
         let map = harnessMap
-        let intro = textLabel("Connect your coding apps, then choose sessions to listen.",NSRect(x:16,y:320,width:cardWidth,height:16),size:11,color:CitoPalette.secondaryText)
+        // The selected tab already names the section. Keep the introduction to
+        // one line so four built-in app cards and the shortcut fit together.
+        let intro = textLabel("Connect your coding apps, then choose sessions to listen.", NSRect(x:16,y:350,width:cardWidth,height:14), size:11,color:CitoPalette.secondaryText)
         intro.autoresizingMask = [.width]
         appsView.addSubview(intro)
         let cardGap: CGFloat = 5
@@ -117,8 +118,51 @@ extension Companion {
             if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
             appsView.addSubview(card); appTop -= cardGap
         }
+        appsView.addSubview(makeGlobalShortcutRow(frame: NSRect(x: 16, y: min(9, appTop - 24), width: cardWidth, height: 24)))
         mountSettingsCards(appsView, on: scroll)
+    }
 
+    private func makeGlobalShortcutRow(frame: NSRect) -> NSView {
+        let row = NSView(frame: frame)
+        row.autoresizingMask = [.width]
+        row.identifier = NSUserInterfaceItemIdentifier("global_shortcut_row")
+        let title = textLabel("Global Shortcut", NSRect(x: 0, y: 0, width: 96, height: 16), size: 11, weight: .semibold)
+        let detail = globalHotKeyError ?? (recordingGlobalHotKey ? "Press a shortcut or Esc to cancel." :
+            globalHotKeyBinding.map { "\($0.title) · Open Directory" } ?? "Open Directory from any app")
+        let summary = textLabel(detail, NSRect(x: 0, y: 0, width: 0, height: 24), size: 10,
+                                color: globalHotKeyError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
+        summary.identifier = NSUserInterfaceItemIdentifier("global_shortcut_status")
+        summary.maximumNumberOfLines = 2
+        summary.lineBreakMode = .byWordWrapping
+        summary.cell?.truncatesLastVisibleLine = true
+        summary.toolTip = detail
+        let recordTitles = ["Record…", "Change…", "Recording…"]
+        let recordTitle = recordingGlobalHotKey ? "Recording…" : globalHotKeyBinding == nil ? "Record…" : "Change…"
+        let record = MenuControl(recordTitle, frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+        record.identifier = NSUserInterfaceItemIdentifier("record_global_shortcut")
+        record.reservedTitles = recordTitles.map { ($0, nil) }
+        record.setAccessibilityLabel(recordingGlobalHotKey ? "Recording Global Shortcut" : "Record Global Shortcut")
+        record.toolTip = "Record a shortcut with Command, Option, or Control. Press Esc to cancel."
+        record.pressed = { [weak self] in
+            guard let self, settingsActiveTab == "apps", !recordingGlobalHotKey else { return }
+            recordingGlobalHotKey = true
+            rebuildSettingsPanel(tabs: [.apps])
+        }
+        let clear = MenuControl("Clear", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+        clear.identifier = NSUserInterfaceItemIdentifier("clear_global_shortcut")
+        clear.setAccessibilityLabel("Clear Global Shortcut")
+        clear.isEnabled = globalHotKeyBinding != nil || recordingGlobalHotKey || globalHotKeyError != nil
+        clear.pressed = { [weak self] in
+            guard let self else { return }
+            setGlobalHotKeyBinding(nil)
+            // Clear becomes disabled after this action; put the next action in focus.
+            settingsPanel?.makeFirstResponder(record)
+            rebuildSettingsPanel(tabs: [.apps])
+        }
+        for control in [title, summary, record, clear] as [NSView] { row.addSubview(control) }
+        layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: 24,
+                  leading: [title], flexible: summary, trailing: [record, clear])
+        return row
     }
 
     func presentUninstallAlert() {

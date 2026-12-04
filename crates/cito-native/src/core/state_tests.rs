@@ -542,6 +542,81 @@ fn admit(f: &Fixture, s: &Value, seq: u64) -> Result<bool, String> {
 }
 
 #[test]
+fn active_listeners_order_by_hub_and_listener_id() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.add_listener("c_3", "agent")?;
+    f.add_listener("c_2", "agent")?;
+    f.add_listener("c_4", "agent")?;
+    f.state.db.execute(
+        "UPDATE local_listeners SET hub='archive', listener_id='c_3' WHERE listener_id='c_2';
+         UPDATE local_listeners SET status='UNLISTENED' WHERE listener_id='c_4';
+         PRAGMA reverse_unordered_selects=ON;",
+        &[],
+    )?;
+    let ordered = f.state.active()?;
+    let keys: Vec<_> = ordered
+        .iter()
+        .map(|row| (string(row, "hub"), string(row, "listener_id")))
+        .collect();
+    assert_eq!(
+        keys,
+        [("archive", "c_3"), ("local", "c_1"), ("local", "c_3")]
+    );
+    Ok(())
+}
+
+#[test]
+fn v025_v7_gains_directory_mru_without_rewriting_existing_state() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.seed("retained", 1)?;
+    let before = (f.listener()?, f.rows()?);
+    // v0.25.0 has the same version-7 layout, minus this table.
+    f.state.db.execute("DROP TABLE directory_mru", &[])?;
+    let state = LocalState::open(&f.dir)?;
+    assert_eq!(state.instance_id, f.state.instance_id);
+    assert_eq!((f.listener()?, f.rows()?), before);
+    assert_eq!(
+        state.db.query("PRAGMA user_version", &[])?[0]["user_version"],
+        7
+    );
+    assert!(state.directory_mru()?.is_empty());
+    state.record_directory_reference("work:alice-example", 42)?;
+    assert_eq!(
+        LocalState::open(&f.dir)?.directory_mru()?,
+        [json!({"scoped_id":"work:alice-example", "last_referenced_at_ms":42}),]
+    );
+    Ok(())
+}
+
+#[test]
+fn directory_mru_updates_and_prunes_with_deterministic_ties() -> Result<(), String> {
+    let f = Fixture::new()?;
+    for n in (0..128).rev() {
+        f.state
+            .record_directory_reference(&format!("work:alice-{n:03}"), 10)?;
+    }
+    f.state.record_directory_reference("work:alice-127", 20)?;
+    f.state.record_directory_reference("work:alice-127", 15)?;
+    f.state.record_directory_reference("local:alice-127", 10)?;
+    let rows = f.state.directory_mru()?;
+    assert_eq!(rows.len(), 128);
+    assert_eq!(
+        rows[0],
+        json!({"scoped_id":"work:alice-127", "last_referenced_at_ms":20})
+    );
+    assert_eq!(rows[1]["scoped_id"], "local:alice-127");
+    assert_eq!(rows[2]["scoped_id"], "work:alice-000");
+    assert_eq!(rows[127]["scoped_id"], "work:alice-125");
+    assert_eq!(
+        f.state
+            .db
+            .query("SELECT COUNT(*) AS count FROM directory_mru", &[])?[0]["count"],
+        128
+    );
+    Ok(())
+}
+
+#[test]
 fn existing_v7_listener_gains_nullable_process_identity() -> Result<(), String> {
     let f = Fixture::new()?;
     f.state.db.execute(

@@ -608,7 +608,7 @@ impl HubAuth {
                 .filter(|s| super::config::valid_advertised_name(s))
                 .or_else(|| {
                     let mut name =
-                        super::identity::normalize_hub_name(&super::identity::local_host_name())?;
+                        super::identity::normalize_hub_name(&super::identity::os_host_name())?;
                     name.make_ascii_lowercase();
                     super::config::valid_advertised_name(&name).then_some(name)
                 }),

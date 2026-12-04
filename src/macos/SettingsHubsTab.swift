@@ -1,15 +1,5 @@
 import AppKit
 
-final class HubDiagnosticLabel: NSTextField {
-    var diagnosticOwner: Companion.BannerOwner?
-
-    func updateDiagnostic(_ text: String, owner: Companion.BannerOwner?) {
-        stringValue = text
-        toolTip = text
-        diagnosticOwner = owner
-    }
-}
-
 private final class SettingsHubForm: SurfaceView {
     var settlementFocus: [String]?
     var equalColumns: (left: [NSView], right: [NSView])? { didSet { layoutEqualColumns() } }
@@ -21,10 +11,10 @@ private final class SettingsHubForm: SurfaceView {
 
     func setError(_ error: Companion.HubInlineError?, frame: NSRect, maximumLines: Int = 0) {
         let id = NSUserInterfaceItemIdentifier("add_hub_error")
-        let existing = subviews.first { $0.identifier == id } as? HubDiagnosticLabel
+        let existing = subviews.first { $0.identifier == id } as? NSTextField
         guard let error else { existing?.removeFromSuperview(); return }
-        let label = existing ?? HubDiagnosticLabel(labelWithString: error.message)
-        label.updateDiagnostic(error.message, owner: error.owner)
+        let label = existing ?? NSTextField(labelWithString: error.message)
+        label.stringValue = error.message; label.toolTip = error.message
         label.font = .systemFont(ofSize: 10)
         label.textColor = CitoPalette.dangerText
         label.frame = frame
@@ -50,10 +40,26 @@ private final class SettingsHubForm: SurfaceView {
     }
 }
 
-private final class SettingsHubsView: NSView {
+private final class SettingsHubsView: NSView, NSTextFieldDelegate {
     static let minimumHeight: CGFloat = 368
+    weak var companion: Companion?
     // Nil when the Hub form occupies the rows' space.
     var renderedRows: [Hub]?
+
+    // The host name has its own draft, independent of the Hub form.
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, let companion else { return }
+        companion.editHostName(field.stringValue)
+        companion.refreshMountedHostNameFeedback()
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        companion?.controlTextDidEndEditing(notification)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        companion?.control(control, textView: textView, doCommandBy: selector) ?? false
+    }
 }
 
 extension Hub {
@@ -72,6 +78,12 @@ extension Hub {
         }
     }
 
+    func representsSettingsDiagnostic(_ text: String) -> Bool {
+        if text == settingsRowDetail { return true }
+        return enabled && status == "auth_required" && auth_mode == "oidc" &&
+            text == error?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var settingsRowSubtitle: String {
         let local = is_builtin == true
         let auth = ["none":"Trusted Network", "token":"Shared Token", "oidc":"Team Sign-In"][auth_mode] ?? "Network"
@@ -86,20 +98,22 @@ extension Companion {
     var resolvedSettingsHubs: [Hub] {
         if let settings {
             return settings.hubs.map { hub in
-                // Settings owns the configured rows, including disabled Hubs. Use
-                // live readiness only for the same enabled endpoint and auth mode.
+                // Settings owns the configured rows. Live readiness can lag a
+                // committed settings receipt, so only borrow from the same authority.
                 let readiness = hubs.first {
-                    hub.enabled && $0.enabled && $0.name == hub.name && $0.url == hub.url && $0.auth_mode == hub.auth_mode
+                    hub.enabled && $0.enabled && $0.name == hub.name && hub.sharesChannelAuthority(with: $0)
                 } ?? hub
                 return Hub(name: hub.name, url: hub.url, auth_mode: hub.auth_mode, enabled: hub.enabled,
                     is_default: hub.is_default, status: readiness.status, user: hub.user, error: readiness.error, issuer: hub.issuer,
-                    client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: readiness.can_login, redirect_port: hub.redirect_port)
+                    client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: readiness.can_login, redirect_port: hub.redirect_port,
+                    principal_id: hub.principal_id, authority_epoch: hub.authority_epoch)
             }
         }
         return hubs.map { hub in
             Hub(name: hub.name, url: "", auth_mode: hub.auth_mode, enabled: hub.enabled,
                 is_default: hub.is_default, status: hub.status, user: hub.user, error: hub.error,
-                issuer: nil, client_id: nil, is_builtin: hub.is_builtin, can_login: hub.can_login)
+                issuer: nil, client_id: nil, is_builtin: hub.is_builtin, can_login: hub.can_login,
+                principal_id: hub.principal_id, authority_epoch: hub.authority_epoch)
         }
     }
 
@@ -212,24 +226,30 @@ extension Companion {
     }
 
     var hostError: HubInlineError? {
-        hostPort.error ?? sharingError.map { .init($0, owner: projectedHostErrorOwner) }
+        hostPort.error ?? (projectedHostActionOwner == nil ? sharingError.map { .init($0) } : nil)
     }
     private var hostExpanded: Bool { settings?.host_hub.enabled == true || hostPort.pending || hostPort.draft != nil || hostError != nil }
-    private var hostNotice: String? {
-        hostError?.message ?? (settings?.host_hub.enabled != true && hostExpanded ? "Choose Start Sharing to accept connections" : nil)
-    }
-
     func refreshMountedHostPortFeedback() {
         guard let root = settingsPanel?.contentView,
-              let apply: MenuControl = findView(in: root, id: "apply_host_hub_port"),
-              let card = apply.superview, let toggle: MenuControl = findView(in: card, id: "toggle_host_hub") else { return }
-        updateHostPortApply(apply, committedPort: settings?.host_hub.port ?? 4291)
-
-        let existing: HubDiagnosticLabel? = findView(in: card, id: "host_hub_error")
-        guard let notice = hostNotice else { existing?.isHidden = true; return }
-        let label = existing ?? HubDiagnosticLabel(labelWithString: notice)
+              let card: NSView = findView(in: root, id: "host_hub_card"),
+              let toggle: MenuControl = findView(in: card, id: "toggle_host_hub") else { return }
+        let apply: MenuControl? = findView(in: card, id: "apply_host_hub_port")
+        if let apply { updateHostPortApply(apply, committedPort: settings?.host_hub.port ?? 4291) }
+        let existing: NSTextField? = findView(in: card, id: "host_hub_error")
+        guard let error = hostError else { existing?.removeFromSuperview(); return }
+        let notice = error.message
+        let label = existing ?? NSTextField(labelWithString: notice)
         if existing == nil {
-            label.frame = NSRect(x: 14, y: toggle.frame.minY - 14, width: card.bounds.width - 28, height: 14)
+            let nameRow: NSView? = findView(in: card, id: "host_name_row")
+            if apply == nil || nameRow != nil,
+               let title: NSTextField = findView(in: card, id: "host_hub_title"),
+               let status: NSView = findView(in: card, id: "host_hub_status") {
+                title.frame.size.width = min(title.frame.width, ceil(title.requiredSingleLineWidth) + 4)
+                let x = title.frame.maxX + CitoMetrics.gap
+                label.frame = NSRect(x: x, y: toggle.frame.midY - 7, width: max(0, status.frame.minX - CitoMetrics.gap - x), height: 14)
+            } else {
+                label.frame = NSRect(x: 14, y: toggle.frame.minY - 14, width: card.bounds.width - 28, height: 14)
+            }
             label.font = .systemFont(ofSize: 11)
         }
         if existing == nil || (label.stringValue != notice &&
@@ -237,9 +257,8 @@ extension Companion {
             label.maximumNumberOfLines = 1
             label.lineBreakMode = .byTruncatingTail
         }
-        label.updateDiagnostic(notice, owner: hostError?.owner)
-        label.textColor = hostError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText
-        label.isHidden = false
+        label.stringValue = notice; label.toolTip = notice
+        label.textColor = error.advisory ? CitoPalette.warningText : CitoPalette.dangerText
         if existing == nil {
             label.identifier = NSUserInterfaceItemIdentifier("host_hub_error")
             label.autoresizingMask = [.width]
@@ -287,7 +306,8 @@ extension Companion {
 
     private func validHostPort(_ raw: String) -> Int? {
         guard let port = Int(raw.trimmingCharacters(in:.whitespacesAndNewlines)), (1...65535).contains(port) else {
-            hostPort.error = .init("Port must be an integer from 1 to 65535.")
+            let owner = bannerOwner(surface: .settings, op: "set_host_hub", target: "port", inlineTarget: .hostPort)
+            updateActionBanner("Port must be an integer from 1 to 65535.", owner: owner)
             feedback.expire(.init(.hostPort))
             rebuildSettingsPanel(preservingEditor: true, tabs: [.hubs])
             return nil
@@ -334,6 +354,90 @@ extension Companion {
         button.showFeedback("✓ Joined", key: .init(.invite))
     }
 
+    private func makeHostNameRow(frame: NSRect, projection: HostNameSettings, delegate: SettingsHubsView) -> NSView {
+        let row = NSView(frame: frame)
+        row.autoresizingMask = [.width]
+        row.identifier = NSUserInterfaceItemIdentifier("host_name_row")
+        let title = textLabel("Host Name", NSRect(x: 0, y: 0, width: 66, height: 16), size: 11, weight: .semibold)
+        row.addSubview(title)
+        if projection.env_override {
+            let value = textLabel(projection.effective, NSRect(x: 0, y: 0, width: 0, height: 24), size: 11)
+            value.identifier = NSUserInterfaceItemIdentifier("host_name_override_value")
+            value.isSelectable = true
+            value.maximumNumberOfLines = 2
+            value.lineBreakMode = .byWordWrapping
+            value.cell?.truncatesLastVisibleLine = true
+            value.toolTip = projection.effective
+            value.setAccessibilityLabel("Host Name: \(projection.effective)")
+            let explanation = "CITO_HOST_NAME override"
+            let width = ceil(measureTextWidth(explanation, font: .systemFont(ofSize: 10))) + 6
+            let override = textLabel(explanation, NSRect(x: 0, y: 0, width: width, height: 16), size: 10, color: CitoPalette.secondaryText)
+            override.identifier = NSUserInterfaceItemIdentifier("host_name_env_override")
+            override.toolTip = "The host name is read-only while CITO_HOST_NAME is set."
+            row.addSubview(value); row.addSubview(override)
+            layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: 24, leading: [title], flexible: value, trailing: [override])
+            return row
+        }
+
+        let field = makeEditableField("host_name", frame: NSRect(x: 0, y: 0, width: 0, height: 24),
+                                      placeholder: "System name", value: hostNameEditor.draft ?? projection.configured ?? "",
+                                      accessibilityLabel: "Host Name")
+        field.delegate = delegate
+        let error = textLabel("", NSRect(x: 0, y: 0, width: 170, height: 24), size: 10, color: CitoPalette.dangerText)
+        error.identifier = NSUserInterfaceItemIdentifier("host_name_error")
+        error.maximumNumberOfLines = 2
+        error.lineBreakMode = .byWordWrapping
+        error.cell?.truncatesLastVisibleLine = true
+        let save = MenuControl("Save", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+        save.identifier = NSUserInterfaceItemIdentifier("save_host_name")
+        save.reservedTitles = ["Save", "Saving…", "✓ Saved"].map { ($0, nil) }
+        save.pressed = { [weak self] in
+            guard let self else { return }
+            saveHostName()
+            rebuildSettingsPanel(preservingEditor: true, tabs: [.hubs])
+        }
+        row.addSubview(field); row.addSubview(error); row.addSubview(save)
+        updateHostNameFeedback(field: field, save: save, title: title, error: error, in: row, projection: projection)
+        return row
+    }
+
+    func refreshMountedHostNameFeedback() {
+        guard let projection = hostNameSettings, !projection.env_override,
+              let field = settingsFieldControls["host_name"], let row = field.superview,
+              let title = row.subviews.first,
+              let save: MenuControl = findView(in: row, id: "save_host_name"),
+              let error = row.subviews.first(where: { $0.identifier?.rawValue == "host_name_error" }) as? NSTextField else { return }
+        updateHostNameFeedback(field: field, save: save, title: title, error: error, in: row, projection: projection)
+    }
+
+    private func updateHostNameFeedback(field: NSTextField, save: MenuControl, title: NSView, error: NSTextField, in row: NSView,
+                                        projection: HostNameSettings) {
+        let help = "Leave blank to use the system name: \(projection.os_default)."
+        field.toolTip = help
+        field.setAccessibilityHelp(help)
+        if field.currentEditor() == nil { field.stringValue = hostNameEditor.draft ?? projection.configured ?? "" }
+        var message: String?
+        switch hostNameEditor.settlement {
+        case .pending:
+            save.setPending("Saving…")
+        case .saved:
+            save.clearFeedback(title: "✓ Saved", accessibilityLabel: "Host name saved")
+            save.toolTip = "Host name saved"
+            save.isEnabled = false
+        case .idle, .error:
+            if case let .error(detail) = hostNameEditor.settlement { message = detail }
+            save.clearFeedback(title: "Save", accessibilityLabel: "Save Host Name")
+            save.toolTip = "Save Host Name"
+            save.isEnabled = hostNameEditor.draft.map { !$0.unicodeScalars.elementsEqual((projection.configured ?? "").unicodeScalars) } == true
+        }
+        error.isHidden = message == nil
+        error.stringValue = message ?? ""
+        error.toolTip = message
+        layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: 24, leading: [title], flexible: field, trailing: [error, save])
+        field.placeholderString = measureTextWidth(projection.os_default, font: .systemFont(ofSize: 12)) <= field.bounds.width - 8
+            ? projection.os_default : "System name"
+    }
+
     func buildHubsTab(in scroll: NSScrollView, handoffs: [String: SegmentedPillStrip.Handoff]) {
         let cardWidth = scroll.contentSize.width - 32
         let fieldWidth = cardWidth - 28
@@ -341,6 +445,7 @@ extension Companion {
         let hubsView = SettingsHubsView(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: SettingsHubsView.minimumHeight))
         hubsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.hubs.scrollId)
         hubsView.isHidden = settingsActiveTab != "hubs"
+        hubsView.companion = self
 
         let hostHub = settings?.host_hub ?? HostHubSummary(
             enabled: false, running: false, port: 4291,
@@ -350,10 +455,13 @@ extension Companion {
         let hubError = sharingError
         let hostingUnavailable = !hostHub.enabled || !hostHub.running || hubError != nil
         let hasAddressChoice = hostHub.tailscale_url != nil && hostHub.lan_url != nil && hostHub.tailscale_url != hostHub.lan_url
-        let noticeHeight = hostNotice.map {
-            max(18, measureWrappedHeight($0, width: fieldWidth - allowance, font: .systemFont(ofSize: 11)))
+        let noticeHeight = hostError.map {
+            max(18, measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 11)))
         } ?? 0
-        let hostHeight: CGFloat = hostExpanded ? (hasAddressChoice ? 160 : 120) + (noticeHeight == 0 ? 0 : noticeHeight + 10) : 46
+        let nameSpace: CGFloat = hostNameSettings == nil ? 0 : 30
+        let addressHeight: CGFloat = hasAddressChoice ? (nameSpace == 0 ? 160 : 146) : (nameSpace == 0 ? 120 : 112)
+        let sharingHeight: CGFloat = hostExpanded ? addressHeight + (noticeHeight == 0 ? 0 : noticeHeight + 10) : 46
+        let hostHeight = sharingHeight + nameSpace
         let hostCard = roundedView(NSRect(x: 16, y: 356 - hostHeight, width: cardWidth, height: hostHeight), radius: 10,
             color: .labelColor.withAppearanceAlpha(0.045), border: .labelColor.withAppearanceAlpha(0.08))
         hostCard.autoresizingMask = [.width]
@@ -361,15 +469,16 @@ extension Companion {
         let hostTitle=textLabel(hostHub.enabled && !hostHub.running && hostError == nil ? "Share This Mac as a Hub · Starting…" : "Share This Mac as a Hub", NSRect(x:14,y:0,width:280,height:17),size:13,weight:.semibold)
         hostTitle.identifier = NSUserInterfaceItemIdentifier("host_hub_title")
         hostCard.addSubview(hostTitle)
-        if hostExpanded, let notice = hostNotice {
-            let subtitle = HubDiagnosticLabel(labelWithString: notice)
-            subtitle.frame = NSRect(x:14,y:hostHeight-34-noticeHeight,width:fieldWidth,height:noticeHeight)
+        if let error = hostError {
+            let notice = error.message
+            let subtitle = NSTextField(labelWithString: notice)
+            subtitle.frame = NSRect(x:14,y:sharingHeight-34-noticeHeight,width:fieldWidth,height:noticeHeight)
             subtitle.font = .systemFont(ofSize: 11)
-            subtitle.textColor = hostError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText
+            subtitle.textColor = error.advisory ? CitoPalette.warningText : CitoPalette.dangerText
             subtitle.autoresizingMask = [.width]
             subtitle.identifier = NSUserInterfaceItemIdentifier("host_hub_error")
             subtitle.maximumNumberOfLines = 0; subtitle.lineBreakMode = .byWordWrapping; subtitle.cell?.wraps = true
-            subtitle.updateDiagnostic(notice, owner: hostError?.owner)
+            subtitle.toolTip = notice
             hostCard.addSubview(subtitle)
         }
 
@@ -471,8 +580,13 @@ extension Companion {
         hostCard.addSubview(copyToken)
         layoutBar(in:hostCard,insetLeft:14,insetRight:14,y:12,height:24,leading:[portLabel,portField,apply,copyToken],trailing:[auth])
         }
+        if let projection = hostNameSettings {
+            let y = hostExpanded ? sharingHeight - 34 + 3 : sharingHeight
+            hostCard.addSubview(makeHostNameRow(frame: NSRect(x: 14, y: y, width: fieldWidth, height: 24),
+                                               projection: projection, delegate: hubsView))
+        }
         hubsView.addSubview(hostCard)
-        let hubOffset: CGFloat = hostExpanded ? -(hostHeight - 136) : 80
+        let hubOffset: CGFloat = (hostExpanded ? 136 - hostHeight + (nameSpace > 0 ? 4 : 0) : 80 - nameSpace)
 
         let connectedTitle=textLabel("CONNECTED HUBS",NSRect(x:20,y:194+hubOffset,width:180,height:14),size:10,weight:.semibold,color:CitoPalette.secondaryText)
         hubsView.addSubview(connectedTitle)

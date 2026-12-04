@@ -113,13 +113,13 @@
                   src="./assets/screenshots/menu-dark.png"
                   alt="Cito menu popover with pinned Release review, a /reload prompt for Build checks in Pi, + Listen for Design review in Claude Code, and 2 unread in Activity"
                   width="760"
-                  height="740"
+                  height="988"
                   loading="lazy"
                 />
               </div>
               <div class="screenshot-callout">
                 <strong>Step 1 · Put a session on the network:</strong> In the menu shown, <strong>Build checks</strong> says “Run <code>/reload</code> in Pi to enable 1-click listen”; <strong>Design review</strong> already offers <strong>+ Listen</strong>. Activity shows <strong>2 unread</strong>.
-                Enable <code>Auto-Listen</code> for eligible sessions, or expand <strong>Available Sessions</strong> and click <code>+ Listen</code> next to an open session. In Pi, you can also run <code>/cito on</code>. Open <code>···</code> for session actions. <strong>Pin</strong> and <strong>Pinned</strong> toggle pinning on your active local sessions; unpinning follows Auto-Listen (retiring the session immediately if Auto-Listen is off), and local Pin, Rename, and Stop remain available offline. In Pi, <code>/cito off</code> stops the session and prevents automatic re-enrollment until you listen again manually or turn Auto-Listen back on.
+                Enable <code>Auto-Listen</code> for eligible sessions, or expand <strong>Available on This Mac</strong> and click <code>+ Listen</code> next to an open session. In Pi, you can also run <code>/cito on</code>. Open <code>···</code> for session actions. <strong>Pin</strong> and <strong>Pinned</strong> toggle pinning on your active local sessions; unpinning follows Auto-Listen (retiring the session immediately if Auto-Listen is off), and local Pin, Rename, and Stop remain available offline. In Pi, <code>/cito off</code> stops the session and prevents automatic re-enrollment until you listen again manually or turn Auto-Listen back on.
               </div>
             </div>
 
@@ -170,7 +170,7 @@
               />
             </div>
             <figcaption class="screenshot-callout">
-              <strong>All Activity:</strong> <strong>2 unread</strong> counts only your inbox. The passive <strong>Agent → Agent</strong> row has no unread bar or <strong>Reply</strong> action. When search has focus, <kbd>Return</kbd> does not open a reply or send a draft.
+              <strong>All Activity:</strong> <strong>2 unread</strong> counts only your inbox. The passive <strong>Agent → Agent</strong> row has no unread bar or <strong>Reply</strong> action. With focus in Activity search or the list, <kbd>Return</kbd> opens a reply for the selected replyable row once results match the search, and never acts while a search is pending, during IME composition, or while a draft is open.
             </figcaption>
           </figure>
         </article>
@@ -211,7 +211,7 @@
                   class="screenshot-img"
                   style="--logical-w: 520;"
                   src="./assets/screenshots/settings-apps-dark.png"
-                  alt="Agent Apps settings showing supported surfaces for Pi Coding Agent, Codex, Antigravity, and Experimental Claude Code, with Set Up for Antigravity"
+                  alt="Agent Apps settings showing supported surfaces for Pi, Codex, Antigravity, and Experimental Claude Code, with Set Up for Antigravity"
                   width="1040"
                   height="920"
                   loading="lazy"
@@ -252,7 +252,7 @@
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 3 · Link Macs and Hubs:</strong> Start sharing and use <strong>Copy Invite Code</strong>. <strong>Join from Clipboard</strong> accepts a URL, JSON invite, or <code>cito setup</code> command. Settings offers <strong>Enable</strong>, <strong>Sign In…</strong>, or <strong>Switch Account</strong>. The example shows <strong>work</strong> connected through OIDC. The menu drawer offers <strong>Connect</strong> for a disconnected Hub.
+                <strong>Step 3 · Link Macs and Hubs:</strong> Start sharing and use <strong>Copy Invite Code</strong>. <strong>Join from Clipboard</strong> accepts a URL, JSON invite, or <code>cito setup</code> command. Settings offers <strong>Enable</strong>, <strong>Sign In…</strong>, or <strong>Switch Account</strong>. The example shows <strong>work</strong> connected through OIDC. The menu’s attention drawer offers <strong>Connect</strong> for a disconnected Hub.
               </div>
             </div>
           </div>
@@ -274,7 +274,7 @@
         <div class="harness-card">
           <div>
             <span class="harness-tag">Agent App · Stable</span>
-            <h3 class="harness-name">Pi Coding Agent</h3>
+            <h3 class="harness-name">Pi</h3>
             <p class="harness-desc">
               <strong><code>pi</code> CLI.</strong> Installs as a standard Pi package with live socket wakes, a footer status badge, and the interactive <code>/cito</code> command.
             </p>

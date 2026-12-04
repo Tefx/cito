@@ -7,7 +7,7 @@ fn report(f: &Fixture, p: usize, command: Value, prefix: &str) -> Value {
         .lines()
         .filter(|l| l.starts_with(prefix))
         .count();
-    f.send(p, command);
+    send_ui_fixture(&f, p, command);
     wait(|| {
         f.output(p, true)
             .lines()
@@ -39,7 +39,7 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let initial = render_state(&f, p);
     assert_eq!(initial["menu_rebuilds"], 0);
     assert_eq!(initial["menu_dirty"], true);
@@ -48,12 +48,12 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     assert_ne!(active_image, "");
 
     frame["listeners"][0]["title"] = json!("Updated title");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let title_only = render_state(&f, p);
     assert_eq!(title_only["status_updates"], initial["status_updates"]);
     assert_eq!(title_only["menu_rebuilds"], 0);
     frame["unread_count"] = json!(3);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let unread = render_state(&f, p);
     assert_eq!(unread["unread_count"], 3);
     assert!(unread["button_tooltip"]
@@ -65,7 +65,7 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
         initial["status_updates"].as_u64().map(|n| n + 1)
     );
     assert_eq!(unread["status_image"], active_image);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         render_state(&f, p)["status_updates"],
         unread["status_updates"]
@@ -78,14 +78,14 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     assert_eq!(opened["menu_rebuilds"], 1);
     assert_eq!(f.frames(p).last().unwrap()["op"], "open_menu");
     frame["listeners"][0]["title"] = json!("Visible title");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(render_state(&f, p)["menu_rebuilds"], 2);
     f.send(p, json!({"op":"test_menu_close"}));
     let closed = render_state(&f, p);
     assert_eq!(closed["menu_open"], false);
     assert_eq!(f.frames(p).last().unwrap()["op"], "close_menu");
     frame["listeners"][0]["title"] = json!("Latest hidden title");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(render_state(&f, p)["menu_rebuilds"], 2);
     let snapshot = inspect(&f, p);
     assert_eq!(snapshot["rebuilds"], 3);
@@ -107,7 +107,7 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     second["scoped_id"] = json!("personal:second");
     second["listener_id"] = json!("second");
     frame["listeners"].as_array_mut().unwrap().push(second);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let tooltip = render_state(&f, p);
     assert!(tooltip["button_tooltip"]
         .as_str()
@@ -121,14 +121,14 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
 
     // Returning through other states reuses the exact static image object.
     frame["hubs"][0]["status"] = json!("unreachable");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let warning = render_state(&f, p);
     assert_ne!(warning["status_image"], active_image);
     frame["hubs"][0]["status"] = json!("connected");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(render_state(&f, p)["status_image"], active_image);
     frame["hubs"][0]["status"] = json!("unreachable");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     assert_eq!(render_state(&f, p)["status_image"], warning["status_image"]);
 }
 
@@ -137,7 +137,7 @@ fn closed_settings_reselects_disabled_hub_without_reopening_discovery() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     control(&f, p, "channel_hub_selector:work");
@@ -164,7 +164,7 @@ fn closed_settings_reselects_disabled_hub_without_reopening_discovery() {
 fn closing_inline_rename_dirties_the_cached_menu_without_a_hidden_rebuild() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "rename:personal:repo-abcdefghijkl");
@@ -195,27 +195,30 @@ fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
     let mut frame = state();
     let mut cfg = settings();
     frame["settings"] = cfg.clone();
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame.clone());
     let cold = render_state(&f, p);
     assert_eq!(cold["settings_rebuilds"], 0);
     assert_eq!(cold["directory_reloads"], 0);
     f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
     f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
-    let opened = render_state(&f, p);
-    assert_eq!(opened["settings_rebuilds"], 1);
-    assert_eq!(opened["directory_reloads"], 1);
-    control(&f, p, "close_settings");
-    control(&f, p, "close_directory");
-    let closed = render_state(&f, p);
-    let request = f.frames_for(p, "open_directory").next_back().unwrap();
+    let request = super::settlement::latest(&f, p, "open_directory");
     let mut directory =
         json!({"op":"directory","peers":[peer("deferred")],"matched_count":1,"online_count":7});
     for key in ["request_id", "query", "scope", "harness"] {
         directory[key] = request[key].clone();
     }
+    send_ui_fixture(&f, p, directory);
+    let opened = render_state(&f, p);
+    assert_eq!(opened["settings_rebuilds"], 1);
+    assert_eq!(opened["directory_reloads"], 2);
+    control(&f, p, "close_settings");
+    control(&f, p, "close_directory");
+    let closed = render_state(&f, p);
+    frame.as_object_mut().unwrap().remove("settings");
     cfg["launch_at_login"] = json!(true);
     f.send(p, json!({"op":"settings","settings":cfg}));
-    f.send(p, directory.clone());
+    frame["harnesses"][0]["display_name"] = json!("Hidden Harness");
+    send_ui_fixture(&f, p, frame.clone());
     let hidden = render_state(&f, p);
     assert_eq!(hidden["settings_launch_at_login"], true);
     assert_eq!(hidden["directory_peers"], 1);
@@ -246,16 +249,13 @@ fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
     control(&f, p, "close_directory");
     cfg["launch_at_login"] = json!(false);
     f.send(p, json!({"op":"settings","settings":cfg}));
-    // The active request changed when the panel reopened.
-    let request = f.frames_for(p, "open_directory").next_back().unwrap();
-    directory["request_id"] = request["request_id"].clone();
-    directory["peers"][0]["title"] = json!("Inspection title");
-    f.send(p, directory.clone());
+    frame["harnesses"][0]["display_name"] = json!("Inspection Harness");
+    send_ui_fixture(&f, p, frame.clone());
     let before_inspect = render_state(&f, p);
     let inspected = inspect(&f, p);
     assert_eq!(
         inspected.directory("dir_title:personal:deferred")["text"],
-        "Inspection title"
+        "deferred"
     );
     let flushed = render_state(&f, p);
     assert_eq!(flushed["settings_open"], false);
@@ -272,8 +272,8 @@ fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
         flushed["settings_rebuilds"]
     );
 
-    directory["peers"][0]["title"] = json!("Captured title");
-    f.send(p, directory);
+    frame["harnesses"][0]["display_name"] = json!("Captured Harness");
+    send_ui_fixture(&f, p, frame);
     let before_capture = render_state(&f, p);
     assert_eq!(before_capture["directory_dirty"], true);
     let path = f.home.join("lazy-directory.png");
@@ -294,7 +294,7 @@ fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
 fn cold_settings_apps_wait_for_inspection_before_enabling_setup() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     assert_eq!(render_state(&f, p)["settings_rebuilds"], 0);
     f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
     let cold = inspect(&f, p);
@@ -320,7 +320,7 @@ fn cold_settings_apps_wait_for_inspection_before_enabling_setup() {
 fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     send_fixture(
         &f,
@@ -358,7 +358,7 @@ fn panel_hover_uses_exit_and_resign_events_and_menu_fallback_is_tracking_only() 
     let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
     f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
     let panels = render_state(&f, p);

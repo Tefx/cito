@@ -4,7 +4,7 @@ use super::{
 use crate::core::{
     http_boundary::{coded_error, ErrorCode, OIDC_ROLE_DENIAL},
     hub::configured_auth_mode,
-    identity::{hash, iso, listener_id, local_host_name, normalize_slug, sanitize_message, string},
+    identity::{hash, iso, listener_id, normalize_slug, sanitize_message, string},
     registration::{distinct_label, is_generic_session_label},
 };
 use crate::plugins::{now_ms, random_uuid_v4};
@@ -997,10 +997,11 @@ impl HubAccess {
             ));
         }
         let caller = &caller;
-        let mut result = crate::core::registration::register_endpoint(
+        let mut result = crate::core::registration::register_endpoint_with_host_name(
             &self.state,
             self.slot(hub)?,
             &self.host_id,
+            &self.host_name,
             args,
             caller,
         )?;
@@ -1103,12 +1104,13 @@ impl HubAccess {
             return self.session_node_id(hub, harness, session);
         };
         let id = super::super::registration::local_node_id(&self.state, slot, harness, session)?;
+        let host_name = self.host_name.current();
         self.state.db.transaction(|db| {
         if slot.closed.load(Ordering::Acquire) { return Err(STALE_HUB.into()); }
         // The replacement URL may have the same deterministic node ID. Old
         // signals remain tied to their recorded authority, not the new Stop row.
         db.execute("DELETE FROM local_listeners WHERE hub=? AND listener_id=? AND status='FENCED_INACTIVE'", &[json!(hub),json!(id)])?;
-        db.execute("INSERT OR IGNORE INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,user_stopped,retirement_reason,hub_url) VALUES(?,?,?,?,?,?,?,?,?,'','','','self','UNLISTENED',1,'user',?)", &[json!(hub),json!(id),json!(crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),&id)),slot.identity["principal_id"].clone(),slot.identity["owner_user"].clone(),json!(self.host_id),json!(local_host_name()),json!(harness),json!(session),slot.config["url"].clone()])?;
+        db.execute("INSERT OR IGNORE INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,user_stopped,retirement_reason,hub_url) VALUES(?,?,?,?,?,?,?,?,?,'','','','self','UNLISTENED',1,'user',?)", &[json!(hub),json!(id),json!(crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),&id)),slot.identity["principal_id"].clone(),slot.identity["owner_user"].clone(),json!(self.host_id),json!(host_name),json!(harness),json!(session),slot.config["url"].clone()])?;
         Ok(()) })?;
         Ok(id)
     }
@@ -1172,6 +1174,7 @@ impl HubAccess {
             hubs.get(hub).map(|config| string(config, "url").to_owned())
         };
         let active = row.as_ref().is_some_and(|row| row["status"] == "ACTIVE");
+        let host_name = self.host_name.current();
         self.state.db.transaction(|c| {
             if replaced.is_some_and(|closed| closed.load(Ordering::Acquire)) { return Err(STALE_HUB.into()); }
             c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
@@ -1182,7 +1185,7 @@ impl HubAccess {
                 // Persist intent before queued automatic enrollment can obtain the lock.
                 c.execute("INSERT OR IGNORE INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES(?,?,?,?,?,?,?,'human','default','','','Human','self','UNLISTENED')",&[
                     json!(hub),json!(id),json!(crate::core::identity::public_listener_id(string(&client.identity,"owner_user"),id)),
-                    client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(self.host_id),json!(local_host_name())])?;
+                    client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(self.host_id),json!(host_name)])?;
             } else { return Ok(()); }
             if let Some(url) = &hub_url {
                 c.execute("UPDATE local_listeners SET hub_url=COALESCE(hub_url,?) WHERE hub=? AND listener_id=?", &[json!(url),json!(hub),json!(id)])?;
@@ -1890,10 +1893,11 @@ impl HubAccess {
                 crate::core::registration::local_node(&self.state, slot, "human", "default")?
                     .is_some_and(|row| row["status"] == "UNLISTENED");
             if !disabled {
-                crate::core::registration::register_automatic_human(
+                crate::core::registration::register_automatic_human_with_host_name(
                     &self.state,
                     slot,
                     &self.host_id,
+                    &self.host_name,
                     &json!({"about":"Human receiver"}),
                     &json!({"harness":"human","session_id":"default","cwd":"","title":"Human"}),
                 )?;
@@ -2431,11 +2435,19 @@ impl HubAccess {
         }
         let hub = string(&reservation, "hub");
         let receipt = |public_id: &str, signal_id: &str, seq: u64, warning: Option<&str>| {
-            json!({
+            let mut value = json!({
                 "ok": true, "signal_id": self.scoped(hub, signal_id), "seq": seq,
                 "to": self.scoped(hub, public_id), "status": "wake_accepted", "held_reason": null,
                 "expires_at": reservation["expires_at_iso"], "maintenance_warning": warning
-            })
+            });
+            if self.record_directory_reference(hub, public_id).is_err() {
+                add_warning(
+                    &mut value,
+                    "maintenance_warning",
+                    "Message sent; directory history could not be updated",
+                );
+            }
+            value
         };
         let pending = reservation["status"] == "PENDING_PUBLISH";
         if !pending && same_target {
@@ -2470,11 +2482,12 @@ impl HubAccess {
         let mut signal_id = string(&reservation, "signal_id").to_owned();
         let mut seq = reservation["seq"].as_u64().unwrap_or(0);
         if pending {
+            let host_name = self.host_name.current();
             let human = caller.is_some_and(|c| c["harness"] == "human");
             let published = if human {
                 // The Hub owns reply publication and source acknowledgment in one
                 // transaction. Human sends without a source use the same publication path.
-                slot.rpc("send_reply_from_human", &json!({"to":canonical,"message":message,"in_reply_to":reply_to,"in_reply_to_is_raw":true,"reply_signal_id":signal_id,"msg_id":dedup,"host_id":self.host_id,"host_name":local_host_name()}))?
+                slot.rpc("send_reply_from_human", &json!({"to":canonical,"message":message,"in_reply_to":reply_to,"in_reply_to_is_raw":true,"reply_signal_id":signal_id,"msg_id":dedup,"host_id":self.host_id,"host_name":host_name}))?
             } else {
                 let local_sender = match from_id.as_deref() {
                     Some(id) => self.state.listener(hub, id)?,
@@ -2494,7 +2507,7 @@ impl HubAccess {
                 } else {
                     String::new()
                 };
-                let signal = json!({"signal_id":signal_id,"to":canonical,"target_generation":target["binding_generation"],"sender_endpoint_key":endpoint,"from":{"principal_id":slot.identity["principal_id"],"user":slot.identity["owner_user"],"host_id":self.host_id,"host_name":local_host_name(),"harness":caller.as_ref().map(|c|c["harness"].clone()),"listener_id":from_id.as_deref().map(|id| local_sender.as_ref().and_then(|s|s["public_id"].as_str()).filter(|s|!s.is_empty()).map(str::to_string).unwrap_or_else(|| crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),id))),"title":authoritative_title,"about":local_sender.as_ref().map(|s|s["about"].clone())},"message":message,"in_reply_to":reply_to});
+                let signal = json!({"signal_id":signal_id,"to":canonical,"target_generation":target["binding_generation"],"sender_endpoint_key":endpoint,"from":{"principal_id":slot.identity["principal_id"],"user":slot.identity["owner_user"],"host_id":self.host_id,"host_name":host_name,"harness":caller.as_ref().map(|c|c["harness"].clone()),"listener_id":from_id.as_deref().map(|id| local_sender.as_ref().and_then(|s|s["public_id"].as_str()).filter(|s|!s.is_empty()).map(str::to_string).unwrap_or_else(|| crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),id))),"title":authoritative_title,"about":local_sender.as_ref().map(|s|s["about"].clone())},"message":message,"in_reply_to":reply_to});
                 slot.rpc("js_publish",&json!({"subject":format!("cito.signal.{canonical}"),"data_b64":STANDARD.encode(serde_json::to_vec(&signal).map_err(|e|e.to_string())?),"opts":{"msgID":dedup}}))?
             };
             (signal_id, seq) =

@@ -2,7 +2,7 @@ use super::DaemonService;
 use crate::core::{
     auth::HubAuth,
     hub::{HubServer, PreparedHubServer},
-    identity::{local_host_name, normalize_slug, string},
+    identity::{normalize_slug, os_host_name, string},
 };
 use serde_json::{json, Value};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -224,7 +224,7 @@ pub(super) fn lan_advertised_host(bind: &str) -> String {
     if let Some(ip) = routed_ip {
         return ip.to_string();
     }
-    let hostname = local_host_name();
+    let hostname = os_host_name();
     if !hostname.is_empty()
         && (hostname.as_str(), 0)
             .to_socket_addrs()
@@ -269,7 +269,7 @@ pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) ->
     if let Ok(ip) = host.parse() {
         return reaches(ip);
     }
-    let hostname = local_host_name();
+    let hostname = os_host_name();
     let matches = |s: &str| host.eq_ignore_ascii_case(s.trim_end_matches('.'));
     if !(matches("localhost")
         || matches(&hostname)

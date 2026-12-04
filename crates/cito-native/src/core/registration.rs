@@ -2,13 +2,54 @@
 use super::{
     auth::{principal_ids_equal, principal_matches},
     hub::{configured_auth_mode, default_registration_scope},
-    identity::{listener_id, listener_id_candidates, local_host_name, public_listener_id, string},
+    identity::{
+        effective_host_name, listener_id, listener_id_candidates, os_host_name, public_listener_id,
+        string,
+    },
     lease::{attachment_availability, reconcile_registration_state},
     state::LocalState,
     transport::HubClient,
 };
 use crate::plugins::{now_ms, random_uuid_v4};
 use serde_json::{json, Value};
+use std::sync::Mutex;
+
+/// Shared by captured requests and the daemon. The lock covers local commits,
+/// never Hub I/O, so a late registration cannot undo a local rename.
+#[derive(Default)]
+pub(super) struct HostName(Mutex<Option<String>>);
+
+impl HostName {
+    fn with_current<T>(&self, use_name: impl FnOnce(&str) -> T) -> T {
+        let current = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        match current.as_deref() {
+            Some(name) => use_name(name),
+            None => use_name(&effective_host_name(None)),
+        }
+    }
+
+    pub(super) fn current(&self) -> String {
+        self.with_current(str::to_owned)
+    }
+
+    pub(super) fn update(
+        &self,
+        state: &LocalState,
+        host_id: &str,
+        name: String,
+    ) -> Result<bool, String> {
+        let mut current = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if current.as_ref() == Some(&name) {
+            return Ok(false);
+        }
+        state.db.execute(
+            "UPDATE local_listeners SET host_name=? WHERE host_id=? AND status='ACTIVE' AND host_name IS NOT ?",
+            &[json!(name), json!(host_id), json!(name)],
+        )?;
+        *current = Some(name);
+        Ok(true)
+    }
+}
 
 pub fn validate_title(title: &str) -> Result<(), String> {
     if title.trim().is_empty() || title.chars().count() > 128 {
@@ -111,6 +152,7 @@ pub(super) fn remote_matches_listener(remote: &Value, row: &Value, channel: &str
 /// Endpoint switch settlement shares the enrollment lock with registration.
 /// A failed secondary retirement must preserve the already committed binding.
 /// Only token-fenced remote detaches can outlive this exclusion interval.
+#[cfg(test)]
 pub(super) fn register_endpoint(
     state: &LocalState,
     client: &HubClient,
@@ -118,21 +160,33 @@ pub(super) fn register_endpoint(
     args: &Value,
     caller: &Value,
 ) -> Result<Value, String> {
+    register_endpoint_with_host_name(state, client, host, &HostName::default(), args, caller)
+}
+
+pub(super) fn register_endpoint_with_host_name(
+    state: &LocalState,
+    client: &HubClient,
+    host: &str,
+    host_name: &HostName,
+    args: &Value,
+    caller: &Value,
+) -> Result<Value, String> {
     let lock = state.registration_lock(&client.name)?;
     let _guard = lock
         .lock()
         .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
-    register_endpoint_locked(state, client, host, args, caller)
+    register_endpoint_locked(state, client, host, host_name, args, caller)
 }
 
 pub(super) fn register_endpoint_locked(
     state: &LocalState,
     client: &HubClient,
     host: &str,
+    host_name: &HostName,
     args: &Value,
     caller: &Value,
 ) -> Result<Value, String> {
-    let mut result = register_locked(state, client, host, args, caller)?;
+    let mut result = register_locked(state, client, host, host_name, args, caller)?;
     // The daemon skips title propagation when the durable title write failed.
     if let Some(warning) = result.get("warning").cloned() {
         result["maintenance_warning"] = warning;
@@ -220,17 +274,36 @@ pub fn register_automatic_human(
     args: &Value,
     caller: &Value,
 ) -> Result<Value, String> {
+    register_automatic_human_with_host_name(
+        state,
+        client,
+        host_id,
+        &HostName::default(),
+        args,
+        caller,
+    )
+}
+
+pub(super) fn register_automatic_human_with_host_name(
+    state: &LocalState,
+    client: &HubClient,
+    host_id: &str,
+    host_name: &HostName,
+    args: &Value,
+    caller: &Value,
+) -> Result<Value, String> {
     let registration = state.registration_lock(&client.name)?;
     let _registration = registration
         .lock()
         .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
-    register_automatic_human_locked(state, client, host_id, args, caller)
+    register_automatic_human_locked(state, client, host_id, host_name, args, caller)
 }
 
 pub(super) fn register_automatic_human_locked(
     state: &LocalState,
     client: &HubClient,
     host_id: &str,
+    host_name: &HostName,
     args: &Value,
     caller: &Value,
 ) -> Result<Value, String> {
@@ -239,14 +312,29 @@ pub(super) fn register_automatic_human_locked(
     {
         return Err("BINDING_REQUIRED: Device enrollment was explicitly disabled".into());
     }
-    register_locked(state, client, host_id, args, caller)
+    register_locked(state, client, host_id, host_name, args, caller)
+}
+
+pub(super) fn attach_human_device(
+    client: &HubClient,
+    host_id: &str,
+    machine_name: &str,
+    node_id: Option<&str>,
+    generation: u64,
+    token: &str,
+) -> Result<Value, String> {
+    let mut params = json!({"channel_id":format!("{host_id}:human"),"host_id":host_id,"host_name":machine_name,"binding_generation":generation,"owner_token":token});
+    if let Some(id) = node_id {
+        params["node_id"] = json!(id);
+    }
+    client.human_request("human_device_attach", &params)
 }
 
 fn register_human_device(
     state: &LocalState,
     client: &HubClient,
     host: &str,
-    caller: &Value,
+    name: &HostName,
 ) -> Result<Value, String> {
     let previous = local_node(state, client, "human", "default")?;
     // The Hub owns Human identity, including retained keys and verified aliases.
@@ -301,24 +389,23 @@ fn register_human_device(
     let token = reuse
         .map(|r| string(r, "owner_token").to_owned())
         .unwrap_or_else(random_uuid_v4);
-    let result = client.human_request("human_device_attach", &json!({"channel_id":channel,"host_id":host,"host_name":local_host_name(),"binding_generation":generation,"owner_token":token}))?;
+    let result = attach_human_device(client, host, &os_host_name(), None, generation, &token)?;
     let record = &result["record"];
     let id = record["listener_id"]
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("STATE_ERROR: Hub returned no Human identity")?;
     let public = record["public_id"].clone();
-    state.db.transaction(|c| {
+    name.with_current(|host_name| state.db.transaction(|c| {
         if client.closed.load(std::sync::atomic::Ordering::SeqCst) { return Err("HUB_UNAVAILABLE: Hub disconnected during enrollment".into()); }
-        c.execute("INSERT INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url,updated_at) VALUES(?,?,?,?,?,?,?,'human','default','','Human',?,?,'ACTIVE',?,?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET public_id=excluded.public_id,principal_id=excluded.principal_id,owner_user=excluded.owner_user,host_id=excluded.host_id,host_name=excluded.host_name,about=excluded.about,scope=excluded.scope,status='ACTIVE',binding_generation=excluded.binding_generation,owner_token=excluded.owner_token,hub_url=excluded.hub_url,updated_at=excluded.updated_at", &[json!(client.name),json!(id),public.clone(),client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(host),json!(local_host_name()),record["about"].clone(),record["scope"].clone(),json!(generation),json!(token),client.config["url"].clone(),json!(now_ms())])?;
+        c.execute("INSERT INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url,updated_at) VALUES(?,?,?,?,?,?,?,'human','default','','Human',?,?,'ACTIVE',?,?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET public_id=excluded.public_id,principal_id=excluded.principal_id,owner_user=excluded.owner_user,host_id=excluded.host_id,host_name=excluded.host_name,about=excluded.about,scope=excluded.scope,status='ACTIVE',binding_generation=excluded.binding_generation,owner_token=excluded.owner_token,hub_url=excluded.hub_url,updated_at=excluded.updated_at", &[json!(client.name),json!(id),public.clone(),client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(host),json!(host_name),record["about"].clone(),record["scope"].clone(),json!(generation),json!(token),client.config["url"].clone(),json!(now_ms())])?;
         c.execute("DELETE FROM pending_hub_detaches WHERE hub=? AND listener_id=?", &[json!(client.name),json!(id)])?;
         Ok(())
-    }).inspect_err(|_| {
+    })).inspect_err(|_| {
         if reuse.is_none() {
             let _ = super::receiver::detach_channel_expected(client, id, &channel, &json!({"binding_generation":generation,"owner_token":token}));
         }
     })?;
-    let _ = caller;
     Ok(
         json!({"ok":true,"status":"listening","hub":client.name,"listener_id":public,"canonical_listener_id":id,"binding_generation":generation,"harness":"human","session_id":"default","title":record["title"],"scope":record["scope"],"about":record["about"]}),
     )
@@ -337,6 +424,7 @@ fn register_locked(
     state: &LocalState,
     client: &HubClient,
     host_id: &str,
+    name: &HostName,
     args: &Value,
     caller: &Value,
 ) -> Result<Value, String> {
@@ -364,7 +452,7 @@ fn register_locked(
         return Err("INVALID_INPUT: Invalid Node session identity".into());
     }
     if harness == "human" {
-        return register_human_device(state, client, host_id, caller);
+        return register_human_device(state, client, host_id, name);
     }
     let requested_title = args
         .get("title")
@@ -434,7 +522,6 @@ fn register_locked(
         .unwrap_or(Value::Null);
     let public = public_listener_id(string(&client.identity, "owner_user"), &id);
     let channel = format!("{host_id}:{harness}");
-    let host_name = local_host_name();
     let default_scope =
         default_registration_scope(configured_auth_mode(&client.config).unwrap_or_default());
     for attempt in 0..3 {
@@ -530,7 +617,8 @@ fn register_locked(
             .as_object()
             .cloned()
             .unwrap_or_default();
-        channels.insert(channel.clone(),json!({"channel_id":channel,"kind":harness,"host_id":host_id,"host_name":host_name,"delivery_mode":"wake_exclusive","priority":100,"state":"ACTIVE","owner_token":owner,"updated_at_ms":hub_now}));
+        let host_name = name.current();
+        channels.insert(channel.clone(),json!({"channel_id":channel,"kind":harness,"host_id":host_id,"host_name":host_name,"listen_mode":listen_mode,"delivery_mode":"wake_exclusive","priority":100,"state":"ACTIVE","owner_token":owner,"updated_at_ms":hub_now}));
         let mut value = json!({"listener_id":id,"public_id":public,"tag":tag,"principal_id":client.identity["principal_id"],"owner_user":client.identity["owner_user"],"host_id":host_id,"host_name":host_name,"harness":harness,"session_id":session,"cwd":string(caller,"cwd"),"repo":caller["repo"],"branch":caller["branch"],"title":title,"about":about,"scope":scope,"state":"ACTIVE","binding_generation":generation,"owner_token":node_owner,"channels":channels});
         if explicit_scope.is_some() {
             value["scope_explicit"] = json!(true);
@@ -569,7 +657,7 @@ fn register_locked(
             // The cached record still matches the retained owner and generation.
             let _ = client.directory();
         }
-        let committed = state.db.transaction(|connection| {
+        let committed = name.with_current(|host_name| state.db.transaction(|connection| {
             // Close precedes profile fencing under this same database mutex.
             if client.closed.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("HUB_UNAVAILABLE: Hub disconnected during registration".into());
@@ -624,7 +712,7 @@ fn register_locked(
                 connection.execute("INSERT OR IGNORE INTO wake_retries(hub,listener_id,retry_at_ms) VALUES(?,?,?)", &[json!(hub),json!(id),json!(now_ms())])?;
             }
             Ok(RegistrationCommit::Committed { concurrent_title })
-        }).inspect_err(|_| {
+        })).inspect_err(|_| {
             if same_binding.is_none() {
                 let _ = super::receiver::detach_channel_expected(client, &id, &channel, &json!({"binding_generation":generation,"owner_token":owner}));
             }

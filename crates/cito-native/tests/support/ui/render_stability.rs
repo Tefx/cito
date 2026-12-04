@@ -9,7 +9,7 @@ fn v45_directory_rebuilds_menu_only_for_visible_counters_or_scope_changes() {
     state_frame["hubs"][0]["auth_mode"] = json!("none");
     state_frame["hubs"][0]["supports_workspace_scope"] = json!(false);
     state_frame["listeners"][0]["user"] = json!("alice");
-    f.send(p, state_frame);
+    send_ui_fixture(&f, p, state_frame);
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "open_directory");
     let mut remote = peer("stable");
@@ -106,7 +106,7 @@ fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["settings"]["settings_hub"] = json!("personal");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     control(&f, p, "open_directory");
@@ -119,7 +119,7 @@ fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
         frame["settings"]["settings_hub"] = json!(hub);
         frame["settings"]["channels"][0]["id"] = json!(format!("channel-{hub}"));
         frame["settings"]["channel_inventory_error"] = json!(detail);
-        f.send(p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
         let current = inspect(&f, p);
         assert_eq!(current["rebuilds"], before["rebuilds"]);
         assert_eq!(
@@ -154,25 +154,28 @@ fn state_replaces_collections_and_updates_scalars() {
     before["available"] =
         json!([{"harness":"fixture","session_id":"s2","title":"Available","cwd":"/tmp"}]);
     before["discovery"] = json!([{"harness":"fixture","status":"ready"}]);
-    before["my_remote_listeners"] = json!([peer("remote")]);
+    let mut remote = peer("remote");
+    remote["is_self_principal"] = json!(true);
+    before["remote_fleet_fixture"] = json!([remote]);
     before["activity"] = json!([{"hub":"personal","signal_id":"message","listener_id":"c_target",
         "from_user":"bob","from_host_name":"laptop","from_title":"Review","target_harness":"human",
         "target_title":"You","target_scoped_id":"personal:target","message":"Hello", "created_at":"2030-01-01T00:00:00Z",
         "unread":true,"for_me":true}]);
     before["settings"] = settings();
-    f.send(p, before.clone());
+    send_ui_fixture(&f, p, before.clone());
     let initial = render_state(&f, p);
     assert_eq!(initial["listeners"], 1);
-    for key in ["activity", "available", "discovery", "my_remote_listeners"] {
+    for key in ["activity", "available", "discovery"] {
         assert_eq!(initial["collection_counts"][key], 1, "{key}");
     }
+    assert_eq!(initial["collection_counts"]["fleet"], 2);
 
     let mut update = before;
     for key in [
         "activity",
         "available",
         "discovery",
-        "my_remote_listeners",
+        "remote_fleet_fixture",
         "listeners",
     ] {
         update[key] = json!([]);
@@ -183,7 +186,7 @@ fn state_replaces_collections_and_updates_scalars() {
     update["settings"]["channels"] = json!([]);
     update["settings"]["launch_at_login"] = json!(true);
     update["unread_count"] = json!(2);
-    f.send(p, update);
+    send_ui_fixture(&f, p, update);
     let projection = render_state(&f, p);
     assert_eq!(projection["listeners"], 0);
     assert_eq!(projection["unread_count"], 2);
@@ -193,7 +196,7 @@ fn state_replaces_collections_and_updates_scalars() {
         "available",
         "discovery",
         "hubs",
-        "my_remote_listeners",
+        "fleet",
         "settings.apps",
         "settings.channels",
         "settings.hubs",
@@ -211,32 +214,31 @@ fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_settings");
     control(&f, p, "open_directory");
     let before = super::lazy_rendering::render_state(&f, p);
+    let before_menu = inspect(&f, p)["rebuilds"].as_u64().unwrap();
     let queries = || f.frames_for(p, "query_directory").collect::<Vec<_>>();
     let initial = queries().len();
-    frame["my_remote_listeners"] = json!([peer("remote")]);
-    f.send(p, frame.clone());
+    let mut remote = peer("remote");
+    remote["is_self_principal"] = json!(true);
+    frame["remote_fleet_fixture"] = json!([remote]);
+    send_ui_fixture(&f, p, frame.clone());
     let after_remote = super::lazy_rendering::render_state(&f, p);
-    let remote_queries = queries();
-    assert_eq!(remote_queries.len(), initial + 1);
+    assert_eq!(queries().len(), initial);
     assert_eq!(
         after_remote["settings_rebuilds"],
         before["settings_rebuilds"]
     );
+    assert!(inspect(&f, p)["rebuilds"].as_u64().unwrap() > before_menu);
 
     frame["directory_online_count"] = json!(3);
-    f.send(p, frame.clone());
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let after_count = super::lazy_rendering::render_state(&f, p);
     let count_queries = queries();
-    assert_eq!(count_queries.len(), initial + 2);
-    assert_ne!(
-        count_queries.last().unwrap()["request_id"],
-        remote_queries.last().unwrap()["request_id"]
-    );
+    assert_eq!(count_queries.len(), initial + 1);
     assert_eq!(
         after_count["settings_rebuilds"],
         before["settings_rebuilds"]
@@ -244,10 +246,10 @@ fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
 
     control(&f, p, "close_directory");
     frame["directory_online_count"] = json!(1);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let after_close = super::lazy_rendering::render_state(&f, p);
     assert_eq!(after_close["directory_open"], false);
-    assert_eq!(queries().len(), initial + 2);
+    assert_eq!(queries().len(), initial + 1);
 }
 
 #[test]
@@ -257,7 +259,7 @@ fn v45_settings_feedback_expiry_fits_without_a_background_rebuild() {
     let mut frame = state();
     let cfg = settings();
     frame["settings"] = cfg.clone();
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
     f.send(p, json!({"op":"test_clipboard","text":"{\"name\":\"shared\",\"url\":\"https://hub.example.com\"}"}));
@@ -450,7 +452,7 @@ fn settings_errors_cap_previews_without_truncating_the_full_form() {
 fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     let mut remote = peer("stable");
     send_fixture(
@@ -538,7 +540,7 @@ fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
 fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
     let item = json!({"hub":"personal","signal_id":"stable","listener_id":"agent","from_user":"bob","from_host_name":"laptop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true});
     let mut frame = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture","warnings":[]});
@@ -580,7 +582,7 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
         p,
         json!({"op":"directory","peers":[peer("replacement")]}),
     );
-    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    control(&f, p, "copy_dir:personal:replacement");
     control(&f, p, "dir_mode:activity");
     send_fixture(&f, p, frame);
     let copied = inspect(&f, p);
@@ -618,7 +620,7 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
 fn invalid_rename_shows_banner_without_replacing_the_focused_editor() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "rename:personal:repo-abcdefghijkl");
     f.send(p, json!({"op":"test_settings_input","id":"rename_field:personal:repo-abcdefghijkl","value":"   "}));
@@ -662,7 +664,7 @@ fn app_receipt_updates_only_its_tab_while_a_channel_editor_is_composing() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
-    f.send(p, state_with_settings(cfg.clone()));
+    send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
     control(&f, p, "open_settings");
     let app = cfg["apps"][0]["id"].as_str().unwrap();
     let apply = format!("setup_app:{app}");
@@ -750,7 +752,7 @@ fn channel_save_expiry_preserves_the_active_marked_text_editor() {
     cfg["channels"][0]["fields"][1]["configured"] = json!(true);
     cfg["channels"][0]["fields"][1]["value"] = json!("42");
     let frame = state_with_settings(cfg.clone());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     control(&f, p, "edit_user_channel:channel");
@@ -802,26 +804,26 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     let mut frame = state();
     frame["hubs"] = json!([hubs()[0].clone()]);
     frame["listeners"] = json!([]);
-    frame["my_remote_listeners"] = json!([peer("other-host")]);
     frame["available"] = json!([{"harness":"fixture","session_id":"s1","title":"Available","cwd":"/tmp","endpoint_pid":123,"updated_at_ms":1}]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let before = inspect(&f, p);
     let height = before.menu("empty")["height"].clone();
     frame["available"][0]["updated_at_ms"] = json!(2);
-    frame["my_remote_listeners"][0]["last_seen_at"] = json!("2030-01-01T00:00:30Z");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["rebuilds"], before["rebuilds"]);
     frame["available"] = json!([]);
     frame["hubs"][0]["status"] = json!("connecting");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let reconnect = inspect(&f, p);
     assert_eq!(reconnect.menu("empty")["height"], height);
-    assert_eq!(reconnect.menu("drawer:personal")["hidden"], true);
+    assert!(reconnect.menu("open_hub_settings:personal").is_null());
     f.send(p, json!({"op":"test_menu_open"}));
     frame["hubs"][0]["status"] = json!("connected");
     frame["listeners"] = json!([listener()]);
-    f.send(p, frame.clone());
-    control(&f, p, "toggle_my_remote");
+    let mut remote = peer("other-host");
+    remote["is_self_principal"] = json!(true);
+    frame["remote_fleet_fixture"] = json!([remote]);
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "rename:personal:repo-abcdefghijkl");
     f.send(
@@ -835,7 +837,8 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     let editing = inspect(&f, p);
     assert_eq!(editing["field_editors"][0]["marked"], true);
     frame["unread_count"] = json!(1);
-    f.send(p, frame);
+    frame["remote_fleet_fixture"][0]["last_seen_at"] = json!("2030-01-01T00:00:30Z");
+    send_ui_fixture(&f, p, frame);
     let refreshed = inspect(&f, p);
     assert_eq!(refreshed["rebuilds"], editing["rebuilds"]);
     for key in [
@@ -856,9 +859,13 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
         refreshed["rename_field_identity"],
         editing["rename_field_identity"]
     );
-    assert!(refreshed.menu("remote:personal:other-host").is_object());
-    control(&f, p, "toggle_my_remote");
-    assert!(inspect(&f, p).menu("remote:personal:other-host").is_null());
+    assert!(refreshed
+        .menu("session:remote:personal:other-host")
+        .is_object());
+    control(&f, p, "toggle_fleet_host:remote");
+    assert!(inspect(&f, p)
+        .menu("session:remote:personal:other-host")
+        .is_null());
     f.send(p, json!({"op":"test_end_editing"}));
     f.send(p, json!({"op":"test_menu_key","key":"escape"}));
     assert!(inspect(&f, p)

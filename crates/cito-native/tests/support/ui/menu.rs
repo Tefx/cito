@@ -53,7 +53,7 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                     frame["harnesses"][0]["pid_bound"] = json!(timed);
                     frame["harnesses"][0]["idle_timeout_ms"] =
                         if timed { json!(3_600_000) } else { Value::Null };
-                    f.send(p, frame);
+                    send_ui_fixture(&f, p, frame);
                     let resting = inspect_as(&f, p, Some(appearance));
                     assert_eq!(resting.menu(&format!("session:{id}"))["height"], 46);
                     for action in ["rename", "pin", "scope", "stop"] {
@@ -132,7 +132,7 @@ fn compact_session_shows_passive_indicators_and_full_detail_tooltip() {
     frame["listeners"][0]["title"] = json!("Fix");
     frame["listeners"][0]["branch"] = json!("main");
     frame["listeners"][0]["display_about"] = json!("Schema work");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let s = inspect(&f, p);
     let title = s.menu(&format!("session_title:{id}"));
     let badge = s.menu(&format!("session_badge:{id}"));
@@ -175,7 +175,7 @@ fn compact_session_shows_passive_indicators_and_full_detail_tooltip() {
 
     frame["hubs"][0]["auth_mode"] = json!("token");
     frame["listeners"][0]["branch"] = json!("HEAD");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, &format!("more:{id}"));
     let token = inspect(&f, p);
     assert!(token.menu(&format!("session_workspace:{id}")).is_null());
@@ -291,18 +291,18 @@ fn menu_banner_follows_visible_drawer_copy_not_the_selected_hub() {
             .any(|n| n["text"] == format!("work · {expected}")));
         assert!(s.menu("menu_error_row").is_null());
     }
-    control(&f, p, "hub:work");
-    control(&f, p, "hub:work");
+    control(&f, p, "dismiss_hub_attention:work");
     send_companion(
         &f,
         p,
         json!({"op":"error","source_op":"set_auto_listen","error":"bearer token required"}),
     );
     let closed = inspect(&f, p);
-    assert_eq!(closed.menu("drawer:work")["hidden"], true);
+    assert!(closed.menu("drawer:work").is_null());
     assert!(nodes(&closed.menu("menu_error_row")["children"])
         .iter()
         .any(|n| n["text"] == guidance));
+    control(&f, p, "hub:work");
     control(&f, p, "hub:work");
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
 }
@@ -323,7 +323,7 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
 
     frame["hubs"][0]["error"] = json!(error);
     send_companion(&f, p, frame.clone());
-    f.send(p, receipt.clone());
+    send_ui_fixture(&f, p, receipt.clone());
     let drawer_has_error = |view: &Value, hub: &str| {
         view.menu(&format!("drawer:{hub}"))["hidden"] == false
             && view.menu(&format!("hub_error:{hub}"))["text"] == format!("{hub} · {error}")
@@ -346,11 +346,39 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     assert!(drawer_has_error(&own, "work"));
     assert!(own.menu("menu_error_row").is_null());
 
-    control(&f, p, "hub:work");
+    control(&f, p, "dismiss_hub_attention:work");
     let closed = inspect(&f, p);
-    assert_eq!(closed.menu("drawer:work")["hidden"], true);
+    assert!(closed.menu("drawer:work").is_null());
     assert!(drawer_has_error(&closed, "personal"));
     assert!(banner_has_error(&closed));
+    control(&f, p, "login:work");
+    inspect(&f, p);
+    assert_eq!(
+        f.frames_for(p, "hub_action").count(),
+        1,
+        "hidden drawer action must not dispatch"
+    );
+
+    let mut recovered = state();
+    recovered["hubs"][0]["error"] = json!(error);
+    recovered["hubs"][1]["auth_mode"] = json!("oidc");
+    send_companion(&f, p, recovered.clone());
+    assert!(inspect(&f, p).menu("drawer:work").is_null());
+    recovered["hubs"][1]["status"] = json!("auth_required");
+    recovered["hubs"][1]["error"] = json!(error);
+    recovered["hubs"][1]["can_login"] = json!(true);
+    send_companion(&f, p, recovered);
+    assert!(
+        drawer_has_error(&inspect(&f, p), "work"),
+        "recovery must re-arm Work's attention drawer"
+    );
+    control(&f, p, "login:work");
+    inspect(&f, p);
+    assert_eq!(
+        f.frames_for(p, "hub_action").count(),
+        2,
+        "visible drawer action must dispatch"
+    );
 }
 
 #[test]
@@ -410,7 +438,7 @@ fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
 fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_change() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));
-    let (_, issuer) = spawn_oidc_role_denied_provider(&remote, false);
+    let issuer = renewable_oidc_issuer(&remote);
     let hub_port = port();
     let start_hub = |auth: &[&str]| {
         let port = hub_port.to_string();
@@ -491,9 +519,28 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
         scoped_id.unwrap()
     };
     let id = project("connected", true);
+    cycle.control("open_settings");
+    cycle.control("settings_tab:channels");
+    cycle.until(|s| s.settings("inbox_control_title")["text"] == "Inbox · @alice");
+    cycle.open_panel("directory", None);
+    let message = format!("msg_dir:{id}");
+    cycle.until(|s| s.directory(&message)["hidden"] == false);
+    cycle.control(&message);
+    cycle.send_command(json!({"op":"test_composer_input","value":"Keep this message"}));
     cycle.until(|s| s.menu(&format!("more:{id}")).is_object());
     cycle.control(&format!("more:{id}"));
     cycle.until(|s| s.menu(&format!("scope:{id}"))["enabled"] == true);
+    f.action_ok(json!({"op":"hub_action","action":"login","hub":"work"}));
+    let renewed = cycle.until(|s| {
+        s.settings("inbox_control_title")["text"] == "Inbox · @renamed"
+            && s.directory("composer_send")["enabled"] == true
+    });
+    assert_eq!(renewed.menu(&format!("scope:{id}"))["enabled"], true);
+    assert_eq!(
+        renewed.directory("composer_input")["text"],
+        "Keep this message"
+    );
+    assert_eq!(renewed.directory("composer_send")["enabled"], true);
     remote.stop(hub);
     assert_eq!(project("disconnected", true), id);
     cycle.until(|s| {
@@ -508,7 +555,7 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     assert!(denied.menu(&format!("session:{id}")).is_object());
     assert!(denied.menu(&format!("scope:{id}")).is_null());
 
-    // A second issuer verifies the same username as a different principal.
+    // A second issuer verifies a different principal.
     // A profile authority change fences the prior session, not just its button.
     let (_, other_issuer) = spawn_oidc_role_denied_provider(&remote, false);
     remote.stop(rejecting);
@@ -595,7 +642,7 @@ fn menu_orders_unknown_harness_after_all_lower_explicit_orders() {
     frame["harnesses"].as_array_mut().unwrap().push(late);
     frame["available"] = json!(["custom", "workbench", "fixture"]
         .map(|harness| json!({"harness":harness,"session_id":harness,"title":"Project Notes","cwd":"/tmp"})));
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "toggle_available");
     let snapshot = inspect(&f, p);
     let views = nodes(&snapshot["items"]);
@@ -762,10 +809,14 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
         s.directory(&format!("dir_title:{id}"))["text"],
         "@alice (You)"
     );
-    assert_eq!(
-        s.directory(&format!("dir_meta:{id}"))["text"],
-        "Inbox · mac-studio"
-    );
+    let host = s.directory(&format!("dir_meta:{id}"))["text"]
+        .as_str()
+        .unwrap()
+        .strip_prefix(" · Human · ")
+        .unwrap()
+        .to_owned();
+    assert!(!host.is_empty());
+    assert_eq!(s.directory(&format!("dir_user:{id}"))["text"], "@alice");
     f.action_ok(json!({"op":"human_inbox_update","hub":"local","about":"Release approvals"}));
     let revision = f.snapshot()["hubs"][0]["human_control_revision"].clone();
     wait(|| {
@@ -808,6 +859,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
     let mut human = listener();
     human["harness"] = json!("human");
     human["session_id"] = json!("default");
+    human["listener_id"] = json!("h_alice");
     human["title"] = json!(" ");
     human["about"] = json!("Human receiver");
     human["scoped_id"] = json!("personal:human");
@@ -815,7 +867,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
     human["display_address"] = json!("@bob");
     let mut frame = state_with_settings(settings());
     frame["listeners"] = json!([]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let idle = inspect(&f, p);
     assert_eq!(idle["button_title"], "");
     assert!(idle.menu("header_subtitle").is_null());
@@ -830,7 +882,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
         frame["hubs"][0]["human_availability"] = json!("ACTIVE");
         frame["hubs"][0]["human_state_status"] = json!("current");
         frame["hubs"][0]["human_control_revision"] = json!(1);
-        f.send(p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
         let s = inspect(&f, p);
         assert_eq!(s["count"], 0);
         assert_eq!(s["button_title"], "");
@@ -847,14 +899,14 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
         assert_eq!(title["hidden"], false);
     }
     frame["unread_count"] = json!(3);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["button_title"], " 3");
     let mut second = listener();
     second["hub"] = json!("work");
     second["scoped_id"] = json!("work:copy");
     second["display_address"] = json!("work:alice/fixture#abcd");
     frame["listeners"] = json!([human, listener(), second]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let s = inspect(&f, p);
     assert_eq!(s["count"], 1);
     assert_eq!(s["button_title"], " 3");
@@ -870,7 +922,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
         );
     }
     frame["unread_count"] = json!(0);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["button_title"], "");
     assert_eq!(
         inspect(&f, p).menu("activity_unread_badge")["text"],
@@ -878,7 +930,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
     );
     frame["unread_count"] = json!(3);
     frame["available"] = json!([{"harness":"fixture","session_id":"pending","title":"Pending bridge","cwd":"/tmp","needs_reload":true}]);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_directory");
     assert_eq!(
         inspect(&f, p)["directory_mode"],
@@ -1148,7 +1200,7 @@ fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
     }
     frame["listeners"] = json!([]);
     frame["settings"] = cfg;
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     for name in names {
         control(&f, p, &format!("hub:{name}"));
         let snapshot = inspect(&f, p);
@@ -1181,7 +1233,7 @@ fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
     }
     control(&f, p, "close_settings");
     let frame = state_with_settings(settings());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     control(&f, p, "pair_channel:channel");
@@ -1208,7 +1260,7 @@ fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_renam
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     f.send(p, json!({"op":"test_menu_open"}));
     let two = inspect(&f, p).menu("header_hub_strip");
     assert_eq!(two["document_width"], two["content_width"]);
@@ -1225,7 +1277,7 @@ fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_renam
         .iter()
         .map(|hub| format!("hub:{}", hub["name"].as_str().unwrap()))
         .collect();
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let initial = inspect(&f, p);
     let track = initial.menu("header_hub_strip");
     assert_eq!(track["selected_id"], ids[0]);
@@ -1301,7 +1353,7 @@ fn two_hub_pills_share_unused_width_in_either_order() {
         for (index, name) in names.iter().enumerate() {
             frame["hubs"][index]["name"] = json!(name);
         }
-        f.send(p, frame);
+        send_ui_fixture(&f, p, frame);
         let s = inspect(&f, p);
         let strip = s.menu("header_hub_strip");
         assert_eq!(strip["content_x"], 0);
@@ -1330,7 +1382,7 @@ fn narrow_header_fits_both_hub_pills_without_squeezing_the_short_name() {
             frame["hubs"][index]["name"] = json!(name);
             frame["hubs"][index]["human_paused"] = json!(true);
         }
-        f.send(p, frame);
+        send_ui_fixture(&f, p, frame);
         let s = inspect(&f, p);
         let strip = s.menu("header_hub_strip");
         let short = s.menu("hub:work");
@@ -1350,7 +1402,7 @@ fn narrow_header_fits_both_hub_pills_without_squeezing_the_short_name() {
 }
 
 #[test]
-fn attention_drawers_identify_the_hub_only_in_multi_hub_menus() {
+fn attention_drawers_identify_the_hub_even_with_only_one_hub() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     for (mode, status, detail) in [
@@ -1365,15 +1417,8 @@ fn attention_drawers_identify_the_hub_only_in_multi_hub_menus() {
             if !multiple {
                 frame["hubs"].as_array_mut().unwrap().truncate(1);
             }
-            f.send(p, frame);
-            if multiple && status == "auth_required" {
-                control(&f, p, "hub:personal");
-            }
-            let expected = if multiple {
-                format!("personal · {detail}")
-            } else {
-                detail.into()
-            };
+            send_ui_fixture(&f, p, frame);
+            let expected = format!("personal · {detail}");
             for appearance in ["light", "dark"] {
                 let snapshot = inspect_as(&f, p, Some(appearance));
                 let drawer = snapshot.menu("drawer:personal");
@@ -1381,7 +1426,7 @@ fn attention_drawers_identify_the_hub_only_in_multi_hub_menus() {
                 assert!(nodes(&drawer["children"])
                     .iter()
                     .any(|node| node["text"] == expected));
-                if status == "auth_required" {
+                if status == "auth_required" && !snapshot.menu("header_subtitle").is_null() {
                     assert_eq!(snapshot.menu("header_subtitle")["text"], detail);
                 }
             }
@@ -1390,20 +1435,145 @@ fn attention_drawers_identify_the_hub_only_in_multi_hub_menus() {
 }
 
 #[test]
+fn fleet_host_labels_reserve_all_and_literal_suffixes() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    let hosts = [
+        ("all", "aLl", "aLl (1)"),
+        ("first", "laptop", "laptop (2)"),
+        ("second", "laptop", "laptop (3)"),
+        ("literal", "laptop (1)", "laptop (1)"),
+    ];
+    let fleet: Vec<_> = hosts
+        .iter()
+        .map(|(id, name, _)| {
+            let mut row = peer(id);
+            row["host_id"] = json!(id);
+            row["host_name"] = json!(name);
+            fixture_fleet_route(&row, false)
+        })
+        .collect();
+    frame["fleet"] = json!(fleet);
+    send_ui_fixture(&f, p, frame);
+    let initial = inspect(&f, p);
+    assert_eq!(initial.menu("fleet_all_hosts")["text"], "All");
+    for (id, _, label) in hosts {
+        let pill = format!("fleet_host:{id}");
+        let heading = format!("toggle_fleet_host:{id}");
+        assert_eq!(initial.menu(&pill)["text"], label);
+        assert_eq!(initial.menu(&heading)["text"], format!("{label} · 1"));
+        control(&f, p, &pill);
+        let filtered = inspect(&f, p);
+        assert_eq!(filtered.menu("fleet_host_strip")["selected_id"], pill);
+        assert_eq!(filtered.menu(&heading)["text"], format!("{label} · 1"));
+    }
+}
+
+#[test]
+fn fleet_host_filter_hit_edges_and_freeze_recency_while_tracking() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    let local = |id: &str, mode: &str, rank: Option<u32>| {
+        let mut row = listener();
+        row["listener_id"] = json!(format!("c_{id}"));
+        row["session_id"] = json!(id);
+        row["scoped_id"] = json!(format!("personal:{id}"));
+        row["title"] = json!(id);
+        row["listen_mode"] = json!(mode);
+        row["mru_rank"] = json!(rank);
+        row
+    };
+    let local_rows = [
+        local("pin-a", "manual", Some(2)),
+        local("pin-b", "manual", None),
+        local("auto", "auto", Some(1)),
+    ];
+    frame["listeners"] = json!(local_rows);
+    let mut fleet: Vec<_> = local_rows
+        .iter()
+        .map(|row| fixture_fleet_route(row, true))
+        .collect();
+    for (id, name) in [("z", "Zeta"), ("a", "Alpha")] {
+        let mut row = peer(id);
+        row["host_id"] = json!(id);
+        row["host_name"] = json!(name);
+        fleet.push(fixture_fleet_route(&row, false));
+    }
+    frame["fleet"] = json!(fleet);
+    f.send(p, frame.clone());
+    f.send(p, json!({"op":"test_menu_open"}));
+    let start = inspect(&f, p);
+    let order = |snapshot: &Value, prefix: &str| {
+        nodes(&snapshot["items"])
+            .iter()
+            .filter_map(|row| row["id"].as_str()?.strip_prefix(prefix).map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&start, "toggle_fleet_host:"), ["this-mac", "a", "z"]);
+    assert_eq!(start.menu("fleet_host:this-mac")["text"], "This Mac");
+    assert_segment_press(&f, p, "hub:work", "center", false);
+    assert_segment_press(&f, p, "fleet_host:a", "left", true);
+    let filtered = inspect(&f, p);
+    assert_eq!(
+        filtered.menu("fleet_host_strip")["selected_id"],
+        "fleet_host:a"
+    );
+    assert_eq!(order(&filtered, "toggle_fleet_host:"), ["a"]);
+    assert_segment_press(&f, p, "fleet_host:this-mac", "right", true);
+    let filtered = inspect(&f, p);
+    assert_eq!(order(&filtered, "toggle_fleet_host:"), ["this-mac"]);
+    assert_eq!(
+        order(&filtered, "session_title:personal:"),
+        ["pin-a", "pin-b", "auto"]
+    );
+    frame["fleet"][0]["mru_rank"] = json!(3);
+    frame["fleet"][1]["mru_rank"] = json!(2);
+    frame["fleet"][1]["last_referenced_at_ms"] = json!(42);
+    f.send(p, frame.clone());
+    let held = inspect(&f, p);
+    assert_eq!(held["rebuilds"], filtered["rebuilds"]);
+    assert_eq!(
+        order(&held, "session_title:personal:"),
+        ["pin-a", "pin-b", "auto"]
+    );
+    frame["fleet"][1]["title"] = json!("New title");
+    f.send(p, frame);
+    let live = inspect(&f, p);
+    assert_eq!(
+        live.menu("session_title:personal:pin-b")["text"],
+        "New title"
+    );
+    assert_eq!(
+        order(&live, "session_title:personal:"),
+        ["pin-a", "pin-b", "auto"]
+    );
+    f.send(p, json!({"op":"test_menu_close"}));
+    f.send(p, json!({"op":"test_menu_open"}));
+    assert_eq!(
+        order(&inspect(&f, p), "session_title:personal:"),
+        ["pin-b", "pin-a", "auto"]
+    );
+}
+
+#[test]
 fn hub_drawer_wraps_status_when_packed_actions_need_the_width() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "hub:personal");
     let short = inspect(&f, p);
-    assert_eq!(short.menu("drawer:personal")["height"], 32);
+    assert_eq!(short.menu("account_drawer:personal")["height"], 32);
     assert_eq!(short.menu("login:personal")["text"], "Switch Account");
-    frame["hubs"][0]["user"] = json!("alexmorgan");
-    f.send(p, frame);
+    let detail =
+        "This Hub cannot reach its identity provider. Try again once the network is available.";
+    frame["hubs"][0]["error"] = json!(detail);
+    send_ui_fixture(&f, p, frame);
     let snapshot = inspect(&f, p);
     let status = snapshot.menu("hub_error:personal");
-    assert_eq!(status["text"], "Connected as alexmorgan");
+    assert_eq!(status["text"], format!("personal · {detail}"));
     assert_eq!(status["wraps"], true);
     assert!(snapshot.menu("drawer:personal")["height"].as_f64().unwrap() > 32.0);
 }
@@ -1426,7 +1596,7 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
         "cwd":"/tmp","endpoint_pid":4242,"listening_hubs":[other_hub]
     })))
     .collect::<Vec<_>>());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "toggle_available");
 
     let inspect_scroll = |harness: &str, other_harness: &str, offset: i32| {
@@ -1447,7 +1617,7 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
         assert_eq!(snapshot.menu("available_scroll")["content_y"], offset);
         assert_eq!(
             snapshot.menu("toggle_available")["text"],
-            "AVAILABLE SESSIONS · 8"
+            "AVAILABLE ON THIS MAC · 8"
         );
         let hub = if harness == "fixture" {
             "personal"
@@ -1485,17 +1655,17 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["available"]=json!((0..5).map(|i|json!({"harness":"fixture","session_id":format!("candidate-{i}"),"title":format!("Candidate {i}"),"cwd":if i == 1 { "~/Documents/A-very-long-ancestor/Projects/service" } else if i == 2 { "~/Documents/Projects/VeryLongParentDirectory/project-directory-with-long-name" } else if i == 3 { "/srv/Documents/A-very-long-ancestor/Projects/service" } else if i == 4 { "/srv/Documents/Projects/VeryLongParentDirectory/project-directory-with-long-name" } else { "/tmp/work" },"branch":"main","endpoint_pid":4242,"listening_hubs":["personal"]})).collect::<Vec<_>>());
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         inspect(&f, p).menu("toggle_available")["text"],
-        "AVAILABLE SESSIONS · 0"
+        "AVAILABLE ON THIS MAC · 0"
     );
     control(&f, p, "target_hub:work");
     let collapsed = inspect(&f, p);
     assert_eq!(collapsed.menu("available_header")["height"], 26);
     assert_eq!(
         collapsed.menu("toggle_available")["text"],
-        "AVAILABLE SESSIONS · 5"
+        "AVAILABLE ON THIS MAC · 5"
     );
     assert_eq!(
         collapsed.menu("toggle_available")["symbol"],
@@ -1604,12 +1774,12 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     );
     let before = inspect(&f, p)["rebuilds"].as_u64().unwrap();
     // An unrelated error must not settle Listen or force an unchanged state to redraw.
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let after = inspect(&f, p)["rebuilds"].as_u64().unwrap();
     assert_eq!(after, before);
     // The next identical state is also idle.
     let before = json!(after);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["rebuilds"], before);
     assert!(inspect(&f, p)
         .menu("switch_hub:personal:repo-abcdefghijkl")
@@ -1630,7 +1800,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     frame["available"] = json!([
         {"harness":"fixture","session_id":"reload","title":"Reload","cwd":"/tmp","endpoint_pid":4242,"needs_reload":true}
     ]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
         let toggle = s.menu("toggle_available");
@@ -1670,7 +1840,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     frame["available"] = json!([
         {"harness":"fixture","session_id":"recent","title":"History","cwd":"/tmp"}
     ]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let s = inspect(&f, p);
     assert!(s.menu("auto_listen_reload_status").is_null());
     assert_eq!(s.menu("toggle_group:fixture")["symbol"], "chevron.down");
@@ -1684,17 +1854,17 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         .frames_for(p, "listen_session")
         .any(|frame| frame["session_id"] == "recent"));
     frame["unread_count"] = json!(1);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert!(!inspect(&f, p).menu("candidate:fixture:recent").is_null());
     frame["available"] = json!([]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert!(inspect(&f, p).menu("available_empty_target").is_null());
     // The sole enabled Hub can differ from the configured default. Listen must
     // still carry the selected network rather than relying on daemon fallback.
     frame["hubs"] = json!([hubs()[1].clone()]);
     frame["available"] = original_available;
     frame["listeners"] = json!([]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     inspect(&f, p);
     control(&f, p, "listen:fixture:candidate-1");
     wait(|| {
@@ -1704,7 +1874,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     });
     // No enabled networks leaves discovery visible, but cannot issue a Listen.
     frame["hubs"] = json!([]);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     inspect(&f, p);
     control(&f, p, "listen:fixture:candidate-2");
     inspect(&f, p);
@@ -1727,7 +1897,7 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
     let caption = |snapshot: &Value| {
         snapshot.menu("auto_listen_reload_status")["children"][0]["text"].clone()
     };
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         caption(&inspect(&f, p)),
         "Run /reload in 9 sessions to finish connecting with Auto-Listen."
@@ -1738,17 +1908,17 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
         "Run /reload in 3 sessions to finish connecting with Auto-Listen."
     );
     frame["hubs"][1]["needs_reload_count"] = json!(0);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert!(inspect(&f, p).menu("auto_listen_reload_status").is_null());
     frame["hubs"][1]["needs_reload_count"] = Value::Null;
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         caption(&inspect(&f, p)),
         "Run /reload in 9 sessions to finish connecting with Auto-Listen."
     );
     for status in ["connecting", "disconnected", "auth_required"] {
         frame["hubs"][1]["status"] = json!(status);
-        f.send(p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
         assert!(inspect(&f, p).menu("auto_listen_reload_status").is_null());
     }
 }
@@ -1766,7 +1936,7 @@ fn available_preview_interleaves_after_scoping_and_routes_empty_channels_to_that
     frame["available"].as_array_mut().unwrap().push(json!({
         "harness":"second","session_id":"second","title":"Test","cwd":"/tmp","endpoint_pid":43
     }));
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "hub:work");
     control(&f, p, "toggle_available");
     let preview = inspect(&f, p);
@@ -1776,7 +1946,7 @@ fn available_preview_interleaves_after_scoping_and_routes_empty_channels_to_that
     assert!(preview.menu("candidate:second:second").is_object());
     assert_eq!(preview.menu("listen:fixture:session-1")["enabled"], true);
     frame["hubs"][1]["status"] = json!("disconnected");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     assert_eq!(
         inspect(&f, p).menu("listen:fixture:session-1")["enabled"],
         false
@@ -1795,7 +1965,7 @@ fn badge_artwork_uses_projected_icon_path() {
     fs::copy(root().join("site/apple-touch-icon.png"), &icon).unwrap();
     let mut frame = state();
     frame["harnesses"][0]["icon_path"] = json!(icon);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let snapshot = inspect(&f, p);
     assert!(!snapshot.menu("plugin_icon:fixture").is_null());
     assert!(snapshot.menu("plugin_symbol:fixture").is_null());
@@ -1814,27 +1984,28 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     other_network["hub"] = json!("work");
     other_network["scoped_id"] = json!("work:work-peer");
     other_network["display_address"] = json!("work:bob/fixture#1234");
-    let mut unscoped = peer("unscoped");
-    unscoped.as_object_mut().unwrap().remove("hub");
-    initial["my_remote_listeners"] = json!([peer("remote"), other_network, unscoped]);
+    other_network["is_self_principal"] = json!(true);
+    let mut remote = peer("remote");
+    remote["is_self_principal"] = json!(true);
+    initial["remote_fleet_fixture"] = json!([remote, other_network]);
     initial["available"] = json!([{"harness":"fixture","session_id":"candidate","title":"alice","cwd":"/tmp","endpoint_pid":4242}]);
     send_companion(&f, p, initial);
-    let collapsed = inspect(&f, p);
+    let grouped = inspect(&f, p);
     assert_eq!(
-        collapsed.menu("toggle_my_remote")["text"],
-        "MY OTHER HOSTS · 2"
+        grouped.menu("toggle_fleet_host:remote")["text"],
+        "laptop · 1"
     );
-    assert_eq!(
-        collapsed.menu("toggle_my_remote")["symbol"],
-        "chevron.right"
-    );
-    assert!(collapsed.menu("remote:personal:unscoped").is_null());
-    control(&f, p, "toggle_my_remote");
+    assert!(!grouped.menu("session:remote:personal:remote").is_null());
+    control(&f, p, "toggle_fleet_host:remote");
+    assert!(inspect(&f, p)
+        .menu("session:remote:personal:remote")
+        .is_null());
+    control(&f, p, "toggle_fleet_host:remote");
     control(&f, p, "toggle_available");
     let s = inspect(&f, p);
     assert_eq!(s["count"], 1);
-    assert!(s.menu("remote:work:work-peer").is_null());
-    assert!(!s.menu("remote:personal:unscoped").is_null());
+    assert!(s.menu("session:remote:work:work-peer").is_null());
+    assert!(!s.menu("session:remote:personal:remote").is_null());
     assert_eq!(s["icon_template"], true);
     assert_eq!(s["icon_width"], 20);
     assert_eq!(s["button_title"], "");
@@ -1873,21 +2044,21 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         .iter()
         .all(|v| v["width"] == 380));
     assert_eq!(s.menu("plugin_icon:fixture")["tint"], json!([]));
-    for id in ["toggle_my_remote", "toggle_group:fixture"] {
+    for id in ["toggle_fleet_host:remote", "toggle_fleet_host:this-mac"] {
         assert_eq!(s.menu(id)["x"], 12);
         assert_eq!(s.menu(id)["width"], 356);
     }
     assert_eq!(s.menu("header")["height"], 40);
     assert_eq!(s.menu("footer")["height"], 36);
-    assert_eq!(s.menu("drawer:personal")["hidden"], true);
+    assert!(s.menu("account_drawer:personal").is_null());
     control(&f, p, "hub:personal");
     assert_eq!(
-        inspect(&f, p).menu("drawer:personal")["hidden"],
+        inspect(&f, p).menu("account_drawer:personal")["hidden"],
         false,
-        "The selected healthy Hub must expose its drawer"
+        "The selected healthy Hub must expose its account drawer"
     );
     control(&f, p, "hub:personal");
-    assert_eq!(inspect(&f, p).menu("drawer:personal")["hidden"], true);
+    assert!(inspect(&f, p).menu("account_drawer:personal").is_null());
     control(&f, p, "copy:personal:repo-abcdefghijkl");
     let copied = inspect(&f, p);
     assert_eq!(copied["clipboard"], "alice/fixture#abcd");
@@ -2114,28 +2285,17 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     remote["hub"] = json!("work");
     remote["scoped_id"] = json!("work:long-remote");
     remote["display_address"] = json!(full);
+    remote["is_self_principal"] = json!(true);
     let mut addresses = state_with_settings(settings());
     addresses["listeners"] = json!([long]);
-    addresses["my_remote_listeners"] = json!([remote.clone()]);
+    addresses["remote_fleet_fixture"] = json!([remote.clone()]);
     send_companion(&f, p, addresses);
     control(&f, p, "target_hub:work");
-    if inspect(&f, p)
-        .menu("copy_remote:work:long-remote")
-        .is_null()
-    {
-        control(&f, p, "toggle_my_remote");
-    }
     render_png(&f, p, "menu", "r2_long_address_menu.png");
-    for id in ["copy:work:long", "copy_remote:work:long-remote"] {
+    for id in ["copy:work:long", "copy:remote:work:long-remote"] {
         let chip = inspect(&f, p).menu(id);
-        let shown = chip["text"].as_str().unwrap();
-        if id == "copy:work:long" {
-            assert_eq!(shown, "#abcd");
-            assert!(chip["width"].as_f64().unwrap() <= 64.0, "{chip}");
-        } else {
-            assert!(shown.contains('…') && shown.starts_with('a') && shown.ends_with("#abcd"));
-            assert!(chip["width"].as_f64().unwrap() <= 220.0);
-        }
+        assert_eq!(chip["text"], "#abcd");
+        assert!(chip["width"].as_f64().unwrap() <= 80.0, "{chip}");
         assert_eq!(chip["tooltip"], full);
         control(&f, p, id);
         assert_eq!(inspect(&f, p)["clipboard"], full);
@@ -2172,37 +2332,39 @@ fn menu_copy_labels_strip_only_context_but_keep_canonical_clipboard_values() {
     other["is_self_principal"] = json!(false);
     let mut no_fingerprint = listener();
     no_fingerprint["scoped_id"] = json!("personal:address-without-fingerprint");
+    no_fingerprint["listener_id"] = json!("c_other_self");
     no_fingerprint["display_address"] = json!("personal:alice/pi");
     let mut remote = peer("remote");
     remote["display_address"] = json!("personal:alice/pi#954c");
+    remote["is_self_principal"] = json!(true);
     let mut qualified_remote = peer("qualified");
-    qualified_remote["display_address"] = json!("work:alice/pi#954c");
+    qualified_remote["display_address"] = json!("personal:alice/pi#abcd");
+    qualified_remote["is_self_principal"] = json!(true);
     frame["listeners"] = json!([listener(), other, no_fingerprint]);
-    frame["my_remote_listeners"] = json!([remote, qualified_remote]);
-    f.send(p, frame);
-    control(&f, p, "toggle_my_remote");
+    frame["remote_fleet_fixture"] = json!([remote, qualified_remote]);
+    send_ui_fixture(&f, p, frame);
     let before = inspect(&f, p);
+    assert!(before.menu("copy:personal:other").is_null());
     for (id, label, canonical) in [
         (
             "copy:personal:repo-abcdefghijkl",
             "#abcd",
             "alice/fixture#abcd",
         ),
-        ("copy:personal:other", "bob/pi#954c", "personal:bob/pi#954c"),
         (
             "copy:personal:address-without-fingerprint",
             "alice/pi",
             "personal:alice/pi",
         ),
         (
-            "copy_remote:personal:remote",
-            "alice/pi#954c",
+            "copy:remote:personal:remote",
+            "#954c",
             "personal:alice/pi#954c",
         ),
         (
-            "copy_remote:personal:qualified",
-            "work:alice/pi#954c",
-            "work:alice/pi#954c",
+            "copy:remote:personal:qualified",
+            "#abcd",
+            "personal:alice/pi#abcd",
         ),
     ] {
         let chip = before.menu(id);
@@ -2216,7 +2378,7 @@ fn menu_copy_labels_strip_only_context_but_keep_canonical_clipboard_values() {
 }
 
 #[test]
-fn listening_viewport_fits_five_resting_rows_and_reveals_the_expanded_row() {
+fn listening_viewport_accounts_for_host_header_and_reveals_the_expanded_row() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -2224,59 +2386,55 @@ fn listening_viewport_fits_five_resting_rows_and_reveals_the_expanded_row() {
         .map(|i| {
             let mut row = listener();
             row["session_id"] = json!(format!("session-{i}"));
+            row["listener_id"] = json!(format!("c_session-{i}"));
             row["scoped_id"] = json!(format!("personal:session-{i}"));
             row
         })
         .collect();
-    frame["listeners"] = json!(rows[..5]);
-    frame["my_remote_listeners"] = json!([peer("remote")]);
-    f.send(p, frame.clone());
+    frame["listeners"] = json!(rows[..4]);
+    send_ui_fixture(&f, p, frame.clone());
     let inline = inspect(&f, p);
-    assert_eq!(listening_header(&inline), "LISTENING SESSIONS · 5");
+    assert_eq!(listening_header(&inline), "LISTENING SESSIONS · 4");
     assert!(inline.menu("active_scroll").is_null());
-    let more_last = "more:personal:session-4";
+    let more_last = "more:personal:session-3";
     f.send(p, json!({"op":"test_menu_open"}));
     control(&f, p, more_last);
     let expanded_inline = inspect(&f, p);
     let scroll = expanded_inline.menu("active_scroll");
     assert_eq!(scroll["height"], 230);
-    assert_eq!(scroll["document_height"], 258);
+    assert_eq!(scroll["document_height"], 236);
     assert!(scroll["fully_visible_rows"]
         .as_array()
         .unwrap()
-        .contains(&json!("session:personal:session-4")));
+        .contains(&json!("session:personal:session-3")));
     control(&f, p, more_last);
     assert!(inspect(&f, p).menu("active_scroll").is_null());
-    for lower in ["toggle_my_remote", "toggle_available"] {
-        control(&f, p, lower);
-        assert_eq!(inspect(&f, p).menu("active_scroll")["height"], 138);
-        let mut three = frame.clone();
-        three["listeners"] = json!(rows[..3]);
-        f.send(p, three);
-        assert!(inspect(&f, p).menu("active_scroll").is_null());
-        control(&f, p, "more:personal:session-2");
-        let scroll = inspect(&f, p).menu("active_scroll");
-        assert_eq!(scroll["height"], 138);
-        assert_eq!(scroll["document_height"], 166);
-        control(&f, p, "more:personal:session-2");
-        f.send(p, frame.clone());
-        control(&f, p, lower);
-        assert!(inspect(&f, p).menu("active_scroll").is_null());
-    }
+    control(&f, p, "toggle_available");
+    assert_eq!(inspect(&f, p).menu("active_scroll")["height"], 184);
+    let mut three = frame.clone();
+    three["listeners"] = json!(rows[..3]);
+    send_ui_fixture(&f, p, three);
+    assert!(inspect(&f, p).menu("active_scroll").is_null());
+    control(&f, p, "more:personal:session-2");
+    let scroll = inspect(&f, p).menu("active_scroll");
+    assert_eq!(scroll["height"], 184);
+    assert_eq!(scroll["document_height"], 190);
+    control(&f, p, "more:personal:session-2");
+    control(&f, p, "toggle_available");
 
     frame["listeners"] = json!(rows);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     f.send(p, json!({"op":"test_menu_open"}));
     let resting = inspect(&f, p);
     assert_eq!(listening_header(&resting), "LISTENING SESSIONS · 6");
     let scroll = resting.menu("active_scroll");
     assert_eq!(scroll["height"], 230);
     assert_eq!(scroll["content_height"], 230);
-    assert_eq!(scroll["document_height"], 276);
+    assert_eq!(scroll["document_height"], 300);
     assert_eq!(
         scroll["fully_visible_rows"],
-        json!((0..5)
-            .map(|i| format!("session:personal:session-{i}"))
+        json!(std::iter::once("fleet_group:this-mac".to_owned())
+            .chain((0..4).map(|i| format!("session:personal:session-{i}")))
             .collect::<Vec<_>>())
     );
     let id = "personal:session-4";
@@ -2296,12 +2454,12 @@ fn listening_viewport_fits_five_resting_rows_and_reveals_the_expanded_row() {
         scroll["content_y"],
         scroll["fully_visible_rows"]
     );
-    assert_eq!(scroll["document_height"], 304);
+    assert_eq!(scroll["document_height"], 328);
 
     let mut removed = frame.clone();
     removed["listeners"].as_array_mut().unwrap().remove(4);
-    f.send(p, removed);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, removed);
+    send_ui_fixture(&f, p, frame);
     assert_eq!(inspect(&f, p).menu(&row)["height"], 46);
     for reset in ["hub", "close"] {
         control(&f, p, &more);
@@ -2324,7 +2482,7 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
     let mut frame = state();
     frame["directory_online_count"] = json!(7);
     frame["listeners"][0]["hub"] = json!("work");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let active = inspect(&f, p);
     assert_eq!(active["count"], 0);
     assert_eq!(active["button_tooltip"], "Cito · 1 session listening");
@@ -2356,7 +2514,7 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
 
     frame["directory_online_count"] = json!(5);
     frame["listeners"] = json!([]);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let idle = inspect(&f, p);
     assert_eq!(idle["button_tooltip"], "Cito · Not listening");
     assert_eq!(idle["button_accessibility_label"], idle["button_tooltip"]);
@@ -2375,11 +2533,11 @@ fn stop_all_disables_auto_listen_even_without_agent_sessions() {
     let mut frame = state();
     frame["listeners"] = json!([]);
     frame["hubs"][1]["auto_listen"] = json!(true);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert!(inspect(&f, p).menu("stop_all").is_null());
     control(&f, p, "hub:work");
     let enabled = inspect(&f, p);
-    assert_eq!(enabled.menu("stop_all")["text"], "Stop All");
+    assert_eq!(enabled.menu("stop_all")["text"], "Stop This Mac");
     assert_eq!(enabled.menu("stop_all")["enabled"], true);
     assert_eq!(
         enabled.menu("stop_all")["tooltip"],
@@ -2392,7 +2550,7 @@ fn stop_all_disables_auto_listen_even_without_agent_sessions() {
     frame["source_op"] = json!("unlisten_all");
     frame["request_id"] = action["request_id"].clone();
     frame["ok"] = json!(true);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     assert!(inspect(&f, p).menu("stop_all").is_null());
 }
 
@@ -2409,7 +2567,7 @@ fn status_only_frame_uses_live_non_first_default_hub_without_refreshed_settings(
     frame["hubs"][0]["is_default"] = json!(false);
     frame["hubs"][1]["is_default"] = json!(true);
     frame["listeners"] = json!([work_listener.clone()]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
 
     let s = inspect(&f, p);
     assert!(!s.menu("session:work:repo-abcdefghijkl").is_null());
@@ -2428,12 +2586,12 @@ fn status_only_frame_uses_live_non_first_default_hub_without_refreshed_settings(
     let mut stale = state_with_settings(settings());
     stale["hubs"][0]["is_default"] = json!(true);
     stale["hubs"][1]["is_default"] = json!(false);
-    f.send(p, stale);
+    send_ui_fixture(&f, p, stale);
     assert!(!inspect(&f, p)
         .menu("session:personal:repo-abcdefghijkl")
         .is_null());
 
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let updated = inspect(&f, p);
     assert!(!updated.menu("session:work:repo-abcdefghijkl").is_null());
     assert!(updated.menu("header_subtitle").is_null());
@@ -2441,7 +2599,7 @@ fn status_only_frame_uses_live_non_first_default_hub_without_refreshed_settings(
 
     // Explicit user selection must still be preserved across status-only updates.
     control(&f, p, "target_hub:personal");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let selected = inspect(&f, p);
     assert!(selected.menu("session:work:repo-abcdefghijkl").is_null());
     assert!(selected.menu("header_subtitle").is_null());
@@ -2456,7 +2614,7 @@ fn state_frame_reconciles_default_from_root_hub() {
     initial["hub"] = json!("personal");
     initial["hubs"][0]["is_default"] = json!(true);
     initial["hubs"][1]["is_default"] = json!(false);
-    f.send(p, initial);
+    send_ui_fixture(&f, p, initial);
     assert!(!inspect(&f, p)
         .menu("session:personal:repo-abcdefghijkl")
         .is_null());
@@ -2471,7 +2629,7 @@ fn state_frame_reconciles_default_from_root_hub() {
     update["hubs"][0]["is_default"] = json!(true);
     update["hubs"][1]["is_default"] = json!(false);
     update["listeners"] = json!([work_listener]);
-    f.send(p, update);
+    send_ui_fixture(&f, p, update);
 
     let updated = inspect(&f, p);
     assert!(!updated.menu("session:work:repo-abcdefghijkl").is_null());

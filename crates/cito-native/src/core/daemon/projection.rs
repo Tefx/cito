@@ -10,8 +10,8 @@ use crate::core::{
     auth::principal_ids_equal,
     config::ordered_hub_names,
     hub::{channel_display_label, configured_auth_mode, HubServer},
-    identity::{canonical_node_id, hash, is_live_peer, iso, same_node_id, string},
-    lease::{attachment_availability, evaluate_node_lease, registration_now},
+    identity::{canonical_node_id, hash, is_live_peer, iso, os_host_name, same_node_id, string},
+    lease::{attachment_availability, attachments, evaluate_node_lease, registration_now},
     plugins::PluginDescriptor,
     session_activity::AvailableInventory,
     state::LocalState,
@@ -47,6 +47,18 @@ const SESSION_FIELDS: &[&str] = &[
     "scoped_id",
     "display_address",
     "channels",
+];
+const FLEET_NODE_FIELDS: &[&str] = &[
+    "listener_id",
+    "harness",
+    "session_id",
+    "title",
+    "about",
+    "custom_title",
+    "cwd",
+    "repo",
+    "branch",
+    "scope",
 ];
 const ACTIVITY_FIELDS: &[&str] = &[
     "hub",
@@ -230,7 +242,7 @@ impl DaemonService {
         let builtin = config["url"] == "local://";
         let auth_mode = configured_auth_mode(config);
         let oidc = auth_mode == Some("oidc");
-        let mut hub = json!({"name":name,"url":config["url"],"auth_mode":auth_mode,"enabled":enabled,
+        let mut hub = json!({"name":name,"authority_epoch":self.hub_authority_epoch(name),"url":config["url"],"auth_mode":auth_mode,"enabled":enabled,
             "redirect_port":config["redirectPort"],"issuer":config["issuer"],"client_id":config["clientId"],
             "auto_listen":config["autoListen"].as_bool().unwrap_or(false),"status":status,"connected":enabled && status == "connected",
             "is_default":name==self.config.default_hub,"is_builtin":builtin,"supports_workspace_scope":oidc,
@@ -283,7 +295,22 @@ impl DaemonService {
     }
     pub(super) fn settings_for_hub(&self, channel_hub: &str) -> Value {
         self.settings_snapshot(channel_hub, &self.hub_samples(), true)
+            .0
     }
+
+    fn host_name_settings(&self) -> Value {
+        let raw = self.raw_config().ok();
+        let environment = std::env::var("CITO_HOST_NAME")
+            .ok()
+            .filter(|name| !name.is_empty());
+        json!({
+            "effective": self.host_name.current(),
+            "configured": raw.as_ref().and_then(|raw| raw["host_name"].as_str()),
+            "os_default": os_host_name(),
+            "environment": environment,
+        })
+    }
+
     fn app_settings_snapshot(&self) -> Vec<Value> {
         self.plugins
             .agent_plugins()
@@ -451,7 +478,7 @@ impl DaemonService {
         hub: &str,
         samples: &HashMap<&str, HubSample>,
         include_channels: bool,
-    ) -> Value {
+    ) -> (Value, Vec<String>) {
         let apps = self.app_settings_snapshot();
         let (order, configured, host) = self.hub_projection_config();
         let hubs: Vec<_> = order
@@ -539,7 +566,8 @@ impl DaemonService {
         if let Some(channels) = channels {
             settings["channels"] = json!(channels);
         }
-        settings
+        settings["host_name"] = self.host_name_settings();
+        (settings, order)
     }
 
     pub(super) fn display_address(&self, hub: &str, row: &Value) -> String {
@@ -794,13 +822,20 @@ impl DaemonService {
         samples: &HashMap<&str, HubSample>,
         include_channels: bool,
     ) -> Result<Value, String> {
-        let settings =
+        let (settings, order) =
             self.settings_snapshot(self.selected_settings_hub(), samples, include_channels);
         let addresses = self.sample_addresses(samples);
         let sessions = self.local_sessions(samples, &addresses)?;
         let (inventory, discovery) =
             self.discovery_rows(&sessions, settings["apps"].as_array().into_iter().flatten())?;
-        let (remote, online) = self.remote_listeners(samples, &sessions, &addresses);
+        let (remote, online) = self.remote_listeners(&order, samples, &sessions, &addresses);
+        let fleet = self.fleet(
+            &order,
+            samples,
+            &sessions,
+            &addresses,
+            string(&settings["host_name"], "effective"),
+        )?;
         let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"icon_path":plugin_icon_path(p),"tint":p.tint,"tier":p.tier,"surfaces":p.surfaces,"order":order,"pid_bound":p.pid_bound,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
         let enabled_hubs: Vec<_> = settings["hubs"]
             .as_array()
@@ -815,6 +850,7 @@ impl DaemonService {
             })
             .collect();
         let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":inventory.rows,"discovery":discovery,"my_remote_listeners":remote,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
+        frame["fleet"] = json!(fleet);
         self.project_activity_from(&mut frame, &addresses, samples)?;
         Ok(frame)
     }
@@ -911,8 +947,170 @@ impl DaemonService {
             .collect()
     }
 
+    fn fleet(
+        &self,
+        order: &[String],
+        samples: &HashMap<&str, HubSample>,
+        sessions: &[Value],
+        addresses: &HashMap<&str, Vec<Value>>,
+        effective_host_name: &str,
+    ) -> Result<Vec<Value>, String> {
+        let history = self.state.directory_mru()?;
+        let mru: HashMap<_, _> = history
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    string(row, "scoped_id"),
+                    (index + 1, &row["last_referenced_at_ms"]),
+                )
+            })
+            .collect();
+        let now = now_ms();
+        let mut fleet = Vec::new();
+        for hub in order {
+            let Some(slot) = self.slots.get(hub) else {
+                continue;
+            };
+            let sample = &samples[hub.as_str()];
+            // Node/device pairs are scoped to their Hub route, as are copy history
+            // and controls. Keep the same pair on a different Hub independently addressable.
+            let mut devices = BTreeMap::new();
+            let project_node = |row: &Value, local_session: bool| {
+                let mut entry = project_fields(row, FLEET_NODE_FIELDS);
+                let scoped_id = format!("{hub}:{}", string(row, "public_id"));
+                entry["hub"] = json!(hub);
+                entry["scoped_id"] = json!(scoped_id);
+                entry["user"] = row["owner_user"].clone();
+                entry["is_self_principal"] = json!(true);
+                entry["display_address"] = json!(crate::core::identity::display_address(
+                    hub,
+                    &self.config.default_hub,
+                    row,
+                    &addresses[hub.as_str()],
+                ));
+                for key in ["can_pin", "can_rename", "can_stop", "can_set_scope"] {
+                    entry[key] = json!(local_session && row[key] == true);
+                }
+                if let Some((rank, at)) = mru.get(scoped_id.as_str()) {
+                    entry["mru_rank"] = json!(rank);
+                    entry["last_referenced_at_ms"] = (*at).clone();
+                }
+                entry
+            };
+            let auth_valid = sample.capabilities.auth_valid();
+            let project_device =
+                |mut entry: Value, mut attachment: Value, host_name: &str, listen_mode: &str| {
+                    let is_local = attachment["is_local"] == true;
+                    let host_name = if is_local {
+                        attachment["display_name"] = json!(effective_host_name);
+                        effective_host_name
+                    } else {
+                        host_name
+                    };
+                    entry["host_id"] = attachment["host_id"].clone();
+                    entry["host_name"] = json!(host_name);
+                    entry["availability"] = attachment["availability"].clone();
+                    entry["is_local"] = json!(is_local);
+                    entry["listen_mode"] = json!(listen_mode);
+                    entry["can_message"] =
+                        json!(!is_local && entry["harness"] != "human" && auth_valid);
+                    entry["attachments"] = json!([attachment]);
+                    entry
+                };
+            for row in &sample.directory {
+                if !principal_ids_equal(
+                    string(row, "principal_id"),
+                    string(&slot.identity, "principal_id"),
+                ) {
+                    continue;
+                }
+                let node = string(row, "listener_id");
+                if row["channels"].is_object() {
+                    let mut common = None;
+                    for attachment in attachments(row, &self.host_id, now) {
+                        // Hub services have no device host ID.
+                        let host = string(&attachment, "host_id").to_owned();
+                        if host.is_empty() {
+                            continue;
+                        }
+                        let channel = &row["channels"][string(&attachment, "channel_id")];
+                        let host_name = channel["host_name"]
+                            .as_str()
+                            .filter(|name| !name.is_empty())
+                            .or_else(|| {
+                                (row["host_id"] == host)
+                                    .then(|| string(row, "host_name"))
+                                    .filter(|name| !name.is_empty())
+                            })
+                            .unwrap_or_else(|| string(&attachment, "display_name"))
+                            .to_owned();
+                        let mode = channel["listen_mode"]
+                            .as_str()
+                            .or_else(|| row["listen_mode"].as_str())
+                            .unwrap_or("manual");
+                        let common = common.get_or_insert_with(|| project_node(row, false));
+                        devices.insert(
+                            (node, host),
+                            project_device(common.clone(), attachment, &host_name, mode),
+                        );
+                    }
+                } else {
+                    // Legacy registrations advertised only a single device summary.
+                    let host = string(row, "host_id");
+                    let availability = evaluate_node_lease(row, now);
+                    if !host.is_empty()
+                        && host != "hub"
+                        && matches!(availability, "ACTIVE" | "DISCONNECTED_RETAINED")
+                    {
+                        let name = string(row, "host_name");
+                        let attachment =
+                            device_attachment(row, host, name, availability, host == self.host_id);
+                        devices.insert(
+                            (node, host.to_owned()),
+                            project_device(
+                                project_node(row, false),
+                                attachment,
+                                name,
+                                row["listen_mode"].as_str().unwrap_or("manual"),
+                            ),
+                        );
+                    }
+                }
+            }
+            for row in sessions.iter().filter(|row| {
+                row["hub"] == *hub
+                    && row["host_id"] == self.host_id
+                    && row["is_self_principal"] == true
+            }) {
+                // The local binding owns local capabilities even while the Hub is offline.
+                // Replace only its own device, not other hosts of the same Node.
+                let key = (string(row, "listener_id"), self.host_id.clone());
+                let mut attachment = devices
+                    .remove(&key)
+                    .map(|mut entry| entry["attachments"][0].take())
+                    .unwrap_or_else(|| {
+                        device_attachment(row, &self.host_id, effective_host_name, "ACTIVE", true)
+                    });
+                attachment["availability"] = json!("ACTIVE");
+                devices.insert(
+                    key,
+                    project_device(
+                        project_node(row, true),
+                        attachment,
+                        effective_host_name,
+                        row["listen_mode"].as_str().unwrap_or("manual"),
+                    ),
+                );
+            }
+            fleet.extend(devices.into_values());
+        }
+        Ok(fleet)
+    }
+
     fn remote_listeners(
         &self,
+        order: &[String],
         samples: &HashMap<&str, HubSample>,
         sessions: &[Value],
         addresses: &HashMap<&str, Vec<Value>>,
@@ -920,7 +1118,10 @@ impl DaemonService {
         let mut remote = Vec::new();
         let mut online = HashSet::new();
         let now = now_ms();
-        for (hub, slot) in &self.slots {
+        for hub in order {
+            let Some(slot) = self.slots.get(hub) else {
+                continue;
+            };
             let sample = &samples[hub.as_str()];
             for row in &sample.directory {
                 let own = crate::core::auth::principal_ids_equal(
@@ -955,6 +1156,17 @@ impl DaemonService {
         (remote, online.len())
     }
 }
+fn device_attachment(
+    row: &Value,
+    host: &str,
+    name: &str,
+    availability: &str,
+    is_local: bool,
+) -> Value {
+    json!({"channel_id":format!("{host}:{}", string(row, "harness")), "location":"device",
+        "host_id":host, "display_name":name, "availability":availability, "is_local":is_local})
+}
+
 impl super::HubAccess {
     pub(super) fn peer_dto(
         &self,
@@ -1109,9 +1321,15 @@ impl DaemonService {
             .collect::<Result<_, _>>()?;
         inventories.sort_by_key(Value::to_string);
         let (order, configured, _) = self.hub_projection_config();
-        let disabled: Vec<_> = order
+        let profiles: Vec<_> = order
             .iter()
-            .filter(|hub| configured[*hub]["enabled"] == false)
+            .map(|hub| {
+                (
+                    hub,
+                    configured[hub]["enabled"] != false,
+                    self.hub_authority_epoch(hub),
+                )
+            })
             .collect();
         let mut local_inventories = Vec::new();
         if let Some(selected) = settings_hub {
@@ -1138,14 +1356,14 @@ impl DaemonService {
             "host_running": self.host_server.as_ref().is_some_and(HubServer::is_running),
             "inventories": inventories,
             "local_inventories": local_inventories,
-            "hub_order": order,
-            "disabled_hubs": disabled,
+            "profiles": profiles,
             "hub_errors": self
                 .hubs
                 .iter()
                 .filter_map(|(name, hub)| hub.last_error.as_ref().map(|error| (name, error)))
                 .collect::<BTreeMap<_, _>>(),
             "host_error": self.host_hub_error.as_ref().map(super::HostHubError::message),
+            "host_name": self.host_name_settings(),
             "db_changes": changes,
             "db_data_version": external,
             "hubs": hubs,
@@ -1197,11 +1415,18 @@ impl DaemonService {
         } else {
             "active"
         });
-        let (remote, online) = self.remote_listeners(&samples, &sessions, &addresses);
+        let (order, _, _) = self.hub_projection_config();
+        let (remote, online) = self.remote_listeners(&order, &samples, &sessions, &addresses);
+        frame["fleet"] = json!(self.fleet(
+            &order,
+            &samples,
+            &sessions,
+            &addresses,
+            &self.host_name.current()
+        )?);
         frame["my_remote_listeners"] = json!(remote);
         frame["directory_online_count"] = json!(online);
         frame["listeners"] = json!(sessions);
-        let (order, _, _) = self.hub_projection_config();
         let mut hubs = self.enabled_hubs(&order, &samples);
         for hub in &mut hubs {
             let name = string(hub, "name");

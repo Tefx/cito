@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-labelledby="title desc">
   <title id="title">Cito topology: agents and people share one Hub</title>
-  <desc id="desc">Pi Coding Agent, Codex, Antigravity, and Claude Code send signals through cito-mcp to the local daemon on port 4290. The daemon delivers wakes back to agent sessions through harness plugins. The same Hub is embedded locally or shared on port 4291. Alice uses Activity on two Macs and Hub-hosted Telegram. Signals and replies travel through the Hub.</desc>
+  <desc id="desc">Pi, Codex, Antigravity, and Claude Code send signals through cito-mcp to the local daemon on port 4290. The daemon delivers wakes back to agent sessions through harness plugins. The same Hub is embedded locally or shared on port 4291. Alice uses Activity on two Macs and Hub-hosted Telegram. Signals and replies travel through the Hub.</desc>
   <defs>
     <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
       <circle cx="2" cy="2" r="1" fill="#273145"/>
@@ -40,7 +40,7 @@
     <rect class="card" x="36" y="167" width="116" height="34" rx="7"/>
     <rect class="card" x="164" y="167" width="116" height="34" rx="7"/>
     <g class="apps center label">
-      <text x="94" y="146">Pi Coding Agent</text>
+      <text x="94" y="146">Pi</text>
       <text x="222" y="146">Codex</text>
       <text x="94" y="189">Antigravity</text>
       <text x="222" y="189">Claude Code</text>

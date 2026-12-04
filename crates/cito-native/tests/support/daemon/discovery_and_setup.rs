@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn cli_setup_sets_and_clears_host_name_and_both_status_commands_report_precedence() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
+    f.env.remove("CITO_HOST_NAME");
+    let daemon = f.daemon(&[]);
+    let os_name = cito_native::core::identity::os_host_name();
+    let os_effective = os_name.strip_suffix(".local").unwrap_or(&os_name);
+    let saved = || fs::read_to_string(&f.config).unwrap();
+    let read_status = |f: &Fixture, args: &[&str]| {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(ok, "{args:?}: {err}");
+        out
+    };
+    let check_status = |f: &Fixture,
+                        effective: &str,
+                        configured: Option<&str>,
+                        environment: Option<&str>| {
+        let expected = json!({
+            "effective": effective,
+            "configured": configured,
+            "os_default": os_name,
+            "environment": environment,
+        });
+        for args in [
+            &["status", "--hub", "local", "--json"][..],
+            &["setup", "--status", "--json"],
+        ] {
+            let result: Value = serde_json::from_str(&read_status(f, args)).unwrap();
+            assert_eq!(result["host_name"], expected, "{args:?}");
+        }
+        let expected_text = format!(
+            "Host name: {effective}\n  Configured override: {}\n  OS default: {os_name}\n  CITO_HOST_NAME override: {}\n",
+            configured.unwrap_or("(not set)"), environment.unwrap_or("(not set)"),
+        );
+        for args in [&["status"][..], &["setup", "--status"]] {
+            let out = read_status(f, args);
+            assert!(out.contains(&expected_text), "{args:?}: {out}");
+        }
+    };
+
+    assert!(read_status(&f, &["setup", "--help"]).contains("--host-name <name>"));
+    let before = saved();
+    read_status(&f, &["setup", "--host-name", "work", "--dry-run"]);
+    assert_eq!(saved(), before);
+    let name = format!(" {} ", "é".repeat(62));
+    read_status(&f, &["setup", "--host-name", &name]);
+    let configured: Value = serde_json::from_str(&saved()).unwrap();
+    assert_eq!(configured["host_name"], name);
+    check_status(&f, &name, Some(name.as_str()), None);
+
+    let before = saved();
+    let oversized = "é".repeat(65);
+    for invalid in [oversized.as_str(), "work\nlaptop"] {
+        let (ok, _, err) = f.command(NATIVE, &["setup", "--host-name", invalid], "");
+        assert!(!ok && err.contains("64 non-control characters"), "{err}");
+        assert_eq!(saved(), before);
+    }
+    let (ok, _, err) = f.command(NATIVE, &["setup", "--status", "--host-name="], "");
+    assert!(!ok && err.contains("Primary setup operations"), "{err}");
+    assert_eq!(saved(), before);
+
+    f.env.insert("CITO_HOST_NAME".into(), "personal".into());
+    check_status(&f, "personal", Some(name.as_str()), Some("personal"));
+    read_status(&f, &["setup", "--host-name", ""]);
+    assert!(serde_json::from_str::<Value>(&saved())
+        .unwrap()
+        .get("host_name")
+        .is_none());
+    check_status(&f, "personal", None, Some("personal"));
+
+    f.env.remove("CITO_HOST_NAME");
+    read_status(&f, &["setup", "--host-name=  work  "]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved()).unwrap()["host_name"],
+        "  work  "
+    );
+    read_status(&f, &["setup", "--host-name="]);
+    assert!(serde_json::from_str::<Value>(&saved())
+        .unwrap()
+        .get("host_name")
+        .is_none());
+    check_status(&f, os_effective, None, None);
+    f.stop(daemon);
+}
+
+#[test]
 fn cli_status_uses_daemon_auth_mode_and_lists_disabled_profiles() {
     let _lock = serial();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
@@ -1564,7 +1650,7 @@ fn user_plugin_overrides_take_precedence_and_fall_back_after_removal() {
                 );
                 fs::remove_dir_all(&dirs[index]).unwrap();
             } else {
-                assert_eq!(plugin.display_name, "Pi Coding Agent");
+                assert_eq!(plugin.display_name, "Pi");
                 assert!(config
                     .state_dir
                     .join("runtime/plugins/pi/plugin.json")

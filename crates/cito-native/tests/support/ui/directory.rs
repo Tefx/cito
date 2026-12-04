@@ -93,7 +93,7 @@ fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
             "message":"Review?","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":true})
     }));
     frame["unread_count"] = json!(2);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     f.send(
         p,
         json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
@@ -126,7 +126,7 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
     f.send(
         p,
@@ -135,7 +135,7 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
     let filtered = inspect(&f, p);
     assert_eq!(filtered["directory_matched_count"], 0);
     frame["unread_count"] = json!(1);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["directory_matched_count"], 0);
     f.send(p, json!({"op":"test_directory_query","query":""}));
     inspect(&f, p);
@@ -147,7 +147,7 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
     control(&f, p, "copy_dir:personal:one");
     inspect(&f, p);
     frame["harnesses"][0]["tint"] = json!("teal");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     assert_eq!(
         inspect(&f, p).directory("copy_dir:personal:one")["text"],
         "✓ Copied"
@@ -208,14 +208,31 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
 fn directory_copy_expiry_restores_every_control_observing_the_same_peer() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
-    let one = peer("one");
-    let two = peer("two");
+    let mut one = peer("one");
+    one["display_address"] = json!("@a");
+    let mut two = peer("two");
+    two["display_address"] = json!(format!("{}/fixture#abcd", "long-account-".repeat(8)));
     send_fixture(&f, p, json!({"op":"directory","peers":[one,two]}));
     let id = "copy_dir:personal:one";
+    let before = inspect(&f, p);
+    let resting = before.directory(id);
+    let long = before.directory("copy_dir:personal:two");
+    assert!(long["text"].as_str().unwrap().contains('…'));
+    assert_eq!(long["tooltip"], two["display_address"]);
+    assert!(long["width"].as_f64().unwrap() <= 190.0);
+
     control(&f, p, id);
-    assert_eq!(inspect(&f, p).directory(id)["text"], "✓ Copied");
+    let feedback = inspect(&f, p).directory(id);
+    assert_eq!(feedback["text"], "✓ Copied");
+    // Reserve horizontal padding for both captions, but the icon only for the address.
+    let measured = |control: &Value| control["label_measured_width"].as_f64().unwrap().ceil();
+    assert_eq!(
+        feedback["width"].as_f64().unwrap(),
+        (measured(&resting) + 17.0).max(measured(&feedback)) + 22.0
+    );
+    assert_eq!(feedback["width"], resting["width"]);
 
     // Project the same peer in two cells to force overlapping subscriptions
     // without relying on which cell AppKit chooses to recycle during the reload.
@@ -238,6 +255,7 @@ fn directory_copy_expiry_restores_every_control_observing_the_same_peer() {
     assert_eq!(restored.len(), 2);
     for (before, after) in copied.iter().zip(restored) {
         assert_eq!(after["instance"], before["instance"]);
+        assert_eq!(after["width"], resting["width"]);
         assert_eq!(after["text"], one["display_address"]);
         assert_eq!(
             after["accessibility_label"],
@@ -275,7 +293,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         .to_owned();
     let full_address = format!("{}/fixture#abcd", "long-account-".repeat(8));
     frame["listeners"][0]["display_address"] = json!(full_address);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let copy_id = format!("copy:{agent_id}");
     let compact = inspect(&f, p).menu(&copy_id)["text"].clone();
     assert_eq!(compact, "#abcd");
@@ -292,7 +310,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         frame["settings"]["hubs"][0]["auth_mode"] = json!(mode);
         frame["settings"]["hubs"][0]["human_can_set_scope"] = json!(mode == "oidc");
         frame["settings"]["hubs"][0]["supports_workspace_scope"] = json!(mode == "oidc");
-        f.send(p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
         control(&f, p, "open_directory");
         send_fixture(
             &f,
@@ -301,6 +319,9 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         );
         control(&f, p, "open_settings");
         control(&f, p, "settings_tab:channels");
+        if mode == "oidc" && inspect(&f, p).menu(&format!("scope:{agent_id}")).is_null() {
+            control(&f, p, &format!("more:{agent_id}"));
+        }
         let s = inspect(&f, p);
         let inbox = s.settings("scope:inbox");
         let agent = s.menu(&format!("scope:{agent_id}"));
@@ -327,14 +348,14 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
     );
     control(&f, p, "close_directory");
     control(&f, p, "open_directory");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let empty = inspect(&f, p);
     assert_eq!(empty["directory_selected_id"], "");
     assert_eq!(empty["directory_matched_count"], 0);
 
     frame["unread_count"] = json!(2);
     frame["activity"] = json!([("review","Review ready"),("build","Build passed")].into_iter().map(|(id,message)| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"bob","from_host_name":"desktop","from_title":"Sender","target_harness":"human","target_title":"Human","target_scoped_id":"personal:inbox","message":message,"created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true})).collect::<Vec<_>>());
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["unread_count"], 2);
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
@@ -407,7 +428,7 @@ fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
     frame["harnesses"][0]["display_name"] = json!("Claude Code");
     frame["available"] = json!([{"harness":"fixture","session_id":"reload","title":"Review","cwd":"/tmp","needs_reload":true}]);
     frame["activity_has_any"] = json!(true);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "toggle_available");
     let hint = inspect(&f, p).menu("candidate_hint:fixture:reload");
     assert_eq!(
@@ -481,18 +502,20 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
             s.directory("dir_title:personal:human")["text"],
             expected_title
         );
+        assert_eq!(s.directory("dir_user:personal:human")["text"], "@bob");
         assert_eq!(
             s.directory("dir_meta:personal:human")["text"],
             if expected_about.is_empty() {
-                "personal · Inbox · laptop".into()
+                " · Human · laptop".into()
             } else {
-                format!("personal · Inbox · laptop · {expected_about}")
+                format!(" · Human · laptop · {expected_about}")
             }
         );
         assert_eq!(s.directory("dir_title:personal:agent")["text"], "Fixture");
+        assert_eq!(s.directory("dir_user:personal:agent")["text"], "@bob");
         assert_eq!(
             s.directory("dir_meta:personal:agent")["text"],
-            " · personal · laptop"
+            " · Fixture · laptop"
         );
     }
     let mut frame = state();
@@ -509,24 +532,29 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
     agent["repo"] = json!("");
     agent["branch"] = json!("");
     agent["host_name"] = json!("laptop.LOCAL");
-    agent["channels"] = json!([
-        "Mac",
-        "Hub",
-        "human",
-        "Desktop notifications",
-        "laptop.local",
-        "mac-studio.local",
-        "mac-studio"
+    agent["attachments"] = json!([
+        {"channel_id":"laptop:fixture","location":"device","host_id":"laptop","display_name":"laptop.local","availability":"ACTIVE","is_local":false},
+        {"channel_id":"studio:fixture","location":"device","host_id":"studio","display_name":"studio.local","availability":"ACTIVE","is_local":false}
     ]);
-    frame["my_remote_listeners"] = json!([agent.clone()]);
+    let mut remote_agent = agent.clone();
+    remote_agent["is_self_principal"] = json!(true);
+    frame["remote_fleet_fixture"] = json!([remote_agent]);
     send_companion(&f, p, frame);
-    control(&f, p, "toggle_my_remote");
-    let remote = inspect(&f, p).menu("remote:personal:home");
-    let remote_info = nodes(&remote["children"])
-        .into_iter()
-        .find(|n| n["text"] == "laptop · Release audit")
-        .unwrap();
-    assert_eq!(remote_info["tooltip"], agent["display_address"]);
+    let remote_snap = inspect(&f, p);
+    let remote_detail = remote_snap.menu("session_detail:remote:personal:home");
+    assert_eq!(remote_detail["text"], "~");
+    assert_eq!(
+        remote_snap.menu("session_title:remote:personal:home")["text"],
+        "Release audit"
+    );
+    assert!(remote_detail["tooltip"]
+        .as_str()
+        .unwrap()
+        .contains(agent["display_address"].as_str().unwrap()));
+    assert_eq!(
+        remote_snap.menu("copy:remote:personal:home")["tooltip"],
+        agent["display_address"]
+    );
     let mut shadow = agent.clone();
     shadow["hub"] = json!("local");
     shadow["scoped_id"] = json!("local:home");
@@ -546,7 +574,7 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
     );
     assert_eq!(
         s.directory("dir_meta:personal:home")["text"],
-        " · personal · laptop, mac-studio"
+        " · Fixture · laptop, studio"
     );
     assert_eq!(s.directory("dir_repo:personal:home")["text"], " · ~");
     assert!(!s.directory("dir_title:local:home").is_null());
@@ -621,7 +649,7 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
             if about == description_home || about == at_description_home {
                 assert_eq!(
                     inspect(&f, p).directory("dir_meta:personal:home")["tooltip"],
-                    " · personal · laptop, mac-studio"
+                    " · Fixture · laptop, studio"
                 );
             }
         }
@@ -692,9 +720,14 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         let mut frame = state();
         frame["activity"] = json!([{"hub":"personal","signal_id":"legacy-human","listener_id":"target","from_user":"bob","from_host_name":"laptop","from_harness":"human","from_title":title,"target_harness":"fixture","target_title":"Agent","target_scoped_id":"personal:target","message":"Review complete","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":false}]);
         send_companion(&f, p, frame);
+        let act = inspect(&f, p);
         assert_eq!(
-            inspect(&f, p).directory("act_title:personal:legacy-human")["text"],
-            format!("personal · laptop · {expected}")
+            act.directory("act_title:personal:legacy-human")["text"],
+            expected
+        );
+        assert_eq!(
+            act.directory("act_host:personal:legacy-human")["text"],
+            "personal · laptop"
         );
     }
 }
@@ -705,7 +738,7 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["activity_has_any"] = json!(true);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_activity");
     control(&f, p, "act_filter:all");
     let item = |id, target, unread| {
@@ -726,7 +759,7 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
     assert_eq!(summary(&inspect(&f, p)), "18 messages · 9 unread");
 
     frame["unread_count"] = json!(4);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let preserved = inspect(&f, p);
     assert_eq!(preserved["unread_count"], 4);
     assert_eq!(summary(&preserved), "18 messages · 9 unread");
@@ -772,7 +805,7 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
 fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_row() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
     control(&f, p, "act_filter:all");
     let activity = |ids: [&str; 3]| {
@@ -831,6 +864,81 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
 }
 
 #[test]
+fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_activity");
+    let mut item = json!({"hub":"personal","signal_id":"message","listener_id":"c_human","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:one","target_harness":"human","target_title":"You","message":"Approve?","created_at":"2030-01-01T00:00:00Z","unread":true,"can_reply":false});
+    let project = |item: &Value| {
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":[item],"activity_filter":"me"}),
+        );
+        assert_eq!(inspect(&f, p)["directory_selected_id"], item["signal_id"]);
+    };
+    let focus = |id| f.send(p, json!({"op":"test_focus_field","id":id}));
+    let press_return = || {
+        f.send(
+            p,
+            json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+        )
+    };
+
+    project(&item);
+    focus("directory_search");
+    press_return();
+    assert_eq!(inspect(&f, p)["composer_open"], false);
+
+    item["can_reply"] = json!(true);
+    project(&item);
+    f.send(p, json!({"op":"test_directory_query","query":"Approve"}));
+    for id in ["directory_search", "directory_table"] {
+        focus(id);
+        press_return();
+        let pending = inspect(&f, p);
+        assert_eq!(pending["directory_selected_id"], "message");
+        assert_eq!(pending["composer_open"], false, "{id}");
+        assert_eq!(f.frames_for(p, "ack_signals").count(), 0, "{id}");
+    }
+
+    project(&item);
+    focus("directory_search");
+    f.send(
+        p,
+        json!({"op":"test_editor_marked","surface":"directory","value":"x"}),
+    );
+    assert!(inspect(&f, p)["field_editors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|editor| editor["id"] == "directory_search" && editor["marked"] == true));
+    press_return();
+    assert_eq!(inspect(&f, p)["composer_open"], false);
+
+    f.send(p, json!({"op":"test_focus_field","id":"directory_table"}));
+    f.send(p, json!({"op":"test_directory_query","query":""}));
+    for (i, id) in ["directory_search", "directory_table"]
+        .into_iter()
+        .enumerate()
+    {
+        item["signal_id"] = json!(format!("message-{i}"));
+        project(&item);
+        focus(id);
+        press_return();
+        let reply = inspect(&f, p);
+        assert_eq!(reply["composer_open"], true, "{id}");
+        assert_eq!(reply["composer_target"], "personal:one");
+        assert_eq!(reply["composer_reply_signal_id"], item["signal_id"]);
+        let acks: Vec<_> = f.frames_for(p, "ack_signals").collect();
+        assert_eq!(acks.len(), i + 1);
+        assert_eq!(acks[i]["signal_id"], item["signal_id"]);
+        control(&f, p, "composer_cancel");
+    }
+}
+
+#[test]
 fn appkit_activity_reply_filters_navigation_and_read_all() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -843,7 +951,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     frame["activity_filter"] = json!("me");
     frame["activity_snapshot"] = json!("2:fixture");
     frame["unread_count"] = json!(1);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_activity");
     let s = inspect(&f, p);
     assert_eq!(s["directory_mode"], "activity");
@@ -960,7 +1068,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     }
     // Updating the state listeners must not change Activity selection.
     frame["listeners"] = json!([]);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let seeded = inspect(&f, p);
     assert_eq!(seeded["directory_selected_id"], "personal:sig_read");
     assert_eq!(seeded.directory(long_row)["selected"], true);
@@ -1095,14 +1203,13 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
             json!({"op":"directory","peers":[],"activity":[item],"activity_filter":"all"}),
         );
         let snapshot = inspect(&f, p);
-        assert_eq!(
-            snapshot.directory("act_held:personal:personal:sig_unread")["text"],
-            format!("Held: {label}")
+        let badge = snapshot.directory("act_held:personal:personal:sig_unread");
+        assert_eq!(badge["tooltip"], format!("Held: {label}"));
+        assert!(
+            badge["text"] == "Held" || badge["text"] == format!("Held: {label}"),
+            "{badge}"
         );
-        assert_eq!(
-            snapshot.directory("act_held:personal:personal:sig_unread")["hidden"],
-            false
-        );
+        assert_eq!(badge["hidden"], false);
     }
     let many: Vec<_> = (0..10)
         .map(|i| {
@@ -1142,19 +1249,18 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
             row
         })
         .collect::<Vec<_>>());
-    frame["my_remote_listeners"] = json!((0..12)
-        .map(|i| peer(&format!("remote-{i}")))
+    frame["remote_fleet_fixture"] = json!((0..12)
+        .map(|i| {
+            let mut row = peer(&format!("remote-{i}"));
+            row["is_self_principal"] = json!(true);
+            row
+        })
         .collect::<Vec<_>>());
     frame["available"] = json!((0..6).map(|i|json!({"harness":"fixture","session_id":format!("candidate-{i}"),"title":"Review","cwd":"/tmp","endpoint_pid":4242})).collect::<Vec<_>>());
-    f.send(p, frame.clone());
-    control(&f, p, "toggle_my_remote");
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "toggle_available");
     // The available document starts with a 28pt group header. Scroll into its first candidate.
-    let scrolls = [
-        ("active_scroll", 20),
-        ("my_remote_scroll", 20),
-        ("available_scroll", 48),
-    ];
+    let scrolls = [("active_scroll", 35), ("available_scroll", 48)];
     for (id, offset) in scrolls {
         f.send(p, json!({"op":"test_scroll","id":id,"offset":offset}));
     }
@@ -1163,7 +1269,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         assert_eq!(scrolled.menu(id)["content_y"], offset, "{id}");
     }
     frame["unread_count"] = json!(1);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let refreshed = inspect(&f, p);
     for (id, offset) in scrolls {
         assert_eq!(
@@ -1172,39 +1278,79 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
             "{id} must survive a rebuild"
         );
     }
-    for (field, scroll_id, delta) in [
-        (
-            "listeners",
-            "active_scroll",
-            refreshed.menu("session:personal:row-0")["height"]
-                .as_f64()
-                .unwrap(),
-        ),
-        ("my_remote_listeners", "my_remote_scroll", 34.0),
-    ] {
-        let mut row = frame[field][0].clone();
-        row["scoped_id"] = json!("personal:inserted");
-        row["public_id"] = json!("inserted");
-        row["session_id"] = json!("inserted");
-        frame[field].as_array_mut().unwrap().insert(0, row);
-        f.send(p, frame.clone());
-        assert_eq!(
-            inspect(&f, p).menu(scroll_id)["content_y"]
-                .as_f64()
-                .unwrap(),
-            20.0 + delta,
-            "{scroll_id} preserves its viewed row after insertion"
-        );
-        frame[field].as_array_mut().unwrap().remove(0);
-        f.send(p, frame.clone());
-        assert_eq!(inspect(&f, p).menu(scroll_id)["content_y"], 20);
-    }
+    let session_delta = refreshed.menu("session:personal:row-0")["height"]
+        .as_f64()
+        .unwrap();
+    let mut local_inserted = frame["listeners"][0].clone();
+    local_inserted["scoped_id"] = json!("personal:inserted");
+    local_inserted["public_id"] = json!("inserted");
+    local_inserted["session_id"] = json!("inserted");
+    local_inserted["listener_id"] = json!("before-local");
+    local_inserted["mru_rank"] = json!(1);
+    frame["listeners"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, local_inserted);
+    send_ui_fixture(&f, p, frame.clone());
+    assert_eq!(
+        inspect(&f, p).menu("active_scroll")["content_y"]
+            .as_f64()
+            .unwrap(),
+        35.0 + session_delta,
+        "active_scroll preserves its viewed local row after insertion"
+    );
+    frame["listeners"].as_array_mut().unwrap().remove(0);
+    send_ui_fixture(&f, p, frame.clone());
+    assert_eq!(inspect(&f, p).menu("active_scroll")["content_y"], 35);
+
+    let remote_y = refreshed.menu("session:remote:personal:remote-2")["y"]
+        .as_f64()
+        .unwrap();
+    f.send(
+        p,
+        json!({"op":"test_scroll","id":"active_scroll","offset":remote_y}),
+    );
+    assert_eq!(
+        inspect(&f, p).menu("active_scroll")["content_y"]
+            .as_f64()
+            .unwrap(),
+        remote_y
+    );
+    let mut remote_inserted = frame["remote_fleet_fixture"][0].clone();
+    remote_inserted["scoped_id"] = json!("personal:remote-inserted");
+    remote_inserted["public_id"] = json!("remote-inserted");
+    remote_inserted["session_id"] = json!("remote-inserted");
+    remote_inserted["listener_id"] = json!("before-remote");
+    remote_inserted["mru_rank"] = json!(1);
+    frame["remote_fleet_fixture"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, remote_inserted);
+    send_ui_fixture(&f, p, frame.clone());
+    assert_eq!(
+        inspect(&f, p).menu("active_scroll")["content_y"]
+            .as_f64()
+            .unwrap(),
+        remote_y + session_delta,
+        "active_scroll preserves its viewed remote row after insertion"
+    );
+    frame["remote_fleet_fixture"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    send_ui_fixture(&f, p, frame.clone());
+    assert_eq!(
+        inspect(&f, p).menu("active_scroll")["content_y"]
+            .as_f64()
+            .unwrap(),
+        remote_y
+    );
     // A second expanded harness shares the same viewport and does not move the anchor.
     let mut expanded = frame.clone();
     for i in 0..2 {
         expanded["available"].as_array_mut().unwrap().push(json!({"harness":"second","session_id":format!("other-{i}"),"title":"Review","cwd":"/tmp","endpoint_pid":4242}));
     }
-    f.send(p, expanded);
+    send_ui_fixture(&f, p, expanded);
     let snapshot = inspect(&f, p);
     let available_scroll = snapshot.menu("available_scroll");
     assert_eq!(available_scroll["height"], 200);
@@ -1246,21 +1392,21 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .as_array_mut()
         .unwrap()
         .insert(0, inserted);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         inspect(&f, p).menu("available_scroll")["content_y"],
         92,
         "Keep candidate-0 at the same screen position after an insertion"
     );
     frame["available"][0]["needs_reload"] = json!(true);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         inspect(&f, p).menu("available_scroll")["content_y"],
         106,
         "Keep the anchor after a row above it grows"
     );
     frame["available"].as_array_mut().unwrap().remove(0);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p).menu("available_scroll")["content_y"], 48);
     control(&f, p, "open_directory");
     send_companion(
@@ -1357,7 +1503,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     frame["activity_filter"] = json!("me");
     frame["activity_snapshot"] = json!("12:fixture");
     frame["activity"]=json!((0..12).map(|i|json!({"hub":"personal","signal_id":format!("sig-{i}"),"listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Review","from_scoped_id":"personal:one","target_harness":"human","target_title":"Me","target_scoped_id":"personal:me","message":"Review ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":true})).collect::<Vec<_>>());
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_activity");
     f.send(
         p,
@@ -1368,7 +1514,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         120
     );
     frame["activity"][11]["message"] = json!("New details");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let refreshed = inspect(&f, p);
     assert_eq!(refreshed["directory_selected_id"], "sig-0");
     assert_eq!(
@@ -1382,14 +1528,14 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .as_array_mut()
         .unwrap()
         .insert(0, inserted);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         inspect(&f, p).directory("directory_scroll")["content_y"],
         180,
         "Insertion above the viewport preserves the viewed Activity row"
     );
     frame["activity"].as_array_mut().unwrap().remove(0);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         inspect(&f, p).directory("directory_scroll")["content_y"],
         120,
@@ -1429,7 +1575,11 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     let warning = || inspect(&f, p).directory("directory_warning_label");
     f.send(p, json!({"op":"error","source_op":"clear_activity_history","request_id":stale,"error":"Superseded"}));
     assert_eq!(warning()["hidden"], true);
-    f.send(p, json!({"op":"state","ok":false,"source_op":"clear_activity_history","request_id":current,"error":"Current failure"}));
+    send_ui_fixture(
+        &f,
+        p,
+        json!({"op":"state","ok":false,"source_op":"clear_activity_history","request_id":current,"error":"Current failure"}),
+    );
     assert_eq!(warning()["tooltip"], "Current failure");
     f.send(p, json!({"op":"directory","ok":true,"committed":true,"source_op":"clear_activity_history","request_id":current,"warning":"Stale completion"}));
     assert_eq!(warning()["tooltip"], "Current failure");
@@ -1443,21 +1593,37 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
     let mut own = peer("own");
     own["is_self_principal"] = json!(true);
+    let mut own_human = peer("own-human");
+    own_human["harness"] = json!("human");
+    own_human["display_address"] = json!("@bob");
+    own_human["is_self_principal"] = json!(true);
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[own],"warnings":["work: Hub unavailable"]}),
+        json!({"op":"directory","peers":[own, own_human],"warnings":["work: Hub unavailable"]}),
     );
     let all = inspect(&f, p);
     let tooltip = all.directory("dir_title:personal:own")["tooltip"].clone();
     assert!(tooltip.as_str().unwrap().contains("acme/service"));
     assert!(tooltip.as_str().unwrap().contains("main"));
-    let message = all.directory("msg_dir:personal:own");
-    assert!(message.is_null() || message["hidden"] == true);
+    let agent_msg = all.directory("msg_dir:personal:own");
+    assert_eq!(agent_msg["hidden"], false);
+    assert_eq!(agent_msg["enabled"], true);
+    f.send(p, json!({"op":"test_directory_key","key":"shift-return"}));
+    let opened = inspect(&f, p);
+    assert_eq!(opened["composer_open"], true);
+    assert_eq!(opened["composer_target"], "personal:own");
+    control(&f, p, "composer_cancel");
+
+    f.send(p, json!({"op":"test_directory_key","key":"down"}));
+    let human_snap = inspect(&f, p);
+    assert_eq!(human_snap["directory_selected_id"], "personal:own-human");
+    let human_msg = human_snap.directory("msg_dir:personal:own-human");
+    assert!(human_msg.is_null() || human_msg["hidden"] == true);
     f.send(p, json!({"op":"test_directory_key","key":"shift-return"}));
     assert_eq!(inspect(&f, p)["composer_open"], false);
     assert_eq!(all.directory("directory_warning_label")["hidden"], false);
@@ -1481,7 +1647,7 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     frame["hubs"][1]["status"] = json!("auth_required");
     frame["hubs"][1]["auth_mode"] = json!("oidc");
     frame["hubs"][1]["can_login"] = json!(true);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let auth = inspect(&f, p);
     assert_eq!(auth.directory("directory_warning_label")["hidden"], true);
     assert_eq!(auth.directory("dir_empty_sign_in")["text"], "Sign In…");
@@ -1491,7 +1657,7 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     assert_eq!(login["hub"], "work");
     assert_eq!(login["action"], "login");
     frame["hubs"][1]["status"] = json!("disconnected");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let offline = inspect(&f, p);
     assert_eq!(
         offline.directory("dir_empty_hub_settings")["text"],
@@ -1504,7 +1670,7 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
 fn in_flight_directory_query_keeps_daemon_rows_until_correlated_reply() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     let mut mine = peer("mine");
     mine["is_self_principal"] = json!(true);
@@ -1551,7 +1717,7 @@ fn directory_facets_distinguish_display_names_containing_separators() {
     let mut first = frame["harnesses"][0].clone();
     first["display_name"] = json!("First|other:Second");
     frame["harnesses"] = json!([first]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
     assert_eq!(
         inspect(&f, p).directory("dir_harness:fixture")["text"],
@@ -1562,7 +1728,7 @@ fn directory_facets_distinguish_display_names_containing_separators() {
     other["id"] = json!("other");
     other["display_name"] = json!("Second");
     frame["harnesses"] = json!([first, other]);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let two = inspect(&f, p);
     assert_eq!(two.directory("dir_harness:fixture")["text"], "First");
     assert_eq!(two.directory("dir_harness:other")["text"], "Second");
@@ -1574,7 +1740,7 @@ fn directory_stock_facets_fit_and_people_requests_human_rows() {
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["harnesses"] = stock_directory_harnesses();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
     let initial = inspect(&f, p);
     let track = initial.directory("directory_harness_scroll");
@@ -1640,7 +1806,7 @@ fn directory_stock_facets_fit_and_people_requests_human_rows() {
 fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     let mut row = peer("same-peer");
     let display = row["display_address"].as_str().unwrap().to_owned();
@@ -1675,6 +1841,8 @@ fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
     assert_eq!(scoped["text"], display);
     assert_eq!(scoped["tooltip"], display);
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    assert_eq!(inspect(&f, p)["clipboard"], qualified);
+    control(&f, p, id);
     assert_eq!(inspect(&f, p)["clipboard"], display);
 }
 
@@ -1695,7 +1863,7 @@ fn directory_keeps_full_display_names_in_an_overflowing_app_strip() {
         .enumerate()
         .map(|(order, (id, display_name))| json!({"id":id,"display_name":display_name,"sf_symbol":"terminal","tint":"blue","tier":"stable","order":order}))
         .collect::<Vec<_>>());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_directory");
     let initial = inspect(&f, p);
     for (id, display_name) in apps {
@@ -1746,7 +1914,7 @@ fn directory_app_pill_fits_or_truncates_and_reveals_its_full_frame() {
         fs::write(plugin_dir.join("plugin.json"), json!({"id":"fixture","kind":"agent-harness","displayName":title,"command":["./fixture"]}).to_string()).unwrap();
         let app = cito_native::plugins::parse_manifest_dir(&plugin_dir, false).unwrap();
         frame["harnesses"][0]["display_name"] = json!(app.display_name);
-        f.send(p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
         if bytes == 9 {
             control(&f, p, "open_directory");
         }
@@ -1791,7 +1959,7 @@ fn directory_app_pill_fits_or_truncates_and_reveals_its_full_frame() {
 fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     send_fixture(
         &f,
@@ -1821,7 +1989,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         } else {
             changed["hubs"][0]["enabled"] = json!(false);
         }
-        f.send(p, changed);
+        send_ui_fixture(&f, p, changed);
         inspect(&f, p);
         assert_eq!(
             f.frames_for(p, "query_directory").count(),
@@ -1833,12 +2001,14 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
             p,
             json!({"op":"directory","peers":[peer("one"),peer("two")],"matched_count":2,"online_count":5}),
         );
-        f.send(p, state());
+        send_ui_fixture(&f, p, state());
         inspect(&f, p);
     }
     f.send(p, json!({"op":"test_directory_key","key":"down"}));
     assert_eq!(inspect(&f, p)["directory_selected_id"], "personal:two");
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    assert_eq!(inspect(&f, p)["clipboard"], "");
+    control(&f, p, "copy_dir:personal:two");
     assert_eq!(inspect(&f, p)["clipboard"], peer("two")["display_address"]);
     f.send(p, json!({"op":"test_directory_key","key":"up"}));
     assert_eq!(inspect(&f, p)["directory_selected_id"], "personal:one");
@@ -1955,7 +2125,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         json!({"op":"error","error":"Message is too large to send"}),
         json!({"op":"error","source_op":"send_signal","error":"Untagged send error"}),
     ] {
-        f.send(p, frame);
+        send_ui_fixture(&f, p, frame);
     }
     let s = inspect(&f, p);
     assert_eq!(s["composer_open"], true);
@@ -1984,7 +2154,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     control(&f, p, "composer_cancel");
     assert_eq!(
         inspect(&f, p).directory("directory_shortcuts")["text"],
-        "↵ Copy Address   ⇧↵ Message   ⎋ Close"
+        "⇧↵ Message   ⎋ Close"
     );
     control(&f, p, "dir_mode:activity");
     let activity: Vec<_> = ["reply_a", "reply_b"]
@@ -2000,7 +2170,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     let mut frame = state();
     frame["activity"] = json!(activity);
     frame["unread_count"] = json!(2);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "reply_activity:personal:personal:reply_a");
     f.send(
         p,
@@ -2146,7 +2316,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     );
     assert_eq!(inspect(&f, p)["composer_open"], false);
 
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     assert!(!inspect(&f, p).directory("msg_dir:personal:one").is_null());
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
     assert_eq!(inspect(&f, p)["directory_open"], false);
@@ -2155,7 +2325,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
 fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     send_fixture(&f, p, json!({"op":"directory","peers":[peer("one")]}));
     let submit = |draft: &str| {
@@ -2193,7 +2363,7 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
         receipt["request_id"] = submit(draft);
         control(&f, p, "composer_cancel");
         let message = receipt["error"].clone();
-        f.send(p, receipt);
+        send_ui_fixture(&f, p, receipt);
         let closed = inspect(&f, p);
         assert_eq!(closed["composer_open"], false);
         let warning = closed.directory("directory_warning_label");
@@ -2215,10 +2385,10 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
     let mut frame = state();
     frame["hubs"][0]["url"] = json!("https://work.example.com");
     frame["hubs"][0]["principal_id"] = json!("alice-id");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let request = submit("Keep this draft");
     frame["hubs"][0]["status"] = json!("auth_required");
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     f.send(
         p,
         json!({"op":"composer_result","ok":true,"request_id":request}),
@@ -2234,13 +2404,21 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
         .unwrap()
         .contains("Restore access"));
     frame["hubs"][0]["status"] = json!("connected");
+    send_ui_fixture(&f, p, frame.clone());
+    let reconnected = inspect(&f, p);
+    assert_eq!(
+        reconnected.directory("composer_input")["text"],
+        "Keep this draft"
+    );
+    assert_eq!(reconnected.directory("composer_send")["enabled"], true);
+    assert_eq!(reconnected.directory("composer_error")["hidden"], true);
     for (url, principal) in [
         ("https://work.example.com", "bob-id"),
         ("https://other.example.com", "alice-id"),
     ] {
         frame["hubs"][0]["url"] = json!(url);
         frame["hubs"][0]["principal_id"] = json!(principal);
-        f.send(p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
         let switched = inspect(&f, p);
         assert_eq!(
             switched.directory("composer_input")["text"],
@@ -2253,14 +2431,18 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
             .contains("account changed"));
     }
     frame["hubs"][0]["url"] = json!("https://work.example.com");
-    f.send(p, frame);
-    let recovered = inspect(&f, p);
+    send_ui_fixture(&f, p, frame);
+    // Returning to matching metadata must not reauthorize a draft after a switch.
+    let fenced = inspect(&f, p);
     assert_eq!(
-        recovered.directory("composer_input")["text"],
+        fenced.directory("composer_input")["text"],
         "Keep this draft"
     );
-    assert_eq!(recovered.directory("composer_send")["enabled"], true);
-    assert_eq!(recovered.directory("composer_error")["hidden"], true);
+    assert_eq!(fenced.directory("composer_send")["enabled"], false);
+    assert!(fenced.directory("composer_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("account changed"));
 }
 
 #[test]
@@ -2298,12 +2480,35 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
                 .map(str::to_owned)
         })
         .unwrap();
+    let identity = control_id.strip_prefix("copy_activity_msg:").unwrap();
+    let resting = s.directory(&control_id);
+    assert_eq!(resting["text"], "Copy");
+    let geometry = |snapshot: &Value| {
+        [
+            control_id.clone(),
+            format!("act_title:{identity}"),
+            format!("act_time:{identity}"),
+        ]
+        .map(|id| {
+            let node = snapshot.directory(&id);
+            assert!(node.is_object(), "Missing {id}");
+            ["x", "y", "width", "height"].map(|key| node[key].clone())
+        })
+    };
+    let resting_geometry = geometry(&s);
     f.send(l.ui, json!({"op":"test_clipboard","text":"old clipboard"}));
     l.control(&control_id);
     assert_eq!(inspect(&f, l.ui)["clipboard"], "old clipboard");
     let copied = l.until(|s| s["clipboard"] == message.trim());
     assert_eq!(copied["clipboard"], message.trim());
-    assert_eq!(copied.directory(&control_id)["text"], "✓ Copied");
+    let feedback = copied.directory(&control_id);
+    assert_eq!(feedback["text"], "✓ Copied");
+    let measured = |control: &Value| control["label_measured_width"].as_f64().unwrap().ceil();
+    assert_eq!(
+        resting["width"].as_f64().unwrap(),
+        66.0_f64.max((measured(&resting) + 17.0).max(measured(&feedback)) + 22.0)
+    );
+    assert_eq!(geometry(&copied), resting_geometry);
     l.control(&control_id);
     wait(|| f.frames_for(l.ui, "copy_activity_message").count() == 2);
     let second = f
@@ -2324,6 +2529,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     let button = restored.directory(&control_id);
     assert_eq!(button["text"], "Copy");
     assert_eq!(button["accessibility_label"], "Copy message");
+    assert_eq!(geometry(&restored), resting_geometry);
     let frames: Vec<_> = l
         .frames
         .iter()
@@ -2515,7 +2721,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
 fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
     control(&f, p, "act_filter:all");
     let activity = [("personal", "desktop"), ("work", "laptop")].map(|(hub, host)| json!({"hub":hub,"signal_id":"thread:one","listener_id":"recipient","from_user":"bob","from_host_name":host,"from_title":"Build","target_harness":"human","target_title":"You","message":"Build complete","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}));
@@ -2530,11 +2736,13 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
         json!({"hub":"personal","signal_id":"thread:one"})
     );
     for (hub, host) in [("personal", "desktop"), ("work", "laptop")] {
-        assert!(
-            initial.directory(&format!("act_title:{hub}:thread:one"))["text"]
-                .as_str()
-                .unwrap()
-                .starts_with(&format!("{hub} · {host} · "))
+        assert_eq!(
+            initial.directory(&format!("act_title:{hub}:thread:one"))["text"],
+            "@bob (Build) → You"
+        );
+        assert_eq!(
+            initial.directory(&format!("act_host:{hub}:thread:one"))["text"],
+            format!("{hub} · {host}")
         );
     }
     control(&f, p, "delete_activity:thread:one");
@@ -2565,7 +2773,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     passive["activity_snapshot"] = json!("1:fixture");
     passive["activity"] = json!([]);
     passive["unread_count"] = json!(12);
-    f.send(p, passive.clone());
+    send_ui_fixture(&f, p, passive.clone());
     control(&f, p, "open_directory");
     let initial = inspect(&f, p);
     assert_eq!(
@@ -2578,7 +2786,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
 
     // A revision-gated state push can have identical summary fields. It must
     // replace the query that may have captured a retired Hub slot.
-    f.send(p, passive.clone());
+    send_ui_fixture(&f, p, passive.clone());
     let requery = latest(&f, p, "query_directory");
     assert_ne!(requery["request_id"], first["request_id"]);
     let choose = |value: &str| f.send(p, json!({"op":"test_select_directory_hub","value":value}));
@@ -2644,7 +2852,11 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     for id in ["activity_mark_all_read", "activity_clear"] {
         assert_eq!(inspect(&f, p).directory(id)["enabled"], false);
     }
-    f.send(p, json!({"op":"state","ok":true,"committed":true,"source_op":"ack_signals","request_id":stale_action}));
+    send_ui_fixture(
+        &f,
+        p,
+        json!({"op":"state","ok":true,"committed":true,"source_op":"ack_signals","request_id":stale_action}),
+    );
 
     // While the confirmation tracks, newer state changes both count and
     // ceiling. The label and eventual action still describe the old projection.
@@ -2658,7 +2870,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     passive["activity_unread_count"] = json!(0);
     passive["activity_snapshot"] = json!("3:fixture");
     passive["activity"] = json!([item]);
-    f.send(p, passive.clone());
+    send_ui_fixture(&f, p, passive.clone());
     let tracking = inspect(&f, p);
     assert_eq!(
         tracking.directory("directory_summary")["text"],
@@ -2687,7 +2899,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
         true
     );
     passive["hubs"][1]["enabled"] = json!(false);
-    f.send(p, passive);
+    send_ui_fixture(&f, p, passive);
     let reset = inspect(&f, p);
     assert_eq!(reset["directory_hub"], "");
     assert_eq!(reset.directory("dir_hub_filter")["hidden"], true);
@@ -2703,7 +2915,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     extra_harness["id"] = json!("external-app");
     extra_harness["display_name"] = json!("External App");
     frame["harnesses"] = json!([frame["harnesses"][0].clone(), extra_harness]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
 
     // 1. Address chip copy-action AX label and DISCONNECTED_RETAINED attachment filtering.
@@ -2731,15 +2943,19 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         "Copy address @alice"
     );
     assert_eq!(
+        initial.directory("dir_user:personal:alice-one")["text"],
+        "@alice"
+    );
+    assert_eq!(
         initial.directory("dir_meta:personal:alice-one")["text"],
-        "personal · Inbox · laptop · Schema work"
+        " · Human · desktop, laptop · Schema work"
     );
 
     // 2. Removed external App facet resets to "all".
     control(&f, p, "dir_harness:external-app");
     assert_eq!(inspect(&f, p)["directory_harness"], "external-app");
     frame["harnesses"] = json!([frame["harnesses"][0].clone()]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let reset_facet = inspect(&f, p);
     assert_eq!(reset_facet["directory_harness"], "all");
     assert_eq!(reset_facet.directory("dir_harness:all")["border_width"], 1);
@@ -2840,4 +3056,58 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         latest(&f, p, "clear_activity_history")["signal_id"],
         "thread:source"
     );
+}
+
+#[test]
+fn activity_l1_title_preserves_width_floors_under_stress_metadata_at_560_and_736() {
+    let _lock = serial();
+    for (compact, expected_width, min_floor) in [(true, 560.0, 140.0), (false, 736.0, 220.0)] {
+        let (f, p) = ui_fixture();
+        send_ui_fixture(&f, p, state());
+        f.send(
+            p,
+            json!({"op":"test_open_panel","surface":"directory","mode":"activity","compact":compact}),
+        );
+        send_fixture(
+            &f,
+            p,
+            json!({
+                "op": "directory",
+                "peers": [],
+                "activity": [{
+                    "hub": "personal",
+                    "signal_id": "stress",
+                    "listener_id": "c_target",
+                    "from_user": "bob",
+                    "from_host_name": "very-long-workstation-hostname.local",
+                    "from_harness": "fixture",
+                    "from_title": "Long Orchestration Session Title For L1 Floor",
+                    "from_scoped_id": "personal:sender",
+                    "target_harness": "fixture",
+                    "target_title": "Target Review Session",
+                    "target_scoped_id": "personal:target",
+                    "message": "Check L1 width floor under stress metadata",
+                    "held_reason": "authority_mismatch",
+                    "created_at": "2030-01-01T00:00:00Z",
+                    "unread": true,
+                    "for_me": true,
+                    "can_reply": true
+                }],
+                "activity_filter": "all",
+                "activity_snapshot": "1:fixture",
+                "activity_total": 1
+            }),
+        );
+        let s = inspect(&f, p);
+        assert_eq!(s.directory("directory_panel")["width"], expected_width);
+        let title = s.directory("act_title:personal:stress");
+        assert!(
+            title["width"].as_f64().unwrap() >= min_floor,
+            "width={expected_width} title={title}"
+        );
+        assert_eq!(
+            s.directory("act_held:personal:stress")["tooltip"],
+            "Held: Sender authority changed"
+        );
+    }
 }

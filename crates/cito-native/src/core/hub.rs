@@ -2193,7 +2193,11 @@ impl HubEngine {
                         && (s(row,"scope") != "self" || principal_ids_equal(s(row,"principal_id"), s(&current,"sender_principal_id")))
                 }));
                 if !allowed {
-                    c.execute("UPDATE hub_channel_deliveries SET status='failed',reservation_id=NULL,next_retry_ms=0 WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(plugin.id),token.clone()])?;
+                    if send["unsettled_retry"] == true {
+                        Self::release_unsettled_reservation(c, &plugin.id, token)?;
+                    } else {
+                        c.execute("UPDATE hub_channel_deliveries SET status='failed',reservation_id=NULL,next_retry_ms=0 WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(plugin.id),token.clone()])?;
+                    }
                 }
                 Ok(allowed)
             })?;
@@ -2205,15 +2209,38 @@ impl HubEngine {
                     self.delivery_result(&plugin.id, &json!({"delivery_id":send["delivery_id"],"effect_unknown":true,"error":error}))?;
                 }
                 for unsent in Some(send).into_iter().filter(|_| !started).chain(pending) {
-                    self.delivery_result(&plugin.id, &json!({"delivery_id":unsent["delivery_id"],"retryable":true,"effect_unknown":false,"error":"Delivery stopped before send"}))?;
+                    if unsent["unsettled_retry"] == true {
+                        self.inner.db.transaction(|c| {
+                            Self::release_unsettled_reservation(
+                                c,
+                                &plugin.id,
+                                &unsent["delivery_id"],
+                            )
+                        })?;
+                    } else {
+                        self.delivery_result(&plugin.id, &json!({"delivery_id":unsent["delivery_id"],"retryable":true,"effect_unknown":false,"error":"Delivery stopped before send"}))?;
+                    }
                 }
                 return Err(error);
             }
         }
         Ok(())
     }
+    fn release_unsettled_reservation(
+        c: &Connection,
+        id: &str,
+        token: &Value,
+    ) -> Result<(), String> {
+        // Not sending this reservation says nothing about its predecessor's effect.
+        c.execute("UPDATE hub_channel_deliveries SET reservation_id=NULL,delivered_ms=0,next_retry_ms=0 WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(id),token.clone()])?;
+        Ok(())
+    }
     fn reserve_deliveries(&self, plugin: &ChannelPlugin) -> Result<Vec<Value>, String> {
         self.inner.db.transaction(|c|{let bindings=c.query("SELECT * FROM hub_human_channels WHERE plugin_id=? AND enabled=1",&[json!(plugin.id)])?;let (service_cfg, _) = service(c, &plugin.id)?;let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now_ms());let mut sends=Vec::new();let in_flight=one(c,"SELECT COUNT(*) AS count FROM hub_channel_deliveries WHERE plugin_id=? AND status='in_flight' AND delivered_ms>?",&[json!(plugin.id),json!(now_ms()-60_000)])?.map(|row|n(&row,"count")).unwrap_or(0);let capacity=32usize.saturating_sub(in_flight.max(0) as usize);for b in bindings{if !ready(plugin, &service_cfg, "hub") || !ready(plugin, &parse(&b, "user_config_json"), "user") { continue; }let (node,reg)=find_human(c,&b)?;if reg.as_ref().is_some_and(|reg| reg["human_paused"] == true || reg["state"] == "UNLISTENED") { continue; }let private = reg.as_ref().is_some_and(|reg| reg["scope"] == "self");let rows=c.query(&format!("{SIGNAL_SELECT} WHERE created_ms>=?1 AND subject=?2 AND seq>?3 AND acked_at_ms IS NULL AND signal_id<>'' AND (NOT ?4 OR sender_principal_id IN (?5,?6)) AND NOT EXISTS(SELECT 1 FROM hub_channel_deliveries d WHERE d.plugin_id=?7 AND d.principal_id IN (?5,?6) AND d.signal_id=hub_signals.signal_id AND (d.status IN ('delivered','failed_permanent','effect_unknown') OR d.status='in_flight' AND d.delivered_ms>?8 OR d.status='failed' AND d.next_retry_ms>?9)) ORDER BY seq LIMIT 200"),&[json!(cutoff),json!(format!("cito.signal.{node}")),b["last_delivered_seq"].clone(),json!(private),b["principal_id"].clone(),json!(alternate_oidc_principal(s(&b,"principal_id"))),json!(plugin.id),json!(now_ms()-60_000),json!(now_ms())])?;for row in rows{if sends.len() >= capacity { break; }let id=s(&row,"signal_id");let data=parse(&row,"data");let token=random_id("delivery_")?;let reserved_ms=now_ms();
+            let prior = one(c,
+                "SELECT status FROM hub_channel_deliveries WHERE plugin_id=? AND principal_id=? AND signal_id=?",
+                &[json!(plugin.id),b["principal_id"].clone(),json!(id)],
+            )?;
             // Retire superseded predecessor warnings before refreshing the reservation timestamp.
             let reservation = one(c,
                 "INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,reservation_id)
@@ -2242,6 +2269,11 @@ impl HubEngine {
             payload["created_at_ms"]=row["created_ms"].clone();
             payload["to"]=json!({"listener_id":node});
             let mut frame = json!({"op":"deliver","claim_until_ms":reserved_ms+60_000,"already_sent_ids":already_sent_ids,"delivery_id":token,"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(&b,"user_config_json"),"signal":payload});
+            match prior.as_ref().map(|row| s(row, "status")) {
+                Some("failed") => frame["retry_safe"] = json!(true),
+                Some("in_flight") => frame["unsettled_retry"] = json!(true),
+                _ => {}
+            }
             if n(&reservation, "attempts") > 0 {
                 frame["attempt_spent"] = json!(true);
             }
@@ -2333,7 +2365,7 @@ impl HubEngine {
     fn delivery_result(&self, id: &str, f: &Value) -> Result<Value, String> {
         let mut events = Vec::new();
         let mut ack_frames = Vec::new();
-        self.inner.db.transaction(|c| {
+        let settlement = self.inner.db.transaction(|c| {
             let token = required(f, "delivery_id")?;
             let Some(row) = one(c, "SELECT * FROM hub_channel_deliveries WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(id),json!(token)])? else { return Ok(Value::Null); };
             let now = now_ms();
@@ -2382,10 +2414,14 @@ impl HubEngine {
                 let candidates = [(pid.to_owned(), s(&row, "signal_id").to_owned())];
                 self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
             }
-            Ok(Value::Null)
+            Ok(if f["progress"] != true && f["acknowledge_settlement"] == true {
+                json!({"op":"delivery_settled","delivery_id":token,"principal_id":pid,"signal_id":s(&row,"signal_id"),"status":status})
+            } else {
+                Value::Null
+            })
         })?;
         self.publish_post_commit(events, ack_frames);
-        Ok(Value::Null)
+        Ok(settlement)
     }
     fn settle_fanout_acks(
         &self,

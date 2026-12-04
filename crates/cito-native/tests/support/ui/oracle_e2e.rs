@@ -205,7 +205,7 @@ fn assert_pair_code_reveal(instruction: &str, oversized: bool) {
             assert_ne!(receipt[key], value);
             let mut mismatched = receipt.clone();
             mismatched[key] = json!(value);
-            f.send(p, mismatched);
+            send_ui_fixture(&f, p, mismatched);
             let ignored = inspect(&f, p);
             assert_eq!(
                 viewport(&ignored),
@@ -215,7 +215,7 @@ fn assert_pair_code_reveal(instruction: &str, oversized: bool) {
             assert!(ignored.settings("pairing_instruction:channel").is_null());
         }
 
-        f.send(p, receipt);
+        send_ui_fixture(&f, p, receipt);
         let revealed = inspect(&f, p);
         let (bottom, top) = viewport(&revealed);
         let card = revealed.settings("settings_channel:channel");
@@ -570,7 +570,7 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["settings"]["hubs"][0]["human_state_status"] = json!("current");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     for (operation, id) in [
@@ -585,7 +585,11 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
             .rev()
             .find(|a| a["op"] == operation)
             .unwrap();
-        f.send(p, json!({"op":"state","ok":false,"source_op":operation,"request_id":request["request_id"],"error":"Mutation failed"}));
+        send_ui_fixture(
+            &f,
+            p,
+            json!({"op":"state","ok":false,"source_op":operation,"request_id":request["request_id"],"error":"Mutation failed"}),
+        );
         let s = inspect(&f, p);
         assert_eq!(s["pending_controls"], json!([]));
         let label = s.settings("settings_error_label");
@@ -635,7 +639,7 @@ fn partial_settings_keep_channels_and_actions_use_saved_values_and_drafts() {
         "required":false, "placeholder":"Gateway", "value":"saved-gateway", "configured":true
     }));
     frame["settings"] = cfg.clone();
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     cfg.as_object_mut().unwrap().remove("channels");
@@ -782,7 +786,7 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
     })).collect::<Vec<_>>());
     let detail =
         "Please check the account and review the delivery settings before trying again. ".repeat(4);
-    f.send(p, state_with_settings(cfg.clone()));
+    send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     let ready = inspect_as(&f, p, Some("dark"));
@@ -804,7 +808,7 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
     );
     cfg["channels"][0]["warning"] = json!(true);
     cfg["channels"][0]["detail"] = json!(detail.trim());
-    f.send(p, state_with_settings(cfg));
+    send_ui_fixture(&f, p, state_with_settings(cfg));
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
         let bar = s.settings("inbox_control_bar");
@@ -883,7 +887,7 @@ fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
         .unwrap()
         .push(json!({"name":"ACTIVE","status":"connected","user":"bob","auth_mode":"none"}));
     let activity = json!([{"hub":"personal","signal_id":"review","listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Review","target_harness":"human","target_title":"Me","message":"Ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true}]);
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let initial = inspect(&f, p);
     assert_eq!(initial.menu("hub:Work-Internal")["text"], "Work-Internal");
     assert_eq!(initial.menu("hub:ACTIVE")["text"], "ACTIVE");
@@ -980,7 +984,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     frame["activity_filter"] = json!("all");
     frame["activity_total"] = json!(3);
     frame["activity_snapshot"] = json!("3:fixture");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let s = inspect(&f, p);
     assert!(s["button_tooltip"].as_str().unwrap().contains("unread"));
     let activity = s.menu("open_activity");
@@ -1153,7 +1157,7 @@ fn expanding_channel_gateway_reveals_the_card_action_edge() {
 fn native_panel_navigation_accepts_ime_keys_without_editing_marked_text() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state_with_settings(settings()));
+    send_ui_fixture(&f, p, state_with_settings(settings()));
     control(&f, p, "open_settings");
     let key = |surface: &str, command: &str, characters: &str, code: u16| {
         f.send(
@@ -1254,7 +1258,7 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
     let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     f.send(
         p,
         json!({"op":"test_settings_key","key":"command-comma","via":"panel"}),
@@ -1968,7 +1972,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     }
     frame["available"] =
         json!([{"harness":"fixture","session_id":"s1","title":"Work session","cwd":"/tmp"}]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "inbox_paused_notice");
     let s = inspect(&f, p);
     assert!(s.settings("inbox_control_bar")["height"].as_f64().unwrap() >= 48.0);
@@ -2007,7 +2011,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         let mut unavailable = frame.clone();
         unavailable["hubs"][0]["status"] = json!(status);
         unavailable["settings"]["hubs"][0]["status"] = json!(status);
-        f.send(p, unavailable);
+        send_ui_fixture(&f, p, unavailable);
         control(&f, p, "target_hub:local");
         let snapshot = inspect(&f, p);
         assert_eq!(snapshot.menu("header_subtitle")["text"], expected);
@@ -2025,7 +2029,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     ] {
         let mut paused = frame.clone();
         paused["hubs"][0]["human_about"] = about;
-        f.send(p, paused.clone());
+        send_ui_fixture(&f, p, paused.clone());
         assert_eq!(inspect(&f, p).menu("inbox_paused_notice")["height"], 24);
         control(&f, p, "toggle_inbox");
         let resume = latest(&f, p, "human_inbox_update");
@@ -2040,7 +2044,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         paused["settings"]["hubs"][0]["human_control_revision"] = json!(8);
         paused["source_op"] = json!("human_inbox_update");
         paused["request_id"] = resume["request_id"].clone();
-        f.send(p, paused);
+        send_ui_fixture(&f, p, paused);
         assert!(
             inspect(&f, p).settings("inbox_control_bar")["height"]
                 .as_f64()
@@ -2048,7 +2052,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
                 >= 48.0
         );
     }
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_settings");
     control(&f, p, "channel_hub_selector:local");
     control(&f, p, "settings_tab:apps");
@@ -2348,10 +2352,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     for dimension in ["x", "width"] {
         assert_eq!(toggle[dimension], sharing_toggle[dimension]);
     }
-    assert_eq!(
-        off.settings("host_hub_error")["text"],
-        "Choose Start Sharing to accept connections"
-    );
+    assert!(off.settings("host_hub_error").is_null());
     let off_invite = off.settings("copy_hub_invite");
     assert_eq!(
         off_invite["tooltip"],
@@ -2499,7 +2500,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     );
     // Only a command acknowledgement may settle Apply, including an unchanged save.
     frame["settings"] = cfg.clone();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     for op in ["state", "settings"] {
         let current = cfg["host_hub"]["port"].as_i64().unwrap();
         f.send(
@@ -2598,7 +2599,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
             .as_object_mut()
             .unwrap()
             .extend(source.as_object().unwrap().clone());
-        f.send(p, error);
+        send_ui_fixture(&f, p, error);
     }
     cfg["host_hub"]["port"] = json!(5301);
     f.send(p, json!({"op":"settings","settings":cfg}));
@@ -2720,7 +2721,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
 fn address_validation_and_activity_titles_use_projected_data() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     for appearance in ["light", "dark"] {
         for human in [false, true] {
             let mut invalid = state();
@@ -2728,7 +2729,7 @@ fn address_validation_and_activity_titles_use_projected_data() {
             invalid["listeners"][0]["harness"] = json!(if human { "human" } else { "fixture" });
             // DTO and chip agree, but the address violates the ontology/routing rule.
             invalid["listeners"][0]["display_address"] = json!("alice/fixture#abcd");
-            f.send(p, invalid);
+            send_ui_fixture(&f, p, invalid);
             control(&f, p, if human { "hub:personal" } else { "hub:work" });
             if human {
                 control(&f, p, "open_directory");
@@ -2755,7 +2756,7 @@ fn address_validation_and_activity_titles_use_projected_data() {
         }
         let mut invalid = state();
         invalid["activity"] = json!([{"hub":"personal","signal_id":"jargon","listener_id":"target","from_user":"alice","from_host_name":"host","from_title":"Human Node","target_harness":"human","target_title":"Human Node","target_scoped_id":"personal:target","message":"Message","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}]);
-        f.send(p, invalid);
+        send_ui_fixture(&f, p, invalid);
         control(&f, p, "open_activity");
         control(&f, p, "act_filter:all");
         assert_eq!(
@@ -2764,12 +2765,12 @@ fn address_validation_and_activity_titles_use_projected_data() {
         );
         let mut clean = state();
         clean["activity"] = json!([]);
-        f.send(p, clean);
+        send_ui_fixture(&f, p, clean);
         let mut user_titles = state();
         user_titles["listeners"][0]["title"] = json!("Human Node");
         user_titles["listeners"][0]["about"] = json!("[Passive] build");
         user_titles["activity"] = json!([{"hub":"personal","signal_id":"user-title","listener_id":"target","from_user":"alice","from_host_name":"host","from_title":"[Passive] Worker","target_harness":"fixture","target_title":"Human Node","target_scoped_id":"personal:target","message":"[Passive] build","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}]);
-        f.send(p, user_titles);
+        send_ui_fixture(&f, p, user_titles);
         control(&f, p, "act_filter:all");
         let s = inspect_as(&f, p, Some(appearance));
         assert!(s.directory("act_title:personal:user-title")["text"]
@@ -2782,7 +2783,7 @@ fn address_validation_and_activity_titles_use_projected_data() {
                 {"hub":"personal","signal_id":"shared","listener_id":"first","from_user":"Session","from_host_name":"host","from_title":"[Passive] Worker","target_harness":"fixture","target_title":"Review","target_scoped_id":"personal:first","message":"Message","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true},
                 {"hub":"work","signal_id":"shared","listener_id":"second","from_user":"alice","from_host_name":"host","from_title":"Sender","target_harness":"fixture","target_title":title,"target_scoped_id":"work:second","message":"Message","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}
             ]);
-            f.send(p, shared.clone());
+            send_ui_fixture(&f, p, shared.clone());
             let s = inspect_as(&f, p, Some(appearance));
             for hub in ["personal", "work"] {
                 assert!(s.directory(&format!("act_title:{hub}:shared")).is_object());
@@ -2793,7 +2794,7 @@ fn address_validation_and_activity_titles_use_projected_data() {
                 "User title on the second Hub: {title}"
             );
             shared["activity"][1]["target_harness"] = json!("human");
-            f.send(p, shared);
+            send_ui_fixture(&f, p, shared);
             assert_eq!(
                 inspect_as(&f, p, Some(appearance))["jargon_leaks"],
                 json!([])
@@ -2940,7 +2941,7 @@ fn projected_plugin_badges_fall_back_when_the_artwork_is_unavailable() {
     cfg["channels"] = json!([external_channel]);
     let mut frame = state_with_settings(cfg);
     frame["harnesses"] = json!([harness]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     let images = inspect(&f, p);
@@ -2951,7 +2952,7 @@ fn projected_plugin_badges_fall_back_when_the_artwork_is_unavailable() {
     fs::write(&corrupt, "Not an image").unwrap();
     frame["harnesses"][0]["icon_path"] = json!(corrupt);
     frame["settings"]["channels"][0]["icon_path"] = json!(f.dir.join("missing.png"));
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let fallback = inspect(&f, p);
     assert_eq!(fallback.menu("plugin_symbol:fixture")["width"], 14);
     assert!(fallback.menu("plugin_icon:fixture").is_null());
@@ -2980,7 +2981,7 @@ fn directory_builtin_display_names_fit_every_pill_with_two_hubs() {
             )
         });
     frame["harnesses"] = inventory["harnesses"].clone();
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_directory");
     const TRACK: &str = "directory_harness_scroll";
     for appearance in ["light", "dark"] {
@@ -3059,7 +3060,7 @@ fn overflowing_directory_rail_reaches_unselected_pills() {
     frame["harnesses"] = json!((0..7).map(|i| json!({"id":format!("fixture-{i}"),
         "display_name":format!("Workbench {i}"),"sf_symbol":"terminal","tint":"blue","tier":"stable","order":i}))
         .collect::<Vec<_>>());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_directory");
     const TRACK: &str = "directory_harness_scroll";
     let track = || inspect(&f, p).directory(TRACK);
@@ -3126,7 +3127,7 @@ fn all_named_plugin_has_an_independent_selection_and_receipt() {
     f.stop(daemon);
     let mut frame = state();
     frame["harnesses"] = inventory["harnesses"].clone();
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
     let track = "directory_harness_scroll";
     let all = "dir_harness:all";
@@ -3149,12 +3150,12 @@ fn all_named_plugin_has_an_independent_selection_and_receipt() {
     projected["display_address"] = json!("bob/all#abcd");
     let mut receipt = json!({"op":"directory", "request_id": request["request_id"], "hub":request["hub"],
         "query":request["query"], "scope":request["scope"], "harness":"all", "harness_mode":"all", "peers":[projected]});
-    f.send(p, receipt.clone());
+    send_ui_fixture(&f, p, receipt.clone());
     assert!(inspect(&f, p)
         .directory("dir_peer:personal:build")
         .is_null());
     receipt["harness_mode"] = json!("plugin");
-    f.send(p, receipt);
+    send_ui_fixture(&f, p, receipt);
     assert!(inspect(&f, p)
         .directory("dir_peer:personal:build")
         .is_object());
@@ -3168,7 +3169,7 @@ fn all_named_plugin_has_an_independent_selection_and_receipt() {
         .as_array_mut()
         .unwrap()
         .retain(|app| app["id"] != "all");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let removed = inspect(&f, p);
     assert!(removed.directory(plugin).is_null());
     assert_eq!(removed.directory(track)["selected_id"], all);
@@ -3388,7 +3389,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     let site = inspect(&f, p);
     assert_eq!(
         site.menu("toggle_available")["text"],
-        "AVAILABLE SESSIONS · 0"
+        "AVAILABLE ON THIS MAC · 0"
     );
     assert_eq!(site.menu("toggle_available")["symbol"], "chevron.right");
     assert_eq!(site.menu("toggle_auto_listen")["text"], "Auto-Listen: On");
@@ -3431,7 +3432,11 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert!(!projected.directory(inbox).is_null());
     assert_eq!(
         projected.directory("dir_meta:local:alice-76e846d115ce642f")["text"],
-        "local · Inbox · Office-Mac"
+        " · Human · Office-Mac"
+    );
+    assert_eq!(
+        projected.directory("dir_user:local:alice-76e846d115ce642f")["text"],
+        "@alice"
     );
     assert_eq!(projected.directory("directory_empty_state")["hidden"], true);
     send_fixture(
@@ -3800,6 +3805,12 @@ fn generate_site_screenshots() {
     cfg["host_hub"]["endpoint_url"] = json!("http://studio.example.com:4291");
     cfg["host_hub"]["invite_command"] =
         json!("cito setup --hub personal --url http://studio.example.com:4291 --default");
+    cfg["host_name"] = json!({
+        "effective": "studio",
+        "configured": "studio",
+        "os_default": "Studio-Mac.local",
+        "environment": null
+    });
     let [channel] = cfg["channels"].as_array_mut().unwrap().as_mut_slice() else {
         panic!("expected one bundled Human Channel");
     };
@@ -3831,6 +3842,17 @@ fn generate_site_screenshots() {
         {"harness":review,"session_id":"design","title":"Design review","cwd":"~/Projects/acme/service","endpoint_pid":1},
         {"harness":reload,"session_id":"build","title":"Build checks","cwd":"~/Projects/acme/service","needs_reload":true,"reload_hint":reload_hint}
     ]);
+    let mut remote_fleet = peer("laptop-work");
+    remote_fleet["hub"] = json!("personal");
+    remote_fleet["user"] = json!("alice");
+    remote_fleet["harness"] = json!(build);
+    remote_fleet["display_address"] = json!(format!("alice/{build}#ef01"));
+    remote_fleet["title"] = json!("API migration");
+    remote_fleet["host_id"] = json!("laptop");
+    remote_fleet["host_name"] = json!("laptop");
+    remote_fleet["is_self_principal"] = json!(true);
+    remote_fleet["cwd"] = json!("~/Projects/acme/service");
+    frame["remote_fleet_fixture"] = json!([remote_fleet]);
     f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
     send_companion(&f, p, frame);
     control(&f, p, "toggle_available");
@@ -3838,13 +3860,21 @@ fn generate_site_screenshots() {
     for id in [
         "hub:personal",
         "hub:work",
+        "fleet_host_filter",
+        "fleet_group:this-mac",
+        "fleet_group:laptop",
         "copy:personal:repo-abcdefghijkl",
+        "copy:laptop:personal:laptop-work",
         &format!("candidate_title:{review}:design"),
         &format!("listen:{review}:design"),
         &format!("reload:{reload}:build"),
     ] {
         assert_eq!(menu.menu(id)["hidden"], false, "Menu: {id}");
     }
+    assert_eq!(
+        menu.menu("toggle_available")["text"],
+        "AVAILABLE ON THIS MAC · 2"
+    );
     assert_eq!(
         menu.menu(&format!("candidate_hint:{reload}:build"))["text"],
         reload_hint
@@ -3908,6 +3938,7 @@ fn generate_site_screenshots() {
         let pill = directory.directory(&format!("dir_harness:{}", app["id"].as_str().unwrap()));
         assert_eq!(pill["text"], app["display_name"]);
     }
+    assert_eq!(directory.directory("dir_harness:pi")["text"], "Pi");
     assert!(directory.directory("directory_harness_scroll")["overflow"].is_null());
     for row in &peers {
         assert_eq!(
@@ -3992,8 +4023,9 @@ fn generate_site_screenshots() {
     }
     assert_eq!(
         stream.directory("act_title:work:example-3")["text"],
-        "work · @alice (Release) → Build"
+        "@alice (Release) → Build"
     );
+    assert_eq!(stream.directory("act_host:work:example-3")["text"], "work");
     capture("directory", "activity");
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
@@ -4034,6 +4066,11 @@ fn generate_site_screenshots() {
                         );
                     }
                 }
+                assert_eq!(snapshot.settings("global_shortcut_row")["hidden"], false);
+                assert_eq!(
+                    snapshot.settings("global_shortcut_status")["text"],
+                    "Open Directory from any app"
+                );
             }
             "channels" => {
                 assert_eq!(
@@ -4061,11 +4098,13 @@ fn generate_site_screenshots() {
             "hubs" => {
                 for id in [
                     "host_hub_card",
+                    "host_name_row",
                     "settings_hub:personal",
                     "settings_hub:work",
                 ] {
                     assert_eq!(snapshot.settings(id)["hidden"], false);
                 }
+                assert_eq!(snapshot.settings("host_name")["text"], "studio");
             }
             _ => unreachable!(),
         }
@@ -4081,7 +4120,7 @@ fn generate_site_screenshots() {
 fn directory_escape_clears_search_before_closing() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     f.send(p, json!({"op":"test_directory_query","query":"absent"}));
     send_fixture(
@@ -4095,17 +4134,17 @@ fn directory_escape_clears_search_before_closing() {
     assert_eq!(filtered["field_editors"][0]["id"], "directory_search");
     assert_eq!(
         filtered.directory("directory_shortcuts")["text"],
-        "↵ Copy Address   ⇧↵ Message   ⎋ Clear Search"
+        "⇧↵ Message   ⎋ Clear Search"
     );
     let escape = json!({"op":"test_directory_key","key":"escape","via":"field"});
-    f.send(p, escape.clone());
+    send_ui_fixture(&f, p, escape.clone());
     let cleared = inspect(&f, p);
     assert_eq!(cleared["directory_open"], true);
     assert_eq!(cleared["directory_query"], "");
     assert_eq!(cleared.directory("directory_search")["text"], "");
     assert_eq!(
         cleared.directory("directory_shortcuts")["text"],
-        "↵ Copy Address   ⇧↵ Message   ⎋ Close"
+        "⇧↵ Message   ⎋ Close"
     );
     assert_eq!(
         cleared["field_editors"][0]["instance"],
@@ -4120,7 +4159,7 @@ fn directory_escape_clears_search_before_closing() {
         json!({"op":"directory","peers":[peer("one"),peer("two")],"matched_count":2}),
     );
     assert_eq!(inspect(&f, p)["directory_matched_count"], 2);
-    f.send(p, escape);
+    send_ui_fixture(&f, p, escape);
     assert_eq!(inspect(&f, p)["directory_open"], false);
     assert_eq!(f.frames_for(p, "close_directory").count(), 1);
 }
@@ -4131,10 +4170,17 @@ fn correlation_editor_keys_and_modal_escape() {
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["harnesses"] = json!((0..6).map(|i| json!({"id":format!("agent-{i}"),"display_name":format!("Agent {i}"),"kind":"agent","sf_symbol":"terminal","tint":"blue","tier":"stable","order":i})).collect::<Vec<_>>());
-    frame["my_remote_listeners"] = json!([peer("remote")]);
-    f.send(p, frame);
-    control(&f, p, "toggle_my_remote");
-    control(&f, p, "copy_remote:personal:remote");
+    let mut remote = peer("remote");
+    remote["is_self_principal"] = json!(true);
+    frame["remote_fleet_fixture"] = json!([remote]);
+    send_ui_fixture(&f, p, frame);
+    assert!(inspect(&f, p)
+        .menu("copy:remote:personal:remote")
+        .is_object());
+    control(&f, p, "toggle_fleet_host:remote");
+    assert!(inspect(&f, p).menu("copy:remote:personal:remote").is_null());
+    control(&f, p, "toggle_fleet_host:remote");
+    control(&f, p, "copy:remote:personal:remote");
     assert_eq!(
         inspect(&f, p)["clipboard"],
         peer("remote")["display_address"]
@@ -4279,7 +4325,7 @@ fn appkit_fragmented_utf8_invalid_frames_activity_and_eof() {
     let mut large = state();
     large["extension_data"] = json!("x".repeat(1_048_577));
     large["unread_count"] = json!(7);
-    f.send(p, large);
+    send_ui_fixture(&f, p, large);
     assert_eq!(inspect(&f, p)["unread_count"], 7);
     assert!(!f.exited(p));
     assert!(f.output(p, true).contains("invalid frame"));
@@ -4327,14 +4373,10 @@ fn native_quit_shuts_down_the_supervising_daemon_without_respawn() {
         &launcher,
         "#!/bin/sh\necho $$ >> \"$HOME/ui-pids\"\nexec 3<&0\nexec \"$TEST_UI\" < \"$HOME/ui-commands\"\n",
     );
-    let staged_ui = root().join("bin/cito-ui-darwin-arm64");
     let daemon = f.daemon(&[
         ("CITO_DISABLE_UI", "0"),
         ("CITO_UI_BINARY", launcher.to_str().unwrap()),
-        (
-            "TEST_UI",
-            option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| staged_ui.to_str().unwrap()),
-        ),
+        ("TEST_UI", test_ui_binary()),
     ]);
     let mut injection = None;
     wait(|| {
@@ -4523,14 +4565,16 @@ enum HubMatrixState {
 fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
     let enabled = state != HubMatrixState::Disabled;
     if enabled {
-        cycle.until(|s| !s.menu("hub:work").is_null());
-        cycle.control("hub:work");
+        let initial = cycle.until(|s| !s.menu("hub:work").is_null());
+        if initial.menu("header_hub_strip")["selected_id"] != "hub:work" {
+            cycle.control("hub:work");
+        }
         let menu = cycle.until(|s| match state {
-            HubMatrixState::Connected => s.menu("hub_error:work").is_null(),
-            HubMatrixState::OidcMissing => {
-                s.menu("header_subtitle")["text"] == "Sign-in required"
-                    && s.menu("login:work")["text"] == "Sign In…"
+            HubMatrixState::Connected => {
+                s.menu("hub:work")["tooltip"] == "work · Connected"
+                    && s.menu("drawer:work").is_null()
             }
+            HubMatrixState::OidcMissing => s.menu("login:work")["text"] == "Sign In…",
             HubMatrixState::OidcRoleForbidden => {
                 s.menu("login:work")["text"] == "Sign In…"
                     && s.menu("hub_error:work")["text"]
@@ -4538,13 +4582,10 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
                         .is_some_and(|t| t.contains("Account lacks required OIDC role"))
             }
             HubMatrixState::StaticInvalid => {
-                s.menu("header_subtitle")["text"] == "Sign-in required"
+                s.menu("hub:work")["tooltip"] == "work · Sign-in required"
                     && !s.menu("open_hub_settings:work").is_null()
             }
-            HubMatrixState::Offline => {
-                s.menu("header_subtitle")["text"] == "Hub unavailable"
-                    && s.menu("reconnect:work")["text"] == "Connect"
-            }
+            HubMatrixState::Offline => s.menu("reconnect:work")["text"] == "Connect",
             HubMatrixState::Disabled => unreachable!(),
         });
         assert_eq!(menu["semantic_violations"], json!([]));
@@ -4922,7 +4963,7 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     cfg["host_hub"]["enabled"] = json!(true);
     cfg["host_hub"]["running"] = json!(true);
     frame["settings"] = cfg;
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "open_activity");
     control(&f, p, "act_filter:all");
@@ -5015,7 +5056,7 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     ] {
         let mut stale = frame.clone();
         stale["hubs"][0]["error"] = json!(legacy);
-        f.send(p, stale);
+        send_ui_fixture(&f, p, stale);
         let s = inspect_as(&f, p, Some("dark"));
         let presented = format!("personal · {presented}");
         assert_eq!(s.menu("hub_error:personal")["text"], presented);

@@ -169,7 +169,7 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
         .to_owned();
         node_presentation(row, &user, process_home, account_home);
     }
-    for key in ["my_remote_listeners", "peers"] {
+    for key in ["my_remote_listeners", "peers", "fleet"] {
         for row in rows(frame, key) {
             let user = string(row, "user").to_owned();
             node_presentation(row, &user, process_home, account_home);

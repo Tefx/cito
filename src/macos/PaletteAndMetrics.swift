@@ -17,6 +17,7 @@ enum CitoMetrics {
     static let hubSegments = PillTrackGeometry(pillHeight: 22, pillRadius: 11)
     static let segmentRailHitHeight: CGFloat = 5
     static let segmentRailMinimumThumb: CGFloat = 12
+    static let segmentFocusWidth: CGFloat = 2
     static let segmentSlideDuration: TimeInterval = 0.18
     static let controlHoverDuration: TimeInterval = 0.09
 }
@@ -104,6 +105,7 @@ enum CitoPalette {
             return ink
         }
     }
+    static let segmentFocus = infoText
     static let prominentPressedFill = NSColor(srgbRed: 0, green: 64.0/255, blue: 145.0/255, alpha: 1)
     static let destructivePressedFill = NSColor(srgbRed: 151.0/255, green: 20.0/255, blue: 29.0/255, alpha: 1)
     // Opaque badge fills guarantee white-symbol contrast in both appearances.

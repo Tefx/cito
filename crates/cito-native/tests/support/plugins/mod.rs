@@ -3242,8 +3242,11 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
         f.send(p,json!({"op":"deliver","delivery_id":delivery_id,"claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":format!("status:{status}")},"signal":{"message":"Review"}}));
         let frame = outcome(&delivery_id);
         assert_eq!(frame["ok"], false);
-        assert_eq!(frame["retryable"], matches!(status, 408 | 429));
-        assert_eq!(frame["effect_unknown"], status >= 500);
+        assert_eq!(
+            frame["retryable"],
+            matches!(status, 408 | 429) || status >= 500
+        );
+        assert_eq!(frame["effect_unknown"], false);
         assert_eq!(
             frame["retry_after"],
             if status == 429 { json!(7) } else { Value::Null }
@@ -3263,13 +3266,13 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
         "b".repeat(4800)
     );
     let expected = format!("Cito · sender\n\n{message}");
-    f.send(p,json!({"op":"deliver","delivery_id":"partial","claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":"partial"},"signal":{"message":message}}));
+    f.send(p,json!({"op":"deliver","delivery_id":"partial","claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":"partial"},"signal":{"signal_id":"multipart","message":message}}));
     let partial = outcome("partial");
     assert_eq!(partial["ok"], false);
     assert_eq!(partial["retryable"], true);
     assert_eq!(partial["effect_unknown"], false);
     assert_eq!(partial["external_msg_ids"].as_array().unwrap().len(), 1);
-    f.send(p,json!({"op":"deliver","delivery_id":"resumed","claim_until_ms":cito_native::plugins::now_ms()+60_000,"already_sent_ids":partial["external_msg_ids"],"config":{"chatId":"partial"},"signal":{"message":message}}));
+    f.send(p,json!({"op":"deliver","delivery_id":"resumed","claim_until_ms":cito_native::plugins::now_ms()+60_000,"retry_safe":true,"already_sent_ids":partial["external_msg_ids"],"config":{"chatId":"partial"},"signal":{"signal_id":"multipart","message":message}}));
     let resumed = outcome("resumed");
     assert_eq!(resumed["ok"], true);
     assert_eq!(resumed["external_msg_ids"].as_array().unwrap().len(), 3);

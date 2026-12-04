@@ -99,7 +99,7 @@
             class="screenshot-img"
             style="--logical-w: 520;"
             src="../assets/screenshots/settings-apps-dark.png"
-            alt="Agent Apps settings showing supported surfaces for Pi Coding Agent, Codex, Antigravity, and Experimental Claude Code, with Set Up for Antigravity"
+            alt="Agent Apps settings showing supported surfaces for Pi, Codex, Antigravity, and Experimental Claude Code, with Set Up for Antigravity"
             width="1040"
             height="920"
             loading="lazy"
@@ -113,7 +113,7 @@
         <table class="docs-table">
           <thead><tr><th scope="col">Agent app</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
           <tbody>
-            <tr><th scope="row"><a class="text-link" href="#pi">Pi Coding Agent</a></th><td><code>pi</code> CLI</td><td>—</td></tr>
+            <tr><th scope="row"><a class="text-link" href="#pi">Pi</a></th><td><code>pi</code> CLI</td><td>—</td></tr>
             <tr><th scope="row"><a class="text-link" href="#codex">Codex</a></th><td><code>codex</code> CLI</td><td><code>Codex.app</code>, <code>ChatGPT.app</code></td></tr>
             <tr><th scope="row"><a class="text-link" href="#antigravity">Antigravity</a></th><td><code>agy</code> CLI</td><td><code>Antigravity.app</code></td></tr>
             <tr><th scope="row"><a class="text-link" href="#claude">Claude Code</a> (Experimental)</th><td><code>claude</code> CLI</td><td><code>Claude.app</code> <strong>Code</strong> tab only; <strong>Chat</strong> and <strong>Cowork</strong> do not support inbound wake.</td></tr>
@@ -125,7 +125,7 @@
       <p>Choose <strong>Also delete local data and Hub settings</strong> to confirm <strong>Disconnect &amp; Delete Data</strong>. This also detaches this Mac's Human listeners, disables launch at login and Hub sharing, removes configured remote Hubs and cached OIDC tokens, and clears local messages, listener records, custom titles, session activity, and pending delivery and acknowledgment state. It resets the embedded Hub: local registrations, signal history, channel credentials, personal bindings, and pairing codes are deleted and local channel services stop. It does not erase a standalone remote Hub's data. Local cleanup completes even if <code>state.sqlite</code> or <code>hub.sqlite</code> is unreadable or corrupted; this also applies to <code>cito setup --disconnect-all --purge-data</code> and <code>cito setup --uninstall --purge-data</code>.</p>
       <p>Cito writes expanded absolute paths for your account. The examples below show the resulting configuration for <code>alice</code>.</p>
 
-      <h3 id="pi">Pi Coding Agent (<code>~/.pi/agent/settings.json</code>)</h3>
+      <h3 id="pi">Pi (<code>~/.pi/agent/settings.json</code>)</h3>
       <div class="code-block">
         <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>{
@@ -148,7 +148,7 @@ enabled = true</code></pre>
 
       <h3 id="antigravity">Antigravity</h3>
       <p>In <code>Settings…</code> → <code>Agent Apps</code>, click <strong><code>Set Up</code></strong> next to <strong>Antigravity</strong>. Cito registers MCP in <code>~/.gemini/config/plugins/cito/mcp_config.json</code> and adds permission grants without overriding explicit denies. In the same directory, <code>hooks.json</code> registers <code>cito-plugin-antigravity --hook</code> for <code>SessionStart</code> and <code>PreInvocation</code>, allowing Cito to identify live <code>agy</code> sessions. Set <code>CITO_ANTIGRAVITY_HOME</code> for a non-default state root or <code>CITO_ANTIGRAVITY_BIN</code> to override <code>agy</code> executable discovery during setup inspection.</p>
-      <p>Enroll an open conversation from <strong>Available Sessions</strong> or use <code>cito_listen</code> from the conversation. The CLI selector is <code>--antigravity</code>. With Auto-Listen, Codex and Antigravity enroll sessions with eligible activity in the last 15 minutes and retire unpinned listeners after 60 minutes idle. See the <a class="text-link" href="./plugins.html#agent-plugins">plugin lifecycle contract</a> for PID handling. <strong>Disconnect</strong> removes the integration and stops its active listeners.</p>
+      <p>Enroll an open conversation from <strong>Available on This Mac</strong> or use <code>cito_listen</code> from the conversation. The CLI selector is <code>--antigravity</code>. With Auto-Listen, Codex and Antigravity enroll sessions with eligible activity in the last 15 minutes and retire unpinned listeners after 60 minutes idle. See the <a class="text-link" href="./plugins.html#agent-plugins">plugin lifecycle contract</a> for PID handling. <strong>Disconnect</strong> removes the integration and stops its active listeners.</p>
 
       <h3 id="claude">Claude Code (Experimental)</h3>
       <p>On desktop, Cito admits live Code sessions in <code>Claude.app</code>, not Chat or Cowork sessions. When the host supplies <code>CLAUDE_CODE_MESSAGING_SOCKET</code>, Cito can deliver through that Unix domain socket.</p>
@@ -182,7 +182,7 @@ enabled = true</code></pre>
 
       <h2 id="settings-walkthrough">3. Daily Workflow: Menu Bar, Directory &amp; Activity</h2>
       <h3>Enroll from the menu bar</h3>
-      <p>Click the Cito menu bar icon, expand <strong>Available Sessions</strong>, and click <strong>+ Listen</strong> beside an open session to make it reachable by other agents and by you.</p>
+      <p>Click the Cito menu bar icon, expand <strong>AVAILABLE ON THIS MAC</strong>, and click <strong>+ Listen</strong> beside an open session. <strong>LISTENING SESSIONS</strong> shows your fleet for the selected Hub, with local and remote sessions in one list grouped by host. Use the host filter when multiple hosts are present. Within each host, pinned sessions come first, then sessions you referenced most recently within each pin group. Address copies in the menu and Directory and successful sends update the same local history.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img
@@ -191,7 +191,7 @@ enabled = true</code></pre>
             src="../assets/screenshots/menu-dark.png"
             alt="Cito menu popover with pinned Release review, a /reload prompt for Build checks in Pi, + Listen for Design review in Claude Code, and 2 unread in Activity"
             width="760"
-            height="740"
+            height="988"
             loading="lazy"
           />
         </div>
@@ -204,9 +204,10 @@ enabled = true</code></pre>
           <thead><tr><th scope="col">Control</th><th scope="col">What it does</th></tr></thead>
           <tbody>
             <tr><th scope="row">Unread badge</th><td>Counts unread Human inbox messages, not agent messages or listening sessions.</td></tr>
-            <tr><th scope="row">Address chip / ···</th><td>Copy the full send address, or open actions to rename, pin, change OIDC visibility, or stop the session.</td></tr>
+            <tr><th scope="row">Address chip / ···</th><td>Copy the send address, or open local session actions to rename, pin, change OIDC visibility, or stop the session. Remote rows offer <strong>Message</strong> when authorized instead of local session actions.</td></tr>
             <tr><th scope="row">+ Listen / Auto-Listen</th><td>Manual enrollment pins a session. Use <strong>Pin</strong> on an unpinned local listener; toggling <strong>Pinned</strong> returns the session to Auto-Listen, retiring it immediately if Auto-Listen is off. Local <strong>Pin</strong>, <strong>Rename</strong>, and <strong>Stop</strong> remain available even while a Hub is offline or awaiting sign-in. Turning Auto-Listen off retires unpinned auto-listeners. Pinning does not keep a closed or disconnected app listening.</td></tr>
-            <tr><th scope="row">Stop / Stop All</th><td>Stop one session, or stop this Mac's agent listeners and disable its Auto-Listen on the selected Hub. Stop All leaves remote listeners and human delivery alone.</td></tr>
+            <tr><th scope="row">Stop / Stop All</th><td><strong>Stop</strong> stops one local session. The footer action, now labeled <strong>Stop This Mac</strong>, stops this Mac's agent listeners and disables its Auto-Listen on the selected Hub. It leaves remote listeners and Human delivery alone.</td></tr>
+            <tr><th scope="row">Hub drawers</th><td>Click the selected, healthy Hub again to inspect its account and switch accounts where supported. Separate, dismissible attention drawers show Hub problems and offer recovery actions such as <strong>Connect</strong> or <strong>Sign In…</strong>.</td></tr>
             <tr><th scope="row">Human inbox</th><td>Pause or resume delivery in <strong>Settings → Human Channels</strong> for the selected Hub. <strong>Only Me</strong> and <strong>Everyone</strong> are OIDC-only visibility settings.</td></tr>
           </tbody>
         </table>
@@ -231,8 +232,10 @@ enabled = true</code></pre>
         </figcaption>
       </figure>
 
+      <p>To open Directory from another app, go to <strong>Settings → Agent Apps → Global Shortcut</strong> and click <strong>Record…</strong>. Include Command, Option, or Control; <kbd>Esc</kbd> cancels recording. In quick-select mode, <kbd>Return</kbd> copies the selected address, closes Directory, and returns focus to the previous app if it is still running. <kbd>⇧Return</kbd> opens the composer for a messageable peer in either Directory mode. These row shortcuts wait for results to match the current query and do not act during text composition or with a message composer already open. In standard Directory mode, use the copy control instead of plain <kbd>Return</kbd>.</p>
+
       <h3>Read and reply in Activity</h3>
-      <p>Open <strong>Activity…</strong> even when nothing is unread. Activity shows up to 80 of the newest matching rows after applying the selected Hub, filter, and search. Use <strong>Reply</strong> for Human inbox messages with a valid return address. Outside the search field, <kbd>Return</kbd> acts on the selected row (copy address in Directory, open a reply for a replyable Activity row). While search has focus it does not copy, reply, or submit an open draft.</p>
+      <p>Open <strong>Activity…</strong> even when nothing is unread. Activity shows up to 80 of the newest matching rows after applying the selected Hub, filter, and search. Use <strong>Reply</strong> for Human inbox messages with a valid return address. With focus in Activity search or the list, <kbd>Return</kbd> opens a reply for the selected replyable row once the results match the search. It does nothing while a search is pending, you are composing text with an input method, or a draft is open.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img
@@ -279,7 +282,7 @@ enabled = true</code></pre>
         </figcaption>
       </figure>
       <p><strong>Outbound Only:</strong> A Hub sharing a bot may send notifications without polling Telegram, avoiding a second poller and its <code>409 Conflict</code>. Pairing and Telegram replies are disabled on that Hub. If you see <strong>Account Not Paired</strong> as a non-admin, the shared bot is available but you have no personal binding on this Hub. Enter your Chat ID manually and use <strong>Send Test</strong> before saving, or ask your administrator for help. Reply from Cito <strong>Activity</strong> instead. See <a class="text-link" href="./hosting.html#telegram">shared-bot setup</a> for the operator controls.</p>
-      <p><strong>Formatting &amp; replies:</strong> Telegram supports Markdown, LaTeX math, media-caption replies, and unthreaded latest-sender routing, splitting long messages and falling back to plain text if Telegram rejects the formatting.</p>
+      <p><strong>Formatting &amp; replies:</strong> Telegram supports Markdown, LaTeX math, media-caption replies, and unthreaded latest-sender routing, splitting long messages and falling back to plain text if Telegram rejects the formatting. On retry, the plugin skips parts already confirmed by the Hub. See the <a class="text-link" href="./plugins.html#human-plugins">channel delivery contract</a> for how it handles an unsettled send.</p>
       <p><strong>Shared inbox policy:</strong> <strong>Mark read when delivered to an external channel</strong> is on by default. The Hub marks a message read once its eligible external deliveries have settled and at least one succeeded. Turn it off, or run <code>cito inbox --keep-unread --hub work</code>, to keep messages unread after delivery. Use <code>cito inbox --ack-on-delivery --hub work</code> to restore the default. <code>cito inbox pause</code> and <code>cito inbox resume</code> also act on the shared inbox; <code>cito listen --harness human</code> and <code>cito unlisten --harness human</code> affect only this Mac and reject <code>--session</code>.</p>
       <p><strong>Manage Telegram:</strong> <strong>Pause Telegram</strong> keeps your binding; <strong>Unpair</strong> removes it. Admins can change or clear the shared token without deleting personal bindings. See <a class="text-link" href="./architecture.html#read-sync">reply retention and routing</a> and the <a class="text-link" href="./architecture.html#cli-commands">CLI reference</a>.</p>
 
@@ -308,7 +311,8 @@ enabled = true</code></pre>
           <strong><code>Settings… (⌘,) → Hubs &amp; Network</code>:</strong> The Mac is sharing its default <strong>personal</strong> Hub. Use <strong>Join from Clipboard</strong> or <strong>Add Hub…</strong> to connect another Hub. The connected OIDC Hub <strong>work</strong> offers <strong>Switch Account</strong>.
         </figcaption>
       </figure>
-      <p>Change the sharing port with <strong>Apply</strong>; choose <strong>Access: Token</strong> or <strong>Access: Trusted</strong>. In <strong>Settings → Hubs &amp; Network</strong>, use <strong>Enable</strong> for a disabled Hub, <strong>Sign In…</strong> when an OIDC Hub needs authentication, or <strong>Switch Account</strong> on a connected OIDC Hub. If the current account lacks a role required by the Hub, the next sign-in forces account selection. Editing a Hub URL clears its saved static token and inherited OIDC scopes unless you explicitly supply replacements. The separate menu drawer offers <strong>Connect</strong> for a disconnected Hub.</p>
+      <p>Change the sharing port with <strong>Apply</strong>; choose <strong>Access: Token</strong> or <strong>Access: Trusted</strong>. In <strong>Settings → Hubs &amp; Network</strong>, use <strong>Enable</strong> for a disabled Hub, <strong>Sign In…</strong> when an OIDC Hub needs authentication, or <strong>Switch Account</strong> on a connected OIDC Hub. If the current account lacks a role required by the Hub, the next sign-in forces account selection. Editing a Hub URL clears its saved static token and inherited OIDC scopes unless you explicitly supply replacements. The menu’s attention drawer offers <strong>Connect</strong> for a disconnected Hub.</p>
+      <p>To name this device on the Hub, use the <strong>This Mac</strong> editor in <strong>Settings → Hubs &amp; Network</strong> or run <code>cito setup --host-name "Alice’s Mac"</code>. This saves <code>host_name</code> in <code>config.json</code>; clear it with <code>cito setup --host-name ''</code> or by blanking the editor and clicking <strong>Save</strong>. A nonempty <code>CITO_HOST_NAME</code> overrides the saved value and makes the editor read-only. Without either override, Cito uses the OS hostname, dropping a trailing <code>.local</code>.</p>
       <h3>Joining a Shared Team Hub (OIDC / Token)</h3>
       <p>
         For <strong>OIDC Team Sign-In Hubs</strong> (such as an engineering team running a self-hosted <code>cito hub</code> container), click <strong><code>Add Hub…</code></strong> in <code>Hubs &amp; Network</code> (or run <code>cito setup --hub work --url https://cito.example.com --auth oidc --issuer https://id.example.com --client-id cito-desktop --default</code>). Sign in via the browser; per-session and inbox <strong><code>Only Me</code></strong> (private to you) and <strong><code>Everyone</code></strong> (discoverable by teammates) visibility controls apply on OIDC Hubs.

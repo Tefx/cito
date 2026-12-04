@@ -4035,6 +4035,10 @@ fn tick_services_healthy_sibling_after_plugin_spawn_failure() {
         serde_json::from_str(&std::fs::read_to_string(healthy.join("plugin.json")).unwrap())
             .unwrap();
     manifest["id"] = json!("b");
+    manifest["command"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("true"));
     std::fs::write(healthy.join("plugin.json"), manifest.to_string()).unwrap();
     let broken = root.join("a");
     std::fs::create_dir_all(&broken).unwrap();
@@ -4073,14 +4077,21 @@ fn tick_services_healthy_sibling_after_plugin_spawn_failure() {
                 &[],
             ).unwrap().is_empty()
     });
-    let frames: Vec<Value> = std::fs::read_to_string(healthy.join("frames.jsonl"))
+    let log = healthy.join("frames.jsonl");
+    // The third input frame is written after the SQLite commit above.
+    wait_for(|| std::fs::read_to_string(&log).is_ok_and(|text| text.matches('\n').count() >= 3));
+    let frames: Vec<Value> = std::fs::read_to_string(log)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(
         frames.iter().map(|f| s(f, "op")).collect::<Vec<_>>(),
-        vec!["configure", "deliver"]
+        vec!["configure", "deliver", "delivery_settled"]
+    );
+    assert_eq!(
+        frames[2],
+        json!({"op":"delivery_settled","delivery_id":frames[1]["delivery_id"],"principal_id":pid,"signal_id":"sibling-notification","status":"delivered"})
     );
     assert_eq!(frames[0]["hub_config"]["credential"], "test-only");
     assert_eq!(
@@ -4091,6 +4102,50 @@ fn tick_services_healthy_sibling_after_plugin_spawn_failure() {
     assert_eq!(frames[1]["signal"]["to"]["listener_id"], human);
     assert_eq!(frames[1]["signal"]["message"], "hello");
     assert_eq!(frames[1]["config"]["address"], "room");
+}
+
+#[test]
+fn legacy_channel_keeps_its_pid_without_settlement_frames() -> Result<(), String> {
+    for opt_in in [None, Some(false)] {
+        let dir = temp();
+        let e = test_engine(&dir);
+        e.pause_worker();
+        let root = fixture(&dir);
+        let plugin_dir = root.join("fixture");
+        if let Some(opt_in) = opt_in {
+            let path = plugin_dir.join("plugin.json");
+            let mut manifest: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            manifest["command"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(opt_in.to_string()));
+            std::fs::write(path, manifest.to_string()).unwrap();
+        }
+        e.set_plugin_roots(&[root])?;
+        let owner = principal("alice");
+        let node = listener_id(s(&owner, "principal_id"), "human", "default");
+        e.rpc("human_channels_configure", &json!({"plugin_id":"fixture","enabled":true,"hub_config":{"credential":"test-only"},"user_config":{"address":"room"}}), Some(&owner))?;
+        let plugin = e.plugin("fixture")?;
+        let process = e.ensure_process(&plugin)?;
+        let pid = process.request(json!({"op":"test"}))?["pid"].clone();
+        assert!(pid.is_u64());
+        send(&e, &node, "legacy-notification");
+        e.replay(&plugin, &process)?;
+        // A subsequent stdout frame is handled only after the terminal callback.
+        wait_for(|| {
+            e.inner
+                .db
+                .transaction(|c| Ok(service(c, "fixture")?.1["service_label"] == "@delivery_seen"))
+                .unwrap()
+        });
+        assert_eq!(process.request(json!({"op":"test"}))?["pid"], pid);
+        assert!(process.alive());
+        assert!(!std::fs::read_to_string(plugin_dir.join("frames.jsonl"))
+            .unwrap()
+            .contains("delivery_settled"));
+    }
+    Ok(())
 }
 
 #[test]
@@ -4390,6 +4445,8 @@ fn reservations_retry_holes_and_record_all_chunks() {
     assert_eq!(fail_once.len(), 2);
     assert!(fail_once[0].get("attempt_spent").is_none());
     assert_eq!(fail_once[1]["attempt_spent"], true);
+    assert_eq!(fail_once[1]["retry_safe"], true);
+    assert!(fail_once[1].get("unsettled_retry").is_none());
     assert_eq!(
         fail_once[1]["already_sent_ids"],
         json!(["fail-once-1", "fail-once-2"])
@@ -5925,7 +5982,7 @@ pathlib.Path('received').write_bytes(prefix)
     for signal in ["partial", "unsent"] {
         send(&e, &node, signal);
     }
-    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,delivered_ms,attempts) VALUES('fixture',?,'unsent',2,'failed',0,2)", &[json!(pid)]).unwrap();
+    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,delivered_ms,attempts) VALUES('fixture',?,'partial',1,'in_flight',0,0),('fixture',?,'unsent',2,'failed',0,2)", &[json!(pid),json!(pid)]).unwrap();
     assert!(e.replay(&plugin, &process).is_err());
     process.shutdown();
     assert_eq!(std::fs::read(plugin_dir.join("received")).unwrap(), b"{");

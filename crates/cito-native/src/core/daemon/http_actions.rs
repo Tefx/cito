@@ -827,6 +827,21 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         }
         return result;
     }
+    // Local commits do not reload slots or wait for Hub authority. Send the
+    // receipt before the normal background projection and drift reconciliation.
+    let local_commit = match op {
+        "set_host_name" => Some(s.set_host_name(&action["host_name"])),
+        "record_directory_reference" => Some(s.record_copied_reference(&action["scoped_id"])),
+        _ => None,
+    };
+    if let Some(result) = local_commit {
+        let mut receipt = result?;
+        receipt["op"] = json!("state");
+        receipt["source_op"] = action["op"].clone();
+        receipt["request_id"] = action["request_id"].clone();
+        s.emit(receipt.clone());
+        return Ok(receipt);
+    }
     if op == "setup_save_hub" || (op == "paste_hub_invite" && action["parse_only"] != true) {
         let before = s.raw_config()?;
         let mut resolved = None;
@@ -2021,6 +2036,39 @@ impl DaemonService {
             }))
     }
 
+    fn set_host_name(&mut self, value: &Value) -> Result<Value, String> {
+        let name = crate::core::config::validate_host_name(value)?;
+        self.mutate_config(|raw| {
+            if let Some(name) = name {
+                raw["host_name"] = json!(name);
+            } else if let Some(fields) = raw.as_object_mut() {
+                fields.remove("host_name");
+            }
+            Ok(())
+        })?;
+        Ok(committed_projection(
+            json!({"ok":true,"committed":true}),
+            self.sync_local_host_name(name),
+        ))
+    }
+
+    fn record_copied_reference(&self, value: &Value) -> Result<Value, String> {
+        // The copy action carries the peer's scoped_id, not the readable alias
+        // placed on the clipboard. This works even for an offline directory row.
+        let scoped_id = value
+            .as_str()
+            .ok_or("INVALID_INPUT: scoped_id must be a string")?;
+        let (hub, public_id) = scoped_id
+            .split_once(':')
+            .unwrap_or((&self.config.default_hub, scoped_id));
+        if !matches!(resolve_explicit_hub_name(hub), Some(name) if name == hub) {
+            return Err("INVALID_INPUT: Invalid Hub name in scoped_id".into());
+        }
+        crate::core::identity::canonical_node_id(public_id)?;
+        self.record_directory_reference(hub, public_id)?;
+        Ok(json!({"ok":true,"committed":true}))
+    }
+
     fn prepare_action(
         &mut self,
         action: &Value,
@@ -2795,6 +2843,12 @@ impl DaemonService {
                     .and_then(|c| super::super::state::qualifying_activity(&c));
                 let at = activity.map(|(_, at)| at).unwrap_or_else(now_ms);
                 self.state.db.execute("UPDATE local_listeners SET listen_mode=?,user_stopped=0,retirement_reason=NULL,retired_activity_revision=NULL,last_activity_at_ms=CASE WHEN listen_mode='manual' AND ?='auto' THEN MAX(COALESCE(last_activity_at_ms,0),?) ELSE last_activity_at_ms END WHERE hub=? AND listener_id=?", &[json!(mode),json!(mode),json!(at),json!(hub),row["listener_id"].clone()])?;
+                if let Some(runtime) = self.hubs.get_mut(&hub) {
+                    runtime
+                        .observations
+                        .remove(&HubWorker::Listener(string(&row, "listener_id").into()));
+                }
+                wake_daemon();
                 Ok(ToolCall::Ready(json!({"ok":true,"committed":true})))
             }
             "setup_disconnect_all" => {

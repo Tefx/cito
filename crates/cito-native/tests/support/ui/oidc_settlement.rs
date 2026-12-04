@@ -12,7 +12,7 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
     frame["available"] = json!([
         {"harness":"fixture","session_id":"open","title":"Open session","cwd":"/tmp","endpoint_pid":4242}
     ]);
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "toggle_available");
     let initial = inspect(&f, p);
     assert_eq!(initial.menu("drawer:work")["hidden"], false);
@@ -35,7 +35,7 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
     assert_eq!(login["action"], "login");
 
     frame["hubs"][1]["status"] = json!("connected");
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     assert_eq!(inspect(&f, p).menu("listen:fixture:open")["enabled"], true);
     control(&f, p, "listen:fixture:open");
     inspect(&f, p);
@@ -192,7 +192,7 @@ fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing
         ("auth_required", "Check the Hub access token"),
     ] {
         live["hubs"][0]["status"] = json!(status);
-        f.send(p, live.clone());
+        send_ui_fixture(&f, p, live.clone());
         let unavailable = inspect(&f, p);
         assert_eq!(
             unavailable.settings("inbox_control_summary")["text"],
@@ -203,7 +203,7 @@ fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing
     }
     live["hubs"][0]["auth_mode"] = json!("oidc");
     live["hubs"][0]["can_login"] = json!(true);
-    f.send(p, live.clone());
+    send_ui_fixture(&f, p, live.clone());
     let signed_out = inspect(&f, p);
     assert_same_active_editor(&before, &signed_out, field, "settings_channels_tab");
     assert_eq!(signed_out.settings("inbox_control_bar")["height"], 50);
@@ -239,7 +239,7 @@ fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing
     live["source_op"] = json!("hub_action");
     live["request_id"] = login["request_id"].clone();
     live["ok"] = json!(true);
-    f.send(p, live);
+    send_ui_fixture(&f, p, live);
     let recovered = inspect(&f, p);
     assert!(recovered.settings("sign_in_inbox").is_null());
     assert_eq!(recovered.settings(field)["text"], "draft");
@@ -281,7 +281,7 @@ fn delayed_hub_save_failure_preserves_the_active_draft_editor() {
         if marked {
             failure["settings"] = cfg;
         }
-        f.send(p, failure);
+        send_ui_fixture(&f, p, failure);
         let after = inspect(&f, p);
         let scroll = "settings_hubs_tab";
         assert_same_active_editor(&before, &after, field, scroll);
@@ -365,7 +365,7 @@ fn delayed_sibling_save_failures_keep_the_active_editor() {
                 cfg["host_hub"]["error"] = json!("Save failed");
                 failure["settings"] = cfg;
             }
-            f.send(p, failure);
+            send_ui_fixture(&f, p, failure);
             let after = inspect(&f, p);
             assert_same_active_editor(&before, &after, field, &format!("settings_{tab}_tab"));
             assert_eq!(after["pending_controls"], json!([]));
@@ -392,7 +392,7 @@ fn successful_hub_save_collapses_the_form_and_transfers_editor_focus() {
         } else {
             json!({"op":"test_settings_key","key":"return","via":"field"})
         };
-        f.send(p, submit);
+        send_ui_fixture(&f, p, submit);
         let save = latest(&f, p, "setup_save_hub");
         assert_eq!(save["name"], "Work-Internal");
         assert_same_active_editor(
@@ -495,7 +495,7 @@ fn delayed_save_failures_keep_the_refocused_unchanged_editor() {
             failure["hub"] = request["hub"].clone();
             failure["channel_id"] = request["channel_id"].clone();
         }
-        f.send(p, failure);
+        send_ui_fixture(&f, p, failure);
         let after = inspect(&f, p);
         assert_same_active_editor(&before, &after, field, &scroll);
         assert_eq!(after.settings(field)["text"], value);
@@ -529,7 +529,7 @@ fn real_host_and_invite_receipts_settle_the_initiating_request() {
     let f = Fixture::new(json!({"host_hub":{"bind":"127.0.0.1","port":port()}}));
     f.recording_daemon();
     let p = start(&f);
-    f.send(p, f.snapshot());
+    send_ui_fixture(&f, p, f.snapshot());
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
     inspect(&f, p);
@@ -564,7 +564,7 @@ fn real_host_and_invite_receipts_settle_the_initiating_request() {
         assert_eq!(receipt["committed"], true);
         // Nested invite dispatch preserves the initiating operation in its receipt.
         assert_eq!(receipt["source_op"], operation);
-        f.send(p, receipt);
+        send_ui_fixture(&f, p, receipt);
         let settled = inspect(&f, p);
         assert_eq!(settled["pending_controls"], json!([]));
         if operation == "paste_hub_invite" {
@@ -806,7 +806,7 @@ fn state_replaces_nested_attachments_and_updates_scalars() {
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["attachments"] = json!((0..129).map(|i| json!({"channel_id":format!("device-{i}"),"location":"device","display_name":format!("Device {i}"),"availability":"ACTIVE","is_local":false})).collect::<Vec<_>>());
-    f.send(p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["hub_attachment_counts"]["personal"], 129);
     frame["unread_count"] = json!(9);
     frame["hubs"][0]["status"] = json!("disconnected");
@@ -814,7 +814,7 @@ fn state_replaces_nested_attachments_and_updates_scalars() {
         .as_array_mut()
         .unwrap()
         .pop();
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     let s = inspect(&f, p);
     assert_eq!(s["hub_attachment_counts"]["personal"], 128);
     assert_eq!(s["unread_count"], 9);

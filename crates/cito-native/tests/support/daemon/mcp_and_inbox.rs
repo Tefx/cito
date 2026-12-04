@@ -1623,6 +1623,61 @@ fn shared_hub_private_scope_is_invisible_and_workspace_scope_is_deliverable() {
     );
 }
 #[test]
+fn fleet_reconciles_each_devices_listen_mode_after_hub_reconnect() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (server, port) = host.hub();
+    let config = json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":true}}});
+    let a = Fixture::new(config.clone());
+    let b = Fixture::new(config);
+    let attach = |f: &Fixture| {
+        let meta = f.provider("delivered_unconfirmed");
+        f.daemon(&[]);
+        enroll(f, meta)
+    };
+    let first = attach(&a);
+    let second = attach(&b);
+    let id = &first["canonical_listener_id"];
+    assert_eq!(*id, second["canonical_listener_id"]);
+    assert_ne!(first["host_id"], second["host_id"]);
+    let change = |f: &Fixture, mode| {
+        assert_eq!(
+            f.action_ok(
+                json!({"op":"set_listen_mode","hub":"work","listener_id":id,"listen_mode":mode})
+            )["committed"],
+            true
+        );
+    };
+    let expect_modes = |modes: [&str; 2]| {
+        for observer in [&a, &b] {
+            wait(|| {
+                let snapshot = observer.snapshot();
+                let fleet = snapshot["fleet"].as_array().unwrap();
+                [&first, &second]
+                    .into_iter()
+                    .zip(modes)
+                    .all(|(device, mode)| {
+                        fleet.iter().any(|row| {
+                            row["hub"] == "work"
+                                && row["listener_id"] == *id
+                                && row["host_id"] == device["host_id"]
+                                && row["listen_mode"] == mode
+                        })
+                    })
+            });
+        }
+    };
+    expect_modes(["manual", "manual"]);
+    change(&a, "auto");
+    expect_modes(["auto", "manual"]);
+    host.stop(server);
+    change(&a, "manual");
+    change(&b, "auto");
+    host.hub_on(port);
+    expect_modes(["manual", "auto"]);
+}
+
+#[test]
 fn same_channel_takeover_fences_old_owner_and_preserves_winner() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
@@ -3982,7 +4037,14 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
         let (listening, available) = out
             .split_once(&format!("AVAILABLE SESSIONS ({hub})"))
             .unwrap();
-        assert!(listening.starts_with(&format!("LISTENING AGENT SESSIONS ({hub})\n")));
+        assert!(listening
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("Host name: "))
+            .is_some_and(|name| !name.is_empty()));
+        assert!(listening
+            .lines()
+            .any(|line| line == format!("LISTENING AGENT SESSIONS ({hub})")));
         assert_eq!(listening.contains(" · alice · "), hub == "work");
         assert_eq!(available.contains(" · alice · "), hub == "local");
     }

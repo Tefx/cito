@@ -1,3 +1,4 @@
+#if CITO_HEADLESS_ORACLE
 import AppKit
 
 // Record real tracking cancellation without opening a native menu in tests.
@@ -100,7 +101,7 @@ extension Companion {
                 for (name, flag) in [("command", NSEvent.ModifierFlags.command), ("shift", .shift), ("option", .option), ("control", .control), ("capsLock", .capsLock)] where modifiers.contains(name) { flags.insert(flag) }
                 let surface = object["surface"] as? String
                 if surface == "menu" { flushDirtyViews() }
-                let window = surface == "directory" ? directoryPanel : nil
+                let window = surface == "directory" ? directoryPanel : surface == "settings" ? settingsPanel : nil
                 if let window { makeEventProbeKey(window) }
                 if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: object["repeat"] as? Bool == true, keyCode: (object["key_code"] as? UInt16) ?? UInt16.max) {
                     if surface == "menu" { _ = cardMenu.performKeyEquivalent(with: event) }
@@ -126,11 +127,13 @@ extension Companion {
                 }
                 return true
             }
+            if op == "test_open_quick_select" { openQuickSelect(); return true }
             if op == "test_open_panel" {
                 if object["surface"] as? String == "settings" { openSettingsPanel() }
                 else {
                     if object["compact"] as? Bool == true { ensureDirectoryPanel(width: 560) }
-                    openDirectoryPanel(mode: object["mode"] as? String ?? "directory")
+                    openDirectoryPanel(mode: object["mode"] as? String ?? "directory",
+                                       session: object["quick_select"] as? Bool == true ? .quickSelect : .standard)
                 }
                 return true
             }
@@ -159,6 +162,7 @@ extension Companion {
                     "menu_open": menuOpen, "menu_dirty": menuDirty, "menu_rebuilds": rebuildCount,
                     "mounted_rename": cardMenu.items.compactMap { $0.view }.contains(where: containsRename),
                     "directory_open": directoryVisible, "directory_dirty": directoryDirty, "directory_reloads": directoryReloadCount,
+                    "quick_select_return_pid": previousFrontmostApp.map { Int($0.processIdentifier) } ?? 0,
                     "settings_open": settingsVisible, "settings_dirty": settingsDirty, "settings_rebuilds": settingsRebuildCount,
                     "status_updates": statusUpdateCount, "unread_count": unreadCount,
                     "status_image": (status?.button ?? headlessStatusButton)?.image.map { String(describing: ObjectIdentifier($0)) } ?? "",
@@ -166,7 +170,7 @@ extension Companion {
                     "listeners": listeners.count, "directory_peers": directoryAllPeers.count,
                     "collection_counts": [
                         "activity": activityAllItems.count, "available": available.count, "discovery": discovery.count,
-                        "my_remote_listeners": myRemote.count, "hubs": hubs.count,
+                        "fleet": fleet.count, "hubs": hubs.count,
                         "settings.apps": settings?.apps.count ?? 0, "settings.hubs": settings?.hubs.count ?? 0,
                         "settings.channels": settings?.channels?.count ?? 0
                     ],
@@ -202,6 +206,26 @@ extension Companion {
                     return ["timestamp": timestamp, "expected": date?.timeIntervalSince1970 as Any? ?? NSNull(), "actual": activityDate(timestamp)?.timeIntervalSince1970 as Any? ?? NSNull(), "relative": relativeTime(timestamp)]
                 }
                 diagnostic("text-metrics " + String(data: try! JSONSerialization.data(withJSONObject: ["widths": widths, "dates": dates], options: [.sortedKeys]), encoding: .utf8)!)
+                return true
+            }
+            if op == "test_directory_return_actions" {
+                let states = [false, true]
+                var actions: [String] = []
+                for mode in DirectorySessionMode.allCases {
+                    for modifier in DirectoryReturnModifier.allCases {
+                        for marked in states {
+                            for synchronized in states {
+                                for selected in states {
+                                    for composer in states {
+                                        actions.append(resolveDirectoryReturnAction(mode, modifier, hasMarkedText: marked,
+                                            querySynchronized: synchronized, hasSelection: selected, composerOpen: composer).rawValue)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                diagnostic("directory-return-actions " + actions.joined(separator: " "))
                 return true
             }
             if op == "test_hover_exit" {
@@ -558,15 +582,20 @@ extension Companion {
                     }
                     roots = table.view(atColumn: 0, row: row, makeIfNecessary: true).map { [$0] } ?? []
                 } else {
-                    roots = cardMenu.items.compactMap { $0.view } + [directoryPanel?.contentView, settingsInteractionWindow?.contentView].compactMap { $0 }
+                    roots = cardMenu.items.filter { !$0.isHidden }.compactMap(\.view) +
+                        [directoryVisible ? directoryPanel?.contentView : nil,
+                         settingsVisible ? settingsInteractionWindow?.contentView : nil].compactMap { $0 }
                 }
-                if let control = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: NSControl.self) }).first {
+                if let control = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: NSControl.self) })
+                    .first(where: { !$0.isHiddenOrHasHiddenAncestor }) {
                     if object["focus_only"] as? Bool == true {
                         if control.canBecomeKeyView { control.window?.makeFirstResponder(control) }
                         return true
                     }
                     if let control = control as? MenuControl {
-                        if object["pointer"] as? Bool == true, let window = control.window, control.enclosingMenuItem == nil,
+                        if let edge = object["segment_press"] as? String {
+                            probeSegmentPress(control, edge: edge, commit: object["commit"] as? Bool == true)
+                        } else if object["pointer"] as? Bool == true, let window = control.window, control.enclosingMenuItem == nil,
                            let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control) {
                             makeEventProbeKey(window)
                             if control.superview is SegmentedPillStrip || control.enclosingScrollView is SegmentedPillStrip {
@@ -635,9 +664,41 @@ extension Companion {
         window.makeKey()
     }
 
-    private func mouseEvent(_ type: NSEvent.EventType, in view: NSView) -> NSEvent? {
+    private func probeSegmentPress(_ control: MenuControl, edge: String, commit: Bool) {
+        guard let track = control.superview as? SegmentedPillStrip ?? control.enclosingScrollView as? SegmentedPillStrip else { return }
+        // Custom menu items have no window outside native tracking. Attach just
+        // this row to a nonpresented panel to exercise the same real hit-test tree.
+        let menuItem = cardMenu.items.first { !$0.isHidden && $0.view.map { control.isDescendant(of: $0) } == true }
+        let row = menuItem?.view
+        let frame = row?.frame
+        let probe = row.map { NSPanel(contentRect: $0.bounds, styleMask: .borderless, backing: .buffered, defer: false) }
+        if let row, let probe { menuItem?.view = nil; probe.contentView = row }
+        defer {
+            if let row, let frame { probe?.contentView = nil; row.frame = frame; menuItem?.view = row }
+        }
+        let bounds = control.bounds
+        let x = edge == "left" ? bounds.minX + 0.5 : edge == "right" ? bounds.maxX - 0.5 : bounds.midX
+        let point = NSPoint(x: x, y: bounds.midY)
+        guard let root = control.window?.contentView,
+              let up = mouseEvent(.leftMouseUp, in: control, at: point) else { return }
+        let location = root.convert(point, from: control)
+        guard root.hitTest(root.convert(location, to: root.superview)) === control,
+              control.visibleRect.contains(point) else {
+            diagnostic("segment-press miss")
+            return
+        }
+        var measured = false
+        control.trackWindowPress {
+            guard !measured else { return nil }
+            measured = true
+            diagnostic("segment-press \(control.isPressed) \(track.contentView.bounds.minY)")
+            return commit ? up : nil
+        }
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType, in view: NSView, at point: NSPoint? = nil) -> NSEvent? {
         guard let window = view.window else { return nil }
-        return NSEvent.mouseEvent(with: type, location: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil),
+        return NSEvent.mouseEvent(with: type, location: view.convert(point ?? NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil),
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
     }
@@ -795,12 +856,7 @@ extension Companion {
         var addressMismatches: [String] = []
         var semanticViolations: [String] = []
         let rawWireTokenPattern = "(?i:\\bbearer\\s+token\\s+required\\b|\\binvalid_grant\\b)"
-        var menuBannerText: String?
-        var menuInlineDiags: [(id: String, text: String)] = []
-        var settingsBannerText: String?
-        var settingsInlineDiags: [(id: String, text: String, diagnostic: SettingsInlineDiagnostic)] = []
         let settingsHubRows = resolvedSettingsHubs
-        let mountedChannelHub = mountedChannelsSettings?.hub
         func stripPrefix(_ prefix: String, from value: String) -> String? {
             value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : nil
         }
@@ -993,23 +1049,6 @@ extension Companion {
                 if withoutHubSpan(nonDataText, in: view).range(of: rawWireTokenPattern, options: .regularExpression) != nil {
                     semanticViolations.append("raw_wire_token_leak: \(id)")
                 }
-                if opacity > 0.01 {
-                    let trimmed = label.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if label.superview?.identifier?.rawValue == "menu_error_row" {
-                        menuBannerText = trimmed
-                    } else if id == "settings_error_label" {
-                        settingsBannerText = trimmed
-                    } else if id.hasPrefix("hub_error:") {
-                        menuInlineDiags.append((id, trimmed))
-                    } else if let owner = (label as? HubDiagnosticLabel)?.diagnosticOwner {
-                        settingsInlineDiags.append((id, trimmed, .action(owner)))
-                    } else if let hub = stripPrefix("settings_hub_status:", from: id) {
-                        settingsInlineDiags.append((id, trimmed, .hubRow(hub)))
-                    } else if let hub = mountedChannelHub, id == "channel_inventory_error" ||
-                              id == "inbox_control_summary" || id.hasPrefix("settings_channel_detail:") {
-                        settingsInlineDiags.append((id, trimmed, .channel(hub)))
-                    }
-                }
             }
             if visible, let button = view as? NSButton,
                button.title.range(of: rawWireTokenPattern, options: .regularExpression) != nil {
@@ -1082,22 +1121,26 @@ extension Companion {
             }
             if visible, let control = view as? MenuControl {
                 let id = control.identifier?.rawValue ?? ""
-                let scope = ["copy:","copy_remote:","copy_dir:"].first { id.hasPrefix($0) }
+                let scope = ["copy:", "copy_dir:"].first { id.hasPrefix($0) }
                 if let prefix = scope {
                     let scoped = String(id.dropFirst(prefix.count))
-                    let listener = prefix == "copy:" ? listeners.first { $0.scoped_id == scoped } : nil
-                    let peer = (prefix == "copy_remote:" ? myRemote : directoryAllPeers).first { $0.scoped_id == scoped }
-                    let address = listener?.display_address ?? peer?.display_address
-                    let copyAddress = prefix == "copy_dir:" ? peer?.directoryCopyAddress ?? address : address
+                    let directoryCopy = prefix == "copy_dir:"
+                    let peer = directoryCopy ? directoryAllPeers.first { $0.scoped_id == scoped } : nil
+                    let entry = directoryCopy ? nil : fleet.first { entry in
+                        guard entry.hub == effectiveTargetHub else { return false }
+                        if !entry.is_local { return "\(entry.host_id):\(entry.scoped_id)" == scoped }
+                        return (listeners.first { $0.hub == entry.hub && $0.listener_id == entry.listener_id }?.scoped_id ?? entry.scoped_id) == scoped
+                    }
+                    let address = entry?.display_address ?? peer?.display_address
+                    let copyAddress = peer?.directoryCopyAddress ?? address
                     let showingFeedback = control.feedbackKey.map(feedback.contains) == true
                     let label = showingFeedback ? (control.restingTitle ?? "") : control.label.stringValue
                     if showingFeedback && control.accessibilityLabel() != control.label.stringValue { addressMismatches.append(id + ": stale accessibility label") }
-                    let hub = listener?.hub ?? peer?.hub ?? ""
-                    let harness = listener?.harness ?? peer?.harness ?? ""
+                    let hub = entry?.hub ?? peer?.hub ?? ""
+                    let harness = entry?.harness ?? peer?.harness ?? ""
                     let defaultHub = resolvedDefaultHub() ?? hubs.first?.name ?? ""
                     let addressMatches = address.map { expected in
-                        let presentation = prefix == "copy_dir:" ? expected : menuAddressLabel(expected,
-                            hub: listener?.hub ?? effectiveTargetHub, fingerprintOnly: listener?.is_self_principal == true)
+                        let presentation = directoryCopy ? expected : menuAddressLabel(expected, hub: hub, fingerprintOnly: true)
                         return control.toolTip == copyAddress && (label == presentation || label == compactAddressLabel(presentation,
                             maxWidth: control.frame.width, font: control.label.font ?? .systemFont(ofSize:11), paddingX: control.paddingX))
                     } ?? false
@@ -1426,6 +1469,25 @@ extension Companion {
             if let track = view as? SegmentedPillStrip {
                 result["selected_id"] = track.selected?.identifier?.rawValue
                 result["sliding"] = track.isSliding
+                if track.isSliding, let document = track.documentView,
+                   let overlay = document.layer?.sublayers?.first(where: { $0.mask?.animation(forKey: "slide") != nil }) {
+                    let symbols = document.subviews.compactMap { ($0 as? MenuControl)?.leadingSymbolView }
+                    result["white_slide_symbols"] = symbols.filter { symbol in
+                        let frame = document.convert(symbol.bounds, from: symbol)
+                        guard let contents = overlay.sublayers?.first(where: { $0.frame == frame })?.contents,
+                              CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return false }
+                        let pixels = NSBitmapImageRep(cgImage: contents as! CGImage)
+                        var hasInk = false
+                        for y in 0..<pixels.pixelsHigh {
+                            for x in 0..<pixels.pixelsWide {
+                                guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), color.alphaComponent > 0.8 else { continue }
+                                hasInk = true
+                                if min(color.redComponent, color.greenComponent, color.blueComponent) < 0.98 { return false }
+                            }
+                        }
+                        return hasInk
+                    }.count
+                }
                 result["window_y"] = track.convert(track.bounds, to: nil).minY
                 result["overflow"] = overflowAffordances
             }
@@ -1441,6 +1503,11 @@ extension Companion {
                 }
             }
             if let label = view as? NSTextField {
+                if ["settings_error_label", "host_hub_error", "directory_warning_label", "channel_inventory_error"].contains(name(label)) ||
+                    name(label).hasPrefix("settings_channel_detail:") || label.superview?.identifier?.rawValue == "menu_error_row" {
+                    result["diagnostic_tone"] = label.textColor == CitoPalette.warningText ? "advisory"
+                        : label.textColor == CitoPalette.dangerText ? "error" : "neutral"
+                }
                 result["text"] = label is NSSecureTextField ? "••••" : label.stringValue
                 result["secure"] = label is NSSecureTextField
                 result["editable"] = label.isEditable
@@ -1541,28 +1608,8 @@ extension Companion {
             directoryItems = []
         }
         var settingsItems = settingsPanel?.contentView.map { [project($0)] } ?? []
-        if let bannerText = menuBannerText, !bannerText.isEmpty {
-            let bannerHub = actionBannerOwner(for: .menu)?.hub ?? ""
-            for (diagId, inlineText) in menuInlineDiags {
-                let hubName = stripPrefix("hub_error:", from: diagId) ?? ""
-                guard bannerHub.isEmpty || bannerHub == hubName else { continue }
-                let hubError = hubs.first(where: { $0.name == hubName })?.error?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if inlineText == bannerText || hubError == bannerText || inlineText.hasSuffix(" · \(bannerText)") {
-                    semanticViolations.append("duplicate_error_banner: menu_error_row duplicates \(diagId)")
-                }
-            }
-        }
-        if let bannerText = settingsBannerText, !bannerText.isEmpty, let owner = actionBannerOwner(for: .settings) {
-            for (diagId, inlineText, diagnostic) in settingsInlineDiags {
-                guard diagnostic.belongs(to: owner) else { continue }
-                // Hub rows can prefix the diagnostic with recovery guidance.
-                let rowSuffix: Bool
-                if case .hubRow = diagnostic { rowSuffix = inlineText.hasSuffix(" · \(bannerText)") }
-                else { rowSuffix = false }
-                if inlineText == bannerText || rowSuffix {
-                    semanticViolations.append("duplicate_error_banner: settings_error_banner duplicates \(diagId)")
-                }
-            }
+        if visibleSettingsBanner?.owner?.inlineTarget == .hostPort || visibleMenuBanner?.owner?.inlineTarget == .hostPort {
+            semanticViolations.append("duplicate_error_banner: Port Apply belongs to the port control")
         }
         if let alert = activeUninstallAlert, let root = alert.window.contentView {
             var sheet = project(root)
@@ -1694,3 +1741,4 @@ extension Companion {
         diagnostic("menu " + String(data: try! JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]), encoding: .utf8)!)
     }
 }
+#endif

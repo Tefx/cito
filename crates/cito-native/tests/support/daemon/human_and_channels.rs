@@ -1106,7 +1106,7 @@ server.serve_forever()
 }
 
 #[test]
-fn hub_empty_prefix_retry_reaches_telegram_without_a_second_external_send() {
+fn hub_settles_telegram_transport_loss_and_resumes_confirmed_prefixes() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     let api = root().join("crates/cito-native/tests/support/telegram-api.py");
@@ -1114,27 +1114,49 @@ fn hub_empty_prefix_retry_reaches_telegram_without_a_second_external_send() {
     wait(|| !f.frames(server).is_empty());
     let endpoint = format!("http://127.0.0.1:{}", f.frames(server)[0]["port"]);
     let mut manifest = read_json(root().join("plugins/telegram/plugin.json"));
-    manifest["command"] = json!([TELEGRAM]);
+    // The relay passes worker stdout directly to the Hub. It can delay one
+    // real Hub receipt until after the next delivery has entered worker stdin.
+    let relay = f.dir.join("settlement-relay.py");
+    script(
+        &relay,
+        r#"import json, os, pathlib, subprocess, sys
+arm = pathlib.Path(os.environ['HOME']) / 'delay-settlement'
+held = None
+with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE) as worker:
+    with worker.stdin:
+        for line in sys.stdin.buffer:
+            op = json.loads(line)['op']
+            if op == 'delivery_settled' and arm.exists():
+                held = line
+                arm.unlink()
+                continue
+            worker.stdin.write(line)
+            if op == 'deliver' and held is not None:
+                worker.stdin.write(held)
+                held = None
+            worker.stdin.flush()
+            if op == 'shutdown':
+                break
+sys.exit(worker.returncode)
+"#,
+    );
+    manifest["command"] = json!(["python3", relay, TELEGRAM]);
     manifest["fields"]
         .as_array_mut()
         .unwrap()
         .push(json!({"key":"apiBaseUrl","scope":"hub","type":"string"}));
     install_builtin_override(&f, "telegram", manifest);
-    fs::write(
-        f.state.join("telegram-rendered-v80.json"),
-        r#"{"evicted_fps":[],"overflow":true,"entries":[]}"#,
-    )
-    .unwrap();
     let sender = f.provider("delivered");
-    f.daemon(&[]);
+    let daemon = f.daemon(&[]);
     enroll(&f, sender.clone());
     let target = enroll(&f, human());
+    f.action_ok(json!({"op":"human_inbox_update","ack_on_delivery":false}));
     f.action_ok(json!({"op":"save_hub_service","channel_id":"telegram","inbound_mode":"outbound_only","values":{"botToken":"123:test","apiBaseUrl":endpoint}}));
-    f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"status:408"}}));
+    f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"uncertain"}}));
     f.tool(
         "cito_send",
-        json!({"to":target["listener_id"],"message":"Retry once"}),
-        sender,
+        json!({"to":target["listener_id"],"message":"Unknown send outcome"}),
+        sender.clone(),
     );
     let hub = f.db("hub.sqlite");
     let count = || {
@@ -1147,7 +1169,7 @@ fn hub_empty_prefix_retry_reaches_telegram_without_a_second_external_send() {
     wait(|| {
         assert!(
             count() <= 1,
-            "Empty-prefix retry repeated the external POST"
+            "Unknown send outcome repeated the external POST"
         );
         hub.query("SELECT status FROM hub_channel_deliveries", &[])
             .unwrap()
@@ -1155,16 +1177,225 @@ fn hub_empty_prefix_retry_reaches_telegram_without_a_second_external_send() {
             .is_some_and(|r| r["status"] == "effect_unknown")
     });
     let row = &hub.query("SELECT attempts,last_error,external_msg_id,acked_at_ms FROM hub_channel_deliveries JOIN hub_signals USING(signal_id)", &[]).unwrap()[0];
-    assert_eq!(row["attempts"], 2);
+    assert_eq!(row["attempts"], 1);
     assert!(
         row["last_error"]
             .as_str()
             .unwrap()
-            .contains("checkpoint was evicted"),
+            .contains("request failed"),
         "{row}"
     );
     assert!(row["external_msg_id"].is_null() && row["acked_at_ms"].is_null());
     assert_eq!(count(), 1);
+
+    // Explicitly re-admit the same signal as a probe: this fake API dropped the
+    // request. Only delivery_settled (not a business ack or a different key)
+    // can have released the running plugin's unknown-effect snapshot.
+    hub.execute(
+        "UPDATE hub_channel_deliveries SET status='failed' WHERE status='effect_unknown'",
+        &[],
+    )
+    .unwrap();
+    // The fixture's separate SQLite connection does not notify the Hub worker.
+    enroll(&f, sender.clone());
+    wait(|| {
+        hub.query("SELECT status,attempts FROM hub_channel_deliveries", &[])
+            .unwrap()
+            .iter()
+            .any(|r| r["status"] == "effect_unknown" && r["attempts"] == 2)
+    });
+    assert_eq!(count(), 2);
+
+    // The fixture explicitly rejects the second chunk with HTTP 408. The real
+    // Hub retries from the prefix stored in hub_channel_delivery_msgs.
+    f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"partial"}}));
+    // Then lose the terminal transaction after Telegram accepted the suffix.
+    hub.execute("CREATE TRIGGER reject_terminal BEFORE UPDATE OF status ON hub_channel_deliveries WHEN NEW.status='delivered' BEGIN SELECT RAISE(ABORT,'test terminal rollback'); END", &[]).unwrap();
+    let body = format!("{}{}", "a".repeat(4000), "😀".repeat(300));
+    f.tool(
+        "cito_send",
+        json!({"to":target["listener_id"],"message":body}),
+        sender.clone(),
+    );
+    wait(|| f.output(daemon, true).contains("test terminal rollback"));
+    assert_eq!(
+        hub.query("SELECT external_msg_id FROM hub_channel_delivery_msgs", &[])
+            .unwrap()
+            .len(),
+        1
+    );
+    hub.transaction(|db| {
+        db.execute("DROP TRIGGER reject_terminal", &[])?;
+        db.execute(
+            "UPDATE hub_channel_deliveries SET delivered_ms=0 WHERE status='in_flight'",
+            &[],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    enroll(&f, sender.clone());
+    wait(|| {
+        hub.query(
+            "SELECT attempts FROM hub_channel_deliveries WHERE status='delivered'",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .any(|row| row["attempts"] == 2)
+    });
+    let sends: Vec<Value> = fs::read_to_string(f.home.join("api-sends.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|send| send["chat_id"] == "partial")
+        .collect();
+    assert_eq!(sends.len(), 2);
+    let text: String = sends
+        .iter()
+        .map(|send| {
+            let text = send["text"].as_str().unwrap();
+            assert!(text.encode_utf16().count() <= 4096);
+            text
+        })
+        .collect();
+    assert_eq!(text.split_once("\n\n").unwrap().1, body);
+    assert_eq!(
+        hub.query("SELECT external_msg_id FROM hub_channel_delivery_msgs", &[])
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let deliver = |body: &str| {
+        let receipt = f.tool(
+            "cito_send",
+            json!({"to":target["listener_id"],"message":body}),
+            sender.clone(),
+        );
+        json!(receipt["signal_id"]
+            .as_str()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap())
+    };
+    let row = |id: &Value| {
+        hub.query(
+            "SELECT * FROM hub_channel_deliveries WHERE signal_id=?",
+            std::slice::from_ref(id),
+        )
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap_or(Value::Null)
+    };
+    let confirmed_ids = |id: &Value| {
+        hub.query("SELECT external_msg_id FROM hub_channel_delivery_msgs WHERE signal_id=? ORDER BY rowid", std::slice::from_ref(id)).unwrap()
+    };
+    for (case, a_body, chunks) in [("single", "One chunk", 1), ("multi", body.as_str(), 2)] {
+        f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":case}}));
+        let start = count();
+        let error = format!("test {case} commit rollback");
+        hub.execute(&format!("CREATE TRIGGER reject_terminal BEFORE UPDATE OF status ON hub_channel_deliveries WHEN NEW.status='delivered' BEGIN SELECT RAISE(ABORT,'{error}'); END"), &[]).unwrap();
+        let a = deliver(a_body);
+        wait(|| f.output(daemon, true).contains(&error));
+        assert_eq!(row(&a)["status"], "in_flight");
+        let prefix = confirmed_ids(&a);
+        assert_eq!(prefix.len(), chunks - 1);
+        hub.execute("DROP TRIGGER reject_terminal", &[]).unwrap();
+        let b = deliver("Sibling notification");
+        wait(|| row(&b)["status"] == "delivered");
+        assert_eq!(count(), start + chunks + 1);
+        hub.execute(
+            "UPDATE hub_channel_deliveries SET delivered_ms=0 WHERE signal_id=?",
+            &[a.clone()],
+        )
+        .unwrap();
+        enroll(&f, sender.clone());
+        wait(|| row(&a)["status"] == "effect_unknown");
+        assert_eq!(
+            count(),
+            start + chunks + 1,
+            "{case}: duplicate external POST"
+        );
+        assert_eq!(confirmed_ids(&a), prefix);
+        assert_eq!(row(&b)["status"], "delivered");
+        assert_eq!(row(&b)["attempts"], 1);
+        assert_eq!(confirmed_ids(&b).len(), 1);
+    }
+
+    // Freeze the confirmed retry until a sibling has settled. Unlike expired
+    // reservations, these really must resume the missing suffix by HTTP.
+    hub.execute("CREATE TRIGGER defer_confirmed_retry AFTER UPDATE OF status ON hub_channel_deliveries WHEN NEW.status='failed' BEGIN UPDATE hub_channel_deliveries SET next_retry_ms=9223372036854775807 WHERE rowid=NEW.rowid; END", &[]).unwrap();
+    for status in [429, 503] {
+        let chat = format!("reject-once:{status}");
+        f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":chat}}));
+        let start = count();
+        let a = deliver(&body);
+        wait(|| row(&a)["status"] == "failed");
+        assert!(row(&a)["last_error"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("HTTP {status}")));
+        let prefix = confirmed_ids(&a);
+        assert_eq!(prefix.len(), 1);
+        let b = deliver("Sibling after confirmed rejection");
+        wait(|| row(&b)["status"] == "delivered");
+        assert_eq!(count(), start + 3);
+        hub.execute(
+            "UPDATE hub_channel_deliveries SET next_retry_ms=0 WHERE signal_id=?",
+            &[a.clone()],
+        )
+        .unwrap();
+        enroll(&f, sender.clone());
+        wait(|| row(&a)["status"] == "delivered");
+        assert_eq!(row(&a)["attempts"], 2);
+        let ids = confirmed_ids(&a);
+        assert_eq!(ids.len(), 2);
+        assert!(ids.starts_with(&prefix));
+        assert_eq!(
+            count(),
+            start + 4,
+            "HTTP {status}: only the suffix should retry"
+        );
+    }
+
+    f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"late-receipt"}}));
+    let arm = f.home.join("delay-settlement");
+    fs::write(&arm, "").unwrap();
+    let start = count();
+    let id = deliver("Hold the first settlement receipt");
+    wait(|| row(&id)["status"] == "delivered" && !arm.exists());
+    let first = row(&id)["reservation_id"].clone();
+    // Restore the prior in-flight ledger image while its receipt is still in
+    // transit. The next report uses a new ID; the relay then delivers the old receipt.
+    hub.transaction(|db| {
+        db.execute("CREATE TRIGGER reject_terminal BEFORE UPDATE OF status ON hub_channel_deliveries WHEN NEW.status='delivered' BEGIN SELECT RAISE(ABORT,'test late receipt rollback'); END", &[])?;
+        db.execute("UPDATE hub_channel_deliveries SET status='in_flight',delivered_ms=0 WHERE signal_id=?", std::slice::from_ref(&id))?;
+        Ok(())
+    }).unwrap();
+    enroll(&f, sender.clone());
+    wait(|| {
+        f.output(daemon, true)
+            .contains("test late receipt rollback")
+    });
+    assert_ne!(row(&id)["reservation_id"], first);
+    hub.transaction(|db| {
+        db.execute("DROP TRIGGER reject_terminal", &[])?;
+        db.execute(
+            "UPDATE hub_channel_deliveries SET delivered_ms=0 WHERE signal_id=?",
+            std::slice::from_ref(&id),
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    enroll(&f, sender);
+    wait(|| row(&id)["status"] == "delivered");
+    assert_eq!(
+        count(),
+        start + 1,
+        "late settlement must not cause a duplicate POST"
+    );
 }
 
 #[test]

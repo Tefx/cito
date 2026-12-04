@@ -421,6 +421,9 @@ impl Fixture {
     }
     pub fn hub(&self) -> (usize, u16) {
         let p = port();
+        (self.hub_on(p), p)
+    }
+    pub fn hub_on(&self, p: u16) -> usize {
         let index = self.spawn(
             NATIVE,
             &[
@@ -437,7 +440,7 @@ impl Fixture {
             &[],
         );
         wait(|| TcpStream::connect(("127.0.0.1", p)).is_ok());
-        (index, p)
+        index
     }
     pub fn action(&self, value: Value) -> (u16, Value) {
         http(self.port, "/ui", Some(&value))
@@ -673,6 +676,32 @@ fn fixture_teardown_settles_children_and_preserves_primary_failures() {
             "Fixture directory survived: {child_dir}"
         );
     }
+}
+
+/// The display name changes on refresh; the verified subject does not.
+pub fn renewable_oidc_issuer(f: &Fixture) -> String {
+    let keys = root().join("crates/cito-native/tests/hub/fixtures");
+    let provider = f.spawn("python3", &["-u", "-c", r#"import base64,http.server,json,pathlib,socketserver,subprocess,sys,time,urllib.parse as url
+keys=pathlib.Path(sys.argv[1])
+def b64(raw): return base64.urlsafe_b64encode(raw).rstrip(b'=')
+def part(obj): return b64(json.dumps(obj).encode())
+class Provider(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args): pass
+ def reply(self,obj):
+  raw=json.dumps(obj).encode(); self.send_response(200); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
+ def do_GET(self):
+  if self.path=='/jwks':
+   n=bytes.fromhex((keys/'rsa-modulus.txt').read_text().strip().split('=')[1]); self.reply({'keys':[{'kty':'RSA','kid':'fixture','alg':'RS256','n':b64(n).decode(),'e':'AQAB'}]})
+  else: self.reply({'issuer':issuer,'authorization_endpoint':issuer+'/authorize','token_endpoint':issuer+'/token','jwks_uri':issuer+'/jwks'})
+ def do_POST(self):
+  p=url.parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode()); now=int(time.time()); claims={'iss':issuer,'sub':'shared','aud':p['client_id'][0],'iat':now,'exp':now+600,'preferred_username':'renamed' if 'refresh_token' in p else 'alice'}
+  if 'code' in p: claims['nonce']=p['code'][0]
+  payload=part({'alg':'RS256','kid':'fixture'})+b'.'+part(claims); signature=subprocess.check_output(['openssl','dgst','-sha256','-sign',keys/'rsa-private.pem'],input=payload)
+  self.reply({'id_token':(payload+b'.'+b64(signature)).decode(),'refresh_token':'renewable'})
+s=socketserver.ThreadingTCPServer(('127.0.0.1',0),Provider); issuer='http://127.0.0.1:'+str(s.server_address[1]); print(json.dumps(issuer),flush=True); s.serve_forever()
+"#, keys.to_str().unwrap()], &[]);
+    wait(|| !f.frames(provider).is_empty());
+    f.frames(provider)[0].as_str().unwrap().to_owned()
 }
 
 pub fn spawn_oidc_role_denied_provider(f: &Fixture, gate_second_exchange: bool) -> (usize, String) {

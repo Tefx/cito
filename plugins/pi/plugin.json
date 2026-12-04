@@ -2,7 +2,7 @@
   "id": "pi",
   "order": 0,
   "kind": "agent-harness",
-  "displayName": "Pi Coding Agent",
+  "displayName": "Pi",
   "tier": "stable",
   "surfaces": "pi CLI",
   "scope": "hub",

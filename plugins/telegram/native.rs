@@ -1,17 +1,12 @@
 use crate::support::*;
-use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event as MdEvent, Options, Parser, Tag, TagEnd};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::{File, OpenOptions};
 use std::io::{self, stdout, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthStr;
 fn id(v: &Value) -> Option<String> {
     v.as_str()
         .map(str::to_string)
@@ -30,35 +25,24 @@ fn bot_identity(config: &Value) -> Option<String> {
 fn clean_inline(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-#[derive(PartialEq)]
-enum SenderLayout {
-    Current,
-    Legacy,
-}
-
-fn format_sender(from: &Value, layout: SenderLayout) -> String {
-    let host = str_at(from, "host_name").map(clean_inline);
-    let host = match layout {
-        SenderLayout::Legacy => host,
-        SenderLayout::Current => host
-            .map(|mut host| {
-                if host.len() > 6 && host.to_ascii_lowercase().ends_with(".local") {
-                    host.truncate(host.len() - 6);
-                }
-                host
-            })
-            .filter(|host| {
-                !host.is_empty()
-                    && !["hub", "local", "mac"]
-                        .iter()
-                        .any(|placeholder| host.eq_ignore_ascii_case(placeholder))
-            }),
-    };
+fn format_sender(from: &Value) -> String {
+    let host = str_at(from, "host_name")
+        .map(clean_inline)
+        .map(|mut host| {
+            if host.len() > 6 && host.to_ascii_lowercase().ends_with(".local") {
+                host.truncate(host.len() - 6);
+            }
+            host
+        })
+        .filter(|host| {
+            !host.is_empty()
+                && !["hub", "local", "mac"]
+                    .iter()
+                    .any(|placeholder| host.eq_ignore_ascii_case(placeholder))
+        });
     if let Some(cleaned) = str_at(from, "title").map(clean_inline) {
         return match host {
-            Some(h) if layout == SenderLayout::Current && !cleaned.contains(&h) => {
-                format!("{cleaned} · {h}")
-            }
+            Some(h) if !cleaned.contains(&h) => format!("{cleaned} · {h}"),
             _ => cleaned,
         };
     }
@@ -80,330 +64,20 @@ fn format_sender(from: &Value, layout: SenderLayout) -> String {
             .unwrap_or_else(|| "sender".into()),
     }
 }
-const MULTIPART_MAX_ACTIVE: usize = 4096;
-const MULTIPART_MAX_COMPLETED: usize = 512;
-const MULTIPART_MAX_EVICTED: usize = 16_384;
-const MULTIPART_MAX_BYTES: usize = 4 * 1024 * 1024;
-const MULTIPART_TTL_MS: u64 = 604_800_000;
-
-fn render_fingerprint(
-    bot: &str,
-    chat: &str,
-    signal_id: &str,
-    from: &str,
-    message: &str,
-) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    for field in [bot, chat, signal_id, from, message] {
-        hash.update((field.len() as u64).to_be_bytes());
-        hash.update(field.as_bytes());
-    }
-    hash.finalize().into()
+#[derive(PartialEq, Eq)]
+struct DeliveryKey {
+    bot: String,
+    chat: String,
+    principal: String,
+    signal: String,
 }
 
-fn render_journal_path() -> Option<PathBuf> {
-    ["CITO_HUB_DATA_DIR", "CITO_STATE_DIR", "HOME"]
-        .into_iter()
-        .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()))
-        .map(|dir| {
-            let dir = dir.to_str().map_or_else(
-                || PathBuf::from(&dir),
-                |dir| expand_home_path(dir, &home(&Value::Null)),
-            );
-            dir.join("telegram-rendered-v80.json")
-        })
-}
-
-struct PendingMultipart {
-    fingerprint: [u8; 32],
-    bot_id: String,
-    chat_id: String,
-    signal_id: String,
-    sent_ids: Vec<String>,
-    completed: bool,
-    updated_ms: u64,
-    sending_chunk: Option<usize>,
-}
-
-impl PendingMultipart {
-    fn matches(&self, fingerprint: [u8; 32], ids: &[String]) -> bool {
-        self.fingerprint == fingerprint
-            && (self.sent_ids.starts_with(ids) || ids.starts_with(&self.sent_ids))
-    }
-}
-
-#[derive(Default)]
-struct RenderJournal {
-    evicted: Vec<([u8; 32], u64)>,
-    // Once exact provenance is lost, a retry with a missing fingerprint is unsafe to resume.
-    overflow: bool,
-    entries: Vec<PendingMultipart>,
-}
-
-impl RenderJournal {
-    fn retain_with_provenance(&mut self, mut keep: impl FnMut(&PendingMultipart) -> bool) {
-        self.entries.retain(|entry| {
-            if keep(entry) {
-                return true;
-            }
-            if let Some((_, ts)) = self
-                .evicted
-                .iter_mut()
-                .find(|(fp, _)| *fp == entry.fingerprint)
-            {
-                *ts = (*ts).max(entry.updated_ms);
-            } else {
-                self.evicted.push((entry.fingerprint, entry.updated_ms));
-            }
-            false
-        });
-    }
-
-    fn trim_completed(&mut self, limit: usize) {
-        // Completed entries are ordered by completion, independent of admission order.
-        let mut excess = self
-            .entries
-            .iter()
-            .filter(|e| e.completed)
-            .count()
-            .saturating_sub(limit);
-        self.retain_with_provenance(|e| {
-            if e.completed && excess != 0 {
-                excess -= 1;
-                false
-            } else {
-                true
-            }
-        });
-        // Checkpoint rows age out, but their provenance fences replays until capacity is exceeded.
-        if self.evicted.len() > MULTIPART_MAX_EVICTED {
-            // Stable sort uses insertion order to break timestamp ties.
-            self.evicted.sort_by_key(|(_, ts)| *ts);
-            self.evicted
-                .drain(..self.evicted.len() - MULTIPART_MAX_EVICTED);
-            self.overflow = true;
-        }
-    }
-}
-
-enum MultipartStore {
-    File(PathBuf),
-    Memory(RenderJournal),
-    MissingEnv,
-}
-
-impl Default for MultipartStore {
-    fn default() -> Self {
-        Self::Memory(RenderJournal::default())
-    }
-}
-
-fn read_render_journal(path: &Path) -> Result<RenderJournal> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RenderJournal::default()),
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut data = Vec::new();
-    file.take((MULTIPART_MAX_BYTES + 1) as u64)
-        .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
-    if data.len() > MULTIPART_MAX_BYTES {
-        return Err("Telegram multipart journal exceeds 4 MiB".into());
-    }
-    let wire: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
-    let mut evicted = Vec::new();
-    let mut overflow = false;
-    let rows = match wire {
-        Value::Array(rows) => rows,
-        Value::Object(mut header) => {
-            overflow = if let Some(fps) = header.remove("evicted_fps") {
-                let fps: Vec<(String, u64)> =
-                    serde_json::from_value(fps).map_err(|e| e.to_string())?;
-                if fps.len() > MULTIPART_MAX_EVICTED {
-                    return Err(
-                        "Telegram multipart journal exceeds evicted fingerprint capacity".into(),
-                    );
-                }
-                evicted.reserve(fps.len());
-                for (encoded, ts) in fps {
-                    let fingerprint = STANDARD_NO_PAD
-                        .decode(encoded)
-                        .ok()
-                        .and_then(|bytes| bytes.try_into().ok())
-                        .ok_or("Invalid Telegram multipart evicted fingerprint")?;
-                    evicted.push((fingerprint, ts));
-                }
-                header.get("overflow").and_then(Value::as_bool)
-            } else {
-                // The old header records loss of history, but not which fingerprints were lost.
-                header.get("evicted").and_then(Value::as_bool)
-            }
-            .ok_or("Invalid Telegram multipart eviction flag")?;
-            let Some(Value::Array(rows)) = header.remove("entries") else {
-                return Err("Invalid Telegram multipart journal entries".into());
-            };
-            rows
-        }
-        _ => return Err("Invalid Telegram multipart journal".into()),
-    };
-    type LegacyRow = ([u8; 32], Option<String>, u64);
-    type Row = (
-        [u8; 32],
-        String,
-        String,
-        String,
-        Vec<String>,
-        bool,
-        u64,
-        Option<usize>,
-    );
-    let mut entries = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Value::Array(mut fields) = row else {
-            return Err("Invalid Telegram multipart journal row".into());
-        };
-        if fields.len() == 3 {
-            let (fingerprint, first_id, updated_ms): LegacyRow =
-                serde_json::from_value(Value::Array(fields)).map_err(|e| e.to_string())?;
-            entries.push(PendingMultipart {
-                fingerprint,
-                bot_id: String::new(),
-                chat_id: String::new(),
-                signal_id: String::new(),
-                sent_ids: first_id.into_iter().collect(),
-                completed: false,
-                updated_ms,
-                sending_chunk: None,
-            });
-            continue;
-        }
-        if fields.len() == 7 {
-            fields.push(Value::Null);
-        }
-        let (
-            fingerprint,
-            bot_id,
-            chat_id,
-            signal_id,
-            sent_ids,
-            completed,
-            updated_ms,
-            sending_chunk,
-        ): Row = serde_json::from_value(Value::Array(fields)).map_err(|e| e.to_string())?;
-        entries.push(PendingMultipart {
-            fingerprint,
-            bot_id,
-            chat_id,
-            signal_id,
-            sent_ids,
-            completed,
-            updated_ms,
-            sending_chunk,
-        });
-    }
-    Ok(RenderJournal {
-        evicted,
-        overflow,
-        entries,
-    })
-}
-
-fn acquire_lock_before(path: &Path, deadline: Instant) -> Result<File> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| format!("Cannot lock {}: {e}", path.display()))?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("Lock is not a regular file".into());
-    }
-    // Allow an uncontended attempt even with no wait budget (e.g. retirement).
-    loop {
-        // SAFETY: flock borrows the live descriptor; dropping the File releases the lock.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(file);
-        }
-        let error = io::Error::last_os_error();
-        match error.kind() {
-            io::ErrorKind::WouldBlock => std::thread::sleep(
-                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now())),
-            ),
-            io::ErrorKind::Interrupted => {}
-            _ => return Err(error.to_string()),
-        }
-        if Instant::now() >= deadline {
-            return Err("Telegram multipart lock is busy".into());
-        }
-    }
-}
-
-// Each operation uses exactly one authority. Never hold the outbound mutex
-// while waiting for a filesystem lock or doing disk I/O.
-fn with_pending_multipart<T>(
-    state: &Mutex<OutboundState>,
-    lock_deadline: Instant,
-    edit: impl FnOnce(&mut RenderJournal) -> Result<(T, bool)>,
-) -> Result<T> {
-    let path = match &mut state
-        .lock()
-        .map_err(|_| "Outbound state unavailable")?
-        .multipart
-    {
-        MultipartStore::Memory(journal) => return edit(journal).map(|(value, _)| value),
-        MultipartStore::File(path) => path.clone(),
-        MultipartStore::MissingEnv => {
-            return Err("Telegram multipart journal directory is not configured".into())
-        }
-    };
-    let _lock = acquire_lock_before(&path.with_extension("lock"), lock_deadline)?;
-    let mut journal = read_render_journal(&path)?;
-    let (value, changed) = edit(&mut journal)?;
-    if changed {
-        let rows: Vec<_> = journal
-            .entries
-            .iter()
-            .map(|e| {
-                (
-                    &e.fingerprint,
-                    &e.bot_id,
-                    &e.chat_id,
-                    &e.signal_id,
-                    &e.sent_ids,
-                    e.completed,
-                    e.updated_ms,
-                    e.sending_chunk,
-                )
-            })
-            .collect();
-        let data = if !journal.evicted.is_empty() || journal.overflow {
-            let evicted: Vec<_> = journal
-                .evicted
-                .iter()
-                .map(|(fp, ts)| (STANDARD_NO_PAD.encode(fp), ts))
-                .collect();
-            serde_json::to_vec(&json!({
-                "evicted_fps": evicted,
-                "overflow": journal.overflow,
-                "entries": rows,
-            }))
-        } else {
-            serde_json::to_vec(&rows)
-        }
-        .map_err(|e| e.to_string())?;
-        if data.len() > MULTIPART_MAX_BYTES {
-            return Err("Telegram multipart journal exceeds 4 MiB".into());
-        }
-        atomic_write(&path, &data)?;
-    }
-    Ok(value)
+struct DeliverySnapshot {
+    delivery_id: String,
+    pipe_reported: bool,
+    delivery_key: DeliveryKey,
+    sent_msg_ids: Vec<String>,
+    outcome: std::result::Result<(), ApiFailure>,
 }
 
 #[derive(Default)]
@@ -411,13 +85,37 @@ struct OutboundState {
     cooldowns: HashMap<(String, String), Instant>,
     in_flight: HashSet<(String, String)>,
     active_bot: Option<(String, String)>,
-    multipart: MultipartStore,
+    unsettled: Option<DeliverySnapshot>,
 }
 impl OutboundState {
-    fn with_render_journal(render_journal: Option<PathBuf>) -> Self {
-        Self {
-            multipart: render_journal.map(MultipartStore::File).unwrap_or_default(),
-            ..Self::default()
+    fn on_delivery_settled(&mut self, config: &Value, req: &Value) {
+        if self.unsettled.as_ref().is_some_and(|snapshot| {
+            let key = &snapshot.delivery_key;
+            bot_identity(config).as_deref() == Some(&key.bot)
+                && match req.get("delivery_id") {
+                    Some(id) => id
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty() && id == snapshot.delivery_id),
+                    None => req["principal_id"] == key.principal && req["signal_id"] == key.signal,
+                }
+        }) {
+            self.unsettled = None;
+        }
+    }
+
+    fn on_acked(&mut self, config: &Value, req: &Value) {
+        let Some(snapshot) = &self.unsettled else {
+            return;
+        };
+        let key = &snapshot.delivery_key;
+        let ids = |field: &str| req[field].as_array().into_iter().flatten().filter_map(id);
+        if bot_identity(config).as_deref() == Some(&key.bot)
+            && str_at(req, "principal_id").is_none_or(|principal| principal == key.principal)
+            && str_at(&req["user_config"], "chatId").is_none_or(|chat| chat == key.chat)
+            && (ids("signal_ids").any(|signal| signal == key.signal)
+                || ids("external_msg_ids").any(|msg| snapshot.sent_msg_ids.contains(&msg)))
+        {
+            self.unsettled = None;
         }
     }
 
@@ -461,7 +159,7 @@ impl OutboundState {
             .and_then(|(id, name)| (id == bot_id).then_some(name.as_str()))
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ApiFailure {
     message: String,
     status: Option<u16>,
@@ -564,17 +262,26 @@ fn api_with_timeout(
     {
         Ok(r) => r,
         Err(ureq::Error::Status(status, response)) => {
-            let v: Value =
-                serde_json::from_reader(response.into_reader().take(65_536)).unwrap_or(Value::Null);
+            let mut bytes = Vec::new();
+            let read = response.into_reader().take(65_537).read_to_end(&mut bytes);
+            let complete = read.is_ok() && bytes.len() <= 65_536;
+            let v: Value = if complete {
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
             let is_5xx = (500..=599).contains(&status);
+            // A gateway error without a Telegram rejection does not settle the send.
+            let effect_unknown = method == "sendMessage"
+                && (!complete || (is_5xx && !(v["ok"] == false && v["error_code"] == status)));
             return Err(ApiFailure {
                 message: format!(
                     "Telegram {method} HTTP {status}: {}",
                     str_at(&v, "description").unwrap_or("Telegram rejected the request")
                 ),
                 status: Some(status),
-                retryable: matches!(status, 408 | 429) || (method != "sendMessage" && is_5xx),
-                effect_unknown: method == "sendMessage" && is_5xx,
+                retryable: !effect_unknown && (matches!(status, 408 | 429) || is_5xx),
+                effect_unknown,
                 retry_after: (status == 429)
                     .then(|| v["parameters"]["retry_after"].as_u64())
                     .flatten(),
@@ -676,8 +383,8 @@ fn api_result(method: &str, mut v: Value) -> std::result::Result<Value, ApiFailu
                 str_at(&v, "description").unwrap_or("Telegram API returned an error")
             ),
             status,
-            retryable: matches!(code, 408 | 429) || (method != "sendMessage" && is_5xx),
-            effect_unknown: method == "sendMessage" && is_5xx,
+            retryable: matches!(code, 408 | 429) || is_5xx,
+            effect_unknown: false,
             retry_after: (code == 429)
                 .then(|| v["parameters"]["retry_after"].as_u64())
                 .flatten(),
@@ -1030,161 +737,6 @@ impl Markdown {
     }
 }
 
-fn display_width(s: &str) -> usize {
-    // Unicode 17.0 Mn/Me/Cf (except soft hyphen), plus conjoining Hangul
-    // vowels/trailing consonants and the two Hangul tone marks.
-    #[rustfmt::skip]
-    const ZERO_WIDTH: &[(u32, u32)] = &[
-        (0x0300, 0x036F), (0x0483, 0x0489), (0x0591, 0x05BD), (0x05BF, 0x05BF),
-        (0x05C1, 0x05C2), (0x05C4, 0x05C5), (0x05C7, 0x05C7), (0x0600, 0x0605),
-        (0x0610, 0x061A), (0x061C, 0x061C), (0x064B, 0x065F), (0x0670, 0x0670),
-        (0x06D6, 0x06DD), (0x06DF, 0x06E4), (0x06E7, 0x06E8), (0x06EA, 0x06ED),
-        (0x070F, 0x070F), (0x0711, 0x0711), (0x0730, 0x074A), (0x07A6, 0x07B0),
-        (0x07EB, 0x07F3), (0x07FD, 0x07FD), (0x0816, 0x0819), (0x081B, 0x0823),
-        (0x0825, 0x0827), (0x0829, 0x082D), (0x0859, 0x085B), (0x0890, 0x0891),
-        (0x0897, 0x089F), (0x08CA, 0x0902), (0x093A, 0x093A), (0x093C, 0x093C),
-        (0x0941, 0x0948), (0x094D, 0x094D), (0x0951, 0x0957), (0x0962, 0x0963),
-        (0x0981, 0x0981), (0x09BC, 0x09BC), (0x09C1, 0x09C4), (0x09CD, 0x09CD),
-        (0x09E2, 0x09E3), (0x09FE, 0x09FE), (0x0A01, 0x0A02), (0x0A3C, 0x0A3C),
-        (0x0A41, 0x0A42), (0x0A47, 0x0A48), (0x0A4B, 0x0A4D), (0x0A51, 0x0A51),
-        (0x0A70, 0x0A71), (0x0A75, 0x0A75), (0x0A81, 0x0A82), (0x0ABC, 0x0ABC),
-        (0x0AC1, 0x0AC5), (0x0AC7, 0x0AC8), (0x0ACD, 0x0ACD), (0x0AE2, 0x0AE3),
-        (0x0AFA, 0x0AFF), (0x0B01, 0x0B01), (0x0B3C, 0x0B3C), (0x0B3F, 0x0B3F),
-        (0x0B41, 0x0B44), (0x0B4D, 0x0B4D), (0x0B55, 0x0B56), (0x0B62, 0x0B63),
-        (0x0B82, 0x0B82), (0x0BC0, 0x0BC0), (0x0BCD, 0x0BCD), (0x0C00, 0x0C00),
-        (0x0C04, 0x0C04), (0x0C3C, 0x0C3C), (0x0C3E, 0x0C40), (0x0C46, 0x0C48),
-        (0x0C4A, 0x0C4D), (0x0C55, 0x0C56), (0x0C62, 0x0C63), (0x0C81, 0x0C81),
-        (0x0CBC, 0x0CBC), (0x0CBF, 0x0CBF), (0x0CC6, 0x0CC6), (0x0CCC, 0x0CCD),
-        (0x0CE2, 0x0CE3), (0x0D00, 0x0D01), (0x0D3B, 0x0D3C), (0x0D41, 0x0D44),
-        (0x0D4D, 0x0D4D), (0x0D62, 0x0D63), (0x0D81, 0x0D81), (0x0DCA, 0x0DCA),
-        (0x0DD2, 0x0DD4), (0x0DD6, 0x0DD6), (0x0E31, 0x0E31), (0x0E34, 0x0E3A),
-        (0x0E47, 0x0E4E), (0x0EB1, 0x0EB1), (0x0EB4, 0x0EBC), (0x0EC8, 0x0ECE),
-        (0x0F18, 0x0F19), (0x0F35, 0x0F35), (0x0F37, 0x0F37), (0x0F39, 0x0F39),
-        (0x0F71, 0x0F7E), (0x0F80, 0x0F84), (0x0F86, 0x0F87), (0x0F8D, 0x0F97),
-        (0x0F99, 0x0FBC), (0x0FC6, 0x0FC6), (0x102D, 0x1030), (0x1032, 0x1037),
-        (0x1039, 0x103A), (0x103D, 0x103E), (0x1058, 0x1059), (0x105E, 0x1060),
-        (0x1071, 0x1074), (0x1082, 0x1082), (0x1085, 0x1086), (0x108D, 0x108D),
-        (0x109D, 0x109D), (0x1160, 0x11FF), (0x135D, 0x135F), (0x1712, 0x1714),
-        (0x1732, 0x1733), (0x1752, 0x1753), (0x1772, 0x1773), (0x17B4, 0x17B5),
-        (0x17B7, 0x17BD), (0x17C6, 0x17C6), (0x17C9, 0x17D3), (0x17DD, 0x17DD),
-        (0x180B, 0x180F), (0x1885, 0x1886), (0x18A9, 0x18A9), (0x1920, 0x1922),
-        (0x1927, 0x1928), (0x1932, 0x1932), (0x1939, 0x193B), (0x1A17, 0x1A18),
-        (0x1A1B, 0x1A1B), (0x1A56, 0x1A56), (0x1A58, 0x1A5E), (0x1A60, 0x1A60),
-        (0x1A62, 0x1A62), (0x1A65, 0x1A6C), (0x1A73, 0x1A7C), (0x1A7F, 0x1A7F),
-        (0x1AB0, 0x1ADD), (0x1AE0, 0x1AEB), (0x1B00, 0x1B03), (0x1B34, 0x1B34),
-        (0x1B36, 0x1B3A), (0x1B3C, 0x1B3C), (0x1B42, 0x1B42), (0x1B6B, 0x1B73),
-        (0x1B80, 0x1B81), (0x1BA2, 0x1BA5), (0x1BA8, 0x1BA9), (0x1BAB, 0x1BAD),
-        (0x1BE6, 0x1BE6), (0x1BE8, 0x1BE9), (0x1BED, 0x1BED), (0x1BEF, 0x1BF1),
-        (0x1C2C, 0x1C33), (0x1C36, 0x1C37), (0x1CD0, 0x1CD2), (0x1CD4, 0x1CE0),
-        (0x1CE2, 0x1CE8), (0x1CED, 0x1CED), (0x1CF4, 0x1CF4), (0x1CF8, 0x1CF9),
-        (0x1DC0, 0x1DFF), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064),
-        (0x2066, 0x206F), (0x20D0, 0x20F0), (0x2CEF, 0x2CF1), (0x2D7F, 0x2D7F),
-        (0x2DE0, 0x2DFF), (0x302A, 0x302F), (0x3099, 0x309A), (0xA66F, 0xA672),
-        (0xA674, 0xA67D), (0xA69E, 0xA69F), (0xA6F0, 0xA6F1), (0xA802, 0xA802),
-        (0xA806, 0xA806), (0xA80B, 0xA80B), (0xA825, 0xA826), (0xA82C, 0xA82C),
-        (0xA8C4, 0xA8C5), (0xA8E0, 0xA8F1), (0xA8FF, 0xA8FF), (0xA926, 0xA92D),
-        (0xA947, 0xA951), (0xA980, 0xA982), (0xA9B3, 0xA9B3), (0xA9B6, 0xA9B9),
-        (0xA9BC, 0xA9BD), (0xA9E5, 0xA9E5), (0xAA29, 0xAA2E), (0xAA31, 0xAA32),
-        (0xAA35, 0xAA36), (0xAA43, 0xAA43), (0xAA4C, 0xAA4C), (0xAA7C, 0xAA7C),
-        (0xAAB0, 0xAAB0), (0xAAB2, 0xAAB4), (0xAAB7, 0xAAB8), (0xAABE, 0xAABF),
-        (0xAAC1, 0xAAC1), (0xAAEC, 0xAAED), (0xAAF6, 0xAAF6), (0xABE5, 0xABE5),
-        (0xABE8, 0xABE8), (0xABED, 0xABED), (0xD7B0, 0xD7FF), (0xFB1E, 0xFB1E),
-        (0xFE00, 0xFE0F), (0xFE20, 0xFE2F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB),
-        (0x101FD, 0x101FD), (0x102E0, 0x102E0), (0x10376, 0x1037A), (0x10A01, 0x10A03),
-        (0x10A05, 0x10A06), (0x10A0C, 0x10A0F), (0x10A38, 0x10A3A), (0x10A3F, 0x10A3F),
-        (0x10AE5, 0x10AE6), (0x10D24, 0x10D27), (0x10D69, 0x10D6D), (0x10EAB, 0x10EAC),
-        (0x10EFA, 0x10EFF), (0x10F46, 0x10F50), (0x10F82, 0x10F85), (0x11001, 0x11001),
-        (0x11038, 0x11046), (0x11070, 0x11070), (0x11073, 0x11074), (0x1107F, 0x11081),
-        (0x110B3, 0x110B6), (0x110B9, 0x110BA), (0x110BD, 0x110BD), (0x110C2, 0x110C2),
-        (0x110CD, 0x110CD), (0x11100, 0x11102), (0x11127, 0x1112B), (0x1112D, 0x11134),
-        (0x11173, 0x11173), (0x11180, 0x11181), (0x111B6, 0x111BE), (0x111C9, 0x111CC),
-        (0x111CF, 0x111CF), (0x1122F, 0x11231), (0x11234, 0x11234), (0x11236, 0x11237),
-        (0x1123E, 0x1123E), (0x11241, 0x11241), (0x112DF, 0x112DF), (0x112E3, 0x112EA),
-        (0x11300, 0x11301), (0x1133B, 0x1133C), (0x11340, 0x11340), (0x11366, 0x1136C),
-        (0x11370, 0x11374), (0x113BB, 0x113C0), (0x113CE, 0x113CE), (0x113D0, 0x113D0),
-        (0x113D2, 0x113D2), (0x113E1, 0x113E2), (0x11438, 0x1143F), (0x11442, 0x11444),
-        (0x11446, 0x11446), (0x1145E, 0x1145E), (0x114B3, 0x114B8), (0x114BA, 0x114BA),
-        (0x114BF, 0x114C0), (0x114C2, 0x114C3), (0x115B2, 0x115B5), (0x115BC, 0x115BD),
-        (0x115BF, 0x115C0), (0x115DC, 0x115DD), (0x11633, 0x1163A), (0x1163D, 0x1163D),
-        (0x1163F, 0x11640), (0x116AB, 0x116AB), (0x116AD, 0x116AD), (0x116B0, 0x116B5),
-        (0x116B7, 0x116B7), (0x1171D, 0x1171D), (0x1171F, 0x1171F), (0x11722, 0x11725),
-        (0x11727, 0x1172B), (0x1182F, 0x11837), (0x11839, 0x1183A), (0x1193B, 0x1193C),
-        (0x1193E, 0x1193E), (0x11943, 0x11943), (0x119D4, 0x119D7), (0x119DA, 0x119DB),
-        (0x119E0, 0x119E0), (0x11A01, 0x11A0A), (0x11A33, 0x11A38), (0x11A3B, 0x11A3E),
-        (0x11A47, 0x11A47), (0x11A51, 0x11A56), (0x11A59, 0x11A5B), (0x11A8A, 0x11A96),
-        (0x11A98, 0x11A99), (0x11B60, 0x11B60), (0x11B62, 0x11B64), (0x11B66, 0x11B66),
-        (0x11C30, 0x11C36), (0x11C38, 0x11C3D), (0x11C3F, 0x11C3F), (0x11C92, 0x11CA7),
-        (0x11CAA, 0x11CB0), (0x11CB2, 0x11CB3), (0x11CB5, 0x11CB6), (0x11D31, 0x11D36),
-        (0x11D3A, 0x11D3A), (0x11D3C, 0x11D3D), (0x11D3F, 0x11D45), (0x11D47, 0x11D47),
-        (0x11D90, 0x11D91), (0x11D95, 0x11D95), (0x11D97, 0x11D97), (0x11EF3, 0x11EF4),
-        (0x11F00, 0x11F01), (0x11F36, 0x11F3A), (0x11F40, 0x11F40), (0x11F42, 0x11F42),
-        (0x11F5A, 0x11F5A), (0x13430, 0x13440), (0x13447, 0x13455), (0x1611E, 0x16129),
-        (0x1612D, 0x1612F), (0x16AF0, 0x16AF4), (0x16B30, 0x16B36), (0x16F4F, 0x16F4F),
-        (0x16F8F, 0x16F92), (0x16FE4, 0x16FE4), (0x1BC9D, 0x1BC9E), (0x1BCA0, 0x1BCA3),
-        (0x1CF00, 0x1CF2D), (0x1CF30, 0x1CF46), (0x1D167, 0x1D169), (0x1D173, 0x1D182),
-        (0x1D185, 0x1D18B), (0x1D1AA, 0x1D1AD), (0x1D242, 0x1D244), (0x1DA00, 0x1DA36),
-        (0x1DA3B, 0x1DA6C), (0x1DA75, 0x1DA75), (0x1DA84, 0x1DA84), (0x1DA9B, 0x1DA9F),
-        (0x1DAA1, 0x1DAAF), (0x1E000, 0x1E006), (0x1E008, 0x1E018), (0x1E01B, 0x1E021),
-        (0x1E023, 0x1E024), (0x1E026, 0x1E02A), (0x1E08F, 0x1E08F), (0x1E130, 0x1E136),
-        (0x1E2AE, 0x1E2AE), (0x1E2EC, 0x1E2EF), (0x1E4EC, 0x1E4EF), (0x1E5EE, 0x1E5EF),
-        (0x1E6E3, 0x1E6E3), (0x1E6E6, 0x1E6E6), (0x1E6EE, 0x1E6EF), (0x1E6F5, 0x1E6F5),
-        (0x1E8D0, 0x1E8D6), (0x1E944, 0x1E94A), (0xE0001, 0xE0001), (0xE0020, 0xE007F),
-        (0xE0100, 0xE01EF),
-    ];
-    // Unicode 17.0 East Asian W/F or Emoji_Presentation, minus ZERO_WIDTH.
-    // Adjacent ranges are merged; ambiguous-width symbols stay one column wide.
-    #[rustfmt::skip]
-    const WIDE: &[(u32, u32)] = &[
-        (0x1100, 0x115F), (0x231A, 0x231B), (0x2329, 0x232A), (0x23E9, 0x23EC),
-        (0x23F0, 0x23F0), (0x23F3, 0x23F3), (0x25FD, 0x25FE), (0x2614, 0x2615),
-        (0x2630, 0x2637), (0x2648, 0x2653), (0x267F, 0x267F), (0x268A, 0x268F),
-        (0x2693, 0x2693), (0x26A1, 0x26A1), (0x26AA, 0x26AB), (0x26BD, 0x26BE),
-        (0x26C4, 0x26C5), (0x26CE, 0x26CE), (0x26D4, 0x26D4), (0x26EA, 0x26EA),
-        (0x26F2, 0x26F3), (0x26F5, 0x26F5), (0x26FA, 0x26FA), (0x26FD, 0x26FD),
-        (0x2705, 0x2705), (0x270A, 0x270B), (0x2728, 0x2728), (0x274C, 0x274C),
-        (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797),
-        (0x27B0, 0x27B0), (0x27BF, 0x27BF), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50),
-        (0x2B55, 0x2B55), (0x2E80, 0x2E99), (0x2E9B, 0x2EF3), (0x2F00, 0x2FD5),
-        (0x2FF0, 0x3029), (0x3030, 0x303E), (0x3041, 0x3096), (0x309B, 0x30FF),
-        (0x3105, 0x312F), (0x3131, 0x318E), (0x3190, 0x31E5), (0x31EF, 0x321E),
-        (0x3220, 0x3247), (0x3250, 0xA48C), (0xA490, 0xA4C6), (0xA960, 0xA97C),
-        (0xAC00, 0xD7A3), (0xF900, 0xFAFF), (0xFE10, 0xFE19), (0xFE30, 0xFE52),
-        (0xFE54, 0xFE66), (0xFE68, 0xFE6B), (0xFF01, 0xFF60), (0xFFE0, 0xFFE6),
-        (0x16FE0, 0x16FE3), (0x16FF0, 0x16FF6), (0x17000, 0x18CD5), (0x18CFF, 0x18D1E),
-        (0x18D80, 0x18DF2), (0x1AFF0, 0x1AFF3), (0x1AFF5, 0x1AFFB), (0x1AFFD, 0x1AFFE),
-        (0x1B000, 0x1B122), (0x1B132, 0x1B132), (0x1B150, 0x1B152), (0x1B155, 0x1B155),
-        (0x1B164, 0x1B167), (0x1B170, 0x1B2FB), (0x1D300, 0x1D356), (0x1D360, 0x1D376),
-        (0x1F004, 0x1F004), (0x1F0CF, 0x1F0CF), (0x1F18E, 0x1F18E), (0x1F191, 0x1F19A),
-        (0x1F1E6, 0x1F202), (0x1F210, 0x1F23B), (0x1F240, 0x1F248), (0x1F250, 0x1F251),
-        (0x1F260, 0x1F265), (0x1F300, 0x1F320), (0x1F32D, 0x1F335), (0x1F337, 0x1F37C),
-        (0x1F37E, 0x1F393), (0x1F3A0, 0x1F3CA), (0x1F3CF, 0x1F3D3), (0x1F3E0, 0x1F3F0),
-        (0x1F3F4, 0x1F3F4), (0x1F3F8, 0x1F43E), (0x1F440, 0x1F440), (0x1F442, 0x1F4FC),
-        (0x1F4FF, 0x1F53D), (0x1F54B, 0x1F54E), (0x1F550, 0x1F567), (0x1F57A, 0x1F57A),
-        (0x1F595, 0x1F596), (0x1F5A4, 0x1F5A4), (0x1F5FB, 0x1F64F), (0x1F680, 0x1F6C5),
-        (0x1F6CC, 0x1F6CC), (0x1F6D0, 0x1F6D2), (0x1F6D5, 0x1F6D8), (0x1F6DC, 0x1F6DF),
-        (0x1F6EB, 0x1F6EC), (0x1F6F4, 0x1F6FC), (0x1F7E0, 0x1F7EB), (0x1F7F0, 0x1F7F0),
-        (0x1F90C, 0x1F93A), (0x1F93C, 0x1F945), (0x1F947, 0x1F9FF), (0x1FA70, 0x1FA7C),
-        (0x1FA80, 0x1FA8A), (0x1FA8E, 0x1FAC6), (0x1FAC8, 0x1FAC8), (0x1FACD, 0x1FADC),
-        (0x1FADF, 0x1FAEA), (0x1FAEF, 0x1FAF8), (0x20000, 0x2FFFD), (0x30000, 0x3FFFD),
-    ];
-    let mut joined = false;
-    s.chars()
-        .map(|c| {
-            let follows_joiner = std::mem::replace(&mut joined, c == '\u{200D}');
-            let cp = u32::from(c);
-            let in_ranges = |ranges: &[(u32, u32)]| {
-                let i = ranges.partition_point(|&(_, end)| end < cp);
-                ranges.get(i).is_some_and(|&(start, _)| start <= cp)
-            };
-            if follows_joiner || c.is_control() || in_ranges(ZERO_WIDTH) {
-                0
-            } else {
-                1 + usize::from(in_ranges(WIDE))
-            }
-        })
-        .sum()
-}
-
 fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> String {
     let mut widths = vec![0; alignments.len()];
     let mut rows = Vec::new();
@@ -1199,7 +751,7 @@ fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> String 
             MdEvent::End(TagEnd::TableCell) => {
                 let text = std::mem::take(&mut cell);
                 if let Some(width) = widths.get_mut(row.len()) {
-                    let columns = display_width(&text);
+                    let columns = text.width();
                     *width = (*width).max(columns);
                     row.push((text, columns));
                 }
@@ -1674,9 +1226,9 @@ fn send_message(
         api_with_timeout(config, "sendMessage", body, remaining)
     };
     if !entities.is_empty()
-        && result
-            .as_ref()
-            .is_err_and(|error| error.status == Some(400) && !unstarted_chat_error(error))
+        && result.as_ref().is_err_and(|error| {
+            error.status == Some(400) && !error.effect_unknown && !unstarted_chat_error(error)
+        })
     {
         // Telegram rejected this request without sending it. Keep the same destination slot.
         let body = plain_body();
@@ -1746,10 +1298,7 @@ fn delivery_with_emit(
         .flatten()
         .filter_map(id)
         .collect();
-    let attempt_spent = req["attempt_spent"].as_bool() == Some(true);
-    let bot_id = bot_identity(config);
-    let chat_opt = str_at(&req["config"], "chatId").map(str::to_owned);
-    let mut pending = None;
+    let hub_prefix_len = ids.len();
     let claim_until = req["claim_until_ms"].as_u64();
     let budget_ms = || {
         claim_until
@@ -1757,325 +1306,157 @@ fn delivery_with_emit(
             .saturating_sub(now_ms())
             .saturating_sub(500)
     };
-    let lock_deadline = || Instant::now() + Duration::from_millis(budget_ms().min(250));
+    let signal = &req["signal"];
+    let key = DeliveryKey {
+        bot: bot_identity(config).unwrap_or_default(),
+        chat: str_at(&req["config"], "chatId").unwrap_or_default().into(),
+        principal: str_at(req, "principal_id").unwrap_or_default().into(),
+        signal: str_at(signal, "signal_id")
+            .or_else(|| str_at(req, "delivery_id"))
+            .unwrap_or_default()
+            .into(),
+    };
+    let mut retain_snapshot = false;
+    let unknown = |message: &str| ApiFailure {
+        effect_unknown: true,
+        ..ApiFailure::from(message)
+    };
+    let retry = |message: &str| ApiFailure {
+        retryable: true,
+        ..ApiFailure::from(message)
+    };
     let result = (|| -> std::result::Result<(), ApiFailure> {
-        let chat = chat_opt.as_deref().ok_or("Chat ID is required")?;
+        let outbound = state
+            .map(|state| {
+                state
+                    .lock()
+                    .map_err(|_| unknown("Outbound state unavailable"))
+            })
+            .transpose()?;
+        let snapshot = outbound.as_ref().and_then(|state| state.unsettled.as_ref());
+        let same_key = snapshot.filter(|snapshot| snapshot.delivery_key == key);
+        if req["unsettled_retry"] == true {
+            if let Some(snapshot) = same_key.filter(|snapshot| {
+                snapshot.pipe_reported
+                    && snapshot
+                        .outcome
+                        .as_ref()
+                        .err()
+                        .is_none_or(|error| !error.effect_unknown)
+                    && snapshot.sent_msg_ids.starts_with(&ids)
+            }) {
+                ids.clone_from(&snapshot.sent_msg_ids);
+                // Replay the outcome, not the send: even a known rejection may
+                // have been reported before the Hub lost its terminal commit.
+                retain_snapshot = true;
+                return snapshot.outcome.clone();
+            }
+            return Err(unknown(
+                "The previous Telegram send could not be reconciled",
+            ));
+        }
+        if req["retry_safe"] != true && (!ids.is_empty() || req["attempt_spent"] == true) {
+            return Err(unknown("The Hub has not confirmed a safe Telegram retry"));
+        }
+        if same_key.is_some_and(|snapshot| {
+            !ids.starts_with(&snapshot.sent_msg_ids)
+                || snapshot
+                    .outcome
+                    .as_ref()
+                    .is_err_and(|error| error.effect_unknown)
+        }) {
+            return Err(unknown(
+                "The Hub has not confirmed the previous Telegram send",
+            ));
+        }
+        if same_key.is_none() && snapshot.is_some_and(|snapshot| !snapshot.pipe_reported) {
+            return Err(retry("A Telegram delivery outcome is still unsettled"));
+        }
+        retain_snapshot = same_key.is_some();
+        drop(outbound);
+        if key.chat.is_empty() {
+            return Err("Chat ID is required".into());
+        }
         if claim_until.is_none() {
             return Err("Delivery reservation deadline is required".into());
         }
-        let signal = &req["signal"];
-        let from = format_sender(&signal["from"], SenderLayout::Current);
-        let message = signal["message"].as_str().unwrap_or("");
-        let signal_id = signal["signal_id"].as_str().unwrap_or("");
-        let bot = bot_id.as_deref().unwrap_or("");
-        let fingerprint = || render_fingerprint(bot, chat, signal_id, &from, message);
-        let unknown = |message: &str| ApiFailure {
-            effect_unknown: true,
-            ..ApiFailure::from(message)
-        };
-        let reconcile = |journal: &RenderJournal, fingerprint, ids: &mut Vec<String>| {
-            if let Some(index) = journal
-                .entries
-                .iter()
-                .position(|e| e.fingerprint == fingerprint)
-            {
-                let entry = &journal.entries[index];
-                if !entry.matches(fingerprint, ids) {
-                    return Err(unknown("Telegram multipart checkpoint IDs do not match"));
-                }
-                if entry.sent_ids.len() > ids.len() {
-                    ids.clone_from(&entry.sent_ids);
-                }
-                if entry.sending_chunk.is_some_and(|c| c >= ids.len()) {
-                    // A replay warning is not settlement; keep the fence until ack.
-                    return Err(unknown(
-                        "Telegram multipart chunk outcome was not checkpointed",
-                    ));
-                }
-                return Ok(Some(index));
-            }
-            if journal.evicted.iter().any(|(fp, _)| *fp == fingerprint)
-                || (journal.overflow && (attempt_spent || !ids.is_empty()))
-            {
+        let from = format_sender(&signal["from"]);
+        let (text, entities) = render_message(&from, signal["message"].as_str().unwrap_or(""));
+        let mut chunks = message_chunks(&text, &entities).peekable();
+        for _ in 0..ids.len() {
+            if chunks.next().is_none() {
                 return Err(unknown(
-                    "Telegram multipart checkpoint was evicted from completed history",
+                    "Telegram message ID prefix exceeds the rendered chunk count",
                 ));
             }
-            Ok(None)
-        };
-        if let Some(state) = state.filter(|_| attempt_spent || !ids.is_empty()) {
-            let fingerprint = fingerprint();
-            let matched = with_pending_multipart(state, lock_deadline(), |journal| {
-                Ok((reconcile(journal, fingerprint, &mut ids), false))
-            })??;
-            if matched.is_some() && !ids.is_empty() {
-                pending = Some((state, fingerprint));
-            }
         }
-        let rendered = ids.is_empty() || pending.is_some();
-        let (rendered_text, rendered_entities) = if rendered {
-            render_message(&from, message)
-        } else {
-            // Existing IDs without a pending entry use the pre-rendering header and layout.
-            let from = format_sender(&signal["from"], SenderLayout::Legacy);
-            (format!("Cito · {from}\n\n{message}"), Vec::new())
-        };
-        let chunks = if rendered {
-            let rendered_chunks: Vec<_> =
-                message_chunks(&rendered_text, &rendered_entities).collect();
-            if ids.is_empty() && rendered_chunks.len() > 1 {
-                let admission_failure = |message: String| ApiFailure {
-                    retryable: true,
-                    ..ApiFailure::from(message)
-                };
-                let state = state.ok_or_else(|| {
-                    admission_failure("Telegram multipart store unavailable".into())
-                })?;
-                let fingerprint = fingerprint();
-                with_pending_multipart(state, lock_deadline(), |journal| {
-                    // Reconcile even aged checkpoints before pruning for a new fingerprint.
-                    match reconcile(journal, fingerprint, &mut ids) {
-                        Ok(Some(index)) => {
-                            let reserve_chunk_zero = ids.is_empty();
-                            if reserve_chunk_zero {
-                                // The send loop assumes chunk zero is already reserved.
-                                let entry = &mut journal.entries[index];
-                                entry.updated_ms = now_ms();
-                                entry.sending_chunk = Some(0);
-                            }
-                            return Ok((Ok(()), reserve_chunk_zero));
-                        }
-                        Err(error) => return Ok((Err(error), false)),
-                        Ok(None) => {}
-                    }
-                    let now = now_ms();
-                    let expired = |e: &PendingMultipart| {
-                        // An unresolved send is not settled by the passage of time.
-                        e.sending_chunk.is_none()
-                            && now.saturating_sub(e.updated_ms) > MULTIPART_TTL_MS
-                    };
-                    // Count the rows that will survive pruning without mutating on rejection.
-                    let active = journal
-                        .entries
-                        .iter()
-                        .filter(|e| !e.completed && !expired(e));
-                    if active.count() >= MULTIPART_MAX_ACTIVE {
-                        return Err("Telegram multipart store is full".into());
-                    }
-                    journal.retain_with_provenance(|e| !expired(e));
-                    journal.trim_completed(MULTIPART_MAX_COMPLETED - 1);
-                    journal.entries.push(PendingMultipart {
-                        fingerprint,
-                        bot_id: bot.to_owned(),
-                        chat_id: chat.to_owned(),
-                        signal_id: signal_id.to_owned(),
-                        sent_ids: Vec::new(),
-                        completed: false,
-                        updated_ms: now,
-                        sending_chunk: Some(0),
-                    });
-                    Ok((Ok(()), true))
-                })
-                .map_err(admission_failure)??;
-                pending = Some((state, fingerprint));
+        while let Some((text, entities)) = chunks.next() {
+            let budget = budget_ms();
+            if budget == 0 {
+                return Err(retry("Delivery reservation expired before send"));
             }
-            rendered_chunks
-        } else {
-            plain_chunks(&rendered_text)
-                .map(|chunk| (chunk, Vec::new()))
-                .collect()
-        };
-        let checkpoint = |ids: &[String], completed, sending_chunk| {
-            let Some((state, fingerprint)) = pending else {
-                return Ok(());
-            };
-            with_pending_multipart(state, lock_deadline(), |journal| {
-                let entries = &mut journal.entries;
-                let index = entries
-                    .iter()
-                    .position(|e| e.matches(fingerprint, ids))
-                    .ok_or("Telegram multipart reservation disappeared before checkpoint")?;
-                let entry = &mut entries[index];
-                if entry.completed
-                    && completed
-                    && entry.sent_ids == ids
-                    && entry.sending_chunk.is_none()
-                    && !entry.chat_id.is_empty()
-                {
-                    return Ok(((), false));
-                }
-                if entry.chat_id.is_empty() {
-                    // Legacy rows did not store the acknowledgment scope.
-                    entry.bot_id = bot.to_owned();
-                    entry.chat_id = chat.to_owned();
-                    entry.signal_id = signal_id.to_owned();
-                }
-                entry.sent_ids = ids.to_vec();
-                entry.completed = completed;
-                entry.updated_ms = now_ms();
-                entry.sending_chunk = sending_chunk;
-                if completed {
-                    entries[index..].rotate_left(1);
-                    journal.trim_completed(MULTIPART_MAX_COMPLETED);
-                }
-                Ok(((), true))
-            })
-        };
-        let total_chunks = chunks.len();
-        for (idx, (text, entities)) in chunks.into_iter().enumerate().skip(ids.len()) {
-            if budget_ms() == 0 {
-                return Err(ApiFailure {
-                    message: "Delivery reservation expired before send".into(),
-                    status: None,
-                    retryable: true,
-                    effect_unknown: false,
-                    retry_after: None,
-                });
-            }
-            if idx != 0 {
-                // Also catches the journal up if the Hub already has a longer prefix.
-                checkpoint(&ids, false, Some(idx)).map_err(|message| ApiFailure {
-                    retryable: true,
-                    ..ApiFailure::from(message)
-                })?;
-            }
-            let r = match send_message(
+            match send_message(
                 config,
-                chat,
+                &key.chat,
                 text,
                 &entities,
-                Duration::from_millis(budget_ms().min(25_000)),
+                Duration::from_millis(budget.min(25_000)),
                 state,
             ) {
-                Ok(r) => r,
-                Err(mut e) => {
-                    if !e.effect_unknown {
-                        let _ = checkpoint(&ids, false, None);
-                    }
-                    if unstarted_chat_error(&e) {
+                Ok(id) => ids.push(id),
+                Err(mut error) => {
+                    retain_snapshot |= error.effect_unknown;
+                    if !error.effect_unknown && unstarted_chat_error(&error) {
                         let target = state
-                            .zip(bot_id.as_deref())
-                            .and_then(|(state, bot)| {
+                            .and_then(|state| {
                                 state
                                     .lock()
                                     .ok()?
-                                    .bot_username(bot)
+                                    .bot_username(&key.bot)
                                     .map(|name| format!("@{name}"))
                             })
                             .unwrap_or_else(|| "the bot".into());
-                        e.message.push_str(&format!(" Delivery unverified: send /start to {target} or click Send Test to verify delivery."));
+                        error.message.push_str(&format!(" Delivery unverified: send /start to {target} or click Send Test to verify delivery."));
                     }
-                    return Err(e);
+                    return Err(error);
                 }
-            };
-            ids.push(r);
-            if idx + 1 < total_chunks {
-                let saved = checkpoint(&ids, false, None);
-                // Report the accepted ID even if its local checkpoint failed.
-                let progress = json!({"op":"delivered","delivery_id":req["delivery_id"],"progress":true,"external_msg_ids":ids});
-                let emitted = emit_frame(&progress);
-                saved?;
-                emitted.map_err(|e| format!("Telegram multipart progress frame: {e}"))?;
             }
-        }
-        // Also completes an active checkpoint when the Hub already has all IDs.
-        if let Err(err) = checkpoint(&ids, true, None) {
-            // Leave the pre-send marker intact even if the terminal error is emitted.
-            return Err(ApiFailure {
-                message: format!("Telegram multipart completion checkpoint failed: {err}"),
-                status: None,
-                retryable: false,
-                effect_unknown: true,
-                retry_after: None,
-            });
+            if chunks.peek().is_some() {
+                let progress = json!({"op":"delivered","delivery_id":req["delivery_id"],"progress":true,"external_msg_ids":ids});
+                if emit_frame(&progress).is_err() {
+                    return Err(retry("Could not report Telegram delivery progress"));
+                }
+            }
         }
         Ok(())
     })();
-    let (ok, retryable, effect_unknown, error, retry_after) = match result {
-        Ok(()) => (true, false, false, None, None),
-        Err(e) => (
-            false,
-            e.retryable,
-            e.effect_unknown,
-            Some(e.message),
-            e.retry_after,
-        ),
-    };
-    let frame = json!({"op":"delivered","delivery_id":req["delivery_id"],"ok":ok,"retryable":retryable,"effect_unknown":effect_unknown,"external_msg_id":ids.last(),"external_msg_ids":ids,"error":error,"retry_after":retry_after});
-    if !ok && !effect_unknown && ids.is_empty() {
-        if let Some((state, fingerprint)) = pending {
-            if let Err(error) = with_pending_multipart(state, lock_deadline(), |journal| {
-                let entries = &mut journal.entries;
-                let before = entries.len();
-                entries.retain(|e| e.fingerprint != fingerprint || !e.sent_ids.is_empty());
-                Ok(((), entries.len() != before))
-            }) {
-                eprintln!("Telegram multipart retirement: {error}");
-            }
+    let frame = delivery_frame(req, &ids, &result);
+    // The delivery worker also handles acks, so neither can overtake settlement.
+    let emitted = emit_frame(&frame).is_ok();
+    if retain_snapshot || ids.len() > hub_prefix_len {
+        if let Some(mut state) = state.and_then(|state| state.lock().ok()) {
+            state.unsettled = Some(DeliverySnapshot {
+                delivery_id: str_at(req, "delivery_id").unwrap_or_default().into(),
+                pipe_reported: emitted,
+                delivery_key: key,
+                sent_msg_ids: ids,
+                outcome: result,
+            });
         }
     }
-    // Writing a terminal frame does not confirm that the Hub committed it.
-    let _ = emit_frame(&frame);
     frame
 }
-fn retire_acked(batch: &[OutboundRequest], state: &Mutex<OutboundState>) -> Result<()> {
-    let path = match &state
-        .lock()
-        .map_err(|_| "Outbound state unavailable")?
-        .multipart
-    {
-        MultipartStore::File(path) => Some(path.clone()),
-        MultipartStore::Memory(_) => None,
-        MultipartStore::MissingEnv => return Ok(()),
-    };
-    if path.is_some_and(|path| !path.exists()) {
-        return Ok(());
-    }
 
-    #[derive(Default)]
-    struct AckIds {
-        signals: HashSet<String>,
-        messages: HashSet<String>,
-    }
-
-    let mut destinations: HashMap<String, HashMap<Option<&str>, AckIds>> = HashMap::new();
-    for (config, req) in batch {
-        let Some(bot_id) = bot_identity(config) else {
-            continue;
-        };
-        let chat = str_at(&req["user_config"], "chatId");
-        let ids = |key: &str| req[key].as_array().into_iter().flatten().filter_map(id);
-        let ack = destinations
-            .entry(bot_id)
-            .or_default()
-            .entry(chat)
-            .or_default();
-        ack.signals.extend(ids("signal_ids"));
-        ack.messages.extend(ids("external_msg_ids"));
-    }
-    if destinations.is_empty() {
-        return Ok(());
-    }
-    with_pending_multipart(
-        state,
-        Instant::now() + Duration::from_millis(250),
-        |journal| {
-            let entries = &mut journal.entries;
-            let before = entries.len();
-            entries.retain(|e| {
-                !destinations.get(&e.bot_id).is_some_and(|chats| {
-                    [Some(e.chat_id.as_str()), None]
-                        .into_iter()
-                        .filter_map(|chat| chats.get(&chat))
-                        .any(|ack| {
-                            (!e.signal_id.is_empty() && ack.signals.contains(&e.signal_id))
-                                || e.sent_ids.iter().any(|id| ack.messages.contains(id))
-                        })
-                })
-            });
-            Ok(((), entries.len() != before))
-        },
-    )
+fn delivery_frame(
+    req: &Value,
+    ids: &[String],
+    outcome: &std::result::Result<(), ApiFailure>,
+) -> Value {
+    let error = outcome.as_ref().err();
+    json!({"op":"delivered","delivery_id":req["delivery_id"],"acknowledge_settlement":true,
+        "ok":outcome.is_ok(),"retryable":error.is_some_and(|e| e.retryable),
+        "effect_unknown":error.is_some_and(|e| e.effect_unknown),"external_msg_id":ids.last(),
+        "external_msg_ids":ids,"error":error.map(|e| &e.message),"retry_after":error.and_then(|e| e.retry_after)})
 }
 
 fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -> Value {
@@ -2186,33 +1567,65 @@ mod control_tests {
     }
 
     #[test]
-    fn rpc_sends_test_message_copy() {
+    fn test_pair_and_reply_notices_share_the_utf16_limit() {
+        use super::tests::{assert_no_sends, mock_config, mock_method, mock_reply};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = super::tests::mock_config(&listener);
+        let config = mock_config(&listener);
+        let value = "😀".repeat(2050);
         std::thread::scope(|threads| {
             let worker = threads.spawn(|| {
-                let (stream, _) = super::tests::mock_method(&listener, "getMe");
-                super::tests::mock_reply(
+                let (stream, _) = mock_method(&listener, "getMe");
+                mock_reply(
                     stream,
                     "200 OK",
                     json!({"ok":true,"result":{"username":"sample_bot"}}),
                 );
-                let (stream, body) = super::tests::mock_method(&listener, "sendMessage");
-                assert_eq!(body["text"], "Cito test message for @alice");
-                super::tests::mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":42}}),
-                );
+                for prefix in [
+                    "Cito test message for @",
+                    "Paired with Cito as @",
+                    "Reply failed: ",
+                ] {
+                    let mut text = String::new();
+                    for _ in 0..2 {
+                        let (stream, body) = mock_method(&listener, "sendMessage");
+                        let chunk = body["text"].as_str().unwrap();
+                        assert!(chunk.encode_utf16().count() <= 4096);
+                        text.push_str(chunk);
+                        mock_reply(
+                            stream,
+                            "200 OK",
+                            json!({"ok":true,"result":{"message_id":42}}),
+                        );
+                    }
+                    assert_eq!(text, format!("{prefix}{value}"));
+                }
             });
             let reply = rpc(
                 &config,
-                &json!({"op":"test","user":"@alice","user_config":{"chatId":"123"}}),
+                &json!({"op":"test","user":value,"user_config":{"chatId":"123"}}),
                 None,
             );
-            worker.join().unwrap();
             assert_eq!(reply["ok"], true, "{reply}");
+
+            let mut runtime = Runtime {
+                outbound: Outbound::new(OutboundState::default()),
+                config: config.clone(),
+                inbound_mode: "primary".into(),
+                cursor: 0,
+                last_update_ms: 0,
+                pending: VecDeque::new(),
+                reply_chats: HashMap::new(),
+                pair_chats: HashMap::new(),
+            };
+            let update = |text| json!({"message":{"chat":{"type":"private","id":123},"from":{"id":123},"text":text}});
+            runtime.update(&update("/start cito-code"), 1).unwrap();
+            runtime
+                .request(json!({"op":"pair_ack","code":"cito-code","ok":true,"owner_user":value}));
+            runtime.update(&update("Reply"), 2).unwrap();
+            runtime.request(json!({"op":"reply_ack","update_id":"2","ok":false,"error":value}));
+            worker.join().unwrap();
         });
+        assert_no_sends(&listener);
     }
 }
 
@@ -2223,26 +1636,6 @@ struct Pending {
 }
 type OutboundRequest = (Value, Value);
 const OUTBOUND_QUEUE_CAPACITY: usize = 64;
-
-fn ack_batch(
-    first: OutboundRequest,
-    rx: &mpsc::Receiver<OutboundRequest>,
-    next: &mut Option<OutboundRequest>,
-) -> Vec<OutboundRequest> {
-    let mut batch = vec![first];
-    while batch.len() < OUTBOUND_QUEUE_CAPACITY {
-        let Ok(request) = rx.try_recv() else {
-            break;
-        };
-        if request.1["op"] != "on_acked" {
-            // Do not reorder an acknowledgment across a delivery.
-            *next = Some(request);
-            break;
-        }
-        batch.push(request);
-    }
-    batch
-}
 
 struct Outbound {
     deliveries: mpsc::SyncSender<OutboundRequest>,
@@ -2265,16 +1658,19 @@ impl Outbound {
         ) -> mpsc::SyncSender<OutboundRequest> {
             let (tx, rx) = mpsc::sync_channel::<OutboundRequest>(OUTBOUND_QUEUE_CAPACITY);
             std::thread::spawn(move || {
-                let mut next = None;
-                while let Some((config, request)) = next.take().or_else(|| rx.recv().ok()) {
+                while let Ok((config, request)) = rx.recv() {
                     match str_at(&request, "op").unwrap_or("") {
                         "deliver" => {
                             delivery_with_emit(&config, &request, Some(&state), &mut emit_frame);
                         }
+                        "delivery_settled" => {
+                            if let Ok(mut state) = state.lock() {
+                                state.on_delivery_settled(&config, &request);
+                            }
+                        }
                         "on_acked" => {
-                            let batch = ack_batch((config, request), &rx, &mut next);
-                            if let Err(error) = retire_acked(&batch, &state) {
-                                eprintln!("Telegram multipart acknowledgment: {error}");
+                            if let Ok(mut state) = state.lock() {
+                                state.on_acked(&config, &request);
                             }
                         }
                         "_send" => {
@@ -2303,13 +1699,18 @@ impl Outbound {
         }
     }
     fn submit(&self, config: &Value, mut request: Value) {
-        if request["op"] == "on_acked" {
+        if matches!(
+            str_at(&request, "op"),
+            Some("on_acked" | "delivery_settled")
+        ) {
             let _ = self.deliveries.try_send((config.clone(), request));
             return;
         }
         // Resumes may already be complete; only send_message applies cooldown to them.
         if request["op"] == "deliver"
-            && request["attempt_spent"].as_bool() != Some(true)
+            && request["unsettled_retry"] != true
+            && request["retry_safe"] != true
+            && request["attempt_spent"] != true
             && !request["already_sent_ids"]
                 .as_array()
                 .is_some_and(|ids| ids.iter().any(|v| id(v).is_some()))
@@ -2323,23 +1724,14 @@ impl Outbound {
                     .ok()
                     .and_then(|mut s| s.remaining_cooldown(&bot, chat))
                 {
-                    let ids: Vec<String> = request["already_sent_ids"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(id)
-                        .collect();
-                    emit(&json!({
-                        "op":"delivered",
-                        "delivery_id":request["delivery_id"],
-                        "ok":false,
-                        "retryable":true,
-                        "effect_unknown":false,
-                        "external_msg_id":ids.last(),
-                        "external_msg_ids":ids,
-                        "error":"Telegram sendMessage rate limited; waiting for retry_after cooldown",
-                        "retry_after":wait_secs
-                    }));
+                    let failure = ApiFailure {
+                        retryable: true,
+                        retry_after: Some(wait_secs),
+                        ..ApiFailure::from(
+                            "Telegram sendMessage rate limited; waiting for retry_after cooldown",
+                        )
+                    };
+                    emit(&delivery_frame(&request, &[], &Err(failure)));
                     return;
                 }
             }
@@ -2352,9 +1744,13 @@ impl Outbound {
         };
         if tx.try_send((config.clone(), request.clone())).is_err() {
             if request["op"] == "deliver" {
-                emit(
-                    &json!({"op":"delivered","delivery_id":request["delivery_id"],"ok":false,"retryable":true,"effect_unknown":false,"error":"Outbound queue is full"}),
-                );
+                let unsettled = request["unsettled_retry"] == true;
+                let failure = ApiFailure {
+                    retryable: !unsettled,
+                    effect_unknown: unsettled,
+                    ..ApiFailure::from("Outbound queue is full")
+                };
+                emit(&delivery_frame(&request, &[], &Err(failure)));
             } else if request["op"] != "_send" {
                 emit(
                     &json!({"op":"rpc_result","req_id":request["req_id"],"ok":false,"error":"Outbound queue is full"}),
@@ -2590,7 +1986,7 @@ impl Runtime {
                     self.pair_chats.clear();
                 }
             }
-            "format_pair" | "test" | "deliver" | "on_acked" => {
+            "format_pair" | "test" | "deliver" | "on_acked" | "delivery_settled" => {
                 self.outbound.submit(&self.config, r)
             }
             "reply_ack" => {
@@ -2671,13 +2067,7 @@ pub fn main() {
     let (tx, rx) = mpsc::channel::<Event>();
     stdin_events(tx.clone(), Event::Request);
     let mut runtime = Runtime {
-        outbound: Outbound::new(render_journal_path().map_or_else(
-            || OutboundState {
-                multipart: MultipartStore::MissingEnv,
-                ..OutboundState::default()
-            },
-            |path| OutboundState::with_render_journal(Some(path)),
-        )),
+        outbound: Outbound::new(OutboundState::default()),
         config: json!({}),
         inbound_mode: "primary".into(),
         cursor: 0,
@@ -2954,35 +2344,22 @@ mod tests {
             "| Left | Mid! | Rght | End |\n| :--- | :--: | ---: | --- |\n",
             "| 名 | e\u{0301} | ℋ𝒮 | x |\n| a | 名 | a | x |\n",
             "| が | ぱ | é | x |\n| か\u{3099} | は\u{309A} | e\u{0301} | x |\n",
-            "| 한 | ABC | ABC | x |\n| \u{1112}\u{1161}\u{11AB} | ABC | ABC | x |"
+            "| 한 | ABC | ABC | x |\n| \u{1112}\u{1161}\u{11AB} | ABC | ABC | x |\n",
+            "| 👩‍💻 | ABC | ABC | x |"
         );
         let (text, entities) = render_message("sender", body);
         let (kind, table) = &spans(&text, &entities)[1];
         assert_eq!(*kind, "pre");
-        assert_eq!(table.lines().count(), 7);
+        assert_eq!(table.lines().count(), 8);
         for line in table.lines() {
+            // The joined emoji occupies the same two columns as the ideograph.
+            let line = line.replace("👩‍💻", "名");
             let dividers: Vec<_> = line
                 .match_indices('|')
                 .map(|(i, _)| line[..i].chars().map(cell_columns).sum::<usize>())
                 .collect();
             assert_eq!(dividers, [5, 12, 19], "{line:?}");
         }
-        assert_eq!(
-            display_width("Ａ😀👩\u{200D}💻\u{1100}\u{1161}\u{11A8}ℋ𝒮"),
-            10
-        );
-        assert_eq!(
-            display_width(concat!(
-                "\u{0300}\u{0488}\u{05B0}\u{1AB0}\u{1DC0}\u{20D0}\u{FE20}\u{FE0F}\u{E0100}",
-                "\u{0600}\u{200B}\u{200C}\u{2060}\u{FEFF}\u{D7B0}\u{D7FF}\u{007F}\u{E0020}",
-                "\u{302A}\u{302B}\u{302C}\u{302D}\u{302E}\u{302F}\u{16FE4}"
-            )),
-            0
-        );
-        assert_eq!(
-            display_width("\u{00AD}\u{3029}\u{3030}\u{309B}\u{16FE3}"),
-            9
-        );
     }
 
     #[test]
@@ -3255,7 +2632,247 @@ mod tests {
     }
 
     fn mock_delivery(message: &str) -> Value {
-        json!({"delivery_id":"test","claim_until_ms":now_ms()+5_000,"config":{"chatId":"123"},"signal":{"message":message}})
+        json!({"delivery_id":"test","principal_id":"alice","claim_until_ms":now_ms()+5_000,"config":{"chatId":"123"},"signal":{"signal_id":"signal","message":message}})
+    }
+
+    pub(super) fn assert_no_sends(listener: &TcpListener) {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn chunk_zero_rejection_and_transport_drop_have_distinct_outcomes() {
+        for (status, body, unknown, retry_after) in [
+            (
+                "429 Too Many Requests",
+                Some(json!({"ok":false,"error_code":429,"parameters":{"retry_after":30}})),
+                false,
+                json!(30),
+            ),
+            (
+                "503 Service Unavailable",
+                Some(json!({"ok":false,"error_code":503})),
+                false,
+                Value::Null,
+            ),
+            (
+                "502 Bad Gateway",
+                Some(json!("gateway response")),
+                true,
+                Value::Null,
+            ),
+            ("200 OK", None, true, Value::Null),
+            ("429 Too Many Requests", None, true, Value::Null),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let config = mock_config(&listener);
+            let state = Arc::new(Mutex::new(OutboundState::default()));
+            let request = mock_delivery(&"😀".repeat(2100));
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
+                let (mut stream, sent) = mock_request(&listener);
+                assert_eq!(sent["text"].as_str().unwrap().encode_utf16().count(), 4095);
+                if let Some(body) = body {
+                    mock_reply(stream, status, body);
+                } else {
+                    write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{{\"ok\":").unwrap();
+                    drop(stream);
+                }
+                let terminal = client.join().unwrap();
+                assert_eq!(terminal["ok"], false, "{terminal}");
+                assert_eq!(terminal["effect_unknown"], unknown, "{terminal}");
+                assert_eq!(terminal["retryable"], !unknown, "{terminal}");
+                assert_eq!(terminal["retry_after"], retry_after);
+                assert_eq!(terminal["external_msg_ids"], json!([]));
+                assert_eq!(state.lock().unwrap().unsettled.is_some(), unknown);
+                if unknown {
+                    assert_eq!(
+                        delivery(&config, &request, Some(&state))["effect_unknown"],
+                        true
+                    );
+                    assert!(state.lock().unwrap().unsettled.is_some());
+                }
+            });
+            assert_no_sends(&listener);
+        }
+    }
+
+    #[test]
+    fn hub_prefix_resumes_formatted_chunks_and_settles_the_snapshot() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let state = Arc::new(Mutex::new(OutboundState::default()));
+        let mut request =
+            mock_delivery(&format!("**{}**\n{}", "a".repeat(2999), "😀".repeat(1800)));
+        let first = std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                delivery_with_emit(&config, &request, Some(&state), |frame| {
+                    if frame["progress"] == true {
+                        Ok(())
+                    } else {
+                        Err(io::ErrorKind::BrokenPipe.into())
+                    }
+                })
+            });
+            let (stream, sent) = mock_request(&listener);
+            assert!(sent["text"].as_str().unwrap().ends_with('\n'));
+            assert!(sent["entities"].is_array());
+            mock_reply(
+                stream,
+                "200 OK",
+                json!({"ok":true,"result":{"message_id":71}}),
+            );
+            let (stream, sent) = mock_request(&listener);
+            assert_eq!(sent, json!({"chat_id":"123","text":"😀".repeat(1800)}));
+            mock_reply(stream, "408 Request Timeout", json!({"ok":false}));
+            client.join().unwrap()
+        });
+        assert_eq!(first["retryable"], true);
+        assert_eq!(first["external_msg_ids"], json!(["71"]));
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .unsettled
+                .as_ref()
+                .unwrap()
+                .sent_msg_ids,
+            ["71"]
+        );
+
+        request["delivery_id"] = json!("retry");
+        request["claim_until_ms"] = json!(now_ms() + 5_000);
+        let fenced = delivery_with_emit(&config, &request, Some(&state), |_| {
+            Err(io::ErrorKind::BrokenPipe.into())
+        });
+        assert_eq!(fenced["effect_unknown"], true);
+        assert_eq!(fenced["external_msg_ids"], json!([]));
+
+        request["already_sent_ids"] = first["external_msg_ids"].clone();
+        assert_eq!(
+            delivery(&config, &request, Some(&state))["effect_unknown"],
+            true
+        );
+        request["retry_safe"] = json!(true);
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
+            let (stream, sent) = mock_request(&listener);
+            assert_eq!(sent, json!({"chat_id":"123","text":"😀".repeat(1800)}));
+            mock_reply(
+                stream,
+                "200 OK",
+                json!({"ok":true,"result":{"message_id":72}}),
+            );
+            let terminal = client.join().unwrap();
+            assert_eq!(terminal["ok"], true);
+            assert_eq!(terminal["external_msg_ids"], json!(["71", "72"]));
+        });
+        let mut state = state.lock().unwrap();
+        assert!(state.unsettled.as_ref().unwrap().pipe_reported);
+        state.on_delivery_settled(&config, &json!({"principal_id":"bob","signal_id":"signal"}));
+        assert!(state.unsettled.is_some());
+        state.on_delivery_settled(
+            &config,
+            &json!({"principal_id":"alice","signal_id":"signal"}),
+        );
+        assert!(state.unsettled.is_none());
+        assert_no_sends(&listener);
+    }
+
+    #[test]
+    fn replay_reports_confirmed_chunks_missing_from_the_hub_prefix() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let state = Arc::new(Mutex::new(OutboundState::default()));
+        let mut request = mock_delivery(&"a".repeat(5000));
+        let progress = std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                let mut frames = Vec::new();
+                delivery_with_emit(&config, &request, Some(&state), |frame| {
+                    frames.push(frame.clone());
+                    Ok(())
+                });
+                frames
+            });
+            for message_id in [1, 2] {
+                let (stream, _) = mock_request(&listener);
+                mock_reply(
+                    stream,
+                    "200 OK",
+                    json!({"ok":true,"result":{"message_id":message_id}}),
+                );
+            }
+            let frames = client.join().unwrap();
+            assert_eq!(frames.len(), 2);
+            assert_eq!(frames[0]["progress"], true);
+            assert_eq!(frames[0]["external_msg_ids"], json!(["1"]));
+            assert_eq!(frames[1]["ok"], true);
+            assert_eq!(frames[1]["external_msg_ids"], json!(["1", "2"]));
+            frames[0]["external_msg_ids"].clone()
+        });
+        request["delivery_id"] = json!("replay");
+        request["unsettled_retry"] = json!(true);
+        request["already_sent_ids"] = progress;
+        let replay = delivery(&config, &request, Some(&state));
+        assert_eq!(replay["ok"], true);
+        assert_eq!(replay["external_msg_ids"], json!(["1", "2"]));
+        let mut sibling = request.clone();
+        sibling["signal"]["signal_id"] = json!("evicted-sibling");
+        sibling["delivery_id"] = json!("sibling-replay");
+        let lost = delivery(&config, &sibling, Some(&state));
+        assert_eq!(lost["effect_unknown"], true);
+        assert_eq!(lost["external_msg_ids"], sibling["already_sent_ids"]);
+        let mut state = state.lock().unwrap();
+        assert!(state.unsettled.as_ref().unwrap().pipe_reported);
+        for stale_id in [json!("test"), json!(""), Value::Null] {
+            state.on_delivery_settled(
+                &config,
+                &json!({"op":"delivery_settled","delivery_id":stale_id,"principal_id":"alice","signal_id":"signal"}),
+            );
+            assert_eq!(state.unsettled.as_ref().unwrap().delivery_id, "replay");
+        }
+        state.on_delivery_settled(
+            &config,
+            &json!({"op":"delivery_settled","delivery_id":replay["delivery_id"]}),
+        );
+        assert!(state.unsettled.is_none());
+        assert_no_sends(&listener);
+    }
+
+    #[test]
+    fn only_matching_ack_clears_an_unreported_unknown_chunk() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let state = Arc::new(Mutex::new(OutboundState::default()));
+        let request = mock_delivery("first");
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                delivery_with_emit(&config, &request, Some(&state), |_| {
+                    Err(io::ErrorKind::BrokenPipe.into())
+                })
+            });
+            drop(mock_request(&listener));
+            assert_eq!(client.join().unwrap()["effect_unknown"], true);
+        });
+        let mut other = mock_delivery("second");
+        other["signal"]["signal_id"] = json!("other");
+        let blocked = delivery(&config, &other, Some(&state));
+        assert_eq!(blocked["retryable"], true);
+        assert_eq!(blocked["effect_unknown"], false);
+
+        let mut ack = json!({"op":"on_acked","principal_id":"bob","user_config":{"chatId":"123"},"signal_ids":["signal"]});
+        let mut state = state.lock().unwrap();
+        state.on_acked(&config, &ack);
+        let snapshot = state.unsettled.as_ref().unwrap();
+        assert!(snapshot.sent_msg_ids.is_empty());
+        assert!(snapshot.outcome.as_ref().unwrap_err().effect_unknown);
+        ack["principal_id"] = json!("alice");
+        state.on_acked(&config, &ack);
+        assert!(state.unsettled.is_none());
+        assert_no_sends(&listener);
     }
 
     #[test]
@@ -3371,1790 +2988,6 @@ mod tests {
     }
 
     #[test]
-    fn delivery_resumes_at_the_identical_chunk_and_omits_empty_entities() {
-        assert_rendered_resume(None, "408 Request Timeout", true);
-    }
-
-    struct JournalDir(PathBuf);
-
-    impl JournalDir {
-        fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("cito-telegram-{}", random_hex(16)));
-            std::fs::create_dir(&dir).unwrap();
-            Self(dir)
-        }
-
-        fn journal(&self) -> PathBuf {
-            self.0.join("telegram-rendered-v80.json")
-        }
-    }
-
-    impl Drop for JournalDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    pub(super) fn assert_no_sends(listener: &TcpListener) {
-        listener.set_nonblocking(true).unwrap();
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        listener.set_nonblocking(false).unwrap();
-    }
-
-    fn submit_acks(journal: &Path, config: &Value, acks: impl IntoIterator<Item = Value>) {
-        let (tx, rx) = mpsc::channel();
-        let mut runtime = Runtime {
-            outbound: Outbound::with_emit(
-                OutboundState::with_render_journal(Some(journal.to_owned())),
-                move |frame| tx.send(frame.clone()).map_err(io::Error::other),
-            ),
-            config: config.clone(),
-            inbound_mode: "outbound_only".into(),
-            cursor: 0,
-            last_update_ms: 0,
-            pending: VecDeque::new(),
-            reply_chats: HashMap::new(),
-            pair_chats: HashMap::new(),
-        };
-        for ack in acks {
-            assert!(runtime.request(ack));
-        }
-        // A terminal frame from the same worker is an ordering barrier, without HTTP.
-        assert!(runtime.request(json!({"op":"deliver","delivery_id":"after-ack"})));
-        let barrier = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(barrier["delivery_id"], "after-ack");
-        assert_eq!(barrier["error"], "Chat ID is required");
-    }
-
-    #[test]
-    fn ack_burst_coalesces_up_to_the_queue_bound_without_crossing_deliveries() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = OutboundState::with_render_journal(Some(journal.clone()));
-        let row = |bot: &str, chat: &str, signal: &str, sent: &[&str], completed| {
-            json!([
-                render_fingerprint(bot, chat, signal, "sender", "body"),
-                bot,
-                chat,
-                signal,
-                sent,
-                completed,
-                now_ms()
-            ])
-        };
-        let rows = [
-            row("testing", "123", "active", &[], false),
-            row("testing", "456", "completed", &["1", "2"], true),
-            row("testing", "123", "unrelated", &["2"], false),
-            row("other", "123", "active", &[], false),
-        ];
-        let evicted = json!([(STANDARD_NO_PAD.encode([7; 32]), now_ms())]);
-        std::fs::write(
-            &journal,
-            json!({"evicted_fps": evicted,"overflow": true,"entries": rows}).to_string(),
-        )
-        .unwrap();
-        let state = Mutex::new(state);
-        let config = json!({"botToken":"testing:secret"});
-        let active =
-            json!({"op":"on_acked","user_config":{"chatId":"123"},"signal_ids":["active"]});
-        let completed =
-            json!({"op":"on_acked","user_config":{"chatId":"456"},"external_msg_ids":[2]});
-        let (tx, rx) = mpsc::channel();
-        for _ in 1..OUTBOUND_QUEUE_CAPACITY - 1 {
-            tx.send((config.clone(), active.clone())).unwrap();
-        }
-        for _ in 0..3 {
-            tx.send((config.clone(), completed.clone())).unwrap();
-        }
-        let mut barrier = mock_delivery("barrier");
-        barrier["op"] = json!("deliver");
-        tx.send((config.clone(), barrier.clone())).unwrap();
-        tx.send((config.clone(), active.clone())).unwrap();
-
-        let mut next = None;
-        let batch = ack_batch((config, active.clone()), &rx, &mut next);
-        assert_eq!(batch.len(), OUTBOUND_QUEUE_CAPACITY);
-        assert!(next.is_none());
-        retire_acked(&batch, &state).unwrap();
-        let signals = || {
-            read_render_journal(&journal)
-                .unwrap()
-                .entries
-                .into_iter()
-                .map(|row| row.signal_id)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(signals(), ["unrelated", "active"]);
-
-        let batch = ack_batch(rx.recv().unwrap(), &rx, &mut next);
-        assert_eq!(batch.len(), 2);
-        assert_eq!(next.unwrap().1, barrier);
-        assert_eq!(rx.try_recv().unwrap().1, active);
-        retire_acked(&batch, &state).unwrap();
-        assert_eq!(signals(), ["unrelated", "active"]);
-        let wire: Value = serde_json::from_slice(&std::fs::read(journal).unwrap()).unwrap();
-        assert_eq!(wire["evicted_fps"], evicted);
-        assert_eq!(wire["overflow"], true);
-    }
-
-    fn assert_completed(journal: &Path, ids: &[&str]) {
-        let entries = read_render_journal(journal).unwrap().entries;
-        assert_eq!(entries.len(), 1);
-        assert!(entries[0].completed);
-        assert_eq!(entries[0].sent_ids, ids);
-        assert_eq!(entries[0].sending_chunk, None);
-    }
-
-    fn assert_full_replay(
-        journal: &Path,
-        config: &Value,
-        listener: &TcpListener,
-        mut request: Value,
-    ) {
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.to_owned(),
-        ))));
-        for prefix in [json!([]), json!(["1"]), json!(["1", "2"])] {
-            request["already_sent_ids"] = prefix;
-            // Even an expired reservation cannot require another Telegram send.
-            request["claim_until_ms"] = json!(now_ms() - 1);
-            let result = delivery(config, &request, Some(&state));
-            assert_eq!(result["ok"], true, "{result}");
-            assert_eq!(result["external_msg_id"], "2");
-            assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-            assert_no_sends(listener);
-        }
-        assert_completed(journal, &["1", "2"]);
-    }
-
-    fn assert_evicted_replay(
-        state: &Arc<Mutex<OutboundState>>,
-        config: &Value,
-        listener: &TcpListener,
-        mut request: Value,
-    ) {
-        request["claim_until_ms"] = json!(now_ms() + 1_000);
-        let result = delivery(config, &request, Some(state));
-        assert_no_sends(listener);
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["retryable"], false);
-        assert_eq!(result["effect_unknown"], true);
-        assert_eq!(
-            result["error"],
-            "Telegram multipart checkpoint was evicted from completed history"
-        );
-        assert_eq!(result["external_msg_ids"], request["already_sent_ids"]);
-    }
-
-    #[test]
-    fn request_timeout_clears_sending_chunk_and_retries_after_reopen() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        assert_rendered_resume(Some(journal.clone()), "408 Request Timeout", true);
-        assert_completed(&journal, &["71", "72", "73"]);
-    }
-
-    #[test]
-    fn forbidden_clears_sending_chunk_and_can_resume_after_reopen() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        assert_rendered_resume(Some(journal.clone()), "403 Forbidden", false);
-        assert_completed(&journal, &["71", "72", "73"]);
-    }
-
-    #[test]
-    fn legacy_first_id_journal_catches_up_to_hub_and_retires_on_ack() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let body = "x".repeat(4_200);
-        let mut request = mock_delivery(&body);
-        request["signal"]["signal_id"] = json!("legacy");
-        let fingerprint = render_fingerprint("testing", "123", "legacy", "sender", &body);
-        std::fs::write(
-            &journal,
-            serde_json::to_vec(&[(fingerprint, Some("1"), now_ms())]).unwrap(),
-        )
-        .unwrap();
-        request["already_sent_ids"] = json!(["1", "2"]);
-        assert_eq!(delivery(&config, &request, Some(&state))["ok"], true);
-        assert_full_replay(&journal, &config, &listener, request);
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","user_config":{"chatId":"123"},"signal_ids":["legacy"]})],
-        );
-        assert_eq!(std::fs::read(&journal).unwrap(), b"[]");
-    }
-
-    #[test]
-    fn completed_fifo_eviction_refuses_replay_but_preserves_active_and_legacy_resumes() {
-        const SINGLE: u64 = 301;
-        const MULTI: u64 = 601;
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let open = || {
-            Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-                journal.clone(),
-            ))))
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let tail = "b".repeat(2200);
-        let body = format!("**{}**\n{tail}", "a".repeat(2100));
-        let mut request = mock_delivery(&body);
-        request["signal"]["signal_id"] = json!("pending");
-        let published = now_ms() - 1022;
-        request["signal"]["created_at_ms"] = json!(published);
-        let mut evicted = request.clone();
-        evicted["signal"]["signal_id"] = json!("multi-0");
-        let legacy_body = format!("{}\n{}", "a".repeat(2100), "b".repeat(4500));
-        let mut legacy = mock_delivery(&legacy_body);
-        legacy["signal"]["created_at_ms"] = json!(published + 1022);
-        legacy["signal"]["signal_id"] = json!("pre-v80");
-        // The baseline sent chunk zero without a render journal row.
-        legacy["already_sent_ids"] = json!(["101"]);
-        let legacy_fp = render_fingerprint("testing", "123", "pre-v80", "sender", &legacy_body);
-        let state = open();
-        let reply = |stream, message_id| {
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":message_id}}),
-            )
-        };
-        for (delivery_request, first_id) in [(&request, 1_u64), (&evicted, 3)] {
-            std::thread::scope(|scope| {
-                let client = scope.spawn(|| delivery(&config, delivery_request, Some(&state)));
-                let (stream, sent) = mock_request(&listener);
-                assert!(sent["text"].as_str().unwrap().ends_with('\n'));
-                let entries = read_render_journal(&journal).unwrap().entries;
-                let entry = entries.last().unwrap();
-                assert_eq!(delivery_request["signal"]["signal_id"], entry.signal_id);
-                assert!(entry.sent_ids.is_empty());
-                assert!(!entry.completed);
-                assert_eq!(entry.sending_chunk, Some(0));
-                reply(stream, first_id);
-                let (stream, sent) = mock_request(&listener);
-                assert_eq!(sent["text"], tail);
-                mock_reply(stream, "408 Request Timeout", json!({"ok":false}));
-                let result = client.join().unwrap();
-                assert_eq!(result["retryable"], true);
-                assert_eq!(result["external_msg_ids"], json!([first_id.to_string()]));
-            });
-        }
-        drop(state);
-        let state = open();
-        let pending_bytes = std::fs::read(&journal).unwrap();
-        let admitted = read_render_journal(&journal).unwrap();
-        assert!(pending_bytes.starts_with(b"["));
-        assert!(admitted.evicted.is_empty());
-        assert!(!admitted.overflow);
-        assert_eq!(admitted.entries.len(), 2);
-        assert_eq!(admitted.entries[0].sent_ids, ["1"]);
-        assert_eq!(admitted.entries[1].sent_ids, ["3"]);
-        assert!(admitted.entries.iter().all(|e| e.sending_chunk.is_none()));
-        evicted["already_sent_ids"] = json!(["3"]);
-        std::thread::scope(|scope| {
-            let server = scope.spawn(|| {
-                for n in (10_000..10_000 + SINGLE).chain(4..3 + MULTI * 2) {
-                    let (stream, _) = mock_request(&listener);
-                    reply(stream, n);
-                }
-            });
-            for n in 0..SINGLE {
-                let mut single = mock_delivery("Complete");
-                single["signal"]["signal_id"] = json!(format!("single-{n}"));
-                let result = delivery(&config, &single, Some(&state));
-                assert_eq!(result["ok"], true, "{result}");
-            }
-            assert_eq!(std::fs::read(&journal).unwrap(), pending_bytes);
-            for n in 0..MULTI {
-                // Same rendered content and destination, different signal identity.
-                let mut multi = if n == 0 {
-                    evicted.clone()
-                } else {
-                    mock_delivery(&body)
-                };
-                multi["signal"]["signal_id"] = json!(format!("multi-{n}"));
-                multi["claim_until_ms"] = json!(now_ms() + 5_000);
-                let result = delivery(&config, &multi, Some(&state));
-                assert_eq!(result["ok"], true, "{result}");
-                assert_eq!(
-                    result["external_msg_ids"],
-                    json!([(2 * n + 3).to_string(), (2 * n + 4).to_string()])
-                );
-            }
-            server.join().unwrap();
-        });
-        let history = read_render_journal(&journal).unwrap();
-        assert!(!history.overflow);
-        let expected_evictions: Vec<_> = (0..MULTI as usize - MULTIPART_MAX_COMPLETED)
-            .map(|n| render_fingerprint("testing", "123", &format!("multi-{n}"), "sender", &body))
-            .collect();
-        assert_eq!(
-            history
-                .evicted
-                .iter()
-                .map(|(fp, _)| *fp)
-                .collect::<Vec<_>>(),
-            expected_evictions
-        );
-        assert!(history.evicted.iter().all(|(fp, _)| *fp != legacy_fp));
-        let (completed, active): (Vec<_>, Vec<_>) =
-            history.entries.into_iter().partition(|e| e.completed);
-        assert_eq!(active.len(), 1);
-        assert_eq!(active[0].signal_id, "pending");
-        assert_eq!(active[0].sent_ids, ["1"]);
-        assert_eq!(completed.len(), MULTIPART_MAX_COMPLETED);
-        assert_eq!(
-            completed[0].signal_id,
-            format!("multi-{}", MULTI as usize - MULTIPART_MAX_COMPLETED)
-        );
-        assert_eq!(
-            completed.last().unwrap().signal_id,
-            format!("multi-{}", MULTI - 1)
-        );
-        let signals = completed
-            .into_iter()
-            .map(|e| e.signal_id)
-            .collect::<Vec<_>>();
-        // The same signal IDs in a different bot or chat must not retire anything.
-        submit_acks(
-            &journal,
-            &json!({"botToken":"other"}),
-            [json!({"op":"on_acked","signal_ids":signals})],
-        );
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","user_config":{"chatId":"other"},"signal_ids":signals})],
-        );
-        assert_eq!(
-            read_render_journal(&journal).unwrap().entries.len(),
-            MULTIPART_MAX_COMPLETED + 1
-        );
-        drop(state);
-        let state = open();
-        for created_at_ms in [json!(published - 1), json!(published), Value::Null] {
-            evicted["signal"]["created_at_ms"] = created_at_ms;
-            assert_evicted_replay(&state, &config, &listener, evicted.clone());
-        }
-        legacy["claim_until_ms"] = json!(now_ms() + 5_000);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &legacy, Some(&state)));
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent, json!({"chat_id":"123","text":"b".repeat(2520)}));
-            reply(stream, 102);
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true);
-            assert_eq!(result["external_msg_ids"], json!(["101", "102"]));
-        });
-        request["claim_until_ms"] = json!(now_ms() + 5_000);
-        request["already_sent_ids"] = json!(["1"]);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent, json!({"chat_id":"123","text":tail}));
-            reply(stream, 2);
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true);
-            assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-        });
-        // Completing the surviving active entry trims the oldest completed row again.
-        let history = read_render_journal(&journal).unwrap();
-        assert_eq!(history.entries.len(), MULTIPART_MAX_COMPLETED);
-        assert_eq!(history.entries[0].signal_id, signals[1]);
-        assert_eq!(history.entries.last().unwrap().signal_id, "pending");
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","user_config":{"chatId":"123"},"signal_ids":signals})],
-        );
-        assert_full_replay(&journal, &config, &listener, request);
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","signal_ids":["pending"]})],
-        );
-        let history = read_render_journal(&journal).unwrap();
-        assert!(history.entries.is_empty());
-        assert!(!history.overflow);
-        assert_eq!(history.evicted.len(), expected_evictions.len() + 1);
-        assert_eq!(
-            history.evicted.last().unwrap().0,
-            render_fingerprint("testing", "123", &signals[0], "sender", &body)
-        );
-        assert_no_sends(&listener);
-    }
-
-    fn admit_fresh_multipart(
-        state: &Arc<Mutex<OutboundState>>,
-        config: &Value,
-        listener: &TcpListener,
-    ) {
-        let mut request = mock_delivery(&"x".repeat(4_200));
-        request["signal"]["signal_id"] = json!("fresh");
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(config, &request, Some(state)));
-            for message_id in [10, 11] {
-                let (stream, _) = mock_request(listener);
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":message_id}}),
-                );
-            }
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true, "{result}");
-            assert_eq!(result["external_msg_ids"], json!(["10", "11"]));
-        });
-        assert_no_sends(listener);
-    }
-
-    #[test]
-    fn aged_completed_marker_fences_replay_without_blocking_aged_baseline_partials() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let aged = now_ms() - MULTIPART_TTL_MS - 10_000;
-        let body = format!("**{}**", "a".repeat(4081));
-        let fp = |signal| render_fingerprint("testing", "123", signal, "sender", &body);
-        let markers = [(fp("evicted"), aged), (fp("completed"), aged)];
-        std::fs::write(
-            &journal,
-            serde_json::to_vec(&json!({
-                "evicted_fps": [(STANDARD_NO_PAD.encode(markers[0].0), aged)],
-                "overflow": false,
-                "entries": [(markers[1].0, "testing", "123", "completed", ["1", "2"], true, aged)],
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let mut replay = mock_delivery(&body);
-        replay["signal"]["created_at_ms"] = json!(aged);
-        replay["signal"]["signal_id"] = json!("evicted");
-        replay["already_sent_ids"] = json!(["1"]);
-        assert_evicted_replay(&state, &config, &listener, replay.clone());
-
-        admit_fresh_multipart(&state, &config, &listener);
-        let history = read_render_journal(&journal).unwrap();
-        assert!(!history.overflow);
-        assert_eq!(history.evicted, markers);
-        assert_eq!(history.entries.len(), 1);
-        assert_eq!(history.entries[0].signal_id, "fresh");
-        assert_evicted_replay(&state, &config, &listener, replay.clone());
-        replay["signal"]["signal_id"] = json!("completed");
-        assert_evicted_replay(&state, &config, &listener, replay);
-
-        // The pre-rendering plugin left no journal row for either partial.
-        for (body, suffix) in [
-            (body, "aa**".into()),
-            (
-                format!("{}\n{}", "a".repeat(2100), "b".repeat(4500)),
-                "b".repeat(2520),
-            ),
-        ] {
-            let mut legacy = mock_delivery(&body);
-            legacy["signal"]["signal_id"] = json!("pre-v80");
-            legacy["signal"]["created_at_ms"] = json!(aged);
-            legacy["already_sent_ids"] = json!(["1"]);
-            std::thread::scope(|scope| {
-                let client = scope.spawn(|| delivery(&config, &legacy, Some(&state)));
-                let (stream, sent) = mock_request(&listener);
-                assert_eq!(sent, json!({"chat_id":"123","text":suffix}));
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":2}}),
-                );
-                let result = client.join().unwrap();
-                assert_eq!(result["ok"], true, "{result}");
-                assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-            });
-            assert_no_sends(&listener);
-        }
-    }
-
-    #[test]
-    fn aged_active_multipart_resumes_formatted_until_admission_prunes_it() {
-        assert_aged_active_multipart_replay(json!(["1"]));
-    }
-
-    #[test]
-    fn aged_active_multipart_reconciles_empty_prefix_before_admission_prunes_it() {
-        assert_aged_active_multipart_replay(json!([]));
-    }
-
-    fn assert_aged_active_multipart_replay(prefix: Value) {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let aged = now_ms() - MULTIPART_TTL_MS - 10_000;
-        let tail = "b".repeat(2200);
-        let body = format!("**{}**\n**{tail}**", "a".repeat(2100));
-        let fp = render_fingerprint("testing", "123", "active", "sender", &body);
-        let aged_active =
-            serde_json::to_vec(&[(fp, "testing", "123", "active", ["1"], false, aged)]).unwrap();
-        std::fs::write(&journal, &aged_active).unwrap();
-        // A Hub configured with max_age = 0 can issue a fresh claim for this old signal.
-        let mut replay = mock_delivery(&body);
-        replay["signal"]["created_at_ms"] = json!(aged);
-        replay["signal"]["signal_id"] = json!("active");
-        replay["already_sent_ids"] = prefix;
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &replay, Some(&state)));
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(
-                sent,
-                json!({"chat_id":"123","text":tail,"entities":[
-                    {"type":"bold","offset":0,"length":2200}
-                ]})
-            );
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":2}}),
-            );
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true, "{result}");
-            assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-        });
-        assert_no_sends(&listener);
-        assert_completed(&journal, &["1", "2"]);
-
-        // Start from the same aged active checkpoint, but admit another delivery first.
-        std::fs::write(&journal, &aged_active).unwrap();
-        admit_fresh_multipart(&state, &config, &listener);
-        let retained = std::fs::read(&journal).unwrap();
-        for _ in 0..2 {
-            assert_evicted_replay(&state, &config, &listener, replay.clone());
-            assert_eq!(std::fs::read(&journal).unwrap(), retained);
-        }
-        let history = read_render_journal(&journal).unwrap();
-        assert!(!history.overflow);
-        assert_eq!(history.evicted, [(fp, aged)]);
-        assert_eq!(history.entries.len(), 1);
-        assert_eq!(history.entries[0].signal_id, "fresh");
-    }
-
-    #[test]
-    fn empty_prefix_replay_preserves_uncheckpointed_chunk_zero_fence() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let body = "x".repeat(4_200);
-        let fp = render_fingerprint("testing", "123", "chunk-zero", "sender", &body);
-        let mut replay = mock_delivery(&body);
-        replay["signal"]["signal_id"] = json!("chunk-zero");
-        replay["already_sent_ids"] = json!([]);
-        let checkpoint = |sending_chunk: Option<usize>| {
-            serde_json::to_vec(&[(
-                fp,
-                "testing",
-                "123",
-                "chunk-zero",
-                Vec::<String>::new(),
-                false,
-                now_ms() - MULTIPART_TTL_MS - 1,
-                sending_chunk,
-            )])
-            .unwrap()
-        };
-        let retained = checkpoint(Some(0));
-        std::fs::write(&journal, &retained).unwrap();
-        let result = delivery(&config, &replay, Some(&state));
-        assert_no_sends(&listener);
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["retryable"], false);
-        assert_eq!(result["effect_unknown"], true);
-        assert_eq!(result["external_msg_ids"], json!([]));
-        assert_eq!(
-            result["error"],
-            "Telegram multipart chunk outcome was not checkpointed"
-        );
-        assert_eq!(std::fs::read(&journal).unwrap(), retained);
-
-        // Pruning for an unrelated delivery cannot retire an aged, unresolved send.
-        admit_fresh_multipart(&state, &config, &listener);
-        let history = read_render_journal(&journal).unwrap();
-        assert!(history.evicted.is_empty());
-        assert!(history
-            .entries
-            .iter()
-            .any(|e| e.fingerprint == fp && e.sending_chunk == Some(0)));
-        assert_eq!(
-            delivery(&config, &replay, Some(&state))["effect_unknown"],
-            true
-        );
-        assert_no_sends(&listener);
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","user_config":{"chatId":"123"},"signal_ids":["chunk-zero"]})],
-        );
-        assert_completed(&journal, &["10", "11"]);
-
-        // An empty checkpoint with no in-flight send must reserve chunk zero before retrying.
-        std::fs::write(&journal, checkpoint(None)).unwrap();
-        replay["claim_until_ms"] = json!(now_ms() + 5_000);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &replay, Some(&state)));
-            let (stream, _) = mock_request(&listener);
-            let history = read_render_journal(&journal).unwrap();
-            assert_eq!(history.entries.len(), 1);
-            assert_eq!(history.entries[0].fingerprint, fp);
-            assert_eq!(history.entries[0].sending_chunk, Some(0));
-            mock_reply(stream, "408 Request Timeout", json!({"ok":false}));
-            let result = client.join().unwrap();
-            assert_eq!(result["retryable"], true);
-            assert_eq!(result["effect_unknown"], false);
-        });
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn imported_completed_multipart_replay_is_fenced_after_eviction() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let open = || {
-            Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-                journal.clone(),
-            ))))
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let body = "x".repeat(4_200);
-        let updated = now_ms();
-        let imported_fp = render_fingerprint("testing", "123", "imported", "sender", &body);
-        // Round 6 used seven-field rows in a bare array. Seed additional active
-        // checkpoints with accepted IDs so they can complete without HTTP.
-        let rows: Vec<_> = std::iter::once(("imported".to_owned(), true))
-            .chain((0..=MULTIPART_MAX_COMPLETED).map(|n| (format!("multi-{n}"), false)))
-            .map(|(signal, completed)| {
-                let fp = render_fingerprint("testing", "123", &signal, "sender", &body);
-                (fp, "testing", "123", signal, ["1", "2"], completed, updated)
-            })
-            .collect();
-        std::fs::write(&journal, serde_json::to_vec(&rows).unwrap()).unwrap();
-        let state = open();
-        let mut request = mock_delivery(&body);
-        request["already_sent_ids"] = json!(["1"]);
-        for row in &rows[1..] {
-            request["signal"]["signal_id"] = json!(row.3);
-            request["claim_until_ms"] = json!(now_ms() - 1);
-            let result = delivery(&config, &request, Some(&state));
-            assert_eq!(result["ok"], true, "{result}");
-            assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-        }
-        assert_no_sends(&listener);
-        drop(state);
-        let history = read_render_journal(&journal).unwrap();
-        assert!(!history.overflow);
-        assert_eq!(history.evicted.len(), 2);
-        assert_eq!(history.evicted[0], (imported_fp, updated));
-        assert_eq!(history.evicted[1].0, rows[1].0);
-        assert!(history.entries.iter().all(|e| e.fingerprint != imported_fp));
-        request["signal"]["signal_id"] = json!("imported");
-        request["signal"]["created_at_ms"] = json!(updated - 1022);
-        assert_evicted_replay(&open(), &config, &listener, request);
-    }
-
-    #[test]
-    fn multipart_eviction_overflow_fences_missing_fingerprints_after_restart() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let open = || {
-            Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-                journal.clone(),
-            ))))
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let updated = now_ms();
-        let body = "x".repeat(4_200);
-        let fp = |signal: &str| render_fingerprint("testing", "123", signal, "sender", &body);
-        // Put the oldest timestamp away from the front to distinguish timestamp
-        // eviction from discarding the earliest inserted pair.
-        let markers: Vec<_> = (0..MULTIPART_MAX_EVICTED)
-            .map(|n| {
-                (
-                    STANDARD_NO_PAD.encode(fp(&format!("evicted-{n}"))),
-                    if n == 1 {
-                        updated - MULTIPART_TTL_MS - 10_000
-                    } else {
-                        updated
-                    },
-                )
-            })
-            .collect();
-        let rows: Vec<_> = (0..MULTIPART_MAX_ACTIVE + MULTIPART_MAX_COMPLETED)
-            .map(|n| {
-                let signal = format!("sig-{n:032x}");
-                let completed = n >= MULTIPART_MAX_ACTIVE;
-                (
-                    fp(&signal),
-                    "testing",
-                    "123",
-                    signal,
-                    ["1234567890", "1234567891"],
-                    completed,
-                    updated,
-                    None::<usize>,
-                )
-            })
-            .collect();
-        let full = serde_json::to_vec(
-            &json!({"evicted_fps": markers, "overflow": false, "entries": rows}),
-        )
-        .unwrap();
-        assert!(full.len() < MULTIPART_MAX_BYTES);
-        std::fs::write(&journal, &full).unwrap();
-
-        let state = open();
-        let mut request = mock_delivery(&body);
-        request["signal"]["signal_id"] = json!(rows[0].3);
-        request["already_sent_ids"] = json!(["1234567890"]);
-        request["claim_until_ms"] = json!(now_ms() - 1);
-        let result = delivery(&config, &request, Some(&state));
-        assert_eq!(result["ok"], true, "{result}");
-        assert_eq!(
-            result["external_msg_ids"],
-            json!(["1234567890", "1234567891"])
-        );
-        assert_no_sends(&listener);
-        drop(state);
-
-        assert!(std::fs::metadata(&journal).unwrap().len() < MULTIPART_MAX_BYTES as u64);
-        let history = read_render_journal(&journal).unwrap();
-        assert!(history.overflow);
-        assert_eq!(history.evicted.len(), MULTIPART_MAX_EVICTED);
-        assert_eq!(history.evicted[0], (fp("evicted-0"), updated));
-        assert_eq!(
-            history.evicted.last().copied(),
-            Some((rows[MULTIPART_MAX_ACTIVE].0, updated))
-        );
-        let forgotten = fp("evicted-1");
-        assert!(history.evicted.iter().all(|(fp, _)| *fp != forgotten));
-        let state = open();
-        for signal in ["evicted-1", "untracked"] {
-            request["signal"]["signal_id"] = json!(signal);
-            assert_evicted_replay(&state, &config, &listener, request.clone());
-        }
-        request["already_sent_ids"] = json!([]);
-        request["attempt_spent"] = json!(true);
-        for signal in ["evicted-0", "evicted-1", "untracked"] {
-            request["signal"]["signal_id"] = json!(signal);
-            assert_evicted_replay(&state, &config, &listener, request.clone());
-        }
-        for signal in [&rows[0].3, &rows[1].3] {
-            request["signal"]["signal_id"] = json!(signal);
-            let result = delivery(&config, &request, Some(&state));
-            assert_eq!(result["ok"], true, "{result}");
-            assert_eq!(
-                result["external_msg_ids"],
-                json!(["1234567890", "1234567891"])
-            );
-            assert_no_sends(&listener);
-        }
-    }
-
-    #[test]
-    fn attempt_spent_empty_prefix_checks_eviction_and_preserves_rolling_fallback() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let body = "x".repeat(4_200);
-        let fp = render_fingerprint("testing", "123", "evicted", "sender", &body);
-        let mut wire = json!({
-            "evicted_fps": [(STANDARD_NO_PAD.encode(fp), now_ms())],
-            "overflow": false,
-            "entries": [],
-        });
-        std::fs::write(&journal, wire.to_string()).unwrap();
-        let mut request = mock_delivery(&body);
-        request["signal"]["signal_id"] = json!("evicted");
-        request["already_sent_ids"] = json!([]);
-        request["attempt_spent"] = json!(true);
-        assert_evicted_replay(&state, &config, &listener, request);
-
-        wire["overflow"] = json!(true);
-        std::fs::write(&journal, wire.to_string()).unwrap();
-        let mut short = mock_delivery("short");
-        short["already_sent_ids"] = json!([]);
-        short["attempt_spent"] = json!(true);
-        assert_evicted_replay(&state, &config, &listener, short.clone());
-
-        // Cooldown must not mask an unknown effect before the worker reconciles the retry.
-        let mut outbound_state = OutboundState::with_render_journal(Some(journal.clone()));
-        outbound_state.record_cooldown("testing", "123", 30);
-        let (tx, rx) = mpsc::channel();
-        let outbound = Outbound::with_emit(outbound_state, move |frame| {
-            tx.send(frame.clone()).map_err(io::Error::other)
-        });
-        short["op"] = json!("deliver");
-        outbound.submit(&config, short);
-        let result = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(result["effect_unknown"], true);
-        assert_no_sends(&listener);
-
-        for attempt_spent in [None, Some(false)] {
-            let mut fresh = mock_delivery(&body);
-            fresh["signal"]["signal_id"] = json!(format!("fresh-{attempt_spent:?}"));
-            if let Some(spent) = attempt_spent {
-                fresh["attempt_spent"] = json!(spent);
-            }
-            std::thread::scope(|scope| {
-                let client = scope.spawn(|| delivery(&config, &fresh, Some(&state)));
-                for message_id in [1, 2] {
-                    let (stream, _) = mock_request(&listener);
-                    mock_reply(
-                        stream,
-                        "200 OK",
-                        json!({"ok":true,"result":{"message_id":message_id}}),
-                    );
-                }
-                assert_eq!(
-                    client.join().unwrap()["external_msg_ids"],
-                    json!(["1", "2"])
-                );
-            });
-            assert_no_sends(&listener);
-        }
-        let history = read_render_journal(&journal).unwrap();
-        assert_eq!(history.evicted[0].0, fp);
-        assert!(history.overflow);
-    }
-
-    #[test]
-    fn round_seven_eviction_flag_preserves_conservative_resume_on_rewrite() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let body = "x".repeat(4_200);
-        let fingerprint = render_fingerprint("testing", "123", "acked", "sender", &body);
-        let mut resume = mock_delivery("short");
-        resume["already_sent_ids"] = json!(["1"]);
-        resume["signal"]["created_at_ms"] = json!(1);
-        for had_evictions in [false, true] {
-            std::fs::write(&journal, serde_json::to_vec(&json!({
-                "first_v80_ms": 2,
-                "evicted": had_evictions,
-                "entries": [(fingerprint, "testing", "123", "acked", ["1", "2"], true, now_ms())],
-            })).unwrap()).unwrap();
-            for after_rewrite in [false, true] {
-                let history = read_render_journal(&journal).unwrap();
-                assert!(history.evicted.is_empty());
-                assert_eq!(history.overflow, had_evictions);
-                assert_eq!(history.entries.is_empty(), after_rewrite);
-                if had_evictions {
-                    assert_evicted_replay(&state, &config, &listener, resume.clone());
-                } else {
-                    assert_eq!(delivery(&config, &resume, Some(&state))["ok"], true);
-                }
-                if !after_rewrite {
-                    submit_acks(
-                        &journal,
-                        &config,
-                        [json!({"op":"on_acked","signal_ids":["acked"]})],
-                    );
-                }
-            }
-            let bytes = std::fs::read(&journal).unwrap();
-            if had_evictions {
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&bytes).unwrap(),
-                    json!({"evicted_fps": [], "overflow": true, "entries": []})
-                );
-                admit_fresh_multipart(&state, &config, &listener);
-                assert!(read_render_journal(&journal).unwrap().overflow);
-            } else {
-                assert_eq!(bytes, b"[]");
-            }
-        }
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn multipart_store_errors_abort_before_http_and_spare_single_chunks() {
-        let dir = JournalDir::new();
-        let corrupt = dir.0.join("corrupt.json");
-        std::fs::write(&corrupt, b"[").unwrap();
-        let locked = dir.0.join("blocked.json");
-        std::fs::create_dir(locked.with_extension("lock")).unwrap();
-        let oversized = dir.0.join("oversized.json");
-        std::fs::write(&oversized, vec![b' '; MULTIPART_MAX_BYTES + 1]).unwrap();
-        // The lock and journal basenames fit; atomic_write's temporary basename does not.
-        let unwritable = dir.0.join(format!("{}.json", "j".repeat(244)));
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let request = mock_delivery(&"x".repeat(4_200));
-        let mut resume = request.clone();
-        resume["already_sent_ids"] = json!(["1"]);
-        for (path, resume_fails) in [
-            (Some(locked), true),
-            (Some(corrupt.clone()), true),
-            (Some(oversized), true),
-            (Some(unwritable.clone()), false),
-            (None, true),
-        ] {
-            let state = Arc::new(Mutex::new(path.map_or_else(
-                || OutboundState {
-                    multipart: MultipartStore::MissingEnv,
-                    ..Default::default()
-                },
-                |path| OutboundState::with_render_journal(Some(path)),
-            )));
-            let fresh = delivery(&config, &request, Some(&state));
-            assert_eq!(fresh["ok"], false, "{fresh}");
-            assert_eq!(fresh["retryable"], true);
-            assert_eq!(fresh["effect_unknown"], false);
-            assert_eq!(fresh["external_msg_ids"], json!([]));
-            assert_no_sends(&listener);
-            // A nonexistent file is legitimate legacy state, not a resume error.
-            if resume_fails {
-                let failed = delivery(&config, &resume, Some(&state));
-                assert_eq!(failed["ok"], false, "{failed}");
-                assert_eq!(failed["retryable"], false);
-                assert_eq!(failed["effect_unknown"], false);
-                assert_eq!(failed["external_msg_ids"], json!(["1"]));
-                assert_no_sends(&listener);
-            }
-        }
-        assert!(unwritable.with_extension("lock").is_file());
-        assert!(!unwritable.exists());
-
-        // A lock error cannot be tolerated by a multipart delivery, so a
-        // successful single send with this lock path proves it was bypassed.
-        std::fs::remove_file(corrupt.with_extension("lock")).unwrap();
-        std::fs::create_dir(corrupt.with_extension("lock")).unwrap();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            corrupt.clone(),
-        ))));
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &mock_delivery("short"), Some(&state)));
-            let (stream, _) = mock_request(&listener);
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":5}}),
-            );
-            assert_eq!(client.join().unwrap()["ok"], true);
-        });
-        assert_eq!(std::fs::read(corrupt).unwrap(), b"[");
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn multipart_lock_contention_bounds_outbound_wait_and_spares_queued_single_chunk() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        // A separate open file description holds a real exclusive advisory lock.
-        let lock = FileLock::acquire(&journal.with_extension("lock")).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let (tx, rx) = mpsc::channel();
-        let outbound = Outbound::with_emit(OutboundState::with_render_journal(Some(journal)), {
-            move |frame| tx.send(frame.clone()).map_err(io::Error::other)
-        });
-        let limit = Duration::from_millis(400);
-        let mut request = mock_delivery(&"x".repeat(4_200));
-        request["op"] = json!("deliver");
-        request["delivery_id"] = json!("fresh");
-        request["claim_until_ms"] = json!(now_ms() + 60_000);
-        outbound.submit(&config, request.clone());
-        let fresh = rx.recv_timeout(limit).expect("fresh delivery lock timeout");
-        assert_eq!(fresh["delivery_id"], "fresh");
-        assert_eq!(fresh["ok"], false);
-        assert_eq!(fresh["retryable"], true);
-        assert_eq!(fresh["effect_unknown"], false);
-        assert_eq!(fresh["external_msg_ids"], json!([]));
-        assert_eq!(fresh["error"], "Telegram multipart lock is busy");
-        assert_no_sends(&listener);
-
-        request["already_sent_ids"] = json!(["1"]);
-        request["delivery_id"] = json!("resume");
-        request["claim_until_ms"] = json!(now_ms() + 700);
-        outbound.submit(&config, request);
-        let mut single = mock_delivery("short");
-        single["op"] = json!("deliver");
-        single["delivery_id"] = json!("single");
-        outbound.submit(&config, single);
-        let resumed = rx
-            .recv_timeout(limit)
-            .expect("resume delivery lock timeout");
-        assert_eq!(resumed["delivery_id"], "resume");
-        assert_eq!(resumed["ok"], false);
-        assert_eq!(resumed["retryable"], false);
-        assert_eq!(resumed["effect_unknown"], false);
-        assert_eq!(resumed["external_msg_ids"], json!(["1"]));
-        assert_eq!(resumed["error"], "Telegram multipart lock is busy");
-
-        let started = Instant::now();
-        let (stream, sent) = mock_request(&listener);
-        assert!(sent["text"].as_str().unwrap().ends_with("short"));
-        mock_reply(
-            stream,
-            "200 OK",
-            json!({"ok":true,"result":{"message_id":5}}),
-        );
-        let sent = rx
-            .recv_timeout(limit.saturating_sub(started.elapsed()))
-            .unwrap();
-        assert_eq!(sent["delivery_id"], "single");
-        assert_eq!(sent["ok"], true);
-        assert_eq!(sent["external_msg_ids"], json!(["5"]));
-        assert_eq!(sent.get("progress"), None);
-        drop(lock);
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn multipart_admission_rejects_at_capacity_without_evicting_active_entries() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let active_ms = now_ms();
-        let mut rows: Vec<_> = (0..MULTIPART_MAX_ACTIVE + MULTIPART_MAX_COMPLETED)
-            .map(|i| {
-                let signal_id = format!("sig-{i:032x}");
-                let fingerprint = render_fingerprint(
-                    "1234567890",
-                    "-1001234567890",
-                    &signal_id,
-                    "sender",
-                    "message",
-                );
-                let completed = i >= MULTIPART_MAX_ACTIVE;
-                (
-                    fingerprint,
-                    "1234567890",
-                    "-1001234567890",
-                    signal_id,
-                    if completed {
-                        vec!["1234567890", "1234567891"]
-                    } else {
-                        vec!["1234567890"]
-                    },
-                    completed,
-                    active_ms,
-                )
-            })
-            .collect();
-        let full = serde_json::to_vec(&rows).unwrap();
-        assert!(full.len() < MULTIPART_MAX_BYTES / 2);
-        std::fs::write(&journal, &full).unwrap();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let request = mock_delivery(&"x".repeat(4_200));
-        let rejected = delivery(&config, &request, Some(&state));
-        assert_eq!(rejected["ok"], false);
-        assert_eq!(rejected["retryable"], true);
-        assert_eq!(rejected["effect_unknown"], false);
-        assert_eq!(rejected["external_msg_ids"], json!([]));
-        assert_eq!(std::fs::read(&journal).unwrap(), full);
-        assert_no_sends(&listener);
-
-        let expired_row = &mut rows[MULTIPART_MAX_ACTIVE - 1];
-        let expired_ms = active_ms - MULTIPART_TTL_MS - 1;
-        expired_row.6 = expired_ms;
-        let expired = expired_row.0;
-        let oldest_completed = rows[MULTIPART_MAX_ACTIVE].0;
-        let unrelated = render_fingerprint("testing", "123", "unrelated", "sender", "message");
-        let expected_evicted = [
-            (unrelated, active_ms),
-            (expired, expired_ms + 1),
-            (oldest_completed, active_ms),
-        ];
-        std::fs::write(
-            &journal,
-            serde_json::to_vec(&json!({
-                "evicted_fps": [
-                    (STANDARD_NO_PAD.encode(unrelated), active_ms),
-                    (STANDARD_NO_PAD.encode(expired), expired_ms + 1),
-                ],
-                "overflow": false,
-                "entries": rows,
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            let (stream, _) = mock_request(&listener);
-            let history = read_render_journal(&journal).unwrap();
-            assert!(!history.overflow);
-            assert_eq!(history.evicted, expected_evicted);
-            let entries = history.entries;
-            assert_eq!(
-                entries.iter().filter(|e| !e.completed).count(),
-                MULTIPART_MAX_ACTIVE
-            );
-            assert_eq!(
-                entries.iter().filter(|e| e.completed).count(),
-                MULTIPART_MAX_COMPLETED - 1
-            );
-            assert!(!entries
-                .iter()
-                .any(|e| e.fingerprint == expired || e.fingerprint == oldest_completed));
-            assert_eq!(entries.iter().filter(|e| e.sent_ids.is_empty()).count(), 1);
-            mock_reply(stream, "408 Request Timeout", json!({"ok":false}));
-            let result = client.join().unwrap();
-            assert_eq!(result["retryable"], true);
-            assert_eq!(result["external_msg_ids"], json!([]));
-        });
-        rows.retain(|row| row.0 != expired && row.0 != oldest_completed);
-        let mut expected = json!(rows);
-        for row in expected.as_array_mut().unwrap() {
-            row.as_array_mut().unwrap().push(Value::Null);
-        }
-        assert_eq!(
-            serde_json::from_slice::<Value>(&std::fs::read(&journal).unwrap()).unwrap(),
-            json!({"evicted_fps": expected_evicted.map(|(fp, ts)| (STANDARD_NO_PAD.encode(fp), ts)), "overflow": false, "entries": expected})
-        );
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn partial_multipart_failures_and_checkpoint_errors_report_accepted_ids() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let tail = "b".repeat(2200);
-        let request = mock_delivery(&format!("**{}**\n{tail}", "a".repeat(2100)));
-        for drop_terminal in [false, true] {
-            std::thread::scope(|scope| {
-                let client = scope.spawn(|| {
-                    let mut terminal = None;
-                    let result = delivery_with_emit(&config, &request, Some(&state), |frame| {
-                        if frame.get("ok").is_some() {
-                            let entries = read_render_journal(&journal).unwrap().entries;
-                            assert_eq!(entries.len(), 1);
-                            assert_eq!(entries[0].sent_ids, ["1"]);
-                            assert!(!entries[0].completed);
-                            assert_eq!(entries[0].sending_chunk, Some(1));
-                            assert!(terminal.replace(frame.clone()).is_none());
-                            if drop_terminal {
-                                return Err(io::ErrorKind::BrokenPipe.into());
-                            }
-                        }
-                        Ok(())
-                    });
-                    assert_eq!(terminal.as_ref(), Some(&result));
-                    result
-                });
-                let (stream, _) = mock_request(&listener);
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":1}}),
-                );
-                let (stream, sent) = mock_request(&listener);
-                assert_eq!(sent, json!({"chat_id":"123","text":tail}));
-                mock_reply(stream, "500 Internal Server Error", json!({"ok":false}));
-                let result = client.join().unwrap();
-                assert_eq!(result["ok"], false);
-                assert_eq!(result["retryable"], false);
-                assert_eq!(result["effect_unknown"], true);
-                assert_eq!(result["external_msg_ids"], json!(["1"]));
-            });
-            let retained = std::fs::read(&journal).unwrap();
-            let entries = read_render_journal(&journal).unwrap().entries;
-            assert_eq!(entries.len(), 1);
-            assert!(!entries[0].completed);
-            assert_eq!(entries[0].sent_ids, ["1"]);
-            assert_eq!(entries[0].sending_chunk, Some(1));
-            let reopened = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-                journal.clone(),
-            ))));
-            let result = delivery(&config, &request, Some(&reopened));
-            assert_eq!(result["effect_unknown"], true);
-            assert_eq!(result["external_msg_ids"], json!(["1"]));
-            assert_eq!(std::fs::read(&journal).unwrap(), retained);
-            assert_no_sends(&listener);
-            submit_acks(
-                &journal,
-                &config,
-                [json!({"op":"on_acked","external_msg_ids":[1]})],
-            );
-            assert_eq!(std::fs::read(&journal).unwrap(), b"[]");
-            assert_no_sends(&listener);
-        }
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| {
-                let mut progress_seen = false;
-                let result = delivery_with_emit(&config, &request, Some(&state), |frame| {
-                    if frame["progress"] == true {
-                        assert_eq!(frame["external_msg_ids"], json!(["2"]));
-                        assert!(!journal.exists());
-                        progress_seen = true;
-                    }
-                    Ok(())
-                });
-                assert!(progress_seen);
-                result
-            });
-            let (stream, _) = mock_request(&listener);
-            std::fs::remove_file(&journal).unwrap();
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":2}}),
-            );
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], false);
-            assert_eq!(result["retryable"], false);
-            assert_eq!(result["effect_unknown"], false);
-            assert_eq!(result["external_msg_ids"], json!(["2"]));
-            assert!(result["error"]
-                .as_str()
-                .unwrap()
-                .contains("before checkpoint"));
-        });
-        assert_no_sends(&listener);
-
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            let (stream, _) = mock_request(&listener);
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":3}}),
-            );
-            let (stream, _) = mock_request(&listener);
-            std::fs::write(&journal, b"[").unwrap();
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":4}}),
-            );
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], false);
-            assert_eq!(result["retryable"], false);
-            assert_eq!(result["effect_unknown"], true);
-            assert_eq!(result["external_msg_ids"], json!(["3", "4"]));
-            assert!(result["error"]
-                .as_str()
-                .unwrap()
-                .starts_with("Telegram multipart completion checkpoint failed:"));
-        });
-        assert_eq!(std::fs::read(&journal).unwrap(), b"[");
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn final_http_checkpoint_lock_failure_reports_unknown_and_blocks_replay() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let open = || {
-            Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-                journal.clone(),
-            ))))
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let mut request = mock_delivery(&"x".repeat(4_200));
-        let state = open();
-        let (frames_tx, frames_rx) = mpsc::channel();
-        let (unlocked_tx, unlocked_rx) = mpsc::channel();
-        std::thread::scope(|scope| {
-            let unlocked_rx = unlocked_rx;
-            let frames_tx = frames_tx;
-            let state = &state;
-            let config = &config;
-            let request = &request;
-            let client = scope.spawn(move || {
-                delivery_with_emit(config, request, Some(state), |frame| {
-                    frames_tx.send(frame.clone()).unwrap();
-                    if frame.get("ok").is_some() {
-                        // Let retirement run with a free lock if it is attempted.
-                        unlocked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                    }
-                    Ok(())
-                })
-            });
-            let (first, _) = mock_request(&listener);
-            mock_reply(
-                first,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":1}}),
-            );
-            let progress = frames_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            assert_eq!(progress["progress"], true);
-            assert_eq!(progress["external_msg_ids"], json!(["1"]));
-            let (final_chunk, _) = mock_request(&listener);
-            let lock = FileLock::acquire(&journal.with_extension("lock")).unwrap();
-            let history = read_render_journal(&journal).unwrap();
-            assert_eq!(history.entries[0].sent_ids, ["1"]);
-            assert_eq!(history.entries[0].sending_chunk, Some(1));
-            mock_reply(
-                final_chunk,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":2}}),
-            );
-            let terminal = frames_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            drop(lock);
-            unlocked_tx.send(()).unwrap();
-            assert_eq!(client.join().unwrap(), terminal);
-            assert_eq!(terminal["ok"], false);
-            assert_eq!(terminal["retryable"], false);
-            assert_eq!(terminal["effect_unknown"], true);
-            assert_eq!(terminal["external_msg_ids"], json!(["1", "2"]));
-            assert_eq!(
-                terminal["error"],
-                "Telegram multipart completion checkpoint failed: Telegram multipart lock is busy"
-            );
-        });
-        drop(state);
-        let state = open();
-        request["already_sent_ids"] = json!(["1"]);
-        request["claim_until_ms"] = json!(now_ms() + 5_000);
-        let retained = std::fs::read(&journal).unwrap();
-        for drop_terminal in [true, false, false] {
-            let mut terminal = None;
-            let result = delivery_with_emit(&config, &request, Some(&state), |frame| {
-                assert!(terminal.replace(frame.clone()).is_none());
-                if drop_terminal {
-                    Err(io::ErrorKind::BrokenPipe.into())
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(terminal.as_ref(), Some(&result));
-            assert_eq!(result["ok"], false);
-            assert_eq!(result["retryable"], false);
-            assert_eq!(result["effect_unknown"], true);
-            assert_eq!(result["external_msg_ids"], json!(["1"]));
-            assert_eq!(
-                result["error"],
-                "Telegram multipart chunk outcome was not checkpointed"
-            );
-            assert_eq!(std::fs::read(&journal).unwrap(), retained);
-            assert_no_sends(&listener);
-        }
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","user_config":{"chatId":"123"},"external_msg_ids":["1"]})],
-        );
-        assert_eq!(std::fs::read(&journal).unwrap(), b"[]");
-    }
-
-    #[test]
-    fn pre_http_checkpoint_lock_failure_leaves_next_chunk_retryable() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let mut request = mock_delivery(&"x".repeat(4_200));
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| {
-                let mut lock = None;
-                delivery_with_emit(&config, &request, Some(&state), |frame| {
-                    if frame["progress"] == true {
-                        lock = Some(FileLock::acquire(&journal.with_extension("lock")).unwrap());
-                    }
-                    Ok(())
-                })
-            });
-            let (stream, _) = mock_request(&listener);
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":1}}),
-            );
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], false);
-            assert_eq!(result["retryable"], true);
-            assert_eq!(result["effect_unknown"], false);
-            assert_eq!(result["external_msg_ids"], json!(["1"]));
-            assert_eq!(result["error"], "Telegram multipart lock is busy");
-        });
-        assert_no_sends(&listener);
-        let history = read_render_journal(&journal).unwrap();
-        assert_eq!(history.entries[0].sent_ids, ["1"]);
-        assert_eq!(history.entries[0].sending_chunk, None);
-        request["already_sent_ids"] = json!(["1"]);
-        request["claim_until_ms"] = json!(now_ms() + 5_000);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            let (stream, _) = mock_request(&listener);
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":2}}),
-            );
-            assert_eq!(client.join().unwrap()["ok"], true);
-        });
-        assert_completed(&journal, &["1", "2"]);
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn emitted_but_uncommitted_terminal_frame_replays_without_sending() {
-        assert_terminal_replay(false);
-    }
-
-    #[test]
-    fn dropped_terminal_frame_replays_without_sending() {
-        assert_terminal_replay(true);
-    }
-
-    fn assert_terminal_replay(drop_terminal: bool) {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let request = mock_delivery(&"x".repeat(4_200));
-        let mut frames = Vec::new();
-        let (reader, mut broken_pipe) = std::os::unix::net::UnixStream::pair().unwrap();
-        drop(reader);
-        let result = std::thread::scope(|scope| {
-            let client = scope.spawn(|| {
-                delivery_with_emit(&config, &request, Some(&state), |frame| {
-                    frames.push(frame.clone());
-                    if frame["progress"] == true {
-                        let entries = read_render_journal(&journal).unwrap().entries;
-                        assert_eq!(entries.len(), 1);
-                        assert!(!entries[0].completed);
-                        assert_eq!(entries[0].sending_chunk, None);
-                        assert_eq!(entries[0].sent_ids, ["1"]);
-                        Ok(())
-                    } else {
-                        assert_completed(&journal, &["1", "2"]);
-                        if drop_terminal {
-                            let error = writeln!(broken_pipe, "{frame}").unwrap_err();
-                            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-                            Err(error)
-                        } else {
-                            try_emit(frame)
-                        }
-                    }
-                })
-            });
-            for message_id in [1, 2] {
-                let (stream, _) = mock_request(&listener);
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":message_id}}),
-                );
-            }
-            client.join().unwrap()
-        });
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0]["progress"], true);
-        assert_eq!(frames[0]["external_msg_ids"], json!(["1"]));
-        assert_eq!(frames[1], result);
-        assert_eq!(result["ok"], true);
-        assert_eq!(result.get("progress"), None);
-        assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-        drop(state);
-        assert_full_replay(&journal, &config, &listener, request);
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","external_msg_ids":["2"]})],
-        );
-        assert_eq!(std::fs::read(&journal).unwrap(), b"[]");
-    }
-
-    #[test]
-    fn failed_intermediate_frame_halts_sends_and_preserves_the_entire_prefix() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let body = format!("**{}**\n{}", "a".repeat(2999), "😀".repeat(2100));
-        let mut request = mock_delivery(&body);
-        let (text, entities) = render_message("sender", &body);
-        let parts: Vec<_> = message_chunks(&text, &entities).collect();
-        assert_eq!(parts.len(), 3);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| {
-                delivery_with_emit(&config, &request, Some(&state), |frame| {
-                    if frame["progress"] == true {
-                        let entries = read_render_journal(&journal).unwrap().entries;
-                        assert_eq!(entries.len(), 1);
-                        assert!(!entries[0].completed);
-                        assert_eq!(entries[0].sending_chunk, None);
-                        assert_eq!(json!(entries[0].sent_ids), frame["external_msg_ids"]);
-                        if entries[0].sent_ids.len() == 2 {
-                            return Err(io::ErrorKind::BrokenPipe.into());
-                        }
-                    }
-                    Ok(())
-                })
-            });
-            for (i, part) in parts[..2].iter().enumerate() {
-                let (stream, sent) = mock_request(&listener);
-                assert_eq!(sent["text"], part.0);
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":i+1}}),
-                );
-            }
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], false);
-            assert_eq!(result["retryable"], false);
-            assert_eq!(result["effect_unknown"], false);
-            assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-        });
-        assert_no_sends(&listener);
-        drop(state);
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        request["already_sent_ids"] = json!(["1"]);
-        request["claim_until_ms"] = json!(now_ms() + 5_000);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent["text"], parts[2].0);
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":3}}),
-            );
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true);
-            assert_eq!(result["external_msg_ids"], json!(["1", "2", "3"]));
-        });
-        assert_completed(&journal, &["1", "2", "3"]);
-        assert_no_sends(&listener);
-    }
-
-    #[test]
-    fn single_chunk_ack_does_not_create_a_journal_or_lock() {
-        let dir = JournalDir::new();
-        let journal = dir.journal();
-        let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-            journal.clone(),
-        ))));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let request = mock_delivery("short");
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            let (stream, _) = mock_request(&listener);
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":7}}),
-            );
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true);
-            assert_eq!(result["external_msg_ids"], json!(["7"]));
-        });
-        assert_eq!(dir.0.read_dir().unwrap().count(), 0);
-        submit_acks(
-            &journal,
-            &config,
-            [json!({"op":"on_acked","user_config":{"chatId":"123"},"external_msg_ids":["7"]})],
-        );
-        assert_eq!(dir.0.read_dir().unwrap().count(), 0);
-        assert_no_sends(&listener);
-    }
-
-    fn assert_rendered_resume(journal: Option<PathBuf>, rejection: &str, retryable: bool) {
-        let mut state = Arc::new(Mutex::new(OutboundState::with_render_journal(
-            journal.clone(),
-        )));
-        let body = format!("**{}**\n{}", "a".repeat(2999), "😀".repeat(2100));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let mut request = mock_delivery(&body);
-        let (text, entities) = render_message("sender", &body);
-        let parts: Vec<_> = message_chunks(&text, &entities).collect();
-        assert_eq!(parts.len(), 3);
-        assert!(parts[0].0.ends_with('\n'));
-        let failed = std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent["text"], parts[0].0);
-            assert!(sent["entities"].is_array());
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":71}}),
-            );
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent, json!({"chat_id":"123","text":parts[1].0}));
-            mock_reply(stream, rejection, json!({"ok":false}));
-            let failed = client.join().unwrap();
-            assert_eq!(failed["ok"], false);
-            assert_eq!(failed["external_msg_ids"], json!(["71"]));
-            assert_eq!(failed["retryable"], retryable);
-            assert_eq!(failed["effect_unknown"], false);
-            failed
-        });
-        request["already_sent_ids"] = failed["external_msg_ids"].clone();
-        request["claim_until_ms"] = json!(now_ms() + 5_000);
-        if let Some(path) = journal {
-            drop(state);
-            assert_eq!(
-                read_render_journal(&path).unwrap().entries[0].sending_chunk,
-                None
-            );
-            state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(path))));
-        }
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-            for (i, part) in parts[1..].iter().enumerate() {
-                let (stream, sent) = mock_request(&listener);
-                assert_eq!(sent, json!({"chat_id":"123","text":part.0}));
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":72+i}}),
-                );
-            }
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true);
-            assert_eq!(result["external_msg_ids"], json!(["71", "72", "73"]));
-        });
-    }
-
-    #[test]
-    fn delivery_resumes_legacy_chunks_without_reformatting_the_sender_or_body() {
-        for (body, suffix) in [
-            (format!("**{}**", "a".repeat(4081)), "**".into()),
-            (
-                format!("{}\n{}", "a".repeat(2100), "b".repeat(4500)),
-                "b".repeat(2518),
-            ),
-        ] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let config = mock_config(&listener);
-            let dir = JournalDir::new();
-            let journal = dir.journal();
-            let state = Arc::new(Mutex::new(OutboundState::with_render_journal(Some(
-                journal.clone(),
-            ))));
-            let mut request = mock_delivery(&body);
-            request["signal"]["from"] = json!({"title":"work","host_name":"desk.local"});
-            request["already_sent_ids"] = json!(["101"]);
-            std::thread::scope(|scope| {
-                let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
-                let (stream, sent) = mock_request(&listener);
-                assert_eq!(sent, json!({"chat_id":"123","text":suffix}));
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":102}}),
-                );
-                let result = client.join().unwrap();
-                assert_eq!(result["ok"], true);
-                assert_eq!(result["external_msg_ids"], json!(["101", "102"]));
-            });
-            assert!(!journal.exists());
-            assert_no_sends(&listener);
-        }
-    }
-
-    #[test]
-    fn legacy_resume_and_control_skip_middle_and_trailing_blank_chunks() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let first = format!("Cito · sender\n\n{}", "a".repeat(4081));
-        let middle = "😀".repeat(2048);
-        let blank = " ".repeat(4096);
-        let last = "b".repeat(4096);
-        let text = format!("{first}{blank}{middle}{last}{blank}");
-        let mut request = mock_delivery(text.strip_prefix("Cito · sender\n\n").unwrap());
-        request["already_sent_ids"] = json!(["1"]);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, None));
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent, json!({"chat_id":"123","text":middle}));
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":2}}),
-            );
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent, json!({"chat_id":"123","text":last}));
-            mock_reply(stream, "408 Request Timeout", json!({"ok":false}));
-            let result = client.join().unwrap();
-            assert_eq!(result["retryable"], true);
-            assert_eq!(result["external_msg_ids"], json!(["1", "2"]));
-        });
-        request["already_sent_ids"] = json!(["1", "2"]);
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| delivery(&config, &request, None));
-            let (stream, sent) = mock_request(&listener);
-            assert_eq!(sent, json!({"chat_id":"123","text":last}));
-            mock_reply(
-                stream,
-                "200 OK",
-                json!({"ok":true,"result":{"message_id":3}}),
-            );
-            let result = client.join().unwrap();
-            assert_eq!(result["ok"], true);
-            assert_eq!(result["external_msg_ids"], json!(["1", "2", "3"]));
-        });
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| send(&config, "123", &text, now_ms() + 5_000, None));
-            for expected in [&first, &middle, &last] {
-                let (stream, sent) = mock_request(&listener);
-                assert_eq!(sent, json!({"chat_id":"123","text":expected}));
-                mock_reply(
-                    stream,
-                    "200 OK",
-                    json!({"ok":true,"result":{"message_id":4}}),
-                );
-            }
-            client.join().unwrap().unwrap();
-        });
-        assert_no_sends(&listener);
-    }
-
-    #[test]
     fn delivery_skips_blank_slices_and_resumes_at_the_next_nonblank_slice() {
         for (prefix, blank, tail, expected) in [
             (
@@ -5215,6 +3048,7 @@ mod tests {
             if let Some(expected) = tail_wire {
                 assert_eq!(first["retryable"], true);
                 request["already_sent_ids"] = first["external_msg_ids"].clone();
+                request["retry_safe"] = json!(true);
                 std::thread::scope(|scope| {
                     let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
                     let (stream, sent) = mock_request(&listener);
@@ -5467,74 +3301,6 @@ mod tests {
         }
     }
     #[test]
-    fn send_message_5xx_and_incomplete_classify_as_effect_unknown() {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
-        let err_502 = api_result(
-            "sendMessage",
-            json!({"ok":false,"error_code":502,"description":"Bad gateway"}),
-        )
-        .unwrap_err();
-        assert_eq!(err_502.status, Some(502));
-        assert!(err_502.effect_unknown);
-        assert!(!err_502.retryable);
-        let poll_502 = api_result(
-            "getUpdates",
-            json!({"ok":false,"error_code":502,"description":"Bad gateway"}),
-        )
-        .unwrap_err();
-        assert_eq!(poll_502.status, Some(502));
-        assert!(!poll_502.effect_unknown);
-        assert!(poll_502.retryable);
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = json!({"botToken":"111:test","apiBaseUrl":format!("http://{}",listener.local_addr().unwrap())});
-        let worker = std::thread::spawn(move || {
-            for mode in ["500", "incomplete"] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(&mut stream);
-                let mut line = String::new();
-                let mut len = 0usize;
-                loop {
-                    line.clear();
-                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            len = v.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-                reader.read_exact(&mut vec![0; len]).unwrap();
-                if mode == "500" {
-                    let body =
-                        json!({"ok":false,"error_code":500,"description":"Internal"}).to_string();
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                } else {
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\n{{\"ok\":true"
-                    );
-                }
-            }
-        });
-        for id in ["d1", "d2"] {
-            let res = delivery(
-                &config,
-                &json!({"delivery_id":id,"claim_until_ms":now_ms()+10_000,"config":{"chatId":"9"},"signal":{"message":"hi"}}),
-                None,
-            );
-            assert_eq!(res["ok"], false);
-            assert_eq!(res["effect_unknown"], true);
-            assert_eq!(res["retryable"], false);
-        }
-        worker.join().unwrap();
-    }
-    #[test]
     fn shared_429_cooldown_blocks_sibling_sends_and_survives_noop_configure() {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
@@ -5638,7 +3404,7 @@ mod tests {
     }
     #[test]
     fn sender_title_is_disambiguated_by_meaningful_host() {
-        let sender = |from| format_sender(&from, SenderLayout::Current);
+        let sender = |from| format_sender(&from);
         assert_eq!(sender(json!({"title":"work"})), "work");
         assert_eq!(
             sender(json!({"title":"  work\nreview  ","host_name":"  desk.LoCaL  "})),

@@ -802,6 +802,7 @@ pub fn inspect_setup_json(
         "default_hub": default_hub,
         "hubs": hubs_out,
         "harnesses": harnesses,
+        "host_name": super::cli::host_name_status(rest_obj.get("host_name").and_then(Value::as_str)),
         "host_hub": host_hub,
         "launchAtLogin": inspect_launch_at_login(home_dir),
     })
@@ -826,7 +827,9 @@ fn resolve_app_bundle_path(dest_dir: Option<&str>, state_dir: &Path) -> Result<P
     })
 }
 
-fn read_normalized_config(path: &Path) -> Result<super::config::NormalizedConfig, String> {
+pub(super) fn read_normalized_config(
+    path: &Path,
+) -> Result<super::config::NormalizedConfig, String> {
     crate::plugins::read_config_text(path)
         .and_then(|raw| try_normalize_existing_config(raw.as_deref()))
 }
@@ -1318,6 +1321,7 @@ pub(super) const USAGE: &str = "Usage: cito setup [options]
 
 Inspect or configure Cito:
   --status                         Show configuration and integration status
+  --host-name <name>               Set this host's display name; pass an empty string to clear
   --url <url> [--hub <name>]        Add or update a Hub
     [--default] [--user <user>] [--auth none|token|oidc] [--token <token>]
     [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
@@ -1360,6 +1364,7 @@ pub fn run_setup_cli(args: &[String]) {
         let mut build_app_dest: Option<String> = None;
         let mut share_hub: Option<bool> = None;
         let mut share_port: Option<i64> = None;
+        let mut host_name = None;
         let mut hub_name: Option<String> = None;
         let mut hub_url: Option<String> = None;
         let mut hub_auth: Option<String> = None;
@@ -1440,6 +1445,9 @@ pub fn run_setup_cli(args: &[String]) {
                         i += 1;
                     }
                 }
+            } else if arg == "--host-name" || arg.starts_with("--host-name=") {
+                let value = json!(super::cli_value::read(args, &mut i, "--host-name", true)?);
+                host_name = Some(super::config::validate_host_name(&value)?.map(str::to_owned));
             } else if arg == "--hub" || arg.starts_with("--hub=") {
                 let (v, next_i) = read_val(arg, i, "--hub")?;
                 hub_name = Some(v);
@@ -1539,6 +1547,7 @@ pub fn run_setup_cli(args: &[String]) {
             disconnect_all,
         ];
         let editing = hub_url.is_some()
+            || host_name.is_some()
             || share_hub.is_some()
             || share_port.is_some()
             || !enable_hubs.is_empty()
@@ -1688,6 +1697,10 @@ pub fn run_setup_cli(args: &[String]) {
                         .and_then(|v| v.as_str())
                         .unwrap_or("local")
                 );
+                print!(
+                    "{}",
+                    super::cli::format_host_name_status(&inspection["host_name"])
+                );
                 if let Some(hubs) = inspection.get("hubs").and_then(|v| v.as_object()) {
                     for (name, h) in hubs {
                         let u = h.get("url").and_then(|v| v.as_str()).unwrap_or("local://");
@@ -1797,6 +1810,7 @@ pub fn run_setup_cli(args: &[String]) {
 
         let only_disable = !disable_harnesses.is_empty()
             && enable_harnesses.is_empty()
+            && host_name.is_none()
             && hub_url.is_none()
             && enable_hubs.is_empty()
             && disable_hubs.is_empty()
@@ -1991,6 +2005,16 @@ pub fn run_setup_cli(args: &[String]) {
                 rest.insert("host_hub".into(), host);
             }
 
+            match &host_name {
+                Some(Some(name)) => {
+                    rest.insert("host_name".into(), json!(name));
+                }
+                Some(None) => {
+                    rest.remove("host_name");
+                }
+                None => {}
+            }
+
             let mut next_obj = Map::new();
             next_obj.insert("default_hub".to_string(), json!(def_hub));
             next_obj.insert("hubs".to_string(), Value::Object(hubs));
@@ -2072,6 +2096,7 @@ pub fn run_setup_cli(args: &[String]) {
 
         let bare_setup = enable_harnesses.is_empty()
             && disable_harnesses.is_empty()
+            && host_name.is_none()
             && hub_url.is_none()
             && enable_hubs.is_empty()
             && disable_hubs.is_empty()

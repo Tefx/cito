@@ -277,6 +277,64 @@ print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], sessio
 }
 
 #[test]
+fn static_token_epoch_tracks_cli_and_settings_edits_only_in_token_mode() {
+    let _lock = serial();
+    let url = format!("http://127.0.0.1:{}", port());
+    let f = Fixture::new(
+        json!({"hubs":{"work":{"url":url,"authMode":"token","token":"first-credential"}}}),
+    );
+    f.daemon(&[]);
+    let epoch = |enabled: bool| {
+        let snapshot = f.snapshot();
+        let work = |rows: &Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == "work")
+                .cloned()
+        };
+        let settings = work(&snapshot["settings"]["hubs"]).unwrap();
+        let epoch = settings["authority_epoch"].as_u64().unwrap();
+        assert!(epoch >= 1);
+        assert_eq!(
+            work(&snapshot["hubs"]).map(|row| row["authority_epoch"].clone()),
+            enabled.then(|| json!(epoch))
+        );
+        epoch
+    };
+    let first = epoch(true);
+    let (ok, _, err) = f.command(
+        NATIVE,
+        &[
+            "setup",
+            "--hub",
+            "work",
+            "--url",
+            &url,
+            "--auth",
+            "token",
+            "--token",
+            "second-credential",
+            "--json",
+        ],
+        "",
+    );
+    assert!(ok, "{err}");
+    wait(|| epoch(true) == first + 1);
+    f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
+    assert_eq!(epoch(false), first + 1);
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work","token":"third-credential"}));
+    assert_eq!(epoch(false), first + 2);
+    f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":true}));
+    assert_eq!(epoch(true), first + 2);
+
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work","auth_mode":"none"}));
+    let trusted = epoch(true);
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work","token":"unused-credential"}));
+    assert_eq!(epoch(true), trusted);
+}
+
+#[test]
 fn same_endpoint_auth_mode_change_resets_rpc_observation() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
@@ -309,27 +367,7 @@ fn shared_endpoint_oidc_profiles_accept_either_login_order_until_subjects_collid
     let _lock = serial();
     for [first, second] in [["personal", "work"], ["work", "personal"]] {
         let f = Fixture::new(json!({}));
-        let keys = root().join("crates/cito-native/tests/hub/fixtures");
-        let provider = f.spawn("python3", &["-u", "-c", r#"import base64,http.server,json,pathlib,socketserver,subprocess,sys,time,urllib.parse as url
-keys=pathlib.Path(sys.argv[1])
-def b64(raw): return base64.urlsafe_b64encode(raw).rstrip(b'=')
-def part(obj): return b64(json.dumps(obj).encode())
-class Provider(http.server.BaseHTTPRequestHandler):
- def log_message(self,*args): pass
- def reply(self,obj):
-  raw=json.dumps(obj).encode(); self.send_response(200); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
- def do_GET(self):
-  if self.path=='/jwks':
-   n=bytes.fromhex((keys/'rsa-modulus.txt').read_text().strip().split('=')[1]); self.reply({'keys':[{'kty':'RSA','kid':'fixture','alg':'RS256','n':b64(n).decode(),'e':'AQAB'}]})
-  else: self.reply({'issuer':issuer,'authorization_endpoint':issuer+'/authorize','token_endpoint':issuer+'/token','jwks_uri':issuer+'/jwks'})
- def do_POST(self):
-  p=url.parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode()); now=int(time.time()); claims={'iss':issuer,'sub':'shared','aud':p['client_id'][0],'iat':now,'exp':now+600,'nonce':p['code'][0]}
-  payload=part({'alg':'RS256','kid':'fixture'})+b'.'+part(claims); signature=subprocess.check_output(['openssl','dgst','-sha256','-sign',keys/'rsa-private.pem'],input=payload)
-  self.reply({'id_token':(payload+b'.'+b64(signature)).decode()})
-s=socketserver.ThreadingTCPServer(('127.0.0.1',0),Provider); issuer='http://127.0.0.1:'+str(s.server_address[1]); print(json.dumps(issuer),flush=True); s.serve_forever()
-"#, keys.to_str().unwrap()], &[]);
-        wait(|| !f.frames(provider).is_empty());
-        let issuer = f.frames(provider).remove(0);
+        let issuer = renewable_oidc_issuer(&f);
         let opener = f.dir.join("browser");
         script(&opener, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
         f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
@@ -350,8 +388,29 @@ s=socketserver.ThreadingTCPServer(('127.0.0.1',0),Provider); issuer='http://127.
             assert_eq!(verified["client_id"], name);
             assert_eq!(
                 verified["verified_principal_id"],
-                format!("oidc:{}|shared", issuer.as_str().unwrap())
+                format!("oidc:{issuer}|shared")
             );
+            if name == first && first == "personal" {
+                let hub = || {
+                    f.snapshot()["hubs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|row| row["name"] == first)
+                        .unwrap()
+                        .clone()
+                };
+                wait(|| {
+                    hub()["user"] == "alice"
+                        && hub()["principal_id"] == verified["verified_principal_id"]
+                });
+                let epoch = hub()["authority_epoch"].as_u64().unwrap();
+                f.action_ok(json!({"op":"hub_action","action":"login","hub":name}));
+                wait(|| hub()["user"] == "renamed");
+                let renewed = hub();
+                assert_eq!(renewed["principal_id"], verified["verified_principal_id"]);
+                assert_eq!(renewed["authority_epoch"], epoch);
+            }
         }
         let snapshot = f.snapshot();
         let runtime = snapshot["hubs"].as_array().unwrap();

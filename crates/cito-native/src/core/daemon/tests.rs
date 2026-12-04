@@ -2127,6 +2127,182 @@ fn profile_config(dir: &TestDirectory, profile: Value) -> NativeConfig {
 }
 
 #[test]
+fn set_host_name_commits_and_replies_while_a_hub_cannot_answer() -> Result<(), String> {
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-host-name-{}", random_uuid_v4())));
+    // The socket accepts TCP connections at the kernel boundary but never
+    // answers HTTP. Accidentally waiting for Hub I/O costs a full RPC timeout.
+    let offline = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let url = format!(
+        "http://{}",
+        offline.local_addr().map_err(|e| e.to_string())?
+    );
+    let config = profile_config(
+        &dir,
+        json!({"host_name":"Original Mac","hubs":{"local":{"url":"local://"},"work":{"url":url}}}),
+    );
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    let caller = json!({"harness":"fixture","session_id":"review","title":"Review"});
+    let listened = service.listen("local", &json!({"about":"Review"}), &caller)?;
+    let slot = service.slot("local")?;
+    let human = registration::local_node(&service.state, slot, "human", "default")?
+        .ok_or("Missing Human binding")?;
+    let (remote_human, _) = slot
+        .kv_get(string(&human, "listener_id"))?
+        .ok_or("Missing remote Human record")?;
+    assert_eq!(
+        human["host_name"],
+        effective_host_name(Some("Original Mac"))
+    );
+    let channel = format!("{}:human", service.host_id);
+    assert_eq!(
+        remote_human["channels"][&channel]["host_name"],
+        os_host_name()
+    );
+    let mailbox = Arc::new(UiMailbox::default());
+    service.set_ui(mailbox.clone());
+    assert!(mailbox.next().is_some());
+
+    let started = Instant::now();
+    let action = json!({"op":"set_host_name","host_name":" Review Mac ","request_id":"rename"});
+    let receipt = service.action(&action)?;
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "Rename waited on the offline Hub"
+    );
+    assert_eq!(
+        receipt,
+        json!({"op":"state","ok":true,"committed":true,"source_op":"set_host_name","request_id":"rename"})
+    );
+    let frame: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing rename receipt")?)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(frame, receipt);
+    assert_eq!(service.raw_config()?["host_name"], " Review Mac ");
+    let active = service.state.active()?;
+    let expected = effective_host_name(Some(" Review Mac "));
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().all(|row| row["host_name"] == expected));
+    let id = string(&listened, "canonical_listener_id");
+    assert!(active.iter().any(|row| row["listener_id"] == id));
+
+    let invalid = json!({"op":"set_host_name","host_name":"invalid\nname"});
+    assert_eq!(
+        service.action(&invalid).unwrap_err(),
+        crate::core::config::validate_host_name(&invalid["host_name"]).unwrap_err()
+    );
+    assert_eq!(service.raw_config()?["host_name"], " Review Mac ");
+    service.action(&json!({"op":"set_host_name","host_name":"","request_id":"clear"}))?;
+    assert!(service.raw_config()?.get("host_name").is_none());
+    assert!(service
+        .state
+        .active()?
+        .iter()
+        .all(|row| row["host_name"] == effective_host_name(None)));
+    let refreshed = service.listen("local", &json!({"about":"Review"}), &caller)?;
+    assert_eq!(refreshed["canonical_listener_id"], id);
+    assert_eq!(refreshed["display_address"], listened["display_address"]);
+    Ok(())
+}
+
+#[test]
+fn poll_syncs_owned_agent_names_and_repairs_human_machine_name() -> Result<(), String> {
+    let (dir, mut service) = TestService::local()?;
+    let slot = service.slot("local")?.clone();
+    let host = service.host_id.clone();
+    let human_channel = format!("{host}:human");
+    let human = registration::local_node(&service.state, &slot, "human", "default")?
+        .ok_or("Missing Human binding")?;
+    let human_id = string(&human, "listener_id");
+    let (initial, _) = slot.kv_get(human_id)?.ok_or("Missing Human record")?;
+    assert_eq!(
+        initial["channels"][&human_channel]["host_name"],
+        os_host_name()
+    );
+    // Model an attachment written by an older client using a display label.
+    slot.human_request("human_device_attach", &json!({"channel_id":human_channel,"host_id":host,"host_name":"Legacy display name","binding_generation":human["binding_generation"],"owner_token":human["owner_token"]}))?;
+
+    let args = json!({"about":"Review"});
+    let caller = json!({"harness":"fixture","session_id":"shared","title":"Review"});
+    let first = service.listen("local", &args, &caller)?;
+    let id = string(&first, "canonical_listener_id");
+    let local_channel = format!("{host}:fixture");
+    let other = LocalState::open(&dir.join("other"))?;
+    let other_name = HostName::default();
+    other_name.update(&other, "other-mac", "Other Mac".into())?;
+    let second = registration::register_endpoint_with_host_name(
+        &other,
+        &slot,
+        "other-mac",
+        &other_name,
+        &args,
+        &caller,
+    )?;
+    assert_eq!(second["canonical_listener_id"], id);
+    service.action(&json!({"op":"set_host_name","host_name":"Review Mac"}))?;
+    service.poll()?;
+    for node in [id, human_id] {
+        service
+            .workers
+            .remove(&("local".into(), HubWorker::Listener(node.into())))
+            .ok_or("Missing scheduled heartbeat")?
+            .join()
+            .map_err(|_| "Heartbeat worker panicked")?;
+    }
+    let expected = effective_host_name(Some("Review Mac"));
+    let (record, _) = slot.kv_get(id)?.ok_or("Missing agent record")?;
+    assert_eq!(record["host_id"], "other-mac");
+    assert_eq!(record["host_name"], "Other Mac");
+    assert_eq!(
+        record["channels"]["other-mac:fixture"]["host_name"],
+        "Other Mac"
+    );
+    assert_eq!(record["channels"][&local_channel]["host_name"], expected);
+    let (record, _) = slot
+        .kv_get(human_id)?
+        .ok_or("Missing repaired Human record")?;
+    assert_eq!(
+        record["channels"][&human_channel]["host_name"],
+        os_host_name()
+    );
+    assert_eq!(
+        record["channels"][&human_channel]["binding_generation"],
+        human["binding_generation"]
+    );
+    assert_eq!(
+        record["channels"][&human_channel]["owner_token"],
+        human["owner_token"]
+    );
+
+    // The same heartbeat must update the top-level name once this Mac owns it.
+    service.listen("local", &args, &caller)?;
+    service.action(&json!({"op":"set_host_name","host_name":"New Review Mac"}))?;
+    service.poll()?;
+    service
+        .workers
+        .remove(&("local".into(), HubWorker::Listener(id.into())))
+        .ok_or("Missing scheduled heartbeat")?
+        .join()
+        .map_err(|_| "Heartbeat worker panicked")?;
+    let (record, _) = slot
+        .kv_get(id)?
+        .ok_or("Missing agent record after rename")?;
+    assert_eq!(record["host_id"], host);
+    assert_eq!(
+        record["host_name"],
+        effective_host_name(Some("New Review Mac"))
+    );
+    assert_eq!(
+        record["channels"][&local_channel]["host_name"],
+        record["host_name"]
+    );
+    assert_eq!(
+        record["channels"]["other-mac:fixture"]["host_name"],
+        "Other Mac"
+    );
+    Ok(())
+}
+
+#[test]
 fn poll_reconciles_legacy_agent_scope_but_preserves_explicit_self() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let slot = service.slot("local")?.clone();
@@ -2734,11 +2910,13 @@ print(json.dumps(v))
         assert!(DaemonService::heartbeat_agent(
             &service.state,
             client,
+            &service.host_id,
             &channel,
             &manual
         )?);
         let (shared, _) = client.kv_get(&id)?.unwrap();
-        assert_eq!(shared["listen_mode"], "manual");
+        assert_eq!(shared["listen_mode"], "auto");
+        assert_eq!(shared["channels"][&channel]["listen_mode"], "auto");
         assert!(
             shared["channels"][&channel]["updated_at_ms"]
                 .as_u64()
@@ -2748,6 +2926,7 @@ print(json.dumps(v))
         assert!(!DaemonService::heartbeat_agent(
             &service.state,
             client,
+            &service.host_id,
             &channel,
             &stopped
         )?);
@@ -5360,6 +5539,81 @@ fn settings_before_directory_retains_inventory_delivery_policy() -> Result<(), S
     Ok(())
 }
 #[test]
+fn directory_history_records_only_explicit_copy_and_successful_send_or_reply() -> Result<(), String>
+{
+    let (_dir, mut service) = TestService::local()?;
+    let agent = json!({"harness":"fixture","session_id":"sender","title":"Sender"});
+    let sender = service.listen("local", &json!({"about":"Sender"}), &agent)?;
+    let copied = service.listen(
+        "local",
+        &json!({"about":"Copy target"}),
+        &json!({"harness":"fixture","session_id":"copy","title":"Copy target"}),
+    )?;
+    let host_name = "Messages Mac";
+    service.action(&json!({"op":"set_host_name","host_name":host_name}))?;
+    let expected_host = effective_host_name(Some(host_name));
+    let directory = service.action(&json!({"op":"query_directory"}))?;
+    let copy_peer = directory["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|peer| peer["listener_id"] == copied["canonical_listener_id"])
+        .ok_or("Missing Copy target from directory")?;
+    let state = service.state.clone();
+    let refs = || {
+        state.directory_mru().map(|rows| {
+            rows.iter()
+                .map(|row| string(row, "scoped_id").to_owned())
+                .collect::<HashSet<_>>()
+        })
+    };
+    assert!(refs()?.is_empty());
+    assert!(service
+        .action(&json!({"op":"record_directory_reference","scoped_id":"@self"}))
+        .is_err());
+    assert!(service
+        .action(&json!({"op":"send_signal","to":"@self","message":"Self send cannot commit"}))
+        .is_err());
+    assert!(refs()?.is_empty());
+
+    service.action(&json!({"op":"record_directory_reference","scoped_id":copy_peer["scoped_id"],"request_id":"copy"}))?;
+    let copy_key = format!("local:{}", string(&copied, "listener_id"));
+    assert_eq!(refs()?, HashSet::from([copy_key.clone()]));
+
+    let source = service.send_from(
+        "local",
+        &json!({"to":"@self","message":"Please reply"}),
+        Some(agent),
+    )?;
+    let human_key = format!("local:{}", string(&source, "to"));
+    assert_eq!(
+        refs()?,
+        HashSet::from([copy_key.clone(), human_key.clone()])
+    );
+    let reply = service.action(&json!({"op":"send_signal","to":sender["listener_id"],"message":"Reply","in_reply_to":source["signal_id"]}))?;
+    let agent_key = format!("local:{}", string(&sender, "listener_id"));
+    assert_eq!(refs()?, HashSet::from([copy_key, human_key, agent_key]));
+
+    let hub = super::super::database::Database::open(&service.config.state_dir.join("hub.sqlite"))?;
+    for (receipt, harness) in [(&source, "fixture"), (&reply, "human")] {
+        let rows = hub.query(
+            "SELECT CAST(data AS TEXT) AS data FROM hub_signals WHERE seq=?",
+            &[receipt["seq"].clone()],
+        )?;
+        let data: Value =
+            serde_json::from_str(string(&rows[0], "data")).map_err(|e| e.to_string())?;
+        assert_eq!(data["from"]["host_name"], expected_host);
+        assert_eq!(data["from"]["harness"], harness);
+    }
+    let recorded = state.directory_mru()?;
+    service.action(&json!({"op":"query_directory"}))?;
+    service.action(&json!({"op":"get_snapshot"}))?;
+    service.poll()?;
+    assert_eq!(state.directory_mru()?, recorded);
+    Ok(())
+}
+
+#[test]
 fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let target = service.listen(
@@ -6250,11 +6504,16 @@ fn snapshot_counts_distinct_active_nodes_and_keeps_retained_remote_rows() -> Res
         "alice",
         None,
     );
+    service.mutate_config(|raw| {
+        raw["hub_order"] = json!(["work", "missing", "work"]);
+        Ok(())
+    })?;
     service.replace_slot(work);
 
     let row = |id: &str, user: &str, scope: &str, updated_at_ms: u64| {
         json!({"listener_id":id,"public_id":id,"principal_id":format!("none#{user}"),
             "owner_user":user,"harness":"fixture","scope":scope,"state":"ACTIVE",
+            "host_id":"legacy-device","host_name":"Legacy device",
             "updated_at_ms":updated_at_ms,"server_now_ms":100_000})
     };
     let shared = row("c_aaaaaaaaaaaaaaaa", "alice", "self", 100_000);
@@ -6276,21 +6535,119 @@ fn snapshot_counts_distinct_active_nodes_and_keeps_retained_remote_rows() -> Res
     ]);
     let snapshot = service.snapshot_from(&samples, false)?;
     assert_eq!(snapshot["directory_online_count"], 2);
-    let mut remote: Vec<_> = snapshot["my_remote_listeners"]
-        .as_array()
-        .ok_or("Missing remote listeners")?
-        .iter()
-        .map(|row| (string(row, "hub"), string(row, "listener_id")))
-        .collect();
-    remote.sort_unstable();
+    for key in ["my_remote_listeners", "fleet"] {
+        let routes: Vec<_> = snapshot[key]
+            .as_array()
+            .ok_or("Missing remote projection")?
+            .iter()
+            .filter(|row| row["harness"] == "fixture") // Ignore the automatically enrolled local Human.
+            .map(|row| (string(row, "hub"), string(row, "listener_id")))
+            .collect();
+        assert_eq!(
+            routes,
+            [
+                ("work", "c_aaaaaaaaaaaaaaaa"),
+                ("work", "c_bbbbbbbbbbbbbbbb"),
+                ("local", "c_aaaaaaaaaaaaaaaa"),
+            ],
+            "{key}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let caller = json!({"harness":"fixture","session_id":"fleet","title":"Fleet session"});
+    let enrolled = service.listen("local", &json!({"about":"Fleet session"}), &caller)?;
+    let id = string(&enrolled, "canonical_listener_id");
+    let slot = service.slot("local")?.clone();
+    let (mut row, revision) = slot.kv_get(id)?.ok_or("Missing enrollment")?;
+    let now = slot.server_now();
+    row["channels"]["travel:fixture"] = json!({"state":"ACTIVE","host_id":"travel","host_name":"Travel laptop","listen_mode":"auto","updated_at_ms":now,"owner_token":"private"});
+    // Save through the real Hub; aging a new channel before the write would be
+    // ineffective because Hub renewal stamps changed attachments on admission.
+    slot.kv_save(id, &row, Some(revision))?;
+    slot.directory()?;
+    let ui = Arc::new(UiMailbox::default());
+    service.ui = Some(ui.clone());
+    service.push_ui();
+    let initial = take_state_frame(&ui);
+    let initial_revision = service.ui_revision(None)?;
+    service.mutate_config(|raw| {
+        raw["host_name"] = json!("New workstation");
+        Ok(())
+    })?;
+    let revised = service.ui_revision(None)?;
+    assert_eq!(revised["host_name"]["configured"], "New workstation");
+    assert_ne!(initial_revision["host_name"], revised["host_name"]);
+    assert_eq!(initial_revision["db_changes"], revised["db_changes"]);
+
+    let scoped = format!("local:{}", enrolled["listener_id"].as_str().unwrap());
+    service.state.record_directory_reference(&scoped, 500)?;
+    service
+        .state
+        .record_directory_reference("local:c_ffffffffffffffff", 501)?;
+    service.push_ui();
+    let passive = take_state_frame(&ui);
+    assert!(passive.get("settings").is_none());
+    for frame in [&initial, &passive] {
+        let entries: Vec<_> = frame["fleet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|device| device["listener_id"] == id)
+            .collect();
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        let local = entries
+            .iter()
+            .find(|entry| entry["is_local"] == true)
+            .unwrap();
+        let travel = entries
+            .iter()
+            .find(|entry| entry["host_id"] == "travel")
+            .unwrap();
+        assert_eq!(local["host_id"], service.host_id);
+        assert_eq!(local["listen_mode"], "manual");
+        for key in ["can_pin", "can_rename", "can_stop"] {
+            assert_eq!(local[key], true);
+            assert_eq!(travel[key], false);
+        }
+        assert_eq!(local["can_message"], false);
+        assert_eq!(travel["can_message"], true);
+        assert_eq!(travel["listen_mode"], "auto");
+        assert_eq!(travel["host_name"], "Travel laptop");
+        assert_eq!(
+            travel["attachments"],
+            json!([{"channel_id":"travel:fixture","location":"device",
+            "host_id":"travel","display_name":"Travel laptop","availability":"ACTIVE","is_local":false}])
+        );
+        for entry in entries {
+            assert_eq!(entry["scoped_id"], scoped);
+            if frame == &passive {
+                assert_eq!(entry["mru_rank"], 2);
+                assert_eq!(entry["last_referenced_at_ms"], 500);
+            } else {
+                assert!(entry["mru_rank"].is_null());
+            }
+        }
+    }
+    // Apply the Hub's observation clock to the same record without waiting for TTLs.
+    row["server_now_ms"] = json!(now + 60_000);
+    row["channels"]["expired:fixture"] =
+        json!({"state":"ACTIVE","host_id":"expired","updated_at_ms":now.saturating_sub(1_800_000)});
+    let samples = HashMap::from([(
+        "local",
+        super::projection::HubSample::capture(&slot, vec![row]),
+    )]);
+    let aged = service.snapshot_from(&samples, false)?;
+    let fleet = aged["fleet"].as_array().unwrap();
     assert_eq!(
-        remote,
-        [
-            ("local", "c_aaaaaaaaaaaaaaaa"),
-            ("work", "c_aaaaaaaaaaaaaaaa"),
-            ("work", "c_bbbbbbbbbbbbbbbb"),
-        ]
+        fleet.iter().find(|row| row["host_id"] == "travel").unwrap()["availability"],
+        "DISCONNECTED_RETAINED"
     );
+    assert!(fleet.iter().all(|row| row["host_id"] != "expired"));
     Ok(())
 }
 

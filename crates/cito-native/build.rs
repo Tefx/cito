@@ -18,41 +18,41 @@ fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").unwrap();
     let root = Path::new(&manifest).join("../..");
     let source_dir = root.join("src/macos");
+    let release = env::var("PROFILE").as_deref() == Ok("release");
     let mut sources: Vec<_> = fs::read_dir(&source_dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "swift"))
+        .filter(|path| {
+            !release
+                || path
+                    .file_name()
+                    .is_none_or(|name| name != "HeadlessOracle.swift")
+        })
         .collect();
     sources.sort();
     println!("cargo:rerun-if-changed={}", source_dir.display());
     for source in &sources {
         println!("cargo:rerun-if-changed={}", source.display());
     }
-    let output = root.join("bin/cito-ui-darwin-arm64");
-    let modified = |path: &Path| {
-        fs::metadata(path)
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|m| m.modified().ok())
-    };
-    let release = env::var("PROFILE").as_deref() == Ok("release");
-    if !release
-        && modified(&output).is_some_and(|built| {
-            sources
-                .iter()
-                .chain([&Path::new(&manifest).join("build.rs")])
-                .all(|input| modified(input).is_some_and(|changed| changed <= built))
-        })
-    {
-        return;
-    }
-    // A checkout does not preserve commit timestamps. Rebuild stale inputs for the
-    // test runner without publishing a path-dependent binary into the worktree.
+    // Keep test diagnostics out of the staged companion and publish the test
+    // runner's private path even when its binary is already up to date.
     let output = if release {
-        output
+        root.join("bin/cito-ui-darwin-arm64")
     } else {
         let private = Path::new(&env::var_os("OUT_DIR").unwrap()).join("cito-ui");
         println!("cargo:rustc-env=CITO_TEST_BUILT_UI={}", private.display());
+        let modified = |path: &Path| fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        if private.is_file()
+            && modified(&private).is_some_and(|built| {
+                sources
+                    .iter()
+                    .chain([&source_dir, &Path::new(&manifest).join("build.rs")])
+                    .all(|input| modified(input).is_some_and(|changed| changed <= built))
+            })
+        {
+            return;
+        }
         private
     };
     let temporary = output.with_extension(format!("{}.tmp", std::process::id()));
@@ -62,6 +62,9 @@ fn main() {
         "-target",
         "arm64-apple-macos13.0",
     ];
+    if !release {
+        args.push("-DCITO_HEADLESS_ORACLE");
+    }
     args.extend(sources.iter().map(|source| source.to_str().unwrap()));
     args.extend(["-o", temporary.to_str().unwrap()]);
     run("/usr/bin/swiftc", &args);

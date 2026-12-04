@@ -262,6 +262,22 @@ pub fn parse_config_object(raw: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
+/// Validate a submitted display name for both config load and updates.
+/// An empty string clears the override; other whitespace is preserved verbatim.
+pub fn validate_host_name(value: &Value) -> Result<Option<&str>, String> {
+    let name = value
+        .as_str()
+        .ok_or("INVALID_INPUT: host_name must be a string")?;
+    for (index, character) in name.chars().enumerate() {
+        if index >= 64 || character.is_control() {
+            return Err(
+                "INVALID_INPUT: host_name must contain at most 64 non-control characters".into(),
+            );
+        }
+    }
+    Ok((!name.is_empty()).then_some(name))
+}
+
 pub fn validate_user(user: &str) -> bool {
     !user.is_empty()
         && !user.eq_ignore_ascii_case("self")
@@ -370,6 +386,11 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
         Some(raw) => parse_config_object(raw)?,
         None => Map::new(),
     };
+    if let Some(name) = obj.get("host_name") {
+        if validate_host_name(name)?.is_none() {
+            obj.remove("host_name");
+        }
+    }
     let mut hubs = match obj.remove("hubs") {
         Some(Value::Object(hubs)) => hubs,
         Some(_) => return Err("Expected hubs object in config.json".to_string()),
@@ -683,6 +704,37 @@ pub(super) fn apply_hub_auth(mut config: Value, health: &Value) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_name_validation_is_symmetric_for_load_and_write() {
+        for name in ["机", " Device ", " ", &"界".repeat(64)] {
+            let value = json!(name);
+            assert_eq!(validate_host_name(&value), Ok(Some(name)));
+            let config = json!({"host_name":value});
+            let (_, _, rest) = try_normalize_existing_config(Some(&config.to_string())).unwrap();
+            assert_eq!(rest["host_name"], value);
+        }
+        for value in [
+            json!("界".repeat(65)),
+            json!("\tDevice"),
+            json!("Device\n"),
+            json!("a\u{85}b"),
+            json!(true),
+            Value::Null,
+        ] {
+            let rejected = validate_host_name(&value).unwrap_err();
+            let config = json!({"host_name":value});
+            assert_eq!(
+                try_normalize_existing_config(Some(&config.to_string())),
+                Err(rejected)
+            );
+        }
+        assert_eq!(validate_host_name(&json!("")), Ok(None));
+        for raw in [r#"{}"#, r#"{"host_name":""}"#] {
+            let (_, _, rest) = try_normalize_existing_config(Some(raw)).unwrap();
+            assert!(!rest.contains_key("host_name"));
+        }
+    }
 
     #[test]
     fn hub_order_normalization_preserves_explicit_ranks_and_validates_type() {

@@ -1,12 +1,8 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-pub fn local_host_name() -> String {
-    if let Ok(name) = std::env::var("CITO_HOST_NAME") {
-        if !name.trim().is_empty() {
-            return name;
-        }
-    }
+/// The machine hostname, independent of Cito's display-name overrides.
+pub fn os_host_name() -> String {
     let mut bytes = [0u8; 256];
     // SAFETY: gethostname writes at most the provided buffer; leave a final NUL.
     if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len() - 1) } == 0 {
@@ -15,6 +11,34 @@ pub fn local_host_name() -> String {
     }
     "localhost".into()
 }
+
+/// Resolve the display name from the environment, a validated config override, or the OS.
+pub fn effective_host_name(config_host_name: Option<&str>) -> String {
+    resolve_host_name(
+        std::env::var("CITO_HOST_NAME").ok().as_deref(),
+        config_host_name,
+        os_host_name,
+    )
+}
+
+fn resolve_host_name(
+    env_host_name: Option<&str>,
+    config_host_name: Option<&str>,
+    os_name: impl FnOnce() -> String,
+) -> String {
+    if let Some(name) = env_host_name
+        .filter(|name| !name.is_empty())
+        .or_else(|| config_host_name.filter(|name| !name.is_empty()))
+    {
+        return name.to_owned();
+    }
+    let name = os_name();
+    match name.strip_suffix(".local") {
+        Some(short) => short.to_owned(),
+        None => name,
+    }
+}
+
 pub fn normalize_slug(raw: &str) -> String {
     match normalize_hub_name(raw) {
         Some(mut slug) => {
@@ -318,6 +342,39 @@ pub fn iso(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_name_precedence_only_strips_the_os_fallback() {
+        let (_, _, rest) = super::super::config::try_normalize_existing_config(Some(
+            r#"{"host_name":" Workstation.local "}"#,
+        ))
+        .unwrap();
+        let saved = rest["host_name"].as_str();
+        let os = || "device.local".into();
+        assert_eq!(resolve_host_name(Some("env.local"), saved, os), "env.local");
+        assert_eq!(
+            resolve_host_name(Some(""), saved, os),
+            " Workstation.local "
+        );
+        assert_eq!(resolve_host_name(None, Some(""), os), "device");
+        assert_eq!(
+            resolve_host_name(None, None, || "device.local.example.com".into()),
+            "device.local.example.com"
+        );
+    }
+
+    #[test]
+    fn host_name_changes_do_not_change_listener_ids_or_readable_addresses() {
+        let id = listener_id("none#alice", "agent", "session");
+        let mut row = json!({"listener_id":id,"principal_id":"none#alice","owner_user":"alice","harness":"agent","host_name":"Old"});
+        let before = display_address("work", "local", &row, &[]);
+        let candidates = listener_id_candidates(&row, "agent", "session");
+        row["host_name"] = json!("New");
+        assert_eq!(listener_id_candidates(&row, "agent", "session"), candidates);
+        assert_eq!(display_address("work", "local", &row, &[]), before);
+        assert!(before.starts_with("work:alice/agent#"));
+    }
+
     #[test]
     fn slugs_and_node_ids() {
         assert_eq!(normalize_slug("Alice._Smith"), "alice-smith");

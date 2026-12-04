@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn open_settings(f: &Fixture, p: usize, cfg: &Value, tab: &str) {
     let frame = state_with_settings(cfg.clone());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     control(f, p, "open_settings");
     control(f, p, &format!("settings_tab:{tab}"));
     inspect(f, p);
@@ -47,17 +47,228 @@ pub(super) fn rejected_hub_action(f: &Fixture, action: &Value) -> Value {
 }
 
 #[test]
+fn directory_return_action_truth_table() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.send(p, json!({"op":"test_directory_return_actions"}));
+    let mut output = String::new();
+    wait(|| {
+        output = f.output(p, true);
+        output.contains("directory-return-actions ")
+    });
+    let actual: Vec<_> = output
+        .lines()
+        .find_map(|line| {
+            line.split_once("directory-return-actions ")
+                .map(|(_, actions)| actions)
+        })
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    // Axes: session, modifier, IME, synchronization, selection, composer.
+    // Only the last three axes' 110 state with IME off can act (offset 6).
+    let mut expected = ["noop"; 64];
+    expected[16 + 6] = "expandComposer";
+    expected[32 + 6] = "copySelectionAndRestoreFocus";
+    expected[48 + 6] = "expandComposer";
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn quick_select_copies_and_records_only_the_settled_directory_slice() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    f.send(p, json!({"op":"test_open_quick_select"}));
+    let open = latest(&f, p, "open_directory");
+    let return_pid = render_state(&f, p)["quick_select_return_pid"].clone();
+    send_fixture(&f, p, json!({"op":"directory","peers":[peer("old")]}));
+    f.send(p, json!({"op":"test_directory_query","query":"new"}));
+    let query = latest(&f, p, "query_directory");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","request_id":open["request_id"],"query":"","scope":"all","harness":"all","peers":[peer("old")]}),
+    );
+    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    assert_eq!(inspect(&f, p)["directory_open"], true);
+    assert_eq!(render_state(&f, p)["quick_select_return_pid"], return_pid);
+    assert!(f
+        .frames_for(p, "record_directory_reference")
+        .next()
+        .is_none());
+
+    let selected = peer("new");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","request_id":query["request_id"],"query":"new","scope":"all","harness":"all","peers":[selected]}),
+    );
+    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    let settled = inspect(&f, p);
+    assert_eq!(settled["directory_open"], false);
+    assert_eq!(settled["clipboard"], selected["display_address"]);
+    assert_eq!(render_state(&f, p)["quick_select_return_pid"], 0);
+    let recorded = latest(&f, p, "record_directory_reference");
+    assert_eq!(recorded["scoped_id"], selected["scoped_id"]);
+    assert!(recorded["request_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
+}
+
+#[test]
+fn activity_query_failure_and_stale_directory_failure_keep_their_ingress_modes() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+    let directory = latest(&f, p, "open_directory");
+    assert_segment_press(&f, p, "dir_mode:activity", "center", false);
+    control(&f, p, "dir_mode:activity");
+    let activity = latest(&f, p, "query_directory");
+    assert_eq!(activity["mode"], "activity");
+    for (request, error, visible) in [
+        (directory, "Old Directory failure", false),
+        (activity.clone(), "Activity unavailable", true),
+    ] {
+        f.send(p, json!({"op":"error","source_op":request["op"],"request_id":request["request_id"],"error":error}));
+        let notice = inspect(&f, p).directory("directory_warning_label");
+        assert_eq!(notice["hidden"], !visible);
+        if visible {
+            assert_eq!(notice["tooltip"], error);
+        }
+    }
+    control(&f, p, "directory_query_retry");
+    let retry = latest(&f, p, "query_directory");
+    assert_ne!(retry["request_id"], activity["request_id"]);
+    for field in [
+        "mode",
+        "hub",
+        "query",
+        "scope",
+        "harness",
+        "activity_filter",
+    ] {
+        assert_eq!(retry[field], activity[field], "retry changed {field}");
+    }
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[],"activity_filter":"me","activity_total":0}),
+    );
+    assert_eq!(
+        inspect(&f, p).directory("directory_warning_label")["hidden"],
+        true
+    );
+    control(&f, p, "dir_mode:directory");
+    assert_eq!(
+        inspect(&f, p).directory("directory_warning_label")["hidden"],
+        true
+    );
+}
+
+#[test]
+fn all_hubs_directory_drops_replaced_authority_before_recapturing_the_viewport() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["hubs"][0]["url"] = json!("https://hub.example.com");
+    frame["hubs"][0]["principal_id"] = json!("original");
+    send_ui_fixture(&f, p, frame.clone());
+    f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+    let request = latest(&f, p, "open_directory");
+    let mut peers: Vec<_> = (0..25).map(|i| peer(&format!("stale-{i}"))).collect();
+    let mut other = peer("unaffected");
+    other["hub"] = json!("work");
+    other["scoped_id"] = json!("work:unaffected");
+    other["copy_address"] = json!(format!(
+        "work:{}",
+        other["display_address"].as_str().unwrap()
+    ));
+    peers.push(other.clone());
+    peers.extend((0..15).map(|i| {
+        let mut row = peer(&format!("unaffected-{i}"));
+        row["hub"] = json!("work");
+        row["scoped_id"] = json!(format!("work:unaffected-{i}"));
+        row["copy_address"] = json!(format!("work:{}", row["display_address"].as_str().unwrap()));
+        row
+    }));
+    send_fixture(&f, p, json!({"op":"directory","peers":peers}));
+    f.send(
+        p,
+        json!({"op":"test_scroll","id":"directory_scroll","offset":400}),
+    );
+    assert!(
+        inspect(&f, p).directory("directory_scroll")["content_y"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
+
+    frame["hubs"][0]["principal_id"] = json!("replacement");
+    send_ui_fixture(&f, p, frame);
+    let after = inspect(&f, p);
+    assert_eq!(after["directory_selected_id"], other["scoped_id"]);
+    assert_eq!(after["directory_hub"], "");
+    assert_eq!(after.directory("directory_scroll")["content_y"], 0);
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","request_id":request["request_id"],"query":"","scope":"all","harness":"all","peers":peers}),
+    );
+    assert_eq!(inspect(&f, p)["directory_selected_id"], other["scoped_id"]);
+    assert_eq!(latest(&f, p, "query_directory")["hub"], "");
+}
+
+#[test]
+fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["host_hub"]["enabled"] = json!(true);
+    open_settings(&f, p, &cfg, "hubs");
+    control(&f, p, "toggle_host_hub_auth");
+    let request = latest(&f, p, "set_host_hub");
+    let error = "Could not change access.";
+    cfg["host_hub"]["error"] = json!(error);
+    f.send(p, json!({"op":"settings","source_op":"set_host_hub","request_id":request["request_id"],"ok":false,"error":error,"settings":cfg}));
+    let failed = inspect(&f, p);
+    assert_eq!(failed.settings("settings_error_label")["text"], error);
+    assert_eq!(
+        failed.settings("settings_error_label")["diagnostic_tone"],
+        "error"
+    );
+    assert_ne!(failed.settings("host_hub_error")["text"], error);
+
+    control(&f, p, "toggle_host_hub_auth");
+    let retry = latest(&f, p, "set_host_hub");
+    assert_ne!(retry["request_id"], request["request_id"]);
+    let warning = "Saved; refresh will retry.";
+    send_ui_fixture(
+        &f,
+        p,
+        json!({"op":"state","source_op":"set_host_hub","request_id":retry["request_id"],"ok":true,"committed":true,"warning":warning}),
+    );
+    let settled = inspect(&f, p);
+    assert_eq!(settled.settings("settings_error_label")["text"], warning);
+    assert_eq!(
+        settled.settings("settings_error_label")["diagnostic_tone"],
+        "advisory"
+    );
+}
+
+#[test]
 fn ipc_delivers_live_state_while_the_menu_is_tracking() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
     assert_eq!(render_state(&f, p)["menu_open"], true);
     f.send(p, json!({"op":"test_menu_tracking_probe"}));
     wait(|| f.output(p, true).contains("menu-tracking-start"));
     let mut change = state();
     change["unread_count"] = json!(8);
-    f.send(p, change);
+    send_ui_fixture(&f, p, change);
     wait(|| f.output(p, true).contains("menu-tracking-unread 8"));
     assert_eq!(render_state(&f, p)["unread_count"], 8);
 }
@@ -77,8 +288,7 @@ fn blocked_outbound_pipe_keeps_appkit_responsive_and_preserves_order() {
 
     let _lock = serial();
     let f = Fixture::new(json!({}));
-    let fallback = root().join("bin/cito-ui-darwin-arm64");
-    let binary = option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| fallback.to_str().unwrap());
+    let binary = test_ui_binary();
     let log = f.dir.join("ui-stderr");
     let mut child = Reap(
         f.command_builder(binary, &[])
@@ -144,13 +354,13 @@ fn malformed_projection_settles_only_its_matching_receipt() {
     let first = latest(&f, p, "channel_pair");
     // The envelope is valid, but this is not a valid SettingsPayload.
     let mut receipt = json!({"op":"settings","source_op":"channel_pair","request_id":first["request_id"],"hub":"work","channel_id":"channel","ok":true,"committed":true,"settings":{"apps":17}});
-    f.send(p, receipt.clone());
+    send_ui_fixture(&f, p, receipt.clone());
     assert_eq!(
         inspect(&f, p)["pending_controls"],
         json!([first["request_id"]])
     );
     receipt["hub"] = first["hub"].clone();
-    f.send(p, receipt);
+    send_ui_fixture(&f, p, receipt);
     let settled = inspect(&f, p);
     assert_eq!(settled["pending_controls"], json!([]));
     assert_eq!(settled.settings("pair_channel:channel")["enabled"], true);
@@ -163,12 +373,7 @@ fn malformed_projection_settles_only_its_matching_receipt() {
 
 pub(super) fn ui_with_short_receipt_timeout() -> (Fixture, usize) {
     let f = Fixture::new(json!({}));
-    let fallback = root().join("bin/cito-ui-darwin-arm64");
-    let p = f.spawn(
-        option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| fallback.to_str().unwrap()),
-        &[],
-        &[("CITO_UI_RECEIPT_TIMEOUT", "1")],
-    );
+    let p = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "1")]);
     (f, p)
 }
 
@@ -207,12 +412,12 @@ fn pending_setup_inspection_does_not_settle_first_launch() {
     cfg["apps"][0]["configured"] = Value::Null;
     cfg["apps"][0]["status"] = json!("checking");
     cfg["apps"][0]["detail"] = json!("Checking setup…");
-    f.send(p, state_with_settings(cfg.clone()));
+    send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
     assert_eq!(render_state(&f, p)["onboarding_checked"], false);
     cfg["apps"][0]["configured"] = json!(false);
     cfg["apps"][0]["status"] = json!("not_configured");
     cfg["apps"][0]["detail"] = json!("Click Set Up to connect");
-    f.send(p, state_with_settings(cfg));
+    send_ui_fixture(&f, p, state_with_settings(cfg));
     assert_eq!(render_state(&f, p)["onboarding_checked"], true);
 }
 
@@ -235,7 +440,7 @@ fn menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it() {
     settled["ok"] = json!(true);
     settled["source_op"] = json!("set_auto_listen");
     settled["request_id"] = retry["request_id"].clone();
-    f.send(p, settled);
+    send_ui_fixture(&f, p, settled);
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
 
     control(&f, p, "toggle_auto_listen");
@@ -286,9 +491,180 @@ fn companion_decodes_complete_passive_listener_and_attachment_collections() {
             row
         })
         .collect::<Vec<_>>());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     assert_eq!(render_state(&f, p)["listeners"], 65);
     assert_eq!(inspect(&f, p)["hub_attachment_counts"]["personal"], 129);
+}
+
+#[test]
+fn swift_decodes_daemon_fleet_after_host_name_and_directory_reference_commits() {
+    let _lock = serial();
+    let hub = Fixture::new(json!({}));
+    let (_, port) = hub.hub();
+    let url = format!("http://127.0.0.1:{port}");
+    let remote = "remote-device";
+    let enrolled: Value = ureq::post(&format!("{url}/v1/rpc"))
+        .set("X-Cito-User", "alice")
+        .send_json(json!({"op":"human_device_attach","params":{
+            "channel_id":format!("{remote}:human"),"host_id":remote,"host_name":"Travel laptop",
+            "binding_generation":1,"owner_token":"remote-binding"
+        }}))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(enrolled["ok"], true, "{enrolled}");
+    let node = &enrolled["result"]["record"]["listener_id"];
+
+    let f = Fixture::new(
+        json!({"default_hub":"work", "host_name":"Original name", "hubs":{
+            "work":{"url":url,"authMode":"none"}, "local":{"url":"local://","enabled":false}
+        }}),
+    );
+    f.recording_daemon();
+    f.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
+    let local = f.rows("SELECT host_id FROM local_listeners WHERE hub='work' AND harness='human' AND status='ACTIVE'");
+    let local_host = &local[0]["host_id"];
+    assert_ne!(local_host, remote);
+
+    let mut scoped_id = Value::Null;
+    wait(|| {
+        let directory = f.action_ok(json!({"op":"query_directory","hub":"work"}));
+        if let Some(peer) = directory["peers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|peer| {
+                peer["listener_id"] == *node
+                    && peer["attachments"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|a| a["host_id"] == remote)
+            })
+        {
+            scoped_id = peer["scoped_id"].clone();
+            true
+        } else {
+            false
+        }
+    });
+    // Keep the menu open on the daemon so revision changes push full state.
+    f.action_ok(json!({"op":"open_menu"}));
+    let p = f.spawn(test_ui_binary(), &[], &[("CITO_UI_FLEET_WIRE_TRACE", "1")]);
+    let round_trip = |op: &str, request_id: &str, action: Value| {
+        let mut action = action;
+        action["op"] = json!(op);
+        action["request_id"] = json!(request_id);
+        let receipt = f.action_ok(action);
+        assert_eq!(receipt["op"], "state", "{receipt}");
+        assert_eq!(receipt["source_op"], op);
+        assert_eq!(receipt["request_id"], request_id);
+        assert_eq!(receipt["ok"], true);
+        assert_eq!(receipt["committed"], true);
+        // The mutation settles before its passive projection. Relay both original
+        // lines and require the latter to arrive without requesting a new snapshot.
+        let mut projection = None;
+        wait(|| {
+            let wire = fs::read_to_string(f.home.join("ui-frames")).unwrap_or_default();
+            let mut receipt_line = None;
+            for line in wire
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+            {
+                let frame: Value = serde_json::from_str(line).unwrap();
+                if frame == receipt {
+                    receipt_line = Some(line);
+                } else if frame["op"] == "state"
+                    && frame["settings"]["host_name"]["configured"] == "New name"
+                    && frame["fleet"].as_array().is_some_and(|fleet| {
+                        fleet.iter().any(|row| {
+                            row["host_id"] == remote
+                                && row["listener_id"] == *node
+                                && row["mru_rank"].is_number()
+                                    == (op == "record_directory_reference")
+                        })
+                    })
+                {
+                    if let Some(receipt_line) = receipt_line {
+                        f.send_raw(p, receipt_line.as_bytes());
+                        f.send_raw(p, line.as_bytes());
+                        projection = Some(frame);
+                        return true;
+                    }
+                }
+            }
+            false
+        });
+        let trace_count = if op == "record_directory_reference" {
+            2
+        } else {
+            1
+        };
+        render_state(&f, p); // In-order NDJSON barrier after Frame.read.
+        let log = f.output(p, true);
+        let traces: Vec<Value> = log
+            .lines()
+            .filter_map(|line| {
+                let json = line.strip_prefix("cito-ui: fleet-wire ")?;
+                Some(serde_json::from_str(json).unwrap())
+            })
+            .collect();
+        let frame = projection.unwrap();
+        assert_eq!(traces.len(), trace_count, "{log}\n{frame}");
+        (frame, traces.into_iter().last().unwrap())
+    };
+    let (_, renamed) = round_trip("set_host_name", "rename", json!({"host_name":"New name"}));
+    let (recorded_frame, copied) = round_trip(
+        "record_directory_reference",
+        "copy",
+        json!({"scoped_id":scoped_id}),
+    );
+    let history = f.rows("SELECT scoped_id, last_referenced_at_ms FROM directory_mru");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["scoped_id"], scoped_id);
+    for trace in [&renamed, &copied] {
+        let name = &trace["host_name"];
+        assert_eq!(name["configured"], "New name");
+        assert_eq!(name["environment"], f.env["CITO_HOST_NAME"]);
+        assert_eq!(name["effective"], name["environment"]);
+        assert_eq!(
+            name["os_default"],
+            cito_native::core::identity::os_host_name()
+        );
+        let fleet = trace["fleet"].as_array().unwrap();
+        assert_eq!(fleet.len(), 2, "{fleet:?}");
+        for (host, host_name, is_local) in [
+            (local_host.clone(), &name["effective"], true),
+            (json!(remote), &json!("Travel laptop"), false),
+        ] {
+            let entry = fleet.iter().find(|entry| entry["host_id"] == host).unwrap();
+            assert_eq!(entry["listener_id"], *node);
+            assert_eq!(entry["scoped_id"], scoped_id);
+            assert_eq!(entry["host_name"], *host_name);
+            assert_eq!(entry["listen_mode"], "manual");
+            assert_eq!(entry["is_local"], is_local);
+            assert_eq!(entry["can_message"], false); // Neither device is an Agent.
+            assert_eq!(entry["can_stop"], false);
+            assert_eq!(
+                entry["attachments"],
+                json!([{
+                    "channel_id":format!("{}:human", host.as_str().unwrap()), "location":"device",
+                    "host_id":host, "display_name":host_name,"availability":"ACTIVE","is_local":is_local
+                }])
+            );
+            if trace == &copied {
+                assert_eq!(
+                    entry["last_referenced_at_ms"],
+                    history[0]["last_referenced_at_ms"]
+                );
+                assert_eq!(entry["mru_rank"], 1);
+            } else {
+                assert!(entry.get("last_referenced_at_ms").is_none());
+                assert!(entry.get("mru_rank").is_none());
+            }
+        }
+    }
+    assert_eq!(recorded_frame["settings"]["host_name"], copied["host_name"]);
 }
 
 #[test]
@@ -297,12 +673,12 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let mut base = state_with_settings(cfg.clone());
-    f.send(p, base.clone());
+    send_ui_fixture(&f, p, base.clone());
     f.send(p, json!({"op":"test_menu_open"}));
     let menu = render_state(&f, p);
     let mut warning = base.clone();
     warning["warning"] = json!("Connection is degraded.");
-    f.send(p, warning);
+    send_ui_fixture(&f, p, warning);
     assert!(
         render_state(&f, p)["menu_rebuilds"].as_u64().unwrap()
             > menu["menu_rebuilds"].as_u64().unwrap()
@@ -316,7 +692,7 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
         .is_null());
     let settings_before = render_state(&f, p);
     base["warning"] = json!("Refresh will retry shortly.");
-    f.send(p, base.clone());
+    send_ui_fixture(&f, p, base.clone());
     assert!(
         render_state(&f, p)["settings_rebuilds"].as_u64().unwrap()
             > settings_before["settings_rebuilds"].as_u64().unwrap()
@@ -347,7 +723,7 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
     cfg["hubs"][0]["human_paused"] = json!(false);
     base["settings"] = cfg;
     base.as_object_mut().unwrap().remove("warning");
-    f.send(p, base);
+    send_ui_fixture(&f, p, base);
     let fresh = inspect(&f, p);
     assert!(fresh.settings("channel_inventory_error").is_null());
     assert_eq!(fresh.settings("toggle_inbox")["text"], "Pause");
@@ -492,10 +868,10 @@ fn a_fenced_pair_receipt_settles_only_the_matching_control_without_copying() {
     let action = f.frames_for(p, "channel_pair").next_back().unwrap();
     let id = action["request_id"].clone();
     let mut receipt = json!({"op":"settings","source_op":"channel_pair","channel_id":"channel","request_id":id,"hub":"work","authority_changed":true,"committed":true,"warning":"Hub changed."});
-    f.send(p, receipt.clone());
+    send_ui_fixture(&f, p, receipt.clone());
     assert_eq!(inspect(&f, p)["pending_controls"], json!([id]));
     receipt["hub"] = action["hub"].clone();
-    f.send(p, receipt);
+    send_ui_fixture(&f, p, receipt);
     let settled = inspect(&f, p);
     assert_eq!(settled["pending_controls"], json!([]));
     assert_eq!(
@@ -645,7 +1021,7 @@ fn channel_pair_without_prior_test_result_disables_immediately() {
 fn menu_close_removes_inline_rename_without_a_background_frame() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, state());
+    send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "rename:personal:repo-abcdefghijkl");
@@ -757,8 +1133,11 @@ fn every_settings_menu_entry_cancels_tracking_and_footer_advertises_shortcut() {
         let mut frame = state();
         frame["listeners"] = json!([]);
         frame["settings"] = settings();
-        f.send(p, frame);
+        send_ui_fixture(&f, p, frame);
         f.send(p, json!({"op":"test_menu_open"}));
+        if id == "open_hub_settings:personal" {
+            control(&f, p, "hub:personal");
+        }
         let before = inspect(&f, p);
         assert_eq!(before.menu("open_settings")["tooltip"], "Settings… (⌘,)");
         assert!(!before.menu(id).is_null(), "{id}");
@@ -785,7 +1164,7 @@ fn local_key_monitor_accepts_only_exact_command_shortcuts() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
-    f.send(p, frame);
+    send_ui_fixture(&f, p, frame);
     for (character, op) in [(",", "open_settings"), ("k", "open_directory")] {
         let count = || f.frames_for(p, op).count();
         let baseline = count();
@@ -1003,7 +1382,11 @@ fn app_check_pending_uses_checking_label_and_accessibility() {
     assert_eq!(button["accessibility_label"], "Checking…");
     assert_eq!(button["enabled"], false);
     let request = latest(&f, p, "setup_apply");
-    f.send(p, json!({"op":"state","source_op":"setup_apply","request_id":request["request_id"],"committed":true,"ok":true}));
+    send_ui_fixture(
+        &f,
+        p,
+        json!({"op":"state","source_op":"setup_apply","request_id":request["request_id"],"committed":true,"ok":true}),
+    );
     let unconfirmed = inspect(&f, p).settings("setup_app:fixture");
     assert_eq!(unconfirmed["text"], "Check & Repair");
     assert_eq!(unconfirmed["enabled"], true);

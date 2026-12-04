@@ -98,13 +98,10 @@ impl<'a> ClosedLoop<'a> {
             &launcher,
             "#!/bin/sh\necho $$ >> \"$HOME/ui-pids\"\nexec 3<> \"$HOME/ui-commands\"\nCITO_UI_TEST_COMMANDS_FD=3 exec \"$TEST_UI\" 2>> \"$HOME/ui-stderr\"\n",
         );
-        let staged_ui = root().join("bin/cito-ui-darwin-arm64");
-        let test_ui =
-            option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| staged_ui.to_str().unwrap());
         let mut env = vec![
             ("CITO_DISABLE_UI", "0"),
             ("CITO_UI_BINARY", launcher.to_str().unwrap()),
-            ("TEST_UI", test_ui),
+            ("TEST_UI", test_ui_binary()),
         ];
         env.extend_from_slice(extra);
         let daemon = f.daemon(&env);
@@ -322,13 +319,12 @@ fn ui_fixture() -> (Fixture, usize) {
     let ui = start(&f);
     (f, ui)
 }
+fn test_ui_binary() -> &'static str {
+    option_env!("CITO_TEST_BUILT_UI")
+        .expect("UI oracle tests require a non-release companion build")
+}
 fn start(f: &Fixture) -> usize {
-    let ui = root().join("bin/cito-ui-darwin-arm64");
-    f.spawn(
-        option_env!("CITO_TEST_BUILT_UI").unwrap_or_else(|| ui.to_str().unwrap()),
-        &[],
-        &[],
-    )
+    f.spawn(test_ui_binary(), &[], &[])
 }
 fn inspect(f: &Fixture, p: usize) -> Value {
     inspect_as(f, p, None)
@@ -436,6 +432,36 @@ fn node(snapshot: &Value, surface: &str, id: &str) -> Value {
 fn control(f: &Fixture, p: usize, id: &str) {
     f.send(p, json!({"op":"test_control","id":id}));
 }
+#[track_caller]
+fn assert_segment_press(f: &Fixture, p: usize, id: &str, edge: &str, commit: bool) {
+    let samples = || {
+        f.output(p, true)
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("cito-ui: segment-press ")
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = samples().len();
+    f.send(
+        p,
+        json!({"op":"test_control","id":id,"segment_press":edge,"commit":commit}),
+    );
+    inspect(f, p);
+    let after = samples();
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "no press sample for {id} at {edge}"
+    );
+    let (pressed, y) = after[before]
+        .split_once(' ')
+        .unwrap_or((&after[before], ""));
+    assert_eq!(pressed, "true", "{id} at {edge}");
+    assert_eq!(y.parse::<f64>().unwrap(), 0.0, "{id} at {edge}");
+}
+
 fn listening_header(snapshot: &Value) -> Value {
     snapshot.menu("listening_sessions_header")["children"][0]["text"].clone()
 }
@@ -463,8 +489,79 @@ fn send_fixture(f: &Fixture, p: usize, mut frame: Value) {
 }
 
 fn send_companion(f: &Fixture, p: usize, mut frame: Value) {
+    complete_fixture_fleet(&mut frame);
     cito_native::daemon::project_companion_frame(&mut frame, &f.home);
     f.send(p, frame);
+}
+
+/// Complete synthetic state fixtures at the Fleet wire seam, not in the companion.
+/// Daemon relay and closed-loop tests continue to use unmodified producer frames.
+fn send_ui_fixture(f: &Fixture, p: usize, mut frame: Value) {
+    complete_fixture_fleet(&mut frame);
+    f.send(p, frame);
+}
+
+fn complete_fixture_fleet(frame: &mut Value) {
+    if frame["op"] != "state" || !frame["fleet"].is_null() {
+        return;
+    }
+    let remote = frame
+        .as_object_mut()
+        .and_then(|fields| fields.remove("remote_fleet_fixture"));
+    let Some(listeners) = frame["listeners"].as_array() else {
+        return;
+    };
+    let fleet: Vec<_> = listeners
+        .iter()
+        .map(|row| (row, true))
+        .chain(
+            remote
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|row| (row, false)),
+        )
+        .filter(|(row, _)| row["harness"] != "human" && row["is_self_principal"] != false)
+        .map(|(row, local)| fixture_fleet_route(row, local))
+        .collect();
+    frame["fleet"] = json!(fleet);
+}
+
+fn fixture_fleet_route(row: &Value, local: bool) -> Value {
+    let hub = row["hub"].as_str().unwrap_or("personal");
+    let public_id = row["scoped_id"]
+        .as_str()
+        .unwrap_or_else(|| row["public_id"].as_str().unwrap_or_default());
+    let scoped_id = if public_id.starts_with(&format!("{hub}:")) {
+        public_id.to_owned()
+    } else {
+        format!("{hub}:{public_id}")
+    };
+    let mut entry = row.clone();
+    entry["hub"] = json!(hub);
+    entry["scoped_id"] = json!(scoped_id);
+    entry["host_id"] = json!(if local {
+        "this-mac"
+    } else {
+        row["host_id"].as_str().unwrap_or("remote")
+    });
+    entry["host_name"] =
+        json!(row["host_name"]
+            .as_str()
+            .unwrap_or(if local { "This Mac" } else { "Laptop" }));
+    entry["listen_mode"] = json!(row["listen_mode"].as_str().unwrap_or("manual"));
+    entry["is_local"] = json!(local);
+    entry["is_self_principal"] = json!(true);
+    entry["availability"] = json!(row["availability"].as_str().unwrap_or("ACTIVE"));
+    entry["attachments"] = row["attachments"]
+        .as_array()
+        .map_or(json!([]), |_| row["attachments"].clone());
+    entry["can_message"] = json!(!local && row["can_message"] != false);
+    for key in ["can_pin", "can_rename", "can_stop", "can_set_scope"] {
+        entry[key] = json!(local && row[key] != false);
+    }
+    entry
 }
 fn peer(id: &str) -> Value {
     json!({"hub":"personal","listener_id":format!("c_{id}"),"display_address":format!("bob/fixture#{}", &cito_native::core::identity::hash(id)[..4]),"public_id":id,"scoped_id":format!("personal:{id}"),"user":"bob","host_id":"remote","host_name":"laptop","harness":"fixture","title":id,"about":"Schema work","repo":"acme/service","branch":"main","scope":"workspace","last_seen_at":"2030-01-01T00:00:00Z","is_self_principal":false,"channels":["laptop"]})

@@ -52,7 +52,7 @@ func resolveHarnessVisual(_ harness: String, harnesses: [String: HarnessMeta]) -
     )
 }
 
-struct ChannelAttachment: Decodable, Equatable {
+struct ChannelAttachment: Codable, Equatable {
     let location: String, display_name: String, availability: String
     let is_local: Bool
     var channel_id: String? = nil
@@ -94,12 +94,13 @@ struct Hub: Decodable, Equatable {
     var client_id: String? = nil
     var redirect_port: Int? = nil
     var principal_id: String? = nil
+    var authority_epoch: UInt64? = nil
 
     private enum CodingKeys: String, CodingKey {
         case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -111,7 +112,6 @@ struct Listener: Decodable, Equatable {
     let listen_mode: String?
     let display_address: String
     let host_name: String?
-    let channels: [String]?
     let attachments: [ChannelAttachment]?
     var is_self_principal: Bool? = nil
     var can_set_scope: Bool? = nil
@@ -143,11 +143,31 @@ struct RemotePeer: Decodable, Equatable {
     var custom_title: Bool? = nil
     let cwd: String?, repo: String?, branch: String?
     let is_self_principal: Bool?
-    let channels: [String]?
     var attachments: [ChannelAttachment]? = nil
     var display_title: String? = nil
     var use_app_title: Bool? = nil
     var display_about: String? = nil
+}
+struct FleetEntry: Codable, Equatable {
+    // listener_id identifies the Node; host_id identifies this device on the route.
+    let hub: String, listener_id: String, scoped_id: String
+    let host_id: String, host_name: String, harness: String, listen_mode: String
+    let session_id: String?, user: String?, title: String?, about: String?
+    let custom_title: Bool?, cwd: String?, repo: String?, branch: String?, scope: String?
+    let display_address: String
+    let availability: String
+    let is_local: Bool, is_self_principal: Bool
+    let can_pin: Bool, can_rename: Bool, can_stop: Bool, can_set_scope: Bool, can_message: Bool
+    let attachments: [ChannelAttachment]
+    private(set) var last_referenced_at_ms: UInt64?, mru_rank: Int?
+    let display_title: String?, use_app_title: Bool?, display_about: String?
+
+    var withoutRecency: Self {
+        var row = self
+        row.last_referenced_at_ms = nil
+        row.mru_rank = nil
+        return row
+    }
 }
 struct ActivityItem: Decodable, Equatable {
     let hub: String
@@ -230,17 +250,6 @@ struct ChannelSetupItem: Decodable, Equatable {
     var reusable_binding: ReusableChannelBinding? = nil
 
     var serviceSaveTitle: String { service_save_label ?? "Save Service" }
-
-    func canSendTest(drafts: [String: String], visibleFields: [ChannelFieldItem]) -> Bool {
-        guard can_test == true else { return false }
-        let required = visibleFields.filter { $0.required }
-        let blanked = required.contains { field in
-            drafts[field.key].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
-        }
-        return (configured && !blanked) || required.allSatisfy {
-            !(drafts[$0.key] ?? $0.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-    }
 }
 struct AppSetupItem: Decodable, Equatable {
     let id: String
@@ -273,10 +282,11 @@ struct HubFormProfile: Equatable {
     let url: String, issuer: String, clientId: String, redirectPort: String
 }
 extension Hub {
-    // Hubs & Network compares only the fields its rows and edit actions consume.
+    // Hubs & Network keeps row fields and their authority identity.
     init(name: String, url: String, auth_mode: String, enabled: Bool, is_default: Bool,
          status: String, user: String?, error: String?, issuer: String?, client_id: String?,
-         is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil) {
+         is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil, principal_id: String? = nil,
+         authority_epoch: UInt64? = nil) {
         self.name = name
         self.wireURL = url
         self.auth_mode = auth_mode
@@ -290,14 +300,31 @@ extension Hub {
         self.is_builtin = is_builtin
         self.can_login = can_login
         self.redirect_port = redirect_port
+        self.principal_id = principal_id
+        self.authority_epoch = authority_epoch
     }
 
+    var authenticatedPrincipal: String? { principal_id.flatMap { $0.isEmpty ? nil : $0 } }
+    var channelEditorPrincipal: String { authenticatedPrincipal ?? user ?? "local" }
+
     func sharesChannelAuthority(with other: Hub?) -> Bool {
-        guard let other else { return false }
-        return url == other.url && user == other.user && principal_id == other.principal_id
+        guard let other, authority_epoch == other.authority_epoch, url == other.url, auth_mode == other.auth_mode else { return false }
+        let principal = authenticatedPrincipal
+        guard principal == other.authenticatedPrincipal else { return false }
+        return principal != nil || user == other.user
     }
     var formProfile: HubFormProfile {
         HubFormProfile(name: name, url: normalizedHubURL(url), issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "")
+    }
+}
+struct HostNameSettings: Codable, Equatable {
+    let effective: String, configured: String?, os_default: String, environment: String?
+    var env_override: Bool { environment != nil }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.effective == rhs.effective && lhs.os_default == rhs.os_default && lhs.environment == rhs.environment &&
+            (lhs.configured == nil) == (rhs.configured == nil) &&
+            (lhs.configured ?? "").unicodeScalars.elementsEqual((rhs.configured ?? "").unicodeScalars)
     }
 }
 struct SettingsPayload: Decodable, Equatable {
@@ -308,11 +335,12 @@ struct SettingsPayload: Decodable, Equatable {
     var hubs: [Hub]
     let host_hub: HostHubSummary
     let launch_at_login: Bool
+    let host_name: HostNameSettings?
 
     // The scoped inventory is reconciled separately against its own Hub cache.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.apps == rhs.apps && lhs.hubs == rhs.hubs && lhs.host_hub == rhs.host_hub &&
-            lhs.launch_at_login == rhs.launch_at_login
+            lhs.launch_at_login == rhs.launch_at_login && lhs.host_name == rhs.host_name
     }
 }
 // Invite ports accept both daemon numeric values and clipboard string aliases.
@@ -346,7 +374,11 @@ struct ReceiptEnvelope: Decodable {
     var authority_changed: Bool?
     var error: String?
     var warning: String?
+    var maintenance_warning: String?
 
+    var channelTestWarning: String? {
+        [maintenance_warning, warning].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+    }
     var operation: String? { source_op ?? action }
     var failed: Bool { op == "error" || ok == false }
 }
@@ -369,7 +401,18 @@ struct Frame {
             // The closure is synchronous: retire correlated controls before reading
             // the projection, using the same parsed JSON and the same receipt keys.
             receive?(receipt) {
-                (try? FrameProjection(from: decoder)).map { Frame(envelope: receipt, projection: $0) }
+                do {
+                    let projection = try FrameProjection(from: decoder)
+                    #if CITO_HEADLESS_ORACLE
+                    FleetWireTrace.observe(receipt, projection)
+                    #endif
+                    return Frame(envelope: receipt, projection: projection)
+                } catch {
+                    #if CITO_HEADLESS_ORACLE
+                    if FleetWireTrace.enabled { diagnostic("fleet-wire decode failed: \(error)") }
+                    #endif
+                    return nil
+                }
             }
         }
     }
@@ -380,6 +423,24 @@ struct Frame {
         _ = try decoder.decode(Incoming.self, from: data)
     }
 }
+
+#if CITO_HEADLESS_ORACLE
+private struct FleetWireTrace: Encodable {
+    static let enabled = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1" &&
+        ProcessInfo.processInfo.environment["CITO_UI_FLEET_WIRE_TRACE"] == "1"
+    let request_id: String?
+    let fleet: [FleetEntry]
+    let host_name: HostNameSettings
+
+    static func observe(_ receipt: ReceiptEnvelope, _ projection: FrameProjection) {
+        guard enabled, let fleet = projection.fleet, let hostName = projection.settings?.host_name else { return }
+        let trace = Self(request_id: receipt.request_id, fleet: fleet, host_name: hostName)
+        if let data = try? JSONEncoder().encode(trace) {
+            diagnostic("fleet-wire " + String(decoding: data, as: UTF8.self))
+        }
+    }
+}
+#endif
 
 struct FrameProjection: Decodable {
     let config: HubInviteConfig?
@@ -392,7 +453,7 @@ struct FrameProjection: Decodable {
     let hubs: [Hub]?
     let listeners: [Listener]?
     let available: [Candidate]?
-    let my_remote_listeners: [RemotePeer]?
+    let fleet: [FleetEntry]?
     let directory_online_count: Int?
     let unread_count: Int?
     let activity: [ActivityItem]?
@@ -527,15 +588,14 @@ struct ChannelUiState: Equatable {
         get { pairing?.url }
         set { pairing?.url = newValue }
     }
-    var testResult: (ok: Bool, detail: String)?
-    var testResultIsLatest = false
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.editingGateway == rhs.editingGateway && lhs.editingPersonal == rhs.editingPersonal && lhs.manualEntry == rhs.manualEntry &&
-        lhs.drafts == rhs.drafts && lhs.pairing == rhs.pairing &&
-        lhs.testResult?.ok == rhs.testResult?.ok && lhs.testResult?.detail == rhs.testResult?.detail &&
-        lhs.testResultIsLatest == rhs.testResultIsLatest
+    struct TestResult: Equatable {
+        enum Tone { case success, advisory, failure }
+        let tone: Tone
+        let detail: String
+        var warning: String? = nil
     }
+    var testResult: TestResult?
+    var testResultIsLatest = false
 
     mutating func resetPersonal(preservePendingPair: Bool = false) {
         editingPersonal = false

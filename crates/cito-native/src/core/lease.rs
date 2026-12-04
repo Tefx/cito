@@ -53,6 +53,15 @@ pub fn evaluate_node_lease(registration: &Value, now: u64) -> &'static str {
     }
 }
 
+fn machine_name(channel: &Value) -> Option<&str> {
+    // Human attachment producers send the OS name as host_name; accept a
+    // separate OS name when a channel carries both machine and display names.
+    ["os_host_name", "host_name"]
+        .into_iter()
+        .filter_map(|key| channel[key].as_str())
+        .find(|name| !name.trim().is_empty())
+}
+
 pub fn reconcile_registration_state(reg: &mut Value, now: u64) {
     // Reconciliation at the Hub always uses its current clock, not a cached stamp.
     if let Some(fields) = reg.as_object_mut() {
@@ -69,16 +78,16 @@ pub fn reconcile_registration_state(reg: &mut Value, now: u64) {
                 let availability = attachment_availability(channel, now);
                 let superseded = human_device
                     && availability == "UNLISTENED"
-                    && channel["host_name"]
-                        .as_str()
-                        .is_some_and(|name| !name.trim().is_empty())
-                    && channels.iter().any(|(other_id, other)| {
-                        other_id != id
-                            && other["host_name"] == channel["host_name"]
-                            && matches!(
-                                attachment_availability(other, now),
-                                "ACTIVE" | "DISCONNECTED_RETAINED"
-                            )
+                    && machine_name(channel).is_some_and(|name| {
+                        channels.iter().any(|(other_id, other)| {
+                            other_id != id
+                                && other["host_id"] != "hub"
+                                && machine_name(other) == Some(name)
+                                && matches!(
+                                    attachment_availability(other, now),
+                                    "ACTIVE" | "DISCONNECTED_RETAINED"
+                                )
+                        })
                     });
                 (availability == "EXPIRED" || superseded).then(|| {
                     (
@@ -217,6 +226,25 @@ mod tests {
         assert_eq!(reg["scope"], "self");
         assert_eq!(attachments(&reg, "local", 2000001).len(), 4);
     }
+    #[test]
+    fn supersession_prefers_os_names_and_falls_back_for_legacy_attachments() {
+        let mut reg = json!({"channels":{
+            "old:human":{"host_id":"old","os_host_name":"device.local","host_name":"Old Label","state":"UNLISTENED","binding_generation":3},
+            "legacy:human":{"host_id":"legacy","host_name":"device.local","state":"UNLISTENED","binding_generation":5},
+            "different:human":{"host_id":"different","os_host_name":"other.local","host_name":"Shared Label","state":"UNLISTENED","binding_generation":7},
+            "current:human":{"host_id":"current","os_host_name":"device.local","host_name":"Shared Label","state":"ACTIVE","updated_at_ms":99},
+            "not-a-device:human":{"host_id":"not-a-device","host_name":"Hub","state":"UNLISTENED"},
+            "hub:channel":{"host_id":"hub","host_name":"Hub","state":"ACTIVE"}
+        }});
+        reconcile_registration_state(&mut reg, 100);
+        for (id, generation) in [("old:human", 3), ("legacy:human", 5)] {
+            assert!(reg["channels"].get(id).is_none());
+            assert_eq!(reg["device_generation_fences"][id], generation);
+        }
+        assert!(reg["channels"].get("different:human").is_some());
+        assert!(reg["channels"].get("not-a-device:human").is_some());
+    }
+
     #[test]
     fn exact_hub_clock_boundaries_and_stale_summary() {
         let mut reg = json!({"harness":"human","human_paused":false,"about":"Keep me","scope":"self","human_control_revision":3,"state":"UNLISTENED","channels":{"a":{"host_id":"laptop","state":"ACTIVE","updated_at_ms":1000,"owner_token":"private"}}});

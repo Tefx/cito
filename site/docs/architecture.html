@@ -136,7 +136,7 @@
 
       <h2 id="mcp-tools">5. Public MCP &amp; CLI Interfaces</h2>
       <h3>Listener lifecycle</h3>
-      <p>Stop detaches one session and suppresses automatic re-enrollment without changing Auto-Listen. Stop All applies to this Mac's agent listeners on the selected Hub, disables its Auto-Listen, and leaves other hosts and Human delivery unchanged. Turning Auto-Listen off retires unpinned auto-listeners; pinning never overrides a definitive closure or disconnect. See <a class="text-link" href="./plugins.html#agent-plugins">plugin lifecycle settings</a> for the distinction between PID binding and idle retirement.</p>
+      <p>Stop detaches one session and suppresses automatic re-enrollment without changing Auto-Listen. <strong>Stop This Mac</strong> applies to this Mac's agent listeners on the selected Hub, disables its Auto-Listen, and leaves other hosts and Human delivery unchanged. Turning Auto-Listen off retires unpinned auto-listeners; pinning never overrides a definitive closure or disconnect. See <a class="text-link" href="./plugins.html#agent-plugins">plugin lifecycle settings</a> for the distinction between PID binding and idle retirement.</p>
       <h3>MCP Tools</h3>
       <p>The five session-bound tools—<code>cito_listen</code>, <code>cito_status</code>, <code>cito_unlisten</code>, <code>cito_send</code>, and <code>cito_inbox</code>—reject an explicit <code>human</code> caller with <code>FORBIDDEN</code>. <code>cito_find</code> does not bind to a session and accepts <code>human</code> as a search filter. Human Nodes remain valid recipients for <code>cito_send</code>.</p>
       <div class="docs-table-wrap" role="region" aria-label="MCP tools" tabindex="0">
@@ -219,7 +219,7 @@ cito inbox [--hub &lt;hub&gt;] [--unread|--peek|--no-ack|--ack-all] [--ack &lt;i
 cito daemon
 cito mcp-stdio
 cito --version | -v
-cito setup [--invite &lt;code-or-url&gt;] [--print-invite] [--disconnect-all [--purge-data]] [--build-app[=&lt;path&gt;]] [--open-app] [--enable-hub &lt;name&gt;] [--disable-hub &lt;name&gt;] [--remove-hub &lt;name&gt;] [--status] [--dry-run] [--force] [--enable &lt;harness&gt;] [--disable &lt;harness&gt;] [--uninstall [--purge-data]] [--url &lt;url&gt; [--hub &lt;name&gt;] [--user &lt;user&gt;] [--auth &lt;none|token|oidc&gt;] [--token &lt;t&gt;] [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;0..65535&gt;] [--default]] [--share-hub|--no-share-hub] [--share-port &lt;port&gt;] [--login-item|--no-login-item] [--json]
+cito setup [--invite &lt;code-or-url&gt;] [--print-invite] [--disconnect-all [--purge-data]] [--build-app[=&lt;path&gt;]] [--open-app] [--enable-hub &lt;name&gt;] [--disable-hub &lt;name&gt;] [--remove-hub &lt;name&gt;] [--status] [--host-name &lt;name&gt;] [--dry-run] [--force] [--enable &lt;harness&gt;] [--disable &lt;harness&gt;] [--uninstall [--purge-data]] [--url &lt;url&gt; [--hub &lt;name&gt;] [--user &lt;user&gt;] [--auth &lt;none|token|oidc&gt;] [--token &lt;t&gt;] [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;0..65535&gt;] [--default]] [--share-hub|--no-share-hub] [--share-port &lt;port&gt;] [--login-item|--no-login-item] [--json]
 cito hub [--name &lt;name&gt;] [--port &lt;port&gt;] [--bind &lt;addr&gt;] [--auth &lt;none|token|oidc&gt;] [--token &lt;t&gt;] [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;1..65535&gt;] [--required-role &lt;role&gt;] [--data-dir &lt;dir&gt;]</code></pre>
       </div>
     </main>

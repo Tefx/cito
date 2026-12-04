@@ -8,7 +8,7 @@ pub const USAGE: &str = "Usage: cito <command> [options]
        cito --version | -v
 
 Commands:
-  status     Show listeners, available sessions, and Hubs
+  status     Show host name, listeners, available sessions, and Hubs
   listen     Register a session or attach this Human device
   unlisten   Unregister sessions or detach this Human device
   rename     Rename the current session across its Hubs
@@ -708,9 +708,37 @@ fn hub_blocked_copy(hub: &Value) -> Option<(&'static str, Option<&'static str>)>
     })
 }
 
+pub(super) fn host_name_status(configured: Option<&str>) -> Value {
+    let environment = std::env::var("CITO_HOST_NAME")
+        .ok()
+        .filter(|name| !name.is_empty());
+    json!({
+        "effective": super::identity::effective_host_name(configured),
+        "configured": configured,
+        "os_default": super::identity::os_host_name(),
+        "environment": environment,
+    })
+}
+
+pub(super) fn format_host_name_status(host: &Value) -> String {
+    let name = |field: &str| match host[field].as_str() {
+        Some(value) => value
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>(),
+        None => "(not set)".into(),
+    };
+    format!(
+        "Host name: {}\n  Configured override: {}\n  OS default: {}\n  CITO_HOST_NAME override: {}\n",
+        name("effective"), name("configured"), name("os_default"), name("environment")
+    )
+}
+
 pub fn format_status(payload: &Value) -> String {
     use std::fmt::Write;
-    let mut text = String::new();
+    let mut text = payload
+        .get("host_name")
+        .map_or_else(String::new, format_host_name_status);
     let label = |row: &Value| {
         payload["harnesses"]
             .as_array()
@@ -1080,7 +1108,11 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             };
             let payload = control_request(config, &action)?;
             if cmd == "status" {
-                project_status(payload, input.get("hub"))?
+                let mut status = project_status(payload, input.get("hub"))?;
+                let (_, _, rest) = super::setup::read_normalized_config(&config.config_path)?;
+                status["host_name"] =
+                    host_name_status(rest.get("host_name").and_then(Value::as_str));
+                status
             } else {
                 payload
             }

@@ -25,10 +25,10 @@ CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env CITO_UPDATE_SCREENSHOTS=1 
 
 Inspect all six PNGs at their native sizes and keep HTML `width` and `height` in sync.
 
-- `menu-dark.png` (760 × 740): Personal and work Hub selectors, the pinned Codex session `Release review`, and `Available Sessions` showing Pi Coding Agent (`Build checks` with `/reload`) and Claude Code (`Design review` with `+ Listen`). Activity shows `2 unread`.
-- `directory-dark.png` (1120 × 880): `All Nodes`, `Mine`, and `All Hubs`, with unclipped `People`, `Pi Coding Agent`, `Codex`, `Claude Code`, and `Antigravity` filters. Rows show readable addresses and `Message` buttons.
+- `menu-dark.png` (760 × 988): Personal and work Hub selectors, the pinned Codex session `Release review`, and `AVAILABLE ON THIS MAC` showing Pi (`Build checks` with `/reload`) and Claude Code (`Design review` with `+ Listen`). Activity shows `2 unread`.
+- `directory-dark.png` (1120 × 880): `All Nodes`, `Mine`, and `All Hubs`, with unclipped `People`, `Pi`, `Codex`, `Claude Code`, and `Antigravity` filters. Rows show readable addresses and `Message` buttons.
 - `activity-dark.png` (1120 × 880): Unread markers, complete sender labels such as `personal · @bob (Design) → You`, and visible `Reply`, `Copy`, `Read All`, and `Clear…` controls. The passive Agent → Agent row has no unread bar or `Reply` button.
-- `settings-apps-dark.png` (1040 × 920): Pi Coding Agent, Codex, and Claude Code are connected, with `Check & Repair` and `Disconnect`. Only Antigravity has `Set Up`, and only Claude Code is labeled `Experimental`.
+- `settings-apps-dark.png` (1040 × 920): Pi, Codex, and Claude Code are connected, with `Check & Repair` and `Disconnect`. Only Antigravity has `Set Up`, and only Claude Code is labeled `Experimental`.
 - `settings-channels-dark.png` (1040 × 920): Hub selector, Hub-scoped `Inbox · @alice` showing `Telegram · Activity`, and paired Telegram with generic bot `@example_bot` and visible `Use Outbound-Only`.
 - `settings-hubs-dark.png` (1040 × 920): Sharing controls and `Copy Invite Code`, plus `Join from Clipboard` and personal/work Hub rows with the personal Hub marked `Default`.
 
@@ -42,6 +42,6 @@ Do not generate mock UI artwork or modify labels in an image editor. Screenshot 
 
 `site/assets/art/architecture-topology.svg` is an editable 960 × 420 vector diagram with three dark slate panels (`#12151C`) and cards (`#171B24`). Use cobalt and sky signal lines on dark backgrounds and reserve clear lanes outside text boxes. Keep labels editable and reference the SVG `title` and `desc` from `aria-labelledby`.
 
-- **Agent Session Nodes:** Show both directions: Pi Coding Agent, Codex, Antigravity, and Claude Code send signals through `cito-mcp` and `cito daemon (:4290)` to the Hub; the daemon delivers wakes back to agent sessions via `Harness plugins`. Label the `self | workspace` scope.
+- **Agent Session Nodes:** Show both directions: Pi, Codex, Antigravity, and Claude Code send signals through `cito-mcp` and `cito daemon (:4290)` to the Hub; the daemon delivers wakes back to agent sessions via `Harness plugins`. Label the `self | workspace` scope.
 - **Cito Hub:** Embedded locally or shared on `:4291`. Show HubEngine (SQLite WAL), Node Registry & Leases (Node 1 ↔ Channels 1..K), durable signals, atomic wake claims, and supported auth and transports.
 - **Human Node (@alice) & Attached Channels (1..K):** MacBook menu bar and Activity inbox, Mac Studio menu bar, and Hub-hosted Telegram (admin bot service and user pairing). Replies and read acknowledgments share the Hub path (`signal_ack / on_acked`); passive Telegram reading does not clear badges.
