@@ -4094,17 +4094,24 @@ fn generate_site_screenshots() {
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
     for tab in ["apps", "channels", "hubs"] {
-        if tab == "channels" {
-            // A native checkbox uses its active tint in the key window.
+        if tab == "apps" {
+            // Make Settings key once so native checkboxes keep their active tint.
             f.send(
                 p,
-                json!({"op":"test_control","id":"settings_tab:channels","pointer":true}),
+                json!({"op":"test_control","id":"settings_tab:apps","pointer":true}),
             );
         } else {
             control(&f, p, &format!("settings_tab:{tab}"));
         }
+        f.send(p, json!({"op":"test_end_editing"}));
         let snapshot = inspect_as(&f, p, Some("dark"));
         assert_eq!(snapshot["settings_tab"], tab);
+        for tab in ["apps", "channels", "hubs"] {
+            assert_eq!(
+                snapshot.settings(&format!("settings_tab:{tab}"))["focused"],
+                false
+            );
+        }
         assert_eq!(
             snapshot.settings(&format!("settings_{tab}_tab"))["scroll_required"],
             false,

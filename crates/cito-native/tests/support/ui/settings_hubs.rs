@@ -168,6 +168,27 @@ fn settings_tab_press_and_slide_keep_geometry_and_white_symbol_mask() {
         assert_eq!(strip["sliding"], true);
         assert_eq!(strip["white_slide_symbols"], 3, "{appearance}: {strip}");
     }
+
+    f.send(
+        p,
+        json!({"op":"test_control","id":"settings_tab:channels","pointer":true}),
+    );
+    assert_eq!(
+        inspect(&f, p).settings("settings_tab:channels")["focused"],
+        true
+    );
+
+    f.send(p, json!({"op":"test_settings_key","key":"command-3"}));
+    let hubs = inspect(&f, p);
+    assert_eq!(hubs["settings_tab"], "hubs");
+    assert_eq!(hubs.settings("settings_tab:channels")["focused"], false);
+    assert_eq!(hubs.settings("settings_tab:hubs")["focused"], true);
+
+    control(&f, p, "settings_tab:apps");
+    let apps = inspect(&f, p);
+    assert_eq!(apps["settings_tab"], "apps");
+    assert_eq!(apps.settings("settings_tab:hubs")["focused"], false);
+    assert_eq!(apps.settings("settings_tab:apps")["focused"], true);
 }
 
 #[test]

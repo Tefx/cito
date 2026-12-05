@@ -455,7 +455,8 @@ extension Companion {
         } else if let focusedSegment, focusedSegment.window !== window,
                   let id = focusedSegment.identifier?.rawValue,
                   focusedSegment.segmentArrow != nil || id == "record_global_shortcut" || id == "clear_global_shortcut",
-                  let control: MenuControl = findView(in: root, id: id), control.canBecomeKeyView, control.visibleRect.width > 0 {
+                  let control: MenuControl = findView(in: root, id: id.hasPrefix("settings_tab:") ? "settings_tab:\(settingsActiveTab)" : id),
+                  control.canBecomeKeyView, control.visibleRect.width > 0 {
             window.makeFirstResponder(control)
         }
         if targets.contains(.hubs) && revealAddHub && hubForm.isOpen,

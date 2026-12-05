@@ -226,10 +226,16 @@ final class SegmentedPillStrip: NSScrollView {
         }
         if let handoff, let doc = strip.documentView {
             if let id = handoff.focusedID, let focused = visible.first(where: { $0.identifier == id }) {
-                focused.window?.makeFirstResponder(focused)
+                let target: MenuControl
+                if let selected, handoff.selectedID != selected.identifier, selected.canBecomeKeyView {
+                    target = selected
+                } else {
+                    target = focused
+                }
+                target.window?.makeFirstResponder(target)
             }
-            // Restoring the responder can reveal it. The pre-image still owns
-            // the viewport when an accessibility press selected a different pill.
+            // Restoring the responder can reveal it. Restore the old offset
+            // before applying the selection's reveal policy below.
             let x = max(0, min(handoff.offset.x, doc.bounds.width - strip.contentView.bounds.width))
             strip.scrollHorizontally(to: x)
         }
@@ -262,6 +268,10 @@ final class SegmentedPillStrip: NSScrollView {
     func select(_ pill: MenuControl, userInitiated: Bool = false) {
         guard pills.contains(where: { $0 === pill }) else { return }
         if selected !== pill || userInitiated { reveal(pill) }
+        if pill.canBecomeKeyView, let window = pill.window,
+           pills.contains(where: { $0 !== pill && window.firstResponder === $0 }) {
+            window.makeFirstResponder(pill)
+        }
         guard selected !== pill else { return }
         let previous = thumbRect
         finishSlide()
