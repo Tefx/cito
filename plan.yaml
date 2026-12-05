@@ -53132,3 +53132,579 @@ phases:
       \ version/tags)\n  - [x] English-only vendor-neutral surfaces, `v90.verify-runtime`\
       \ `POSITIVE_EVIDENCE`, 8/8 strict codesign, 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`,\
       \ `0.25.0` parity."
+- id: v91
+  name: 'V91 v0.26.0 Release Preparation — Fresh Retina Screenshots, v89 Docs Sync,
+    16-Surface Version Bump & Full Candidate Gate (NO GIT TAG YET) [REQUIRES_SKILL:
+    contract-and-simplicity]'
+  status: done
+  gate: All v91 steps DONE; v91.verify-runtime (integration-verifier) emits validated
+    verifier.report.v2 PASS and v91.gate (gate-reviewer) emits validated gate.report.v2
+    PASS over full git diff 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD verifying
+    [R1]/[R1b] (all 7 PNGs regenerated, visually verified via read, exact dimensions,
+    matching alt/figcaption copy, og-card.png 1200x630 RGBA with zero CTA overlap
+    or menu canvas overhang via src/macos/HeadlessOracle.swift renderSocialCard only
+    in src/), [R2] (v89 discovery/search semantics synced in site/docs/architecture.html
+    and site/docs/guide.html, canonical harness order in .agents/plugins/marketplace.json,
+    English-only vendor-neutral copy), [R3] (all 16 version surfaces bumped 0.25.0
+    -> 0.26.0, Cargo.lock dependency versions preserved, packaging/homebrew/cito.rb
+    template untouched, all 8 arm64 binaries rebuilt/restaged at 0.26.0 with ./bin/cito
+    --version == cito v0.26.0, candidate bundle Cito.app/Contents/Info.plist CFBundleShortVersionString/CFBundleVersion
+    == 0.26.0, plugins/*/plugin.json == 0.26.0, 8/8 strict codesign, and 0 HeadlessOracle
+    symbols in bin/cito-ui-darwin-arm64), [R4] (7 pre-existing Rust 1.93.1 clippy
+    lints fixed in the 5 admitted test files only, PATH="$HOME/.cargo/bin:$PATH" cargo
+    clippy --workspace --all-targets --locked -- -D warnings exit 0 on pinned Rust
+    1.93.1, and crates/cito-native/src/** plus all other src/ files untouched), full
+    CI-parity checks passing, NO v0.26.0 git tag created or pushed, and /Users/tefx/.pi/**
+    and /Applications/Cito.app untouched.
+  context: '[DISPATCH: v0.26.0 Release Preparation — Fresh Retina Screenshots, OG
+    Card Fix, v89 Docs Sync, 16-Surface Version Bump, Rust 1.93.1 Clippy Fixes & Full
+    Candidate Gate (NO GIT TAG YET)] anchored on base_commit 953a8590f069a559a45b6a7e6f42bdcf2a760495
+    (depends_on: [v90]). Clean 3-step sequential DAG (v91.s1-prepare-v0260 -> v91.verify-runtime
+    -> v91.gate) bumping all 16 release surfaces from 0.25.0 to 0.26.0, restaging
+    all 8 arm64 release binaries, fixing renderSocialCard in src/macos/HeadlessOracle.swift
+    for og-card.png and regenerating/visually verifying all 7 site PNGs, syncing v89
+    discovery/search semantics and marketplace harness ordering, fixing 7 pre-existing
+    Rust 1.93.1 clippy lints in 5 admitted test files, and running full CI-parity
+    candidate verification without creating or pushing any v0.26.0 git tag.'
+  depends_on:
+  - v90
+  steps:
+  - id: v91.s1-prepare-v0260
+    name: 'S1: v0.26.0 16-Surface Version Bump, Retina Screenshots & OG Card Fix,
+      v89 Docs Sync, Rust 1.93.1 Clippy Fixes, Release Staging & CI-Parity Checks
+      ([R1, R1b, R2, R3, R4])'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - plugins/*/plugin.json\n    - plugins/claude/.claude-plugin/plugin.json\n\
+      \    - plugins/codex/.codex-plugin/plugin.json\n    - plugins/pi/package.json\n\
+      \    - .agents/plugins/marketplace.json\n    - site/index.html\n    - site/docs/*.html\n\
+      \    - site/assets/screenshots/*.png\n    - site/assets/og-card.png\n    - README.md\n\
+      \    - bin/**\n    - plugins/*/bin/**\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/mod.rs\n    - crates/cito-native/tests/support/ui/settings_hubs.rs\n\
+      \    - crates/cito-native/tests/support/ui/lazy_rendering.rs\n    - crates/cito-native/tests/support/ui/settlement.rs\n\
+      \    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - packaging/homebrew/cito.rb\n    - src/macos/Companion.swift\n\
+      \    - src/macos/DirectoryCell.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/GlobalHotKey.swift\n    - src/macos/MenuSurface.swift\n   \
+      \ - src/macos/Models.swift\n    - src/macos/PaletteAndMetrics.swift\n    - src/macos/Settings*.swift\n\
+      \    - src/macos/UIPrimitives.swift\n    - src/macos/main.swift\n    - crates/cito-native/src/**\n\
+      \    - crates/cito-native/tests/hub/**\n    - crates/cito-native/tests/native.rs\n\
+      \    - docs/DESIGN.md\n    - deploy/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Deliver:**\n  - **`[R3]` Version Bump (`0.25.0` -> `0.26.0`) Across All\
+      \ 16 Surfaces + Restage**:\n    1. `crates/cito-native/Cargo.toml` (`version\
+      \ = \"0.26.0\"`) and `Cargo.lock` (`cito-native` `0.26.0` only via Cargo — preserve\
+      \ all locked dependency versions!).\n    2–6. `plugins/{pi,codex,antigravity,claude,telegram}/plugin.json`\
+      \ (`\"version\": \"0.26.0\"`).\n    7–8. `plugins/claude/.claude-plugin/plugin.json`\
+      \ and `plugins/codex/.codex-plugin/plugin.json` (`\"version\": \"0.26.0\"`).\n\
+      \    9. `plugins/pi/package.json` (`\"version\": \"0.26.0\"`).\n    10. `.agents/plugins/marketplace.json`\
+      \ (both root `\"version\": \"0.26.0\"` and `plugins[0].version`: `\"0.26.0\"\
+      `).\n    11–15. `site/index.html` and `site/docs/{guide,hosting,plugins,architecture}.html`\
+      \ (`<meta name=\"application-version\" content=\"0.26.0\" />` and canonical\
+      \ `<footer>` `Cito v0.26.0` with zero inline `style` attributes in the `<footer>`\
+      \ element tree).\n    16. `README.md` (`# -> cito v0.26.0`).\n    - Keep `packaging/homebrew/cito.rb`\
+      \ strictly untouched as template (`__VERSION__`, `__SHA256__`).\n    - Rebuild\
+      \ release (`RUSTFLAGS='-D warnings' cargo build --release --locked`) and restage\
+      \ all 8 arm64 binaries (`bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ `plugins/*/bin/*`) at `0.26.0`, verifying `./bin/cito --version` == `cito\
+      \ v0.26.0`, `Cito.app/Contents/Info.plist` `CFBundleShortVersionString`/`CFBundleVersion`\
+      \ == `0.26.0` in the candidate bundle, `plugins/*/plugin.json` == `0.26.0`,\
+      \ 8/8 `codesign --verify --strict`, and 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`\
+      \ (note that `cito-ui-darwin-arm64` and `pi`/`codex`/`claude` helpers receive\
+      \ version metadata from `Info.plist`/`plugin.json` rather than embedded Mach-O\
+      \ strings).\n  - **`[R1]` & `[R1b]` Fix `og-card.png` Layout, Regenerate & Visually\
+      \ Verify All 7 PNGs**:\n    - **`[R1b]` `src/macos/HeadlessOracle.swift` (`renderSocialCard`)**:\
+      \ adjust `renderSocialCard` vertical layout/scale (keeping 1200x630 RGBA canvas\
+      \ and all text/artwork intact) so the `menu-dark.png` inset fits cleanly above\
+      \ the `brew install --cask tefx/tap/cito` CTA pill (`y=565`) with zero canvas\
+      \ overhang and zero CTA overlap.\n    - Run `CITO_UPDATE_SCREENSHOTS=1 cargo\
+      \ test -p cito-native --test native ui::oracle_e2e::generate_site_screenshots\
+      \ -- --ignored --exact` (after `0.26.0` bump/build if needed) to refresh `site/assets/screenshots/{menu-dark,directory-dark,activity-dark,settings-apps-dark,settings-channels-dark,settings-hubs-dark}.png`\
+      \ and `site/assets/og-card.png`.\n    - Visually inspect all 7 PNGs via `read`\
+      \ to confirm compact `.small` `11 pt` checkboxes, clean `Inbox -> checkbox ->\
+      \ EXTERNAL CHANNELS` spacing, ink-centered `Global Shortcut` row, crisp typography/icons,\
+      \ zero clipping/overlap (including `site/assets/og-card.png` zero CTA overlap\
+      \ and zero menu canvas overhang), exact dimensions (`menu-dark.png` 760x988,\
+      \ `directory-dark.png` 1120x880, `activity-dark.png` 1120x880, `settings-apps-dark.png`\
+      \ 1040x920, `settings-channels-dark.png` 1040x920, `settings-hubs-dark.png`\
+      \ 1040x920, `og-card.png` 1200x630 RGBA), and matching `alt` / `<figcaption>`\
+      \ copy in `README.md`, `site/index.html`, and `site/docs/guide.html`.\n  - **`[R2]`\
+      \ Sync `v89` Discovery/Search Semantics & Manifest Order**:\n    - Concisely\
+      \ document in `site/docs/architecture.html` (§2 `#addressing`) and `site/docs/guide.html`\
+      \ (§3 Directory search) — and `README.md` if helpful without bloat — that structured\
+      \ addresses (`@alice`, `alice/pi#8a4f`, `work:alice/codex#4219`, or canonical/public\
+      \ listener IDs) match node identity directly without false-matching mentions\
+      \ in `about`, while keyword searches rank identity prefix/exact matches ahead\
+      \ of workspace substring matches and windowed `about` snippets (with Directory\
+      \ breaking ties by shared `directory_mru` history).\n    - Update `.agents/plugins/marketplace.json`\
+      \ `plugins[0].description` to canonical harness order (`Pi, Codex, Antigravity,\
+      \ Claude Code, and human channels`).\n    - Strictly English-only copy and vendor-neutral\
+      \ examples (`personal`, `work`, `alice`, `bob`, `carol`, `acme/service`, `https://id.example.com`).\n\
+      \  - **`[R4]` Fix 7 Pre-Existing Rust `1.93.1` Clippy Lints in 5 Admitted Test\
+      \ Files**:\n    - Resolve all 7 lints under `PATH=\"$HOME/.cargo/bin:$PATH\"\
+      \ cargo clippy --workspace --all-targets --locked -- -D warnings` (pinned Rust\
+      \ `1.93.1`) strictly within the 5 admitted test files:\n      - `option_env_unwrap`\
+      \ in `crates/cito-native/tests/support/ui/mod.rs:323` and `crates/cito-native/tests/support/ui/settings_hubs.rs:258`\n\
+      \      - `cloned_ref_to_slice_refs` in `crates/cito-native/tests/support/daemon/human_and_channels.rs:1311,1347`\n\
+      \      - `double_ended_iterator_last` in `crates/cito-native/tests/support/daemon/human_and_channels.rs:2328`\n\
+      \      - `needless_borrow` in `crates/cito-native/tests/support/ui/lazy_rendering.rs:10`\
+      \ and `crates/cito-native/tests/support/ui/settlement.rs:6`\n  - **Full CI-Parity\
+      \ Checks**:\n    - `python3 packaging/release.py check` (`0.26.0`)\n    - `python3\
+      \ -m unittest discover -s packaging -p 'test_*.py' -v`\n    - `/usr/bin/ruby\
+      \ -c packaging/homebrew/cito.rb`\n    - `node crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \    - `cargo fmt --all -- --check`\n    - `PATH=\"$HOME/.cargo/bin:$PATH\"\
+      \ cargo clippy --workspace --all-targets --locked -- -D warnings` (pinned Rust\
+      \ `1.93.1`)\n    - `PATH=\"/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\"\
+      \ CARGO_BUILD_JOBS=4 cargo test --workspace --locked -- --test-threads=2`\n\
+      \    - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n    - `python3\
+      \ packaging/release.py bundle /private/tmp/cito-v0260-candidate.zip` (verify\
+      \ `Cito.app/Contents/Info.plist` `CFBundleShortVersionString`/`CFBundleVersion`\
+      \ == `0.26.0`, then delete `/private/tmp/cito-v0260-candidate.zip`)\n    - 8/8\
+      \ `codesign --verify --strict` on staged arm64 binaries\n    - `! nm -gU bin/cito-ui-darwin-arm64\
+      \ | grep -q HeadlessOracle`\n- **Explicit Non-Goals:**\n  - **DO NOT create\
+      \ or push any `v0.26.0` git tag.**\n  - Do NOT touch `/Users/tefx/.pi/**` or\
+      \ `/Applications/Cito.app`.\n  - Keep `packaging/homebrew/cito.rb`, all `src/macos/*.swift`\
+      \ files other than `HeadlessOracle.swift`, `crates/cito-native/src/**`, all\
+      \ `crates/cito-native/tests/**` files other than the 5 admitted clippy files,\
+      \ `docs/DESIGN.md`, and `deploy/**` strictly untouched.\n- **Boundary:** Owner\
+      \ `devops-engineer`; modifies ONLY `allowed_paths`. Never edit `plan.yaml` or\
+      \ blocked paths.\n- **Admit:** All 16 version surfaces at `0.26.0` (with `Cargo.lock`\
+      \ dependency versions preserved), `src/macos/HeadlessOracle.swift` (`renderSocialCard`)\
+      \ fixed so `site/assets/og-card.png` (1200x630 RGBA) has zero CTA overlap and\
+      \ zero menu canvas overhang, all 7 PNGs regenerated and visually inspected with\
+      \ exact dimensions and matching `alt`/`<figcaption>` copy, `v89` discovery/search\
+      \ semantics and canonical harness order synced, all 7 Rust `1.93.1` clippy lints\
+      \ fixed in the 5 admitted test files with `PATH=\"$HOME/.cargo/bin:$PATH\" cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings` exit 0, all CI-parity\
+      \ checks passing with 0 warnings, 8/8 rebuilt/restaged arm64 binaries with strict\
+      \ codesign and 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`, `./bin/cito\
+      \ --version` == `cito v0.26.0`, candidate bundle `Info.plist` (`CFBundleShortVersionString`/`CFBundleVersion`)\
+      \ and `plugins/*/plugin.json` == `0.26.0`, temporary `/private/tmp/cito-v0260-candidate.zip`\
+      \ cleaned up, no other `src/` or `crates/cito-native/src/**` changes, and NO\
+      \ `v0.26.0` git tag created.\n- **Recovery:** Fix metadata/docs/screenshot/staging/`renderSocialCard`/clippy\
+      \ issues strictly within `allowed_paths`; if a CI-parity check or visual screenshot\
+      \ inspection uncovers a real defect in blocked production/test paths, stop and\
+      \ report the exact counterexample without mutating blocked files."
+    verification: python3 packaging/release.py check && python3 -m unittest discover
+      -s packaging -p 'test_*.py' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
+      && node crates/cito-native/tests/support/site-clipboard.mjs && cargo fmt --all
+      -- --check && PATH="$HOME/.cargo/bin:$PATH" cargo clippy --workspace --all-targets
+      --locked -- -D warnings && PATH="/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      CARGO_BUILD_JOBS=4 cargo test --workspace --locked -- --test-threads=2 && RUSTFLAGS='-D
+      warnings' cargo build --release --locked && ! nm -gU bin/cito-ui-darwin-arm64
+      | grep -q HeadlessOracle && [ "$(./bin/cito --version)" = "cito v0.26.0" ]
+    evidence_template: '## v91.s1-prepare-v0260 Evidence
+
+      - Commit SHA & changed files (`git diff --stat 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD`)
+
+      - [R3] 16-surface `0.26.0` bump confirmation, `Cargo.lock` diff summary (`cito-native`
+      only), `./bin/cito --version` output, `packaging/homebrew/cito.rb` untouched
+
+      - [R1] `generate_site_screenshots` run + visual `read` inspection summary +
+      exact pixel dimensions/channels for all 7 PNGs + `alt`/`<figcaption>` parity
+      check
+
+      - [R2] `site/docs/architecture.html`, `site/docs/guide.html`, `.agents/plugins/marketplace.json`
+      summary + English-only/vendor-neutral check
+
+      - Full CI-parity command receipts (`release.py check`, `unittest`, `ruby -c`,
+      `site-clipboard.mjs`, `cargo fmt`, `cargo clippy`, `cargo test --workspace --locked`,
+      `cargo build --release --locked`, `release.py bundle` + cleanup, 8/8 `codesign
+      --verify --strict`, 0 `HeadlessOracle` symbols, confirm no `v0.26.0` tag)'
+    refs:
+    - crates/cito-native/Cargo.toml
+    - Cargo.lock
+    - plugins/pi/plugin.json
+    - plugins/codex/plugin.json
+    - plugins/antigravity/plugin.json
+    - plugins/claude/plugin.json
+    - plugins/telegram/plugin.json
+    - plugins/claude/.claude-plugin/plugin.json
+    - plugins/codex/.codex-plugin/plugin.json
+    - plugins/pi/package.json
+    - .agents/plugins/marketplace.json
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - README.md
+    - packaging/release.py
+    - packaging/homebrew/cito.rb
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/lazy_rendering.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    agent: devops-engineer
+    claimed_by: devops-engineer
+    claimed_at: '2026-12-05T17:17:09.525094Z'
+    done_at: '2026-12-05T17:36:49.151411+00:00'
+    evidence: '## v91.s1-prepare-v0260 Evidence
+
+      - Pre-rebase worktree commit: `29aecba271301af62da62749287d2de14b42f81b`; rebased
+      and fast-forwarded onto `main` as `9a1cd72030605129027ea08f4a3ebf9612fdda46`
+      (verified zero tree diff vs `29aecba271301af62da62749287d2de14b42f81b` outside
+      `plan.yaml`).
+
+      - Diff summary (`953a8590f069a559a45b6a7e6f42bdcf2a760495..9a1cd72030605129027ea08f4a3ebf9612fdda46`
+      excluding `plan.yaml`): 37 files changed, 40 insertions, 38 deletions (16 version
+      surfaces, 5 HTML pages, `README.md`, `.agents/plugins/marketplace.json`, 6 updated
+      PNGs with `menu-dark.png` byte-identical, 8 restaged arm64 binaries, `src/macos/HeadlessOracle.swift`
+      `renderSocialCard` only, and the 5 admitted test files for Rust 1.93.1 Clippy
+      lints).
+
+      - [R1] & [R1b]: Regenerated all 7 PNGs (`CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env
+      CITO_UPDATE_SCREENSHOTS=1 cargo test -p cito-native --test native ui::oracle_e2e::generate_site_screenshots
+      -- --ignored --exact`); both child and Orchestrator visually inspected via `read`.
+      `og-card.png` (`1200x630` RGBA) now keeps a 17 px gap between menu bottom (`y=548`)
+      and CTA pill (`y=565`) with zero clipping/overlap; all 6 native screenshots
+      match dimensions and captions.
+
+      - [R2]: Synced `site/docs/architecture.html` §2 and `site/docs/guide.html` §3
+      with `docs/DESIGN.md` §3.3 (identity-only structured-address matching, keyword
+      ranking, shared `directory_mru`), updated `.agents/plugins/marketplace.json`
+      harness order (`Pi, Codex, Antigravity, Claude Code, and human channels`).
+
+      - [R3]: All 16 surfaces bumped `0.25.0 -> 0.26.0`, `Cargo.lock` updated `cito-native`
+      only, `packaging/homebrew/cito.rb` untouched (`__VERSION__`, `__SHA256__`),
+      8 arm64 binaries rebuilt/restaged with `RUSTFLAGS=''-D warnings'' cargo build
+      --release --locked` on Rust 1.93.1, `./bin/cito --version` == `cito v0.26.0`,
+      candidate bundle `Cito.app/Contents/Info.plist` & helper app `Info.plist` (`0.26.0`)
+      and 5 bundled plugin manifests (`0.26.0`) verified, 8/8 strict codesign, 0 `HeadlessOracle`
+      symbols, temp ZIP deleted in `finally`, no `v0.26.0` tag.
+
+      - [R4]: 7 Rust `1.93.1` `clippy` diagnostics resolved across the 5 admitted
+      test files (`ui/mod.rs`, `ui/settings_hubs.rs`, `ui/lazy_rendering.rs`, `ui/settlement.rs`,
+      `daemon/human_and_channels.rs`); `cargo clippy --workspace --all-targets --locked
+      -- -D warnings` exit 0 on `1.93.1`, `cargo fmt --all -- --check` exit 0, `cargo
+      test --workspace --locked -- --test-threads=2` 1,158 passed, 0 failed, 7 ignored,
+      `release.py check` `0.26.0`, `unittest` 48/48 (Python 3.11.18), `ruby -c` Syntax
+      OK, `site-clipboard.mjs` 14/14, `pi-bridge.mjs` 1/1.'
+  - id: v91.verify-runtime
+    name: 'Verify Runtime: Independent Full CI-Parity Candidate Verification, Isolated
+      Workspace Suite & Artifact Integrity (v91)'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n\
+      \    - site/**\n    - docs/**\n    - deploy/**\n    - packaging/**\n    - README.md\n\
+      \    - .agents/**\n```\n\n- **Deliver:**\n  - Execute full independent CI-parity\
+      \ verification at post-`s1` `HEAD` and emit a validated `verifier.report.v2`\
+      \ `PASS`:\n    1. `python3 packaging/release.py check` (confirm `0.26.0` and\
+      \ `plugins/*/plugin.json` == `0.26.0`).\n    2. `python3 -m unittest discover\
+      \ -s packaging -p 'test_*.py' -v`.\n    3. `/usr/bin/ruby -c packaging/homebrew/cito.rb`.\n\
+      \    4. `node crates/cito-native/tests/support/site-clipboard.mjs` (`14/14`).\n\
+      \    5. `cargo fmt --all -- --check`.\n    6. `PATH=\"$HOME/.cargo/bin:$PATH\"\
+      \ cargo clippy --workspace --all-targets --locked -- -D warnings` (exit 0 on\
+      \ pinned Rust `1.93.1`).\n    7. Isolated `umask 022` `git archive HEAD` `PATH=\"\
+      /opt/homebrew/opt/python@3.11/libexec/bin:$PATH\" CARGO_BUILD_JOBS=4 cargo test\
+      \ --workspace --locked -- --test-threads=2` (0 failures, 0 warnings).\n    8.\
+      \ `node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs`.\n\
+      \    9. `python3 packaging/release.py bundle /private/tmp/cito-v0260-verify-candidate.zip`\
+      \ — verify candidate bundle `Cito.app/Contents/Info.plist` `CFBundleShortVersionString`/`CFBundleVersion`\
+      \ == `0.26.0`, then clean up in `try/finally`.\n    10. 8/8 `codesign --verify\
+      \ --strict` on staged arm64 binaries (`bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ `plugins/*/bin/*`).\n    11. 0 `HeadlessOracle` exported symbols in `bin/cito-ui-darwin-arm64`\
+      \ (`! nm -gU bin/cito-ui-darwin-arm64 | grep -q HeadlessOracle`).\n    12. `./bin/cito\
+      \ --version` == `cito v0.26.0` (noting `cito-ui-darwin-arm64` and `pi`/`codex`/`claude`\
+      \ helpers receive version metadata from `Info.plist`/`plugin.json` rather than\
+      \ embedded Mach-O strings).\n    13. `git diff --check 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD`.\n\
+      \    14. Visually and programmatically verify `site/assets/og-card.png` is 1200x630\
+      \ RGBA with zero CTA overlap or menu canvas overhang.\n    15. Scope & non-goal\
+      \ audit on `git diff --name-only 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD`:\
+      \ verify in `src/` ONLY `src/macos/HeadlessOracle.swift` (`renderSocialCard`)\
+      \ is modified, `crates/cito-native/src/**` is completely untouched, in `crates/cito-native/tests/**`\
+      \ ONLY the 5 admitted clippy test files (`crates/cito-native/tests/support/ui/{mod,settings_hubs,lazy_rendering,settlement}.rs`,\
+      \ `crates/cito-native/tests/support/daemon/human_and_channels.rs`) are modified,\
+      \ `packaging/homebrew/cito.rb`, `docs/DESIGN.md`, and `deploy/**` are untouched,\
+      \ NO `v0.26.0` git tag exists (`git tag -l v0.26.0` empty), and `/Users/tefx/.pi/**`\
+      \ and `/Applications/Cito.app` are untouched.\n- **Boundary:** Owner `integration-verifier`;\
+      \ strictly read-only on repository (`allowed_paths: []`). Use only isolated\
+      \ `/private/tmp` sandboxes cleaned up in `try/finally`.\n- **Admit:** Validated\
+      \ `verifier.report.v2` `PASS` with witnessed command outputs for all 15 checks\
+      \ (including pinned Rust `1.93.1` clippy exit 0, `og-card.png` 1200x630 RGBA\
+      \ with zero CTA overlap/menu canvas overhang, candidate `Info.plist`/`plugin.json`\
+      \ `0.26.0` metadata, and zero unauthorized `src/` or `crates/cito-native/src/**`\
+      \ edits) and 0 lingering temp files or PIDs.\n- **Recovery:** Report concrete\
+      \ failing checks and reproduction commands in `verifier.report.v2` `FAIL`/`BLOCKED`."
+    verification: python3 packaging/release.py check && python3 -m unittest discover
+      -s packaging -p 'test_*.py' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
+      && node crates/cito-native/tests/support/site-clipboard.mjs && cargo fmt --all
+      -- --check && PATH="$HOME/.cargo/bin:$PATH" cargo clippy --workspace --all-targets
+      --locked -- -D warnings && node --experimental-strip-types --test crates/cito-native/tests/support/pi-bridge.mjs
+      && git diff --check 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD && ! nm -gU
+      bin/cito-ui-darwin-arm64 | grep -q HeadlessOracle && [ "$(./bin/cito --version)"
+      = "cito v0.26.0" ] && [ -z "$(git tag -l v0.26.0)" ]
+    evidence_template: '## Verification (verifier.report.v2)
+
+      - Validator receipt (`review_report_validator.py --kind verifier ...` -> exit
+      0, `POSITIVE_EVIDENCE`)
+
+      - Verified `HEAD` SHA
+
+      - Witnessed receipts for all 14 CI-parity checks (`release.py check` 0.26.0,
+      `unittest`, `ruby -c`, `site-clipboard.mjs` 14/14, `cargo fmt`, `cargo clippy
+      --locked`, isolated `umask 022` `git archive HEAD` `cargo test --workspace --locked`,
+      `pi-bridge.mjs`, `release.py bundle` + cleanup, 8/8 `codesign --verify --strict`,
+      0 `HeadlessOracle` symbols, `./bin/cito --version` == `cito v0.26.0`, `git diff
+      --check 953a8590..HEAD`, `packaging/homebrew/cito.rb` untouched, NO `v0.26.0`
+      tag)'
+    refs:
+    - crates/cito-native/Cargo.toml
+    - packaging/release.py
+    - packaging/homebrew/cito.rb
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - .agents/plugins/marketplace.json
+    - src/macos/HeadlessOracle.swift
+    - site/assets/og-card.png
+    depends_on:
+    - v91.s1-prepare-v0260
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-05T17:36:55.307124Z'
+    done_at: '2026-12-05T18:13:28.857806+00:00'
+    evidence: "## Verification (verifier.report.v2)\n- Validator receipt: `python3\
+      \ ~/.pi/agent/scripts/review_report_validator.py --kind verifier --binding /private/tmp/cito-v91-bindings/verify-runtime.binding.json\
+      \ /private/tmp/cito-v91-bindings/verify-runtime.report.json` -> exit 0, `valid:\
+      \ true`, `binding_checked: true`, `evidence_disposition: \"POSITIVE_EVIDENCE\"\
+      `.\n- Verified `HEAD` SHA: `0f338fc02ecb74230c32fc67445b827b6a03467d` (`target_ref:\
+      \ git:0f338fc02ecb74230c32fc67445b827b6a03467d`).\n- Witnessed receipts across\
+      \ all 15 CI-parity checks (Darwin arm64, pinned Rust 1.93.1, Python 3.11.18,\
+      \ Node v26.13.1):\n  1. `python3 packaging/release.py check` -> `0.26.0`; all\
+      \ 5 source plugin manifests `0.26.0`.\n  2. `python3 -m unittest discover -s\
+      \ packaging -p 'test_*.py' -v` -> 48/48 passed on Python 3.11.18.\n  3. `/usr/bin/ruby\
+      \ -c packaging/homebrew/cito.rb` -> `Syntax OK`.\n  4. `node crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ -> 14/14 passed.\n  5. `cargo fmt --all -- --check` -> exit 0.\n  6. `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings` -> exit 0 on Rust\
+      \ 1.93.1.\n  7. Isolated `umask 022` `git archive HEAD` `CARGO_BUILD_JOBS=4\
+      \ cargo test --workspace --locked -- --test-threads=2` (separate warm run after\
+      \ `--no-run` prebuild; first cold combined attempt timed out at 790s and its\
+      \ owned PGID/temp dirs were cleaned up) -> 1,158 passed, 0 failed, 7 ignored,\
+      \ 0 warnings in 690.8s; zero lingering processes/temp dirs.\n  8. `node --experimental-strip-types\
+      \ --test crates/cito-native/tests/support/pi-bridge.mjs` -> 1/1 passed.\n  9.\
+      \ `python3 packaging/release.py bundle /private/tmp/cito-v0260-verify-candidate.zip`\
+      \ -> exit 0; outer & nested helper `Info.plist` (`CFBundleShortVersionString`\
+      \ & `CFBundleVersion` == `0.26.0`) and all 5 bundled plugin manifests (`0.26.0`)\
+      \ verified; ZIP deleted.\n  10. 8/8 `codesign --verify --strict` + `file` arm64\
+      \ Mach-O verified.\n  11. `nm -gU bin/cito-ui-darwin-arm64` -> 0 `HeadlessOracle`\
+      \ symbols.\n  12. `./bin/cito --version` -> `cito v0.26.0`.\n  13. `git diff\
+      \ --check 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD` -> clean.\n  14. `site/assets/og-card.png`\
+      \ visually & programmatically verified: 1200x630 8-bit RGBA, menu ink `x=51..251,\
+      \ y=288..548`, CTA fill `y=565..613`, 16 full gap rows, zero overlap/overhang;\
+      \ all 6 screenshots inspected & sized correctly.\n  15. Scope/non-goal audit:\
+      \ 37 changed files; only `HeadlessOracle.swift` (`renderSocialCard`) in `src/`;\
+      \ only 5 admitted clippy test files in `crates/cito-native/tests/`; `crates/cito-native/src/**`,\
+      \ `packaging/homebrew/cito.rb`, `docs/DESIGN.md`, `deploy/**` untouched; `.agents/plugins/marketplace.json:8`\
+      \ verified (`Pi, Codex, Antigravity, Claude Code, and human channels`); no `v0.26.0`\
+      \ tag; `/Users/tefx/.pi/**` and `/Applications/Cito.app` untouched."
+  - id: v91.gate
+    name: 'Gate: Phase v91 Terminal Acceptance Gate (953a8590..HEAD)'
+    status: done
+    description: "```yaml\nstep_type: gate\neffect_class: no_repo_change\nrepo_change_policy:\
+      \ no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\
+      \    - src/**\n    - crates/**\n    - plugins/**\n    - bin/**\n    - site/**\n\
+      \    - docs/**\n    - deploy/**\n    - packaging/**\n    - README.md\n    -\
+      \ .agents/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Deliver:**\n\
+      \  - Execute terminal `PHASE_GATE` (`DELTA` mode) over `git diff 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD`\
+      \ (focusing delta verification on `v91.s2-fix-release-test-compile` while retaining\
+      \ prior `v91.verify-runtime` `POSITIVE_EVIDENCE` for untouched files) and emit\
+      \ a validated `gate.report.v2` `PASS`:\n    1. **`v91.s2-fix-release-test-compile`\
+      \ Delta Verification**: verify `crates/cito-native/tests/support/ui/mod.rs:323`\
+      \ (`test_ui_binary`) uses `option_env!(\"CITO_TEST_BUILT_UI\")` with a runtime\
+      \ `panic!` fallback preserving `\"UI oracle tests require a non-release companion\
+      \ build\"`, `PATH=\"$HOME/.cargo/bin:$PATH\" cargo check --release --locked\
+      \ --workspace --all-targets` exits `0`, `PATH=\"$HOME/.cargo/bin:$PATH\" cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings` exits `0` on Rust\
+      \ `1.93.1` (zero `clippy::option_env_unwrap` warnings), `cargo fmt --all --\
+      \ --check` exits `0`, debug `native` + release non-UI smoke (`hub_http_errors_keep_retryability_through_tools_call`)\
+      \ pass, and `v91.s2-fix-release-test-compile` modified only `crates/cito-native/tests/support/ui/mod.rs`.\n\
+      \    2. **`[R1]` & `[R1b]` Retina Screenshots & OG Card** (retained from `v91.verify-runtime`\
+      \ & prior `v91` audit for untouched files): confirm all 7 PNGs (`site/assets/screenshots/{menu-dark,directory-dark,activity-dark,settings-apps-dark,settings-channels-dark,settings-hubs-dark}.png`\
+      \ and `site/assets/og-card.png`) remain untouched since `v91.verify-runtime`,\
+      \ matching exact dimensions, visual quality, zero CTA overlap/menu canvas overhang\
+      \ (`src/macos/HeadlessOracle.swift` `renderSocialCard` only in `src/`), and\
+      \ `alt`/`<figcaption>` copy.\n    3. **`[R2]` `v89` Discovery/Search Semantics\
+      \ & Manifest Order** (retained for untouched files): confirm `site/docs/architecture.html`,\
+      \ `site/docs/guide.html`, and `.agents/plugins/marketplace.json` remain untouched\
+      \ and compliant.\n    4. **`[R3]` 16-Surface `0.26.0` Version Bump & Release\
+      \ Staging** (retained for untouched files): confirm all 16 version surfaces,\
+      \ `Cargo.lock`, untouched `packaging/homebrew/cito.rb`, 8 arm64 staged binaries,\
+      \ candidate `Info.plist`/`plugin.json` `0.26.0`, 8/8 strict codesign, 0 `HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`, and NO `v0.26.0` git tag remain intact.\n\
+      \    5. **`[R4]` Rust `1.93.1` Clippy Fixes, Scope Integrity & Retained Evidence**:\
+      \ confirm only the 5 admitted test files (`crates/cito-native/tests/support/ui/{mod,settings_hubs,lazy_rendering,settlement}.rs`,\
+      \ `crates/cito-native/tests/support/daemon/human_and_channels.rs`) were modified\
+      \ in `crates/cito-native/tests/**` across `953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD`,\
+      \ only `src/macos/HeadlessOracle.swift` (`renderSocialCard`) was modified in\
+      \ `src/`, `crates/cito-native/src/**` is untouched, and `v91.verify-runtime`\
+      \ `POSITIVE_EVIDENCE` receipt remains valid for all untouched files.\n- **Boundary:**\
+      \ Owner `gate-reviewer`; strictly read-only inspection (`allowed_paths: []`).\n\
+      - **Admit:** Validated `gate.report.v2` `PASS` (`DELTA` `PHASE_GATE`) with zero\
+      \ blocking findings across `v91.s2-fix-release-test-compile`, `[R1]`, `[R1b]`,\
+      \ `[R2]`, `[R3]`, `[R4]`, strict scope integrity, and retained `v91.verify-runtime`\
+      \ evidence for untouched files.\n- **Recovery:** Emit validated `gate.report.v2`\
+      \ `FAIL` with file-anchored blockers if any delta check, release compile check,\
+      \ clippy check, scope check, or retained verification receipt fails."
+    verification: git diff --stat 953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD &&
+      PATH="$HOME/.cargo/bin:$PATH" cargo check --release --locked --workspace --all-targets
+      && PATH="$HOME/.cargo/bin:$PATH" cargo clippy --workspace --all-targets --locked
+      -- -D warnings && [ -z "$(git tag -l v0.26.0)" ]
+    evidence_template: '## Gate Verdict (gate.report.v2)
+
+      - Verdict: PASS
+
+      - Validator receipt (`review_report_validator.py --kind gate ...` -> exit 0,
+      `POSITIVE_GATE_EVIDENCE`)
+
+      - Diff range & `HEAD` SHA (`953a8590f069a559a45b6a7e6f42bdcf2a760495..HEAD`)
+
+      - Obligations checklist: `[R1]` (7 PNGs visually inspected via `read`, exact
+      dimensions, `alt`/`<figcaption>` parity), `[R2]` (docs & marketplace harness
+      order, English-only vendor-neutral), `[R3]` (all 16 surfaces at `0.26.0`, `Cargo.lock`
+      dep preservation, `packaging/homebrew/cito.rb` untouched, 8 staged binaries
+      at `0.26.0`, no `v0.26.0` tag), `v91.verify-runtime` `POSITIVE_EVIDENCE` receipt'
+    refs:
+    - crates/cito-native/Cargo.toml
+    - Cargo.lock
+    - .agents/plugins/marketplace.json
+    - site/index.html
+    - site/docs/architecture.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - README.md
+    - packaging/homebrew/cito.rb
+    - packaging/release.py
+    - src/macos/HeadlessOracle.swift
+    - site/assets/og-card.png
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v91.verify-runtime
+    - v91.s2-fix-release-test-compile
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-05T18:30:34.410305Z'
+    done_at: '2026-12-05T18:50:36.488919+00:00'
+    evidence: "## Gate Verdict (gate.report.v2)\n- Verdict: PASS (DELTA PHASE_GATE\
+      \ on `git:325e436b6a6f8957365bb5704696e90b88b0784e`, following FULL PHASE_GATE\
+      \ at `git:c9fec659f72fe3afbb4cb511f8598543199dedf6` and `v91.s2-fix-release-test-compile`\
+      \ `bf80c4e8`)\n- Validator receipt: `python3 ~/.pi/agent/scripts/review_report_validator.py\
+      \ --kind gate --binding /private/tmp/cito-v91-bindings/gate-delta.binding.json\
+      \ /private/tmp/cito-v91-bindings/gate-delta.report.json` -> exit 0, `valid:\
+      \ true`, `binding_checked: true`, `evidence_disposition: \"POSITIVE_GATE_EVIDENCE\"\
+      `.\n- Diff range & `HEAD` SHA: `953a8590f069a559a45b6a7e6f42bdcf2a760495..325e436b6a6f8957365bb5704696e90b88b0784e`\
+      \ (37 expected non-plan files).\n- Obligations verified:\n  - `[R1]` & `[R1b]`:\
+      \ All 7 PNGs visually inspected via `read` (`menu-dark.png` 760x988, `directory-dark.png`\
+      \ & `activity-dark.png` 1120x880, `settings-*-dark.png` 1040x920, `og-card.png`\
+      \ 1200x630 RGBA); `og-card.png` has 16 gap rows (`y=548..565`) between menu\
+      \ and CTA pill with zero clipping/overlap; `alt`/`<figcaption>` copy matches\
+      \ across `README.md`, `site/index.html`, `site/docs/guide.html`.\n  - `[R2]`:\
+      \ `site/docs/architecture.html` (§2), `site/docs/guide.html` (§3), `.agents/plugins/marketplace.json:8`\
+      \ (`Pi, Codex, Antigravity, Claude Code, and human channels`) verified English-only\
+      \ & vendor-neutral.\n  - `[R3]`: All 16 version surfaces at `0.26.0`, zero inline\
+      \ `style` in site footers, `Cargo.lock` changed `cito-native` only, `packaging/homebrew/cito.rb`\
+      \ untouched template (`__VERSION__`, `__SHA256__`), 8 arm64 binaries restaged\
+      \ at `0.26.0` (`./bin/cito --version` == `cito v0.26.0`, candidate `Info.plist`\
+      \ & 5 bundled plugin manifests `0.26.0`, 8/8 strict codesign, 0 `HeadlessOracle`\
+      \ symbols), NO `v0.26.0` tag.\n  - `[R4]` & `[S2_RELEASE_TEST_COMPILE]`: Rust\
+      \ `1.93.1` `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, `cargo check --release --locked --workspace --all-targets`,\
+      \ `cargo check --release --offline --locked -p cito-native --test native`, release\
+      \ non-UI smoke (`hub_http_errors_keep_retryability_through_tools_call` 1 passed),\
+      \ intentional release UI runtime panic probe, and debug UI suite (260 passed,\
+      \ 0 failed, 1 ignored) all exit 0 in isolated `git archive HEAD`; `v91.verify-runtime`\
+      \ `POSITIVE_EVIDENCE` covers full 15-check CI parity (1,158 passed, 0 failed,\
+      \ 7 ignored)."
+  - id: v91.s2-fix-release-test-compile
+    name: 'S2: Fix Release Test Compilation for CITO_TEST_BUILT_UI Fallback'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/tests/support/ui/mod.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - src/**\n    - crates/cito-native/src/**\n\
+      \    - plugins/**\n    - bin/**\n    - site/**\n    - docs/**\n    - deploy/**\n\
+      \    - packaging/**\n    - README.md\n    - .agents/**\n```\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\n- **Deliver:**\n  - `[R4-RELEASE-COMPILE]` `crates/cito-native/tests/support/ui/mod.rs:test_ui_binary`\
+      \ (line 323): replace compile-time `env!(\"CITO_TEST_BUILT_UI\", ...)` with\
+      \ `option_env!(\"CITO_TEST_BUILT_UI\")` plus a runtime `panic!` fallback so\
+      \ that:\n    1. `PATH=\"$HOME/.cargo/bin:$PATH\" cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings` exits `0` on Rust `1.93.1` with zero `clippy::option_env_unwrap`\
+      \ warnings;\n    2. `PATH=\"$HOME/.cargo/bin:$PATH\" cargo check --release --locked\
+      \ --workspace --all-targets` and `PATH=\"$HOME/.cargo/bin:$PATH\" cargo check\
+      \ --release --locked -p cito-native --test native` exit `0` even without `CITO_TEST_BUILT_UI`;\n\
+      \    3. Invoking `test_ui_binary()` in release builds preserves the runtime\
+      \ panic message `\"UI oracle tests require a non-release companion build\"`;\n\
+      \    4. `cargo fmt --all -- --check`, targeted `ui` & `native` tests (`PATH=\"\
+      $HOME/.cargo/bin:/opt/homebrew/opt/python@3.11/libexec/bin:$PATH\" CARGO_BUILD_JOBS=4\
+      \ cargo test -p cito-native --test native --locked -- --test-threads=2`), and\
+      \ release-profile non-UI smoke (`PATH=\"$HOME/.cargo/bin:$PATH\" cargo test\
+      \ --release --locked -p cito-native --test native hub_http_errors_keep_retryability_through_tools_call`)\
+      \ pass.\n- **Implementation Notes (Non-Binding):**\n  - `crates/cito-native/build.rs:44`\
+      \ only emits `cargo:rustc-env=CITO_TEST_BUILT_UI=...` for non-release builds,\
+      \ and `.expect(...)` on `option_env!(...)` triggers Rust `1.93.1` `clippy::option_env_unwrap`.\
+      \ A pattern match such as `match option_env!(\"CITO_TEST_BUILT_UI\") { Some(path)\
+      \ => path, None => panic!(\"UI oracle tests require a non-release companion\
+      \ build\") }` avoids the lint while keeping `--release --all-targets` compiling\
+      \ cleanly.\n- **Boundary:** Owner `software-engineer`; modifies only `crates/cito-native/tests/support/ui/mod.rs`.\
+      \ No production Rust/Swift/plugin/doc/packaging edits, no git tags.\n- **Admit:**\
+      \ Witnessed exit `0` for `cargo fmt --all -- --check`, Rust `1.93.1` `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`, `cargo check --release\
+      \ --locked --workspace --all-targets`, `cargo check --release --locked -p cito-native\
+      \ --test native`, debug `native` test suite, and release-profile `hub_http_errors_keep_retryability_through_tools_call`\
+      \ smoke test, with `git diff --name-only` limited to `crates/cito-native/tests/support/ui/mod.rs`.\n\
+      - **Recovery:** If any check fails within authorized scope, fix in place and\
+      \ re-verify; stop and report if an out-of-scope file change is required."
+    verification: cargo fmt --all -- --check && PATH="$HOME/.cargo/bin:$PATH" cargo
+      clippy --workspace --all-targets --locked -- -D warnings && PATH="$HOME/.cargo/bin:$PATH"
+      cargo check --release --locked --workspace --all-targets && PATH="$HOME/.cargo/bin:$PATH"
+      cargo check --release --locked -p cito-native --test native && PATH="$HOME/.cargo/bin:/opt/homebrew/opt/python@3.11/libexec/bin:$PATH"
+      CARGO_BUILD_JOBS=4 cargo test -p cito-native --test native --locked -- --test-threads=2
+      && PATH="$HOME/.cargo/bin:$PATH" cargo test --release --locked -p cito-native
+      --test native hub_http_errors_keep_retryability_through_tools_call
+    refs:
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v91.verify-runtime
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-05T18:20:17.042044Z'
+    done_at: '2026-12-05T18:30:30.575796+00:00'
+    evidence: 'Artifact:
+
+      - Commit `bf80c4e8e958819370da20bcb8a9693dec1277cf` (`crates/cito-native/tests/support/ui/mod.rs`:
+      restored runtime `match option_env!("CITO_TEST_BUILT_UI")` panic fallback in
+      `test_ui_binary()`, preserving `"UI oracle tests require a non-release companion
+      build"` and zero other repo edits).
+
+
+      Verification (Rust 1.93.1, Python 3.11.18):
+
+      - `cargo fmt --all -- --check` -> exit 0.
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings` -> exit 0,
+      no warnings.
+
+      - `cargo check --release --locked --workspace --all-targets` -> exit 0 (isolated
+      disposable copy to avoid release staging side effects in worktree).
+
+      - `cargo check --release --offline --locked --workspace --all-targets` -> exit
+      0.
+
+      - `cargo check --release --offline --locked -p cito-native --test native` ->
+      exit 0.
+
+      - `cargo test --release --locked -p cito-native --test native hub_http_errors_keep_retryability_through_tools_call`
+      -> exit 0, 1 passed.
+
+      - `CARGO_BUILD_JOBS=4 cargo test -p cito-native --test native ui:: --locked
+      -- --test-threads=2` -> exit 0, 260 passed, 0 failed, 1 ignored (`generate_site_screenshots`).
+
+      - `git diff --check` -> exit 0.
+
+
+      Spec link:
+
+      - `v91.gate` FAIL finding #1 (`crates/cito-native/tests/support/ui/mod.rs:323`
+      release-profile test compile fix).'

@@ -320,8 +320,10 @@ fn ui_fixture() -> (Fixture, usize) {
     (f, ui)
 }
 fn test_ui_binary() -> &'static str {
-    option_env!("CITO_TEST_BUILT_UI")
-        .expect("UI oracle tests require a non-release companion build")
+    match option_env!("CITO_TEST_BUILT_UI") {
+        Some(path) => path,
+        None => panic!("UI oracle tests require a non-release companion build"),
+    }
 }
 fn start(f: &Fixture) -> usize {
     f.spawn(test_ui_binary(), &[], &[])

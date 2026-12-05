@@ -1308,7 +1308,7 @@ sys.exit(worker.returncode)
         assert_eq!(count(), start + chunks + 1);
         hub.execute(
             "UPDATE hub_channel_deliveries SET delivered_ms=0 WHERE signal_id=?",
-            &[a.clone()],
+            std::slice::from_ref(&a),
         )
         .unwrap();
         enroll(&f, sender.clone());
@@ -1344,7 +1344,7 @@ sys.exit(worker.returncode)
         assert_eq!(count(), start + 3);
         hub.execute(
             "UPDATE hub_channel_deliveries SET next_retry_ms=0 WHERE signal_id=?",
-            &[a.clone()],
+            std::slice::from_ref(&a),
         )
         .unwrap();
         enroll(&f, sender.clone());
@@ -2325,7 +2325,7 @@ server.serve_forever()
         read_human()["channels"][channel]["host_name"] == machine
     });
     let repaired = read_human();
-    let repair = attaches().last().unwrap();
+    let repair = attaches().next_back().unwrap();
     assert_eq!(repair["request"]["node_id"], record["listener_id"]);
     assert_names(&repair["request"]);
     for field in ["channel_id", "binding_generation", "owner_token"] {

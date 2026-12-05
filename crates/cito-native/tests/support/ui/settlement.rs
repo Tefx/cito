@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn open_settings(f: &Fixture, p: usize, cfg: &Value, tab: &str) {
     let frame = state_with_settings(cfg.clone());
-    send_ui_fixture(&f, p, frame);
+    send_ui_fixture(f, p, frame);
     control(f, p, "open_settings");
     control(f, p, &format!("settings_tab:{tab}"));
     inspect(f, p);

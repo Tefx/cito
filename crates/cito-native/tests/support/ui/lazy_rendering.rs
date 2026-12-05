@@ -7,7 +7,7 @@ fn report(f: &Fixture, p: usize, command: Value, prefix: &str) -> Value {
         .lines()
         .filter(|l| l.starts_with(prefix))
         .count();
-    send_ui_fixture(&f, p, command);
+    send_ui_fixture(f, p, command);
     wait(|| {
         f.output(p, true)
             .lines()

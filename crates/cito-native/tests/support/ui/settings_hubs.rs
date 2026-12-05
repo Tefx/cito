@@ -254,12 +254,7 @@ fn normal_mode_onboarding_does_not_activate_and_records_only_committed_setup() {
             .unwrap_or_default();
         initial.is_object()
     });
-    let ui = f.spawn(
-        option_env!("CITO_TEST_BUILT_UI")
-            .expect("UI oracle tests require a non-release companion build"),
-        &[],
-        &[("CITO_UI_HEADLESS", "0")],
-    );
+    let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_HEADLESS", "0")]);
     f.send(ui, initial);
     let mut open = Value::Null;
     wait(|| {

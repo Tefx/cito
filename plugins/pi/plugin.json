@@ -13,7 +13,7 @@
   "command": [
     "./bin/cito-plugin-pi"
   ],
-  "version": "0.25.0",
+  "version": "0.26.0",
   "reloadHint": "Run /reload in Pi to enable 1-click listen",
   "postSetupHint": "Run /reload in open Pi sessions, then click + Listen",
   "postDisconnectHint": "Disconnected · Active Pi listeners stopped"

@@ -847,7 +847,10 @@ extension Companion {
         label("the right session.", 52, 191, .systemFont(ofSize: 48, weight: .bold), .white)
         label("One inbox. Every device. Your coding apps.", 54, 255, .systemFont(ofSize: 23), accent)
         label("Menubar badge + Activity replies", 584, 69, .systemFont(ofSize: 21, weight: .semibold), accent)
-        capture(menuImage, 52, 289, 275)
+        let menuTop: CGFloat = 289
+        let menuBottom: CGFloat = 548 // Keep a 17 px gap above the install pill.
+        let menuWidth = min(275, (menuBottom - menuTop) * menuImage.size.width / menuImage.size.height)
+        capture(menuImage, 52, menuTop, menuWidth)
         capture(activityImage, 584, 109, 564)
         NSColor(srgbRed: 0.03, green: 0.31, blue: 0.67, alpha: 1).setFill()
         NSBezierPath(roundedRect: rect(52, 565, 400, 49), xRadius: 12, yRadius: 12).fill()

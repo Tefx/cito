@@ -48,7 +48,7 @@ Install via Homebrew (recommended) or download **[`Cito-macos-arm64.zip`](https:
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.25.0
+# -> cito v0.26.0
 ```
 
 For a ZIP install, launch `Cito.app` first, then use `~/.cito/bin/cito` (or add `~/.cito/bin` to your `PATH`).
