@@ -2192,7 +2192,7 @@ fn human_daemon_registers_and_renews_through_legacy_host_metadata() {
         &[
             "-c",
             r#"
-import http.server, json, sys, urllib.error, urllib.request
+import http.server, json, socketserver, sys, urllib.error, urllib.request
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def upstream(self, data=None):
@@ -2229,7 +2229,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
-server = http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler)
+# Bind loopback without HTTPServer's reverse DNS lookup.
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+server = Server(('127.0.0.1', int(sys.argv[1])), Handler)
 print('{"op":"ready"}', flush=True)
 server.serve_forever()
 "#,

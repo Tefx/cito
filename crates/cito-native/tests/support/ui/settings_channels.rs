@@ -563,7 +563,7 @@ fn check_mounted_test_warning(editor: &str, expand_target: bool) {
     let proxy = f.spawn("python3", &[
         "-c",
         r#"
-import http.server, json, pathlib, sys, urllib.request
+import http.server, json, pathlib, socketserver, sys, urllib.request
 fault = pathlib.Path(sys.argv[3])
 class Proxy(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -581,7 +581,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(result)))
         self.end_headers()
         self.wfile.write(result)
-server = http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Proxy)
+# Bind loopback without HTTPServer's reverse DNS lookup.
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+server = Server(('127.0.0.1', int(sys.argv[1])), Proxy)
 print(json.dumps({'op': 'ready'}), flush=True)
 server.serve_forever()
 "#,

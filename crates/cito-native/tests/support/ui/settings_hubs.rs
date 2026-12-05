@@ -61,7 +61,7 @@ fn host_name_editor_settles_daemon_projection_and_environment_override() {
 fn host_name_override_reflows_when_scroller_style_changes() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
-    let name = "Studio laptop for application design team";
+    let name = "Studio laptop for application design teams";
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_HOST_NAME", name)]);
     cycle.send_command(json!({"op":"test_tile_scroll_views","style":"overlay"}));
     cycle.open_panel("settings", None);

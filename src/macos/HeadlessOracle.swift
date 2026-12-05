@@ -1537,9 +1537,9 @@ extension Companion {
                         var hasInk = false
                         for y in 0..<pixels.pixelsHigh {
                             for x in 0..<pixels.pixelsWide {
-                                guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), color.alphaComponent > 0.8 else { continue }
+                                guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), color.alphaComponent > 0.3 else { continue }
                                 hasInk = true
-                                if min(color.redComponent, color.greenComponent, color.blueComponent) < 0.98 { return false }
+                                if min(color.redComponent, color.greenComponent, color.blueComponent) < 0.95 { return false }
                             }
                         }
                         return hasInk
