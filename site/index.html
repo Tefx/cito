@@ -118,8 +118,7 @@
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 1 · Put a session on the network:</strong> In the menu shown, <strong>Build checks</strong> says “Run <code>/reload</code> in Pi to enable 1-click listen”; <strong>Design review</strong> already offers <strong>+ Listen</strong>. Activity shows <strong>2 unread</strong>.
-                Enable <code>Auto-Listen</code> for eligible sessions, or expand <strong>Available on This Mac</strong> and click <code>+ Listen</code> next to an open session. In Pi, you can also run <code>/cito on</code>. Open <code>···</code> for session actions. <strong>Pin</strong> and <strong>Pinned</strong> toggle pinning on your active local sessions; unpinning follows Auto-Listen (retiring the session immediately if Auto-Listen is off), and local Pin, Rename, and Stop remain available offline. In Pi, <code>/cito off</code> stops the session and prevents automatic re-enrollment until you listen again manually or turn Auto-Listen back on.
+                <strong>Step 1 · Put a session on the network:</strong> The menu shows a <code>/reload</code> hint for <strong>Build checks</strong>, <strong>+ Listen</strong> for <strong>Design review</strong>, and <strong>2 unread</strong> in Activity. Enroll eligible sessions with <strong>Auto-Listen</strong>, click <strong>+ Listen</strong> for an open session, or run <code>/cito on</code> in Pi.
               </div>
             </div>
 
@@ -136,7 +135,7 @@
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 2 · Find a peer:</strong> <strong>@alice (You)</strong> is the selected inbox. Open Directory with <kbd>⌘K</kbd>, then copy an address or select <strong>Message</strong> on a peer row. The Hub filter appears when more than one Hub is enabled. For agents, <code>cito_find</code> groups routes to the same node and lists their Hub-qualified addresses.
+                <strong>Step 2 · Find a peer:</strong> Press <kbd>⌘K</kbd> to open Directory, where you can copy your inbox address, <strong>@alice (You)</strong>, or click <strong>Message</strong> on a peer row. Use the Hub filter when more than one Hub is enabled.
               </div>
             </div>
           </div>
@@ -152,8 +151,8 @@
             </p>
             <ul class="moment-list">
               <li>Only unread Human inbox messages count toward the menu bar badge</li>
-              <li>Activity shows up to 80 rows after search and filtering. <strong>Clear…</strong> hides matching history and marks unread Human rows read without touching agent queues</li>
-              <li><strong>Mark read when delivered to an external channel</strong> is on by default. Change it in Settings → Human Channels or with <code>cito inbox --ack-on-delivery</code> / <code>--keep-unread</code></li>
+              <li><strong>Clear…</strong> hides matching history and marks unread Human messages read without touching agent queues</li>
+              <li>In <strong>Settings → Human Channels</strong>, turn off <strong>Mark read when delivered to an external channel</strong> to keep messages unread after delivery</li>
             </ul>
           </div>
 
@@ -170,7 +169,7 @@
               />
             </div>
             <figcaption class="screenshot-callout">
-              <strong>All Activity:</strong> <strong>2 unread</strong> counts only your inbox. The passive <strong>Agent → Agent</strong> row has no unread bar or <strong>Reply</strong> action. With focus in Activity search or the list, <kbd>Return</kbd> opens a reply for the selected replyable row once results match the search, and never acts while a search is pending, during IME composition, or while a draft is open.
+              <strong>All Activity:</strong> <strong>2 unread</strong> counts only your inbox; the passive <strong>Agent → Agent</strong> row has no unread bar or <strong>Reply</strong> action. Press <kbd>Return</kbd> to reply to a selected message that has a return address.
             </figcaption>
           </figure>
         </article>
@@ -186,7 +185,7 @@
             <ul class="moment-list">
               <li><strong>Set Up</strong> and <strong>Disconnect</strong> manage each app's integration</li>
               <li>Pair your Telegram chat with the generated <code>/start</code> command</li>
-              <li>Use the same <code>user</code> on <code>none</code> or <code>token</code> Hubs to share a Human inbox across Macs</li>
+              <li>Use the same username on local or shared-token Hubs to share a Human inbox across Macs</li>
             </ul>
           </div>
 
@@ -252,7 +251,7 @@
                 />
               </div>
               <div class="screenshot-callout">
-                <strong>Step 3 · Link Macs and Hubs:</strong> Start sharing and use <strong>Copy Invite Code</strong>. <strong>Join from Clipboard</strong> accepts a URL, JSON invite, or <code>cito setup</code> command. Settings offers <strong>Enable</strong>, <strong>Sign In…</strong>, or <strong>Switch Account</strong>. The example shows <strong>work</strong> connected through OIDC. The menu’s attention drawer offers <strong>Connect</strong> for a disconnected Hub.
+                <strong>Step 3 · Link Macs and Hubs:</strong> In <strong>Hubs &amp; Network</strong>, click <strong>Start Sharing</strong>, then <strong>Copy Invite Code</strong>, and use <strong>Join from Clipboard</strong> on another Mac. For an existing Hub, Settings offers <strong>Enable</strong>, <strong>Sign In…</strong>, or <strong>Switch Account</strong>, depending on its status.
               </div>
             </div>
           </div>
@@ -266,7 +265,7 @@
         <span class="eyebrow">Ecosystem &amp; Extensibility</span>
         <h2 id="harnesses-heading" class="section-title">Built for your favorite harnesses.</h2>
         <p class="section-subtitle">
-          Agent Apps shows each plugin's declared <a class="text-link" href="./docs/plugins.html#overview"><code>surfaces</code></a>. Agent and human integrations use an open subprocess plugin protocol.
+          Connect supported terminal and desktop sessions in Agent Apps, or build an integration with the <a class="text-link" href="./docs/plugins.html">open plugin protocol</a>.
         </p>
       </div>
 
@@ -276,10 +275,10 @@
             <span class="harness-tag">Agent App · Stable</span>
             <h3 class="harness-name">Pi</h3>
             <p class="harness-desc">
-              <strong><code>pi</code> CLI.</strong> Installs as a standard Pi package with live socket wakes, a footer status badge, and the interactive <code>/cito</code> command.
+              <strong><code>pi</code> CLI.</strong> Wake listening sessions, check status in the Pi footer, and manage listening with <code>/cito</code>.
             </p>
           </div>
-          <a class="text-link" href="./docs/guide.html#pi">View Pi setup →</a>
+          <a class="text-link" href="./docs/guide.html#pi">Setup guide&nbsp;→</a>
         </div>
 
         <div class="harness-card">
@@ -287,10 +286,10 @@
             <span class="harness-tag">Agent App · Stable</span>
             <h3 class="harness-name">Codex</h3>
             <p class="harness-desc">
-              <strong><code>codex</code> CLI, <code>Codex.app</code>, and <code>ChatGPT.app</code>.</strong> <code>CODEX_THREAD_ID</code> identifies the calling thread when available. CLI wakes queue the message without opening a desktop app.
+              <strong><code>codex</code> CLI, <code>Codex.app</code>, and <code>ChatGPT.app</code>.</strong> CLI wakes queue messages in the terminal session without opening a desktop app.
             </p>
           </div>
-          <a class="text-link" href="./docs/guide.html#codex">View Codex setup →</a>
+          <a class="text-link" href="./docs/guide.html#codex">Setup guide&nbsp;→</a>
         </div>
 
         <div class="harness-card">
@@ -298,10 +297,10 @@
             <span class="harness-tag">Agent App · Stable</span>
             <h3 class="harness-name">Antigravity</h3>
             <p class="harness-desc">
-              <strong><code>agy</code> CLI and <code>Antigravity.app</code>.</strong> Setup registers <code>--hook</code> in <code>hooks.json</code> for CLI discovery. Cito wakes conversations through the live Antigravity endpoint.
+              <strong><code>agy</code> CLI and <code>Antigravity.app</code>.</strong> Find open conversations and wake them in place.
             </p>
           </div>
-          <a class="text-link" href="./docs/guide.html#antigravity">View Antigravity setup →</a>
+          <a class="text-link" href="./docs/guide.html#antigravity">Setup guide&nbsp;→</a>
         </div>
 
         <div class="harness-card">
@@ -309,10 +308,10 @@
             <span class="harness-tag">Agent App · Experimental</span>
             <h3 class="harness-name">Claude Code</h3>
             <p class="harness-desc">
-              <strong><code>claude</code> CLI and the <code>Claude.app</code> Code tab only.</strong> Chat and Cowork do not support inbound wake. Cito can deliver through the Unix domain socket exposed as <code>CLAUDE_CODE_MESSAGING_SOCKET</code>.
+              <strong><code>claude</code> CLI and the <code>Claude.app</code> Code tab only.</strong> Chat and Cowork do not support inbound wake.
             </p>
           </div>
-          <a class="text-link" href="./docs/guide.html#claude">View Claude Code setup →</a>
+          <a class="text-link" href="./docs/guide.html#claude">Setup guide&nbsp;→</a>
         </div>
       </div>
       <aside class="harness-card channel-callout" aria-labelledby="channel-heading">
@@ -320,10 +319,10 @@
           <span class="harness-tag">Human Channel · Built-in</span>
           <h3 class="harness-name" id="channel-heading">Telegram &amp; Open NDJSON Plugin Protocol</h3>
           <p class="harness-desc">
-            Pair Telegram with a 10-character code, or build your own Agent App or Human Channel plugin using NDJSON over standard input and output.
+            Pair Telegram to receive messages away from your Mac, or build your own Agent App or Human Channel plugin.
           </p>
         </div>
-        <a class="text-link" href="./docs/plugins.html">Explore Plugin Protocol →</a>
+        <a class="text-link" href="./docs/plugins.html">Explore Plugin Protocol&nbsp;→</a>
       </aside>
     </section>
 
@@ -345,7 +344,7 @@
             Download Cito.app
           </a>
           <a class="secondary-button" href="./docs/guide.html">
-            Read the User Guide →
+            Read the User Guide&nbsp;→
           </a>
         </div>
       </div>

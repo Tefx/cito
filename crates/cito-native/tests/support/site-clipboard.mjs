@@ -193,12 +193,38 @@ for (const [page, html] of documents) {
 }
 // Decode the supported HTML references before comparing text as seen by the browser.
 function decodeHtml(html) {
-  return html.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_match, entity) => {
-    const named = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'"};
+  return html.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (match, entity) => {
+    const named = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0'};
     if (entity.startsWith('#')) return String.fromCodePoint(entity[1].toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : Number(entity.slice(1)));
-    return named[entity];
+    return named[entity] ?? match;
   });
 }
+
+test('links and buttons bind trailing arrows to their labels', () => {
+  for (const [page, html] of documents) {
+    for (const [, , label] of html.matchAll(/<(a|button)(?=[\s>])[^>]*>([\s\S]*?)<\/\1\s*>/gi)) {
+      const text = decodeHtml(label.replace(/<[^>]*>/g, '')).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+      if (/[→↗]$/.test(text)) assert.match(text, /\u00a0[→↗]$/, `${page}: bind the arrow in ${JSON.stringify(text)}`);
+    }
+  }
+});
+
+test('homepage copy does not expose environment variable names', () => {
+  assert.doesNotMatch(homepage, /\b(?:CLAUDE_CODE_MESSAGING_SOCKET|CODEX_THREAD_ID|CITO_[A-Z0-9_]+)\b/);
+});
+
+test('shared CSS lets text links wrap and keeps hero captions in prose flow', () => {
+  const css = readFileSync(new URL('styles/main.css', site), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (/\.text-link(?![\w-])/.test(selectors)) {
+      assert.doesNotMatch(declarations, /(?:^|;)\s*white-space\s*:\s*nowrap\b/i, selectors.trim());
+    }
+    if (/\.hero-stage\s+figcaption(?![\w-])/.test(selectors)) {
+      assert.doesNotMatch(declarations, /(?:^|;)\s*justify-content\s*:\s*space-between\b/i, selectors.trim());
+    }
+  }
+});
+
 const codeBlocks = html => [...html.matchAll(/<div class="code-block">\s*<button\b([^>]*)>([\s\S]*?)<\/button>\s*<pre\b[^>]*><code(?: [^>]*)?>([\s\S]*?)<\/code><\/pre>\s*<\/div>/g)];
 // Check scroll-region focus and exercise every shipped documentation copy control.
 const examplesByPage = new Map();

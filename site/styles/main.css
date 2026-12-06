@@ -39,11 +39,9 @@ code, pre, kbd {
 }
 
 .docs-content p, .docs-content li { overflow-wrap: break-word; }
-.step-tab, .text-link,
-.nav-cta, .secondary-button,
+.step-tab, .nav-cta, .secondary-button,
 .copy-command-pill .copy-badge { white-space: nowrap; flex-shrink: 0; }
 .step-num { flex-shrink: 0; }
-.docs-content .text-link { display: inline; white-space: normal; }
 .docs-content a.text-link code { color: var(--accent-primary); }
 
 :focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 3px; }
@@ -93,11 +91,12 @@ code, pre, kbd {
   color: var(--text-primary);
 }
 
-.nav-links a[aria-current="page"],
-.docs-nav-link[aria-current="page"],
-.step-tab[aria-selected="true"] {
+.nav-links a[aria-current="page"] {
   text-decoration: underline;
-  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.28em;
+  text-decoration-skip-ink: none;
+  text-decoration-color: var(--border-accent);
 }
 
 .nav-cta {
@@ -191,7 +190,7 @@ code, pre, kbd {
   border-radius: var(--radius-md);
 }
 
-.hero-stage-label, .hero-stage figcaption {
+.hero-stage-label {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -199,6 +198,12 @@ code, pre, kbd {
   gap: 0.25rem 0.75rem;
   color: var(--text-secondary);
   font-size: 0.85rem;
+}
+
+.hero-stage figcaption {
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  line-height: 1.55;
 }
 
 .hero-stage-label span:first-child { color: var(--accent-primary); font-weight: 650; }
@@ -318,6 +323,7 @@ code, pre, kbd {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+  overflow-wrap: break-word;
 }
 
 .moment-index {
@@ -501,6 +507,7 @@ code, pre, kbd {
 
 .screenshot-callout {
   flex: 1;
+  overflow-wrap: break-word;
   padding: 0.85rem 1.15rem;
   background: var(--bg-surface);
   border-top: 1px solid var(--border-subtle);
@@ -580,7 +587,7 @@ code, pre, kbd {
   border-color: var(--border-strong);
 }
 
-.harness-card .text-link { white-space: normal; }
+.harness-card > div { min-width: 0; }
 
 .harness-card.channel-callout {
   margin-top: 1.25rem;
@@ -605,16 +612,25 @@ code, pre, kbd {
   font-size: 0.94rem;
   color: var(--text-secondary);
   line-height: 1.6;
+  overflow-wrap: break-word;
 }
 
 .text-link {
-  display: inline-flex;
-  align-items: center;
+  display: inline;
+  white-space: normal;
   align-self: flex-start;
   color: var(--accent-primary);
   font-weight: 550;
   text-decoration: underline;
-  text-underline-offset: 0.15em;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.28em;
+  text-decoration-skip-ink: none;
+  text-decoration-color: var(--border-accent);
+}
+
+.text-link:hover,
+.text-link:focus-visible {
+  text-decoration-color: currentColor;
 }
 
 /* Section 4: Closing CTA & Footer */

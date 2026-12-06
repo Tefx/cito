@@ -153,6 +153,7 @@
         </table>
       </div>
       <p>Codex uses <code>CODEX_THREAD_ID</code> for caller resolution when available and queues CLI wakes without opening a desktop app. Antigravity registers <code>--hook</code> in <code>hooks.json</code> for CLI discovery. Claude Code can deliver through the host's <code>CLAUDE_CODE_MESSAGING_SOCKET</code> Unix domain socket. See the <a class="text-link" href="./guide.html#agent-apps">User Guide</a> for setup.</p>
+      <p>Run <code>cito-claude-hook</code> directly from Claude Code or through one shell (<code>sh</code>, <code>bash</code>, <code>zsh</code>, <code>dash</code>, or <code>fish</code>); helper programs, nested shells, and child agent sessions are rejected with <code>SESSION_MISMATCH</code> before they can change the parent session binding.</p>
       <h3>Bundled listener lifecycles</h3>
       <p>Antigravity and Codex use <code>pidBound: false</code> and <code>autoListen.mode: "activity"</code>. The recent window is 15 minutes (<code>recentWindowMs: 900000</code>); unpinned idle retirement is after 60 minutes (<code>idleTimeoutMs: 3600000</code>). Pi and Claude use endpoint mode with <code>idleTimeoutMs: null</code>; they do not have a timer-based idle retirement. See the <a class="text-link" href="./guide.html#agent-apps">User Guide</a> for enrollment, including Pi's <code>/cito</code> command.</p>
       <h3>Optional streaming sidecar</h3>
