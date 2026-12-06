@@ -12,6 +12,14 @@
   "command": [
     "./bin/cito-plugin-claude"
   ],
+  "callerEnv": ["CLAUDE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"],
+  "processMatchers": [
+    {"name": "claude"},
+    {"scriptName": "claude.js"},
+    {"scriptName": "claude.mjs"},
+    {"scriptName": "cli.js", "pathContains": "/claude-code/"},
+    {"scriptName": "cli.mjs", "pathContains": "/claude-code/"}
+  ],
   "channelEnv": "CITO_CLAUDE_CHANNEL",
   "version": "0.26.0",
   "surfaces": "claude CLI · Claude.app (Code tab only)",

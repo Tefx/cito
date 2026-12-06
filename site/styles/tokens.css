@@ -13,7 +13,8 @@
   --border-accent: rgba(134, 172, 255, 0.45);
 
   --text-primary: #F3F4F6;
-  --text-secondary: #9CA3AF;
+  --text-secondary: #A9B0BF;
+  --text-warning: #FFB340;
 
   --accent-primary: #86ACFF;
   --accent-primary-soft: rgba(134, 172, 255, 0.14);
@@ -22,21 +23,14 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
   --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
 
-  /* Generous Spatial Rhythm (>= 50% Negative Space) */
-  --space-sm: 0.875rem;
   --space-md: 1.5rem;
-  --space-lg: 2.5rem;
-  --space-xl: 4.5rem;
-  --space-2xl: 7.5rem;
+  --space-lg: 3.75rem;
 
   --radius-sm: 0.5rem;
   --radius-md: 0.75rem;
   --radius-lg: 1.125rem;
-  --radius-xl: 1.5rem;
-  --radius-pill: 999rem;
 
-  --sticky-header-clearance: 6rem;
-  --container-max: 70rem;
-  --container-narrow: 48rem;
-  --docs-max: 74rem;
+  --sticky-header-clearance: 4.75rem;
+  --container-max: 74rem;
+  --docs-max: 77rem;
 }

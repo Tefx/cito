@@ -401,6 +401,9 @@ fn handle_http(
             serde_json::from_slice(&body).map_err(|_| "INVALID_INPUT: Invalid JSON body")?;
         let op = required(&body, "op")?;
         let params = body.get("params").unwrap_or(&body);
+        if !params.is_object() {
+            return Err("INVALID_INPUT: RPC params must be an object".into());
+        }
         let result = engine.rpc(op, params, Some(&principal))?;
         http_json(&mut stream, 200, &json!({"ok":true,"result":result}))
             .map_err(|e| e.to_string())?;

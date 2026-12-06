@@ -534,7 +534,7 @@ def candidate(sha, destination):
                 check=False, timeout=1200)
         except subprocess.TimeoutExpired as error:
             raise ReleaseError("Timed out after 20 minutes waiting for CI on the selected source commit.") from error
-    current = gh(["run", "view", run_id, "--repo", repo, "--json", "status,conclusion,jobs"])
+    current = gh(["run", "view", run_id, "--repo", repo, "--json", "status,conclusion,attempt"])
     if current["status"] != "completed":
         raise ReleaseError("CI for the selected source commit has not completed.")
     if current["conclusion"] == "cancelled":
@@ -542,12 +542,24 @@ def candidate(sha, destination):
         return
     if current["conclusion"] != "success":
         raise ReleaseError("CI for the selected source commit did not pass.")
-    jobs = [job for job in current["jobs"] if job["name"] == CI_JOB]
+    attempt = current.get("attempt")
+    if type(attempt) is not int or attempt < 1:
+        raise ReleaseError("CI did not report a valid run attempt.")
+    # A rerun can start between API calls. Read the jobs from the observed attempt, not the latest one.
+    details = gh(["run", "view", run_id, "--repo", repo, "--attempt", str(attempt), "--json", "jobs"])
+    jobs = [job for job in details["jobs"] if job["name"] == CI_JOB]
     if len(jobs) != 1 or jobs[0]["status"] != "completed" or jobs[0]["conclusion"] != "success":
         raise ReleaseError(f"CI did not pass the required job: {CI_JOB}.")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    result = run(["gh", "run", "download", run_id, "--repo", repo, "--name", f"cito-candidate-{sha}", "--dir", destination.parent], check=False)
-    output("reused", str(result.returncode == 0 and destination.is_file()).lower())
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        result = run(["gh", "run", "download", run_id, "--repo", repo, "--name",
+                      f"cito-candidate-{sha}-{attempt}", "--dir", directory], check=False)
+        archive = Path(directory) / "candidate.zip"
+        if result.returncode == 0 and archive.is_file():
+            archive.replace(destination)
+            output("reused", "true")
+            return
+    output("reused", "false")
 
 
 def validate_tag(tag):

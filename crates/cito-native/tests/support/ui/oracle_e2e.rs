@@ -1592,6 +1592,11 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     let _lock = serial();
     let f = Fixture::new(json!({"host_hub":{"bind":"127.0.0.1","port":port()}}));
     f.provider("delivered_unconfirmed");
+    let fixture_manifest = f.state.join("plugins/fixture/plugin.json");
+    let mut descriptor: Value =
+        serde_json::from_slice(&fs::read(&fixture_manifest).unwrap()).unwrap();
+    descriptor["reloadCommand"] = json!("/refresh");
+    fs::write(fixture_manifest, descriptor.to_string()).unwrap();
     let plugin = f.state.join("plugins/channel");
     fs::create_dir_all(&plugin).unwrap();
     fs::write(plugin.join("plugin.json"),json!({"id":"channel","kind":"human-channel","scope":"hub","displayName":"Messenger","setupGuide":["Create a gateway credential with your provider.","Save it once, then pair your personal account."],
@@ -1839,9 +1844,9 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.until(|s| s["settings_open"] == false);
 
     // A real plugin discovery response travels through SessionActivity, snapshot,
-    // and the UI, including Listen and /reload rows in the unified scroll document.
+    // and the UI, including Listen and command-copy rows in the unified scroll document.
     let options = f.state.join("plugins/fixture/options.json");
-    let sessions:Vec<Value>=(0..5).map(|i|json!({"harness":"fixture","session_id":format!("reload-{i}"),"title":"Work session","cwd":"/tmp","endpoint_pid":std::process::id(),"needs_reload":i%2==0,"reload_hint":"Run /reload in Fixture to enable 1-click listen"})).collect();
+    let sessions:Vec<Value>=(0..5).map(|i|json!({"harness":"fixture","session_id":format!("reload-{i}"),"title":"Work session","cwd":"/tmp","endpoint_pid":std::process::id(),"needs_reload":i%2==0,"reload_command":descriptor["reloadCommand"],"reload_hint":"Run /refresh in Fixture to enable 1-click listen"})).collect();
     fs::write(&options,json!({"session_id":"session-1","status":"alive","outcome":"delivered_unconfirmed","sessions":sessions}).to_string()).unwrap();
     f.action_ok(json!({"op":"setup_apply","harness":"fixture"}));
     f.send(l.ui, json!({"op":"test_menu_open"}));
@@ -1850,7 +1855,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.until(|s| !s.menu("reload:fixture:reload-0").is_null());
     l.snapshot("menu", "r4_needs_reload_candidates.png");
     l.control("reload:fixture:reload-0");
-    l.until(|s| s["clipboard"] == "/reload");
+    l.until(|s| s["clipboard"] == "/refresh");
     l.until(|s| s.menu("listen:fixture:reload-1")["enabled"] == true);
     l.control("listen:fixture:reload-1");
     l.until(|s| !s.menu("menu_error_row").is_null());
@@ -3904,7 +3909,7 @@ fn generate_site_screenshots() {
     frame["directory_online_count"] = json!(5);
     frame["available"] = json!([
         {"harness":review,"session_id":"design","title":"Design review","cwd":"~/Projects/acme/service","endpoint_pid":1},
-        {"harness":reload,"session_id":"build","title":"Build checks","cwd":"~/Projects/acme/service","needs_reload":true,"reload_hint":reload_hint}
+        {"harness":reload,"session_id":"build","title":"Build checks","cwd":"~/Projects/acme/service","needs_reload":true,"reload_hint":reload_hint,"reload_command":manifest(reload)["reloadCommand"]}
     ]);
     let mut remote_fleet = peer("laptop-work");
     remote_fleet["hub"] = json!("personal");

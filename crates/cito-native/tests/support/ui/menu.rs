@@ -1707,9 +1707,9 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert_eq!(candidate["height"], 44);
     let title = s.menu("candidate_title:fixture:candidate-0");
     let path = s.menu("candidate_cwd:fixture:candidate-0");
-    assert_eq!(title["width"], 244);
+    assert_eq!(title["width"], 245);
     assert_eq!(title["x"], 46);
-    assert_eq!(path["width"], 244);
+    assert_eq!(path["width"], title["width"]);
     assert_eq!(path["x"], 46);
     assert_eq!(title["y"], 23);
     assert_eq!(path["y"], 6);
@@ -1798,7 +1798,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     // Auto-Listen explains reload blockers without opening the disclosure.
     frame["hubs"][1]["auto_listen"] = json!(true);
     frame["available"] = json!([
-        {"harness":"fixture","session_id":"reload","title":"Reload","cwd":"/tmp","endpoint_pid":4242,"needs_reload":true}
+        {"harness":"fixture","session_id":"reload","title":"Reload","cwd":"/tmp","endpoint_pid":4242,"needs_reload":true,"reload_command":"/refresh"}
     ]);
     send_ui_fixture(&f, p, frame.clone());
     for appearance in ["light", "dark"] {
@@ -1829,12 +1829,12 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         let banner = s.menu("auto_listen_reload_status");
         assert_eq!(banner["hidden"], false);
         assert!(nodes(&banner["children"]).iter().any(
-            |n| n["text"] == "Run /reload in 1 session to finish connecting with Auto-Listen."
+            |n| n["text"] == "Run /refresh in 1 session to finish connecting with Auto-Listen."
         ));
     }
     control(&f, p, "toggle_available");
     let expanded = inspect(&f, p);
-    assert!(expanded.menu("reload:fixture:reload").is_object());
+    assert_eq!(expanded.menu("reload:fixture:reload")["text"], "/refresh");
     assert!(expanded.menu("auto_listen_reload_status").is_object());
     assert!(expanded.menu("available_scroll").is_null());
     frame["available"] = json!([
@@ -1892,6 +1892,7 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
         hub["auto_listen"] = json!(true);
         hub["needs_reload_count"] = json!(count);
     }
+    frame["harnesses"][0]["reload_command"] = json!("/restart");
     // Even without the projected count, all eligible candidates contribute.
     frame["available"] = json!((0..9).map(|i| json!({"harness":"fixture","session_id":format!("session-{i}"),"title":"Pending","cwd":"/tmp","needs_reload":true})).collect::<Vec<_>>());
     let caption = |snapshot: &Value| {
@@ -1900,12 +1901,12 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         caption(&inspect(&f, p)),
-        "Run /reload in 9 sessions to finish connecting with Auto-Listen."
+        "Run /restart in 9 sessions to finish connecting with Auto-Listen."
     );
     control(&f, p, "hub:work");
     assert_eq!(
         caption(&inspect(&f, p)),
-        "Run /reload in 3 sessions to finish connecting with Auto-Listen."
+        "Reload 3 sessions to finish connecting with Auto-Listen."
     );
     frame["hubs"][1]["needs_reload_count"] = json!(0);
     send_ui_fixture(&f, p, frame.clone());
@@ -1914,7 +1915,13 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         caption(&inspect(&f, p)),
-        "Run /reload in 9 sessions to finish connecting with Auto-Listen."
+        "Run /restart in 9 sessions to finish connecting with Auto-Listen."
+    );
+    frame["available"][8]["reload_command"] = json!("/refresh");
+    send_ui_fixture(&f, p, frame.clone());
+    assert_eq!(
+        caption(&inspect(&f, p)),
+        "Reload 9 sessions to finish connecting with Auto-Listen."
     );
     for status in ["connecting", "disconnected", "auth_required"] {
         frame["hubs"][1]["status"] = json!(status);

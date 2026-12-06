@@ -12,6 +12,7 @@ use crate::core::{
     hub::{channel_display_label, configured_auth_mode, HubServer},
     identity::{
         canonical_node_id, hash, host_name_status, is_live_peer, iso, same_node_id, string,
+        ReferenceClass,
     },
     lease::{attachment_availability, attachments, evaluate_node_lease, registration_now},
     plugins::PluginDescriptor,
@@ -152,7 +153,12 @@ pub(super) fn sender_display_address(
     peers: &[Value],
 ) -> Option<String> {
     if let Some(id) = source.filter(|id| !id.is_empty()) {
-        let canonical = crate::core::identity::canonical_node_id(id).unwrap_or_default();
+        let id = match ReferenceClass::Listener.split_qualified(id) {
+            Some((source_hub, _)) if source_hub != hub => return Some(id.into()),
+            Some((_, raw)) => raw,
+            None => id,
+        };
+        let canonical = canonical_node_id(id).unwrap_or_default();
         if let Some(sender) = peers.iter().find(|p| p["listener_id"] == canonical) {
             return Some(crate::core::identity::display_address(
                 hub,
@@ -629,11 +635,16 @@ impl DaemonService {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                let raw_id = source
+                let qualified = source
                     .as_deref()
-                    .map(|id| id.strip_prefix(&format!("{hub}:")).unwrap_or(id));
+                    .and_then(|id| ReferenceClass::Listener.split_qualified(id));
+                let raw_id = match qualified {
+                    Some((name, raw)) => (name == hub).then_some(raw),
+                    None => source.as_deref(),
+                };
                 row["from_scoped_id"] = raw_id
                     .map(|id| json!(self.scoped(hub, id)))
+                    .or_else(|| source.as_ref().map(|id| json!(id)))
                     .unwrap_or_else(|| {
                         if row["from_harness"] == "human" && !string(&row, "from_user").is_empty() {
                             json!(self.scoped(hub, &format!("@{}", string(&row, "from_user"))))
@@ -644,7 +655,7 @@ impl DaemonService {
                 row["from_display_address"] = json!(sender_display_address(
                     hub,
                     &self.config.default_hub,
-                    raw_id,
+                    source.as_deref(),
                     string(&row, "from_user"),
                     string(&row, "from_harness"),
                     peers
@@ -772,7 +783,21 @@ impl DaemonService {
     }
 
     pub fn snapshot(&self) -> Result<Value, String> {
-        self.snapshot_from(&self.hub_samples(), true)
+        let mut frame = self.snapshot_from(&self.hub_samples(), true)?;
+        // Legacy get_snapshot clients read per-candidate commands. Live UI frames
+        // and discovery caches carry only the harness-level authority.
+        for row in frame["available"].as_array_mut().into_iter().flatten() {
+            if row["needs_reload"] == true {
+                if let Some(command) = self
+                    .plugins
+                    .find_by_id(string(row, "harness"))
+                    .and_then(|p| p.reload_command.as_ref())
+                {
+                    row["reload_command"] = json!(command);
+                }
+            }
+        }
+        Ok(frame)
     }
 
     pub(super) fn project_activity(
@@ -833,7 +858,7 @@ impl DaemonService {
             &addresses,
             string(&settings["host_name"], "effective"),
         )?;
-        let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"icon_path":plugin_icon_path(p),"tint":p.tint,"tier":p.tier,"surfaces":p.surfaces,"order":order,"pid_bound":p.pid_bound,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
+        let harnesses:Vec<Value>=self.plugins.agent_plugins().into_iter().enumerate().map(|(order,p)|json!({"kind":"agent","id":p.id,"display_name":p.display_name,"sf_symbol":p.sf_symbol,"icon_path":plugin_icon_path(p),"tint":p.tint,"tier":p.tier,"surfaces":p.surfaces,"order":order,"pid_bound":p.pid_bound,"reload_command":p.reload_command,"idle_timeout_ms":p.auto_listen.idle_timeout_ms})).collect();
         let enabled_hubs: Vec<_> = settings["hubs"]
             .as_array()
             .into_iter()

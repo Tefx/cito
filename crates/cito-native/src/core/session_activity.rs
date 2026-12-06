@@ -670,6 +670,10 @@ impl SessionActivity {
                             })
                             .cloned()
                             .map(|mut row| {
+                                // Commands belong to harness metadata, never to session discovery.
+                                if let Some(fields) = row.as_object_mut() {
+                                    fields.remove("reload_command");
+                                }
                                 if row["needs_reload"] == true {
                                     if let Some(hint) = &plugin.reload_hint {
                                         row["reload_hint"] = json!(hint);
@@ -1132,18 +1136,20 @@ print(json.dumps(response), flush=True)
             fs::create_dir_all(&path).map_err(|e| e.to_string())?;
             fs::write(path.join("provider.py"), PROVIDER).map_err(|e| e.to_string())?;
             fs::write(path.join("options.json"), options.to_string()).map_err(|e| e.to_string())?;
-            self.plugins.plugins.push(crate::plugins::parse_manifest(
-                &path,
-                false,
-                &json!({
-                    "id":id,"kind":"agent","displayName":id,"sfSymbol":"bolt","tint":"blue",
-                    "reloadHint":options["reloadHint"],
-                    "command":["/usr/bin/env", format!("HOME={}", self.config.home_dir.display()),
-                        format!("CITO_STATE_DIR={}", self.config.state_dir.display()),
-                        format!("CITO_CONFIG_PATH={}", self.config.config_path.display()),
-                        "/usr/bin/python3",path.join("provider.py")],
-                }),
-            )?);
+            let mut manifest = json!({
+                "id":id,"kind":"agent","displayName":id,"sfSymbol":"bolt","tint":"blue",
+                "reloadHint":options["reloadHint"],
+                "command":["/usr/bin/env", format!("HOME={}", self.config.home_dir.display()),
+                    format!("CITO_STATE_DIR={}", self.config.state_dir.display()),
+                    format!("CITO_CONFIG_PATH={}", self.config.config_path.display()),
+                    "/usr/bin/python3",path.join("provider.py")],
+            });
+            if let Some(command) = options.get("reloadCommand") {
+                manifest["reloadCommand"] = command.clone();
+            }
+            self.plugins
+                .plugins
+                .push(crate::plugins::parse_manifest(&path, false, &manifest)?);
             Ok(())
         }
         fn records(&self, id: &str) -> Vec<Value> {
@@ -1295,9 +1301,9 @@ print(json.dumps(response), flush=True)
     #[test]
     fn discovery_projects_manifest_reload_hint_and_preserves_legacy_copy() -> Result<(), String> {
         let mut f = Fixture::new()?;
-        f.provider("agent", json!({"reloadHint":"Reload the integration", "sessions":[
+        f.provider("agent", json!({"reloadCommand":"/refresh", "reloadHint":"Reload the integration", "sessions":[
             {"harness":"agent","cwd":"/repo","session_id":"pending","needs_reload":true,"reload_hint":"Provider-local copy"},
-            {"harness":"agent","cwd":"/repo","session_id":"ready","needs_reload":false}
+            {"harness":"agent","cwd":"/repo","session_id":"ready","needs_reload":false,"reload_command":"obsolete"}
         ]}))?;
         f.provider("legacy", json!({"sessions":[
             {"harness":"legacy","cwd":"/repo","session_id":"legacy","needs_reload":true,"reload_hint":"Legacy reload instructions"}
@@ -1314,6 +1320,9 @@ print(json.dumps(response), flush=True)
         assert_eq!(hint("pending"), "Reload the integration");
         assert_eq!(hint("ready"), Value::Null);
         assert_eq!(hint("legacy"), "Legacy reload instructions");
+        for row in activity.candidates() {
+            assert!(row.get("reload_command").is_none());
+        }
         activity.shutdown()?;
         Ok(())
     }

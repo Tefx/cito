@@ -23,11 +23,15 @@ pub(crate) fn bundled_manifests(plugins: &Path) -> Vec<(PathBuf, Value)> {
 }
 
 #[test]
-fn website_clipboard_and_workflow_previews_preserve_dom_interactions() {
+fn website_contracts_match_runtime_and_published_references() {
     let _lock = serial();
-    let f = Fixture::new(json!({}));
+    let mut f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let schemas = f.mcp("tools/list", json!({}));
+    f.env
+        .insert("CITO_MCP_TOOLS_JSON".into(), schemas.to_string());
     let file = root().join("crates/cito-native/tests/support/site-clipboard.mjs");
-    let (ok, out, err) = f.command("node", &[file.to_str().unwrap()], "");
+    let (ok, out, err) = f.command("node", &["--test", file.to_str().unwrap()], "");
     assert!(ok, "{out}\n{err}");
 }
 #[test]
@@ -662,7 +666,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     assert_eq!(out, "{}\n");
 }
 #[test]
-fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
+fn website_diagram_is_accessible_and_png_assets_decode() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     let site = root().join("site");
@@ -680,24 +684,8 @@ fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
             "Missing SVG image contract: {attribute}"
         );
     }
-    let homepage = fs::read_to_string(site.join("index.html")).unwrap();
-    let (_, grid_and_callout) = homepage.split_once("class=\"harness-grid\"").unwrap();
-    let (grid, callout) = grid_and_callout
-        .split_once("<aside class=\"harness-card channel-callout\"")
-        .unwrap();
-    assert_eq!(grid.matches("class=\"harness-card\"").count(), 4);
-    assert!(callout
-        .split_once("</aside>")
-        .unwrap()
-        .0
-        .contains("Telegram &amp; Open NDJSON Plugin Protocol"));
-    for app in ["Pi", "Codex", "Antigravity", "Claude Code"] {
-        assert!(grid.contains(&format!(">{app}</h3>")), "Missing app: {app}");
-        assert!(
-            diagram.contains(&format!(">{app}</text>")),
-            "Missing SVG node: {app}"
-        );
-    }
+    assert!(architecture
+        .contains("href=\"../assets/art/architecture-topology.svg\">Open full diagram</a>"));
     for (path, width, height) in [
         ("apple-touch-icon.png", 180, 180),
         ("assets/og-card.png", 1200, 630),
@@ -745,17 +733,6 @@ fn website_links_resolve_under_pages_subpath_and_png_assets_decode() {
         );
         assert!(bitmap.len() >= (width * height * 3) as usize, "{path}");
         fs::remove_file(decoded).unwrap();
-    }
-    let css = fs::read_to_string(site.join("styles/main.css")).unwrap();
-    for rule in [
-        "@media (max-width: 640px)",
-        ".nav-inner",
-        ".nav-links",
-        "@media (max-width: 56rem)",
-        "@media (max-width: 52rem)",
-        ".toc-mobile summary",
-    ] {
-        assert!(css.contains(rule), "Missing mobile layout rule: {rule}");
     }
     assert!(site.join(".nojekyll").exists());
     assert!(!site.join("CNAME").exists());
@@ -824,7 +801,4 @@ for tag, attr in [('rect', 'fill'), ('circle', 'fill'), ('path', 'stroke')]:
         assert!(svg.contains("cx=\"8\" cy=\"9\" r=\"1.65\""));
         assert!(svg.contains("M 12.09 5.32 A 5.50 5.50 0 1 0 12.09 12.68"));
     }
-    assert!(fs::read_to_string(r.join("README.md"))
-        .unwrap()
-        .contains("src=\"site/assets/brand/cito-logo-dark.svg\""));
 }

@@ -14,6 +14,15 @@
     "./bin/cito-plugin-pi"
   ],
   "version": "0.26.0",
+  "processMatchers": [
+    {"name": "pi"},
+    {"programName": "pi-coding-agent"},
+    {"scriptName": "pi.js"},
+    {"scriptName": "pi.mjs"},
+    {"scriptName": "cli.js", "pathContains": "/pi-coding-agent/"},
+    {"scriptName": "cli.mjs", "pathContains": "/pi-coding-agent/"}
+  ],
+  "reloadCommand": "/reload",
   "reloadHint": "Run /reload in Pi to enable 1-click listen",
   "postSetupHint": "Run /reload in open Pi sessions, then click + Listen",
   "postDisconnectHint": "Disconnected · Active Pi listeners stopped"

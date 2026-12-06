@@ -1,7 +1,10 @@
 use super::{
     auth::principal_ids_equal,
     database::{Connection, Database},
-    identity::{canonical_node_id, hash, normalize_slug, public_listener_id, string},
+    identity::{
+        canonical_node_id, format_signal_reference, hash, normalize_slug, public_listener_id,
+        string,
+    },
 };
 use crate::plugins::now_ms;
 use serde_json::{json, Value};
@@ -51,9 +54,9 @@ fn fits_inbox(hub: &str, signal: &Value, seq: u64, created: &str) -> Result<bool
     {
         return Ok(false);
     }
-    let wire = json!({"hub":hub, "signal_id":format!("{hub}:{}",string(signal,"signal_id")), "seq":seq,
+    let wire = json!({"hub":hub, "signal_id":format_signal_reference(hub,string(signal,"signal_id"),true), "seq":seq,
         "from":{"user":from["user"],"host_name":from["host_name"],"harness":from["harness"],"listener_id":from["listener_id"],"title":string(from,"title"),"about":from["about"]},
-        "message":signal["message"], "in_reply_to":signal["in_reply_to"].as_str().map(|id|format!("{hub}:{id}")),
+        "message":signal["message"], "in_reply_to":signal["in_reply_to"].as_str().map(|id|format_signal_reference(hub,id,true)),
         "created_at":created,"held_reason":"unlistened_before_dispatch"});
     Ok(serde_json::to_vec(&wire.to_string())
         .map_err(|e| e.to_string())?
@@ -1030,7 +1033,7 @@ fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
     } else {
         format!(" [↩ {scoped}]")
     };
-    let signal_id = scoped_reply_id(hub, string(signal, "signal_id"), qualify_ids);
+    let signal_id = format_signal_reference(hub, string(signal, "signal_id"), qualify_ids);
     let correlation = if signal_id.is_empty() {
         String::new()
     } else {

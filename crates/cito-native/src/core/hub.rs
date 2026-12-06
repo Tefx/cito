@@ -2,7 +2,9 @@
 use super::auth::{env_value, principal_ids_equal, principal_matches, HubAuth};
 use super::database::{Connection, Database};
 use super::hub_plugins::{self, ChannelProcess, CHANNEL_RETRY_DELAY};
-use super::identity::{alternate_oidc_principal, hash, listener_id, principal, string as s};
+use super::identity::{
+    alternate_oidc_principal, hash, listener_id, principal, string as s, ReferenceClass,
+};
 use super::lease::evaluate_node_lease;
 use super::plugins::PluginDescriptor as ChannelPlugin;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -534,6 +536,7 @@ impl HubEngine {
         if !matches!(auth_mode, "none" | "token" | "oidc") {
             return Err("INVALID_INPUT: Unknown Hub auth mode".into());
         }
+        super::plugins::env_path("CITO_PLUGIN_DIR")?;
         let engine = Self {
             inner: Arc::new(Inner {
                 db: Self::open_database(data_dir)?,
@@ -1067,8 +1070,13 @@ impl HubEngine {
                     decode_payload(p)?
                 };
                 let mut data = payload_metadata(&raw);
-                if data.get("scope").is_some_and(|scope| !scope.is_string()) {
-                    return Err("INVALID_INPUT: Registration scope must be a string".into());
+                if data
+                    .get("scope")
+                    .is_some_and(|scope| !matches!(scope.as_str(), Some("self" | "workspace")))
+                {
+                    return Err(
+                        "INVALID_INPUT: Registration scope must be self or workspace".into(),
+                    );
                 }
                 if data["harness"] == "human"
                     || existing
@@ -1167,6 +1175,17 @@ impl HubEngine {
             "js_publish" | "stream_publish" | "nc_publish" => {
                 let subject = required(p, "subject")?;
                 check_subject(subject, false)?;
+                let mut msg_id = None;
+                for (object, key) in [(&p["opts"], "msgID"), (&p["opts"], "msg_id"), (p, "msg_id")]
+                {
+                    if let Some(value) = object.get(key) {
+                        let id = value
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .ok_or("INVALID_INPUT: message ID must be a non-empty string")?;
+                        msg_id.get_or_insert(id);
+                    }
+                }
                 let raw = decode_payload(p)?;
                 if subject.starts_with("cito.ack.") {
                     own(c, subject_target(subject).unwrap_or(""), caller)?;
@@ -1181,15 +1200,8 @@ impl HubEngine {
                     ));
                 }
                 let data = payload_metadata(&raw);
-                let result = publish_payload(
-                    c,
-                    subject,
-                    &data,
-                    Some(&raw),
-                    p["opts"]["msgID"].as_str().or_else(|| p["msg_id"].as_str()),
-                    caller,
-                    events,
-                )?;
+                let result =
+                    publish_payload(c, subject, &data, Some(&raw), msg_id, caller, events)?;
                 Ok(if op == "nc_publish" {
                     json!({"ok":true})
                 } else {
@@ -1222,7 +1234,14 @@ impl HubEngine {
                     .or_else(|| cfg["name"].as_str())
                     .map(String::from)
                     .unwrap_or(random_id("consumer_")?);
-                let filter = s(cfg, "filter_subject");
+                let filter = cfg
+                    .get("filter_subject")
+                    .map(|v| {
+                        v.as_str()
+                            .ok_or("INVALID_INPUT: filter_subject must be a string")
+                    })
+                    .transpose()?
+                    .unwrap_or("");
                 if !filter.is_empty() {
                     check_subject(filter, true)?;
                     if !filter.contains('*') && !filter.contains('>') {
@@ -1316,34 +1335,7 @@ impl HubEngine {
             }
             "send_reply_from_human" => {
                 let sender = caller.ok_or("FORBIDDEN: Human identity required")?;
-                // The daemon already validated the Hub and removed its prefix. The
-                // remaining bytes are opaque, even when the source no longer exists.
-                if p["in_reply_to_is_raw"] == true {
-                    return publish_human_reply(c, sender, "human", p, events);
-                }
-                let mut request = p.clone();
-                let key = if p["in_reply_to"].is_null() {
-                    "signal_id"
-                } else {
-                    "in_reply_to"
-                };
-                let id = s(p, key);
-                if let Some((_, raw)) = id
-                    .split_once(':')
-                    .filter(|(hub, _)| super::plugins::validate_hub_name(hub))
-                {
-                    // Opaque stored IDs take precedence over hub-qualified references.
-                    if one(
-                        c,
-                        "SELECT 1 FROM hub_signals WHERE signal_id=? LIMIT 1",
-                        &[json!(id)],
-                    )?
-                    .is_none()
-                    {
-                        request[key] = json!(raw);
-                    }
-                }
-                return publish_human_reply(c, sender, "human", &request, events);
+                return publish_human_reply(c, sender, "human", p, events);
             }
             "signal_claim_dispatch" => claim(c, p, caller),
             "signal_ack" => ack(c, p, caller, events),
@@ -1705,17 +1697,15 @@ impl HubEngine {
                 }
                 if let Some(identity) = identity {
                     if identity_changed && !s(&config, identity).is_empty() {
-                        let chat = s(&config, identity)
-                            .parse::<i64>()
-                            .ok()
-                            .filter(|n| *n > 0)
-                            .map(|n| n.to_string());
-                        config["_external_chat_id"] = json!(chat);
-                        config["_external_user_id"] = json!(chat);
-                        label = json!(chat
-                            .as_ref()
-                            .map(|chat| format!("Chat {chat}"))
-                            .unwrap_or_else(|| "Outbound only".into()));
+                        let private = private_identity(&plugin, &config);
+                        config["_external_chat_id"] = json!(private);
+                        config["_external_user_id"] = json!(private);
+                        label = match private {
+                            Some(id) => json!(plugin.channel.pairing["privateIdentityLabelPrefix"]
+                                .as_str()
+                                .map(|prefix| format!("{prefix}{id}"))),
+                            None => json!("Outbound only"),
+                        };
                     }
                 }
                 let serialized = channel_config_json(&config)?;
@@ -1882,14 +1872,14 @@ impl HubEngine {
             );
             self.wake_worker();
             let mut result = result?;
-            match result["ok"].as_bool() {
-                Some(false) => return Ok(result),
-                None => {
+            match (result["ok"].as_bool(), effect_unknown(&result)) {
+                (Some(false), Ok(_)) => return Ok(result),
+                (Some(true), Ok(false)) => {}
+                _ => {
                     return Ok(
                         json!({"ok":false,"effect_unknown":true,"error":"Channel test returned no valid delivery status"}),
                     )
                 }
-                Some(true) => {}
             }
             // A test can preview unsaved credentials; do not label a different saved service.
             if !changed {
@@ -2372,7 +2362,8 @@ impl HubEngine {
             let pid = s(&row, "principal_id");
             let invalid_ids = f.get("external_msg_ids").is_some_and(|ids| !ids.as_array().is_some_and(|ids| ids.iter().all(Value::is_string)))
                 || f.get("external_msg_id").is_some_and(|id| !id.is_null() && !id.is_string());
-            if !invalid_ids {
+            let effect = effect_unknown(f);
+            if !invalid_ids && effect.is_ok() {
                 let mut external = f["external_msg_ids"].as_array().cloned().unwrap_or_default();
                 if let Some(primary) = f["external_msg_id"].as_str() {
                     if !external.contains(&json!(primary)) { external.push(json!(primary)); }
@@ -2382,14 +2373,16 @@ impl HubEngine {
                     c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES(?,?,?,?,?) ON CONFLICT(plugin_id,principal_id,external_msg_id) DO UPDATE SET signal_id=excluded.signal_id,from_listener_id=excluded.from_listener_id",
                         &[json!(id),row["principal_id"].clone(),json!(ext),row["signal_id"].clone(),json!(s(&row,"from_listener_id"))])?;
                 }
-                if f["progress"] == true {
+                if f["progress"] == true && effect == Ok(false) {
                     c.execute("UPDATE hub_channel_deliveries SET delivered_ms=MAX(delivered_ms, ?) WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(now),json!(id),json!(token)])?;
                     return Ok(Value::Null);
                 }
             }
-            let (status, retry_at, error, attempts_spent, reservation) = if invalid_ids {
+            let (status, retry_at, error, attempts_spent, reservation) = if let Err(reason) = effect {
+                ("effect_unknown", 0, json!(reason), 0, Some(token))
+            } else if invalid_ids {
                 ("effect_unknown", 0, json!("Channel returned invalid delivery message IDs"), 0, Some(token))
-            } else if f["effect_unknown"] != true && f["retryable"] == true
+            } else if effect == Ok(false) && f["retryable"] == true
                 && matches!(s(f, "error"), "Outbound queue is full" | "Delivery reservation expired before send" | "Delivery stopped before send")
             {
                 ("failed", now + 2000, f["error"].clone(), 0, None)
@@ -2414,7 +2407,7 @@ impl HubEngine {
                 let candidates = [(pid.to_owned(), s(&row, "signal_id").to_owned())];
                 self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
             }
-            Ok(if f["progress"] != true && f["acknowledge_settlement"] == true {
+            Ok(if f["acknowledge_settlement"] == true {
                 json!({"op":"delivery_settled","delivery_id":token,"principal_id":pid,"signal_id":s(&row,"signal_id"),"status":status})
             } else {
                 Value::Null
@@ -2608,6 +2601,7 @@ impl HubEngine {
     }
     fn chat_started(&self, id: &str, frame: &Value) -> Result<Value, String> {
         let update = required(frame, "update_id")?;
+        let plugin = self.plugin(id)?;
         let (duplicate, matched) = self.inner.db.transaction(|c| {
             let (_, state) = service(c, id)?;
             if reply_already_processed(c, id, update, &state)? {
@@ -2623,7 +2617,8 @@ impl HubEngine {
                 )? {
                     let cfg = parse(&binding, "user_config_json");
                     if (s(&cfg, "_external_chat_id") == chat && s(&cfg, "_external_user_id") == user)
-                        || (s(&cfg, "chatId") == chat && chat == user)
+                        || (cfg.get("_external_chat_id").is_none() && cfg.get("_external_user_id").is_none()
+                            && chat == user && private_identity(&plugin, &cfg).as_deref() == Some(chat))
                     {
                         let pid = s(&binding, "principal_id");
                         verify_delivery(c, id, pid, next_outcome_ms(c, id, pid)?)?;
@@ -2645,6 +2640,15 @@ impl HubEngine {
     fn inbound_reply(&self, id: &str, f: &Value) -> Result<Value, String> {
         let mut events = Vec::new();
         let mut ack_frames = Vec::new();
+        let thread = f
+            .get("reply_to_external_msg_id")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("INVALID_INPUT: reply_to_external_msg_id must be a non-empty string")
+            })
+            .transpose()?;
         let result=self.inner.db.transaction(|c|{
         let update=required(f,"update_id")?;
         let (_,state) = service(c,id)?;
@@ -2656,7 +2660,7 @@ impl HubEngine {
         let bindings=c.query("SELECT * FROM hub_human_channels WHERE plugin_id=?",&[json!(id)])?;
         let matches: Vec<_> = bindings.into_iter().filter(|b|{let cfg=parse(b,"user_config_json");s(&cfg,"_external_chat_id")==chat&&s(&cfg,"_external_user_id")==user}).collect();
         if matches.is_empty() { return Err("FORBIDDEN: external account is not bound".into()); }
-        let (binding,target)=if let Some(ext)=f["reply_to_external_msg_id"].as_str() {
+        let (binding,target)=if let Some(ext)=thread {
             let mut mapped=Vec::new();
             for binding in &matches {
                 if let Some(target)=one(c,"SELECT signal_id,from_listener_id FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id=? AND external_msg_id=? AND from_listener_id IS NOT NULL AND from_listener_id!=''",&[json!(id),binding["principal_id"].clone(),json!(ext)])? { mapped.push((binding,target)); }
@@ -2674,7 +2678,7 @@ impl HubEngine {
             (binding,latest)
         };
         if n(binding,"enabled")!=1 { return Err("FORBIDDEN: external account is paused".into()); }
-        let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"]});
+        let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true});
         let (reply, request)=publish_human_reply(c,binding,id,&request,&mut events)?;
         if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
         record_processed_reply(c, id, update)?;
@@ -2712,8 +2716,37 @@ fn publish_human_reply(
         .transpose()?;
     let pid = required(sender, "principal_id")?;
     let owner = required(sender, "owner_user")?;
-    // Sender addresses in delivery mappings can also be hub-qualified.
-    let raw_target = target.rsplit_once(':').map_or(target, |(_, id)| id);
+    let destination = ReferenceClass::Listener.split_qualified(target);
+    let source = if p["in_reply_to_is_raw"] == true {
+        None
+    } else {
+        match in_reply_to.and_then(super::identity::parse_marked_signal_reference) {
+            Some(parsed) => Some(parsed?),
+            // An exact stored key takes precedence only over legacy qualification.
+            None => match in_reply_to.and_then(|id| ReferenceClass::Signal.split_qualified(id)) {
+                Some(prefix)
+                    if one(
+                        c,
+                        "SELECT 1 FROM hub_signals WHERE signal_id=?",
+                        &[json!(in_reply_to)],
+                    )?
+                    .is_none() =>
+                {
+                    Some(prefix)
+                }
+                _ => None,
+            },
+        }
+    };
+    if destination
+        .zip(source)
+        .is_some_and(|((a, _), (b, _))| a != b)
+    {
+        return Err("INVALID_INPUT: Reply target and source refer to different Hubs".into());
+    }
+    let raw_target = destination.map_or(target, |(_, id)| id);
+    // The daemon and channel delivery mappings already supply the raw source ID.
+    let in_reply_to = source.map(|(_, id)| id).or(in_reply_to);
     let target_row =
         resolve_registration(c, raw_target)?.ok_or("LISTENER_NOT_FOUND: reply target not found")?;
     if s(&target_row, "scope") == "self"
@@ -2742,7 +2775,9 @@ fn publish_human_reply(
         )? {
             let data = parse(&row, "data");
             let from = s(&data["from"], "listener_id");
-            let from = from.rsplit_once(':').map_or(from, |(_, id)| id);
+            let from = ReferenceClass::Listener
+                .split_qualified(from)
+                .map_or(from, |(_, id)| id);
             if s(&row, "subject") != format!("cito.signal.{human}")
                 || !(super::identity::same_node_id(from, target_id) || from == raw_target)
             {
@@ -3269,6 +3304,21 @@ fn ack_with_audit(
     Ok(json!({"acked_count":count,"acked_at_ms":now,"signal_ids":ids}))
 }
 
+// A manual destination can be outbound-only even when private pairing is supported.
+fn private_identity(plugin: &ChannelPlugin, config: &Value) -> Option<String> {
+    let pairing = &plugin.channel.pairing;
+    let key = pairing["privateIdentityField"].as_str()?;
+    let raw = config[key].as_str()?.trim();
+    match pairing.get("privateIdentityFormat") {
+        None => (!raw.is_empty()).then(|| raw.to_owned()),
+        Some(format) if format == "positiveInteger" => raw
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .map(|n| n.to_string()),
+        _ => None,
+    }
+}
 fn configured(v: &Value) -> bool {
     match v {
         Value::String(s) => !s.trim().is_empty(),
@@ -3722,8 +3772,15 @@ fn max_seq(c: &Connection) -> Result<i64, String> {
     .map(|r| n(&r, "seq"))
     .unwrap_or(0))
 }
+fn effect_unknown(frame: &Value) -> Result<bool, &'static str> {
+    match frame.get("effect_unknown") {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err("Channel returned invalid effect_unknown"),
+    }
+}
 fn delivery_transition(frame: &Value, attempts: i64, now: i64) -> (&'static str, i64) {
-    if frame["effect_unknown"] == true || frame["ok"].as_bool().is_none() {
+    if effect_unknown(frame) != Ok(false) || frame["ok"].as_bool().is_none() {
         ("effect_unknown", 0)
     } else if frame["ok"] == true {
         ("delivered", 0)
@@ -4730,8 +4787,20 @@ pub fn run_hub_cli(args: &[String]) {
 }
 fn hub_cli(args: &[String]) -> Result<(), String> {
     let opts = cli_options(args)?;
+    super::plugins::env_path("CITO_PLUGIN_DIR")?;
     let value = |env: &str| opts.get(env).cloned().or_else(|| env_value(env));
-    let mode = value("CITO_AUTH_MODE").unwrap_or_else(|| "none".into());
+    // Unlike optional hints, explicit admission settings must not disappear on blank or invalid UTF-8.
+    let policy = |key: &str| -> Result<Option<String>, String> {
+        if let Some(value) = opts.get(key) {
+            return Ok(Some(value.clone()));
+        }
+        match std::env::var(key) {
+            Ok(raw) => Ok(Some(raw.trim().to_owned())),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => Err(format!("INVALID_INPUT: Invalid {key}")),
+        }
+    };
+    let mode = policy("CITO_AUTH_MODE")?.unwrap_or_else(|| "none".into());
     let port = value("CITO_HUB_PORT")
         .unwrap_or_else(|| "4291".into())
         .parse::<u16>()
@@ -4752,30 +4821,12 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
         value("CITO_OIDC_ISSUER"),
         value("CITO_OIDC_CLIENT_ID"),
     )?;
-    // A configured admission policy must not disappear if it is empty or invalid UTF-8.
-    let required_roles = match opts.get("CITO_OIDC_REQUIRED_ROLE") {
-        Some(raw) => Some(raw.clone()),
-        None => match std::env::var("CITO_OIDC_REQUIRED_ROLE") {
-            Ok(raw) => Some(raw),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(std::env::VarError::NotUnicode(_)) => {
-                return Err("INVALID_INPUT: Invalid CITO_OIDC_REQUIRED_ROLE".into());
-            }
-        },
-    };
-    auth.set_required_roles(required_roles.as_deref())?;
+    auth.set_required_roles(policy("CITO_OIDC_REQUIRED_ROLE")?.as_deref())?;
     auth.advertise_name(value("CITO_HUB_NAME").as_deref())?;
-    auth.redirect_port = value("CITO_OIDC_REDIRECT_PORT")
-        .map(|raw| {
-            raw.parse::<u16>()
-                .ok()
-                .filter(|port| *port != 0)
-                .ok_or("INVALID_INPUT: redirect port must be an integer in 1..65535")
-        })
-        .transpose()?;
-    let raw = value("CITO_HUB_DATA_DIR").unwrap_or_else(|| "~/.cito/hub".into());
-    let home = env_value("HOME").unwrap_or_else(|| ".".into());
-    let data_dir = super::plugins::expand_home_dir(&raw, "CITO_HUB_DATA_DIR", Some(&home))?;
+    auth.redirect_port =
+        crate::plugins::parse_redirect_port(policy("CITO_OIDC_REDIRECT_PORT")?.as_deref())?;
+    let raw = policy("CITO_HUB_DATA_DIR")?.unwrap_or_else(|| "~/.cito/hub".into());
+    let data_dir = super::plugins::expand_home_dir(&raw, "CITO_HUB_DATA_DIR", None)?;
     let engine = HubEngine::open_with_auth_mode(&data_dir, &mode)?;
     let server = engine
         .start_server(&bind, port, auth)

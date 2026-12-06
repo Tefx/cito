@@ -237,6 +237,23 @@ fn signal_references_share_a_raw_utf8_byte_budget() {
         .unwrap();
     let data: Value = serde_json::from_slice(&B64.decode(s(&read, "data_b64")).unwrap()).unwrap();
     assert_eq!(data, json!({"signal_id":id,"in_reply_to":id}));
+
+    // Hub publication treats a qualifying-looking prefix as opaque signal ID data.
+    let id = format!("sig_{}", "a".repeat(32));
+    let nested = format!("work:{id}");
+    let seqs: Vec<_> = [&id, &nested]
+        .into_iter()
+        .map(|raw| publish(json!({"signal_id":raw})).unwrap()["seq"].clone())
+        .collect();
+    let read = e
+        .rpc(
+            "stream_get_message",
+            &json!({"stream":SIGNALS,"seqs":seqs}),
+            None,
+        )
+        .unwrap();
+    assert_eq!(read["messages"][0]["signal_id"], id);
+    assert_eq!(read["messages"][1]["signal_id"], nested);
 }
 
 #[test]
@@ -346,29 +363,53 @@ fn current_reply_keys_reject_conflicting_payloads() {
 }
 
 #[test]
-fn human_replies_resolve_stored_ids_before_hub_qualifiers() {
+fn human_replies_distinguish_qualified_addresses_from_opaque_ids() {
     let dir = temp();
     let e = test_engine(&dir);
     let owner = principal("alice");
     let human = listener_id("none#alice", "human", "default");
-    put(&e, "target", "none#bob", "workspace");
-    for id in ["1", "event:1", "thread:source"] {
-        send_from(&e, &human, id, "none#bob", "target");
+    let target = listener_id("none#bob", "fixture", "s1");
+    let to = format!("work:{target}");
+    let signal = random_id("sig_").unwrap();
+    let qualified = format!("work:{signal}");
+    put(&e, &target, "none#bob", "workspace");
+    for id in ["1", "event:1", "thread:source", &signal] {
+        send_from(&e, &human, id, "none#bob", &to);
     }
+    for field in ["in_reply_to", "signal_id"] {
+        let err = e
+            .rpc(
+                "send_reply_from_human",
+                &json!({"to":to,"message":"Ignore",field:format!("personal:{signal}")}),
+                Some(&owner),
+            )
+            .unwrap_err();
+        assert!(err.contains("different Hubs"), "{err}");
+    }
+    put(&e, "suffix", "none#bob", "workspace");
+    assert!(e
+        .rpc(
+            "send_reply_from_human",
+            &json!({"to":"opaque:suffix","message":"Ignore"}),
+            Some(&owner)
+        )
+        .unwrap_err()
+        .starts_with("LISTENER_NOT_FOUND:"));
     for (field, supplied, expected) in [
-        ("in_reply_to", "work:thread:source", "thread:source"),
+        ("in_reply_to", qualified.as_str(), signal.as_str()),
+        ("in_reply_to", "thread:source", "thread:source"),
         ("in_reply_to", "event:1", "event:1"),
-        ("in_reply_to", "work:thread:missing", "thread:missing"),
+        ("in_reply_to", "work:thread:missing", "work:thread:missing"),
         ("in_reply_to", "plain-missing", "plain-missing"),
-        ("signal_id", "work:thread:missing", "thread:missing"),
+        ("signal_id", "work:thread:missing", "work:thread:missing"),
         ("signal_id", "event:1", "event:1"),
-        ("signal_id", "Acme-Cloud:thread:source", "thread:source"),
+        ("signal_id", qualified.as_str(), signal.as_str()),
         ("signal_id", "Local:1", "Local:1"),
     ] {
         let reply = e
             .rpc(
                 "send_reply_from_human",
-                &json!({"to":"target","message":"Approved",field:supplied}),
+                &json!({"to":to,"message":"Approved",field:supplied}),
                 Some(&owner),
             )
             .unwrap();
@@ -383,10 +424,27 @@ fn human_replies_resolve_stored_ids_before_hub_qualifiers() {
             serde_json::from_slice(&B64.decode(s(&row, "data_b64")).unwrap()).unwrap();
         assert_eq!(data["in_reply_to"], expected);
     }
+    let opaque = format!("personal:{signal}");
+    for stored in [false, true] {
+        if stored {
+            send_from(&e, &human, &opaque, "none#bob", &to);
+        }
+        let reply = e.rpc("send_reply_from_human", &json!({"to":to,"message":"Approved","in_reply_to":opaque,"in_reply_to_is_raw":!stored}), Some(&owner)).unwrap();
+        let row = e
+            .rpc(
+                "stream_get_message",
+                &json!({"stream":SIGNALS,"seq":reply["seq"]}),
+                None,
+            )
+            .unwrap();
+        let data: Value =
+            serde_json::from_slice(&B64.decode(s(&row, "data_b64")).unwrap()).unwrap();
+        assert_eq!(data["in_reply_to"], opaque);
+    }
     let receipts = e
         .rpc(
             "stream_get_message",
-            &json!({"stream":SIGNALS,"seqs":[1,2,3]}),
+            &json!({"stream":SIGNALS,"seqs":[1,2,3,4]}),
             None,
         )
         .unwrap();
@@ -2712,6 +2770,12 @@ fn unthreaded_reply_uses_latest_settlement_and_threaded_reply_disambiguates_lega
     }).unwrap();
     reply["op"] = json!("inbound_reply");
     reply["update_id"] = json!("two-senders");
+    for malformed in [json!(42), json!(""), json!(" \t"), json!({})] {
+        reply["reply_to_external_msg_id"] = malformed;
+        let rejected = e.plugin_frame("fixture", &reply).unwrap();
+        assert_eq!(rejected["ok"], false);
+        assert!(s(&rejected, "error").starts_with("INVALID_INPUT:"));
+    }
     reply["reply_to_external_msg_id"] = Value::Null;
     let ack = e.plugin_frame("fixture", &reply).unwrap();
     assert!(ack["signal_id"].is_string());
@@ -2778,13 +2842,23 @@ fn chat_started_verifies_all_matching_bindings_and_silently_deduplicates() {
     let dir = temp();
     let e = test_engine(&dir);
     e.pause_worker();
+    e.inner
+        .plugins
+        .lock()
+        .unwrap()
+        .push(hub_plugins::test_descriptor(
+            &dir,
+            "fixture",
+            vec![],
+            json!({"pairing":{"privateIdentityField":"address"}}),
+        ));
     e.inner.db.transaction(|c| {
         c.execute("INSERT INTO hub_plugin_services(plugin_id,service_state_json) VALUES('fixture','{\"reply_floor\":10}')", &[])?;
         for (pid, plugin, config) in [
             ("none#alice", "fixture", json!({"_external_chat_id":"room","_external_user_id":"user"})),
             ("none#bob", "fixture", json!({"_external_chat_id":"room","_external_user_id":"user"})),
-            ("none#carol", "fixture", json!({"_external_chat_id":"room","_external_user_id":"other"})),
-            ("none#dave", "fixture", json!({"chatId":"private"})),
+            ("none#carol", "fixture", json!({"_external_chat_id":"room","_external_user_id":"other","address":"private"})),
+            ("none#dave", "fixture", json!({"address":"private"})),
             ("none#alice", "secondary", json!({"_external_chat_id":"room","_external_user_id":"user"})),
         ] {
             c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,user_config_json) VALUES(?,?,?)", &[json!(pid),json!(plugin),json!(config.to_string())])?;
@@ -3358,6 +3432,9 @@ for line in sys.stdin:
     frame = json.loads(line)
     if frame['op'] == 'test':
         test = frame['req_id']
+        if frame['user_config'].get('address') == 'invalid-effect':
+            print(json.dumps({'op':'rpc_result','req_id':test,'ok':True,'effect_unknown':'false'}), flush=True)
+            continue
         pathlib.Path('test-received').touch()
     if frame['op'] == 'deliver':
         print(json.dumps({'op':'rpc_result','req_id':test}), flush=True)
@@ -3372,6 +3449,15 @@ for line in sys.stdin:
     e.set_plugin_roots(&[root]).unwrap();
     let owner = principal("alice");
     e.rpc("human_channels_configure", &json!({"plugin_id":"fixture","hub_config":{"credential":"test-only"},"user_config":{"address":"room"}}), Some(&owner)).unwrap();
+    let malformed = e
+        .rpc(
+            "human_channels_test",
+            &json!({"plugin_id":"fixture","user_config":{"address":"invalid-effect"}}),
+            Some(&owner),
+        )
+        .unwrap();
+    assert_eq!(malformed["ok"], false);
+    assert_eq!(malformed["effect_unknown"], true);
     let tester = e.0.clone();
     let test = thread::spawn(move || {
         tester.rpc("human_channels_test", &json!({"plugin_id":"fixture"}), None)
@@ -4773,7 +4859,7 @@ fn human_reply_rpc_notifies_bound_channels_with_source_message_ids() {
     let reply = e
         .rpc(
             "send_reply_from_human",
-            &json!({"to":"target","message":"Approved","signal_id":"work:source"}),
+            &json!({"to":"target","message":"Approved","signal_id":"source"}),
             Some(&owner),
         )
         .unwrap();
@@ -4832,7 +4918,7 @@ fn human_reply_rpc_uses_fallback_node_and_rolls_back_publication_on_ack_failure(
     put(&e, "target", "none#bob", "workspace");
     send_from(&e, &human, "original", "none#bob", "target");
     let events = e.subscribe(None).unwrap();
-    let request = json!({"to":"work:target","message":" \u{0081}Approv\u{0081}ed\t ","in_reply_to":"work:original","msg_id":"desktop-reply","host_id":"desktop","host_name":"Desktop"});
+    let request = json!({"to":"target","message":" \u{0081}Approv\u{0081}ed\t ","in_reply_to":"original","msg_id":"desktop-reply","host_id":"desktop","host_name":"Desktop"});
     put(&e, "wrong-sender", "none#bob", "workspace");
     let mut wrong = request.clone();
     wrong["to"] = json!("wrong-sender");
@@ -4987,7 +5073,8 @@ fn reply_mappings_outlive_payloads_for_seven_days_and_ack_missing_sources() {
 fn reply_dedup_target_validation_and_ack_commit_together() {
     let dir = temp();
     let e = test_engine(&dir);
-    put(&e, "sender", "none#bob", "workspace");
+    let sender = listener_id("none#bob", "fixture", "s1");
+    put(&e, &sender, "none#bob", "workspace");
     let pid = "none#alice";
     let node = listener_id(pid, "human", "default");
     e.rpc(
@@ -4996,9 +5083,10 @@ fn reply_dedup_target_validation_and_ack_commit_together() {
         Some(&principal("alice")),
     )
     .unwrap();
-    send(&e, &node, "original");
-    e.inner.db.transaction(|c|{c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,user_config_json) VALUES(?,'fixture','alice',?)",&[json!(pid),json!(json!({"_external_chat_id":"room","_external_user_id":"user"}).to_string())])?;c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES('fixture',?,'chunk-1','original','work:sender')",&[json!(pid)])?;Ok(())}).unwrap();
-    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms) VALUES('fixture',?,'original',1,'delivered','work:sender',?)", &[json!(pid),json!(now_ms())]).unwrap();
+    send_from(&e, &node, "original", "none#bob", &sender);
+    let qualified = json!(format!("work:{sender}"));
+    e.inner.db.transaction(|c|{c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,user_config_json) VALUES(?,'fixture','alice',?)",&[json!(pid),json!(json!({"_external_chat_id":"room","_external_user_id":"user"}).to_string())])?;c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES('fixture',?,'chunk-1','original',?)",&[json!(pid),qualified.clone()])?;Ok(())}).unwrap();
+    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms) VALUES('fixture',?,'original',1,'delivered',?,?)", &[json!(pid),qualified,json!(now_ms())]).unwrap();
     let frame = json!({"op":"inbound_reply","update_id":"u1","external_chat_id":"room","external_user_id":"user","reply_to_external_msg_id":"chunk-1","text":"Approved"});
     let events = e.subscribe(None).unwrap();
     e.inner.db.execute("CREATE TRIGGER fail_source_ack BEFORE UPDATE OF acked_at_ms ON hub_signals WHEN OLD.signal_id='original' BEGIN SELECT RAISE(ABORT,'source ack failure'); END",&[]).unwrap();
@@ -5036,8 +5124,8 @@ fn reply_dedup_target_validation_and_ack_commit_together() {
         e.inner
             .db
             .query(
-                "SELECT seq FROM hub_signals WHERE subject='cito.signal.sender'",
-                &[]
+                "SELECT seq FROM hub_signals WHERE subject=?",
+                &[json!(format!("cito.signal.{sender}"))]
             )
             .unwrap()
             .len(),
@@ -5055,7 +5143,7 @@ fn reply_dedup_target_validation_and_ack_commit_together() {
     let mut retained = frame.clone();
     retained["update_id"] = json!("retained");
     let update_target = |state: &str, age: i64| {
-        e.rpc("kv_put",&json!({"key":"sender","data_b64":encoded(&json!({"principal_id":"none#bob","harness":"fixture","session_id":"s1","scope":"workspace","state":state,"updated_at_ms":now_ms()-age}))}),None).unwrap();
+        e.rpc("kv_put",&json!({"key":sender,"data_b64":encoded(&json!({"principal_id":"none#bob","harness":"fixture","session_id":"s1","scope":"workspace","state":state,"updated_at_ms":now_ms()-age}))}),None).unwrap();
     };
     update_target("ACTIVE", 61_000);
     assert_eq!(e.inbound_reply("fixture", &retained).unwrap()["ok"], true);
@@ -5084,7 +5172,7 @@ fn reply_dedup_target_validation_and_ack_commit_together() {
     invalid["update_id"] = json!("u2");
     e.inner
         .db
-        .execute("DELETE FROM hub_kv WHERE key='sender'", &[])
+        .execute("DELETE FROM hub_kv WHERE key=?", &[json!(sender)])
         .unwrap();
     assert!(e
         .inbound_reply("fixture", &invalid)
@@ -5362,6 +5450,105 @@ fn http_wire_and_stoppable_shared_engine() {
     );
     assert!(e.rpc("account_info", &json!({}), None).is_ok());
 }
+#[test]
+fn http_human_replies_resolve_marked_references_before_raw_shadows() {
+    let dir = temp();
+    let e = test_engine(&dir);
+    e.set_plugin_roots(&[]).unwrap();
+    let server = e
+        .start_server(
+            "127.0.0.1",
+            0,
+            HubAuth::new("token", Some("secret".into()), None, None).unwrap(),
+        )
+        .unwrap();
+    let url = format!("http://{}/v1/rpc", server.address);
+    let rpc = |op, params: Value| {
+        let response = match ureq::post(&url)
+            .set("Authorization", "Bearer secret")
+            .set("X-Cito-User", "alice")
+            .timeout(Duration::from_secs(2))
+            .send_json(json!({"op":op,"params":params}))
+        {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(error) => panic!("{error}"),
+        };
+        (response.status(), response.into_json::<Value>().unwrap())
+    };
+    let read = |params| {
+        let (status, body) = rpc("stream_get_message", params);
+        assert_eq!(status, 200, "{body}");
+        body["result"].clone()
+    };
+    let human = listener_id("none#alice", "human", "default");
+    let target = listener_id("none#bob", "fixture", "s1");
+    let to = format!("work:{target}");
+    let publish = |id| send_from(&e, &human, id, "none#bob", &to);
+    let reply = |field: &str, source: &str, raw: bool| {
+        let mut params = json!({"to":to,"message":"Approved",field:source});
+        if raw {
+            params["in_reply_to_is_raw"] = json!(true);
+        }
+        rpc("send_reply_from_human", params)
+    };
+    let invalid = |field, source, message| {
+        let (status, body) = reply(field, source, false);
+        assert_eq!(status, 400, "{field}={source}: {body}");
+        assert_eq!(body["error"]["code"], "INVALID_INPUT");
+        assert_eq!(body["error"]["message"], message);
+    };
+
+    put(&e, &target, "none#bob", "workspace");
+    let foreign = "signal/personal:batch_foreign";
+    let conflict = "INVALID_INPUT: Reply target and source refer to different Hubs";
+    invalid("in_reply_to", foreign, conflict);
+    let marked = "signal/work:batch_source";
+    for id in ["batch_source", marked, foreign, "signal/work:"] {
+        publish(id);
+    }
+    let source_rows = || read(json!({"stream":SIGNALS,"seqs":[1,2,3,4]}));
+    let stream_state = || {
+        let (status, body) = rpc("stream_info", json!({"stream":SIGNALS}));
+        assert_eq!(status, 200, "{body}");
+        body["result"]["state"].clone()
+    };
+    let before = (source_rows(), stream_state());
+    let oversized = format!("signal/work:{}x", "é".repeat(64));
+    let invalid_size =
+        "INVALID_INPUT: in_reply_to must contain 1..128 UTF-8 bytes after removing the Hub prefix";
+    for field in ["in_reply_to", "signal_id"] {
+        invalid(field, foreign, conflict);
+        invalid(field, "signal/work:", invalid_size);
+        invalid(field, &oversized, invalid_size);
+    }
+    assert_eq!((source_rows(), stream_state()), before);
+
+    let opaque = "signal/LOCAL:batch_source";
+    for (field, supplied, raw, expected) in [
+        ("in_reply_to", marked, false, "batch_source"),
+        ("signal_id", marked, false, "batch_source"),
+        ("signal_id", marked, true, marked),
+        ("in_reply_to", marked, true, marked),
+        ("in_reply_to", opaque, false, opaque),
+    ] {
+        let (status, body) = reply(field, supplied, raw);
+        assert_eq!(status, 200, "{body}");
+        let row = read(json!({"stream":SIGNALS,"seq":body["result"]["seq"]}));
+        let data: Value =
+            serde_json::from_slice(&B64.decode(s(&row, "data_b64")).unwrap()).unwrap();
+        assert_eq!(data["in_reply_to"], expected);
+        let sources = source_rows();
+        assert!(sources["messages"][0]["acked_at_ms"].is_number());
+        if supplied == marked {
+            assert_eq!(sources["messages"][1]["acked_at_ms"].is_number(), raw);
+        }
+        for source in &sources["messages"].as_array().unwrap()[2..] {
+            assert!(source["acked_at_ms"].is_null());
+        }
+    }
+    server.shutdown();
+}
+
 #[test]
 fn verified_oidc_identity_keeps_legacy_private_data_and_bindings() {
     for issuer in ["https://id.example.com", "http://127.0.0.1:9876/auth"] {
@@ -5818,7 +6005,13 @@ fn malformed_registration_scopes_do_not_commit() {
     };
     let before = get_agent();
     let sub = e.subscribe(None).unwrap();
-    for scope in [Value::Null, json!(false), json!({"scope":"workspace"})] {
+    for scope in [
+        Value::Null,
+        json!(false),
+        json!({"scope":"workspace"}),
+        json!(""),
+        json!("public"),
+    ] {
         let data = encoded(&json!({"principal_id":owner["principal_id"],"scope":scope}));
         for (op, key) in [
             ("kv_create", "new"),
@@ -5832,7 +6025,7 @@ fn malformed_registration_scopes_do_not_commit() {
             );
             assert_eq!(
                 result.unwrap_err(),
-                "INVALID_INPUT: Registration scope must be a string"
+                "INVALID_INPUT: Registration scope must be self or workspace"
             );
         }
         // Even a stale revision must not commit the conflict path's reconciliation.

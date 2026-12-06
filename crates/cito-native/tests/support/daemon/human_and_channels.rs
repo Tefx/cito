@@ -1106,6 +1106,48 @@ server.serve_forever()
 }
 
 #[test]
+fn standalone_hub_rejects_explicit_invalid_admission_settings_before_open() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let dir = f.dir.join("unopened");
+    for (key, raw) in [
+        ("CITO_AUTH_MODE", ""),
+        ("CITO_AUTH_MODE", "  "),
+        ("CITO_OIDC_REQUIRED_ROLE", ""),
+        ("CITO_OIDC_REQUIRED_ROLE", " \t"),
+        ("CITO_OIDC_REDIRECT_PORT", ""),
+        ("CITO_OIDC_REDIRECT_PORT", "65536"),
+    ] {
+        let child = f.spawn(
+            NATIVE,
+            &[
+                "hub",
+                "--bind",
+                "0.0.0.0",
+                "--port",
+                "0",
+                "--data-dir",
+                dir.to_str().unwrap(),
+            ],
+            &[
+                ("CITO_AUTH_MODE", "oidc"),
+                ("CITO_OIDC_ISSUER", "https://id.example.com"),
+                ("CITO_OIDC_CLIENT_ID", "client"),
+                (key, raw),
+            ],
+        );
+        wait(|| f.exited(child) || f.output(child, true).contains("ready on"));
+        assert!(f.exited(child), "unexpected startup with {key}");
+        assert!(
+            f.output(child, true).contains(key),
+            "{}",
+            f.output(child, true)
+        );
+        assert!(!dir.exists());
+    }
+}
+
+#[test]
 fn hub_settles_telegram_transport_loss_and_resumes_confirmed_prefixes() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -1152,13 +1194,25 @@ sys.exit(worker.returncode)
     let target = enroll(&f, human());
     f.action_ok(json!({"op":"human_inbox_update","ack_on_delivery":false}));
     f.action_ok(json!({"op":"save_hub_service","channel_id":"telegram","inbound_mode":"outbound_only","values":{"botToken":"123:test","apiBaseUrl":endpoint}}));
+    let hub = f.db("hub.sqlite");
+    let binding = || {
+        hub.query("SELECT display_label,json_extract(user_config_json,'$._external_chat_id') AS chat,json_extract(user_config_json,'$._external_user_id') AS user FROM hub_human_channels WHERE plugin_id='telegram'", &[]).unwrap()
+    };
+    f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":" 00123 "}}));
+    assert_eq!(
+        binding(),
+        [json!({"display_label":"Chat 123","chat":"123","user":"123"})]
+    );
     f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"uncertain"}}));
+    assert_eq!(
+        binding(),
+        [json!({"display_label":"Outbound only","chat":null,"user":null})]
+    );
     f.tool(
         "cito_send",
         json!({"to":target["listener_id"],"message":"Unknown send outcome"}),
         sender.clone(),
     );
-    let hub = f.db("hub.sqlite");
     let count = || {
         fs::read_to_string(f.home.join("api-methods.jsonl"))
             .unwrap_or_default()

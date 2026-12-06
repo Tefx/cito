@@ -287,9 +287,8 @@ extension Companion {
                 return true
             }
             if op == "test_render_social_card", let path = object["path"] as? String,
-               let menu = object["menu"] as? String, let activity = object["activity"] as? String,
-               let logo = object["logo"] as? String, let installCommand = object["install_command"] as? String {
-                renderSocialCard(path: path, menu: menu, activity: activity, logo: logo, installCommand: installCommand)
+               let logo = object["logo"] as? String {
+                renderSocialCard(path: path, logo: logo)
                 return true
             }
             if op == "test_scroll", let id = object["id"] as? String, let offset = object["offset"] as? Double {
@@ -807,10 +806,9 @@ extension Companion {
         writePNG(outputBitmap, to: path)
     }
 
-    private func renderSocialCard(path: String, menu: String, activity: String, logo: String, installCommand: String) {
+    private func renderSocialCard(path: String, logo: String) {
         let width = 1200, height = 630
-        guard let menuImage = NSImage(contentsOfFile: menu), let activityImage = NSImage(contentsOfFile: activity),
-              let logoImage = NSImage(contentsOfFile: logo),
+        guard let logoImage = NSImage(contentsOfFile: logo),
               let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
@@ -825,37 +823,24 @@ extension Companion {
             let string = text as NSString
             string.draw(at: rect(x, top, 0, string.size(withAttributes: attributes).height).origin, withAttributes: attributes)
         }
-        func capture(_ image: NSImage, _ x: CGFloat, _ top: CGFloat, _ w: CGFloat) {
-            let bounds = rect(x, top, w, w * image.size.height / image.size.width)
-            image.draw(in: bounds)
-            NSColor.white.withAlphaComponent(0.22).setStroke()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).stroke()
-        }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
         NSColor(srgbRed: 0.07, green: 0.08, blue: 0.11, alpha: 1).setFill()
         rect(0, 0, CGFloat(width), CGFloat(height)).fill()
-        NSColor.white.withAlphaComponent(0.11).setFill()
-        for x in stride(from: 15, to: width, by: 18) {
-            for y in stride(from: 15, to: height, by: 18) { rect(CGFloat(x), CGFloat(y), 2, 2).fill() }
-        }
-        let accent = NSColor(srgbRed: 0.70, green: 0.80, blue: 1, alpha: 1)
-        logoImage.draw(in: rect(52, 53, 64, 64))
-        label("Cito", 131, 62, .systemFont(ofSize: 36, weight: .bold), .white)
-        label("Signals that wake", 52, 140, .systemFont(ofSize: 48, weight: .bold), .white)
-        label("the right session.", 52, 191, .systemFont(ofSize: 48, weight: .bold), .white)
-        label("One inbox. Every device. Your coding apps.", 54, 255, .systemFont(ofSize: 23), accent)
-        label("Menubar badge + Activity replies", 584, 69, .systemFont(ofSize: 21, weight: .semibold), accent)
-        let menuTop: CGFloat = 289
-        let menuBottom: CGFloat = 548 // Keep a 17 px gap above the install pill.
-        let menuWidth = min(275, (menuBottom - menuTop) * menuImage.size.width / menuImage.size.height)
-        capture(menuImage, 52, menuTop, menuWidth)
-        capture(activityImage, 584, 109, 564)
-        NSColor(srgbRed: 0.03, green: 0.31, blue: 0.67, alpha: 1).setFill()
-        NSBezierPath(roundedRect: rect(52, 565, 400, 49), xRadius: 12, yRadius: 12).fill()
-        label(installCommand, 69, 577, .monospacedSystemFont(ofSize: 18, weight: .semibold), .white)
-        label("Human ↔ Hub ↔ Agent", 584, 577, .systemFont(ofSize: 19, weight: .semibold), accent)
+        let accent = NSColor(srgbRed: 0.70, green: 0.82, blue: 1, alpha: 1)
+        logoImage.draw(in: rect(64, 42, 60, 60))
+        label("Cito", 140, 49, .systemFont(ofSize: 36, weight: .bold), .white)
+        let headline = NSFont.systemFont(ofSize: 72, weight: .bold)
+        label("Send a signal.", 64, 128, headline, .white)
+        label("Wake the right session.", 64, 204, headline, .white)
+        label("Send signals between coding agents and people.", 68, 312,
+              .systemFont(ofSize: 38, weight: .medium), accent)
+
+        NSColor(srgbRed: 0.14, green: 0.21, blue: 0.32, alpha: 1).setFill()
+        NSBezierPath(roundedRect: rect(64, 416, 1072, 154), xRadius: 24, yRadius: 24).fill()
+        label("Reply from your Mac or chat", 104, 439, .systemFont(ofSize: 44, weight: .bold), .white)
+        label("Your reply wakes the session that asked.", 106, 508, .systemFont(ofSize: 32), accent)
         NSGraphicsContext.restoreGraphicsState()
         writePNG(bitmap, to: path)
     }

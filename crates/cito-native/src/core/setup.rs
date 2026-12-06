@@ -1,12 +1,10 @@
-use super::plugins::bundled_plugin_roots;
-#[cfg(debug_assertions)]
-use super::plugins::DEV_CHECKOUT_ROOT;
 #[cfg(test)]
 use crate::plugins::random_hex;
 use crate::plugins::CITO_VERSION;
 use crate::plugins::{
-    expand_home_dir, selected_plugin_dir, staged_plugins_dir, try_random_hex, validate_harness_id,
-    validate_hub_name, validate_nats_url, LoadedPlugins, PluginDescriptor,
+    expand_home_dir, resolve_package_root, selected_plugin_dir, stable_path, staged_plugins_dir,
+    try_random_hex, valid_plugin_command, validate_harness_id, validate_hub_name,
+    validate_nats_url, LoadedPlugins, PluginDescriptor,
 };
 use crate::support::shell_quote;
 use serde_json::{json, Map, Value};
@@ -42,80 +40,31 @@ impl SetupAction {
     }
 }
 
-pub fn resolve_stable_package_root(raw: &str) -> String {
-    if let Some(cellar_idx) = raw.find("/Cellar/") {
-        let prefix = &raw[..cellar_idx];
-        let after_cellar = &raw[cellar_idx + "/Cellar/".len()..];
-        let mut parts = after_cellar.splitn(3, '/');
-        if let (Some(name), Some(_ver)) = (parts.next(), parts.next()) {
-            if !name.is_empty() {
-                let tail = parts.next().map(|t| format!("/{t}")).unwrap_or_default();
-                return format!("{prefix}/opt/{name}{tail}");
-            }
-        }
-    }
-    raw.to_string()
-}
-
-pub fn resolve_package_root() -> PathBuf {
-    if let Ok(exe) = env::current_exe() {
-        #[cfg(debug_assertions)]
-        {
-            // Cargo executables live under a profile directory, not the package bin/.
-            // OUT_DIR also covers an explicitly configured Cargo target directory.
-            let checkout = Path::new(DEV_CHECKOUT_ROOT);
-            if let Some(profile) = Path::new(env!("OUT_DIR")).ancestors().nth(3) {
-                if exe.starts_with(profile) && checkout.join("Cargo.toml").is_file() {
-                    return checkout.to_path_buf();
-                }
-            }
-        }
-        if let Some(exe_dir) = exe.parent() {
-            let parent = exe_dir.parent().unwrap_or(exe_dir);
-            let raw = parent.to_string_lossy().to_string();
-            let stable = PathBuf::from(resolve_stable_package_root(&raw));
-            if stable.exists() {
-                return stable;
-            }
-            return parent.to_path_buf();
-        }
-    }
-    #[cfg(debug_assertions)]
-    let fallback = DEV_CHECKOUT_ROOT;
-    // Do not search the working directory when the executable path is unavailable.
-    #[cfg(not(debug_assertions))]
-    let fallback = "/";
-    PathBuf::from(fallback)
-}
-
-pub fn resolve_bundled_plugin_dir(id: &str) -> PathBuf {
-    bundled_plugin_dir(&resolve_package_root(), id)
-}
-
-pub(super) fn resolve_bundled_plugins_root() -> Option<PathBuf> {
-    bundled_plugin_roots(Some(&resolve_package_root())).find(|dir| dir.is_dir())
-}
-
-fn bundled_plugin_dir(root: &Path, id: &str) -> PathBuf {
-    bundled_plugin_roots(Some(root))
-        .map(|dir| dir.join(id))
-        .find(|dir| dir.join("plugin.json").is_file())
-        .unwrap_or_else(|| {
-            #[cfg(debug_assertions)]
-            let root = Path::new(DEV_CHECKOUT_ROOT);
-            root.join("plugins").join(id)
-        })
-}
-
 pub fn is_staged_plugin_intact(state_dir: &Path, plugin: &PluginDescriptor) -> bool {
-    is_plugin_dir_intact(&selected_plugin_dir(state_dir, plugin), plugin)
+    let source = plugin
+        .is_builtin
+        .then(|| {
+            super::plugins::distribution_plugin(
+                &resolve_package_root(),
+                Some(state_dir),
+                &plugin.id,
+            )
+        })
+        .flatten();
+    is_plugin_dir_intact(
+        &selected_plugin_dir(state_dir, plugin),
+        plugin,
+        source.as_ref(),
+        false,
+    )
 }
 
-pub(super) fn is_plugin_dir_intact(dir: &Path, plugin: &PluginDescriptor) -> bool {
-    check_plugin_dir(dir, plugin, false)
-}
-
-fn check_plugin_dir(dir: &Path, plugin: &PluginDescriptor, compare_contents: bool) -> bool {
+pub(super) fn is_plugin_dir_intact(
+    dir: &Path,
+    plugin: &PluginDescriptor,
+    source: Option<&PluginDescriptor>,
+    compare_contents: bool,
+) -> bool {
     if !dir.join("plugin.json").is_file() {
         return false;
     }
@@ -131,17 +80,7 @@ fn check_plugin_dir(dir: &Path, plugin: &PluginDescriptor, compare_contents: boo
             .ok()
             .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
             .is_some_and(|manifest| manifest["version"].as_str() == Some(CITO_VERSION))
-            && contains_plugin_files(
-                &resolve_bundled_plugin_dir(&plugin.id),
-                dir,
-                compare_contents,
-            ))
-}
-
-fn valid_plugin_command(dir: &Path, cmd: &str) -> bool {
-    !(cmd.starts_with("./") || cmd.starts_with("../"))
-        || fs::metadata(dir.join(cmd))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
+            && source.is_some_and(|p| contains_plugin_files(&p.plugin_dir, dir, compare_contents)))
 }
 
 fn contains_plugin_files(source: &Path, target: &Path, compare_contents: bool) -> bool {
@@ -206,14 +145,11 @@ fn contains_plugin_files(source: &Path, target: &Path, compare_contents: bool) -
 }
 
 pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    let home_env = env::var("HOME").ok();
-    let home_dir = expand_home_dir("~", "HOME", home_env.as_deref())?;
-    let raw_state = env::var("CITO_STATE_DIR").unwrap_or_else(|_| "~/.cito".to_string());
-    let state_dir = expand_home_dir(&raw_state, "CITO_STATE_DIR", home_env.as_deref())?;
-    let config_path = match env::var("CITO_CONFIG_PATH") {
-        Ok(p) => expand_home_dir(&p, "CITO_CONFIG_PATH", home_env.as_deref())?,
-        Err(_) => state_dir.join("config.json"),
-    };
+    let home_dir = expand_home_dir("~", "HOME", None)?;
+    super::plugins::env_path("CITO_PLUGIN_DIR")?;
+    let state_dir = super::plugins::state_dir_from_env()?;
+    let config_path = super::plugins::env_path("CITO_CONFIG_PATH")?
+        .unwrap_or_else(|| state_dir.join("config.json"));
     let resolve = |p: &Path| crate::support::profile_target(p, |_| {});
     let target = resolve(&config_path)?;
     let mut writer = target.as_os_str().to_owned();
@@ -267,32 +203,37 @@ fn ensure_plugins_staged<'a>(
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let exe_str = resolve_stable_package_root(&exe.to_string_lossy());
+    let exe = stable_path(&exe);
+    let exe_str = exe.to_string_lossy();
     let plugins_dir = staged_plugins_dir(state_dir);
+    if super::plugins::same_plugin_root(&plugins_dir, &state_dir.join("plugins")) {
+        return Err("Runtime staging cannot share the user plugin directory".into());
+    }
     let mut written = Vec::new();
     let mut publications = Vec::new();
+    let package = resolve_package_root();
     for plugin in plugins {
         let target = plugins_dir.join(&plugin.id);
+        let bundled = super::plugins::distribution_plugin(&package, Some(state_dir), &plugin.id);
         // Explicit setup and repair compare contents; recurring checks use metadata.
-        if check_plugin_dir(&target, plugin, true) {
+        if is_plugin_dir_intact(&target, plugin, bundled.as_ref(), true) {
             continue;
         }
-        let bundled = resolve_bundled_plugin_dir(&plugin.id);
-        let source = if bundled.join("plugin.json").is_file()
-            && !super::plugins::same_plugin_root(&bundled, &target)
-        {
-            &bundled
-        } else if plugin.plugin_dir.is_dir() {
-            &plugin.plugin_dir
-        } else {
-            // No packaged or staged source remains to reconstruct this plugin.
-            continue;
-        };
-        if super::plugins::same_plugin_root(source, &target) {
+        let source = bundled
+            .as_ref()
+            .filter(|p| valid_plugin_command(&p.plugin_dir, &p.command[0]))
+            .unwrap_or(plugin);
+        if !valid_plugin_command(&source.plugin_dir, &source.command[0]) {
+            return Err(format!(
+                "PLUGIN_LOAD_ERROR: Invalid staged executable for {}",
+                plugin.id
+            ));
+        }
+        if super::plugins::same_plugin_root(&source.plugin_dir, &target) {
             continue;
         }
         let staged = candidate.join(&plugin.id);
-        copy_dir_recursive(source, &staged, plugin_source_only)?;
+        copy_dir_recursive(&source.plugin_dir, &staged, plugin_source_only)?;
         let parsed = super::plugins::parse_manifest_dir(&staged, true)?;
         if !valid_plugin_command(&staged, &parsed.command[0]) {
             return Err(format!(
@@ -303,6 +244,16 @@ fn ensure_plugins_staged<'a>(
         publications.push((staged, target.clone()));
         written.push(target);
     }
+    // A detached distribution (e.g. a container) may not live beside the binary.
+    // Carry its source forward; discovery already knows where the runtime generation lives.
+    let distribution = super::plugins::distribution_override(Some(state_dir))
+        .map(|dir| {
+            format!(
+                "export CITO_BUILTIN_PLUGINS_DIR={}\n",
+                shell_quote(&dir.to_string_lossy())
+            )
+        })
+        .unwrap_or_default();
     for bin_name in ["cito", "cito-mcp"] {
         let shim_path = bin_dir.join(bin_name);
         let entry = if bin_name == "cito-mcp" {
@@ -311,8 +262,7 @@ fn ensure_plugins_staged<'a>(
             String::new()
         };
         let script = format!(
-            "#!/bin/sh\nexport CITO_BUILTIN_PLUGINS_DIR={}\n{entry}exec {} \"\u{24}@\"\n",
-            shell_quote(&plugins_dir.to_string_lossy()),
+            "#!/bin/sh\n{distribution}{entry}exec {} \"\u{24}@\"\n",
             shell_quote(&exe_str)
         );
         // Generated shims replace copied entries; resource symlinks stay untouched.
@@ -449,7 +399,7 @@ pub fn set_launch_at_login(
     let bin_dir = state_dir.join("bin");
     let cito_bin = bin_dir.join("cito");
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let native = resolve_stable_package_root(&exe.to_string_lossy());
+    let native = stable_path(&exe);
     // Resolve the registered outer application when the installation backing the shim has moved.
     let launch = r#"if [ -x "$1" ] && [ -x "$2" ]; then exec "$1" daemon; fi
 app=$(/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); const url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier("one.tefx.cito"); ObjC.unwrap(url.path);') || exit 1
@@ -507,7 +457,7 @@ exec "$app/Contents/MacOS/Cito" daemon"#;
          </plist>\n",
         escape_xml(launch),
         escape_xml(&cito_bin.to_string_lossy()),
-        escape_xml(&native),
+        escape_xml(&native.to_string_lossy()),
         escape_xml(&home_dir.to_string_lossy()),
         escape_xml(&path_val),
         escape_xml(&state_dir.to_string_lossy()),
@@ -2413,14 +2363,14 @@ mod tests {
         for command in ["./bin/sample", "../sample/bin/sample"] {
             plugin.command[0] = command.into();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o100)).unwrap();
-            assert!(is_plugin_dir_intact(&dir, plugin));
+            assert!(is_staged_plugin_intact(&root, plugin));
             for mode in [0o644, 0o655] {
                 fs::set_permissions(&binary, fs::Permissions::from_mode(mode)).unwrap();
-                assert!(!is_plugin_dir_intact(&dir, plugin), "mode {mode:o}");
+                assert!(!is_staged_plugin_intact(&root, plugin), "mode {mode:o}");
             }
         }
         plugin.command[0] = "sh".into();
-        assert!(is_plugin_dir_intact(&dir, plugin));
+        assert!(is_staged_plugin_intact(&root, plugin));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2436,16 +2386,18 @@ mod tests {
             let bundled = package.join(relative);
             fs::create_dir_all(&bundled).unwrap();
             // A directory left behind without its manifest is not a distribution.
-            assert_ne!(bundled_plugin_dir(&package, "sample"), bundled);
-            fs::write(bundled.join("plugin.json"), "{}").unwrap();
-            assert_eq!(bundled_plugin_dir(&package, "sample"), bundled);
+            let source = || {
+                super::super::plugins::distribution_plugin(&package, Some(&root), "sample")
+                    .map(|p| p.plugin_dir)
+            };
+            assert_ne!(source(), Some(bundled.clone()));
+            fs::write(
+                bundled.join("plugin.json"),
+                r#"{"id":"sample","command":["sample"],"displayName":"Sample"}"#,
+            )
+            .unwrap();
+            assert_eq!(source(), Some(bundled));
         }
-        let missing_package = root.join("missing");
-        #[cfg(debug_assertions)]
-        let expected = Path::new(DEV_CHECKOUT_ROOT).join("plugins/sample");
-        #[cfg(not(debug_assertions))]
-        let expected = missing_package.join("plugins/sample");
-        assert_eq!(bundled_plugin_dir(&missing_package, "sample"), expected);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2460,7 +2412,8 @@ mod tests {
             unsafe { libc::umask(0o077) };
             run_setup_cli(&["--build-app".into()]);
         } else if args == ["test-codesign-failure"] {
-            env::set_var("CITO_CODESIGN_IDENTITY", "nonexistent-identity-cito-test");
+            env::set_var("CITO_CODESIGN_IDENTITY", " \t");
+            env::set_var("APPLE_SIGNING_IDENTITY", "nonexistent-identity-cito-test");
             let root = PathBuf::from(env::var("HOME").unwrap());
             let plugins = crate::plugins::load_plugins(&root);
             let error = build_mac_app_bundle_native(None, &root, &plugins).unwrap_err();
@@ -2513,6 +2466,11 @@ mod tests {
         let (root, _) = fixture();
         let bundled = root.join("bundled/sample");
         fs::create_dir_all(bundled.join("bin")).unwrap();
+        fs::write(
+            bundled.join("plugin.json"),
+            r#"{"id":"sample","command":["./bin/hook"],"displayName":"Distribution"}"#,
+        )
+        .unwrap();
         fs::write(bundled.join("bin/source.rs"), "// Not a runtime resource").unwrap();
         fs::write(bundled.join("README.md"), "Development notes").unwrap();
         fs::write(bundled.join("package.json"), "{}").unwrap();
@@ -2527,6 +2485,21 @@ mod tests {
         assert!(output.status.success(), "{output:?}");
         let app = root.join("Applications/Cito.app");
         let shipped = app.join("Contents/Resources/plugins/sample");
+        assert_eq!(
+            crate::plugins::parse_manifest_dir(&shipped, true)
+                .unwrap()
+                .display_name,
+            "Distribution"
+        );
+        // The state contains a same-ID override; a sibling from the package must still ship.
+        let siblings = crate::plugins::load_plugins_readonly(&root);
+        let sibling = siblings.plugins.iter().find(|p| p.is_builtin).unwrap();
+        assert!(shipped
+            .parent()
+            .unwrap()
+            .join(&sibling.id)
+            .join("plugin.json")
+            .is_file());
         assert!(!shipped.join("bin/source.rs").exists());
         assert!(!shipped.join("README.md").exists());
         for (path, mode) in [
@@ -2596,8 +2569,13 @@ mod tests {
     #[test]
     fn app_bundle_rejects_plugin_copy_failure() {
         let (root, _) = fixture();
-        let bundled = root.join("bundled");
+        let bundled = root.join("bundled/sample");
         fs::create_dir_all(&bundled).unwrap();
+        fs::write(
+            bundled.join("plugin.json"),
+            r#"{"id":"sample","command":["sample"],"displayName":"Sample"}"#,
+        )
+        .unwrap();
         let unreadable = bundled.join("unreadable");
         fs::write(&unreadable, "plugin resource").unwrap();
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
@@ -3119,12 +3097,9 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["cito", "cito-mcp"]);
         for name in names {
-            assert!(fs::read_to_string(installed.join("bin").join(name))
+            assert!(!fs::read_to_string(installed.join("bin").join(name))
                 .unwrap()
-                .contains(&format!(
-                    "export CITO_BUILTIN_PLUGINS_DIR='{}'",
-                    staged_plugins_dir(&installed).display()
-                )));
+                .contains(&staged_plugins_dir(&installed).display().to_string()));
         }
         // Reinstalling a staged descriptor keeps the package as its repair source.
         let manifest = staged.join("plugin.json");

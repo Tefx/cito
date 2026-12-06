@@ -1883,12 +1883,23 @@ impl Runtime {
     }
     fn update(&mut self, u: &Value, n: u64) -> Result<Option<String>> {
         let m = &u["message"];
-        let (Some(chat), Some(user)) = (id(&m["chat"]["id"]), id(&m["from"]["id"])) else {
+        let (Some(chat), Some(user)) = (m["chat"]["id"].as_i64(), m["from"]["id"].as_i64()) else {
             return Ok(None);
         };
-        if m["chat"]["type"] != "private" || chat != user {
+        if m["chat"]["type"] != "private" || chat <= 0 || chat != user {
             return Ok(None);
         }
+        let (chat, user) = (chat.to_string(), user.to_string());
+        let thread = m
+            .get("reply_to_message")
+            .map(|reply| {
+                reply["message_id"]
+                    .as_u64()
+                    .filter(|id| *id > 0)
+                    .map(|id| id.to_string())
+                    .ok_or("Invalid reply_to_message.message_id")
+            })
+            .transpose()?;
         let text_field = str_at(m, "text");
         let caption_field = str_at(m, "caption");
         let mut words = text_field.unwrap_or_default().split_whitespace();
@@ -1933,7 +1944,7 @@ impl Runtime {
             let key = n.to_string();
             self.reply_chats.insert(key.clone(), chat.clone());
             emit(
-                &json!({"op":"inbound_reply","update_id":key,"external_chat_id":chat,"external_user_id":user,"reply_to_external_msg_id":id(&m["reply_to_message"]["message_id"]),"text":body}),
+                &json!({"op":"inbound_reply","update_id":key,"external_chat_id":chat,"external_user_id":user,"reply_to_external_msg_id":thread,"text":body}),
             );
             return Ok(Some(key));
         }
@@ -3402,6 +3413,57 @@ mod tests {
         assert!(!runtime.pair_chats.contains_key("cito-rollover"));
         assert_eq!(runtime.cursor, 101);
     }
+    #[test]
+    fn malformed_thread_does_not_emit_an_unthreaded_reply_or_hold_the_cursor() {
+        let mut runtime = Runtime {
+            outbound: Outbound::new(OutboundState::default()),
+            config: json!({}),
+            inbound_mode: "primary".into(),
+            cursor: 0,
+            last_update_ms: 0,
+            pending: VecDeque::new(),
+            reply_chats: HashMap::new(),
+            pair_chats: HashMap::new(),
+        };
+        let mut message =
+            json!({"chat":{"id":9,"type":"private"},"from":{"id":9},"caption":"Reply"});
+        for (n, malformed) in [
+            Value::Null,
+            json!({}),
+            json!({"message_id":" "}),
+            json!({"message_id":0}),
+            json!({"message_id":-1}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            message["reply_to_message"] = malformed;
+            runtime.updates(json!([{"update_id":n,"message":message}]), false);
+            assert_eq!(runtime.cursor, n as u64 + 1);
+            assert!(runtime.reply_chats.is_empty());
+        }
+        message["text"] = json!("/start cito-test");
+        assert!(runtime.update(&json!({"message":message}), 9).is_err());
+        assert!(runtime.pair_chats.is_empty());
+        message.as_object_mut().unwrap().remove("text");
+        message["reply_to_message"] = json!({"message_id":12});
+        assert_eq!(
+            runtime
+                .update(&json!({"message":message}), 10)
+                .unwrap()
+                .as_deref(),
+            Some("10")
+        );
+        message.as_object_mut().unwrap().remove("reply_to_message");
+        assert_eq!(
+            runtime
+                .update(&json!({"message":message}), 11)
+                .unwrap()
+                .as_deref(),
+            Some("11")
+        );
+    }
+
     #[test]
     fn sender_title_is_disambiguated_by_meaningful_host() {
         let sender = |from| format_sender(&from);

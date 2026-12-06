@@ -5,8 +5,8 @@ use crate::core::{
     http_boundary::{coded_error, ErrorCode, OIDC_ROLE_DENIAL},
     hub::configured_auth_mode,
     identity::{
-        canonical_node_id, hash, iso, listener_id, normalize_slug, readable_alias,
-        sanitize_message, string,
+        canonical_node_id, hash, human_handle, iso, listener_id, normalize_slug, readable_alias,
+        sanitize_message, signal_reference, string, valid_raw_id, InboxAckSelector,
     },
     registration::{distinct_label, is_generic_session_label},
 };
@@ -63,13 +63,8 @@ enum NodeAddress<'a> {
 
 impl<'a> NodeAddress<'a> {
     fn parse(address: &'a str) -> Option<Self> {
-        if let Some(handle) = address.strip_prefix('@') {
-            return (!handle.is_empty()
-                && handle.chars().count() <= 64
-                && !handle
-                    .chars()
-                    .any(|ch| ch.is_control() || matches!(ch, ':' | '@' | '/')))
-            .then_some(Self::Human(handle));
+        if let Some(handle) = human_handle(address) {
+            return Some(Self::Human(handle));
         }
         if let Some((user, harness, prefix)) = readable_alias(address) {
             return Some(Self::Alias(user, harness, prefix));
@@ -818,6 +813,17 @@ pub(super) fn default_session_title(
         .to_owned()
 }
 
+pub(super) fn json_integer_u64(value: &Value) -> Option<u64> {
+    if let Some(n) = value.as_u64() {
+        return (n > 0).then_some(n);
+    }
+    // JSON Schema includes integral floats. Do not round values or accept a
+    // float above the exact integer range of its representation.
+    let n = value.as_f64()?;
+    (n.is_finite() && (1.0..9_007_199_254_740_992.0).contains(&n) && n.fract() == 0.0)
+        .then_some(n as u64)
+}
+
 pub(super) fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
     let map = args
         .as_object()
@@ -831,20 +837,31 @@ pub(super) fn validate_tool_input(name: &str, args: &Value) -> Result<(), String
         "cito_inbox" => &["hub", "ack_ids", "ack_all", "limit"],
         _ => return Err("INVALID_INPUT: Unknown tool".into()),
     };
-    let scoped_id = |v: &Value| v.as_str().is_some_and(|s| (1..=161).contains(&s.len()));
+    // Without the configured Hubs, legacy prefixes are only needed to admit
+    // overlong complete references. Explicit namespace markers never fall back.
+    let legacy_prefix_needed = |id| !valid_raw_id(id);
     for (key, value) in map {
         if !allowed.contains(&key.as_str()) {
             return Err(format!("INVALID_INPUT: Unknown argument: {key}"));
         }
         let valid = match key.as_str() {
-            "limit" => value
-                .as_u64()
-                .is_some_and(|n| n > 0 && n <= if name == "cito_find" { 50 } else { 1000 }),
+            "limit" => json_integer_u64(value)
+                .is_some_and(|n| n <= if name == "cito_find" { 50 } else { 1000 }),
             "ack_all" => value.is_boolean(),
-            "ack_ids" => value
-                .as_array()
-                .is_some_and(|a| a.len() <= 1000 && a.iter().all(scoped_id)),
-            "in_reply_to" => scoped_id(value),
+            "ack_ids" => value.as_array().is_some_and(|a| {
+                a.len() <= 1000
+                    && a.iter().all(|v| {
+                        v.as_str().is_some_and(|id| {
+                            InboxAckSelector::parse(id, |_| legacy_prefix_needed(id)).is_some()
+                        })
+                    })
+            }),
+            "in_reply_to" => value
+                .as_str()
+                .is_some_and(|id| signal_reference(id, |_| legacy_prefix_needed(id)).is_some()),
+            "idempotency_key" => value
+                .as_str()
+                .is_some_and(|id| valid_raw_id(id) && !id.trim().is_empty()),
             _ => value.is_string(),
         };
         if !valid {
@@ -877,13 +894,8 @@ pub(super) fn validate_tool_input(name: &str, args: &Value) -> Result<(), String
         if prefix.is_some_and(|hub| !crate::plugins::validate_hub_name(hub)) {
             return Err("INVALID_INPUT: Invalid scoped Hub".into());
         }
-        if let Some(handle) = address.strip_prefix('@') {
-            if handle.is_empty()
-                || handle.chars().count() > 64
-                || handle.chars().any(|ch| {
-                    ch.is_whitespace() || ch.is_control() || matches!(ch, ':' | '@' | '/')
-                })
-            {
+        if address.starts_with('@') {
+            if human_handle(address).is_none() || address.chars().any(char::is_whitespace) {
                 return Err("INVALID_INPUT: Invalid Human address".into());
             }
         } else if crate::core::identity::readable_alias(address).is_none() {
@@ -906,12 +918,9 @@ pub(super) fn validate_tool_input(name: &str, args: &Value) -> Result<(), String
         ("user", 64),
         ("host", 128),
         ("repo", 200),
-        ("idempotency_key", 128),
     ] {
         if let Some(value) = args[key].as_str() {
-            if value.chars().count() > cap
-                || matches!(key, "tag" | "idempotency_key") && value.trim().is_empty()
-            {
+            if value.chars().count() > cap || key == "tag" && value.trim().is_empty() {
                 return Err(format!("INVALID_INPUT: Invalid {key} length"));
             }
         }
@@ -930,20 +939,7 @@ pub(super) fn validate_agent_session(harness: &str, session: &str) -> Result<(),
 }
 
 pub(super) fn tools_list() -> Value {
-    let mut tools = json!({"tools":[
-     {"name":"cito_status","description":"Use cito_status to check this session's Cito control plane registration, address, connected hubs, and unread signal count.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"}}}},
-     {"name":"cito_listen","description":"Use cito_listen to register this session as a peer node on the Cito control plane so it can receive wake signals.","inputSchema":{"type":"object","properties":{"about":{"type":"string","minLength":1,"maxLength":500},"title":{"type":"string","minLength":1,"maxLength":128},"tag":{"type":"string","maxLength":64},"hub":{"type":"string"},"scope":{"type":"string","enum":["self","workspace"]}},"required":["about"]}},
-     {"name":"cito_unlisten","description":"Use cito_unlisten to stop this peer node from receiving wake signals on one or all Cito control plane hubs.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"}}}},
-     {"name":"cito_find","description":"Use cito_find to discover peer nodes across Hubs and get their addresses for cito_send. Use hub:<name> in the query to search one Hub.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"},"query":{"type":"string","maxLength":200},"user":{"type":"string","maxLength":64},"host":{"type":"string","maxLength":128},"harness":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,31}$"},"repo":{"type":"string","maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":50}}}},
-     {"name":"cito_send","description":"Use cito_send to deliver a wake signal of 1..65,536 Unicode code points to a peer node on the Cito control plane. Prefer external channels for long debates or large artifacts.","inputSchema":{"type":"object","properties":{"to":{"type":"string","pattern":"^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,31}:)?(?:c_(?:[a-f0-9]{16}|[a-z2-7]{12})|[a-z0-9]+(?:-[a-z0-9]+)*-(?:[a-f0-9]{16}|[a-z2-7]{12})|@[a-zA-Z0-9._-]{1,64}|[a-zA-Z0-9._-]{1,64}(?:/[a-z0-9][a-z0-9_-]{0,31})?#[a-z0-9]{1,16})$"},"message":{"type":"string","minLength":1,"maxLength":65536},"hub":{"type":"string"},"in_reply_to":{"type":"string","minLength":1,"maxLength":161},"idempotency_key":{"type":"string","minLength":1,"maxLength":128}},"required":["to","message"]}},
-     {"name":"cito_inbox","description":"Use cito_inbox to read and acknowledge pending wake signals for this peer node on the Cito control plane. Delivered wake cards are already auto-acknowledged.","inputSchema":{"type":"object","properties":{"hub":{"type":"string"},"ack_all":{"type":"boolean"},"ack_ids":{"type":"array","maxItems":1000,"items":{"type":"string","minLength":1,"maxLength":161}},"limit":{"type":"integer","minimum":1,"maximum":1000}}}}
-    ]});
-    if let Some(list) = tools["tools"].as_array_mut() {
-        for tool in list {
-            tool["inputSchema"]["additionalProperties"] = json!(false);
-        }
-    }
-    tools
+    serde_json::from_str(include_str!("tools.json")).expect("valid bundled MCP tool schemas")
 }
 
 impl HubAccess {
@@ -980,7 +976,9 @@ impl HubAccess {
         {
             return Err("UNSUPPORTED_HARNESS: Unknown harness".into());
         }
-        let caller_env = crate::support::filter_caller_env(&meta["_stdio"]["caller_env"]);
+        let caller_env = self
+            .plugins
+            .filter_caller_env(&meta["_stdio"]["caller_env"]);
         let mut plugin_meta = meta.clone();
         if let Some(stdio) = plugin_meta.get_mut("_stdio").and_then(Value::as_object_mut) {
             stdio.remove("caller_env");
@@ -1387,10 +1385,11 @@ impl HubAccess {
             .as_str()
             .unwrap_or(&self.config.default_hub)
             .to_string();
-        let limit = args["limit"].as_u64().unwrap_or(20);
-        if !(1..=50).contains(&limit) {
-            return Err("INVALID_INPUT: limit must be 1..50".into());
-        }
+        let limit = args
+            .get("limit")
+            .map_or(Some(20), json_integer_u64)
+            .filter(|&n| n <= 50)
+            .ok_or("INVALID_INPUT: limit must be 1..50")?;
         let (order, _, _) = self.hub_projection_config();
         let ranks: BTreeMap<_, _> = order
             .iter()
@@ -2396,10 +2395,22 @@ impl HubAccess {
         if args["hub"].is_string() && hub != default {
             return Err("INVALID_INPUT: Conflicting hub prefixes".into());
         }
-        let reply = args["in_reply_to"].as_str();
-        let scoped_reply = reply.and_then(|id| id.split_once(':'));
-        let reply_hub = scoped_reply.map(|(name, _)| name);
-        let reply_to = json!(scoped_reply.map(|(_, id)| id).or(reply));
+        let reply = args["in_reply_to"]
+            .as_str()
+            .map(|id| {
+                if args["in_reply_to_is_raw"] == true {
+                    valid_raw_id(id).then_some((None, id))
+                } else {
+                    signal_reference(id, |name| self.slots.contains_key(name))
+                }
+                .ok_or("INVALID_INPUT: in_reply_to must contain 1..128 UTF-8 bytes after removing the Hub prefix")
+            })
+            .transpose()?;
+        let reply_hub = reply.and_then(|(name, _)| name);
+        if reply_hub.is_some_and(|name| name != hub) {
+            return Err("INVALID_INPUT: Reply belongs to another Hub".into());
+        }
+        let reply_to = json!(reply.map(|(_, id)| id));
         let request_hash = hash(&json!([message, reply_to]).to_string());
         let requested_key = args["idempotency_key"].as_str();
         let key = requested_key
@@ -2652,7 +2663,7 @@ impl HubAccess {
         let hub = string(&reservation, "hub");
         let receipt = |public_id: &str, signal_id: &str, seq: u64, warning: Option<&str>| {
             let mut value = json!({
-                "ok": true, "signal_id": self.scoped(hub, signal_id), "seq": seq,
+                "ok": true, "signal_id": self.scoped_signal(hub, signal_id), "seq": seq,
                 "to": self.scoped(hub, public_id), "status": "wake_accepted", "held_reason": null,
                 "expires_at": reservation["expires_at_iso"], "maintenance_warning": warning
             });
@@ -2755,10 +2766,11 @@ impl HubAccess {
 }
 impl DaemonService {
     fn inbox(&self, hub: &str, args: &Value, caller: &Value) -> Result<Value, String> {
-        let limit = args["limit"].as_u64().unwrap_or(50);
-        if !(1..=1000).contains(&limit) {
-            return Err("INVALID_INPUT: limit must be 1..1000".into());
-        }
+        let limit = args
+            .get("limit")
+            .map_or(Some(50), json_integer_u64)
+            .filter(|&n| n <= 1000)
+            .ok_or("INVALID_INPUT: limit must be 1..1000")?;
         let mut bindings = serde_json::Map::new();
         let mut addresses = HashMap::new();
         let mut warnings = Vec::new();
@@ -2810,7 +2822,8 @@ impl DaemonService {
             .as_bool()
             .unwrap_or(args["ack_ids"].is_null());
         // Sort metadata only. Load payloads by primary key until the wire page is full.
-        let unread = "SELECT s.hub,s.listener_id,s.signal_id,s.hub_url,s.principal_id,l.hub_url AS target_hub_url,l.status AS target_status,l.principal_id AS target_principal_id FROM json_each(?1) b JOIN local_signals s ON s.hub=b.key AND s.listener_id=b.value JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.acknowledged_at_ms IS NULL";
+        let bound = "SELECT s.hub,s.listener_id,s.signal_id,s.hub_url,s.principal_id,s.acknowledged_at_ms,l.hub_url AS target_hub_url,l.status AS target_status,l.principal_id AS target_principal_id FROM json_each(?1) b JOIN local_signals s ON s.hub=b.key AND s.listener_id=b.value JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id";
+        let unread = format!("{bound} WHERE s.acknowledged_at_ms IS NULL");
         let is_current = |row: &Value| {
             self.slots.get(string(row, "hub")).is_some_and(|slot| {
                 row["target_hub_url"] == slot.config["url"]
@@ -2852,7 +2865,8 @@ impl DaemonService {
             if !is_current(&key) { return Ok(true); }
             let row = db.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=?", &[key["hub"].clone(),key["signal_id"].clone()])?.pop().ok_or("STATE_ERROR: Inbox row missing")?;
             let hub = string(&row, "hub");
-            let mut signal = json!({"hub":hub,"signal_id":self.scoped(hub,string(&row,"signal_id")),"seq":row["seq"],"from":{"user":row["from_user"],"host_name":row["from_host_name"],"harness":row["from_harness"],"listener_id":row["from_listener_id"],"title":row["from_title"],"about":row["from_about"]},"message":row["message"],"in_reply_to":row["in_reply_to"].as_str().map(|id|self.scoped(hub,id)),"created_at":row["created_at"],"held_reason":row["held_reason"]});
+            let reference = self.scoped_signal(hub, string(&row, "signal_id"));
+            let mut signal = json!({"hub":hub,"signal_id":reference,"seq":row["seq"],"from":{"user":row["from_user"],"host_name":row["from_host_name"],"harness":row["from_harness"],"listener_id":row["from_listener_id"],"title":row["from_title"],"about":row["from_about"]},"message":row["message"],"in_reply_to":row["in_reply_to"].as_str().map(|id|self.scoped_signal(hub,id)),"created_at":row["created_at"],"held_reason":row["held_reason"]});
             // Reserve the two outer quotes counted by single-row admission.
             // This also covers the comma between consecutive rows in a page.
             let mut budget = TextBudget(remaining.saturating_sub(2));
@@ -2886,32 +2900,61 @@ impl DaemonService {
             let raw = raw
                 .as_str()
                 .ok_or("INVALID_INPUT: Ack ID must be a string")?;
-            let (scoped_hub, id) = match raw.split_once(':') {
-                Some((h, id)) => {
-                    if args["hub"].as_str().is_some_and(|hub| hub != h) {
-                        return Err("INVALID_INPUT: Ack hub outside inbox".into());
-                    }
-                    (Some(h), id)
+            let explicit = args["hub"].as_str();
+            let selector = InboxAckSelector::parse(raw, |name| self.slots.contains_key(name))
+                .ok_or("INVALID_INPUT: Ack ID must contain 1..128 UTF-8 bytes after removing the Hub prefix")?;
+            let (scoped_hub, id, columns, unread_only): (_, _, &[_], _) = match selector {
+                InboxAckSelector::Signal { hub, id } => {
+                    (hub, id, &["signal_id"], " AND s.acknowledged_at_ms IS NULL")
                 }
-                None => (None, raw),
+                InboxAckSelector::Batch { hub, id } => (
+                    Some(hub),
+                    id,
+                    &["batch_id"],
+                    " AND s.acknowledged_at_ms IS NULL",
+                ),
+                // Acknowledged rows still count for legacy ambiguity checks.
+                InboxAckSelector::LegacyBatchOrSignal { hub, id } => {
+                    (hub, id, &["batch_id", "signal_id"], "")
+                }
             };
+            if scoped_hub
+                .zip(explicit)
+                .is_some_and(|(prefix, hub)| prefix != hub)
+            {
+                return Err("INVALID_INPUT: Ack hub outside inbox".into());
+            }
+            let params = [bindings.clone(), json!(scoped_hub.or(explicit)), json!(id)];
             let mut matched_hub = None;
-            let query = format!(
-                "{unread} AND (?2 IS NULL OR s.hub=?2) AND (s.signal_id=?3 OR s.batch_id=?3)"
-            );
-            db.query_while(
-                &query,
-                &[bindings.clone(), json!(scoped_hub), json!(id)],
-                |row| {
-                    if is_current(&row) {
-                        if matched_hub.get_or_insert_with(|| row["hub"].clone()) != &row["hub"] {
-                            return Err("INVALID_INPUT: Ambiguous ack ID; use hub prefix".into());
+            let mut namespaces = 0;
+            for column in columns {
+                let mut found = false;
+                db.query_while(
+                    &format!(
+                        "{bound} WHERE (?2 IS NULL OR s.hub=?2) AND s.{column}=?3{unread_only}"
+                    ),
+                    &params,
+                    |row| {
+                        if is_current(&row) {
+                            found = true;
+                            if matched_hub.get_or_insert_with(|| row["hub"].clone()) != &row["hub"]
+                            {
+                                return Err(
+                                    "INVALID_INPUT: Ambiguous ack ID; use hub prefix".into()
+                                );
+                            }
+                            if row["acknowledged_at_ms"].is_null() {
+                                select(&row);
+                            }
                         }
-                        select(&row);
-                    }
-                    Ok(true)
-                },
-            )?;
+                        Ok(true)
+                    },
+                )?;
+                namespaces += usize::from(found);
+            }
+            if namespaces > 1 {
+                return Err("INVALID_INPUT: Ambiguous batch_ ack ID; use signal/<hub>:<id> or batch/<hub>:<id>".into());
+            }
         }
         let at = json!(now_ms());
         let mut count = 0;

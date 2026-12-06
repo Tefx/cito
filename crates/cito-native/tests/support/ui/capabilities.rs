@@ -292,13 +292,17 @@ fn candidate_readiness_counts_and_listen_actions_share_one_predicate() {
         (1, true, Some(42), false, true),
         (2, false, None, false, true),
         (3, true, None, true, true),
+        (4, true, None, true, true),
     ] {
         let mut frame = state();
         let harness = format!("provider{index}");
         frame["hubs"][0]["auto_listen"] = json!(true);
         frame["harnesses"][0]["id"] = json!(harness);
         frame["harnesses"][0]["pid_bound"] = json!(pid_bound);
-        frame["available"] = json!([{"harness":harness,"session_id":"candidate","title":"Review","cwd":"/tmp","endpoint_pid":endpoint,"needs_reload":reload}]);
+        if index == 4 {
+            frame["harnesses"][0]["reload_command"] = json!("/refresh");
+        }
+        frame["available"] = json!([{"harness":harness,"session_id":"candidate","title":"Review","cwd":"/tmp","endpoint_pid":endpoint,"needs_reload":reload,"reload_hint":"Reopen the session to connect"}]);
         f.send(ui, frame);
         if index == 0 {
             control(&f, ui, "toggle_available");
@@ -312,7 +316,14 @@ fn candidate_readiness_counts_and_listen_actions_share_one_predicate() {
             .menu(&format!("candidate:{harness}:candidate"))
             .is_object());
         if reload {
-            assert!(s.menu(&format!("reload:{harness}:candidate")).is_object());
+            assert_eq!(
+                s.menu(&format!("candidate_hint:{harness}:candidate"))["text"],
+                "Reopen the session to connect"
+            );
+            assert_eq!(
+                s.menu(&format!("reload:{harness}:candidate")).is_object(),
+                index == 4
+            );
             assert!(s.menu(&format!("listen:{harness}:candidate")).is_null());
         } else {
             assert_eq!(

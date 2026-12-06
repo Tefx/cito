@@ -11,6 +11,11 @@
   "cliFlag": true,
   "autoListen": {"mode": "activity", "recentWindowMs": 900000, "idleTimeoutMs": 3600000},
   "pidBound": false,
+  "callerEnv": ["ANTIGRAVITY_CONVERSATION_ID"],
+  "processMatchers": [
+    {"name": "agy"},
+    {"namePrefix": "language_server", "commandContains": "antigravity"}
+  ],
   "command": ["./bin/cito-plugin-antigravity"],
   "version": "0.26.0",
   "postSetupHint": "Active and new Antigravity conversations can listen",

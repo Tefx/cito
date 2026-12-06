@@ -501,6 +501,7 @@ fn dispatch_action_inner(
                             || old.auto_listen.recent_window_ms != p.auto_listen.recent_window_ms
                             || old.display_name != p.display_name
                             || old.reload_hint != p.reload_hint
+                            || old.reload_command != p.reload_command
                     })
                 })
                 .map(|p| p.id.clone())

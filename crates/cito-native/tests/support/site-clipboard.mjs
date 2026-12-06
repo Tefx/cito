@@ -83,22 +83,12 @@ for (const required of ['index.html', 'docs/guide.html', 'docs/hosting.html', 'd
 }
 const documents = new Map(pages.map(page => [page, readFileSync(new URL(page, site), 'utf8')]));
 const homepage = documents.get('index.html');
+const architecture = documents.get('docs/architecture.html');
 const hosting = documents.get('docs/hosting.html');
 const deployment = readFileSync(new URL('../deploy/hub/README.md', site), 'utf8');
 const readme = readFileSync(new URL('../README.md', site), 'utf8');
 
 assert.doesNotMatch(deployment, /^\|.*`CITO_|^#{2,} .*Environment Variable/im, 'Quickstart must not duplicate the environment reference');
-for (const ref of [
-  'site/assets/brand/cito-logo-dark.svg',
-  'site/assets/screenshots/menu-dark.png',
-  'site/assets/screenshots/directory-dark.png',
-  'deploy/hub/README.md',
-  'docs/DESIGN.md',
-  'docs/RELEASING.md'
-]) {
-  assert.ok(readme.includes(ref), `README.md missing reference: ${ref}`);
-  assert.ok(existsSync(new URL(`../${ref}`, site)), `README.md broken reference: ${ref}`);
-}
 assert.match(hosting, /Linux, use kernel 5\.3 or newer with <code>pidfd_open<\/code>/);
 assert.match(hosting, /<code>libsqlite3-dev<\/code> and <code>pkg-config<\/code> for source builds and <code>libsqlite3-0<\/code> on the runtime host/);
 
@@ -122,12 +112,30 @@ function assertSiteFile(target, label) {
 }
 const download = 'https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.zip';
 
-test('all published pages point og:image at the shared social card', () => {
-  const card = 'https://tefx.github.io/cito/assets/og-card.png';
+test('all published pages carry the canonical URL, social metadata, and static release footer', () => {
+  const card = new URL('assets/og-card.png', publishedSite).href;
   for (const [page, html] of documents) {
-    const images = [...html.matchAll(/<meta\b([^>]*)>/gi)].map(([, attrs]) => attributes(attrs))
-      .filter(meta => meta.property === 'og:image').map(meta => meta.content);
-    assert.deepEqual(images, [card], page);
+    const metadata = new Map([...html.matchAll(/<meta\b([^>]*)>/gi)].map(([, attrs]) => {
+      const {name, property, content} = attributes(attrs);
+      return [property ?? name, content];
+    }));
+    const canonical = new URL(page === 'index.html' ? './' : page, publishedSite).href;
+    assert.ok([...html.matchAll(/<link\b([^>]*)>/g)].some(([, attrs]) => {
+      const {rel, href} = attributes(attrs);
+      return rel === 'canonical' && href === canonical;
+    }), page);
+    assert.equal(metadata.get('og:url'), canonical, page);
+    assert.equal(metadata.get('og:type'), page === 'index.html' ? 'website' : 'article', page);
+    assert.equal(metadata.get('og:image'), card, page);
+    assert.equal(metadata.get('twitter:card'), 'summary_large_image', page);
+    for (const key of ['title', 'description', 'image']) {
+      assert.ok(metadata.get(`og:${key}`), `${page}: missing og:${key}`);
+      assert.equal(metadata.get(`twitter:${key}`), metadata.get(`og:${key}`), page);
+    }
+    const version = metadata.get('application-version');
+    assert.ok(readme.includes(`# -> cito v${version}`), page);
+    assert.match(html, new RegExp(`<footer\\b[^>]*>\\s*<strong>Cito v${version.replaceAll('.', '\\.')}</strong>`), page);
+    assert.doesNotMatch(html, /<[a-z][^>]*\sstyle\s*=/i, page);
   }
   assertSiteFile(new URL(card), `Social card ${card}`);
 });
@@ -157,16 +165,23 @@ assert.deepEqual(quickstartCommands, [
   'docker compose -f deploy/hub/docker-compose.yml stop'
 ]);
 for (const [page, html] of documents) {
-  assert.doesNotMatch(html, /class="[^"]*\bdocs-figure-stage--compact\b/, page);
-  for (const control of html.matchAll(/<(?:button|input)\b([^>]*)(?:>([\s\S]*?)<\/button>|\s*\/?>)/g)) {
-    assert.doesNotMatch(`${control[1]} ${control[2] || ''}`, /Paste Invite Code|My Macs|Desktop Banner|BannerWindow/, page);
-  }
   for (const [, markup] of html.matchAll(/<[a-z][\w-]*\b([^>]*)>/gi)) {
     const src = attributes(markup).src;
     if (src === undefined) continue;
     const target = new URL(decodeHtml(src), new URL(page, publishedSite));
     if (isPublished(target)) assertSiteFile(target, `${page}: src ${src}`);
     else assert.match(src, /^(?:https?:|data:|\/\/)/i, `${page}: src escapes site root: ${src}`);
+  }
+  for (const [, markup] of html.matchAll(/<source\b([^>]*)>/gi)) {
+    const {srcset} = attributes(markup);
+    if (srcset === undefined) continue;
+    // Published source sets use site-local URLs, optionally with a size descriptor.
+    for (const candidate of decodeHtml(srcset).split(',')) {
+      const src = candidate.trim().split(/\s+/)[0];
+      const target = new URL(src, new URL(page, publishedSite));
+      assert.ok(src && isPublished(target), `${page}: invalid source srcset URL: ${src}`);
+      assertSiteFile(target, `${page}: srcset ${src}`);
+    }
   }
   for (const [, anchor, label, link] of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>|<link\b([^>]*)>/g)) {
     const attrs = attributes(anchor ?? link);
@@ -213,18 +228,6 @@ test('homepage copy does not expose environment variable names', () => {
   assert.doesNotMatch(homepage, /\b(?:CLAUDE_CODE_MESSAGING_SOCKET|CODEX_THREAD_ID|CITO_[A-Z0-9_]+)\b/);
 });
 
-test('shared CSS lets text links wrap and keeps hero captions in prose flow', () => {
-  const css = readFileSync(new URL('styles/main.css', site), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    if (/\.text-link(?![\w-])/.test(selectors)) {
-      assert.doesNotMatch(declarations, /(?:^|;)\s*white-space\s*:\s*nowrap\b/i, selectors.trim());
-    }
-    if (/\.hero-stage\s+figcaption(?![\w-])/.test(selectors)) {
-      assert.doesNotMatch(declarations, /(?:^|;)\s*justify-content\s*:\s*space-between\b/i, selectors.trim());
-    }
-  }
-});
-
 const codeBlocks = html => [...html.matchAll(/<div class="code-block">\s*<button\b([^>]*)>([\s\S]*?)<\/button>\s*<pre\b[^>]*><code(?: [^>]*)?>([\s\S]*?)<\/code><\/pre>\s*<\/div>/g)];
 // Check scroll-region focus and exercise every shipped documentation copy control.
 const examplesByPage = new Map();
@@ -235,10 +238,6 @@ for (const [page, html] of documents) {
     assert.equal(attributes(attrs).tabindex, '0', `${page}: every pre must be keyboard focusable`);
   }
   if (!page.startsWith('docs/')) continue;
-  const toc = [...html.matchAll(/<details class="toc-mobile">\s*<summary>On This Page<\/summary>([\s\S]*?)<\/details>/g)];
-  assert.equal(toc.length, 1, `${page}: expected one collapsed-by-default TOC`);
-  const headings = [...html.matchAll(/<h2 id="([^"]+)">/g)].map(([, id]) => id);
-  assert.deepEqual([...toc[0][1].matchAll(/href="#([^"]+)"/g)].map(([, id]) => id), headings, `${page}: TOC order`);
   const blocks = codeBlocks(html);
   examplesByPage.set(page, blocks.map(([, , , code]) => decodeHtml(code)));
   test(`${page}: every code example copies its visible text`, async () => {
@@ -270,14 +269,31 @@ for (const command of ['cito hub --port', 'docker compose -f deploy/hub/docker-c
   'sudo systemctl enable --now cito-hub', 'reverse_proxy 127.0.0.1:4291', 'PRAGMA integrity_check;']) {
   assert.ok(hostingExamples.some(example => example.includes(command)), `hosting.html: missing copyable example for ${command}`);
 }
-test('homepage install buttons work without legacy data-copy-command', async () => {
+test('hosting examples agree on OIDC callback and guard the SQLite backup source', () => {
+  const oidc = hostingExamples.join('\n').match(/(?:^|\n).*\bcito hub .* --auth oidc [^\n]+/)?.[0];
+  assert.ok(oidc, 'Missing standalone OIDC command');
+  const [, client] = oidc.match(/--client-id\s+(\S+)/) ?? [];
+  const [, port] = oidc.match(/--redirect-port\s+(\d+)/) ?? [];
+  assert.ok(client, 'OIDC command needs a client ID');
+  assert.equal(port, '8400');
+  const settings = hostingExamples.map(example => {
+    if (example.startsWith('{')) return JSON.parse(example);
+    return null;
+  }).find(value => value?.hubs?.work)?.hubs.work;
+  assert.equal(settings?.clientId, client);
+  assert.equal(settings?.redirectPort, Number(port));
+  const backup = hostingExamples.find(example => example.includes('.backup '));
+  assert.match(backup ?? '', /^test -s (\S+) &&\n\s+sqlite3 'file:\1\?mode=rw' .*\.backup /);
+});
+
+test('homepage install buttons copy the canonical Homebrew command', async () => {
   const homepageCopy = [...homepage.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
     .filter(([, attrs]) => attributes(attrs).class?.split(/\s+/).includes('copy-command-pill'));
   assert.ok(homepageCopy.length > 0, 'index.html: missing install copy control');
   for (const [, attrs, label] of homepageCopy) {
     assert.doesNotMatch(attrs, /\bdata-copy-command\b/, 'index.html: install text must come from the visible code');
     const visible = decodeHtml(label.match(/<code\b[^>]*>([^<]+)<\/code>/)?.[1] ?? '');
-    assert.ok(visible.trim(), 'index.html: missing visible install command');
+    assert.equal(visible, installCommand, 'index.html: incorrect visible install command');
     assert.match(label, /\bdata-copy-badge\b/);
     const writes = [];
     const control = fixture(async text => writes.push(text), {visible});
@@ -315,153 +331,89 @@ test('code clipboard preserves whitespace and settles pending copies and badge t
   assert.equal(codeRetry.badge.textContent, 'Copy');
 });
 
-const diagram = readFileSync(new URL('assets/art/architecture-topology.svg', site), 'utf8');
-const diagramLabels = attributes(diagram.match(/<svg\b([^>]*)>/)[1])['aria-labelledby']?.split(/\s+/);
-for (const tag of ['title', 'desc']) {
-  const label = diagram.match(new RegExp(`<${tag}\\b([^>]*)>([^<]+)</${tag}>`));
-  assert.ok(label?.[2].trim(), `Topology: missing ${tag}`);
-  const id = attributes(label[1]).id;
-  assert.ok(id && diagramLabels?.includes(id), `Topology: ${tag} is not referenced by aria-labelledby`);
-}
-// Find the bounds of the elements bound by the runtime, independent of layout classes.
-function elementsWith(html, attribute, matches = () => true) {
-  const starts = html.matchAll(new RegExp(`<([a-z][\\w-]*)\\b([^>]*\\s${attribute}(?=[\\s=>])[^>]*)>`, 'g'));
-  return [...starts].filter(([, tag, attrs]) => matches(attributes(attrs)[attribute], tag)).map(match => {
-    const [start, tag, attrs] = match;
-    let depth = 1;
-    const content = html.slice(match.index + start.length);
-    for (const match of content.matchAll(new RegExp(`</?${tag}(?=[\\s>])[^>]*>`, 'g'))) {
-      depth += match[0].startsWith('</') ? -1 : 1;
-      if (depth === 0) return [attrs, content.slice(0, match.index)];
+test('responsive topology reserves each SVG aspect ratio and exposes accessible labels', () => {
+  const picture = architecture.match(/<picture>\s*<source\b([^>]*)>\s*<img\b([^>]*)>\s*<\/picture>/);
+  assert.ok(picture, 'Topology: missing responsive picture');
+  const mobile = attributes(picture[1]);
+  const desktop = attributes(picture[2]);
+  assert.equal(mobile.media, '(max-width: 760px)');
+  assert.equal(mobile.srcset, '../assets/art/architecture-topology-mobile.svg');
+  assert.equal(desktop.src, '../assets/art/architecture-topology.svg');
+  assert.ok(desktop.alt?.trim(), 'Topology: missing image alternative text');
+  for (const {src, srcset, width, height} of [mobile, desktop]) {
+    const path = src ?? srcset;
+    const diagram = readFileSync(new URL(path, new URL('docs/architecture.html', site)), 'utf8');
+    const svg = diagram.match(/<svg\b([^>]*)>/);
+    assert.ok(svg, `${path}: missing SVG root`);
+    const attrs = attributes(svg[1]);
+    assert.ok(Number(width) > 0 && Number(height) > 0, `${path}: missing image dimensions`);
+    assert.equal(attrs.width, width, path);
+    assert.equal(attrs.height, height, path);
+    assert.equal(attrs.viewBox, `0 0 ${width} ${height}`, path);
+    const ids = [];
+    for (const tag of ['title', 'desc']) {
+      const label = diagram.match(new RegExp(`<${tag}\\b([^>]*)>([^<]+)</${tag}>`));
+      assert.ok(label?.[2].trim(), `${path}: missing ${tag}`);
+      const {id} = attributes(label[1]);
+      assert.ok(id, `${path}: ${tag} is missing its ID`);
+      ids.push(id);
     }
-    assert.fail(`Missing end tag for ${attribute}`);
-  });
-}
-let focused;
-function element(markup) {
-  const attrs = attributes(markup);
-  const handlers = {};
-  return {
-    id: attrs.id,
-    getAttribute: name => attrs[name],
-    setAttribute: (name, value) => { attrs[name] = value; },
-    hidden: /(?:^|\s)hidden(?=[\s=]|$)/.test(markup),
-    addEventListener: (event, handler) => { handlers[event] = handler; },
-    dispatch: (event, value) => handlers[event](value),
-    focus() { focused = this; }
-  };
-}
-function proportionalImage(markup, page) {
-  const image = element(markup);
-  assert.ok(image.getAttribute('alt')?.trim(), 'Missing screenshot alternative text');
-  const pixels = readFileSync(new URL(image.getAttribute('src'), new URL(page, site)));
-  const width = pixels.readUInt32BE(16);
-  const height = pixels.readUInt32BE(20);
-  assert.equal(Number(image.getAttribute('width')), width);
-  assert.equal(Number(image.getAttribute('height')), height);
-  if (image.getAttribute('class')?.split(/\s+/).includes('screenshot-img')) {
-    const logical = image.getAttribute('style') ?? '';
-    assert.match(logical, new RegExp(`--logical-w:\\s*${width / 2}\\s*(?:;|$)`));
-    assert.doesNotMatch(logical, /--logical-h\b/, `${page}: derive height from the image dimensions`);
-  }
-}
-const screenshotTags = html => [...html.matchAll(/<img\b([^>]*src="[^"]*\/screenshots\/[^"]+"[^>]*)>/g)];
-const groups = elementsWith(homepage, 'data-surface-preview');
-assert.ok(groups.length > 0, 'index.html: missing interactive workflow previews');
-const previews = groups.map(([, html]) => {
-  const previewElement = attrs => {
-    assert.doesNotMatch(attrs, /\bdata-preview-(?:tab|panel|target)\b/, 'index.html: use ARIA preview targets');
-    return element(attrs);
-  };
-  const tabs = elementsWith(html, 'role', role => role === 'tab').map(([attrs]) => previewElement(attrs));
-  const panels = elementsWith(html, 'role', role => role === 'tabpanel').map(([attrs, content]) => {
-    assert.ok(content.trim(), 'index.html: empty preview panel');
-    const panel = previewElement(attrs);
-    assert.ok(panel.id, 'index.html: preview panel missing id');
-    return panel;
-  });
-  assert.ok(tabs.length > 0, 'index.html: missing preview tabs');
-  const targets = tabs.map(tab => tab.getAttribute('aria-controls'));
-  assert.deepEqual(targets.toSorted(), panels.map(panel => panel.id).sort(), 'index.html: tab/panel targets');
-  for (const [i, tab] of tabs.entries()) {
-    const panel = panels.find(panel => panel.id === targets[i]);
-    assert.equal(panel.getAttribute('aria-labelledby'), tab.id);
-    assert.equal(tab.getAttribute('aria-selected'), String(i === 0));
-    assert.equal(panel.hidden, i !== 0);
-  }
-  // Deliberately decouple DOM panel order from tab order in the runtime fixture.
-  panels.reverse();
-  return {tabs, panels, querySelectorAll: selector => ({
-    '[role="tab"][aria-controls]': tabs,
-    '[role="tabpanel"][id]': panels
-  })[selector] ?? []};
-});
-assert.ok(screenshotTags(homepage).length > 0, 'index.html: missing workflow screenshots');
-for (const [, attrs] of screenshotTags(homepage)) proportionalImage(attrs, 'index.html');
-test('workflow clicks and keyboard navigation activate aria-controls targets by panel id', () => {
-  runInNewContext(source, {
-    document: {querySelectorAll: selector => selector === '[data-surface-preview]' ? previews : []},
-    navigator: {}
-  });
-  function active(preview, index) {
-    for (const [i, tab] of preview.tabs.entries()) {
-      assert.equal(tab.getAttribute('aria-selected'), String(i === index));
-      assert.equal(tab.tabIndex, i === index ? 0 : -1);
-    }
-    const target = preview.tabs[index].getAttribute('aria-controls');
-    for (const panel of preview.panels) assert.equal(panel.hidden, panel.id !== target);
-  }
-  const selected = previews.map(() => 0);
-  for (const [index, preview] of previews.entries()) {
-    active(preview, 0);
-    for (const [i, tab] of preview.tabs.entries()) {
-      tab.dispatch('click');
-      selected[index] = i;
-      for (const [other, group] of previews.entries()) active(group, selected[other]);
-    }
-    for (const [key, target] of [['Home', 0], ['ArrowLeft', preview.tabs.length - 1], ['ArrowRight', 0], ['End', preview.tabs.length - 1]]) {
-      let prevented = false;
-      preview.tabs[selected[index]].dispatch('keydown', {key, preventDefault() { prevented = true; }});
-      selected[index] = target;
-      assert.equal(prevented, true);
-      assert.equal(focused, preview.tabs[target]);
-      for (const [other, group] of previews.entries()) active(group, selected[other]);
-    }
-    preview.tabs[selected[index]].dispatch('keydown', {key: 'Tab', preventDefault() { assert.fail('Tab must keep native focus navigation'); }});
-    active(preview, selected[index]);
+    assert.notEqual(ids[0], ids[1], `${path}: duplicate label IDs`);
+    assert.deepEqual(attrs['aria-labelledby']?.split(/\s+/), ids, path);
   }
 });
-const guide = documents.get('docs/guide.html');
-const headings = [...guide.matchAll(/<h2 id="([^"]+)">/g)];
-assert.deepEqual(headings.map(([, id]) => id), [
-  'installation', 'agent-apps', 'settings-walkthrough', 'telegram-pairing', 'lan-and-team-hubs'
-]);
-const sections = Object.fromEntries(headings.map((heading, index) => [
-  heading[1], guide.slice(heading.index, headings[index + 1]?.index ?? guide.length)
-]));
-for (const [section, screenshots] of Object.entries({
-  'agent-apps': ['settings-apps-dark.png'],
-  'settings-walkthrough': ['menu-dark.png', 'directory-dark.png', 'activity-dark.png'],
-  'telegram-pairing': ['settings-channels-dark.png'],
-  'lan-and-team-hubs': ['settings-hubs-dark.png']
-})) {
-  const figures = [...sections[section].matchAll(/<figure\b[^>]*>([\s\S]*?)<\/figure>/g)];
-  assert.deepEqual(figures.map(match => match[1].match(/screenshots\/([^"]+)/)[1]), screenshots);
-  for (const figure of figures) {
-    assert.match(figure[1], /<div class="docs-figure-stage">/);
-    assert.match(figure[1], /<figcaption\b[^>]*>\s*\S[\s\S]*<\/figcaption>/);
-    const images = screenshotTags(figure[1]);
-    assert.equal(images.length, 1);
-    proportionalImage(images[0][1], 'docs/guide.html');
+const css = readFileSync(new URL('styles/main.css', site), 'utf8');
+
+test('first-signal stages have native controls and reachable panels without JavaScript', () => {
+  const controls = [...homepage.matchAll(/<input\b([^>]*)>/g)].map(([, markup]) => attributes(markup));
+  const steps = controls.filter(control => control.type === 'radio' && control.name === 'first-signal');
+  assert.equal(steps.length, 3);
+  for (const {id, 'aria-controls': panel} of steps) {
+    assert.match(homepage, new RegExp(`<label for="${id}">[^<]+</label>`));
+    assert.ok(anchorIds.get('index.html').has(panel));
+    assert.match(css, new RegExp(`#${id}:checked\\s*~\\s*#${panel}[^{}]*[\\s\\S]*?\\{\\s*visibility: visible;`));
   }
-  assert.equal([...sections[section].matchAll(/class="docs-figure docs-figure--staged"/g)].length, screenshots.length);
-}
-const daily = sections['settings-walkthrough'];
-assert.match(daily, /<table class="docs-table">[\s\S]+<th scope="row">Stop \/ Stop All<\/th>[\s\S]+<\/table>/);
-assert.equal([...daily.matchAll(/<h3>/g)].length, 3);
-for (const part of daily.split('<h3>').slice(1)) assert.equal([...part.matchAll(/<figure\b/g)].length, 1);
-const sharing = sections['lan-and-team-hubs'];
-assert.ok(sharing.indexOf('settings-hubs-dark.png') < sharing.indexOf('<h3>Joining a Shared Team Hub'));
+  assert.doesNotMatch(css, /(?:html|body)\s*\{[^}]*overflow(?:-x)?:\s*(?:hidden|clip)/, 'Do not hide page overflow');
+});
+
+test('docs expose complete page outlines at all widths and honor legacy fragments', () => {
+  assert.match(css, /\.toc-desktop\b[^{}]*\{[^}]*position:\s*sticky/);
+  for (const [page, html] of documents) {
+    if (!page.startsWith('docs/')) continue;
+    const headingIds = [...html.matchAll(/<h[23] id="([^"]+)">/g)].map(([, id]) => id);
+    const compact = html.match(/<details class="toc-compact">\s*<summary>On this page<\/summary>([\s\S]+?)<\/details>/)?.[1];
+    const desktop = html.match(/<nav class="toc-desktop"[^>]*>([\s\S]+?)<\/nav>/)?.[1];
+    for (const outline of [compact, desktop]) {
+      assert.ok(outline, `${page}: missing page outline`);
+      assert.deepEqual([...outline.matchAll(/href="#([^"]+)"/g)].map(([, id]) => id), headingIds, page);
+    }
+    for (const id of headingIds) assert.ok(html.includes(`class="heading-anchor" href="#${id}"`), `${page}#${id}`);
+    for (const direction of ['prev', 'next']) assert.ok(html.includes(`rel="${direction}"`), page);
+  }
+  const legacy = {
+    'index.html': ['workflows-heading', 'harnesses-heading', 'channel-heading', 'cta-heading',
+      ...['01-enroll', '01-discover', '03-apps', '03-channels', '03-hubs'].flatMap(step => [`moment-${step}`, `moment-${step}-tab`])],
+    'docs/guide.html': ['installation', 'agent-apps', 'settings-walkthrough', 'telegram-pairing', 'lan-and-team-hubs', 'pi', 'codex', 'antigravity', 'claude'],
+    'docs/hosting.html': ['standalone', 'docker', 'systemd', 'reverse-proxy', 'oidc', 'telegram', 'backup', 'environment'],
+    'docs/plugins.html': ['overview', 'agent-plugins', 'human-plugins', 'two-scope-fields'],
+    'docs/architecture.html': ['ontology', 'addressing', 'read-sync', 'three-layers', 'mcp-tools', 'cli-commands'],
+  };
+  for (const [page, ids] of Object.entries(legacy)) {
+    for (const id of ids) assert.ok(anchorIds.get(page).has(id), `Missing legacy fragment ${page}#${id}`);
+  }
+});
+
+test('published screenshots expose alternative text and reserve their natural aspect ratio', () => {
+  for (const [page, html] of documents) {
+    for (const [, markup] of html.matchAll(/<img\b([^>]*src="[^" ]*\/screenshots\/[^" ]+"[^>]*)>/g)) {
+      const {src, alt, width, height} = attributes(markup);
+      assert.ok(alt?.trim(), `${page}: missing alternative text for ${src}`);
+      const png = readFileSync(new URL(src, new URL(page, site)));
+      assert.equal(Number(width), png.readUInt32BE(16));
+      assert.equal(Number(height), png.readUInt32BE(20));
+    }
+  }
+});
 
 function inventoryDrift(label, documented, source) {
   const missing = [...source.difference(documented)].sort();
@@ -517,8 +469,14 @@ test('hosting environment tables match production environment reads', () => {
       const text = readFileSync(new URL(file, tree), 'utf8');
       // Match lookup sites, not mentions in diagnostics, exports, or unrelated constants.
       for (const [, rust, member, indexed] of text.matchAll(
-        /\b(?:env::var(?:_os)?|env_value|config_home|resolve_cli_binary)\(\s*(?:&?req,\s*)?"(CITO_[A-Z0-9_]+)"|\bprocess\.env\.(CITO_[A-Z0-9_]+)\b|\b(?:process\.env|processInfo\.environment)\[\s*["'](CITO_[A-Z0-9_]+)["']\s*\]/g
+        /\b(?:env::var(?:_os)?|env_value|env_path|config_home|resolve_cli_binary)\(\s*(?:&?req,\s*)?"(CITO_[A-Z0-9_]+)"|\bprocess\.env\.(CITO_[A-Z0-9_]+)\b|\b(?:process\.env|processInfo\.environment)\[\s*["'](CITO_[A-Z0-9_]+)["']\s*\]/g
       )) expected.add(rust ?? member ?? indexed);
+      // Signing tries a literal list of fallback keys. Require the closure to read its own iterator item.
+      for (const [, keys] of text.matchAll(
+        /\[\s*((?:"[A-Z][A-Z0-9_]*"\s*,\s*)*"[A-Z][A-Z0-9_]*")\s*,?\s*\]\s*\.into_iter\(\)\s*\.find_map\(\s*\|([a-z_]\w*)\|\s*env::var\(\s*\2\s*\)/g
+      )) {
+        for (const [, name] of keys.matchAll(/"(CITO_[A-Z0-9_]+)"/g)) expected.add(name);
+      }
     }
   }
   // The Hub CLI resolves flags through their environment-key mapping before env_value.
@@ -582,7 +540,6 @@ function synopses(text) {
   return result;
 }
 
-const architecture = documents.get('docs/architecture.html');
 test('architecture CLI synopsis flags match Rust usage', () => {
   const cli = coreSource('cli.rs');
   const mainUsage = usage(cli);
@@ -604,6 +561,8 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   assert.deepEqual(inventoryDrift('cli.rs USAGE vs command usage', commands, sourceCommands), []);
 
   const cliReference = codeBlocks(sectionFrom(architecture, 'cli-commands')).map(([, , , code]) => decodeHtml(code));
+  const setupForms = cliReference.filter(example => example.startsWith('cito setup ')).join('\n').split('\n');
+  assert.deepEqual(setupForms.filter(line => line.includes('--open-app')), ['cito setup --open-app']);
   const documented = synopses(cliReference.join('\n'));
   const errors = inventoryDrift('architecture.html CLI forms', new Set(documented.keys()), new Set(expected.keys()));
   for (const [key, expectedFlags] of expected) {
@@ -612,15 +571,17 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   assert.ok(!errors.length, errors.join('\n'));
 });
 
-test('architecture MCP table matches the published tool schemas', () => {
-  const literal = coreSource('daemon/mcp.rs').match(/\bfn tools_list\(\)[^\n]*\{\s*let mut tools = json!\((\{[\s\S]*?\})\);/)?.[1];
-  assert.ok(literal, 'mcp.rs: missing tools_list JSON literal');
-  const {tools} = JSON.parse(literal);
-  assert.ok(tools.length, 'mcp.rs: empty tools_list');
-  const table = sectionFrom(architecture, 'mcp-tools').match(/<table\b[^>]*>([\s\S]*?)<\/table>/)?.[1];
-  assert.ok(table, 'architecture.html #mcp-tools: missing tool table');
+test('architecture MCP reference cards match published tool schemas', () => {
+  // Pages runs on Linux; use the same bundled document the native handler serves.
+  // The native distribution test supplies the live MCP response instead.
+  const {tools} = JSON.parse(process.env.CITO_MCP_TOOLS_JSON ?? coreSource('daemon/tools.json'));
+  assert.ok(Array.isArray(tools) && tools.length, 'Missing MCP schemas');
+  assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length, 'Duplicate MCP tool');
   const documented = new Map();
-  for (const [name, parameters] of tableRows(table)) {
+  const reference = sectionFrom(architecture, 'mcp-tools');
+  for (const [, id, name, signature] of reference.matchAll(/<h4 id="([^"]+)"><code>([^<]+)<\/code>.*?<\/h4>\s*<code class="reference-signature">([^<]+)<\/code>/g)) {
+    assert.equal(id, name, 'MCP tool needs a direct fragment');
+    const parameters = decodeHtml(signature);
     assert.ok(name && !documented.has(name), `architecture.html MCP: missing or duplicate tool name ${name}`);
     const params = parameters?.match(/^\{([^}]*)\}$/)?.[1];
     assert.ok(params !== undefined, `architecture.html MCP: missing parameter keys for ${name}`);
@@ -638,47 +599,64 @@ test('architecture MCP table matches the published tool schemas', () => {
   assert.ok(!errors.length, errors.join('\n'));
 });
 
-test('homepage harness order, IDs, and capability tiers match bundled agent manifests', () => {
-  const harnesses = new Map(manifests.filter(manifest => manifest.kind === 'agent-harness').map(manifest => [manifest.id, manifest]));
-  assert.ok(harnesses.size, 'Missing agent-harness manifests');
-  const cards = elementsWith(homepage, 'class', (classes, tag) => tag === 'div' && classes?.split(/\s+/).includes('harness-card'));
-  const documented = new Map();
-  for (const [, card] of cards) {
-    const link = card.match(/<a\b([^>]*)>/)?.[1];
-    assert.ok(link, 'index.html: harness card missing guide link');
-    const target = new URL(attributes(link).href, publishedSite);
-    const id = decodeURIComponent(target.hash.slice(1));
-    assert.ok(isPublished(target) && sitePath(target) === 'docs/guide.html' && anchorIds.get('docs/guide.html').has(id),
-      `index.html: invalid harness guide link ${target}`);
-    assert.ok(!documented.has(id), `index.html: duplicate harness ${id}`);
-    documented.set(id, {
-      label: decodeHtml(card.match(/<h3 class="harness-name">([^<]+)<\/h3>/)?.[1] ?? ''),
-      tier: card.match(/<span class="harness-tag">Agent App · ([^<]+)<\/span>/)?.[1].trim().toLowerCase()
-    });
+test('homepage compatibility rows match bundled agent manifests', () => {
+  const harnesses = manifests.filter(manifest => manifest.kind === 'agent-harness').sort((a, b) => a.order - b.order);
+  const matrix = homepage.match(/<table[^>]*aria-labelledby="harnesses-heading"[^>]*>([\s\S]+?)<\/table>/)?.[1];
+  assert.ok(matrix, 'Missing compatibility matrix');
+  const rows = tableRows(matrix);
+  assert.ok(harnesses.length > 0);
+  assert.equal(rows.length, harnesses.length);
+  const surfaces = value => value.split(/ · |, /).filter(part => part !== '—');
+  for (const [i, manifest] of harnesses.entries()) {
+    const [label, terminal, desktop] = rows[i];
+    const tier = manifest.tier ?? 'stable';
+    assert.equal(label, `${manifest.displayName}${tier === 'experimental' ? ' Experimental' : ''}`);
+    assert.deepEqual([...surfaces(terminal), ...surfaces(desktop)], surfaces(manifest.surfaces));
+    assert.ok(matrix.includes(`./docs/guide.html#${manifest.id}"`));
   }
-  const errors = inventoryDrift('index.html harness IDs', new Set(documented.keys()), new Set(harnesses.keys()));
-  const orderedIds = [...harnesses.values()].sort((a, b) => a.order - b.order).map(({id}) => id);
-  assert.deepEqual([...documented.keys()], orderedIds, 'index.html: harness card order');
-  for (const [id, {label, tier}] of documented) {
-    const manifest = harnesses.get(id);
-    if (!manifest) continue;
-    if (label !== manifest.displayName) errors.push(`index.html ${id}: expected name ${manifest.displayName}, found ${label}`);
-    if (tier !== (manifest.tier ?? 'stable')) errors.push(`index.html ${id}: expected tier ${manifest.tier ?? 'stable'}, found ${tier}`);
-  }
-  assert.ok(!errors.length, errors.join('\n'));
 });
 
-test('README published Pages URLs resolve to existing pages and anchors', () => {
-  const links = [...readme.matchAll(/https:\/\/tefx\.github\.io\/cito\/[^\s<>"'`\])]*/g)]
-    .map(([link]) => decodeHtml(link));
-  assert.ok(links.length, 'README.md: no published Pages links');
-  const errors = [];
-  for (const link of new Set(links)) {
-    const target = new URL(link);
-    const ids = isPublished(target) && anchorIds.get(sitePath(target));
-    const fragment = decodeURIComponent(target.hash.slice(1));
-    if (!ids) errors.push(`README.md: missing page ${link}`);
-    else if (fragment && !ids.has(fragment)) errors.push(`README.md: missing anchor ${link}`);
+// This repo uses inline Markdown links, ATX headings, and occasional HTML asset links.
+const markdown = ['README.md', ...readdirSync(new URL('docs/', root)).filter(name => name.endsWith('.md')).map(name => `docs/${name}`)];
+const unfenced = text => text.replace(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm, '');
+function markdownAnchors(text) {
+  const ids = new Set();
+  for (const [, heading] of unfenced(text).matchAll(/^#{1,6}\s+(.+)$/gm)) {
+    const base = heading.trim().toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, '').replaceAll(' ', '-');
+    let id = base;
+    for (let i = 1; ids.has(id); i++) id = `${base}-${i}`;
+    ids.add(id);
   }
-  assert.ok(!errors.length, errors.join('\n'));
+  for (const [, id] of text.matchAll(/<a (?:id|name)="([^"]+)"/g)) ids.add(id);
+  return ids;
+}
+
+test('README and repo docs link to existing files and fragments', () => {
+  for (const page of markdown) {
+    const location = new URL(page, root);
+    const prose = unfenced(readFileSync(location, 'utf8'));
+    const links = [
+      ...[...prose.matchAll(/\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g)].map(([, href]) => href),
+      ...[...prose.matchAll(/<(?:a|img|source)\b([^>]*)>/gi)].map(([, attrs]) => {
+        const {href, src, srcset} = attributes(attrs);
+        return href ?? src ?? srcset;
+      }).filter(Boolean),
+    ];
+    for (const link of links) {
+      const target = new URL(decodeHtml(link), location);
+      const fragment = decodeURIComponent(target.hash.slice(1));
+      if (isPublished(target)) {
+        assertSiteFile(target, `${page}: ${link}`);
+        if (fragment) assert.ok(anchorIds.get(sitePath(target))?.has(fragment), `${page}: missing anchor ${link}`);
+      } else if (target.protocol === 'file:') {
+        assert.ok(existsSync(target), `${page}: broken link ${link}`);
+        if (fragment && target.pathname.endsWith('.md')) {
+          assert.ok(markdownAnchors(readFileSync(target, 'utf8')).has(fragment), `${page}: missing anchor ${link}`);
+        } else if (fragment && target.href.startsWith(site.href)) {
+          const path = decodeURIComponent(target.pathname.slice(site.pathname.length));
+          assert.ok(anchorIds.get(path)?.has(fragment), `${page}: missing anchor ${link}`);
+        }
+      }
+    }
+  }
 });

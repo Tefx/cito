@@ -191,12 +191,10 @@ impl Settings {
         }
         let port = match super::config::redirect_port(&config)? {
             Some(port) => port,
-            None => match std::env::var("CITO_OIDC_REDIRECT_PORT") {
-                Ok(raw) => raw.trim().parse::<u16>().ok().filter(|p| *p > 0).ok_or(
-                    "INVALID_INPUT: CITO_OIDC_REDIRECT_PORT must be an integer in 1..65535",
-                )?,
-                Err(_) => 0,
-            },
+            None => crate::plugins::parse_redirect_port(
+                std::env::var("CITO_OIDC_REDIRECT_PORT").ok().as_deref(),
+            )?
+            .unwrap_or(0),
         };
         let scopes = config
             .get("scopes")

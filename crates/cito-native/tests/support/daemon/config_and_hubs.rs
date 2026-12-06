@@ -81,7 +81,7 @@ print(json.dumps({'port':s.server_address[1]}),flush=True);s.serve_forever()
 }
 
 #[test]
-fn cli_inbox_ack_keeps_raw_ids_on_the_explicit_hub() {
+fn cli_inbox_ack_round_trips_peek_references_on_the_explicit_hub() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, hub_port) = host.hub();
@@ -134,20 +134,99 @@ fn cli_inbox_ack_keeps_raw_ids_on_the_explicit_hub() {
         );
         assert_eq!(unread().len(), 2);
     }
-    let (ok, out, err) = run(&["--ack", &raw, "--hub", &hub]);
+    let (ok, out, err) = run(&["--hub", &hub, "--peek"]);
     assert!(ok && err.is_empty(), "{out} {err}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap()["acknowledged_count"],
-        1
-    );
-    assert_eq!(unread(), [json!({"signal_id":suffix})]);
+    let page: Value = serde_json::from_str(&out).unwrap();
+    let signals = page["signals"].as_array().unwrap();
+    assert_eq!(signals.len(), 2);
+    assert_eq!(signals[0]["signal_id"], format!("{hub}:{raw}"));
+    assert_eq!(signals[1]["signal_id"], raw);
+    for (i, signal) in signals.iter().enumerate() {
+        let reference = signal["signal_id"].as_str().unwrap();
+        let expected = if i == 0 {
+            vec![json!({"signal_id":suffix})]
+        } else {
+            vec![]
+        };
+        for count in [1, 0] {
+            let (ok, out, err) = run(&["--hub", &hub, "--ack", reference]);
+            assert!(ok && err.is_empty(), "{out} {err}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&out).unwrap()["acknowledged_count"],
+                count
+            );
+            assert_eq!(unread(), expected);
+        }
+    }
 
-    let (ok, out, err) = run(&["--ack", &format!("{hub}:{suffix}")]);
-    assert!(ok && err.is_empty(), "{out} {err}");
+    let sent = f.tool(
+        "cito_send",
+        json!({"hub":hub,"to":node,"message":"Review the update"}),
+        json!({}),
+    );
+    wait(|| unread().len() == 1);
+    let (ok, out, err) = run(&["--hub", &hub, "--peek"]);
+    assert!(ok, "{out} {err}");
+    let page: Value = serde_json::from_str(&out).unwrap();
+    let id = page["signals"][0]["signal_id"].as_str().unwrap();
+    assert_eq!(id, sent["signal_id"]);
+    let (prefix, raw) = id.split_once(':').unwrap();
+    assert_eq!(prefix, hub);
+    let (ok, _, err) = run(&["--hub", &hub, "--ack", &format!("other:{raw}")]);
+    assert!(!ok && err.contains("Ack hub outside inbox"), "{err}");
+    let (ok, out, err) = run(&["--hub", &hub, "--ack", id]);
+    assert!(ok, "{out} {err}");
     assert_eq!(
         serde_json::from_str::<Value>(&out).unwrap()["acknowledged_count"],
         1
     );
+    assert!(unread().is_empty());
+
+    let batch_like = format!("batch_{}", "x".repeat(122));
+    let utf8 = "é".repeat(64);
+    for id in [&batch_like, &utf8] {
+        rpc(
+            hub_port,
+            "js_publish",
+            json!({
+                "subject":format!("cito.signal.{node}"),
+                "data":{"signal_id":id,"in_reply_to":batch_like,"to":node,"message":"Review",
+                    "target_generation":target["binding_generation"],
+                    "from":{"principal_id":"none#bob","user":"bob","harness":"human","host_name":"Desk"}}
+            }),
+        );
+    }
+    wait(|| unread().len() == 2);
+    let (ok, out, err) = run(&["--hub", &hub, "--peek"]);
+    assert!(ok && err.is_empty(), "{out} {err}");
+    let page: Value = serde_json::from_str(&out).unwrap();
+    let pinned = format!("signal/{hub}:{batch_like}");
+    assert_eq!(pinned.len(), 168);
+    assert_eq!(page["signals"][0]["signal_id"], pinned);
+    assert_eq!(page["signals"][1]["signal_id"], format!("{hub}:{utf8}"));
+    assert_eq!(page["signals"][1]["in_reply_to"], pinned);
+    for invalid in [
+        format!("{pinned}x"),
+        format!("signal/{hub}:{utf8}x"),
+        format!("batch/{hub}:{utf8}x"),
+    ] {
+        let (ok, out, err) = run(&["--hub", &hub, "--ack", &invalid]);
+        assert!(
+            !ok && out.is_empty() && err.starts_with("INVALID_INPUT:"),
+            "{out} {err}"
+        );
+        assert_eq!(unread().len(), 2);
+    }
+    for selector in [pinned, format!("signal/{hub}:{utf8}")] {
+        for count in [1, 0] {
+            let (ok, out, err) = run(&["--hub", &hub, "--ack", &selector]);
+            assert!(ok && err.is_empty(), "{out} {err}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&out).unwrap()["acknowledged_count"],
+                count
+            );
+        }
+    }
     assert!(unread().is_empty());
 }
 
@@ -1034,6 +1113,41 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
     assert!(result["error"].as_str().unwrap().contains("own shared Hub"));
     assert_eq!(fs::read(&f.config).unwrap(), committed);
     assert_eq!(f.snapshot()["settings"]["host_hub"]["port"], port);
+}
+
+#[test]
+fn setup_apply_refreshes_manifest_reload_commands_in_available_sessions() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.provider("delivered");
+    let plugin = f.state.join("plugins/fixture");
+    let file = plugin.join("plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let set_command = |manifest: &mut Value, command: &str| {
+        manifest["reloadCommand"] = json!(command);
+        fs::write(&file, manifest.to_string()).unwrap();
+    };
+    set_command(&mut manifest, "/refresh");
+    let options = plugin.join("options.json");
+    let mut discovery: Value = serde_json::from_slice(&fs::read(&options).unwrap()).unwrap();
+    discovery["sessions"] =
+        json!([{"harness":"fixture","session_id":"reload","cwd":"/repo","needs_reload":true}]);
+    fs::write(options, discovery.to_string()).unwrap();
+    f.daemon(&[]);
+    let check = |command| {
+        wait(|| {
+            let snapshot = f.snapshot();
+            ["harnesses", "available"].iter().all(|key| {
+                snapshot[key]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["reload_command"] == command))
+            })
+        })
+    };
+    check("/refresh");
+    set_command(&mut manifest, "/restart");
+    f.action_ok(json!({"op":"setup_apply","harness":"fixture"}));
+    check("/restart");
 }
 
 #[test]

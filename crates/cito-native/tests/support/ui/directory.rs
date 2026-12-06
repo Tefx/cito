@@ -613,18 +613,17 @@ fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    frame["harnesses"][0]["display_name"] = json!("Claude Code");
-    frame["available"] = json!([{"harness":"fixture","session_id":"reload","title":"Review","cwd":"/tmp","needs_reload":true}]);
+    frame["available"] = json!([{"harness":"fixture","session_id":"reload","title":"Review","cwd":"/tmp","needs_reload":true,"reload_hint":"Restart the session to connect"}]);
     frame["activity_has_any"] = json!(true);
     send_ui_fixture(&f, p, frame);
     control(&f, p, "toggle_available");
-    let hint = inspect(&f, p).menu("candidate_hint:fixture:reload");
-    assert_eq!(
-        hint["tooltip"],
-        "Run /reload in Claude Code to enable 1-click listen"
-    );
+    let snapshot = inspect(&f, p);
+    assert!(snapshot.menu("reload:fixture:reload").is_null());
+    assert!(snapshot.menu("listen:fixture:reload").is_null());
+    let hint = snapshot.menu("candidate_hint:fixture:reload");
+    assert_eq!(hint["tooltip"], "Restart the session to connect");
     assert_eq!(hint["text"], hint["tooltip"]);
-    assert_eq!(hint["width"], 244);
+    assert_eq!(hint["width"], 245);
     assert_eq!(hint["x"], 46);
     control(&f, p, "open_activity");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
@@ -2841,7 +2840,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     state["settings"]["host_hub"]["lan_url"] = Value::Null;
     state["settings"]["host_hub"]["tailscale_url"] = Value::Null;
     state["settings"]["host_hub"]["lan_invite_command"] = Value::Null;
-    state["available"] = json!([{"harness":"fixture","session_id":"reload","title":"Reload bridge","cwd":"/tmp","needs_reload":true}]);
+    state["available"] = json!([{"harness":"fixture","session_id":"reload","title":"Reload bridge","cwd":"/tmp","needs_reload":true,"reload_command":"/sync"}]);
     f.send(l.ui, state);
     l.control("toggle_available");
     l.control("open_settings");
@@ -2851,7 +2850,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
             "copy_hub_invite",
             "cito setup --hub work --url http://127.0.0.1:4291",
         ),
-        ("reload:fixture:reload", "/reload"),
+        ("reload:fixture:reload", "/sync"),
     ] {
         l.control(&control_id);
         let request = f

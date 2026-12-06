@@ -1,6 +1,6 @@
 use super::{
     http_boundary::{coded_error, ErrorCode},
-    identity::{iso, string},
+    identity::{format_signal_reference, iso, string},
     registration::remote_matches_listener,
     state::{
         check_listener, current_listener, isolate_foreign_work, mark_signal_acknowledged,
@@ -492,7 +492,7 @@ fn dispatch_listener(
     let id = string(row, "listener_id");
     let hub = &client.name;
     let channel = format!("{}:{}", string(row, "host_id"), string(row, "harness"));
-    let qualify = qualify_reply_ids(state_dir, hub);
+    let qualify = qualify_reply_ids(state_dir, hub)?;
     let batch = client.with_current(|| local.claim_wake_batch_for(hub, row, qualify))?;
     if batch.is_empty() {
         return Ok(());
@@ -561,7 +561,7 @@ fn dispatch_listener(
             // Only the plugin-facing references are scoped. Hub claim/ack keys stay raw.
             for field in ["signal_id", "in_reply_to"] {
                 if let Some(id) = row[field].as_str() {
-                    row[field] = json!(super::state::scoped_reply_id(hub, id, qualify));
+                    row[field] = json!(format_signal_reference(hub, id, qualify));
                 }
             }
             if let Some(row) = row.as_object_mut() {
@@ -799,23 +799,14 @@ pub fn detach_channel_expected(
     Err("STALE_GENERATION: Channel detach CAS retries exhausted".into())
 }
 
-fn qualify_reply_ids(state_dir: &std::path::Path, hub: &str) -> bool {
-    let path = std::env::var("CITO_CONFIG_PATH")
-        .ok()
-        .and_then(|raw| {
-            crate::plugins::expand_home_dir(
-                &raw,
-                "CITO_CONFIG_PATH",
-                std::env::var("HOME").ok().as_deref(),
-            )
-            .ok()
-        })
+fn qualify_reply_ids(state_dir: &std::path::Path, hub: &str) -> Result<bool, String> {
+    let path = crate::plugins::env_path("CITO_CONFIG_PATH")?
         .unwrap_or_else(|| state_dir.join("config.json"));
-    qualify_on_hub(
+    Ok(qualify_on_hub(
         hub,
         std::fs::read_to_string(path).ok().as_deref(),
         std::env::var("CITO_HUB").ok().as_deref(),
-    )
+    ))
 }
 
 fn qualify_on_hub(hub: &str, config: Option<&str>, selected: Option<&str>) -> bool {

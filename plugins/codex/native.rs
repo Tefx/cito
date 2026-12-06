@@ -18,9 +18,26 @@ fn interactive_process(p: u32, command: &str) -> bool {
     is_desktop_process(command) || (process_has_tty(p) && interactive_command(command))
 }
 fn is_desktop_process(command: &str) -> bool {
-    process_entrypoint(command)
-        .is_some_and(|(entry, script)| script.is_none() && desktop_command(entry))
+    process_match(command).is_some_and(|(id, matcher)| {
+        id == "codex"
+            && matches!(
+                matcher.entry,
+                cito_native::plugins::EntryPredicate::PathSuffix(_)
+            )
+    })
 }
+#[cfg(test)]
+#[test]
+fn desktop_requires_the_app_executable_not_a_script_or_cli() {
+    for app in ["ChatGPT", "Codex"] {
+        let bin = format!("/Applications/{app}.app/Contents/MacOS/{app}");
+        assert!(is_desktop_process(&bin));
+        assert!(!is_desktop_process(&format!("node\0{bin}")));
+    }
+    assert!(matches_process("codex"));
+    assert!(!is_desktop_process("codex"));
+}
+
 fn desktop_app_running() -> bool {
     user_processes().is_ok_and(|pids| {
         pids.into_iter()
@@ -1104,6 +1121,7 @@ fn submit_queue(
 }
 
 pub fn handle(req: &Value) -> Result<Value> {
+    admit_plugin_request(req)?;
     let op = str_at(req, "op").unwrap_or("");
     if matches!(op, "setup_inspect" | "setup_apply" | "setup_remove") {
         return setup(req);

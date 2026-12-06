@@ -1263,6 +1263,9 @@ fn long_lived_stdio_recovers_after_daemon_restart_and_configured_port_change() {
     config["daemonPort"] = json!(f.port);
     fs::write(&f.config, config.to_string()).unwrap();
     f.daemon(&[]);
+    // Registry discovery removes this legacy directory; config-only refresh must leave it alone.
+    let retired = f.state.join("runtime/plugins/human");
+    fs::create_dir_all(&retired).unwrap();
     f.send(
         stdio,
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
@@ -1275,6 +1278,10 @@ fn long_lived_stdio_recovers_after_daemon_restart_and_configured_port_change() {
             .as_array()
             .is_some_and(|tools| !tools.is_empty()),
         "{response}"
+    );
+    assert!(
+        retired.is_dir(),
+        "Frame forwarding rediscovered transport plugins"
     );
     f.eof(stdio);
     wait(|| f.exited(stdio));
@@ -1542,14 +1549,463 @@ fn inbox_ordered_pages_explicit_ack_union_and_no_background_wake() {
     assert_eq!(page["signals"][0]["signal_id"], "local:nested:id");
     assert_eq!(page["signals"][0]["in_reply_to"], "local:nested:parent");
     assert_eq!(
-        f.tool("cito_inbox", json!({"ack_ids":["local:nested:id"]}), meta)["acknowledged_count"],
+        f.tool(
+            "cito_inbox",
+            json!({"ack_ids":["local:nested:id"]}),
+            meta.clone()
+        )["acknowledged_count"],
         1
     );
+    let suffix = format!("sig_{}", "a".repeat(32));
+    for prefix in ["work", "local"] {
+        let raw = format!("{prefix}:{suffix}");
+        for (seq, id) in [(1, &raw), (2, &suffix)] {
+            db.execute(
+                "UPDATE local_signals SET signal_id=?,acknowledged_at_ms=NULL WHERE seq=?",
+                &[json!(id), json!(seq)],
+            )
+            .unwrap();
+        }
+        if prefix == "local" {
+            for count in [1, 0] {
+                let result = f.tool(
+                    "cito_inbox",
+                    json!({"hub":"local","ack_ids":[raw]}),
+                    meta.clone(),
+                );
+                assert_eq!(result["acknowledged_count"], count);
+            }
+        } else {
+            let result = f.tool_result(
+                "cito_inbox",
+                json!({"hub":"local","ack_ids":[raw]}),
+                meta.clone(),
+            );
+            assert_eq!(result["isError"], true, "{result}");
+            assert!(result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Ack hub outside inbox"));
+        }
+        let unread = db
+            .query(
+                "SELECT signal_id FROM local_signals WHERE acknowledged_at_ms IS NULL ORDER BY seq",
+                &[],
+            )
+            .unwrap();
+        let expected = if prefix == "local" {
+            vec![json!({"signal_id":raw})]
+        } else {
+            vec![json!({"signal_id":raw}), json!({"signal_id":suffix})]
+        };
+        assert_eq!(unread, expected);
+    }
     let calls = fs::read_to_string(f.state.join("plugins/fixture/calls.jsonl")).unwrap();
     assert!(!calls
         .lines()
         .any(|l| serde_json::from_str::<Value>(l).unwrap()["op"] == "wake"));
 }
+#[test]
+fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}")}}}),
+    );
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let target = enroll(&f, meta.clone());
+    let calls = f.state.join("plugins/fixture/calls.jsonl");
+    let inbox = |args| f.tool("cito_inbox", args, meta.clone());
+    let peek = || {
+        inbox(json!({"ack_all":false}))["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|signal| signal["signal_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let ack = |selector: &str, count, remaining: &[&str]| {
+        let ack = inbox(json!({"ack_ids":[selector]}));
+        assert_eq!(ack["acknowledged_count"], count, "{selector}: {ack}");
+        assert_eq!(peek(), remaining, "{selector}");
+    };
+    let ack_twice = |selector: &str, remaining: &[&str]| {
+        ack(selector, 1, remaining);
+        ack(selector, 0, remaining);
+    };
+    let reject_legacy = |batch: &str, remaining: &[&str]| {
+        for selector in [batch.to_owned(), format!("work:{batch}")] {
+            let result = f.tool_result(
+                "cito_inbox",
+                json!({"ack_ids":[selector],"ack_all":true}),
+                meta.clone(),
+            );
+            assert_eq!(result["isError"], true, "{result}");
+            let error: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(error["error"]["code"], "INVALID_INPUT");
+            assert_eq!(
+                error["error"]["message"],
+                "Ambiguous batch_ ack ID; use signal/<hub>:<id> or batch/<hub>:<id>"
+            );
+            assert_eq!(peek(), remaining);
+        }
+    };
+    let wake_for = |raw: &str, reference: &str| {
+        let db = f.db("state.sqlite");
+        wait(|| {
+            !db.query("SELECT 1 FROM local_signals WHERE signal_id=? AND state='DISPATCHED' AND acknowledged_at_ms IS NULL", &[json!(raw)]).unwrap().is_empty()
+        });
+        let wake = fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|call| call["op"] == "wake" && call["signals"][0]["signal_id"] == reference)
+            .unwrap();
+        assert_eq!(wake["signals"].as_array().unwrap().len(), 1);
+        wake
+    };
+    let node = target["canonical_listener_id"].as_str().unwrap();
+    let publish = |id: &str, message: &str| {
+        rpc(
+        port, "js_publish", json!({
+            "subject":format!("cito.signal.{node}"),
+            "data":{"signal_id":id,"to":node,"target_generation":target["binding_generation"],
+                "message":message,"in_reply_to":id,
+                "from":{"principal_id":"none#bob","user":"bob","harness":"human","host_name":"Desk"}}
+        }),
+    )["seq"].as_u64().unwrap()
+    };
+
+    let mut last_seq = 0;
+    for (message, batch_settled, signal_first) in [
+        ("Settle the batch", true, false),
+        ("Coexist then ack signal first", false, true),
+        ("Coexist then ack batch first", false, false),
+    ] {
+        let sent = send_human(&f, json!({"to":target["listener_id"],"message":message}));
+        let member = sent["signal_id"].as_str().unwrap();
+        let wake = wake_for(member.strip_prefix("work:").unwrap(), member);
+        let batch = wake["batch_id"].as_str().unwrap();
+        assert!(batch.starts_with("batch_"));
+        let signal_ref = format!("signal/work:{batch}");
+        let batch_ref = format!("batch/work:{batch}");
+        assert_eq!(peek(), [member]);
+        if batch_settled {
+            ack_twice(&format!("work:{batch}"), &[]);
+        }
+        last_seq = publish(batch, "Signal sharing a batch ID");
+        assert_ne!(sent["seq"], last_seq);
+        let wake = wake_for(batch, &signal_ref);
+        assert_eq!(wake["signals"][0]["in_reply_to"], signal_ref);
+        assert!(
+            wake["text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("[signal_id: {signal_ref}]")),
+            "{wake}"
+        );
+        let remaining: &[&str] = if batch_settled {
+            &[&signal_ref]
+        } else {
+            &[member, &signal_ref]
+        };
+        assert_eq!(peek(), remaining);
+        reject_legacy(batch, remaining);
+        if batch_settled {
+            ack(&batch_ref, 0, &[&signal_ref]);
+            ack_twice(&signal_ref, &[]);
+        } else if signal_first {
+            ack_twice(&signal_ref, &[member]);
+            ack_twice(&batch_ref, &[]);
+        } else {
+            ack_twice(&batch_ref, &[&signal_ref]);
+            ack_twice(&signal_ref, &[]);
+        }
+    }
+
+    // Predict the next single-member batch so its colliding raw signal can be
+    // acknowledged before that batch exists. Verify the prediction against the
+    // actual NDJSON wake, not a fabricated local batch row.
+    use cito_native::core::{identity::hash, state::format_wake_card};
+    let (member, message) = ("future-member", "Batch arriving after the signal was read");
+    let seq = last_seq + 2;
+    let card = format_wake_card(
+        &target,
+        &[json!({"signal_id":member,"from_user":"bob","from_host_name":"Desk","message":message})],
+        "work",
+        true,
+    );
+    let hash = hash(&json!([[member], card]).to_string());
+    let generation = target["binding_generation"].as_u64().unwrap();
+    let batch = format!("batch_work_{node}_{seq}_{seq}_{generation}_{}", &hash[..16]);
+    let signal_ref = format!("signal/work:{batch}");
+    assert_eq!(publish(&batch, "Settle the signal"), seq - 1);
+    wake_for(&batch, &signal_ref);
+    assert_eq!(peek(), [signal_ref.as_str()]);
+    ack_twice(&signal_ref, &[]);
+    assert_eq!(publish(member, message), seq);
+    let member_ref = format!("work:{member}");
+    assert_eq!(wake_for(member, &member_ref)["batch_id"], batch);
+    ack(&signal_ref, 0, &[&member_ref]);
+    reject_legacy(&batch, &[&member_ref]);
+    ack_twice(&format!("batch/work:{batch}"), &[]);
+}
+
+#[test]
+fn inbox_unscoped_ack_rejects_matching_signals_across_hubs_before_mutating() {
+    let _lock = serial();
+    let a = Fixture::new(json!({}));
+    let b = Fixture::new(json!({}));
+    let (_, pa) = a.hub();
+    let (_, pb) = b.hub();
+    let f = Fixture::new(json!({"default_hub":"personal","hubs":{
+        "personal":{"url":format!("http://127.0.0.1:{pa}")},
+        "work":{"url":format!("http://127.0.0.1:{pb}")}
+    }}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let mut targets = Vec::new();
+    for (hub, port) in [("personal", pa), ("work", pb)] {
+        let target = f.tool(
+            "cito_listen",
+            json!({"hub":hub,"scope":"workspace","about":"Native receiver"}),
+            meta.clone(),
+        );
+        let node = target["canonical_listener_id"].as_str().unwrap();
+        for id in ["shared", "batch_shared"] {
+            rpc(
+                port,
+                "js_publish",
+                json!({
+                    "subject":format!("cito.signal.{node}"),
+                    "data":{"signal_id":id,"to":node,"target_generation":target["binding_generation"],
+                        "message":"Same raw ID on two Hubs",
+                        "from":{"principal_id":"none#bob","user":"bob","harness":"human","host_name":"Desk"}}
+                }),
+            );
+        }
+        targets.push(target);
+    }
+    wait(|| {
+        f.rows("SELECT signal_id FROM local_signals WHERE acknowledged_at_ms IS NULL")
+            .len()
+            == 4
+    });
+    for id in ["shared", "batch_shared"] {
+        let rejected = f.tool_result(
+            "cito_inbox",
+            json!({"ack_ids":[id],"ack_all":true,"limit":1}),
+            meta.clone(),
+        );
+        assert_eq!(rejected["isError"], true, "{rejected}");
+        assert!(
+            rejected
+                .to_string()
+                .contains("Ambiguous ack ID; use hub prefix"),
+            "{rejected}"
+        );
+        let peek = f.tool("cito_inbox", json!({"ack_all":false}), meta.clone());
+        assert_eq!(peek["signals"].as_array().unwrap().len(), 4, "{peek}");
+    }
+    for hub in ["personal", "work"] {
+        let ack = f.tool(
+            "cito_inbox",
+            json!({"ack_ids":[format!("{hub}:shared"), format!("{hub}:batch_shared")]}),
+            meta.clone(),
+        );
+        assert_eq!(ack["acknowledged_count"], 2, "{ack}");
+    }
+
+    let sent = send_human(
+        &f,
+        json!({"hub":"personal","to":targets[0]["canonical_listener_id"],"message":"Retained batch"}),
+    );
+    let batch_rows = || {
+        f.db("state.sqlite").query(
+        "SELECT batch_id FROM local_signals WHERE hub='personal' AND seq=? AND state='DISPATCHED'",
+        &[sent["seq"].clone()],
+    ).unwrap()
+    };
+    wait(|| !batch_rows().is_empty());
+    let rows = batch_rows();
+    let batch = rows[0]["batch_id"].as_str().unwrap();
+    let ack = f.tool(
+        "cito_inbox",
+        json!({"ack_ids":[format!("batch/personal:{batch}")]}),
+        meta.clone(),
+    );
+    assert_eq!(ack["acknowledged_count"], 1);
+    let node = targets[1]["canonical_listener_id"].as_str().unwrap();
+    rpc(
+        pb,
+        "js_publish",
+        json!({
+            "subject":format!("cito.signal.{node}"),
+            "data":{"signal_id":batch,"to":node,"target_generation":targets[1]["binding_generation"],
+                "message":"Matches the batch on the other Hub",
+                "from":{"principal_id":"none#bob","user":"bob","harness":"human","host_name":"Desk"}}
+        }),
+    );
+    wait(|| {
+        f.rows("SELECT signal_id FROM local_signals WHERE acknowledged_at_ms IS NULL")
+            .len()
+            == 1
+    });
+    let rejected = f.tool_result(
+        "cito_inbox",
+        json!({"ack_ids":[batch],"ack_all":true}),
+        meta.clone(),
+    );
+    assert_eq!(rejected["isError"], true, "{rejected}");
+    assert!(
+        rejected
+            .to_string()
+            .contains("Ambiguous ack ID; use hub prefix"),
+        "{rejected}"
+    );
+    let ack = f.tool(
+        "cito_inbox",
+        json!({"ack_ids":[format!("signal/work:{batch}")]}),
+        meta,
+    );
+    assert_eq!(ack["acknowledged_count"], 1);
+}
+
+#[test]
+fn inbox_peek_references_ack_only_their_own_published_signal() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}")}}}),
+    );
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let target = enroll(&f, meta.clone());
+    let sent = send_human(&f, json!({"to":target["listener_id"],"message":"Original"}));
+    let reference = sent["signal_id"].as_str().unwrap();
+    let raw = reference.strip_prefix("work:").unwrap();
+    assert!(raw.starts_with("sig_"));
+    let published = rpc(
+        port,
+        "stream_get_message",
+        json!({"stream":"CITO_SIGNALS","seq":sent["seq"]}),
+    );
+    let mut data: Value =
+        serde_json::from_slice(&B64.decode(published["data_b64"].as_str().unwrap()).unwrap())
+            .unwrap();
+    let nested = [reference, "signal/work:batch_x", "batch/work:batch_x"];
+    for id in nested {
+        data["signal_id"] = json!(id);
+        data["message"] = json!("Prefixed raw ID");
+        let colliding = rpc(
+            port,
+            "js_publish",
+            json!({"subject":published["subject"],"data":data}),
+        );
+        assert_ne!(sent["seq"], colliding["seq"]);
+    }
+
+    let cli = |flags: &[&str]| {
+        let mut args = vec![
+            "inbox",
+            "--hub",
+            "work",
+            "--harness",
+            "fixture",
+            "--session",
+            "session-1",
+            "--json",
+        ];
+        args.extend_from_slice(flags);
+        f.command(NATIVE, &args, "")
+    };
+    wait(|| {
+        f.rows("SELECT signal_id FROM local_signals WHERE hub='work'")
+            .len()
+            == 1 + nested.len()
+    });
+    let peek = || {
+        let (ok, out, err) = cli(&["--peek"]);
+        assert!(ok, "{out} {err}");
+        serde_json::from_str::<Value>(&out).unwrap()["signals"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let rows = peek();
+    assert_eq!(rows.len(), 1 + nested.len(), "{rows:?}");
+    assert_eq!(rows[0]["signal_id"], reference);
+    for (row, opaque_id) in rows[1..].iter().zip(nested) {
+        assert_eq!(row["signal_id"], format!("work:{opaque_id}"));
+    }
+    for foreign in [
+        format!("other:{raw}"),
+        "signal/other:batch_x".into(),
+        "batch/other:batch_x".into(),
+    ] {
+        let (ok, _, err) = cli(&["--ack", &foreign]);
+        assert!(!ok && err.contains("Ack hub outside inbox"), "{err}");
+        assert_eq!(peek(), rows);
+    }
+    // Acknowledge the nested ID while the unprefixed raw ID is still unread.
+    for (i, row) in rows.iter().enumerate().rev() {
+        let id = row["signal_id"].as_str().unwrap();
+        for count in [1, 0] {
+            let (ok, out, err) = cli(&["--ack", id]);
+            assert!(ok, "{out} {err}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&out).unwrap()["acknowledged_count"],
+                count
+            );
+            assert_eq!(peek(), rows[..i]);
+        }
+    }
+    let hub = host.db("hub/hub.sqlite");
+    wait(|| {
+        hub.query(
+            "SELECT signal_id FROM hub_signals WHERE acked_at_ms IS NOT NULL ORDER BY seq",
+            &[],
+        )
+        .unwrap()
+            == std::iter::once(raw)
+                .chain(nested)
+                .map(|id| json!({"signal_id":id}))
+                .collect::<Vec<_>>()
+    });
+    let rejected = f.tool_result(
+        "cito_send",
+        json!({"to":target["listener_id"],"message":"Reply","in_reply_to":"signal/other:batch_x"}),
+        meta.clone(),
+    );
+    assert_eq!(rejected["isError"], true, "{rejected}");
+    assert!(
+        rejected
+            .to_string()
+            .contains("Reply belongs to another Hub"),
+        "{rejected}"
+    );
+    for (row, opaque_id) in rows[2..].iter().zip(&nested[1..]) {
+        let reply = f.tool(
+            "cito_send",
+            json!({"to":target["listener_id"],"message":"Reply","in_reply_to":row["signal_id"]}),
+            json!({}),
+        );
+        let published = rpc(
+            port,
+            "stream_get_message",
+            json!({"stream":"CITO_SIGNALS","seq":reply["seq"]}),
+        );
+        let body: Value =
+            serde_json::from_slice(&B64.decode(published["data_b64"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(body["in_reply_to"], *opaque_id);
+    }
+}
+
 #[test]
 fn pending_publish_constraint_failure_recovers_exact_id_and_dedup_sequence() {
     let _lock = serial();
@@ -2111,6 +2567,67 @@ fn snapshot_unread_count_precedes_activity_limit_and_utf8_frame_bounding() {
     );
 }
 #[test]
+fn mcp_listed_integer_limits_match_find_and_inbox_execution() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let target = enroll(&f, meta.clone());
+    for message in ["First", "Second"] {
+        send_human(&f, json!({"to":target["listener_id"],"message":message}));
+    }
+    wait(|| f.rows("SELECT signal_id FROM local_signals").len() == 2);
+    let list = f.mcp("tools/list", json!({}));
+    for (tool, rows, max, args) in [
+        ("cito_find", "listeners", 50, json!({})),
+        ("cito_inbox", "signals", 1000, json!({"ack_all":false})),
+    ] {
+        let spec = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == tool)
+            .unwrap();
+        let limit = &spec["inputSchema"]["properties"]["limit"];
+        assert_eq!(limit["type"], "integer");
+        assert_eq!(limit["minimum"], 1);
+        assert_eq!(limit["maximum"], max);
+        let baseline = f.tool(tool, args.clone(), meta.clone());
+        let baseline = baseline[rows].as_array().unwrap();
+        assert!(baseline.len() >= 2, "{tool}: {baseline:?}");
+        for (value, count) in [
+            (json!(1), Some(1)),
+            (json!(1.0), Some(1)),
+            (serde_json::from_str("1e1").unwrap(), Some(10)),
+            (json!(1.5), None),
+            (json!(max + 1), None),
+            (json!(1e20), None),
+            (json!(0), None),
+            (json!(-1), None),
+            (json!("1"), None),
+        ] {
+            let mut args = args.clone();
+            args["limit"] = value.clone();
+            let result = f.tool_result(tool, args, meta.clone());
+            let payload: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            if let Some(n) = count {
+                assert_eq!(result["isError"], false, "{tool}: {value}: {payload}");
+                assert_eq!(
+                    payload[rows].as_array().unwrap().len(),
+                    baseline.len().min(n)
+                );
+            } else {
+                assert_eq!(
+                    payload["error"]["code"], "INVALID_INPUT",
+                    "{tool}: {value}: {payload}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -2141,10 +2658,51 @@ fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
         .iter()
         .find(|tool| tool["name"] == "cito_listen")
         .unwrap();
-    assert_eq!(
-        listen["inputSchema"]["properties"]["title"],
-        json!({"type":"string","minLength":1,"maxLength":128})
-    );
+    let title = &listen["inputSchema"]["properties"]["title"];
+    assert_eq!(title["type"], "string");
+    assert_eq!(title["minLength"], 1);
+    assert_eq!(title["maxLength"], 128);
+    let send = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "cito_send")
+        .unwrap();
+    let props = &send["inputSchema"]["properties"];
+    let probes = [
+        ("hub", "local", true),
+        ("hub", "Local", false),
+        ("hub", "bad.hub", false),
+        ("to", "local:@Renée", true),
+        ("to", "a--b-0123456789abcdef", true),
+        ("to", "Local:@self", false),
+        ("to", "a/b#1", true),
+        ("to", "self/b#1", false),
+        ("to", "@a b", false),
+        ("to", "@a/b", false),
+        ("message", " \n", false),
+        ("message", "\u{81}", false),
+        ("idempotency_key", "\u{85}", false),
+        ("idempotency_key", "\u{feff}", true),
+    ];
+    let (ok, out, err) = f.command("node", &["-e", r#"const [props, probes] = JSON.parse(require('fs').readFileSync(0)); for (const [key, value, valid] of probes) { if (new RegExp(props[key].pattern, 'u').test(value) !== valid) throw Error(key + ': ' + value); }"#], &json!([props, probes]).to_string());
+    assert!(ok, "{out} {err}");
+    for (key, value, valid) in probes {
+        let mut args = json!({"to":"@unknown","message":"Schema probe"});
+        args[key] = json!(value);
+        let result = f.tool_result("cito_send", args, json!({}));
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            body["error"]["code"],
+            if valid {
+                "LISTENER_NOT_FOUND"
+            } else {
+                "INVALID_INPUT"
+            },
+            "{key}: {value}: {body}"
+        );
+    }
     let find = list["tools"]
         .as_array()
         .unwrap()
@@ -2802,6 +3360,10 @@ fn activity_reply_requires_a_bound_human_sender() {
         assert_eq!(row["can_reply"], bound, "{row}");
         if bound {
             assert_eq!(row["from_scoped_id"], sender_scoped, "{row}");
+        }
+        if id == "foreign-prefix" {
+            assert_eq!(row["from_scoped_id"], format!("other:{sender_public}"));
+            assert_eq!(row["from_display_address"], row["from_scoped_id"]);
         }
         if !matches!(id, "foreign-prefix" | "double-prefix") {
             assert_eq!(row["from_display_address"], "@bob", "{row}");
@@ -3485,10 +4047,11 @@ fn unscoped_find_settles_reloaded_and_unauthenticated_hubs_independently() {
     let (_, upstream) = host.hub();
     let proxy = port();
     let work_url = format!("http://127.0.0.1:{proxy}");
-    let oidc_url = format!("http://127.0.0.1:{}", port());
+    // A saved token profile without credentials stays unauthorized across reload;
+    // unlike OIDC it cannot replace its own slot through background recovery.
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
         "local":{"url":"local://"}, "work":{"url":work_url},
-        "personal":{"url":oidc_url,"authMode":"oidc","issuer":oidc_url,"clientId":"fixture-client"}
+        "personal":{"url":"http://127.0.0.1:1","authMode":"token"}
     }}));
     let relay = f.spawn("node", &["-e", r#"
 const http=require('node:http');
@@ -3562,10 +4125,11 @@ http.createServer(async(req,res)=>{
             .as_str()
             .unwrap()
             .starts_with("STALE_GENERATION")));
-    assert!(warnings
-        .iter()
-        .any(|w| w["hub"] == "personal"
-            && w["message"].as_str().unwrap().starts_with("UNAUTHORIZED")));
+    assert!(
+        warnings.iter().any(|w| w["hub"] == "personal"
+            && w["message"].as_str().unwrap().starts_with("UNAUTHORIZED")),
+        "{warnings:?}"
+    );
 }
 
 #[test]
@@ -4677,6 +5241,30 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
     let args = json!({"to":"@self","message":"Committed locally","idempotency_key":"once"});
     let receipt = send(args.clone());
     assert!(receipt["signal_id"].as_str().unwrap().starts_with("local:"));
+    let reservations = || f.rows("SELECT signal_id FROM local_sent_idempotency ORDER BY signal_id");
+    let before = reservations();
+    for (field, value, reason) in [
+        (
+            "in_reply_to",
+            receipt["signal_id"].clone(),
+            "Reply belongs to another Hub",
+        ),
+        ("in_reply_to", json!("é".repeat(65)), "INVALID_INPUT"),
+        ("idempotency_key", json!("é".repeat(65)), "INVALID_INPUT"),
+    ] {
+        let mut invalid = json!({"to":"@self","message":"Invalid reply"});
+        invalid[field] = value;
+        let result = f.tool_result("cito_send", invalid, meta.clone());
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{result}"
+        );
+        assert_eq!(reservations(), before);
+    }
 
     // Lose local bookkeeping after a second real publication, leaving it pending.
     let db = f.db("state.sqlite");

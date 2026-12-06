@@ -2063,7 +2063,7 @@ fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
 }
 
 #[test]
-fn claude_channel_requires_initialized_and_framing_failure_leaves_mcp_alive() {
+fn sidecar_notifications_require_initialized_and_framing_failure_leaves_mcp_alive() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     let driver = f.dir.join("sidecar");
@@ -2077,13 +2077,14 @@ def emit(frame):
     print(json.dumps(frame), flush=True)
 def notice(method, label):
     emit({'jsonrpc': '2.0', 'method': method, 'params': {'label': label}})
-emit({'op': 'ready', 'capabilities_patch': {'experimental': {'claude/channel': {}}}})
-notice('notifications/claude/channel', 'before')
-notice('notifications/message', 'barrier')
+emit({'op': 'ready', 'capabilities_patch': {'experimental': {'sample/events': {}}}})
+notice('notifications/sample/event', 'before')
+notice('notifications/message', 'before')
+emit({'jsonrpc': '2.0', 'id': 'barrier', 'method': 'ping'})
 end = time.monotonic() + 10
 while not (root / 'send-after').exists() and time.monotonic() < end:
     time.sleep(0.01)
-notice('notifications/claude/channel', 'after')
+notice('notifications/sample/event', 'after')
 sys.stdout.buffer.write(b'\xff\n')
 sys.stdout.buffer.flush()
 if sys.stdin.read() == '':
@@ -2099,19 +2100,14 @@ if sys.stdin.read() == '':
         )
     };
     request(1, "initialize");
-    wait(|| {
-        f.frames(mcp)
-            .iter()
-            .any(|v| v["params"]["label"] == "barrier")
-    });
+    wait(|| f.frames(mcp).iter().any(|v| v["id"] == "barrier"));
     assert!(f
         .frames(mcp)
         .iter()
         .all(|v| v["params"]["label"] != "before"));
     wait(|| {
         f.frames(mcp).iter().any(|v| {
-            v["id"] == 1
-                && v["result"]["capabilities"]["experimental"]["claude/channel"].is_object()
+            v["id"] == 1 && v["result"]["capabilities"]["experimental"]["sample/events"].is_object()
         })
     });
     f.send(

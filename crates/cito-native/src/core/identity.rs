@@ -274,6 +274,119 @@ pub(super) fn same_node_id(a: &str, b: &str) -> bool {
         && (a == b || canonical_node_id(a).is_ok_and(|id| canonical_node_id(b).as_ref() == Ok(&id)))
 }
 
+pub(super) fn format_signal_reference(hub: &str, id: &str, qualify: bool) -> String {
+    if id.is_empty() {
+        String::new()
+    } else if id.starts_with("batch_") {
+        format!("signal/{hub}:{id}")
+    } else if qualify || id.contains(':') {
+        format!("{hub}:{id}")
+    } else {
+        id.into()
+    }
+}
+
+pub(super) fn valid_raw_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+}
+
+fn split_hub(reference: &str) -> Option<(&str, &str)> {
+    reference
+        .split_once(':')
+        .filter(|(hub, _)| crate::plugins::validate_hub_name(hub))
+}
+
+/// Distinguishes an invalid marked ID from a reference that is not marked.
+pub(super) fn parse_marked_signal_reference(
+    reference: &str,
+) -> Option<Result<(&str, &str), &'static str>> {
+    let (hub, raw) = split_hub(reference.strip_prefix("signal/")?)?;
+    Some(if valid_raw_id(raw) {
+        Ok((hub, raw))
+    } else {
+        Err("INVALID_INPUT: in_reply_to must contain 1..128 UTF-8 bytes after removing the Hub prefix")
+    })
+}
+
+/// Only reserved, class-specific address syntax makes a colon a routing delimiter.
+/// Callers keep the entire original string for opaque or legacy keys on `None`.
+#[derive(Clone, Copy, Debug)]
+pub enum ReferenceClass {
+    Signal,
+    Listener,
+}
+
+impl ReferenceClass {
+    pub fn split_qualified(self, reference: &str) -> Option<(&str, &str)> {
+        if let (Self::Signal, Some(parsed)) = (self, parse_marked_signal_reference(reference)) {
+            return parsed.ok();
+        }
+        let (hub, raw) = split_hub(reference)?;
+        let valid = match self {
+            Self::Signal => raw.strip_prefix("sig_").is_some_and(|id| {
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            }),
+            Self::Listener => {
+                canonical_node_id(raw).is_ok()
+                    || readable_alias(raw).is_some()
+                    || human_handle(raw).is_some()
+            }
+        };
+        valid.then_some((hub, raw))
+    }
+}
+
+// Older inbox projections wrap opaque signal keys in a known Hub's name.
+// Outside that context a colon in an opaque key is data, not a routing instruction.
+pub(super) fn signal_reference(
+    reference: &str,
+    legacy_hub: impl FnOnce(&str) -> bool,
+) -> Option<(Option<&str>, &str)> {
+    if let Some(parsed) = parse_marked_signal_reference(reference) {
+        return parsed.ok().map(|(hub, id)| (Some(hub), id));
+    }
+    let (hub, id) = ReferenceClass::Signal
+        .split_qualified(reference)
+        .or_else(|| split_hub(reference).filter(|(hub, _)| legacy_hub(hub)))
+        .map_or((None, reference), |(hub, id)| (Some(hub), id));
+    valid_raw_id(id).then_some((hub, id))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum InboxAckSelector<'a> {
+    Signal { hub: Option<&'a str>, id: &'a str },
+    Batch { hub: &'a str, id: &'a str },
+    LegacyBatchOrSignal { hub: Option<&'a str>, id: &'a str },
+}
+
+impl<'a> InboxAckSelector<'a> {
+    pub(super) fn parse(reference: &'a str, legacy_hub: impl FnOnce(&str) -> bool) -> Option<Self> {
+        if let Some((hub, id)) = reference.strip_prefix("batch/").and_then(split_hub) {
+            return valid_raw_id(id).then_some(Self::Batch { hub, id });
+        }
+        let (hub, id) = signal_reference(reference, legacy_hub)?;
+        if id.starts_with("batch_") && !reference.starts_with("signal/") {
+            Some(Self::LegacyBatchOrSignal { hub, id })
+        } else {
+            Some(Self::Signal { hub, id })
+        }
+    }
+}
+
+/// Directory handles can contain display characters outside the local config username grammar.
+pub fn human_handle(address: &str) -> Option<&str> {
+    let handle = address.strip_prefix('@')?;
+    (!handle.is_empty()
+        && handle.chars().count() <= 64
+        && !handle
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '@' | '/')))
+    .then_some(handle)
+}
+
 pub fn canonical_node_id(raw: &str) -> Result<String, String> {
     let suffix = if let Some(suffix) = raw.strip_prefix("c_") {
         suffix
@@ -326,7 +439,7 @@ pub fn sanitize_message(raw: &str) -> Result<String, String> {
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t') || c.is_whitespace())
         .collect();
-    if clean.trim().is_empty() || clean.chars().count() > 65_536 {
+    if clean.trim().is_empty() || raw.chars().count() > 65_536 {
         Err("INVALID_INPUT: message must contain 1..65,536 characters".into())
     } else {
         Ok(clean.trim().to_string())
@@ -507,6 +620,101 @@ mod tests {
         );
     }
     #[test]
+    fn qualified_references_only_split_reserved_rhs_in_their_own_class() {
+        let signal = format!("sig_{}", crate::plugins::random_hex(16));
+        let node = listener_id("none#alice", "agent", "session");
+        for (class, raw) in [
+            (ReferenceClass::Signal, signal.as_str()),
+            (ReferenceClass::Listener, node.as_str()),
+            (ReferenceClass::Listener, "alice/agent#abcd"),
+            (ReferenceClass::Listener, "@self"),
+        ] {
+            let reference = format!("work:{raw}");
+            assert_eq!(class.split_qualified(&reference), Some(("work", raw)));
+            assert_eq!(class.split_qualified(&format!("bad.hub:{raw}")), None);
+        }
+        assert!(ReferenceClass::Listener
+            .split_qualified(&format!("work:{signal}"))
+            .is_none());
+        assert!(ReferenceClass::Signal
+            .split_qualified(&format!("work:{node}"))
+            .is_none());
+        for raw in ["work:retry:1", "job:42", "work:sig_nonhex", "work:"] {
+            for class in [ReferenceClass::Signal, ReferenceClass::Listener] {
+                assert_eq!(class.split_qualified(raw), None);
+            }
+        }
+    }
+
+    #[test]
+    fn signal_reference_preserves_nested_ids_and_pins_batch_like_signals() {
+        let batch = "batch_x";
+        for qualify in [false, true] {
+            assert_eq!(format_signal_reference("local", "", qualify), "");
+            assert_eq!(
+                format_signal_reference("local", batch, qualify),
+                "signal/local:batch_x"
+            );
+            for id in [
+                batch,
+                "signal/work:batch_x",
+                "batch/work:batch_x",
+                "nested:id",
+            ] {
+                let reference = format_signal_reference("local", id, qualify);
+                assert_eq!(
+                    signal_reference(&reference, |hub| hub == "local"),
+                    Some((Some("local"), id))
+                );
+                assert_eq!(
+                    InboxAckSelector::parse(&reference, |hub| hub == "local"),
+                    Some(InboxAckSelector::Signal {
+                        hub: Some("local"),
+                        id
+                    })
+                );
+            }
+        }
+        let raw = "é".repeat(64);
+        let reference = format!("signal/work:{raw}");
+        assert_eq!(
+            ReferenceClass::Signal.split_qualified(&reference),
+            Some(("work", raw.as_str()))
+        );
+        assert_eq!(ReferenceClass::Listener.split_qualified(&reference), None);
+        for malformed in ["signal/work:".to_owned(), format!("{reference}x")] {
+            assert_eq!(ReferenceClass::Signal.split_qualified(&malformed), None);
+            assert_eq!(signal_reference(&malformed, |_| true), None);
+            assert_eq!(InboxAckSelector::parse(&malformed, |_| true), None);
+        }
+        assert_eq!(
+            ReferenceClass::Signal.split_qualified("signal/LOCAL:batch_x"),
+            None
+        );
+        assert_eq!(
+            InboxAckSelector::parse("batch/work:batch_x", |_| false),
+            Some(InboxAckSelector::Batch {
+                hub: "work",
+                id: batch
+            })
+        );
+        assert_eq!(
+            InboxAckSelector::parse("work:batch_x", |hub| hub == "work"),
+            Some(InboxAckSelector::LegacyBatchOrSignal {
+                hub: Some("work"),
+                id: batch
+            })
+        );
+        assert_eq!(
+            InboxAckSelector::parse(batch, |_| false),
+            Some(InboxAckSelector::LegacyBatchOrSignal {
+                hub: None,
+                id: batch
+            })
+        );
+    }
+
+    #[test]
     fn message_validation() {
         for raw in ["\u{0}", "\u{0081}", " \u{0081}\t\u{0085}"] {
             assert_eq!(
@@ -526,5 +734,6 @@ mod tests {
             assert_eq!(sanitize_message(raw).as_deref(), Ok(expected));
         }
         assert!(sanitize_message(&"x".repeat(65537)).is_err());
+        assert!(sanitize_message(&format!("{}\u{81}", "x".repeat(65536))).is_err());
     }
 }

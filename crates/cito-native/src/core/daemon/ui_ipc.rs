@@ -3,7 +3,7 @@ use super::{
     wake_daemon, DaemonService,
 };
 use crate::core::identity::string;
-use crate::setup::resolve_package_root;
+use crate::plugins::resolve_package_root;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};

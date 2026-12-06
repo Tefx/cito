@@ -1655,6 +1655,38 @@ fn pi_manual_enrollment_probe_fences_same_command_pid_reuse() {
 }
 
 #[test]
+fn harness_setup_rejects_blank_paths_before_any_write() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    for (bin, key) in [
+        (PI, "CITO_PI_HOME"),
+        (CODEX, "CITO_CODEX_HOME"),
+        (CLAUDE, "CITO_CLAUDE_HOME"),
+        (ANTIGRAVITY, "CITO_ANTIGRAVITY_HOME"),
+        (PI, "CITO_CONFIG_PATH"),
+        (CODEX, "CITO_STATE_DIR"),
+        (CLAUDE, "HOME"),
+    ] {
+        for blank in ["", " \t "] {
+            let req = json!({"op":"setup_apply", "env":{key:blank}});
+            let (ok, out, err) = f.command(bin, &[], &req.to_string());
+            assert!(ok, "{err}");
+            let reply: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert_eq!(reply["message"], format!("{key} must not be empty"));
+        }
+    }
+    f.env.remove("HOME");
+    assert_eq!(
+        f.plugin(CLAUDE, json!({"op":"setup_apply"}))["message"],
+        "HOME must not be empty"
+    );
+    assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    assert!(!f.dir.join("config.toml").exists());
+    assert!(!f.dir.join("settings.json").exists());
+}
+
+#[test]
 fn setup_remove_dry_run_preserves_live_plugin_runtime() {
     use std::os::unix::net::UnixListener;
     let _lock = serial();
@@ -1696,6 +1728,54 @@ fn setup_remove_dry_run_preserves_live_plugin_runtime() {
         assert!(sibling.exists());
     }
 }
+#[test]
+fn custom_manifest_controls_caller_capture_and_process_discovery() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let driver = f.dir.join("sample-provider");
+    script(
+        &driver,
+        r#"#!/usr/bin/env python3
+import json, os, pathlib
+r = json.loads(input())
+reply = dict(ok=True, configured=False, installed=False, sessions=[])
+if r['op'] == 'resolve_caller':
+    pathlib.Path(os.environ['TMPDIR'], 'caller.json').write_text(json.dumps([r['env'], r['meta']['_stdio']['endpoint_pid']]))
+    reply['caller'] = dict(harness='sample', session_id='sample', cwd=r.get('cwd'))
+print(json.dumps(reply))
+"#,
+    );
+    install_builtin_override(
+        &f,
+        "sample",
+        json!({"id":"sample","displayName":"Sample","command":[driver],"callerEnv":["SAMPLE_HINT"],"processMatchers":[{"programName":"sample-agent"}]}),
+    );
+    f.daemon(&[]);
+    // An ordinary shell separates the CLI from the manifest-matched ancestor.
+    let process = f.spawn(
+        "/bin/bash",
+        &[
+            "-c",
+            r#"exec -a sample-agent /bin/bash -c "$1" runner "$2" "$3""#,
+            "launcher",
+            r#"/bin/bash -c "$1" runner "$2"; exit $?"#,
+            r#""$1" mcp-stdio; exit $?"#,
+            NATIVE,
+        ],
+        &[("SAMPLE_HINT", " caller "), ("OTHER_HINT", "exclude")],
+    );
+    f.send(process, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_status","arguments":{},"_meta":{"expected_harness":"sample"}}}));
+    wait(|| f.frames(process).iter().any(|v| v["id"] == 1));
+    let observed: Value =
+        serde_json::from_slice(&fs::read(f.dir.join("caller.json")).unwrap()).unwrap();
+    assert_eq!(
+        observed,
+        json!([{"SAMPLE_HINT":" caller "}, f.pid(process)])
+    );
+    f.eof(process);
+    wait(|| f.exited(process));
+}
+
 #[test]
 fn desktop_entrypoints_are_harness_boundaries_only_for_the_executable() {
     for (cmd, expected) in [

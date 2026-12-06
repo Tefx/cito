@@ -887,9 +887,73 @@ class ArtifactTests(unittest.TestCase):
             subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True, capture_output=True)
 
 
+def yaml_data(relative):
+    result = subprocess.run(
+        ["/usr/bin/ruby", "-rjson", "-ryaml", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV.fetch(0))))",
+         str(release.ROOT / relative)], text=True, capture_output=True, check=True, timeout=10,
+    )
+    return json.loads(result.stdout)
+
+
+class WorkflowAndComposeTests(unittest.TestCase):
+    def test_pages_deploy_consumes_the_artifact_from_its_own_attempt(self):
+        steps = yaml_data(".github/workflows/pages.yml")["jobs"]["deploy"]["steps"]
+        upload, = (step for step in steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
+        deploy, = (step for step in steps if step.get("uses", "").startswith("actions/deploy-pages@"))
+        name = upload["with"]["name"]
+        self.assertTrue(name.endswith("-${{ github.run_attempt }}"), name)
+        self.assertEqual(deploy["with"]["artifact_name"], name)
+        self.assertLess(steps.index(upload), steps.index(deploy))
+
+    def test_release_serializes_tags_without_replacing_pending_runs(self):
+        concurrency = yaml_data(".github/workflows/release.yml")["concurrency"]
+        self.assertTrue(concurrency["group"].strip())
+        self.assertNotIn("${{", concurrency["group"])
+        self.assertEqual(concurrency["queue"], "max")
+        self.assertIs(concurrency.get("cancel-in-progress", False), False)
+
+    def test_tap_preflight_rejects_blank_values_before_publish(self):
+        steps = yaml_data(".github/workflows/release.yml")["jobs"]["release"]["steps"]
+        publish, = (i for i, step in enumerate(steps) if "packaging/release.py publish " in step.get("run", ""))
+        setting = "HOMEBREW_TAP_SSH_KEY"
+        preflight, = (step for step in steps[:publish] if setting in step.get("env", {}))
+        self.assertNotIn("if", preflight)
+        self.assertIs(preflight.get("continue-on-error", False), False)
+        self.assertEqual(preflight["env"][setting], "${{ secrets.HOMEBREW_TAP_SSH_KEY }}")
+        for key in (None, "", " \t\n\r", "\u00a0", "\nfixture-key\n"):
+            with self.subTest(configured=bool(key and key.strip())):
+                env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"}
+                if key is not None:
+                    env[setting] = key
+                result = subprocess.run(["/bin/bash", "-e", "-c", preflight["run"]], env=env,
+                                        text=True, capture_output=True, timeout=10)
+                if key and key.strip():
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout + result.stderr, "")
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(setting, result.stdout + result.stderr)
+
+    def test_compose_preserves_unset_optional_oidc_fields_and_explicit_auth_mode(self):
+        env = yaml_data("deploy/hub/docker-compose.yml")["services"]["cito-hub"]["environment"]
+        for name in ("CITO_OIDC_REQUIRED_ROLE", "CITO_OIDC_REDIRECT_PORT"):
+            self.assertIsNone(env[name])
+        self.assertEqual(env["CITO_AUTH_MODE"], "${CITO_AUTH_MODE-none}")
+        self.assertEqual(env["CITO_HUB_BIND"], "0.0.0.0")
+
+
 class CandidateTests(unittest.TestCase):
     sha = "a" * 40
     job = {"name": "Check and build arm64 candidate", "status": "completed", "conclusion": "success"}
+
+    @classmethod
+    def setUpClass(cls):
+        steps = yaml_data(".github/workflows/ci.yml")["jobs"]["check"]["steps"]
+        upload, = (step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+        cls.upload = upload["with"]
+
+    def artifact_name(self, attempt):
+        return self.upload["name"].replace("${{ github.sha }}", self.sha).replace("${{ github.run_attempt }}", str(attempt))
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -897,9 +961,14 @@ class CandidateTests(unittest.TestCase):
         self.destination = Path(directory.name) / "candidate.zip"
         self.commands = []
         self.pages = [{"workflow_runs": [self.workflow()]}]
-        self.view = {"status": "completed", "conclusion": "success", "jobs": [self.job]}
+        self.view = {"status": "completed", "conclusion": "success", "attempt": 2}
+        self.jobs = {1: [{**self.job, "conclusion": "failure"}], 2: [self.job]}
+        self.artifacts = {
+            self.artifact_name(1): b"earlier attempt",
+            self.artifact_name(2): b"verified attempt",
+            f"cito-candidate-{self.sha}": b"legacy unscoped artifact",
+        }
         self.watch_timeout = False
-        self.download_available = True
         for patcher in (
             patch.dict(os.environ, {"GITHUB_REPOSITORY": "acme/service", "GITHUB_OUTPUT": ""}),
             patch.object(release, "run", side_effect=self.command),
@@ -909,7 +978,7 @@ class CandidateTests(unittest.TestCase):
 
     def workflow(self, **overrides):
         return {"id": 123, "head_sha": self.sha, "head_branch": "main", "event": "push",
-                "status": "completed", "conclusion": "success", **overrides}
+                "status": "completed", "conclusion": "success", "run_attempt": 2, **overrides}
 
     def command(self, argv, **kwargs):
         self.commands.append(argv)
@@ -924,15 +993,20 @@ class CandidateTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return subprocess.CompletedProcess(argv, 1, "", "Watch did not confirm a pass")
         if argv[:3] == ["gh", "run", "view"]:
-            self.assertEqual(argv[3], "123")
-            self.assertEqual(argv[-1], "status,conclusion,jobs")
-            return subprocess.CompletedProcess(argv, 0, json.dumps(self.view), "")
+            self.assertEqual(argv[3:6], ["123", "--repo", "acme/service"])
+            if argv[6:] == ["--json", "status,conclusion,attempt"]:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(self.view), "")
+            attempt_flag, attempt, *fields = argv[6:]
+            self.assertEqual((attempt_flag, fields), ("--attempt", ["--json", "jobs"]))
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"jobs": self.jobs[int(attempt)]}), "")
         if argv[:3] == ["gh", "run", "download"]:
-            self.assertEqual(argv[3], "123")
-            self.assertEqual(argv[argv.index("--name") + 1], f"cito-candidate-{self.sha}")
-            if self.download_available:
-                (Path(argv[argv.index("--dir") + 1]) / "candidate.zip").write_bytes(b"exact commit candidate")
-            return subprocess.CompletedProcess(argv, int(not self.download_available), "", "")
+            self.assertEqual(argv[3:6], ["123", "--repo", "acme/service"])
+            payload = self.artifacts.get(argv[argv.index("--name") + 1])
+            if payload is not None:
+                archive = Path(argv[argv.index("--dir") + 1]) / Path(self.upload["path"]).name
+                if not archive.exists():
+                    archive.write_bytes(payload)
+            return subprocess.CompletedProcess(argv, int(payload is None), "", "")
         self.fail(f"Unexpected external command: {argv}")
 
     def lookup(self):
@@ -963,17 +1037,34 @@ class CandidateTests(unittest.TestCase):
                      [{**self.job, "status": "in_progress"}]):
             with self.subTest(jobs=jobs):
                 self.commands.clear()
-                self.view["jobs"] = jobs
+                self.jobs[1] = [self.job]
+                self.jobs[2] = jobs
                 with self.assertRaisesRegex(release.ReleaseError, "required job"):
                     self.lookup()
-                self.assertEqual([argv[2] for argv in self.commands], ["--paginate", "view"])
-        self.view["jobs"] = [lookalike, self.job]
+                self.assertEqual([argv[2] for argv in self.commands], ["--paginate", "view", "view"])
+        self.jobs[2] = [lookalike, self.job]
         self.assertEqual(self.lookup(), "reused=true\n")
-        self.assertEqual(self.destination.read_bytes(), b"exact commit candidate")
+        self.assertEqual(self.destination.read_bytes(), b"verified attempt")
 
-    def test_expired_artifact_and_cancelled_ci_can_rebuild(self):
-        self.download_available = False
+    def test_download_uses_revalidated_attempt_even_with_older_local_and_remote_candidates(self):
+        self.pages[0]["workflow_runs"] = [self.workflow(run_attempt=1)]
+        self.destination.write_bytes(b"stale local candidate")
+        self.assertEqual(self.lookup(), "reused=true\n")
+        self.assertEqual(self.destination.read_bytes(), b"verified attempt")
+
+    def test_success_without_valid_attempt_cannot_download_or_rebuild(self):
+        for attempt in (None, 0, True, "2"):
+            with self.subTest(attempt=attempt):
+                self.commands.clear()
+                self.view["attempt"] = attempt
+                with self.assertRaisesRegex(release.ReleaseError, "valid run attempt"):
+                    self.lookup()
+                self.assertEqual([argv[2] for argv in self.commands], ["--paginate", "view"])
+
+    def test_expired_artifact_and_cancelled_ci_can_rebuild_without_reusing_stale_attempts(self):
+        del self.artifacts[self.artifact_name(2)]
         self.assertEqual(self.lookup(), "reused=false\n")
+        self.assertFalse(self.destination.exists())
         self.view["conclusion"] = "cancelled"
         self.commands.clear()
         self.assertEqual(self.lookup(), "reused=false\n")

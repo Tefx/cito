@@ -1,6 +1,8 @@
 use cito_native::{core::cli, daemon, extract_jsonrpc_from_http_body, hub, plugins, setup};
 
-use plugins::{ensure_daemon, http_post_mcp, load_native_config, CITO_VERSION};
+use plugins::{
+    ensure_daemon, http_post_mcp, load_native_config, load_native_config_only, CITO_VERSION,
+};
 use serde_json::{json, Value};
 use std::env;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
@@ -198,7 +200,8 @@ fn run_mcp_stdio() -> Result<(), String> {
     }
     let (config, plugins) = load_native_config()?;
     ensure_daemon(&config)?;
-    let endpoint = cito_native::support::enclosing_endpoint_pid(
+    let endpoint = cito_native::support::enclosing_endpoint_pid_for(
+        &plugins,
         env::var("CITO_ENDPOINT_PID")
             .ok()
             .and_then(|s| s.parse().ok()),
@@ -323,7 +326,7 @@ fn run_mcp_stdio() -> Result<(), String> {
                         continue;
                     };
                     if v["jsonrpc"] != "2.0"
-                        || (method == "notifications/claude/channel"
+                        || (method.starts_with("notifications/")
                             && !initialized.load(Ordering::Acquire))
                     {
                         continue;
@@ -370,8 +373,7 @@ fn run_mcp_stdio() -> Result<(), String> {
             Err(e) => eprintln!("cito-mcp sidecar {}: {e}", plugin.id),
         }
     }
-    let stdio_meta =
-        json!({"endpoint_pid":endpoint,"caller_env":cito_native::support::capture_caller_env()});
+    let stdio_meta = json!({"endpoint_pid":endpoint,"caller_env":plugins.capture_caller_env()});
     let mut pending = Vec::new();
     while let Some(line) = read_stdio_line(&mut pending, wake.read_fd())? {
         let mut req = match serde_json::from_str::<Value>(&line) {
@@ -406,7 +408,7 @@ fn run_mcp_stdio() -> Result<(), String> {
         }
         // Probe each subsequent request before forwarding. A failed mutating
         // request is reported once and is never replayed after uncertain delivery.
-        let result = load_native_config().and_then(|(current, _)| {
+        let result = load_native_config_only().and_then(|current| {
             if current.state_dir != config.state_dir {
                 return Err("MCP state directory changed; restart the client".into());
             }

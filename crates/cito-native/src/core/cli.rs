@@ -46,7 +46,7 @@ Use --harness human to detach this Human device, or --all to unregister Agent se
                   [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
                   [--ack-on-delivery | --keep-unread]
 Do not combine --unread, --peek, or --no-ack with --ack-all or --ack.
-With --hub, pass raw IDs to --ack. Without --hub, use a Hub prefix for IDs containing colons.
+Pass signal IDs from --peek to --ack unchanged, including any Hub prefix.
 Use a scope flag, --about, pause/resume, or a delivery flag to update Human inbox policy.
 Use --ack-on-delivery to acknowledge signals on delivery or --keep-unread to leave them unread.",
         "setup" => super::setup::USAGE,
@@ -344,17 +344,6 @@ pub fn parse_cli(
         {
             return Err("Inbox policy commands accept only pause/resume, --hub, --about, scope flags, --ack-on-delivery or --keep-unread, and --json".into());
         }
-        if let Some(Value::String(hub)) = input.get("hub").cloned() {
-            if let Some(Value::Array(ids)) = input.get_mut("ack_ids") {
-                for id in ids {
-                    // The daemon splits a scoped selector once. Add the scope outside
-                    // the raw ID so any colons (even a matching Hub name) survive.
-                    if let Some(raw) = id.as_str().filter(|raw| raw.contains(':')) {
-                        *id = json!(format!("{hub}:{raw}"));
-                    }
-                }
-            }
-        }
     }
     if let Some(title) = input.get("title").and_then(Value::as_str) {
         super::registration::validate_title(title)?;
@@ -375,11 +364,12 @@ pub fn parse_cli(
     }
     meta.insert(
         "_stdio".into(),
-        json!({"endpoint_pid":crate::support::enclosing_endpoint_pid(
+        json!({"endpoint_pid":crate::support::enclosing_endpoint_pid_for(
+            plugins,
             std::env::var("CITO_ENDPOINT_PID").ok().and_then(|s|s.parse().ok()),
             // SAFETY: getppid only reads the process parent.
             unsafe { libc::getppid() as u32 }),
-            "caller_env":crate::support::capture_caller_env()}),
+            "caller_env":plugins.capture_caller_env()}),
     );
     meta.insert("cli_cmd".into(), json!(cmd));
     meta.insert(
@@ -1562,6 +1552,19 @@ mod tests {
                 }
             }
         }
+        let signal = format!("sig_{}", "a".repeat(32));
+        let scoped = format!("work:{signal}");
+        let flags = [format!("--ack={scoped}"), "--hub=work".into()];
+        assert_eq!(
+            parse_cli("inbox", &flags, &plugins).unwrap().0["ack_ids"],
+            json!([scoped])
+        );
+        let flags = ["--hub=work".into(), format!("--ack=other:{signal}")];
+        // Only the inbox can tell if this is an exact stored key on the selected Hub.
+        assert_eq!(
+            parse_cli("inbox", &flags, &plugins).unwrap().0["ack_ids"],
+            json!([format!("other:{signal}")])
+        );
         for (flags, expected) in [
             (&["--peek", "--no-ack"][..], json!({"ack_all":false})),
             (
@@ -1570,7 +1573,7 @@ mod tests {
             ),
             (
                 &["--ack=work:part:id", "--hub=work", "--ack=plain"][..],
-                json!({"hub":"work","ack_ids":["work:work:part:id","plain"]}),
+                json!({"hub":"work","ack_ids":["work:part:id","plain"]}),
             ),
         ] {
             let args: Vec<_> = flags.iter().map(|arg| (*arg).to_owned()).collect();

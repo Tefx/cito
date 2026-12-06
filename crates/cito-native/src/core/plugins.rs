@@ -38,7 +38,72 @@ pub struct PluginDescriptor {
     pub post_setup_hint: Option<String>,
     pub post_disconnect_hint: Option<String>,
     pub reload_hint: Option<String>,
+    pub reload_command: Option<String>,
+    pub caller_env: Vec<String>,
+    // Shared by descriptors from one discovery pass. Never inherit another app's session hints.
+    pub(crate) launcher_env_keys: std::sync::Arc<[String]>,
+    /// Per-entry predicates interpreted by the host process discovery adapter.
+    pub process_matchers: Vec<ProcessMatcher>,
     pub channel: ChannelCapabilities,
+}
+
+/// Exactly one entry predicate, optionally restricted to a path or command fragment.
+/// An app-bundle executable is identified by its complete `pathSuffix`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessMatcher {
+    pub entry: EntryPredicate,
+    pub path_contains: Option<String>,
+    pub command_contains: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryPredicate {
+    Name(String),
+    ProgramName(String),
+    ScriptName(String),
+    NamePrefix(String),
+    PathSuffix(String),
+}
+
+impl ProcessMatcher {
+    fn parse(v: &Value) -> Result<Self, String> {
+        use EntryPredicate::*;
+        let invalid = || "Invalid processMatchers entry".to_owned();
+        let mut entry = None;
+        let mut path_contains = None;
+        let mut command_contains = None;
+        for (key, value) in v.as_object().ok_or_else(invalid)? {
+            let text = value
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+                .ok_or_else(invalid)?
+                .to_owned();
+            let predicate = match key.as_str() {
+                "name" => Name(text),
+                "programName" => ProgramName(text),
+                "scriptName" => ScriptName(text),
+                "namePrefix" => NamePrefix(text),
+                "pathSuffix" => PathSuffix(text),
+                "pathContains" => {
+                    path_contains = Some(text);
+                    continue;
+                }
+                "commandContains" => {
+                    command_contains = Some(text);
+                    continue;
+                }
+                _ => return Err(invalid()),
+            };
+            if entry.replace(predicate).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(Self {
+            entry: entry.ok_or_else(invalid)?,
+            path_contains,
+            command_contains,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -80,6 +145,31 @@ pub struct LoadedPlugins {
 impl LoadedPlugins {
     pub fn find_by_id(&self, id: &str) -> Option<&PluginDescriptor> {
         self.plugins.iter().find(|p| p.id == id)
+    }
+
+    pub fn caller_env_keys(&self) -> impl Iterator<Item = &str> {
+        self.plugins
+            .iter()
+            .flat_map(|p| p.caller_env.iter().map(String::as_str))
+    }
+
+    /// Capture session hints using this admitted registry's allowlist.
+    pub fn capture_caller_env(&self) -> Value {
+        crate::support::caller_env_from(self.caller_env_keys(), |key| env::var(key).ok())
+    }
+
+    pub fn filter_caller_env(&self, env: &Value) -> Value {
+        crate::support::caller_env_from(self.caller_env_keys(), |key| {
+            env[key].as_str().map(str::to_owned)
+        })
+    }
+
+    pub fn process_matchers(&self) -> impl Iterator<Item = (&str, &ProcessMatcher)> {
+        self.plugins.iter().flat_map(|p| {
+            p.process_matchers
+                .iter()
+                .map(|matcher| (p.id.as_str(), matcher))
+        })
     }
 
     pub fn agent_plugins(&self) -> Vec<&PluginDescriptor> {
@@ -182,17 +272,37 @@ pub fn expand_home_dir(
     if value.trim().is_empty() {
         return Err(format!("{name} must not be empty"));
     }
-    let home = match base_home.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(h) => h.to_string(),
-        None => system_home_dir(),
+    let expanded = if value == "~" || value.starts_with("~/") {
+        let env_home = env::var("HOME").ok();
+        let home = base_home
+            .or(env_home.as_deref())
+            .filter(|h| !h.trim().is_empty())
+            .ok_or("HOME must not be empty")?;
+        crate::support::expand_home_path(value, Path::new(home))
+    } else {
+        PathBuf::from(value)
     };
-    let expanded = crate::support::expand_home_path(value, Path::new(&home));
     if expanded.is_absolute() {
         Ok(expanded)
     } else {
         Ok(env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(expanded))
+    }
+}
+
+pub(super) fn env_path(key: &str) -> Result<Option<PathBuf>, String> {
+    match env::var(key) {
+        Ok(raw) => expand_home_dir(&raw, key, None).map(Some),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(format!("Invalid {key}")),
+    }
+}
+
+pub(crate) fn state_dir_from_env() -> Result<PathBuf, String> {
+    match env_path("CITO_STATE_DIR")? {
+        Some(dir) => Ok(dir),
+        None => expand_home_dir("~/.cito", "CITO_STATE_DIR", None),
     }
 }
 
@@ -294,44 +404,116 @@ fn is_checked_cito_env_key(key: &str) -> bool {
     false
 }
 
-pub fn resolve_builtin_plugins_dir() -> Option<PathBuf> {
-    builtin_plugin_roots(None, env::current_exe().ok().as_deref())
-        .into_iter()
-        .find(|path| path.is_dir())
-}
-
 #[cfg(debug_assertions)]
-pub(super) const DEV_CHECKOUT_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+const DEV_CHECKOUT_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
-pub(super) fn bundled_plugin_roots(root: Option<&Path>) -> impl Iterator<Item = PathBuf> + '_ {
-    let roots = root.into_iter().flat_map(|root| {
-        [
-            root.join("Resources/plugins"),
-            root.join("plugins"),
-            root.join("share/cito/plugins"),
-        ]
-    });
-    #[cfg(debug_assertions)]
-    let roots = roots.chain([Path::new(DEV_CHECKOUT_ROOT).join("plugins")]);
-    roots
-}
-fn builtin_plugin_roots(state_dir: Option<&Path>, executable: Option<&Path>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(dir) = env::var("CITO_BUILTIN_PLUGINS_DIR") {
-        if let Ok(path) = expand_home_dir(
-            dir.trim(),
-            "CITO_BUILTIN_PLUGINS_DIR",
-            env::var("HOME").ok().as_deref(),
-        ) {
-            roots.push(path);
+pub fn resolve_stable_package_root(raw: &str) -> String {
+    if let Some((prefix, rest)) = raw.split_once("/Cellar/") {
+        let mut parts = rest.splitn(3, '/');
+        if let (Some(name), Some(_version)) = (parts.next(), parts.next()) {
+            if !name.is_empty() {
+                let base = format!("{prefix}/opt/{name}");
+                return parts
+                    .next()
+                    .map_or_else(|| base.clone(), |tail| format!("{base}/{tail}"));
+            }
         }
     }
-    if let Some(state_dir) = state_dir {
-        roots.push(staged_plugins_dir(state_dir));
+    raw.to_owned()
+}
+
+fn package_root_for(executable: Option<&Path>) -> PathBuf {
+    #[cfg(debug_assertions)]
+    if executable.is_some_and(|exe| {
+        Path::new(env!("OUT_DIR"))
+            .ancestors()
+            .nth(3)
+            .is_some_and(|profile| exe.starts_with(profile))
+    }) {
+        return PathBuf::from(DEV_CHECKOUT_ROOT);
     }
-    let package_root = executable.and_then(Path::parent).map(|dir| dir.join(".."));
-    roots.extend(bundled_plugin_roots(package_root.as_deref()));
-    roots
+    let parent = executable
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .unwrap_or(Path::new("/"));
+    stable_path(parent)
+}
+
+pub(crate) fn stable_path(path: &Path) -> PathBuf {
+    let stable = PathBuf::from(resolve_stable_package_root(&path.to_string_lossy()));
+    if stable.exists() {
+        stable
+    } else {
+        path.to_owned()
+    }
+}
+
+pub fn resolve_package_root() -> PathBuf {
+    package_root_for(env::current_exe().ok().as_deref())
+}
+
+pub(super) fn distribution_override(state: Option<&Path>) -> Option<PathBuf> {
+    let dir = env_path("CITO_BUILTIN_PLUGINS_DIR").ok()??;
+    // Older CLI shims exported a runtime or user root as the built-in directory.
+    if state.is_some_and(|s| {
+        let user = s.join("plugins");
+        same_plugin_root(&dir, &staged_plugins_dir(s))
+            || dir == user
+            || (!user.is_symlink() && same_plugin_root(&dir, &user))
+    }) {
+        return None;
+    }
+    Some(stable_path(&dir))
+}
+
+fn package_plugin_roots(root: &Path) -> impl Iterator<Item = PathBuf> {
+    [
+        root.join("Resources/plugins"),
+        root.join("plugins"),
+        root.join("share/cito/plugins"),
+    ]
+    .into_iter()
+}
+
+pub(super) fn distribution_roots(
+    root: &Path,
+    state: Option<&Path>,
+) -> impl Iterator<Item = PathBuf> {
+    distribution_override(state)
+        .into_iter()
+        .chain(package_plugin_roots(root))
+}
+
+pub(crate) fn valid_plugin_command(dir: &Path, cmd: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &Path| {
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
+    };
+    if cmd.starts_with('~') {
+        return expand_home_dir(cmd, "plugin command", None).is_ok_and(|p| executable(&p));
+    }
+    if cmd.contains('/') {
+        return executable(&dir.join(cmd));
+    }
+    env::var_os("PATH")
+        .is_some_and(|path| env::split_paths(&path).any(|p| executable(&dir.join(p).join(cmd))))
+}
+
+pub(super) fn distribution_plugin(
+    root: &Path,
+    state: Option<&Path>,
+    id: &str,
+) -> Option<PluginDescriptor> {
+    distribution_roots(root, state)
+        .filter_map(|dir| parse_manifest_dir(&dir.join(id), true).ok())
+        .min_by_key(|p| !valid_plugin_command(&p.plugin_dir, &p.command[0]))
+}
+
+pub fn resolve_bundled_plugin_dir(id: &str) -> PathBuf {
+    let root = resolve_package_root();
+    distribution_plugin(&root, state_dir_from_env().ok().as_deref(), id)
+        .map(|p| p.plugin_dir)
+        .unwrap_or_else(|| root.join("plugins").join(id))
 }
 
 fn read_manifest(dir: &Path) -> Result<Value, String> {
@@ -430,24 +612,18 @@ pub(super) fn parse_manifest(
             Some(trimmed.to_owned())
         }
     };
-    let kind = match map
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("agent-harness")
-    {
-        "agent" | "agent-harness" => "agent-harness",
-        "human" | "human-channel" => "human-channel",
+    let kind = match map.get("kind").map(Value::as_str) {
+        None | Some(Some("agent" | "agent-harness")) => "agent-harness",
+        Some(Some("human" | "human-channel")) => "human-channel",
         _ => return Err("Invalid plugin kind".to_string()),
     }
     .to_string();
-    let tier = map
-        .get("tier")
-        .and_then(Value::as_str)
-        .unwrap_or("stable")
-        .to_string();
-    if !matches!(tier.as_str(), "stable" | "experimental") {
-        return Err("Invalid plugin tier".to_string());
+    let tier = match map.get("tier").map(Value::as_str) {
+        None => "stable",
+        Some(Some(tier @ ("stable" | "experimental"))) => tier,
+        _ => return Err("Invalid plugin tier".into()),
     }
+    .to_owned();
     let scope = map
         .get("scope")
         .and_then(Value::as_str)
@@ -563,6 +739,49 @@ pub(super) fn parse_manifest(
             .and_then(Value::as_str)
             .map(str::to_owned),
         reload_hint: manifest["reloadHint"].as_str().map(str::to_owned),
+        reload_command: map
+            .get("reloadCommand")
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+                    .map(str::to_owned)
+                    .ok_or("Invalid reloadCommand")
+            })
+            .transpose()?,
+        launcher_env_keys: Default::default(),
+        caller_env: map
+            .get("callerEnv")
+            .map(|v| {
+                v.as_array()
+                    .ok_or("Invalid callerEnv")?
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .filter(|name| {
+                                let mut bytes = name.bytes();
+                                bytes
+                                    .next()
+                                    .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+                                    && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+                            })
+                            .map(str::to_owned)
+                            .ok_or("Invalid callerEnv name")
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default(),
+        process_matchers: map
+            .get("processMatchers")
+            .map(|v| {
+                v.as_array()
+                    .ok_or_else(|| "Invalid processMatchers".to_owned())?
+                    .iter()
+                    .map(ProcessMatcher::parse)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default(),
         channel: ChannelCapabilities {
             hub_scoped: scope == "hub",
             supports_outbound_only: manifest["supportsOutboundOnly"] == true,
@@ -597,7 +816,12 @@ pub fn selected_plugin_dir(state_dir: &Path, plugin: &PluginDescriptor) -> PathB
 }
 
 /// Skip legacy copies and aliases even when discovery is read-only.
-fn remove_legacy_staged_plugin(sub: &Path, manifest: &Value, cleanup: bool) -> bool {
+fn remove_legacy_staged_plugin(
+    sub: &Path,
+    state: Option<&Path>,
+    manifest: &Value,
+    cleanup: bool,
+) -> bool {
     let Some(manifest) = manifest.as_object() else {
         return false;
     };
@@ -607,7 +831,10 @@ fn remove_legacy_staged_plugin(sub: &Path, manifest: &Value, cleanup: bool) -> b
     if !validate_harness_id(id) || sub.file_name().and_then(|s| s.to_str()) != Some(id) {
         return false;
     }
-    let bundled = super::setup::resolve_bundled_plugin_dir(id);
+    let Some(bundled) = distribution_plugin(&resolve_package_root(), state, id) else {
+        return false;
+    };
+    let bundled = bundled.plugin_dir;
     let alias = same_plugin_root(sub, &bundled);
     if !alias {
         let Ok(shipped) = read_manifest(&bundled) else {
@@ -616,7 +843,14 @@ fn remove_legacy_staged_plugin(sub: &Path, manifest: &Value, cleanup: bool) -> b
         let Some(shipped) = shipped.as_object() else {
             return false;
         };
-        if manifest.get("version") == shipped.get("version")
+        // A usable command is a user installation even when only its version differs.
+        // An orphaned manifest for a missing relative executable can fall back to the package.
+        if !manifest
+            .get("command")
+            .and_then(|v| v.get(0))
+            .and_then(Value::as_str)
+            .is_some_and(|cmd| cmd.starts_with("./") && !sub.join(cmd).exists())
+            || manifest.get("version") == shipped.get("version")
             || manifest.len() - usize::from(manifest.contains_key("version"))
                 != shipped.len() - usize::from(shipped.contains_key("version"))
             || manifest
@@ -627,11 +861,24 @@ fn remove_legacy_staged_plugin(sub: &Path, manifest: &Value, cleanup: bool) -> b
         }
     }
     if cleanup {
-        if fs::symlink_metadata(sub).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        if sub.is_symlink()
+            && !sub
+                .parent()
+                .zip(bundled.parent())
+                .is_some_and(|(a, b)| same_plugin_root(a, b))
+        {
             // Unlink the entry itself, never the plugin directory it points to.
             let _ = fs::remove_file(sub);
-        } else if !alias {
-            let _ = fs::remove_dir_all(sub);
+        } else if !alias
+            && !sub.is_symlink()
+            && fs::read_dir(sub).is_ok_and(|mut entries| {
+                entries.all(|e| e.is_ok_and(|e| e.file_name() == "plugin.json"))
+            })
+        {
+            // Never recursively delete from the user namespace: other payloads have no provenance.
+            if fs::remove_file(sub.join("plugin.json")).is_ok() {
+                let _ = fs::remove_dir(sub);
+            }
         }
     }
     true
@@ -688,13 +935,20 @@ pub fn plugin_roots_for_executable(
             }
         }
     }
-    if let Ok(dir) = env::var("CITO_PLUGIN_DIR") {
-        roots.push((PathBuf::from(dir), false));
+    if let Ok(Some(dir)) = env_path("CITO_PLUGIN_DIR") {
+        roots.push((dir, false));
     }
     roots.push((state_dir.join("plugins"), false));
+    let distribution = distribution_override(Some(state_dir));
+    let staged = distribution
+        .is_none()
+        .then(|| staged_plugins_dir(state_dir));
+    // Setup can replace the staged copy while the shipped generation is in use.
     roots.extend(
-        builtin_plugin_roots(Some(state_dir), executable)
+        distribution
             .into_iter()
+            .chain(package_plugin_roots(&package_root_for(executable)))
+            .chain(staged)
             .map(|path| (path, true)),
     );
     roots
@@ -706,8 +960,9 @@ fn load_plugins_with_cleanup(state_dir: &Path, cleanup_legacy: bool) -> LoadedPl
             eprintln!("{error}");
         }
     }
+    let roots = plugin_roots_for_executable(state_dir, env::current_exe().ok().as_deref());
     load_plugins_from_roots(
-        &plugin_roots_for_executable(state_dir, env::current_exe().ok().as_deref()),
+        &roots,
         Some(&state_dir.join("plugins")),
         cleanup_legacy,
         |_, _| true,
@@ -721,6 +976,8 @@ pub(super) fn load_plugins_from_roots(
     accepts: impl Fn(&PluginDescriptor, &Value) -> bool,
 ) -> LoadedPlugins {
     let mut plugins = Vec::new();
+    let mut incomplete = Vec::new();
+    let mut launcher_env_keys = HashSet::new();
     let mut seen_ids = HashSet::new();
     let mut rejected_ids = HashSet::new();
     for (root, &is_builtin) in [false, true].iter().flat_map(|builtin| {
@@ -744,16 +1001,30 @@ pub(super) fn load_plugins_from_roots(
             let manifest = read_manifest(&sub);
             if manifest.as_ref().is_ok_and(|manifest| {
                 manifest["id"] == "human"
-                    || (is_user_root && remove_legacy_staged_plugin(&sub, manifest, cleanup_legacy))
+                    || (is_user_root
+                        && remove_legacy_staged_plugin(
+                            &sub,
+                            user_root.and_then(Path::parent),
+                            manifest,
+                            cleanup_legacy,
+                        ))
             }) {
                 continue;
             }
             match manifest.and_then(|manifest| {
                 let desc = parse_manifest(&sub, is_builtin, &manifest)?;
+                launcher_env_keys.extend(desc.caller_env.iter().cloned());
                 // Ineligible descriptors must not shadow an eligible fallback.
                 Ok(accepts(&desc, &manifest).then_some(desc))
             }) {
-                Ok(Some(desc)) if seen_ids.insert(desc.id.clone()) => plugins.push(desc),
+                Ok(Some(desc)) if !seen_ids.contains(&desc.id) => {
+                    if valid_plugin_command(&desc.plugin_dir, &desc.command[0]) {
+                        seen_ids.insert(desc.id.clone());
+                        plugins.push(desc);
+                    } else {
+                        incomplete.push(desc);
+                    }
+                }
                 Ok(_) => {}
                 Err(_) if !is_builtin => {
                     let id = sub.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -764,6 +1035,16 @@ pub(super) fn load_plugins_from_roots(
                 Err(_) => {}
             }
         }
+    }
+    // Keep an unavailable app discoverable for diagnosis only when no runnable generation exists.
+    plugins.extend(
+        incomplete
+            .into_iter()
+            .filter(|p| seen_ids.insert(p.id.clone())),
+    );
+    let keys: std::sync::Arc<[String]> = launcher_env_keys.into_iter().collect();
+    for plugin in &mut plugins {
+        plugin.launcher_env_keys = keys.clone();
     }
     // An invalid higher-priority directory must not poison a valid fallback.
     rejected_ids.retain(|id| !seen_ids.contains(id));
@@ -811,21 +1092,35 @@ pub(crate) fn validate_saved_profile(
     Ok(())
 }
 
+pub fn parse_redirect_port(value: Option<&str>) -> Result<Option<u16>, String> {
+    value
+        .map(|raw| {
+            raw.trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(|| {
+                    "INVALID_INPUT: CITO_OIDC_REDIRECT_PORT must be an integer in 1..65535".into()
+                })
+        })
+        .transpose()
+}
+
 pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
-    for (k, v) in env::vars() {
-        if is_checked_cito_env_key(&k) && v.trim().is_empty() {
-            return Err(format!("{k} must not be empty"));
+    let config = load_native_config_only()?;
+    let plugins = load_plugins(&config.state_dir);
+    Ok((config, plugins))
+}
+
+pub fn load_native_config_only() -> Result<NativeConfig, String> {
+    for (k, v) in env::vars_os() {
+        if let Some(key) = k.to_str().filter(|k| is_checked_cito_env_key(k)) {
+            if v.to_string_lossy().trim().is_empty() {
+                return Err(format!("{key} must not be empty"));
+            }
         }
     }
-    if let Ok(redir) = env::var("CITO_OIDC_REDIRECT_PORT") {
-        let p = redir
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "CITO_OIDC_REDIRECT_PORT must be an integer in 1..65535".to_string())?;
-        if !(1..=65535).contains(&p) {
-            return Err("CITO_OIDC_REDIRECT_PORT must be an integer in 1..65535".to_string());
-        }
-    }
+    parse_redirect_port(env::var("CITO_OIDC_REDIRECT_PORT").ok().as_deref())?;
     let mut user = match env::var("CITO_USER") {
         Ok(u) => {
             if !validate_user(&u) {
@@ -838,11 +1133,12 @@ pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
         }
         Err(_) => env::var("USER").unwrap_or_else(|_| "user".to_string()),
     };
-    if let Ok(hub_env) = env::var("CITO_HUB") {
-        let h = hub_env.trim();
-        if !h.is_empty() && !validate_hub_name(h) {
-            return Err("default_hub must be a valid hub name".to_string());
-        }
+    let selected_hub = env::var("CITO_HUB").ok().filter(|h| !h.trim().is_empty());
+    if selected_hub
+        .as_deref()
+        .is_some_and(|h| !validate_hub_name(h))
+    {
+        return Err("default_hub must be a valid hub name".into());
     }
     if let Ok(url) = env::var("CITO_HUB_URL").or_else(|_| env::var("CITO_NATS_URL")) {
         validate_nats_url(&url)?;
@@ -852,11 +1148,12 @@ pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
     if !matches!(auth_mode.as_str(), "none" | "token" | "oidc") {
         return Err("CITO_AUTH_MODE must be none, token, or oidc".to_string());
     }
-    if auth_mode == "token" {
-        let tok = env::var("CITO_HUB_TOKEN").unwrap_or_default();
-        if tok.trim().is_empty() {
-            return Err("CITO_HUB_TOKEN is required in token mode".to_string());
-        }
+    let token = env::var("CITO_HUB_TOKEN").ok();
+    if auth_mode == "token" && token.as_deref().is_none_or(str::is_empty) {
+        return Err("CITO_HUB_TOKEN is required in token mode".into());
+    }
+    if token.as_deref().is_some_and(|t| !valid_hub_token(t)) {
+        return Err("Invalid CITO_HUB_TOKEN".into());
     }
     let issuer_env = env::var("CITO_OIDC_ISSUER").ok();
     let client_env = env::var("CITO_OIDC_CLIENT_ID").ok();
@@ -872,7 +1169,7 @@ pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
         return Err("CITO_OIDC_CLIENT_ID is required with an OIDC issuer".to_string());
     }
     if let Some(ref cid) = client_env {
-        if cid.is_empty() || cid != cid.trim() {
+        if !super::auth::valid_client_id(cid) {
             return Err("CITO_OIDC_CLIENT_ID must be a non-empty trimmed string".to_string());
         }
     }
@@ -885,10 +1182,7 @@ pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
         }
     }
     let mut cfg_daemon_port = None;
-    let mut default_hub = env::var("CITO_HUB")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "local".to_string());
+    let mut default_hub = selected_hub.as_deref().unwrap_or("local").to_owned();
 
     if env::var("CITO_CONFIG_PATH").is_ok() || config_path.exists() {
         let raw = fs::read_to_string(&config_path)
@@ -903,7 +1197,7 @@ pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
         };
         let (configured_default, hubs_map, _) = try_normalize_existing_config(Some(&raw))?;
         validate_saved_profile(&hubs_map, &map)?;
-        if env::var("CITO_HUB").is_err() {
+        if selected_hub.is_none() {
             default_hub = configured_default;
         }
         if !hubs_map.contains_key(&default_hub) {
@@ -935,8 +1229,7 @@ pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
     for hub in hubs.keys() {
         config.effective_user(hub)?;
     }
-    let plugins = load_plugins(&config.state_dir);
-    Ok((config, plugins))
+    Ok(config)
 }
 
 /// Build a subprocess without involving a shell. Relative executable paths belong to the plugin.
@@ -946,12 +1239,7 @@ pub fn plugin_command(plugin: &PluginDescriptor) -> Result<Command, String> {
         .first()
         .ok_or("PLUGIN_LOAD_ERROR: empty command")?;
     let relative = executable.starts_with("./") || executable.starts_with("../");
-    let plugin_dir =
-        if plugin.is_builtin && !super::setup::is_plugin_dir_intact(&plugin.plugin_dir, plugin) {
-            super::setup::resolve_bundled_plugin_dir(&plugin.id)
-        } else {
-            plugin.plugin_dir.clone()
-        };
+    let plugin_dir = &plugin.plugin_dir;
     let executable = if relative {
         plugin_dir.join(executable)
     } else if executable.starts_with('~') {
@@ -966,10 +1254,13 @@ pub fn plugin_command(plugin: &PluginDescriptor) -> Result<Command, String> {
     let mut command = Command::new(executable);
     command.args(&plugin.command[1..]).current_dir(plugin_dir);
     // Session identity belongs to each request, never to the daemon's launcher.
+    // Filter names, not their values: even a blank inherited hint must be removed.
+    for key in plugin.launcher_env_keys.iter().chain(&plugin.caller_env) {
+        command.env_remove(key);
+    }
     for (key, _) in env::vars_os() {
         let name = key.to_string_lossy();
-        if crate::support::CALLER_ENV_KEYS.contains(&name.as_ref())
-            || name.ends_with("_SESSION_ID")
+        if name.ends_with("_SESSION_ID")
             || name.ends_with("_SESSION_FILE")
             || name.ends_with("_SESSION_PATH")
             || name.ends_with("_THREAD_ID")
@@ -1307,8 +1598,7 @@ pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
     }
 
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let stable = exe.to_str().map(crate::setup::resolve_stable_package_root);
-    let mut cmd = Command::new(stable.as_deref().map(Path::new).unwrap_or(&exe));
+    let mut cmd = Command::new(stable_path(&exe));
     cmd.arg("daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1436,6 +1726,66 @@ mod tests {
     }
 
     #[test]
+    fn optional_manifest_metadata_and_class_admission() {
+        let mut manifest = json!({"id":"sample", "displayName":"Sample", "command":["sample"]});
+        let parse = |v: &Value| parse_manifest(Path::new("sample"), false, v);
+        let plain = parse(&manifest).unwrap();
+        assert_eq!(
+            (plain.kind.as_str(), plain.tier.as_str()),
+            ("agent-harness", "stable")
+        );
+        assert!(
+            plain.reload_command.is_none()
+                && plain.caller_env.is_empty()
+                && plain.process_matchers.is_empty()
+        );
+        for (key, invalid) in [
+            ("kind", json!(9)),
+            ("tier", Value::Null),
+            ("kind", json!("unsupported")),
+            ("tier", json!("unsupported")),
+            ("callerEnv", json!("HINT")),
+            ("callerEnv", json!(["HINT=value"])),
+            ("reloadCommand", json!(42)),
+            ("processMatchers", json!([{}])),
+        ] {
+            let mut bad = manifest.clone();
+            bad[key] = invalid;
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        manifest["reloadCommand"] = json!("/refresh");
+        manifest["callerEnv"] = json!(["SAMPLE_HINT"]);
+        manifest["processMatchers"] = json!([{"scriptName":"cli.js","pathContains":"/sample/"},{"pathSuffix":"/Sample.app/Contents/MacOS/Sample"}]);
+        let loaded = LoadedPlugins {
+            plugins: vec![parse(&manifest).unwrap()],
+            rejected_ids: Default::default(),
+        };
+        assert_eq!(
+            loaded.plugins[0].reload_command.as_deref(),
+            Some("/refresh")
+        );
+        assert_eq!(
+            loaded.caller_env_keys().collect::<Vec<_>>(),
+            ["SAMPLE_HINT"]
+        );
+        assert_eq!(
+            loaded.filter_caller_env(&json!({"SAMPLE_HINT":" kept ","OTHER":"untrusted"})),
+            json!({"SAMPLE_HINT":" kept "})
+        );
+        let entries: Vec<_> = loaded.process_matchers().collect();
+        assert_eq!(entries[0].0, "sample");
+        assert_eq!(
+            entries[0].1.entry,
+            EntryPredicate::ScriptName("cli.js".into())
+        );
+        assert_eq!(entries[0].1.path_contains.as_deref(), Some("/sample/"));
+        assert_eq!(
+            entries[1].1.entry,
+            EntryPredicate::PathSuffix("/Sample.app/Contents/MacOS/Sample".into())
+        );
+    }
+
+    #[test]
     fn builtin_cli_flags_cannot_be_claimed_by_plugin_manifests() {
         for id in [
             "hub",
@@ -1531,14 +1881,15 @@ mod tests {
     fn plugin_command_scrubs_inherited_conversation_id() {
         const KEY: &str = "CITO_FIXTURE_CONVERSATION_ID";
         if env::var_os(KEY).is_some() {
-            let (root, plugin) = fixture(
-                r#"printf '%s|%s' "${CITO_FIXTURE_CONVERSATION_ID-unset}" "$CITO_FIXTURE_VALUE""#,
+            let (root, mut plugin) = fixture(
+                r#"printf '%s|%s|%s' "${CITO_FIXTURE_CONVERSATION_ID-unset}" "${SAMPLE_HINT-unset}" "$CITO_FIXTURE_VALUE""#,
             );
+            plugin.caller_env.push("SAMPLE_HINT".into());
             let output = plugin_command(&plugin).unwrap().output();
             fs::remove_dir_all(root).unwrap();
             let output = output.unwrap();
             assert!(output.status.success());
-            assert_eq!(output.stdout, b"unset|preserved");
+            assert_eq!(output.stdout, b"unset|unset|preserved");
             return;
         }
         let output = Command::new(env::current_exe().unwrap())
@@ -1547,6 +1898,7 @@ mod tests {
                 "core::plugins::tests::plugin_command_scrubs_inherited_conversation_id",
             ])
             .env(KEY, "inherited")
+            .env("SAMPLE_HINT", "request-only")
             .env("CITO_FIXTURE_VALUE", "preserved")
             .output()
             .unwrap();
@@ -1557,6 +1909,34 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn cellar_executable_uses_the_stable_distribution_path() {
+        let root = env::temp_dir().join(format!("cito-cellar-{}", random_hex(8)));
+        let keg = root.join("Cellar/cito/1.0.0");
+        let stable = root.join("opt/cito");
+        fs::create_dir_all(keg.join("share/cito/plugins/sample")).unwrap();
+        fs::create_dir_all(stable.parent().unwrap()).unwrap();
+        let launcher = keg.join("bin/cito");
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
+        assert_eq!(stable_path(&launcher), launcher);
+        std::os::unix::fs::symlink(&keg, &stable).unwrap();
+        assert_eq!(stable_path(&launcher), stable.join("bin/cito"));
+        let relative = "share/cito/plugins/sample";
+        fs::write(
+            keg.join(relative).join("plugin.json"),
+            r#"{"id":"sample","displayName":"Sample","command":["sample"]}"#,
+        )
+        .unwrap();
+        let roots = plugin_roots_for_executable(&root.join("state"), Some(&keg.join("bin/cito")));
+        let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
+        assert_eq!(
+            loaded.find_by_id("sample").unwrap().plugin_dir,
+            stable.join(relative)
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1582,6 +1962,13 @@ mod tests {
             )
             .unwrap();
         }
+        let run = builtin.join("sample/bundled.sh");
+        fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+        let selected = load_plugins_from_roots(&roots, None, false, |_, _| true);
+        assert!(selected.find_by_id("sample").unwrap().is_builtin);
+        assert!(external[0].join("sample/plugin.json").is_file());
+        fs::remove_file(run).unwrap();
         for (index, name) in ["first", "second", "user", "bundled"]
             .into_iter()
             .enumerate()
@@ -1612,6 +1999,23 @@ mod tests {
     }
 
     #[test]
+    fn hub_launch_uses_the_admitted_generation_and_its_argv() {
+        let (root, _) = fixture("exit 1");
+        let package = root.join("package");
+        let dir = package.join("sample");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("plugin.json"), json!({"id":"sample","displayName":"Sample","kind":"human-channel","command":["/bin/echo", "selected channel"]}).to_string()).unwrap();
+        let channels =
+            crate::core::hub_plugins::discover(&[(root.clone(), true), (package, true)], None)
+                .unwrap();
+        assert_eq!(channels.len(), 1);
+        let output = plugin_command(&channels[0]).unwrap().output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"selected channel\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn upgrades_remove_only_unmodified_builtin_manifests() {
         let state = env::temp_dir().join(format!("cito-plugin-upgrade-{}", random_hex(8)));
         let root = state.join("plugins");
@@ -1638,13 +2042,28 @@ mod tests {
             let mut custom = legacy.clone();
             custom[field] = value;
             fs::write(&path, custom.to_string()).unwrap();
+            let executable = dir.join(custom["command"][0].as_str().unwrap());
+            fs::create_dir_all(executable.parent().unwrap()).unwrap();
+            fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
             let loaded = load_plugins(&state);
             let plugin = loaded.find_by_id(id).unwrap();
             assert!(!plugin.is_builtin);
             assert_eq!(plugin.plugin_dir, dir);
             assert_eq!(fs::read_to_string(&path).unwrap(), custom.to_string());
+            fs::remove_file(executable).unwrap();
         }
         fs::write(&path, legacy.to_string()).unwrap();
+        let command = dir.join(&descriptor.command[0]);
+        fs::create_dir_all(command.parent().unwrap()).unwrap();
+        fs::write(&command, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!load_plugins(&state).find_by_id(id).unwrap().is_builtin);
+        assert!(command.is_file());
+        fs::remove_file(&command).unwrap();
+        if command.parent() != Some(&dir) {
+            fs::remove_dir(command.parent().unwrap()).unwrap();
+        }
         assert!(
             load_plugins_readonly(&state)
                 .find_by_id(id)

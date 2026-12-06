@@ -548,7 +548,7 @@ fn close_releases_quiet_https_subscription_within_budget() {
         listener.local_addr().unwrap().port()
     );
     let server = thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
+        let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -757,7 +757,7 @@ fn slot_close_cancels_https_rpc_during_handshake_before_request_write() {
     let (sent, received) = mpsc::channel();
     let worker = client.clone();
     let thread = thread::spawn(move || sent.send(worker.rpc("fixture", &json!({}))).unwrap());
-    let (mut peer, _) = listener.accept().unwrap();
+    let mut peer = crate::core::http_boundary::accept_test_client(&listener).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut record = [0; 5];
     peer.read_exact(&mut record).unwrap();
@@ -787,10 +787,12 @@ fn progressing_http_and_https_headers_cannot_extend_the_prelude_deadline() {
             request.push(byte[0]);
         }
         assert!(request.starts_with(b"GET /fixture HTTP/1.1\r\n"));
-        for part in std::iter::once(b"HTTP/1.1 200 OK\r\nX-Progress: ".as_slice())
-            .chain(std::iter::repeat_n(b"x".as_slice(), 75))
-        {
-            if server.write_all(part).and_then(|_| server.flush()).is_err() {
+        server
+            .write_all(b"HTTP/1.1 200 OK\r\nX-Progress: ")
+            .unwrap();
+        server.flush().unwrap();
+        for _ in 0..75 {
+            if server.write_all(b"x").and_then(|_| server.flush()).is_err() {
                 return;
             }
             thread::sleep(Duration::from_millis(15));
@@ -811,7 +813,7 @@ fn progressing_http_and_https_headers_cannot_extend_the_prelude_deadline() {
         ))
         .unwrap();
         let server = thread::spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
+            let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

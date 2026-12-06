@@ -899,6 +899,13 @@ extension Companion: NSMenuDelegate {
                 card.addSubview(channels)
                 row.addSubview(card); _ = host(row, id: "empty")
         }
+        func reloadCommand(_ candidate: Candidate) -> String? {
+            let command = map[candidate.harness]?.reload_command
+            // Older snapshots supplied a per-session command. Never offer a
+            // conflicting command from a mixed-generation frame.
+            if let legacy = candidate.reload_command, let command, legacy != command { return nil }
+            return command ?? candidate.reload_command
+        }
         // Sessions available to listen from this Mac on the selected Hub.
         if showAvailable {
             let availHeader = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 26))
@@ -946,11 +953,21 @@ extension Companion: NSMenuDelegate {
                 emptyTarget.addSubview(label)
                 _ = host(emptyTarget, id: "available_empty_target")
             }
-            let reloadCount = targetHubObj?.needs_reload_count ?? hubAvailable.count(where: { $0.needs_reload == true })
+            let pendingReload = hubAvailable.filter { $0.needs_reload == true }
+            let reloadCount = targetHubObj?.needs_reload_count ?? pendingReload.count
             if hubConnected && autoListen && reloadCount > 0 {
                 let feedback = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 38))
                 let sessions = reloadCount == 1 ? "1 session" : "\(reloadCount) sessions"
-                let caption = textLabel("Run /reload in \(sessions) to finish connecting with Auto-Listen.", NSRect(x: 24, y: 4, width: 332, height: 30), size: 11, color: CitoPalette.secondaryText)
+                // A clipped inventory or mixed commands cannot speak for every session.
+                let instruction: String
+                if pendingReload.count == reloadCount, let first = pendingReload.first, let command = reloadCommand(first),
+                   pendingReload.allSatisfy({ reloadCommand($0) == command }) {
+                    instruction = "Run \(command) in \(sessions)"
+                } else {
+                    instruction = "Reload \(sessions)"
+                }
+                let caption = textLabel("\(instruction) to finish connecting with Auto-Listen.", NSRect(x: 24, y: 4, width: 332, height: 30), size: 11, color: CitoPalette.secondaryText)
+                caption.toolTip = caption.stringValue
                 caption.maximumNumberOfLines = 2
                 caption.cell?.wraps = true
                 feedback.addSubview(caption)
@@ -977,9 +994,12 @@ extension Companion: NSMenuDelegate {
             let maxAvailableHeight: CGFloat = 200
             let actionPadding: CGFloat = 7.5
             let reloadFont = NSFont.systemFont(ofSize: 10)
-            let reloadTitles: [(String, String?)] = [("/reload", "doc.on.doc"), ("✓ Copied", nil)]
+            let commands = visibleAvailable.filter { $0.needs_reload == true }.compactMap(reloadCommand)
             let listenTitles: [(String, String?)] = [("Listen", "plus"), ("Listening…", nil)]
-            let reloadWidth = reloadTitles.map { MenuControl.intrinsicWidth($0.0, font: reloadFont, leadingSymbol: $0.1, paddingX: actionPadding) }.max() ?? 0
+            let copiedWidth = MenuControl.intrinsicWidth("✓ Copied", font: reloadFont, paddingX: actionPadding)
+            let reloadWidth = min(CitoMetrics.menuWidth / 3, max(copiedWidth, commands.map {
+                MenuControl.intrinsicWidth($0, font: reloadFont, leadingSymbol: "doc.on.doc", paddingX: actionPadding)
+            }.max() ?? 0))
             // A text-only pending label fits the same slot with less inset than
             // the resting action, which also carries an icon.
             let listenPadding: CGFloat = 1
@@ -988,7 +1008,9 @@ extension Companion: NSMenuDelegate {
             let textInset = CitoMetrics.menuInset + max(reloadWidth, listenWidth) + 54
             func candidateHint(_ candidate: Candidate, harnessName: String) -> String? {
                 guard candidate.needs_reload == true else { return nil }
-                return candidate.reload_hint.map(menuDiagnostic) ?? "Run /reload in \(harnessName) to enable 1-click listen"
+                if let hint = candidate.reload_hint { return menuDiagnostic(hint) }
+                if let command = reloadCommand(candidate) { return "Run \(command) in \(harnessName) to enable 1-click listen" }
+                return "Reload \(harnessName) to enable 1-click listen"
             }
             func reloadHintHeight(_ hint: String?, textWidth: CGFloat) -> CGFloat {
                 hint.map { max(14, measureWrappedHeight($0, width: textWidth, font: reloadFont)) } ?? 0
@@ -1066,17 +1088,18 @@ extension Companion: NSMenuDelegate {
                             hint.toolTip=hint.stringValue
                             hint.identifier=NSUserInterfaceItemIdentifier("candidate_hint:\(c.harness):\(c.session_id)")
                             row.addSubview(hint)
-                            let reload = MenuControl("/reload", frame: NSRect(x: actionRight - reloadWidth, y: floor((rowHeight-22)/2), width: reloadWidth, height: 22), leadingSymbol: "doc.on.doc", paddingX: actionPadding)
-                            reload.reservedTitles = reloadTitles
+                            guard let command = reloadCommand(c) else { continue }
+                            let reload = MenuControl(command, frame: NSRect(x: actionRight - reloadWidth, y: floor((rowHeight-22)/2), width: reloadWidth, height: 22), leadingSymbol: "doc.on.doc", paddingX: actionPadding)
+                            reload.reservedTitles = [(command, "doc.on.doc"), ("✓ Copied", nil)]
                             reload.label.font = reloadFont; reload.layoutContents()
                             let reloadID = "reload:\(c.harness):\(c.session_id)"
                             let copyKey = TransientFeedbackStore.Key(.menuCopy, reloadID, authority: targetHub)
                             reload.identifier = NSUserInterfaceItemIdentifier(reloadID)
-                            reload.toolTip = "Copy /reload to paste in \(visual.name)"
+                            reload.toolTip = "Copy \(command) to paste in \(visual.name)"
                             reload.showFeedback(key: copyKey)
                             reload.pressed = { [weak self, weak reload] in
                                 guard let self else { return }
-                                self.copyText("/reload", control: reload, key: copyKey)
+                                self.copyText(command, control: reload, key: copyKey)
                                 self.emit(["op":"refresh_available"])
                             }
                             row.addSubview(reload)

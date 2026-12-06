@@ -1,9 +1,12 @@
 //! Application bundle assembly with symlink-preserving resource copying.
 use super::{
     copy_dir_recursive, ensure_cli_shims_native, plugin_source_only, publish_directory,
-    resolve_app_bundle_path, resolve_bundled_plugins_root, resolve_package_root, Candidate,
+    resolve_app_bundle_path, Candidate,
 };
-use crate::plugins::{resolve_builtin_plugins_dir, same_plugin_root, LoadedPlugins, CITO_VERSION};
+use crate::plugins::{
+    distribution_roots, load_plugins_from_roots, resolve_package_root, valid_plugin_command,
+    LoadedPlugins, CITO_VERSION,
+};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::{
     env, fs,
@@ -182,19 +185,19 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
         return Err("App bundle requires AppIcon.icns".into());
     }
 
-    if let Some(mut plugins_src) = resolve_builtin_plugins_dir() {
-        if plugins_src.ends_with("runtime/plugins")
-            || fs::canonicalize(&plugins_src).is_ok_and(|dir| dir.ends_with("runtime/plugins"))
-            || same_plugin_root(&plugins_src, &state_dir.join("plugins"))
-        {
-            // Runtime staging may omit overridden IDs; keep their bundled fallback in the App.
-            plugins_src = resolve_bundled_plugins_root().unwrap_or(plugins_src);
+    // Package the distribution for each ID, never the user's selected override or staging tree.
+    let roots: Vec<_> = distribution_roots(pkg_root, Some(state_dir))
+        .map(|dir| (dir, true))
+        .collect();
+    for plugin in load_plugins_from_roots(&roots, None, false, |_, _| true).plugins {
+        let destination = resources_dir.join("plugins").join(&plugin.id);
+        copy_dir_recursive(&plugin.plugin_dir, &destination, plugin_source_only)?;
+        if !valid_plugin_command(&destination, &plugin.command[0]) {
+            return Err(format!(
+                "PLUGIN_LOAD_ERROR: Invalid bundle executable for {}",
+                plugin.id
+            ));
         }
-        copy_dir_recursive(
-            &plugins_src,
-            &resources_dir.join("plugins"),
-            plugin_source_only,
-        )?;
     }
 
     fs::copy(
@@ -207,8 +210,9 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
         .args(["-cr", &app_path.to_string_lossy()])
         .status();
 
-    let sign_id = env::var("CITO_CODESIGN_IDENTITY")
-        .or_else(|_| env::var("APPLE_SIGNING_IDENTITY"))
+    let sign_id = ["CITO_CODESIGN_IDENTITY", "APPLE_SIGNING_IDENTITY"]
+        .into_iter()
+        .find_map(|key| env::var(key).ok().filter(|s| !s.trim().is_empty()))
         .unwrap_or_default();
     let status = if !sign_id.trim().is_empty() {
         Command::new("/usr/bin/codesign")

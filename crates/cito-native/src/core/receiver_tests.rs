@@ -141,6 +141,10 @@ impl Fixture {
             post_setup_hint: None,
             post_disconnect_hint: None,
             reload_hint: None,
+            reload_command: None,
+            caller_env: vec![],
+            launcher_env_keys: Default::default(),
+            process_matchers: vec![],
             channel: Default::default(),
         }
     }

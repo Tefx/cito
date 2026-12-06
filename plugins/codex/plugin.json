@@ -11,6 +11,14 @@
   "cliFlag": true,
   "autoListen": {"mode": "activity", "recentWindowMs": 900000, "idleTimeoutMs": 3600000},
   "pidBound": false,
+  "callerEnv": ["CODEX_THREAD_ID"],
+  "processMatchers": [
+    {"name": "codex"},
+    {"scriptName": "codex.js"},
+    {"scriptName": "codex.mjs"},
+    {"pathSuffix": "/Codex.app/Contents/MacOS/Codex"},
+    {"pathSuffix": "/ChatGPT.app/Contents/MacOS/ChatGPT"}
+  ],
   "command": [
     "./bin/cito-plugin-codex"
   ],

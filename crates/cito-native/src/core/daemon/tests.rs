@@ -65,6 +65,10 @@ fn script_plugin(
         post_setup_hint: None,
         post_disconnect_hint: None,
         reload_hint: None,
+        reload_command: None,
+        caller_env: vec![],
+        launcher_env_keys: Default::default(),
+        process_matchers: vec![],
         channel: Default::default(),
     }
 }
@@ -1607,9 +1611,12 @@ fn mcp_send_accepts_mixed_case_hub_prefixes_but_not_mixed_case_harnesses() {
             .find(|tool| tool["name"] == name)
             .unwrap()["inputSchema"]["properties"]
     };
-    let pattern = schema("cito_send")["to"]["pattern"].as_str().unwrap();
-    assert!(pattern.starts_with("^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,31}:)?"));
-    assert!(pattern.contains("(?:/[a-z0-9][a-z0-9_-]{0,31})?"));
+    for tool in tools["tools"].as_array().unwrap() {
+        assert_eq!(
+            tool["inputSchema"]["properties"]["hub"],
+            schema("cito_send")["hub"]
+        );
+    }
     assert_eq!(
         schema("cito_find")["harness"]["pattern"],
         "^[a-z0-9][a-z0-9_-]{0,31}$"
@@ -5735,6 +5742,7 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
     );
     check("local:thread:source", "thread:source")?;
     check("local:thread:missing", "thread:missing")?;
+    check("thread:source", "thread:source")?;
     check("plain", "plain")
 }
 
@@ -7010,18 +7018,64 @@ fn ui_mailbox_emits_complete_ndjson_snapshots_and_receipts() {
 }
 
 #[test]
-fn mcp_signal_reference_bounds_count_utf8_bytes() {
-    let reference = "é".repeat(80) + "x";
-    for (id, valid) in [
-        ("".to_string(), false),
-        (reference.clone(), true),
-        (reference + "x", false),
+fn mcp_positive_json_integer_limits_share_exact_numeric_admission() {
+    for (wire, expected) in [
+        ("1", Some(1)),
+        ("1.0", Some(1)),
+        ("1e1", Some(10)),
+        ("4503599627370496.0", Some(1 << 52)),
+        ("9007199254740992.0", None),
+        ("9007199254740994.0", None),
+        ("18446744073709551615", Some(u64::MAX)),
+        ("18446744073709551616", None),
+        ("1.5", None),
+        ("-1", None),
+        ("0", None),
+        ("0.0", None),
+        (r#""1""#, None),
     ] {
-        for (tool, args) in [
-            ("cito_inbox", json!({"ack_ids":[id]})),
+        let value = serde_json::from_str::<Value>(wire).unwrap();
+        assert_eq!(mcp::json_integer_u64(&value), expected, "{wire}");
+        for (tool, max) in [("cito_find", 50), ("cito_inbox", 1000)] {
+            assert_eq!(
+                mcp::validate_tool_input(tool, &json!({"limit":value})).is_ok(),
+                expected.is_some_and(|n| n <= max),
+                "{tool}: {wire}"
+            );
+        }
+    }
+    for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(serde_json::Number::from_f64(nonfinite).is_none());
+        assert_eq!(mcp::json_integer_u64(&json!(nonfinite)), None);
+    }
+}
+
+#[test]
+fn mcp_signal_reference_bounds_count_utf8_bytes() {
+    let reference = "é".repeat(64);
+    let max = format!("signal/{}:batch_{}", "w".repeat(32), "x".repeat(122));
+    assert_eq!(max.len(), 168);
+    for (id, ack_ok, reply_ok) in [
+        (String::new(), false, false),
+        (reference.clone(), true, true),
+        (format!("{reference}x"), false, false),
+        (format!("work:{reference}"), true, true),
+        (format!("work:{reference}x"), false, false),
+        (format!("signal/work:{reference}"), true, true),
+        (format!("signal/work:{reference}x"), false, false),
+        ("signal/work:".into(), false, false),
+        (format!("batch/work:{reference}"), true, false),
+        (format!("batch/work:{reference}x"), false, false),
+        ("batch/work:".into(), false, true), // An opaque signal ID for send.
+        (format!("{max}x"), false, false),
+        (max, true, true),
+    ] {
+        for (tool, args, valid) in [
+            ("cito_inbox", json!({"ack_ids":[id]}), ack_ok),
             (
                 "cito_send",
                 json!({"to":"@self","message":"reply","in_reply_to":id}),
+                reply_ok,
             ),
         ] {
             assert_eq!(
@@ -7031,7 +7085,88 @@ fn mcp_signal_reference_bounds_count_utf8_bytes() {
                 id.len()
             );
         }
+        let args = json!({"to":"@self","message":"reply","idempotency_key":id});
+        assert_eq!(
+            mcp::validate_tool_input("cito_send", &args).is_ok(),
+            (1..=128).contains(&id.len())
+        );
     }
+}
+
+#[test]
+fn mcp_reference_schema_patterns_match_ascii_and_expose_utf8_limit() {
+    let tools = mcp::tools_list();
+    let property = |tool, key: &str| {
+        &tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == tool)
+            .unwrap()["inputSchema"]["properties"][key]
+    };
+    let schemas = json!([
+        property("cito_send", "in_reply_to"),
+        property("cito_inbox", "ack_ids")["items"],
+    ]);
+    let max = format!("signal/{}:batch_{}", "w".repeat(32), "x".repeat(122));
+    let utf8 = "é".repeat(64);
+    let probes = [
+        (String::new(), [false, false], [false, false]),
+        ("signal/work:".into(), [false, false], [false, false]),
+        ("signal/work:\n".into(), [true, true], [true, true]),
+        ("signal/local:".into(), [false, false], [false, false]),
+        ("signal/LOCAL:".into(), [true, true], [true, true]), // Opaque, not a valid Hub prefix.
+        ("batch/work:".into(), [true, false], [true, false]),
+        ("batch/work:batch_x".into(), [true, true], [true, true]),
+        (format!("{max}x"), [false, false], [false, false]),
+        (max, [true, true], [true, true]),
+        (format!("signal/work:{utf8}"), [true, true], [true, true]),
+        (format!("signal/work:{utf8}x"), [true, true], [false, false]),
+    ];
+    for (id, _, [send_ok, ack_ok]) in &probes {
+        assert_eq!(
+            mcp::validate_tool_input(
+                "cito_send",
+                &json!({"to":"@self","message":"reply","in_reply_to":id})
+            )
+            .is_ok(),
+            *send_ok,
+            "{id:?}"
+        );
+        assert_eq!(
+            mcp::validate_tool_input("cito_inbox", &json!({"ack_ids":[id]})).is_ok(),
+            *ack_ok,
+            "{id:?}"
+        );
+    }
+    // JSON Schema uses ECMAScript regexes. Execute the published patterns instead
+    // of approximating them with a different regex engine in Rust.
+    let output = std::process::Command::new("node")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args([
+            "-e",
+            r#"
+const [schemas, probes] = JSON.parse(process.argv[1]);
+for (const [id, expected] of probes) {
+    const length = [...id].length;
+    for (const [index, schema] of schemas.entries()) {
+        const admitted = length >= schema.minLength && length <= schema.maxLength &&
+            schema.anyOf.some(branch => length <= (branch.maxLength ?? Infinity) &&
+                new RegExp(branch.pattern, 'u').test(id));
+        if (admitted !== expected[index]) throw Error(`${index}: ${JSON.stringify(id)}`);
+    }
+}
+"#,
+            &json!([schemas, probes]).to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

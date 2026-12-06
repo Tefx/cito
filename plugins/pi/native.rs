@@ -615,6 +615,7 @@ fn probe_fence(req: &Value) -> Result<Option<Value>> {
 }
 
 pub fn handle(req: &Value) -> Result<Value> {
+    admit_plugin_request(req)?;
     let op = str_at(req, "op").unwrap_or("");
     if matches!(op, "setup_inspect" | "setup_apply" | "setup_remove") {
         return setup(req);
@@ -794,6 +795,14 @@ pub fn handle(req: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_matches_the_cli_and_its_own_entrypoint_script() {
+        for cmd in ["pi", "pi-coding-agent", "node /opt/pi-coding-agent/cli.js"] {
+            assert!(matches_process(cmd));
+        }
+        assert!(!matches_process("node /tmp/cli.js /opt/pi-coding-agent/"));
+    }
 
     #[test]
     fn prompt_about_strips_reference_blocks_and_uses_first_meaningful_line() {

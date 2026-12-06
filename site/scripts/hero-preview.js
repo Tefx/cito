@@ -28,37 +28,4 @@
     });
   }
 
-  // Tabbed workflow step previews (Moments 01-03)
-  for (const preview of document.querySelectorAll("[data-surface-preview]")) {
-    const tabs = Array.from(preview.querySelectorAll('[role="tab"][aria-controls]'));
-    const panels = Array.from(preview.querySelectorAll('[role="tabpanel"][id]'));
-
-    function activateStep(tab) {
-      const target = tab.getAttribute("aria-controls");
-      for (const item of tabs) {
-        const selected = item === tab;
-        item.setAttribute("aria-selected", String(selected));
-        item.tabIndex = selected ? 0 : -1;
-      }
-      for (const panel of panels) {
-        panel.hidden = panel.id !== target;
-      }
-    }
-
-    for (const [index, tab] of tabs.entries()) {
-      tab.tabIndex = tab.getAttribute("aria-selected") === "true" ? 0 : -1;
-      tab.addEventListener("click", () => activateStep(tab));
-      tab.addEventListener("keydown", (event) => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const nextIndex =
-          event.key === "Home" ? 0 :
-          event.key === "End" ? tabs.length - 1 :
-          (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-        tabs[nextIndex].focus();
-        activateStep(tabs[nextIndex]);
-      });
-    }
-  }
-
 })();

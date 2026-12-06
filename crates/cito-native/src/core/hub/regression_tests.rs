@@ -889,6 +889,18 @@ fn auto_ack_requires_a_successful_ready_delivery() -> Result<(), String> {
         (json!({"ok":false,"retryable":true}), "failed"),
         (json!({"ok":false,"retryable":false}), "failed_permanent"),
         (json!({"effect_unknown":true}), "effect_unknown"),
+        (
+            json!({"ok":true,"effect_unknown":"false"}),
+            "effect_unknown",
+        ),
+        (
+            json!({"progress":true,"effect_unknown":null}),
+            "effect_unknown",
+        ),
+        (
+            json!({"ok":false,"retryable":true,"error":"Outbound queue is full","effect_unknown":0}),
+            "effect_unknown",
+        ),
         (json!({"ok":true}), "delivered"),
     ] {
         let f = Fixture::new();
@@ -913,6 +925,62 @@ fn auto_ack_requires_a_successful_ready_delivery() -> Result<(), String> {
         assert!(f.acked_at(&node, "message")?.is_null());
         assert!(sub.try_recv().is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn http_rpc_rejects_malformed_params_before_dispatch_or_mutation() -> Result<(), String> {
+    let f = Fixture::new();
+    let server = f
+        .hub
+        .start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let client = crate::core::transport::HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}",server.address)}),
+        "alice",
+        None,
+    );
+    for (op, params) in [
+        ("account_info", Value::Null),
+        ("account_info", json!([])),
+        ("kv_put", json!({"key":"test","data":{"scope":""}})),
+        ("kv_put", json!({"key":"test","data":{"scope":"invalid"}})),
+        (
+            "js_publish",
+            json!({"subject":"cito.signal.test","opts":{"msg_id":""}}),
+        ),
+        (
+            "js_publish",
+            json!({"subject":"cito.signal.test","opts":{"msgID":""}}),
+        ),
+        (
+            "stream_publish",
+            json!({"subject":"cito.signal.test","msg_id":""}),
+        ),
+        (
+            "consumer_add",
+            json!({"config":{"name":"test","filter_subject":42}}),
+        ),
+    ] {
+        assert!(
+            client
+                .rpc(op, &params)
+                .unwrap_err()
+                .starts_with("INVALID_INPUT:"),
+            "{op}: {params}"
+        );
+    }
+    for table in ["hub_kv", "hub_signals", "hub_consumers"] {
+        assert!(f
+            .hub
+            .inner
+            .db
+            .query(&format!("SELECT 1 FROM {table}"), &[])?
+            .is_empty());
+    }
+    let publish = json!({"subject":"cito.signal.test","opts":{"msg_id":"once"}});
+    assert_eq!(client.rpc("js_publish", &publish)?["duplicate"], false);
+    assert_eq!(client.rpc("js_publish", &publish)?["duplicate"], true);
     Ok(())
 }
 

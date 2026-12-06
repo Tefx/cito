@@ -407,33 +407,23 @@ pub fn env_value(req: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
         .or_else(|| std::env::var(key).ok())
 }
-pub(crate) const CALLER_ENV_KEYS: [&str; 4] = [
-    "CODEX_THREAD_ID",
-    "CLAUDE_SESSION_ID",
-    "ANTIGRAVITY_CONVERSATION_ID",
-    "CLAUDE_CODE_ENTRYPOINT",
-];
-
-/// Capture session hints from the immediate transport, not the daemon launcher.
-pub fn capture_caller_env() -> Value {
-    Value::Object(
-        CALLER_ENV_KEYS
-            .into_iter()
-            .filter_map(|key| {
-                let value = std::env::var(key).ok()?;
-                (!value.trim().is_empty()).then(|| (key.into(), Value::String(value)))
-            })
-            .collect(),
-    )
+// Plugin-side process matching uses the current transport profile.
+fn transport_plugins() -> Option<crate::plugins::LoadedPlugins> {
+    let dir = crate::plugins::state_dir_from_env().ok()?;
+    Some(crate::plugins::load_plugins_readonly(&dir))
 }
 
 /// Admit only flat, allowlisted non-blank strings; retain opaque value bytes.
-pub fn filter_caller_env(env: &Value) -> Value {
+pub(crate) fn caller_env_from<'a>(
+    keys: impl Iterator<Item = &'a str>,
+    get: impl Fn(&str) -> Option<String>,
+) -> Value {
     Value::Object(
-        CALLER_ENV_KEYS
-            .into_iter()
-            .filter_map(|key| Some((key.into(), Value::String(raw_str_at(env, key)?.into()))))
-            .collect(),
+        keys.filter_map(|key| {
+            let value = get(key)?;
+            (!value.trim().is_empty()).then(|| (key.into(), Value::String(value)))
+        })
+        .collect(),
     )
 }
 
@@ -459,8 +449,44 @@ pub fn resolve_daemon_port(env: Option<&str>, configured: Option<&Value>) -> Res
         None => Ok(configured.unwrap_or(DEFAULT_DAEMON_PORT)),
     }
 }
+/// Native profile entrypoints require a home directory, including for per-user
+/// registrations that do not live under the provider's configurable root.
+/// Check the effective request-over-process environment before resolving paths.
+pub fn admit_plugin_request(req: &Value) -> Result<()> {
+    if env_value(req, "HOME").is_none_or(|s| s.trim().is_empty()) {
+        return Err("HOME must not be empty".into());
+    }
+    let path_key = |key: &str| {
+        matches!(key, "CITO_CONFIG_PATH" | "CITO_STATE_DIR")
+            || (key.starts_with("CITO_") && key.ends_with("_HOME"))
+    };
+    if let Some(vars) = req["env"].as_object() {
+        for (key, value) in vars {
+            if path_key(key) && value.as_str().is_none_or(|s| s.trim().is_empty()) {
+                return Err(format!("{key} must not be empty"));
+            }
+        }
+    }
+    for (key, value) in std::env::vars_os() {
+        if let Some(key) = key.to_str().filter(|k| path_key(k)) {
+            if req["env"].get(key).is_none() && value.to_string_lossy().trim().is_empty() {
+                return Err(format!("{key} must not be empty"));
+            }
+        }
+    }
+    if req["state_dir"]
+        .as_str()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err("state_dir must not be empty".into());
+    }
+    // A hook or a one-shot request can select a different profile from its launcher.
+    PROCESS_PLUGINS.get_or_init(|| Some(crate::plugins::load_plugins_readonly(&state(req))));
+    Ok(())
+}
+
 pub fn home(req: &Value) -> PathBuf {
-    PathBuf::from(env_value(req, "HOME").unwrap_or_else(|| "/tmp".into()))
+    PathBuf::from(env_value(req, "HOME").expect("native profile requires HOME"))
 }
 pub fn random_uuid_v4() -> String {
     let mut bytes = [0u8; 16];
@@ -757,7 +783,10 @@ impl FileLock {
         Self::acquire_inner(path, LockMode::Shared)
     }
 
-    fn acquire_exclusive(path: &Path, wait: Option<&mut dyn FnMut() -> Result<()>>) -> Result<Self> {
+    fn acquire_exclusive(
+        path: &Path,
+        wait: Option<&mut dyn FnMut() -> Result<()>>,
+    ) -> Result<Self> {
         Self::acquire_inner(path, LockMode::Exclusive(wait))?.ok_or_else(|| "Lock is busy".into())
     }
 
@@ -1662,11 +1691,6 @@ pub fn has_harness_ancestor(pid: u32, matches: impl Fn(u32, &str) -> bool) -> bo
     false
 }
 
-pub fn desktop_command(entry: &str) -> bool {
-    entry.ends_with("/Codex.app/Contents/MacOS/Codex")
-        || entry.ends_with("/ChatGPT.app/Contents/MacOS/ChatGPT")
-}
-
 pub fn endpoint_identity_changed(
     req: &Value,
     current: &Value,
@@ -1676,25 +1700,45 @@ pub fn endpoint_identity_changed(
         || (req["process_identity"].is_object() && req["process_identity"] != *current)
 }
 
-pub fn agent_harness(command: &str) -> Option<&'static str> {
+// Process discovery runs in one-shot CLI/plugin invocations or at sidecar startup.
+static PROCESS_PLUGINS: std::sync::OnceLock<Option<crate::plugins::LoadedPlugins>> =
+    std::sync::OnceLock::new();
+
+pub fn process_match(
+    command: &str,
+) -> Option<(&'static str, &'static crate::plugins::ProcessMatcher)> {
+    process_match_in(
+        PROCESS_PLUGINS.get_or_init(transport_plugins).as_ref()?,
+        command,
+    )
+}
+
+pub fn process_match_in<'a>(
+    plugins: &'a crate::plugins::LoadedPlugins,
+    command: &str,
+) -> Option<(&'a str, &'a crate::plugins::ProcessMatcher)> {
+    use crate::plugins::EntryPredicate::*;
     let (program, script) = process_entrypoint(command)?;
     let entry = script.unwrap_or(program);
     let name = Path::new(entry).file_name()?.to_str()?;
-    match (script.is_some(), name) {
-        (_, "pi") | (false, "pi-coding-agent") | (true, "pi.js" | "pi.mjs") => Some("pi"),
-        (_, "claude") | (true, "claude.js" | "claude.mjs") => Some("claude"),
-        (_, "codex") | (true, "codex.js" | "codex.mjs") => Some("codex"),
-        (true, "cli.js" | "cli.mjs") if entry.contains("/pi-coding-agent/") => Some("pi"),
-        (true, "cli.js" | "cli.mjs") if entry.contains("/claude-code/") => Some("claude"),
-        (false, _) if desktop_command(entry) => Some("codex"),
-        (_, "agy") => Some("antigravity"),
-        // Covers both --app_data_dir antigravity and /.gemini/antigravity paths.
-        // IDE and helper processes are not harness boundaries for integrated terminals.
-        (_, name) if name.starts_with("language_server") && command.contains("antigravity") => {
-            Some("antigravity")
-        }
-        _ => None,
-    }
+    plugins.process_matchers().find(|(_, m)| {
+        let matches = match &m.entry {
+            Name(n) => name == n,
+            ProgramName(n) => script.is_none() && name == n,
+            ScriptName(n) => script.is_some() && name == n,
+            NamePrefix(n) => name.starts_with(n),
+            PathSuffix(path) => script.is_none() && entry.ends_with(path),
+        };
+        matches
+            && m.path_contains.as_ref().is_none_or(|s| entry.contains(s))
+            && m.command_contains
+                .as_ref()
+                .is_none_or(|s| command.contains(s))
+    })
+}
+
+pub fn agent_harness(command: &str) -> Option<&'static str> {
+    process_match(command).map(|(harness, _)| harness)
 }
 pub fn is_agent_harness(command: &str) -> bool {
     agent_harness(command).is_some()
@@ -1783,6 +1827,16 @@ fn process_executable_path(pid: u32) -> Option<PathBuf> {
 pub fn enclosing_endpoint_pid(hint: Option<u32>, parent: u32) -> u32 {
     enclosing_endpoint_pid_with(hint, parent, |pid| {
         process_command(pid).is_ok_and(|cmd| is_agent_harness(&cmd))
+    })
+}
+
+pub fn enclosing_endpoint_pid_for(
+    plugins: &crate::plugins::LoadedPlugins,
+    hint: Option<u32>,
+    parent: u32,
+) -> u32 {
+    enclosing_endpoint_pid_with(hint, parent, |pid| {
+        process_command(pid).is_ok_and(|cmd| process_match_in(plugins, &cmd).is_some())
     })
 }
 
@@ -2475,7 +2529,10 @@ unsafe extern "C" fn sqlite_deadline(arg: *mut libc::c_void) -> libc::c_int {
     let deadline = unsafe { &*arg.cast::<Instant>() };
     i32::from(Instant::now() >= *deadline)
 }
-unsafe extern "C" fn sqlite_busy_deadline(arg: *mut libc::c_void, count: libc::c_int) -> libc::c_int {
+unsafe extern "C" fn sqlite_busy_deadline(
+    arg: *mut libc::c_void,
+    count: libc::c_int,
+) -> libc::c_int {
     // SAFETY: rows_params supplies an aligned pointer to its borrowed Instant
     // for synchronous SQLite calls and unregisters the callback before returning.
     let deadline = unsafe { &*arg.cast::<Instant>() };
@@ -2949,29 +3006,15 @@ mod tests {
     }
 
     #[test]
-    fn agent_harness_distinguishes_clis_from_the_claude_app() {
-        assert_eq!(
-            agent_harness("/Applications/Claude.app/Contents/MacOS/Claude"),
-            None
-        );
-        for (bin, harness) in [
-            ("claude", "claude"),
-            ("codex", "codex"),
-            ("agy", "antigravity"),
-            ("pi", "pi"),
-        ] {
-            assert_eq!(agent_harness(bin), Some(harness));
-        }
-    }
-
-    #[test]
     fn caller_env_keeps_only_flat_nonblank_allowlisted_strings() {
-        let env = json!({"CODEX_THREAD_ID":" thread ","CLAUDE_SESSION_ID":" ","ANTIGRAVITY_CONVERSATION_ID":{"id":"nested"},"CLAUDE_CODE_ENTRYPOINT":42,"OTHER_TOKEN":"sentinel","OTHER_KEY":"sentinel","OTHER_SECRET":"sentinel"});
+        let env =
+            json!({"A":" value ","B":" ","C":{"id":"nested"},"D":42,"OTHER_TOKEN":"sentinel"});
         assert_eq!(
-            filter_caller_env(&env),
-            json!({"CODEX_THREAD_ID":" thread "})
+            caller_env_from(["A", "B", "C", "D", "E"].into_iter(), |k| env[k]
+                .as_str()
+                .map(str::to_owned)),
+            json!({"A":" value "})
         );
-        assert_eq!(filter_caller_env(&json!([env])), json!({}));
     }
 
     #[test]
@@ -3019,7 +3062,12 @@ mod tests {
         }
         let mut req = json!({"env":{"HOME":root,"SAMPLE_OVERRIDE":"~/sample-cli"}});
         let lookup = |req: &Value| {
-            resolve_cli_binary(req, "SAMPLE_OVERRIDE", "sample-cli", std::slice::from_ref(&fallback))
+            resolve_cli_binary(
+                req,
+                "SAMPLE_OVERRIDE",
+                "sample-cli",
+                std::slice::from_ref(&fallback),
+            )
         };
         assert_eq!(lookup(&req), Some(bin.clone()));
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o600)).unwrap();
@@ -3512,32 +3560,8 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_harness_excludes_ide_and_terminal_ancestors() {
-        for command in [
-            "agy",
-            "/usr/local/bin/agy --help",
-            "language_server --app_data_dir antigravity",
-            "language_server_macos_arm\0--log-dir\0/Users/alice/.gemini/antigravity/logs\0",
-        ] {
-            assert_eq!(agent_harness(command), Some("antigravity"), "{command:?}");
-        }
-        for command in [
-            "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
-            "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper\0--type=utility\0",
-            "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Plugin).app/Contents/MacOS/Antigravity Helper (Plugin)\0--type=utility\0--utility-sub-type=node.mojom.NodeService\0--logsPath=/Users/alice/.gemini/antigravity/logs\0",
-            "/Applications/Antigravity.app/Contents/Resources/app/node_modules/node-pty/build/Release/spawn-helper\0/Users/alice/.gemini/antigravity\0",
-            "language_server --app_data_dir other",
-            "sh -c agy",
-            "agy-wrapper --app_data_dir antigravity",
-        ] {
-            assert_eq!(agent_harness(command), None, "{command:?}");
-            assert!(!is_agent_harness(command), "{command:?}");
-        }
-    }
-
-    #[test]
     fn interpreter_entrypoint_ignores_loader_values_and_rejects_eval() {
-        assert_eq!(process_entrypoint("/Applications/Runtime Tools/node\0--require\0/tmp/preload with spaces.js\0/Users/alice/Agent Tools/pi.mjs\0--session\0other\0"), Some(("/Applications/Runtime Tools/node", Some("/Users/alice/Agent Tools/pi.mjs"))));
+        assert_eq!(process_entrypoint("/Applications/Runtime Tools/node\0--require\0/tmp/preload with spaces.js\0/Users/alice/Agent Tools/example.mjs\0--session\0other\0"), Some(("/Applications/Runtime Tools/node", Some("/Users/alice/Agent Tools/example.mjs"))));
         assert_eq!(
             process_entrypoint("/Applications/Agent Tools/agent\0--flag\0"),
             Some(("/Applications/Agent Tools/agent", None))

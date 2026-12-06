@@ -450,7 +450,12 @@ impl OidcVerifier {
                 roles.iter().any(|role| {
                     let name = match role {
                         Value::String(name) => Some(name.as_str()),
-                        Value::Object(obj) if obj.get("isEnabled") != Some(&Value::Bool(false)) => {
+                        Value::Object(obj)
+                            if matches!(
+                                obj.get("isEnabled"),
+                                None | Some(Value::Null | Value::Bool(true))
+                            ) =>
+                        {
                             obj.get("name").and_then(Value::as_str)
                         }
                         _ => None,

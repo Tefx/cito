@@ -735,6 +735,7 @@ fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
     let _lock = serial();
     for operation in ["--disconnect-all", "--uninstall"] {
         let f = Fixture::new(json!({"hubs":{"work":{"url":"https://hub.example.com"}}}));
+        fs::write(&f.config, "{incomplete").unwrap();
         let sentinel = f.home.join("retained");
         fs::write(&sentinel, "outside the profile").unwrap();
         for name in [
@@ -1631,6 +1632,14 @@ fn user_plugin_overrides_take_precedence_and_fall_back_after_removal() {
             if index < 3 {
                 assert_eq!(plugin.display_name, expected);
                 assert_eq!(plugin.plugin_dir, dirs[index]);
+                assert!(cito_native::setup::is_staged_plugin_intact(
+                    &config.state_dir,
+                    plugin
+                ));
+                cito_native::setup::ensure_single_plugin_staged(&config.state_dir, plugin).unwrap();
+                let removed = cito_native::setup::remove_plugin_setup(plugin).unwrap();
+                assert_eq!(removed[0].target, expected);
+                assert_eq!(removed[0].path, dirs[index].display().to_string());
                 let actual =
                     cito_native::plugins::plugin_request(plugin, &json!({"op":"probe"})).unwrap();
                 assert_eq!(actual["source"], expected);
@@ -1667,7 +1676,7 @@ fn user_plugin_overrides_take_precedence_and_fall_back_after_removal() {
     let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let driver = f.dir.join("override.py");
-    script(&driver, "# purpose: Report the actual selected plugin command and setup source.\n# usage: python3 override.py DISPLAY_NAME\n# effects: Reads one request; emits JSON only.\n# requires: Python standard library.\nimport json, os, sys\nr=json.loads(sys.stdin.readline())\nprint(json.dumps({'ok':True,'installed':True,'configured':True,'source':sys.argv[1],'cwd':os.getcwd(),'paths':[r.get('plugin_dir','')]}))\n");
+    script(&driver, "# purpose: Report the actual selected plugin command and setup source.\n# usage: python3 override.py DISPLAY_NAME\n# effects: Reads one request; emits JSON only.\n# requires: Python standard library.\nimport json, os, sys\nr=json.loads(sys.stdin.readline())\nprint(json.dumps({'ok':True,'installed':True,'configured':True,'source':sys.argv[1],'cwd':os.getcwd(),'paths':[r.get('plugin_dir','')],'actions':[{'target':sys.argv[1],'path':r.get('plugin_dir',''),'status':'removed','detail':'Fixture'}]}))\n");
     for (dir, display) in [
         (f.home.join("first/pi"), "First override"),
         (f.home.join("second/pi"), "Second override"),
@@ -1689,6 +1698,64 @@ fn user_plugin_overrides_take_precedence_and_fall_back_after_removal() {
         "",
     );
     assert!(ok, "{out}\n{err}");
+}
+
+#[test]
+fn path_and_identity_overrides_are_admitted_before_discovery() {
+    if let Ok(expected) = std::env::var("CITO_TEST_EXPECT_CONFIG") {
+        let loaded = cito_native::plugins::load_native_config();
+        if expected == "work" {
+            assert_eq!(loaded.unwrap().0.default_hub, expected);
+        } else {
+            assert!(loaded.unwrap_err().contains(&expected));
+        }
+        return;
+    }
+    let _lock = serial();
+    let f = Fixture::new(json!({"default_hub":"work", "hubs":{"work":{"url":"local://"}}}));
+    let exe = std::env::current_exe().unwrap();
+    for (key, value, expected) in [
+        ("CITO_HUB", None, "work"),
+        ("CITO_HUB", Some(" \t"), "work"),
+        ("CITO_HUB_TOKEN", Some(" leading"), "CITO_HUB_TOKEN"),
+        ("CITO_HUB_TOKEN", Some("a\u{7}b"), "CITO_HUB_TOKEN"),
+        ("CITO_HUB_TOKEN", Some("sample:valid+bytes"), "work"),
+        (
+            "CITO_OIDC_CLIENT_ID",
+            Some("x\u{7}y"),
+            "CITO_OIDC_CLIENT_ID",
+        ),
+        (
+            "CITO_OIDC_REDIRECT_PORT",
+            Some("0"),
+            "CITO_OIDC_REDIRECT_PORT",
+        ),
+        ("CITO_OIDC_REDIRECT_PORT", Some(" 65535 "), "work"),
+        (
+            "CITO_OIDC_REDIRECT_PORT",
+            Some("65536"),
+            "CITO_OIDC_REDIRECT_PORT",
+        ),
+        ("HOME", None, "HOME"),
+        ("HOME", Some(""), "HOME"),
+        ("CITO_STATE_DIR", Some(" \t"), "CITO_STATE_DIR"),
+        ("CITO_CONFIG_PATH", Some(""), "CITO_CONFIG_PATH"),
+        ("CITO_PLUGIN_DIR", Some(" \t"), "CITO_PLUGIN_DIR"),
+    ] {
+        let mut cmd = f.command_builder(exe.to_str().unwrap(), &["--exact", "daemon::discovery_and_setup::path_and_identity_overrides_are_admitted_before_discovery", "--nocapture"]);
+        cmd.env("CITO_TEST_EXPECT_CONFIG", expected);
+        if let Some(value) = value {
+            cmd.env(key, value);
+        } else {
+            cmd.env_remove(key);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{key}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]
@@ -1730,12 +1797,12 @@ fn legacy_cleanup_rejects_invalid_native_config_without_deleting_plugins() {
 #[test]
 fn bundled_plugin_sources_survive_user_root_and_child_symlinks() {
     if std::env::var_os("CITO_TEST_SOURCE_ALIASES").is_some() {
-        use cito_native::{core::hub_plugins, plugins, setup};
+        use cito_native::{core::hub_plugins, plugins};
         let state = std::path::PathBuf::from(std::env::var("CITO_STATE_DIR").unwrap());
         let source = std::path::PathBuf::from(std::env::var("CITO_BUILTIN_PLUGINS_DIR").unwrap());
         let user = state.join("plugins");
         assert_eq!(
-            setup::resolve_bundled_plugin_dir("telegram"),
+            plugins::resolve_bundled_plugin_dir("telegram"),
             source.join("telegram")
         );
         let originals: Vec<_> = ["telegram", "pi"]
@@ -1934,6 +2001,11 @@ fn legacy_staged_plugins_migrate_without_discarding_custom_overrides() {
             for (id, kind) in [("pi", "agent"), ("telegram", "human-channel")] {
                 let dir = user_root.join(id);
                 fs::create_dir_all(&dir).unwrap();
+                if let Some(relative) = command[0].as_str().and_then(|s| s.strip_prefix("./")) {
+                    let executable = dir.join(relative);
+                    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+                    script(&executable, "#!/bin/sh\nexit 0\n");
+                }
                 fs::write(
                     dir.join("plugin.json"),
                     json!({"id":id,"kind":kind,
@@ -2345,6 +2417,71 @@ fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
 }
 
 #[test]
+fn standalone_hub_data_dir_rejects_blank_and_only_expands_home_when_needed() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = guard.local_addr().unwrap().port().to_string();
+    f.env.remove("HOME");
+    for (value, expected) in [
+        (None, "HOME"),
+        (Some(" \t "), "CITO_HUB_DATA_DIR"),
+        (Some("~/hub"), "HOME"),
+    ] {
+        if let Some(value) = value {
+            f.env.insert("CITO_HUB_DATA_DIR".into(), value.into());
+        } else {
+            f.env.remove("CITO_HUB_DATA_DIR");
+        }
+        let (ok, _, err) = f.command(NATIVE, &["hub", "--port", &port], "");
+        assert!(
+            !ok && err.contains(&format!("{expected} must not be empty")),
+            "{err}"
+        );
+    }
+    let data = f.dir.join("hub-data");
+    let (ok, _, err) = f.command(
+        NATIVE,
+        &["hub", "--port", &port, "--data-dir", data.to_str().unwrap()],
+        "",
+    );
+    assert!(!ok && data.join("hub.sqlite").is_file(), "{err}");
+}
+
+#[test]
+fn standalone_hub_validates_plugin_dir_before_opening_storage() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = guard.local_addr().unwrap().port().to_string();
+    let plugins = f.dir.join("extra-plugins");
+    fs::create_dir(&plugins).unwrap();
+    for (index, value) in [None, Some(""), Some(" \t "), plugins.to_str()]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(value) = value {
+            f.env.insert("CITO_PLUGIN_DIR".into(), value.into());
+        } else {
+            f.env.remove("CITO_PLUGIN_DIR");
+        }
+        let data = f.dir.join(format!("hub-data-{index}"));
+        let (ok, _, err) = f.command(
+            NATIVE,
+            &["hub", "--port", &port, "--data-dir", data.to_str().unwrap()],
+            "",
+        );
+        assert!(!ok, "The port is already occupied");
+        let valid = value.is_none_or(|v| !v.trim().is_empty());
+        assert_eq!(data.join("hub.sqlite").is_file(), valid, "{value:?}: {err}");
+        if !valid {
+            assert!(err.contains("CITO_PLUGIN_DIR must not be empty"), "{err}");
+            assert!(!data.exists());
+        }
+    }
+}
+
+#[test]
 fn cli_help_precedes_config_and_state_access_for_every_command() {
     let _lock = serial();
     let mut f = Fixture::new(json!({}));
@@ -2648,7 +2785,8 @@ fn cli_validation_dry_run_and_selective_harness_configuration() {
         )
         .0
     );
-    assert!(!legacy.exists());
+    // Setup can recover a missing executable, not prove ownership of arbitrary user files.
+    assert_eq!(fs::read(legacy.join("keep")).unwrap(), b"legacy payload");
     assert!(f.home.join(".pi/agent/settings.json").exists());
     assert!(!f.home.join(".codex/config.toml").exists());
     assert!(!f.home.join(".claude/settings.json").exists());

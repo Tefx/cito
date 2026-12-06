@@ -11,6 +11,7 @@ struct HarnessMeta: Decodable, Equatable {
     let kind: String?
     let pid_bound: Bool?
     let idle_timeout_ms: UInt64?
+    var reload_command: String? = nil
     var surfaces: String? = nil
 }
 struct HarnessVisual {
@@ -129,6 +130,7 @@ struct Candidate: Decodable, Equatable {
     let custom_title: Bool?
     let needs_reload: Bool?
     let reload_hint: String?
+    var reload_command: String? = nil
     var generic_title: Bool? = nil
     var title_fallback_hubs: [String]? = nil
 }

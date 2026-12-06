@@ -43,6 +43,8 @@
     "manualDisclosure": true,
     "openUrlLabel": "Open in Telegram ↗",
     "privateIdentityField": "chatId",
+    "privateIdentityFormat": "positiveInteger",
+    "privateIdentityLabelPrefix": "Chat ",
     "deliveryVerificationHelpText": "Send /start to the bot or click Send Test to verify delivery.",
     "actionLabel": "Pair Account…",
     "helpText": "Generate a one-time /start code to link your Telegram chat (expires in 10 minutes)."

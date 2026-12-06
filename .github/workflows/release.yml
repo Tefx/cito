@@ -15,7 +15,9 @@ permissions:
   actions: read
 
 concurrency:
+  # Serialize publication and tap updates without replacing a pending tag.
   group: cito-release
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -55,10 +57,11 @@ jobs:
         env:
           HOMEBREW_TAP_SSH_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
         run: |
-          if [ -z "$HOMEBREW_TAP_SSH_KEY" ]; then
-            echo '::error::Configure HOMEBREW_TAP_SSH_KEY with the write-enabled deploy key for the declared tap.'
-            exit 1
-          fi
+          python3 - <<'PY'
+          import os, sys
+          if not os.environ.get('HOMEBREW_TAP_SSH_KEY', '').strip():
+              sys.exit('::error::Configure HOMEBREW_TAP_SSH_KEY with the write-enabled deploy key for the declared tap.')
+          PY
       - name: Reuse immutable release assets on retry
         id: assets
         env:

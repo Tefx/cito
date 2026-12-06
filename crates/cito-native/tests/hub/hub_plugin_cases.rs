@@ -216,6 +216,7 @@ fn channel_inventory_uses_manifest_snapshot_until_plugin_roots_reload() {
         "id":"sample","kind":"human-channel","displayName":"Sample",
         "command":["./driver"],"supportsOutboundOnly":true,
         "serviceActions":{"save":"Save Credentials","change":"Replace Credentials","clear":"Clear Credentials"},
+        "pairing":{"privateIdentityField":"destination","privateIdentityLabelPrefix":"Room "},
         "fields":[{"key":"destination","scope":"user","type":"string","placeholder":"Enter a destination"}]
     });
     fs::write(&path, manifest.to_string()).unwrap();
@@ -231,7 +232,15 @@ fn channel_inventory_uses_manifest_snapshot_until_plugin_roots_reload() {
         .unwrap()["channels"][0]
             .clone()
     };
+    let configure = |user: &str| {
+        hub.rpc("human_channels_configure", &json!({"plugin_id":"sample","enabled":false,"user_config":{"destination":"west:office"}}), Some(&crate::core::identity::principal(user)))
+    };
+    configure("alice").unwrap();
+    assert!(configure("bob")
+        .unwrap_err()
+        .starts_with("DESTINATION_IN_USE:"));
     let channel = list();
+    assert_eq!(channel["display_label"], "Room west:office");
     assert_eq!(channel["supports_outbound_only"], true);
     assert_eq!(channel["service_save_label"], "Save Credentials");
     assert_eq!(channel["service_change_label"], "Replace Credentials");
@@ -429,9 +438,18 @@ fn packaged_channel_plugin_roots_resolve_and_preserve_override_order() {
         )
         .unwrap();
     }
-    let runtime = dir.join("data/runtime/plugins/telegram");
-    fs::create_dir_all(&runtime).unwrap();
-    fs::write(runtime.join("plugin.json"), "{malformed").unwrap();
+    let detached = dir.join("builtin/brew-fixture");
+    fs::write(detached.join("plugin.json"), json!({"id":"brew-fixture","displayName":"Channel","kind":"human-channel","version":crate::plugins::CITO_VERSION,"command":["./driver"]}).to_string()).unwrap();
+    fs::write(
+        detached.join("driver"),
+        "#!/bin/sh\nprintf '%s\\n' '{\"op\":\"ready\"}'\nread -r request\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(detached.join("driver"), fs::Permissions::from_mode(0o755)).unwrap();
+    let fallback = dir.join("builtin/telegram");
+    fs::create_dir_all(&fallback).unwrap();
+    fs::write(fallback.join("plugin.json"), "{malformed").unwrap();
     let user = dir.join("data/plugins/telegram");
     fs::create_dir_all(&user).unwrap();
     fs::write(
@@ -469,6 +487,104 @@ fn packaged_channel_plugin_roots_resolve_and_preserve_override_order() {
 }
 
 #[test]
+fn runnable_packaged_channel_wins_over_staged_copy_in_native_and_hub() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
+        "cito-packaged-precedence-{}",
+        crate::plugins::random_uuid_v4()
+    )));
+    let contents = root.join("Cito.app/Contents");
+    let worker = contents.join("MacOS/test-worker");
+    fs::create_dir_all(worker.parent().unwrap()).unwrap();
+    // Run our own test binary from a package layout, not from Cargo's debug profile.
+    fs::copy(std::env::current_exe().unwrap(), &worker).unwrap();
+    for (relative, label, version) in [
+        (
+            "Cito.app/Contents/Resources/plugins",
+            "Packaged channel",
+            "2.0.0",
+        ),
+        ("data/runtime/plugins", "Staged channel", "1.0.0"),
+    ] {
+        let plugin = root.join(relative).join("sample");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(
+            plugin.join("plugin.json"),
+            json!({
+                "id":"sample","kind":"human-channel","scope":"hub","command":["./driver"],
+                "displayName":label,"version":version
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let driver = plugin.join("driver");
+        fs::write(&driver, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let result = Command::new(worker)
+        .args([
+            "--exact",
+            "core::hub_plugins::tests::packaged_precedence_worker",
+            "--ignored",
+        ])
+        .env_clear()
+        .env("HOME", root.as_path())
+        .env("CITO_PLUGIN_ROOT_TEST", root.as_path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+#[ignore = "isolated worker invoked from a package layout"]
+fn packaged_precedence_worker() {
+    let root = PathBuf::from(std::env::var("CITO_PLUGIN_ROOT_TEST").unwrap());
+    let data = root.join("data");
+    let packaged = root.join("Cito.app/Contents/Resources/plugins");
+    let staged = data.join("runtime/plugins");
+    let exe = std::env::current_exe().unwrap();
+    let roots = crate::plugins::plugin_roots_for_executable(&data, Some(&exe));
+    let position = |path: &Path| {
+        roots
+            .iter()
+            .position(|(p, builtin)| *builtin && p == path)
+            .unwrap()
+    };
+    assert!(position(&packaged) < position(&staged));
+    for (plugin_root, label) in [(&packaged, "Packaged channel"), (&staged, "Staged channel")] {
+        let registry = crate::plugins::load_plugins(&data);
+        let sample = registry.find_by_id("sample").unwrap();
+        assert_eq!(
+            sample.plugin_dir.canonicalize().unwrap(),
+            plugin_root.join("sample").canonicalize().unwrap()
+        );
+        let hub = crate::hub::HubEngine::open_with_channels(&data, "none", false).unwrap();
+        let inventory = hub
+            .rpc(
+                "human_channels_list",
+                &json!({}),
+                Some(&crate::core::identity::principal("alice")),
+            )
+            .unwrap();
+        hub.shutdown();
+        let channel = inventory["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "sample")
+            .unwrap();
+        assert_eq!(channel["display_name"], label);
+        fs::remove_dir_all(plugin_root).unwrap();
+    }
+}
+
+#[test]
 #[ignore = "isolated environment worker invoked by the packaged roots test"]
 fn packaged_roots_worker() {
     let dir = PathBuf::from(std::env::var("CITO_PLUGIN_ROOT_TEST").unwrap());
@@ -489,6 +605,23 @@ fn packaged_roots_worker() {
     )
     .unwrap();
     assert_plugin(&plugins, "brew-fixture", dir.join("builtin/brew-fixture"));
+    let detached = plugins.iter().find(|p| p.id == "brew-fixture").unwrap();
+    crate::setup::ensure_single_plugin_staged(&data, detached).unwrap();
+    assert!(crate::setup::is_staged_plugin_intact(&data, detached));
+    let (tx, rx) = mpsc::channel();
+    let process = ChannelProcess::spawn(
+        detached,
+        Arc::new(move |event| {
+            let _ = tx.send(event);
+            None
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap()["op"],
+        "ready"
+    );
+    process.shutdown();
     assert_plugin(&plugins, "extra-fixture", dir.join("extra/extra-fixture"));
     assert_plugin(&plugins, "data-fixture", data.join("plugins/data-fixture"));
 
@@ -507,7 +640,6 @@ fn packaged_roots_worker() {
         "extra",
         "data/plugins",
         "builtin",
-        "data/runtime/plugins",
         "Cito.app/Contents/Resources/plugins",
     ] {
         let expected = dir.join(relative).join("override-fixture");
@@ -522,13 +654,17 @@ fn packaged_roots_worker() {
         );
         fs::remove_dir_all(expected).unwrap();
     }
+    assert!(discover(&roots, Some(&data.join("plugins")))
+        .unwrap()
+        .iter()
+        .all(|plugin| plugin.id != "override-fixture"));
     let user = data.join("plugins/telegram");
     assert_plugin(
         &discover(&roots, Some(&data.join("plugins"))).unwrap(),
         "telegram",
         user.clone(),
     );
-    let fallback = dir.join("data/runtime/plugins/telegram");
+    let fallback = dir.join("builtin/telegram");
     fs::write(fallback.join("plugin.json"), json!({"id":"telegram","kind":"human-channel","scope":"hub","displayName":"Bundled channel","command":["./driver"]}).to_string()).unwrap();
     for (kind, scope) in [
         (json!("agent"), json!("hub")),

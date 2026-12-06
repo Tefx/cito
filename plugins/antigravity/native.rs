@@ -1598,6 +1598,7 @@ fn wake(req: &Value) -> Result<Value> {
 }
 
 fn handle(req: &Value) -> Result<Value> {
+    admit_plugin_request(req)?;
     match str_at(req, "op").unwrap_or_default() {
         "setup_inspect" | "setup_apply" | "setup_remove" => setup(req),
         "resolve_caller" | "verify" => resolve(req),
@@ -1651,6 +1652,7 @@ fn register_hook(bin: &Path, mut args: std::env::ArgsOs) -> Option<()> {
         return None;
     }
     let req = explicit_dir.map_or(Value::Null, |dir| json!({"state_dir":dir}));
+    admit_plugin_request(&req).ok()?;
     let command = hook_command(bin, req.is_object().then(|| state(&req)).as_deref()).ok()?;
     let plugin = root(&req).join("config/plugins/cito");
     let hooks_path = plugin.join("hooks.json");
@@ -1726,6 +1728,25 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_cli_and_language_server_processes_are_harness_boundaries() {
+        for cmd in [
+            "agy",
+            "/usr/local/bin/agy --help",
+            "language_server --app_data_dir antigravity",
+            "language_server_macos_arm\0--log-dir\0/Users/alice/.gemini/antigravity/logs\0",
+        ] {
+            assert!(matches_process(cmd), "{cmd:?}");
+        }
+        for cmd in ["/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+            "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper\0--type=utility\0",
+            "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Plugin).app/Contents/MacOS/Antigravity Helper (Plugin)\0--type=utility\0--utility-sub-type=node.mojom.NodeService\0--logsPath=/Users/alice/.gemini/antigravity/logs\0",
+            "/Applications/Antigravity.app/Contents/Resources/app/node_modules/node-pty/build/Release/spawn-helper\0/Users/alice/.gemini/antigravity\0",
+            "language_server --app_data_dir other", "sh -c agy", "agy-wrapper --app_data_dir antigravity"] {
+            assert!(!is_agent_harness(cmd), "{cmd:?}");
+        }
+    }
 
     struct Scratch(PathBuf);
     impl Scratch {

@@ -4,7 +4,7 @@ use self::ui_ipc::{spawn_ui, UiChild, UiMailbox};
 use crate::core::{
     config::{repair_default_hub, ConfigSnapshot},
     hub::HubEngine,
-    identity::{effective_host_name, listener_id, os_host_name, string},
+    identity::{effective_host_name, format_signal_reference, listener_id, os_host_name, string},
     receiver::{detach_channel_expected, poll_listener},
     registration::{self, HostName},
     state::LocalState,
@@ -1430,12 +1430,18 @@ impl HubAccess {
             .record_directory_reference(&format!("{hub}:{public_id}"), now_ms())
     }
 
+    fn qualify_reference(&self, hub: &str) -> bool {
+        self.slots.len() != 1
+            || hub != self.config.default_hub
+            || !matches!(hub, "local" | "default")
+    }
+
+    fn scoped_signal(&self, hub: &str, id: &str) -> String {
+        format_signal_reference(hub, id, self.qualify_reference(hub))
+    }
+
     fn scoped(&self, hub: &str, id: &str) -> String {
-        if self.slots.len() == 1
-            && hub == self.config.default_hub
-            && matches!(hub, "local" | "default")
-            && !id.contains(':')
-        {
+        if !self.qualify_reference(hub) && !id.contains(':') {
             id.into()
         } else {
             format!("{hub}:{id}")

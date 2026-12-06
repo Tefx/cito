@@ -55,10 +55,10 @@ jobs:
         run: cargo build --release --locked
       - name: Build and verify relocatable candidate
         run: python3 packaging/release.py bundle build/candidate.zip
-      - name: Retain the exact source commit candidate
+      - name: Retain the candidate for this commit and attempt
         uses: actions/upload-artifact@v4
         with:
-          name: cito-candidate-${{ github.sha }}
+          name: cito-candidate-${{ github.sha }}-${{ github.run_attempt }}
           path: build/candidate.zip
           if-no-files-found: error
           retention-days: 14

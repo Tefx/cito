@@ -786,6 +786,15 @@ fn title(req: &Value, sid: &str, cwd: &str) -> Option<String> {
 }
 #[cfg(test)]
 #[test]
+fn cli_is_a_boundary_but_the_enclosing_desktop_is_not() {
+    assert!(matches_process("claude"));
+    assert!(!is_agent_harness(
+        "/Applications/Claude.app/Contents/MacOS/Claude"
+    ));
+}
+
+#[cfg(test)]
+#[test]
 fn cli_transcript_fallback_rejects_another_harness_transport() {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -1678,6 +1687,7 @@ pub fn hook_main() {
             return Ok(json!({}));
         }
         let mut req = json!({"cwd":input["cwd"],"explicit_session_id":input["session_id"]});
+        admit_plugin_request(&req)?;
         let p = hook_endpoint(&req);
         if !hook_parent_matches(p) {
             return Err(
@@ -1849,6 +1859,10 @@ pub fn main() {
             return;
         }
     };
+    if let Err(e) = admit_plugin_request(&req) {
+        emit(&error("INVALID_INPUT", e));
+        return;
+    }
     if req["op"] != "stdio_sidecar" {
         emit(&handle(&req).unwrap_or_else(|e| error("PLUGIN_EXEC_FAILED", e)));
         return;
