@@ -22,7 +22,7 @@
   "command": [
     "./bin/cito-plugin-codex"
   ],
-  "version": "0.26.0",
+  "version": "0.27.0",
   "postSetupHint": "Active and new Codex sessions can listen",
   "postDisconnectHint": "Disconnected · Active Codex listeners stopped"
 }
