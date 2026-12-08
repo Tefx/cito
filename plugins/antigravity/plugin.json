@@ -17,7 +17,7 @@
     {"namePrefix": "language_server", "commandContains": "antigravity"}
   ],
   "command": ["./bin/cito-plugin-antigravity"],
-  "version": "0.27.0",
+  "version": "0.28.0",
   "postSetupHint": "Active and new Antigravity conversations can listen",
   "postDisconnectHint": "Disconnected · Active Antigravity listeners stopped"
 }
