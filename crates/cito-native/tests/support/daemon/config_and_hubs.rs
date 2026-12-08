@@ -1203,7 +1203,7 @@ fn hub_saves_reject_invalid_bodies_but_commit_when_unreachable() {
         &[
             "-u",
             "-c",
-            r#"import http.server, json
+            r#"import http.server, json, socketserver
 class Hub(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
@@ -1216,8 +1216,9 @@ class Hub(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'oops' if self.path.startswith('/malformed/') else b'no')
         if self.path.startswith('/stall/'):
             self.connection.recv(1)  # Keep the partial body open until the client's deadline.
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub)
-print(json.dumps(server.server_port), flush=True)
+# Bind loopback without HTTPServer's reverse DNS lookup.
+server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Hub)
+print(json.dumps(server.server_address[1]), flush=True)
 server.serve_forever()
 "#,
         ],
