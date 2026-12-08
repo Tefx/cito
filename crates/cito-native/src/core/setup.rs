@@ -1275,10 +1275,13 @@ Inspect or configure Cito:
   --url <url> [--hub <name>]        Add or update a Hub
     [--default] [--user <user>] [--auth none|token|oidc] [--token <token>]
     [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
+    Auth mode 'none' means No Auth.
+  --trust trusted|untrusted        Set remote trust with --url or --hub <existing>
   --enable-hub <name> | --disable-hub <name> | --remove-hub <name>
   --enable <id> | --disable <id>    Connect or disconnect an app integration
   --share-hub | --no-share-hub      Enable or disable sharing the local Hub
   --share-port <port>              Set the local Hub sharing port
+  --share-trust trusted|untrusted  Set trust for Share This Mac HTTP ingress
   --login-item | --no-login-item    Enable or disable launch at login
   --invite <invite> | --print-invite
   --build-app [path] | --open-app
@@ -1314,6 +1317,8 @@ pub fn run_setup_cli(args: &[String]) {
         let mut build_app_dest: Option<String> = None;
         let mut share_hub: Option<bool> = None;
         let mut share_port: Option<i64> = None;
+        let mut share_trust = None;
+        let mut hub_trust = None;
         let mut host_name = None;
         let mut hub_name: Option<String> = None;
         let mut hub_url: Option<String> = None;
@@ -1379,6 +1384,18 @@ pub fn run_setup_cli(args: &[String]) {
                 if share_hub.replace(enabled) == Some(!enabled) {
                     return Err("--share-hub and --no-share-hub are mutually exclusive".into());
                 }
+            } else if let flag @ ("--trust" | "--share-trust") =
+                arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag)
+            {
+                let (value, next_i) = read_val(arg, i, flag)?;
+                let trust =
+                    super::config::HubTrust::from_config(Some(&json!(value)), false)?.as_str();
+                if flag == "--trust" {
+                    hub_trust = Some(trust);
+                } else {
+                    share_trust = Some(trust);
+                }
+                i = next_i;
             } else if arg == "--share-port" || arg.starts_with("--share-port=") {
                 let (v, next_i) = read_val(arg, i, "--share-port")?;
                 share_port = Some(v.parse::<i64>().unwrap_or(-1));
@@ -1483,9 +1500,24 @@ pub fn run_setup_cli(args: &[String]) {
                 return Err(format!("{flag} requires --url"));
             }
         }
-        if hub_name.is_some() && hub_url.is_none() {
-            return Err("--hub requires --url".to_string());
+        if hub_trust.is_some() && hub_url.is_none() && hub_name.is_none() {
+            return Err("--trust requires --url or --hub <existing>".into());
         }
+        if hub_name.is_some() && hub_url.is_none() && hub_trust.is_none() {
+            return Err("--hub requires --url or --trust".into());
+        }
+        let mut host_patch = json!({});
+        for (key, value) in [
+            ("enabled", json!(share_hub)),
+            ("port", json!(share_port)),
+            ("trust", json!(share_trust)),
+        ] {
+            if !value.is_null() {
+                host_patch[key] = value;
+            }
+        }
+        let host_edit = share_hub.is_some() || share_port.is_some() || share_trust.is_some();
+        let hub_edit = hub_url.is_some() || hub_trust.is_some();
 
         // Status can accompany build-app as a read-only query; it must never publish a bundle.
         let primary = [
@@ -1496,10 +1528,9 @@ pub fn run_setup_cli(args: &[String]) {
             print_invite,
             disconnect_all,
         ];
-        let editing = hub_url.is_some()
+        let editing = hub_edit
             || host_name.is_some()
-            || share_hub.is_some()
-            || share_port.is_some()
+            || host_edit
             || !enable_hubs.is_empty()
             || !disable_hubs.is_empty()
             || !remove_hubs.is_empty()
@@ -1702,7 +1733,6 @@ pub fn run_setup_cli(args: &[String]) {
         let raw_config = crate::plugins::read_config_text(&config_path)?;
         let (default_hub, existing_hubs, rest) =
             try_normalize_existing_config(raw_config.as_deref())?;
-        let host_edit = share_hub.is_some() || share_port.is_some();
         let refresh_apps =
             !host_edit || !enable_harnesses.is_empty() || !disable_harnesses.is_empty();
         let reconcile = |built_app: Option<&Path>| -> Result<(), String> {
@@ -1761,13 +1791,12 @@ pub fn run_setup_cli(args: &[String]) {
         let only_disable = !disable_harnesses.is_empty()
             && enable_harnesses.is_empty()
             && host_name.is_none()
-            && hub_url.is_none()
+            && !hub_edit
             && enable_hubs.is_empty()
             && disable_hubs.is_empty()
             && remove_hubs.is_empty()
             && launch_at_login.is_none()
-            && share_hub.is_none()
-            && share_port.is_none();
+            && !host_edit;
 
         if only_disable {
             let mut actions = Vec::new();
@@ -1798,14 +1827,103 @@ pub fn run_setup_cli(args: &[String]) {
             }
         }
 
+        let explicit_name = hub_name
+            .as_deref()
+            .map(|name| {
+                super::identity::resolve_explicit_hub_name(name)
+                    .ok_or_else(|| format!("Invalid hub name: {name}"))
+            })
+            .transpose()?;
+        let url = hub_url.as_deref().map(validate_nats_url).transpose()?;
+        if hub_trust.is_some()
+            && (url.as_deref() == Some("local://") || explicit_name.as_deref() == Some("local"))
+        {
+            return Err("Use --share-trust to set trust for Share This Mac".into());
+        }
+        let trust_only = hub_trust.is_some()
+            && !set_default
+            && hub_user.is_none()
+            && hub_auth.is_none()
+            && hub_token.is_none()
+            && hub_issuer.is_none()
+            && hub_client_id.is_none()
+            && hub_redirect_port.is_none();
+        let trust_target = if trust_only {
+            let mut matches = existing_hubs.iter().filter(|(name, profile)| {
+                explicit_name
+                    .as_ref()
+                    .is_none_or(|selected| selected == *name)
+                    && url.as_deref().is_none_or(|url| {
+                        crate::plugins::same_canonical_hub_endpoint(
+                            url,
+                            super::identity::string(profile, "url"),
+                        )
+                    })
+            });
+            let found = matches.next();
+            if matches.next().is_some() {
+                return Err("More than one Hub uses this URL; specify --hub".into());
+            }
+            match found {
+                Some((_, profile)) if profile["url"] == "local://" => {
+                    return Err("Use --share-trust to set trust for Share This Mac".into())
+                }
+                Some((name, _)) => Some(name.as_str()),
+                None if url.is_none() => return Err("Unknown Hub for --trust".into()),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let isolated = host_name.is_none()
+            && launch_at_login.is_none()
+            && enable_hubs.is_empty()
+            && disable_hubs.is_empty()
+            && remove_hubs.is_empty()
+            && enable_harnesses.is_empty()
+            && disable_harnesses.is_empty();
+        if isolated && !dry_run {
+            // URL-selected trust edits use the config snapshot check below so a
+            // concurrent repoint cannot turn the selector into a name-only edit.
+            let action = if !host_edit && url.is_none() {
+                trust_target.map(|name| json!({"op":"setup_save_hub","edit":true,"original_name":name,"trust":hub_trust}))
+            } else if !hub_edit && share_trust.is_some() {
+                let mut action = host_patch.clone();
+                action["op"] = json!("set_host_hub");
+                Some(action)
+            } else {
+                None
+            };
+            if let Some(action) = action {
+                let config = daemon_control_config(&state_dir, &config_path, &home_dir, None)?;
+                if crate::plugins::probe_daemon_health(&config).is_some() {
+                    crate::plugins::ensure_daemon(&config)?;
+                    let result = super::cli::control_request(&config, &action)?;
+                    if let Some(warning) = result["maintenance_warning"]
+                        .as_str()
+                        .or_else(|| result["warning"].as_str())
+                    {
+                        return Err(warning.into());
+                    }
+                    emit_setup_result(
+                        &config_path,
+                        &default_hub,
+                        false,
+                        &[SetupAction {
+                            target: "cito".into(),
+                            path: config_path.display().to_string(),
+                            status: "updated".into(),
+                            backup_path: None,
+                            detail: "Updated Hub trust settings".into(),
+                        }],
+                        json_output,
+                    );
+                    return Ok(false);
+                }
+            }
+        }
         let mut validated_hub: Option<(String, Value)> = None;
-        if let Some(url_raw) = &hub_url {
-            let explicit_name = hub_name
-                .map(|name| {
-                    super::identity::resolve_explicit_hub_name(&name)
-                        .ok_or_else(|| format!("Invalid hub name: {name}"))
-                })
-                .transpose()?;
+        if let Some(url) = url.as_deref().filter(|_| trust_target.is_none()) {
             if explicit_name.as_ref().is_some_and(|name| {
                 existing_hubs
                     .keys()
@@ -1813,12 +1931,14 @@ pub fn run_setup_cli(args: &[String]) {
             }) {
                 return Err("INVALID_INPUT: Hub name already exists".into());
             }
-            let url = validate_nats_url(url_raw)?;
             if explicit_name.as_deref() == Some("local") && url != "local://" {
                 return Err("INVALID_INPUT: The local hub must use local://".into());
             }
             let mut entry = Map::new();
             entry.insert("url".to_string(), json!(url));
+            if let Some(trust) = hub_trust {
+                entry.insert("trust".into(), json!(trust));
+            }
             if let Some(ref user) = hub_user {
                 entry.insert("user".into(), json!(user));
             }
@@ -1852,7 +1972,7 @@ pub fn run_setup_cli(args: &[String]) {
             if let Some(port) = hub_redirect_port {
                 entry.insert("redirectPort".into(), port);
             }
-            let health = super::config::probe_hub_health(&url, true);
+            let health = super::config::probe_hub_health(url, true);
             let name = explicit_name.unwrap_or_else(|| {
                 super::config::available_hub_name(
                     super::config::advertised_name(&health).map(str::to_owned),
@@ -1862,7 +1982,7 @@ pub fn run_setup_cli(args: &[String]) {
                 )
             });
             let base = existing_hubs.get(&name).unwrap_or(&Value::Null);
-            let entry = super::config::merge_hub_config(base, &Value::Object(entry));
+            let entry = super::config::merge_hub_config(base, &Value::Object(entry))?;
             validated_hub = Some((name, super::config::apply_hub_auth(entry, &health)?));
         }
 
@@ -1903,7 +2023,8 @@ pub fn run_setup_cli(args: &[String]) {
                 .iter()
                 .any(|(name, hub)| name != "local" && hub["url"] != "local://");
 
-            if (validated_hub.is_some() || live_port.is_some()) && existing != raw_config.as_deref()
+            if (validated_hub.is_some() || trust_target.is_some() || live_port.is_some())
+                && existing != raw_config.as_deref()
             {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
             }
@@ -1912,6 +2033,15 @@ pub fn run_setup_cli(args: &[String]) {
                 if set_default || (!had_remote_before && def_hub == "local" && hname != "local") {
                     def_hub = hname.clone();
                 }
+            }
+            if let Some(name) = trust_target {
+                let profile = hubs.get_mut(name).ok_or("Unknown Hub for --trust")?;
+                let trust = super::config::resolve_hub_trust(
+                    Some(profile),
+                    super::config::configured_hub_url(profile),
+                    Some(&json!(hub_trust)),
+                )?;
+                profile["trust"] = json!(trust.as_str());
             }
             for n in &enable_hubs {
                 let Some(Value::Object(ref mut m)) = hubs.get_mut(n) else {
@@ -1940,17 +2070,13 @@ pub fn run_setup_cli(args: &[String]) {
                 order.retain(|name| name.as_str().is_some_and(|name| hubs.contains_key(name)));
             }
 
-            if share_hub.is_some() || share_port.is_some() {
-                let mut patch = json!({});
-                if let Some(enabled) = share_hub {
-                    patch["enabled"] = json!(enabled);
-                }
-                if let Some(port) = share_port {
-                    patch["port"] = json!(port);
-                }
+            if let Some(trust) = share_trust.filter(|_| share_hub.is_none() && share_port.is_none())
+            {
+                rest.entry("host_hub").or_insert_with(|| json!({}))["trust"] = json!(trust);
+            } else if host_edit {
                 let host = super::config::apply_host_hub_patch(
                     rest.get("host_hub").unwrap_or(&Value::Null),
-                    &patch,
+                    &host_patch,
                 )?;
                 rest.insert("host_hub".into(), host);
             }
@@ -2047,13 +2173,12 @@ pub fn run_setup_cli(args: &[String]) {
         let bare_setup = enable_harnesses.is_empty()
             && disable_harnesses.is_empty()
             && host_name.is_none()
-            && hub_url.is_none()
+            && !hub_edit
             && enable_hubs.is_empty()
             && disable_hubs.is_empty()
             && remove_hubs.is_empty()
             && launch_at_login.is_none()
-            && share_hub.is_none()
-            && share_port.is_none();
+            && !host_edit;
         let plugins = if dry_run {
             plugins
         } else {
@@ -2886,10 +3011,15 @@ mod tests {
             let mut raw = json!({"hubs":{"local":{"url":"local://"}}});
             raw[key] = json!({"enabled":false,"port":4291,"token":"retained","bind":"127.0.0.1","auth_mode":"none","extension":{"value":7}});
             fs::write(root.join("config.json"), raw.to_string()).unwrap();
-            for (args, enabled, port) in [
-                (vec!["--share-hub"], true, 4291),
-                (vec!["--share-port", "5301"], true, 5301),
-                (vec!["--no-share-hub"], false, 5301),
+            for (args, enabled, port, trust) in [
+                (vec!["--share-hub"], true, 4291, "untrusted"),
+                (
+                    vec!["--share-port", "5301", "--share-trust", "trusted"],
+                    true,
+                    5301,
+                    "trusted",
+                ),
+                (vec!["--no-share-hub"], false, 5301, "trusted"),
             ] {
                 let output = cli_child(&root, &root, &args);
                 assert!(
@@ -2902,13 +3032,58 @@ mod tests {
                         .unwrap();
                 assert_eq!(
                     config["host_hub"],
-                    json!({"enabled":enabled,"port":port,"token":"retained","bind":"127.0.0.1","auth_mode":"none","extension":{"value":7}})
+                    json!({"enabled":enabled,"port":port,"token":"retained","bind":"127.0.0.1","auth_mode":"none","trust":trust,"extension":{"value":7}})
                 );
                 assert!(config.get("hostHub").is_none());
             }
         }
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn cli_updates_offline_remote_trust_by_name_and_canonical_url() {
+        let (root, _) = fixture();
+        let path = root.join("config.json");
+        let _cleanup = Candidate(root.clone());
+        for (saved_url, selector_url) in [
+            (
+                "https://hub.example.com/team",
+                "https://HUB.example.com:443/team/",
+            ),
+            (
+                "https://hub.example.com/team/ ",
+                "https://HUB.example.com:443/team/%20",
+            ),
+        ] {
+            let mut profile = json!({"url":saved_url,"enabled":false,"authMode":"token","token":"retained","user":"alice","trust":"untrusted"});
+            fs::write(&path, json!({"hubs":{"work":profile}}).to_string()).unwrap();
+            for (selector, target, trust) in [
+                ("--hub", "work", "trusted"),
+                ("--url", selector_url, "untrusted"),
+            ] {
+                let result = cli_child(&root, &root, &[selector, target, "--trust", trust]);
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                let config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                profile["trust"] = json!(trust);
+                assert_eq!(config["hubs"]["work"], profile);
+                assert_eq!(config["default_hub"], "local");
+            }
+        }
+
+        let before = r#"{"hubs":{"work":{"url":"http://127.0.0.1:4291 ","enabled":false,"trust":"untrusted"}}}"#;
+        fs::write(&path, before).unwrap();
+        let result = cli_child(&root, &root, &["--hub", "work", "--trust", "trusted"]);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("invalid port number"),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
     #[test]
     fn setup_uses_discovery_auth_precedence_for_mixed_credentials() {
         let (root, _) = fixture();

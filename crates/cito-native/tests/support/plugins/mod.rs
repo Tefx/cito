@@ -2073,7 +2073,15 @@ fn setup_status_exposes_top_level_inspection_failure_in_both_formats() {
 fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
     let _lock = serial();
     let before = br#"{"host_hub":{"enabled":true,"port":4291}}"#;
-    let saved = format!("{}\n", serde_json::to_string_pretty(&json!({"default_hub":"local", "hubs":{"local":{"url":"local://","authMode":"none","enabled":true}}, "host_hub":{"enabled":false,"port":4291,"bind":"0.0.0.0"}})).unwrap());
+    let saved = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&json!({
+            "default_hub": "local",
+            "hubs": {"local":{"url":"local://","authMode":"none","enabled":true,"trust":"trusted"}},
+            "host_hub": {"enabled":false,"port":4291,"bind":"0.0.0.0","trust":"untrusted"}
+        }))
+        .unwrap()
+    );
     for (operation, state, failure) in [
         ("--disable", "created", "Invalid host-id UUID"),
         ("--enable", "updated", "Sample setup refused"),

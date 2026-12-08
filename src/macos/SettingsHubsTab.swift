@@ -101,9 +101,9 @@ extension Hub {
 
     var settingsRowSubtitle: String {
         let local = is_builtin == true
-        let auth = ["none":"Trusted Network", "token":"Shared Token", "oidc":"Team Sign-In"][auth_mode] ?? "Network"
+        let auth = ["none":"No Auth", "token":"Shared Token", "oidc":"Team Sign-In"][auth_mode] ?? "Network"
         let endpoint = url.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
-        let identity = local ? "Built-in on this Mac" : "\(endpoint) · \(auth)"
+        let identity = local ? "Built-in on this Mac" : "\(endpoint) · \(auth) · \(HubTrust(projected: trust).title)"
         let account = enabled ? (local ? "Signed in as @\(user ?? "local")" : user.map { "@\($0)" }) : nil
         return [identity, account, settingsRowDetail].compactMap { $0 }.joined(separator: " · ")
     }
@@ -121,14 +121,14 @@ extension Companion {
                 return Hub(name: hub.name, url: hub.url, auth_mode: hub.auth_mode, enabled: hub.enabled,
                     is_default: hub.is_default, status: readiness.status, user: hub.user, error: readiness.error, issuer: hub.issuer,
                     client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: readiness.can_login, redirect_port: hub.redirect_port,
-                    principal_id: hub.principal_id, authority_epoch: hub.authority_epoch)
+                    principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint)
             }
         }
         return hubs.map { hub in
             Hub(name: hub.name, url: "", auth_mode: hub.auth_mode, enabled: hub.enabled,
                 is_default: hub.is_default, status: hub.status, user: hub.user, error: hub.error,
                 issuer: nil, client_id: nil, is_builtin: hub.is_builtin, can_login: hub.can_login,
-                principal_id: hub.principal_id, authority_epoch: hub.authority_epoch)
+                principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint)
         }
     }
 
@@ -147,35 +147,54 @@ extension Companion {
         }
         if confirmHubSave, let pending = hubForm.pendingSave, savedRequest == pending.requestId {
             let profile = pending.profile
-            let candidates = value.hubs.filter { normalizedHubURL($0.url) == profile.url }
             let saved: Hub?
-            if let savedHub { saved = candidates.first { $0.name == savedHub } }
-            else if pending.nameExplicit || hubForm.isEditing { saved = candidates.first { $0.name == profile.name } }
-            else { saved = candidates.count == 1 && candidates[0].is_builtin != true ? candidates[0] : nil }
+            if let savedHub {
+                saved = value.hubs.first { $0.name == savedHub }
+            } else {
+                let candidates = value.hubs.filter { profile.matches(url: $0.url, endpoint: $0.endpoint) }
+                if pending.nameExplicit || hubForm.isEditing { saved = candidates.first { $0.name == profile.name } }
+                else { saved = candidates.count == 1 && candidates[0].is_builtin != true ? candidates[0] : nil }
+            }
             hubForm.error = nil
-            finishHubSave(pending, savedName: savedHub ?? saved?.name)
+            finishHubSave(pending, savedName: savedHub ?? saved?.name, saved: saved)
         }
         if hubForm.pendingSave == nil, let initial = hubForm.initialHub,
-           let saved = value.hubs.first(where: { $0.name == initial.name && normalizedHubURL($0.url) == initial.url })?.formProfile, saved != initial {
-            // A passive canonical refresh also completes a payload-free receipt.
-            // Compare each field with the submitted draft to preserve newer edits.
-            if hubForm.issuer == initial.issuer, initial.issuer != saved.issuer {
-                hubForm.issuer = saved.issuer
-                updateUnfocusedHubField("settings_hub_issuer", saved.issuer)
-            }
-            if hubForm.clientId == initial.clientId, initial.clientId != saved.clientId {
-                hubForm.clientId = saved.clientId
-                updateUnfocusedHubField("settings_hub_client_id", saved.clientId)
-            }
-            if hubForm.redirectPort == initial.redirectPort, initial.redirectPort != saved.redirectPort {
-                hubForm.redirectPort = saved.redirectPort
-                updateUnfocusedHubField("settings_hub_redirect_port", saved.redirectPort)
-            }
-            hubForm.mode = .edit(saved)
+           let saved = value.hubs.first(where: { $0.name == initial.name && initial.matches(url: $0.url, endpoint: $0.endpoint) })?.formProfile,
+           saved != initial || !saved.url.utf8.elementsEqual(initial.url.utf8) {
+            // A passive refresh also completes a payload-free receipt.
+            updateHubFormProfile(saved, replacing: initial)
         }
     }
 
-    func finishHubSave(_ pending: PendingHubSave, savedName: String?) {
+    private func updateHubFormProfile(_ saved: HubFormProfile, replacing previous: HubFormProfile) {
+        // Update untouched fields without overwriting draft edits made during the save.
+        if !hubForm.urlEdited, hubForm.url.utf8.elementsEqual(previous.url.utf8), !previous.url.utf8.elementsEqual(saved.url.utf8) {
+            hubForm.url = saved.url
+            if let field = settingsFieldControls["settings_hub_url"] {
+                if let editor = field.currentEditor() as? NSTextView {
+                    if !editor.hasMarkedText(), editor.string.utf8.elementsEqual(previous.url.utf8) {
+                        field.stringValue = saved.url
+                    }
+                } else { field.stringValue = saved.url }
+            }
+        }
+        if hubForm.auth == previous.auth { hubForm.auth = saved.auth }
+        if hubForm.issuer == previous.issuer, previous.issuer != saved.issuer {
+            hubForm.issuer = saved.issuer
+            updateUnfocusedHubField("settings_hub_issuer", saved.issuer)
+        }
+        if hubForm.clientId == previous.clientId, previous.clientId != saved.clientId {
+            hubForm.clientId = saved.clientId
+            updateUnfocusedHubField("settings_hub_client_id", saved.clientId)
+        }
+        if hubForm.redirectPort == previous.redirectPort, previous.redirectPort != saved.redirectPort {
+            hubForm.redirectPort = saved.redirectPort
+            updateUnfocusedHubField("settings_hub_redirect_port", saved.redirectPort)
+        }
+        hubForm.mode = .edit(saved)
+    }
+
+    func finishHubSave(_ pending: PendingHubSave, savedName: String?, saved: Hub? = nil) {
         hubForm.pendingSave = nil
         if hubForm.generation == pending.generation {
             if settingsVisible, let root = settingsPanel?.contentView,
@@ -187,20 +206,23 @@ extension Companion {
             }
             hubForm = HubFormState()
         } else {
-            var profile = pending.profile
+            var profile = saved?.formProfile ?? pending.profile
             if let savedName { profile.name = savedName }
             let automaticDraft = hubForm.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let name = automaticDraft ? (hubForm.proposedName ?? "") : normalizeHubName(hubForm.name)
-            let sameURL = normalizedHubURL(hubForm.url) == profile.url
+            let endpoint = hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs)
+            let draft = hubForm.effectiveURL
+            let sameEndpoint = profile.matches(url: draft, endpoint: endpoint) || pending.profile.url.utf8.elementsEqual(draft.utf8)
             let identityKnown = savedName != nil || pending.nameExplicit || hubForm.isEditing
-            let sameAutomaticHub = automaticDraft && !pending.nameExplicit && sameURL
-            if identityKnown && (hubForm.isEditing || sameAutomaticHub || (name == profile.name && (!automaticDraft || sameURL))) {
+            let sameAutomaticHub = automaticDraft && !pending.nameExplicit && sameEndpoint
+            if identityKnown && (hubForm.isEditing || sameAutomaticHub || (name == profile.name && (!automaticDraft || sameEndpoint))) {
                 if sameAutomaticHub {
                     // The daemon has consumed the blank-name request; retain its chosen identity.
                     hubForm.name = profile.name
                     updateUnfocusedHubField("settings_hub_name", profile.name)
                 }
-                hubForm.mode = .edit(profile)
+                updateHubFormProfile(profile, replacing: pending.profile)
+                if hubForm.auth == "auto" { hubForm.auth = saved?.auth_mode ?? "none" }
             }
         }
     }
@@ -227,6 +249,7 @@ extension Companion {
         }
         if let add: MenuControl = findView(in: root, id: "open_add_hub") { add.isEnabled = hubForm.pendingSave == nil }
         refreshMountedOIDCDisclosure()
+        if settingsFieldControls["settings_hub_url"]?.currentEditor() == nil { refreshMountedHubTrust() }
         settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
         if let form = submit.superview as? SettingsHubForm,
            let cancel: MenuControl = findView(in: form, id: "cancel_add_hub") {
@@ -245,11 +268,12 @@ extension Companion {
     var hostError: HubInlineError? {
         hostPort.error ?? (projectedHostActionOwner == nil ? sharingError.map { .init($0) } : nil)
     }
-    private var hostExpanded: Bool { settings?.host_hub.enabled == true || hostPort.pending || hostPort.draft != nil || hostError != nil }
+    var hostExpanded: Bool { settings?.host_hub.enabled == true || hostPort.pending || hostPort.draft != nil || hostError != nil }
     func refreshMountedHostPortFeedback() {
         guard let root = settingsPanel?.contentView,
               let card: NSView = findView(in: root, id: "host_hub_card"),
               let toggle: MenuControl = findView(in: card, id: "toggle_host_hub") else { return }
+        selectMountedTrust(in: card, id: "host_hub_trust", trust: HubTrust(projected: settings?.host_hub.trust))
         let apply: MenuControl? = findView(in: card, id: "apply_host_hub_port")
         if let apply { updateHostPortApply(apply, committedPort: settings?.host_hub.port ?? 4291) }
         let existing: NSTextField? = findView(in: card, id: "host_hub_error")
@@ -312,7 +336,7 @@ extension Companion {
         guard hubForm.isOpen else { return }
         if editingBuiltinHub, let hub = settings?.hubs.first(where: { $0.name == hubForm.originalName }) { hubForm.name = hub.name; hubForm.url = hub.url }
         if let nameField = settingsFieldControls["settings_hub_name"] { hubForm.name = nameField.stringValue }
-        if let urlField = settingsFieldControls["settings_hub_url"] { hubForm.url = urlField.stringValue }
+        if hubForm.urlChanged, let urlField = settingsFieldControls["settings_hub_url"] { hubForm.url = urlField.stringValue }
         if let tokenField = settingsFieldControls["settings_hub_token"] { hubForm.token = tokenField.stringValue }
         if let userField = settingsFieldControls["settings_hub_user"] { hubForm.user = userField.stringValue }
         if let issuerField = settingsFieldControls["settings_hub_issuer"] { hubForm.issuer = issuerField.stringValue }
@@ -467,6 +491,34 @@ extension Companion {
         }
     }
 
+    private func mountTrustPills(in card: NSView, id: String, title: String, x: CGFloat, y: CGFloat,
+                                 allowance: CGFloat, selected: HubTrust, handoff: SegmentedPillStrip.Handoff?,
+                                 changed: @escaping (HubTrust) -> Void) {
+        let label = textLabel(title, NSRect(x: 14, y: y + 6, width: x - 20, height: 14),
+                              size: 10, weight: .semibold, color: CitoPalette.secondaryText)
+        card.addSubview(label)
+        let pills = HubTrust.allCases.map { trust in
+            let pill = MenuControl(trust.title, frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth(trust.title), height: 22))
+            pill.identifier = NSUserInterfaceItemIdentifier("\(id):\(trust.rawValue)")
+            pill.pressed = { changed(trust) }
+            return pill
+        }
+        mountSettingsPills(in: card, frame: NSRect(x: x, y: y, width: card.bounds.width - x - 14 - allowance, height: 26),
+                           id: id + "_track", geometry: CitoMetrics.hubSegments, pills: pills,
+                           selected: pills.first { $0.identifier?.rawValue == "\(id):\(selected.rawValue)" }, handoff: handoff)
+    }
+
+    private func selectMountedTrust(in root: NSView, id: String, trust: HubTrust) {
+        if let track: SegmentedPillStrip = findView(in: root, id: id + "_track"),
+           let pill: MenuControl = findView(in: track, id: "\(id):\(trust.rawValue)") { track.select(pill) }
+    }
+
+    func refreshMountedHubTrust() {
+        if let root = settingsPanel?.contentView {
+            selectMountedTrust(in: root, id: "settings_hub_trust", trust: hubForm.displayedTrust(knownHubs: settings?.hubs ?? hubs))
+        }
+    }
+
     func buildHubsTab(in scroll: NSScrollView, handoffs: [String: SegmentedPillStrip.Handoff]) {
         let cardWidth = scroll.contentSize.width - 32
         let fieldWidth = cardWidth - 28
@@ -490,7 +542,7 @@ extension Companion {
         let nameHeight: CGFloat = 28
         let nameSpace: CGFloat = hostNameSettings == nil ? 0 : nameHeight + 6
         let addressHeight: CGFloat = hasAddressChoice ? (nameSpace == 0 ? 160 : 146) : (nameSpace == 0 ? 120 : 112)
-        let sharingHeight: CGFloat = hostExpanded ? addressHeight + (noticeHeight == 0 ? 0 : noticeHeight + 10) : 46
+        let sharingHeight: CGFloat = hostExpanded ? addressHeight + 32 + (noticeHeight == 0 ? 0 : noticeHeight + 10) : 46
         let hostHeight = sharingHeight + nameSpace
         let hostCard = roundedView(NSRect(x: 16, y: 356 - hostHeight, width: cardWidth, height: hostHeight), radius: 10,
             color: .labelColor.withAppearanceAlpha(0.045), border: .labelColor.withAppearanceAlpha(0.08))
@@ -539,6 +591,16 @@ extension Companion {
         let selectedLan = hostHubAddress == "lan" || hostHub.tailscale_url == nil
         let selectedEndpoint = (selectedLan ? hostHub.lan_url : hostHub.tailscale_url) ?? hostHub.endpoint_url
         let selectedInvite = (selectedLan ? hostHub.lan_invite_command : hostHub.tailscale_invite_command) ?? hostHub.invite_command
+        mountTrustPills(in: hostCard, id: "host_hub_trust", title: "Inbound Trust", x: 96, y: 78,
+                        allowance: allowance, selected: HubTrust(projected: hostHub.trust), handoff: handoffs["host_hub_trust_track"]) { [weak self, weak hostCard] trust in
+            guard let self, let hostCard else { return }
+            let committed = HubTrust(projected: self.settings?.host_hub.trust)
+            guard trust != committed, !self.isPending("set_host_hub", target: "trust") else {
+                self.selectMountedTrust(in: hostCard, id: "host_hub_trust", trust: committed)
+                return
+            }
+            self.emit(["op": "set_host_hub", "target": "trust", "trust": trust.rawValue])
+        }
         if hasAddressChoice {
             let pills = [("tailscale", "Tailscale"), ("lan", "Local IP")].map { mode, title in
                 let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth(title), height: 22))
@@ -546,7 +608,7 @@ extension Companion {
                 pill.pressed = { [weak self] in self?.hostHubAddress = mode; self?.rebuildSettingsPanel() }
                 return pill
             }
-            mountSettingsPills(in: hostCard, frame: NSRect(x: 14, y: 82, width: fieldWidth - allowance, height: 26),
+            mountSettingsPills(in: hostCard, frame: NSRect(x: 14, y: 114, width: fieldWidth - allowance, height: 26),
                 id: "host_hub_addr_track", geometry: PillTrackGeometry(pillHeight: 22, pillRadius: 6), pills: pills,
                 selected: pills[selectedLan ? 1 : 0], handoff: handoffs["host_hub_addr_track"])
         }
@@ -574,9 +636,9 @@ extension Companion {
         let portLabel = textLabel("Port:",NSRect(x:0,y:12,width:ceil(measureTextWidth("Port:", font:.systemFont(ofSize:11))) + 4,height:15),size:11)
         let portField = makeEditableField("host_hub_port",frame:NSRect(x:0,y:12,width:58,height:24),placeholder:"Port",value:hostPort.draft ?? "\(hostHub.port)",accessibilityLabel:"Host Hub port")
         hostCard.addSubview(portLabel); hostCard.addSubview(portField)
-        let trustedTitle = "Access: Trusted", tokenTitle = "Access: Token", applyingAccessTitle = "Applying…"
-        let auth=MenuControl(authMode=="none" ? trustedTitle : tokenTitle,frame:NSRect(x:286,y:12,width:0,height:24),radius:6)
-        auth.reservedTitles = [trustedTitle, tokenTitle, applyingAccessTitle].map { ($0, nil) }
+        let noAuthTitle = "Access: No Auth", tokenTitle = "Access: Token", applyingAccessTitle = "Applying…"
+        let auth=MenuControl(authMode=="none" ? noAuthTitle : tokenTitle,frame:NSRect(x:286,y:12,width:0,height:24),radius:6)
+        auth.reservedTitles = [noAuthTitle, tokenTitle, applyingAccessTitle].map { ($0, nil) }
         auth.style = .neutral
         auth.identifier=NSUserInterfaceItemIdentifier("toggle_host_hub_auth")
         // Each control patches only its own field; sibling requests can settle independently.
@@ -663,8 +725,8 @@ extension Companion {
             let captionHeight = caption?.frame.height ?? 0
             let manualFieldSpace: CGFloat = oidcExpanded ? 62 : 0
             // Preserve the minimum form footprint without giving that spare space to the caption.
-            let minimumFormHeight: CGFloat = oidcExpanded ? 298 : 252
-            let formHeight = (editingBuiltinHub ? 124 : max(minimumFormHeight, 204 + manualFieldSpace + captionHeight)) + errorSpace
+            let minimumFormHeight: CGFloat = oidcExpanded ? 330 : 284
+            let formHeight = (editingBuiltinHub ? 124 : max(minimumFormHeight, 236 + manualFieldSpace + captionHeight)) + errorSpace
             let form = SettingsHubForm(frame: NSRect(x: 16, y: 180 + hubOffset - formHeight, width: cardWidth, height: formHeight), radius: 10,
                 color: .labelColor.withAppearanceAlpha(0.045), border: .labelColor.withAppearanceAlpha(0.08))
             form.autoresizingMask = [.width]
@@ -687,30 +749,42 @@ extension Companion {
                 add(makeEditableField("settings_hub_user",frame:NSRect(x:14,y:44,width:fieldWidth,height:24),placeholder:"Defaults to your Mac username",value:hubForm.user,accessibilityLabel:"Hub username"))
             } else {
                 let nameX = cardWidth - 160
-                fieldLabel("Hub URL",NSRect(x:14,y:179,width:nameX-22,height:13))
-                fieldLabel("Hub Name (Optional)",NSRect(x:nameX,y:179,width:146,height:13),sizing:[.minXMargin])
-                add(makeEditableField("settings_hub_url",frame:NSRect(x:14,y:153,width:nameX-22,height:24),placeholder:"http://192.168.1.10:4291",value:hubForm.url,accessibilityLabel:"Hub URL"))
-                let nameField = makeEditableField("settings_hub_name",frame:NSRect(x:nameX,y:153,width:146,height:24),placeholder:hubNamePlaceholder,value:hubForm.name,accessibilityLabel:"Hub name")
+                fieldLabel("Hub URL",NSRect(x:14,y:211,width:nameX-22,height:13))
+                fieldLabel("Hub Name (Optional)",NSRect(x:nameX,y:211,width:146,height:13),sizing:[.minXMargin])
+                add(makeEditableField("settings_hub_url",frame:NSRect(x:14,y:185,width:nameX-22,height:24),placeholder:"http://192.168.1.10:4291",value:hubForm.url,accessibilityLabel:"Hub URL"))
+                let nameField = makeEditableField("settings_hub_name",frame:NSRect(x:nameX,y:185,width:146,height:24),placeholder:hubNamePlaceholder,value:hubForm.name,accessibilityLabel:"Hub name")
                 if hubForm.isEditing { nameField.toolTip = hubForm.originalName }
                 add(nameField, sizing: [.minXMargin])
-                fieldLabel("Access",NSRect(x:14,y:125,width:48,height:14),sizing:[])
-                let authOptions = [("none","Trusted Network"),("token","Shared Token"),("oidc","Team Sign-In")]
+                fieldLabel("Access",NSRect(x:14,y:157,width:48,height:14),sizing:[])
+                let authOptions = (hubForm.isEditing ? [] : [("auto", "Auto")]) +
+                    [("none", "No Auth"), ("token", "Token"), ("oidc", "Team Sign-In")]
                 let authPills = authOptions.map { mode, label in
                     let pill=MenuControl(label,frame:NSRect(x:0,y:3,width:MenuControl.intrinsicWidth(label),height:22),radius:11)
                     pill.identifier=NSUserInterfaceItemIdentifier("settings_hub_auth:\(mode)")
                     pill.pressed={ [weak self] in
                         guard let self=self else{return}
                         if self.hubForm.auth != mode { self.hubForm.generation += 1 }
-                        self.hubForm.parseRequest = ""
-                        self.hubForm.auth=mode; self.hubForm.authExplicit=true; self.rebuildSettingsPanel(revealAddHub: true)
+                        if self.hubForm.isInviteDraft { self.hubForm.parseRequest = "" }
+                        self.hubForm.auth=mode; self.rebuildSettingsPanel(revealAddHub: true)
                     }
                     return pill
                 }
-                mountSettingsPills(in: form, frame: NSRect(x: 68, y: 118, width: cardWidth - 82 - allowance, height: 26),
+                mountSettingsPills(in: form, frame: NSRect(x: 68, y: 150, width: cardWidth - 82 - allowance, height: 26),
                     id: "settings_hub_auth_track", geometry: CitoMetrics.hubSegments, pills: authPills,
                     selected: authPills.first { $0.identifier?.rawValue == "settings_hub_auth:\(hubForm.auth)" },
                     handoff: handoffs["settings_hub_auth_track"])
-                if hubForm.auth == "none" {
+                mountTrustPills(in: form, id: "settings_hub_trust", title: "Hub Trust", x: 78, y: 118,
+                                allowance: allowance, selected: hubForm.displayedTrust(knownHubs: settings?.hubs ?? hubs), handoff: handoffs["settings_hub_trust_track"]) { [weak self] trust in
+                    guard let self else { return }
+                    self.syncAddHubFieldsFromControls()
+                    let url = self.hubForm.effectiveURL
+                    guard !url.isEmpty else { self.refreshMountedHubTrust(); return }
+                    let endpoint = self.hubForm.knownEndpoint(knownHubs: self.settings?.hubs ?? self.hubs)
+                    let choice = HubFormState.TrustSelection.explicit(trust, boundURL: url, boundEndpoint: endpoint)
+                    if self.hubForm.trustSelection != choice { self.hubForm.generation += 1 }
+                    self.hubForm.trustSelection = choice
+                }
+                if hubForm.auth == "none" || hubForm.auth == "auto" {
                     fieldLabel("Username (Optional)",NSRect(x:14,y:97,width:fieldWidth,height:14))
                     add(makeEditableField("settings_hub_user",frame:NSRect(x:14,y:71,width:fieldWidth,height:24),placeholder:"Defaults to your Mac username",value:hubForm.user,accessibilityLabel:"Hub username"))
                 } else if hubForm.auth == "token" {
@@ -788,8 +862,12 @@ extension Companion {
             submitBtn.pressed = { [weak self] in
                 guard let self, hubForm.pendingSave == nil else { return }
                 self.syncAddHubFieldsFromControls()
-                let url = normalizedHubURL(self.hubForm.url)
-                let knownHubs = self.settings?.hubs ?? []
+                let url = self.hubForm.effectiveURL
+                let validationURL = self.hubForm.urlChanged ? url : trimmedHubURL(url)
+                let knownHubs = self.settings?.hubs ?? self.hubs
+                let endpoint = self.hubForm.knownEndpoint(knownHubs: knownHubs)
+                self.hubForm.resolveTrust(endpoint: endpoint, commit: true)
+                self.refreshMountedHubTrust()
                 let nameExplicit = !self.hubForm.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let resetName = !nameExplicit && self.hubForm.isEditing && !self.editingBuiltinHub
                 let name = nameExplicit
@@ -797,8 +875,14 @@ extension Companion {
                     : (self.hubForm.proposedName ?? "")
                 let validation: String?
                 if nameExplicit && name.isEmpty { validation="Hub name must contain a letter or number." }
-                else if nameExplicit && !self.hubForm.isEditing && knownHubs.contains(where: { $0.name.lowercased() == name.lowercased() && ($0.is_builtin == true || normalizedHubURL($0.url) != url) }) { validation="Hub name already exists. Choose a different name." }
-                else if !["http://","https://","local://"].contains(where:{url.hasPrefix($0)}) { validation="Hub URL must start with http:// or https://." }
+                else if nameExplicit && !self.hubForm.isEditing && knownHubs.contains(where: { hub in
+                    guard hub.name.lowercased() == name.lowercased() else { return false }
+                    if hub.is_builtin == true { return true }
+                    if let endpoint, let saved = hub.endpoint { return endpoint != saved }
+                    // Exact spelling needs no preview. Otherwise defer same-name rejoin to the daemon.
+                    return hub.name != name && !hub.url.utf8.elementsEqual(url.utf8)
+                }) { validation="Hub name already exists. Choose a different name." }
+                else if validationURL != "local" && validationURL != "local://" && !["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) { validation="Hub URL must start with http:// or https://." }
                 else if !self.hubForm.isEditing && self.hubForm.auth == "token" && self.hubForm.token.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { validation="Shared access token is required." }
                 else if self.hubForm.auth == "oidc" && !self.hubForm.redirectPort.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !(Int(self.hubForm.redirectPort.trimmingCharacters(in:.whitespacesAndNewlines)).map { (0...65535).contains($0) } ?? false) {
                     validation="Redirect port must be an integer from 0 to 65535."
@@ -812,20 +896,29 @@ extension Companion {
                 var action: [String: Any] = [
                     "op": "setup_save_hub",
                     "name": name,
-                    "url": url,
-                    "auth_mode": self.hubForm.auth,
                     "set_default": !self.hubForm.isEditing
                 ]
+                if self.hubForm.urlChanged { action["url"] = url }
+                else if self.hubForm.isEditing && !self.editingBuiltinHub { action["expected_url"] = url }
+                // Let the daemon retain or rediscover unchanged access settings by destination.
+                if self.hubForm.auth != "auto", self.hubForm.auth != self.hubForm.initialHub?.auth {
+                    action["auth_mode"] = self.hubForm.auth
+                }
+                var submittedTrust = self.hubForm.inheritedTrust(endpoint: endpoint)
+                if !self.editingBuiltinHub, case let .explicit(trust, boundURL, boundEndpoint) = self.hubForm.trustSelection {
+                    action["trust"] = trust.rawValue
+                    action["trust_url"] = boundURL
+                    if endpoint != nil && boundEndpoint != nil { submittedTrust = trust }
+                }
                 if nameExplicit { action["name_explicit"] = true }
                 if resetName { action["reset_name"] = true }
-                if !self.hubForm.isEditing && !self.hubForm.authExplicit && self.hubForm.auth == "none" { action.removeValue(forKey:"auth_mode") }
                 if self.hubForm.isEditing { action["edit"]=true; action["original_name"]=self.hubForm.originalName; action.removeValue(forKey:"set_default") }
                 let tok = self.hubForm.token.trimmingCharacters(in: .whitespacesAndNewlines)
                 let usr = self.hubForm.user.trimmingCharacters(in: .whitespacesAndNewlines)
                 let iss = self.hubForm.issuer.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cid = self.hubForm.clientId.trimmingCharacters(in: .whitespacesAndNewlines)
                 if self.hubForm.auth == "token", !tok.isEmpty { action["token"] = tok }
-                if self.hubForm.auth == "none" || self.hubForm.auth == "token" { if !usr.isEmpty { action["user"]=usr } else if self.hubForm.isEditing { action["user"]=NSNull() } }
+                if ["auto", "none", "token"].contains(self.hubForm.auth) { if !usr.isEmpty { action["user"]=usr } else if self.hubForm.isEditing { action["user"]=NSNull() } }
                 if self.hubForm.auth == "oidc" {
                     if !iss.isEmpty { action["issuer"] = iss } else if self.hubForm.isEditing { action["issuer"] = NSNull() }
                     if !cid.isEmpty { action["client_id"] = cid } else if self.hubForm.isEditing { action["client_id"] = NSNull() }
@@ -833,16 +926,16 @@ extension Companion {
                     else if self.hubForm.isEditing { action["redirect_port"] = NSNull() }
                     // A URL-only edit must discover the destination's metadata,
                     // while deliberate overrides and explicit clears retain priority.
-                    if let initial = self.hubForm.initialHub, url != initial.url || !knownHubs.contains(where: { $0.formProfile == initial }) {
+                    if let initial = self.hubForm.initialHub, !initial.matches(url: url, endpoint: endpoint) || !knownHubs.contains(where: { $0.formProfile == initial }) {
                         if iss == initial.issuer.trimmingCharacters(in: .whitespacesAndNewlines) { action.removeValue(forKey:"issuer") }
                         if cid == initial.clientId.trimmingCharacters(in: .whitespacesAndNewlines) { action.removeValue(forKey:"client_id") }
                         if self.hubForm.redirectPort.trimmingCharacters(in: .whitespacesAndNewlines) == initial.redirectPort.trimmingCharacters(in: .whitespacesAndNewlines) { action.removeValue(forKey:"redirect_port") }
                     }
                 }
-                let profile = HubFormProfile(name: name, url: url, issuer: self.hubForm.issuer,
-                    clientId: self.hubForm.clientId, redirectPort: self.hubForm.redirectPort)
+                let profile = HubFormProfile(name: name, url: url, endpoint: endpoint, auth: self.hubForm.auth,
+                    issuer: self.hubForm.issuer, clientId: self.hubForm.clientId,
+                    redirectPort: self.hubForm.redirectPort, trust: submittedTrust)
                 let pending = PendingHubSave(profile: profile, requestId: UUID().uuidString, generation: self.hubForm.generation, nameExplicit: nameExplicit)
-                self.hubForm.parseRequest = ""
                 self.hubForm.pendingSave=pending; self.hubForm.error=nil
                 action["request_id"]=pending.requestId
                 self.emit(action)

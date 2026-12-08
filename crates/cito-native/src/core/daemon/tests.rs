@@ -1115,11 +1115,10 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
         let url = match request {
             "derived" => derived_url,
             "mixed-case" => "https://hub.example.com",
-            "warn" => "local://",
+            "warn" => "http://127.0.0.1:2",
             _ => &work_url,
         };
-        // Make the warning profile the surviving embedded alias so enrollment
-        // runs synchronously during the post-commit refresh.
+        // Fail alias maintenance after publishing the warning profile.
         let mut invite = json!({"name":target,"url":url,"set_default":request == "warn"});
         if matches!(request, "derived" | "mixed-case") {
             invite["enabled"] = json!(false);
@@ -1130,6 +1129,9 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
         if request == "mixed-case" {
             invite["name"] = json!("Work");
         }
+        if request == "parse" {
+            invite["url"] = json!(format!("{url} "));
+        }
         if request == "reject" {
             invite["authMode"] = json!("token");
         }
@@ -1138,7 +1140,8 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
             s.ui = Some(mailbox.clone());
             s.set_hub_error(target, "old error".into(), false);
             if request == "warn" {
-                s.state.db.execute("CREATE TRIGGER fail_warning_enrollment BEFORE INSERT ON local_listeners WHEN NEW.hub='warning' BEGIN SELECT RAISE(ABORT,'projection unavailable'); END",&[])?;
+                s.state.db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub) VALUES(?1,'warning',?1,'work')", &[json!(work_url)])?;
+                s.state.db.execute("CREATE TRIGGER fail_warning_cleanup BEFORE UPDATE ON local_hub_aliases WHEN OLD.alias='warning' BEGIN SELECT RAISE(ABORT,'alias maintenance unavailable'); END", &[])?;
             }
         }
         let result = http_actions::dispatch_action(
@@ -1163,6 +1166,8 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
                     ["hub_invite"]
                 );
                 assert_eq!(frames[0]["config"]["resolved_name"], "remote");
+                assert_eq!(frames[0]["config"]["url"], work_url);
+                assert_eq!(frames[0]["config"]["endpoint"], work_url);
                 assert_eq!(s.hub_error(target).unwrap().0, "old error");
             }
             "reject" => {
@@ -1191,6 +1196,505 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
                 );
             }
         }
+    }
+    Ok(())
+}
+
+const BINDING_TABLES: [(&str, &str); 4] = [
+    ("local_listeners", "listener_id"),
+    ("local_signals", "signal_id"),
+    ("pending_hub_acks", "signal_id"),
+    ("pending_hub_detaches", "listener_id"),
+];
+fn insert_legacy_binding(state: &LocalState, id: &str, url: &str) -> Result<(), String> {
+    let args = [json!(id), json!(url)];
+    state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url) VALUES('work',?1,'none#alice','alice','host','Desk','fixture',?1,'','','','self','UNLISTENED',?2)", &args)?;
+    state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('work',?1,?1,1,0,'alice','Desk','','Review','2026-01-01',0,'STORED_PASSIVE',?2,'none#alice')", &args)?;
+    state.db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work',?1,?1,'host:fixture',1,?2,'none#alice')", &args)?;
+    state.db.execute(
+        "INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES('work',?1,?2)",
+        &args,
+    )?;
+    Ok(())
+}
+
+fn work_binding_rows(state: &LocalState) -> Result<Vec<Vec<Value>>, String> {
+    BINDING_TABLES
+        .iter()
+        .map(|(table, key)| {
+            state.db.query(
+                &format!("SELECT * FROM {table} WHERE hub='work' ORDER BY {key}"),
+                &[],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn unjoinable_saved_hub_is_isolated_without_mutating_bindings() -> Result<(), String> {
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-unresolved-{}", random_uuid_v4())));
+    let config = profile_config(&dir, json!({}));
+    let engine = TestEngine(HubEngine::open(&dir.join("remote"))?);
+    let server = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let a = format!("http://{}", server.address);
+    let state = LocalState::open(&config.state_dir)?;
+    insert_legacy_binding(&state, "legacy-a", &a)?;
+    // A released base may parse on its own but fail to join a request path.
+    // Neither startup nor an unrelated edit may reinterpret its durable bindings.
+    let unresolved = "http://127.0.0.1:4291 ";
+    state.db.execute(
+        "UPDATE local_listeners SET status='ACTIVE' WHERE listener_id='legacy-a'",
+        &[],
+    )?;
+    let before = work_binding_rows(&state)?;
+    state.db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub) VALUES(?1,'previous',?1,'work')", &[json!(a)])?;
+    state.db.execute(
+        "INSERT INTO local_hub_aliases(hub_url,alias,route_url) VALUES(?1,'legacy',?1)",
+        &[json!(unresolved)],
+    )?;
+    for enabled in [false, true] {
+        let file = json!({"default_hub":"work","hubs":{"work":{"url":unresolved,"enabled":enabled},"extra":{"url":"http://127.0.0.1:1","enabled":false}, "personal":{"url":a,"user":"bob"}}});
+        fs::write(&config.config_path, file.to_string()).unwrap();
+        let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+        assert!(!service.slots.contains_key("work"));
+        assert_eq!(
+            service
+                .hub_error("work")
+                .map(|(e, transient)| (e.starts_with(UNRESOLVED_HUB_URL_ERROR), *transient)),
+            enabled.then_some((true, false))
+        );
+        for hub in ["local", "personal"] {
+            service.listen(
+                hub,
+                &json!({"about":"Review"}),
+                &json!({"harness":"fixture","session_id":"review"}),
+            )?;
+        }
+        service.action(
+            &json!({"op":"setup_save_hub","edit":true,"original_name":"local","trust":"trusted"}),
+        )?;
+        assert_eq!(service.raw_config()?["hubs"]["local"]["url"], "local://");
+        service.action(&json!({"op":"setup_remove_hub","hub":"extra"}))?;
+        assert_eq!(service.raw_config()?["hubs"]["work"]["url"], unresolved);
+        assert_eq!(work_binding_rows(&state)?, before);
+        assert_eq!(
+            state.db.query(
+                "SELECT alias,route_url FROM local_hub_aliases ORDER BY alias",
+                &[]
+            )?,
+            [
+                json!({"alias":"legacy","route_url":unresolved}),
+                json!({"alias":"previous","route_url":a})
+            ]
+        );
+        if enabled {
+            service.mutate_config(|raw| {
+                raw["hubs"]["work"]["url"] = json!(a);
+                Ok(())
+            })?;
+            service.reload_slots()?;
+            assert!(service.hub_error("work").is_none());
+            assert!(service.slots.contains_key("work"));
+            service.mutate_config(|raw| {
+                raw["hubs"]["work"]["url"] = json!(unresolved);
+                Ok(())
+            })?;
+            service.reload_slots()?;
+            assert!(service.hub_error("work").is_some());
+            // The legacy URL cannot be canonicalized, but its exact pre-image admits repair.
+            service.action(
+                &json!({"op":"setup_save_hub","edit":true,"original_name":"work",
+                "config":{"expected_url":unresolved,"url":a,"enabled":false}}),
+            )?;
+            let saved = service.raw_config()?;
+            assert_eq!(saved["hubs"]["work"]["url"], a);
+            assert!(saved["hubs"]["work"].get("expected_url").is_none());
+            assert!(service.hub_error("work").is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_incumbent_releases_endpoint_before_sibling_admission() -> Result<(), String> {
+    for sibling in ["alpha", "zulu"] {
+        let dir = TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+        let engine = TestEngine(HubEngine::open(&dir.join("remote"))?);
+        let server =
+            engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+        let url = format!("http://{}", server.address);
+        let config = profile_config(&dir, json!({"hubs":{(sibling):{"url":url}}}));
+        let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+        let registration = service.listen(
+            sibling,
+            &json!({"about":"Review"}),
+            &json!({"harness":"fixture","session_id":"review"}),
+        )?;
+        let id = string(&registration, "canonical_listener_id");
+        let listener = service.state.listener(sibling, id)?.unwrap();
+        assert_eq!(listener["status"], "ACTIVE");
+        service.send(
+            sibling,
+            &json!({"hub":sibling,"to":id,"message":"Queued review"}),
+            &json!({}),
+        )?;
+        poll_listener(
+            &service.state,
+            service.slot(sibling)?,
+            &listener,
+            None,
+            &config.state_dir,
+            |_| {},
+        )?;
+        let signals = |s: &DaemonService| {
+            s.state.db.query(
+                "SELECT * FROM local_signals WHERE hub=? AND listener_id=?",
+                &[json!(sibling), json!(id)],
+            )
+        };
+        let listener = service.state.listener(sibling, id)?.unwrap();
+        let queued = signals(&service)?;
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0]["acknowledged_at_ms"].is_null());
+
+        service.mutate_config(|raw| {
+            raw["hubs"][sibling]["enabled"] = json!(false);
+            raw["hubs"]["work"] = json!({"url":url});
+            Ok(())
+        })?;
+        service.reload_slots()?;
+        assert!(service.slots.contains_key("work"));
+        assert!(!service.slots.contains_key(sibling));
+        service
+            .workers
+            .remove(&("work".into(), HubWorker::AutoHuman))
+            .unwrap()
+            .join()
+            .unwrap();
+        insert_legacy_binding(&service.state, "work-review", &url)?;
+        let before = work_binding_rows(&service.state)?;
+
+        service.mutate_config(|raw| {
+            raw["hubs"][sibling]["enabled"] = json!(true);
+            raw["hubs"]["work"]["url"] = json!(format!("{url} "));
+            Ok(())
+        })?;
+        service.reload_slots()?;
+        assert!(service.slots.contains_key(sibling), "{sibling}");
+        assert!(service.hub_error(sibling).is_none());
+        assert!(!service.slots.contains_key("work"));
+        let settings = service.settings();
+        let work = settings["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "work")
+            .unwrap();
+        assert!(
+            string(work, "error").starts_with(UNRESOLVED_HUB_URL_ERROR),
+            "{work}"
+        );
+        assert_eq!(work_binding_rows(&service.state)?, before);
+        assert_eq!(service.state.listener(sibling, id)?, Some(listener));
+        assert_eq!(signals(&service)?, queued);
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_hub_bindings_reopen_without_rebinding_distinct_mounts() -> Result<(), String> {
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-hub-bindings-{}", random_uuid_v4())));
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let host = listener.local_addr().unwrap();
+    let a = format!("http://{host}/team//%2e");
+    let b = format!("http://{host}/team/");
+    let other = format!("http://{host}/team-b//");
+    let config = profile_config(&dir, json!({"hubs":{"work":{"url":a,"enabled":false}}}));
+    let tables = BINDING_TABLES;
+    let state = LocalState::open(&config.state_dir)?;
+    insert_legacy_binding(&state, "legacy-a", &format!("http://{host}/team//."))?;
+    insert_legacy_binding(&state, "legacy-b", &b)?;
+    insert_legacy_binding(&state, "other", &other)?;
+    drop(state);
+    let upgraded = TestService::open(&config, &test_plugins(vec![]))?;
+    drop(upgraded);
+    // Released startup compares the persisted listener URL to the profile byte-for-byte.
+    // Its pending ACK query uses that same raw URL and the current principal.
+    let state = LocalState::open(&config.state_dir)?;
+    assert_eq!(state.db.query("SELECT listener_id FROM local_listeners WHERE hub='work' AND status<>'FENCED_INACTIVE' AND hub_url=?", &[json!(a)])?, [json!({"listener_id":"legacy-a"})]);
+    assert_eq!(state.db.query("SELECT signal_id FROM pending_hub_acks WHERE hub=? AND hub_url=? AND principal_id IN (?,?)", &[json!("work"),json!(a),json!("none#alice"),json!("none:alice")])?, [json!({"signal_id":"legacy-a"})]);
+    for (table, key) in tables {
+        assert_eq!(
+            state.db.query(
+                &format!("SELECT {key} AS id,hub_url FROM {table} WHERE hub='work' ORDER BY id"),
+                &[]
+            )?,
+            [
+                json!({"id":"legacy-a","hub_url":a}),
+                json!({"id":"legacy-b","hub_url":b}),
+                json!({"id":"other","hub_url":other})
+            ],
+            "{table}"
+        );
+    }
+    // A rollback with a different spelling of B adds rows alongside its older ones.
+    let b_current = format!("{b}//");
+    fs::write(
+        &config.config_path,
+        json!({"hubs":{"work":{"url":b_current,"enabled":false}}}).to_string(),
+    )
+    .unwrap();
+    insert_legacy_binding(&state, "rollback-b", &b_current)?;
+    insert_legacy_binding(&state, "unknown", "not a URL")?;
+    drop(state);
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    assert_eq!(
+        service.state.db.query("PRAGMA user_version", &[])?,
+        [json!({"user_version":7})]
+    );
+    for (table, key) in tables {
+        assert_eq!(
+            service.state.db.query(
+                &format!("SELECT {key} AS id,hub_url FROM {table} WHERE hub='work' ORDER BY id"),
+                &[]
+            )?,
+            [
+                json!({"id":"legacy-a","hub_url":a}),
+                json!({"id":"legacy-b","hub_url":b_current}),
+                json!({"id":"other","hub_url":other}),
+                json!({"id":"rollback-b","hub_url":b_current}),
+                json!({"id":"unknown","hub_url":"not a URL"})
+            ],
+            "{table}"
+        );
+    }
+    let server = thread::spawn(move || -> Result<_, String> {
+        let mut observed = Vec::new();
+        for _ in 0..3 {
+            let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .map_err(|e| e.to_string())?;
+            let mut reader = BufReader::new(&stream);
+            let head =
+                crate::core::http_boundary::read_head(&mut reader, 16_384).map_err(|(_, e)| e)?;
+            let mut body = vec![0; head.length];
+            reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+            let body: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+            assert_eq!(body["op"], "signal_ack");
+            observed.push((
+                head.target,
+                body["params"]["signal_ids"][0].as_str().unwrap().to_owned(),
+            ));
+            respond(&mut stream, 200, &json!({"ok":true,"result":{}}));
+        }
+        observed.sort();
+        Ok(observed)
+    });
+    for (url, remaining) in [(&a, 4), (&b_current, 2)] {
+        service.replace_slot(HubClient::new(
+            "work".into(),
+            json!({"url":url}),
+            "alice",
+            None,
+        ));
+        service.flush_acks();
+        service
+            .workers
+            .remove(&("work".into(), HubWorker::Acks))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(
+            service
+                .state
+                .db
+                .query("SELECT signal_id FROM pending_hub_acks", &[])?
+                .len(),
+            remaining
+        );
+    }
+    let observed = server.join().unwrap()?;
+    assert_eq!(
+        observed,
+        [
+            ("/team//v1/rpc".into(), "legacy-a".into()),
+            ("/team/v1/rpc".into(), "legacy-b".into()),
+            ("/team/v1/rpc".into(), "rollback-b".into())
+        ]
+    );
+    drop(service);
+    fs::write(
+        &config.config_path,
+        json!({"user":"alice","hubs":{"work":{"url":b_current}}}).to_string(),
+    )
+    .unwrap();
+    let service = TestService::open(&config, &test_plugins(vec![]))?;
+    let old = service.state.listener("work", "legacy-a")?.unwrap();
+    assert_eq!(old["status"], "FENCED_INACTIVE");
+    assert_eq!(old["hub_url"], a);
+    assert_eq!(
+        service.state.listener("work", "rollback-b")?.unwrap()["status"],
+        "UNLISTENED"
+    );
+    Ok(())
+}
+
+#[test]
+fn in_flight_receiver_keeps_its_binding_across_a_spelling_edit() -> Result<(), String> {
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-receiver-{}", random_uuid_v4())));
+    let engine = TestEngine(HubEngine::open(&dir.join("remote"))?);
+    let server = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let url = format!("http://{}", server.address);
+    let config = profile_config(&dir, json!({"hubs":{"work":{"url":url}}}));
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    let registration = service.listen(
+        "work",
+        &json!({"about":"Review"}),
+        &json!({"harness":"fixture","session_id":"session"}),
+    )?;
+    let client = service.slot("work")?.clone();
+    let captured = service
+        .state
+        .listener("work", string(&registration, "canonical_listener_id"))?
+        .unwrap();
+    for message in ["Remote acknowledgment", "Local acknowledgment"] {
+        service.send(
+            "work",
+            &json!({"hub":"work","to":captured["listener_id"],"message":message}),
+            &json!({}),
+        )?;
+    }
+    poll_listener(
+        &service.state,
+        &client,
+        &captured,
+        None,
+        &config.state_dir,
+        |_| {},
+    )?;
+    let signals = service.state.db.query(
+        "SELECT * FROM local_signals WHERE hub='work' AND listener_id=? ORDER BY seq",
+        &[captured["listener_id"].clone()],
+    )?;
+    assert_eq!(signals.len(), 2);
+    let next = format!("{url}/");
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"]["url"] = json!(next);
+        Ok(())
+    })?;
+    service.reload_slots()?;
+    assert_eq!(client.binding_url(), next);
+    assert!(!client.closed.load(Ordering::Acquire));
+    poll_listener(
+        &service.state,
+        &client,
+        &captured,
+        None,
+        &config.state_dir,
+        |_| {},
+    )?;
+    // A remote ACK can return after the spelling sync. It must update the captured
+    // signal without creating an outgoing ACK. A local ACK uses the synced spelling.
+    let updated = service.state.db.transaction(|db| {
+        super::super::state::mark_signal_acknowledged(db, &signals[0], &json!(now_ms()))
+    })?;
+    assert_eq!(updated.as_deref(), Some(next.as_str()));
+    service.state.acknowledge(
+        "work",
+        string(&captured, "listener_id"),
+        std::slice::from_ref(&signals[1]["signal_id"]),
+        "host:fixture",
+    )?;
+    assert_eq!(
+        service.state.db.query(
+            "SELECT signal_id,hub_url FROM pending_hub_acks WHERE hub='work'",
+            &[]
+        )?,
+        [json!({"signal_id":signals[1]["signal_id"],"hub_url":next})]
+    );
+    Ok(())
+}
+
+#[test]
+fn hub_drafts_project_daemon_endpoints_without_committing() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let before = service.raw_config()?;
+    let mailbox = Arc::new(UiMailbox::default());
+    service.ui = Some(mailbox.clone());
+    for (draft, expected) in [
+        (
+            " HTTPS://EXAMPLE.COM:443/team/ ",
+            json!({"url":"HTTPS://EXAMPLE.COM:443/team/","endpoint":"https://example.com/team","resolved_name":"example"}),
+        ),
+        (" local ", json!({"url":"local://","endpoint":"local://"})),
+        ("https://", json!({"url":"https://","endpoint":""})),
+    ] {
+        service.action(
+            &json!({"op":"paste_hub_invite","parse_only":true,"invite":draft,"request_id":"draft"}),
+        )?;
+        let mut receipt = None;
+        while !mailbox.pending.lock().unwrap().is_empty() {
+            let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+            if frame["op"] == "hub_invite" {
+                assert!(receipt.replace(frame).is_none());
+            }
+        }
+        assert_eq!(
+            receipt.unwrap(),
+            json!({"op":"hub_invite","source_op":"paste_hub_invite","request_id":"draft","config":expected})
+        );
+    }
+    let malformed =
+        service.action(&json!({"op":"paste_hub_invite","parse_only":true,"invite":"{bad"}));
+    assert_eq!(malformed.unwrap_err(), "INVALID_INPUT: Invalid hub invite");
+    assert_eq!(service.raw_config()?, before);
+    Ok(())
+}
+
+#[test]
+fn repoint_transfers_owned_destination_without_replacing_its_receipt() -> Result<(), String> {
+    let (_dir, service) = TestService::local()?;
+    let db = &service.state.db;
+    let url = "https://c.example.com";
+    db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub,source_config) VALUES(?1,'office',?1,'work',?2)", &[json!(url), json!(json!({"profile":{"url":url},"reset_name":false}).to_string())])?;
+    let receipt = || {
+        db.query("SELECT hub_url,alias,route_url,source_config FROM local_hub_aliases WHERE target_hub='team'", &[])
+    };
+    let expected = db.query(
+        "SELECT hub_url,alias,route_url,source_config FROM local_hub_aliases",
+        &[],
+    )?;
+    for source in ["work", "team"] {
+        db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub,source_config) VALUES('https://b.example.com','office','',?,'null')", &[json!(source)])?;
+        db.transaction(|db| {
+            http_actions::repoint_hub_aliases(db, source, "team", &format!("{url}/"))
+        })?;
+        assert_eq!(receipt()?, expected);
+    }
+    let old = "https://b.example.com";
+    for owner in [None, Some("personal")] {
+        db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub) VALUES(?1,'Work',?1,?2),(?3,'Work',?3,'office')", &[json!(url), json!(owner), json!(old)])?;
+        db.transaction(|db| {
+            http_actions::repoint_hub_aliases(db, "office", "team", &format!("{url}/"))
+        })?;
+        let rows = db.query("SELECT hub_url,route_url,target_hub,source_config FROM local_hub_aliases WHERE alias='Work' ORDER BY hub_url", &[])?;
+        let destinations = if owner.is_some() {
+            [
+                json!({"hub_url":old,"route_url":"","target_hub":"team","source_config":"null"}),
+                json!({"hub_url":url,"route_url":url,"target_hub":owner,"source_config":null}),
+            ]
+        } else {
+            [
+                json!({"hub_url":old,"route_url":old,"target_hub":null,"source_config":null}),
+                json!({"hub_url":url,"route_url":"","target_hub":"team","source_config":"null"}),
+            ]
+        };
+        assert_eq!(rows, destinations);
+        db.execute("DELETE FROM local_hub_aliases WHERE alias='Work'", &[])?;
     }
     Ok(())
 }
@@ -1273,9 +1777,29 @@ fn url_derived_hub_rename_replays_only_a_settled_move() -> Result<(), String> {
         .contains("Unknown hub to edit"));
     assert_eq!(service.raw_config()?, remaining);
 
-    let explicit = json!({"op":"setup_save_hub","edit":true,"original_name":"remote","name":"account","user":"carol"});
+    let moved = format!("{url}/other");
+    let explicit = json!({"op":"setup_save_hub","edit":true,"original_name":"remote","name":"account","user":"carol","url":moved});
     assert_eq!(service.action(&explicit)?["committed"], true);
     assert_eq!(service.action(&explicit)?["committed"], true);
+    let renamed = service.raw_config()?;
+    // The receipt's source and the live target must both satisfy the form's precondition.
+    for expected in [&url, &moved] {
+        let mut guarded = explicit.clone();
+        guarded["expected_url"] = json!(expected);
+        assert_eq!(
+            service.action(&guarded).unwrap_err(),
+            "INVALID_INPUT: Hub URL changed while editing; reopen and confirm"
+        );
+    }
+    for (outer, nested) in [(json!(false), json!(moved)), (json!(moved), json!(42))] {
+        let invalid = json!({"op":"setup_save_hub","edit":true,"original_name":"account",
+            "expected_url":outer,"config":{"expected_url":nested,"user":"bob"}});
+        assert!(service
+            .action(&invalid)
+            .unwrap_err()
+            .starts_with("INVALID_INPUT:"));
+    }
+    assert_eq!(service.raw_config()?, renamed);
     let mut missing_change = explicit.clone();
     missing_change.as_object_mut().unwrap().remove("user");
     assert!(service
@@ -1384,14 +1908,20 @@ fn advertised_explicit_hub_names_reach_standalone_health() -> Result<(), String>
 fn hub_invite_parser_drops_inactive_edit_fields() -> Result<(), String> {
     use super::host_hub::parse_hub_invite;
 
-    let plain = r#"{"name":"work","url":"local://"}"#;
-    let inactive =
-        r#"{"name":"work","url":"local://","edit":false,"original_name":null,"reset_name":false}"#;
+    let plain = r#"{"name":"work","url":"https://hub.example.com"}"#;
+    let inactive = r#"{"name":"work","url":"https://hub.example.com","edit":false,"original_name":null,"reset_name":false}"#;
     assert_eq!(parse_hub_invite(inactive)?, parse_hub_invite(plain)?);
     assert_eq!(
         parse_hub_invite("cito setup --hub Local --url local://"),
         Err("INVALID_INPUT: Invalid hub invite".into())
     );
+    for invite in [
+        "cito setup --url https://hub.example.com --trust trusted",
+        "cito setup --trust=trusted --url https://hub.example.com",
+        "cito setup --url local://",
+    ] {
+        assert!(parse_hub_invite(invite).is_err());
+    }
     Ok(())
 }
 
@@ -1476,6 +2006,8 @@ fn explicit_hub_names_round_trip_and_reject_case_folded_collisions() -> Result<(
             json!({"name":"work","url":"local://","original_name":"local"}),
             json!({"name":"work","url":"local://","reset_name":true}),
             json!({"hub":"LOCAL","url":"local://"}),
+            json!({"url":"local://"}),
+            json!({"url":invite_url,"trust":"trusted"}),
         ] {
             for parse_only in [false, true] {
                 assert_eq!(
@@ -1569,9 +2101,19 @@ fn case_only_hub_rename_preserves_oidc_credentials_and_profile() -> Result<(), S
     assert_eq!(
         rows,
         [
-            json!({"hub":"Work-Internal","batch_id":"batch","queue_written":1,"batch_card":"Cito · alice@host [↩ Work-Internal:alice-abcdef1234567890] [signal_id: Work-Internal:s1]\n\nliteral work-internal:s1"})
+            json!({"hub":"Work-Internal","batch_id":"batch","queue_written":1,"batch_card":"old card"})
         ]
     );
+    assert!(service.state.matches_hub_alias(
+        "work-internal",
+        "Work-Internal",
+        "https://HUB.example.com:443/"
+    )?);
+    assert!(!service.state.matches_hub_alias(
+        "work-internal",
+        "Work-Internal",
+        "https://hub.example.com/other"
+    )?);
     let saved = service.raw_config()?;
     assert!(saved["hubs"].get("work-internal").is_none());
     assert_eq!(saved["hubs"]["Work-Internal"]["authMode"], "oidc");
@@ -1587,6 +2129,24 @@ fn case_only_hub_rename_preserves_oidc_credentials_and_profile() -> Result<(), S
         fs::read_to_string(config.state_dir.join(&token_files[0])).unwrap(),
         "retained credential"
     );
+    service.action(
+        &json!({"op":"setup_save_hub","edit":true,"original_name":"Work-Internal","name":"office"}),
+    )?;
+    let endpoint = "https://hub.example.com";
+    assert!(service
+        .state
+        .matches_hub_alias("work-internal", "office", endpoint)?);
+    service.action(&json!({"op":"setup_save_hub","name_explicit":true,"name":"work-internal","url":"https://other.example.com","enabled":false}))?;
+    assert!(!service
+        .state
+        .matches_hub_alias("work-internal", "office", endpoint)?);
+    assert!(service
+        .state
+        .matches_hub_alias("Work-Internal", "office", endpoint)?);
+    service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"office","url":"https://hub.example.com/new"}))?;
+    assert!(!service
+        .state
+        .matches_hub_alias("Work-Internal", "office", endpoint)?);
     Ok(())
 }
 
@@ -4032,11 +4592,15 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
         );
         // Keep the embedded transport hermetic while changing the target URL input
         // used by the real send reservation path under the same Hub name.
-        service
-            .slots
-            .get_mut("local")
-            .ok_or("Missing local slot")?
-            .config["url"] = json!("https://hub.example.com");
+        let original = service.slot("local")?.config.clone();
+        let mut moved = original.clone();
+        moved["url"] = json!("https://hub.example.com");
+        service.replace_slot(HubClient::new(
+            "local".into(),
+            moved,
+            "alice",
+            Some(service.local.clone()),
+        ));
         let second = service.send("local", &args, &json!({}))?;
         assert_ne!(second["signal_id"], first["signal_id"]);
         assert_eq!(
@@ -4047,11 +4611,12 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
                 .len(),
             3
         );
-        service
-            .slots
-            .get_mut("local")
-            .ok_or("Missing local slot")?
-            .config["url"] = json!("local://");
+        service.replace_slot(HubClient::new(
+            "local".into(),
+            original,
+            "alice",
+            Some(service.local.clone()),
+        ));
         service.listen(
             "local",
             &json!({"about":"Historical manual binding"}),
@@ -4248,17 +4813,22 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
 
         raw["hubs"]["local"]["url"] = json!("https://other.example.com");
         fs::write(&config.config_path, raw.to_string()).map_err(|e| e.to_string())?;
-        let mut edited = client.clone();
         // Preserve the embedded transport as a sentinel: URL fencing must
         // reject the detach before it can mutate even an available Hub.
-        edited.config["url"] = raw["hubs"]["local"]["url"].clone();
+        let edited = HubClient::new(
+            "local".into(),
+            raw["hubs"]["local"].clone(),
+            string(&personal, "owner_user"),
+            Some(service.local.clone()),
+        );
+        let original_intent = pending()?;
         DaemonService::reconcile_unlistened(&service.state, &edited, &service.host_id)?;
-        assert!(pending()?.is_empty());
+        assert_eq!(pending()?, original_intent);
         assert!(unpaused(&client)?);
 
         // Historical unknown targets must never act as wildcard URLs.
         service.state.db.execute(
-            "INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES('local',?,NULL)",
+            "UPDATE pending_hub_detaches SET hub_url=NULL WHERE hub='local' AND listener_id=?",
             &[personal["listener_id"].clone()],
         )?;
         DaemonService::reconcile_unlistened(&service.state, &client, &service.host_id)?;
@@ -5101,7 +5671,8 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
                 ("", "http://10.1.2.3..:4291", "10-2"),
                 ("", "http://127.1", "remote-3"),
                 ("", "http://10.1", "lan-4"),
-                ("", "http://10.1.", "lan-5"),
+                // The WHATWG parser treats the final dot as equivalent on IPv4.
+                ("", "http://10.1.", "lan-4"),
             ] {
                 service.action(
                     &json!({"op":"setup_save_hub","name":requested,"name_explicit":!requested.is_empty(),"url":url,"enabled":false,"authMode":"none"}),
@@ -5743,7 +6314,20 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
     check("local:thread:source", "thread:source")?;
     check("local:thread:missing", "thread:missing")?;
     check("thread:source", "thread:source")?;
-    check("plain", "plain")
+    check("plain", "plain")?;
+    service.action(&json!({"op":"setup_save_hub","name":"Work","name_explicit":true,"url":"https://old.example.com","enabled":false}))?;
+    service.action(&json!({"op":"setup_save_hub","name":"work","edit":true,"original_name":"Work","url":"https://new.example.com"}))?;
+    let raw = "Work:review";
+    let mut args = json!({"to":target["listener_id"],"message":"Raw reply","in_reply_to":raw});
+    assert_eq!(
+        service.send_from("local", &args, None).unwrap_err(),
+        "INVALID_INPUT: Reply belongs to another Hub"
+    );
+    args["in_reply_to_is_raw"] = json!(true);
+    let receipt = service.send_from("local", &args, None)?;
+    let row = hub.query("SELECT json_extract(CAST(data AS TEXT),'$.in_reply_to') AS source FROM hub_signals WHERE seq=?", &[receipt["seq"].clone()])?;
+    assert_eq!(row, [json!({"source":raw})]);
+    Ok(())
 }
 
 #[test]
@@ -5948,6 +6532,34 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                 .timeout(Duration::from_secs(2))
                 .send_json(json!({"op":"kv_snapshot"}));
             assert!(matches!(rejected, Err(ureq::Error::Status(401, _))));
+
+            // Trust changes must preserve not just the address but an accepted connection.
+            let mut pending = TcpStream::connect(address).map_err(|e| e.to_string())?;
+            pending
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            pending.write_all(b"GET /health HTTP/1.1\r\n").unwrap();
+            let local = service.slot("local")?.clone();
+            let mut expected = service.raw_config()?["host_hub"].clone();
+            expected["trust"] = json!("trusted");
+            service.action(&json!({"op":"set_host_hub","target":"trust","trust":"trusted"}))?;
+            assert_eq!(service.raw_config()?["host_hub"], expected);
+            assert_eq!(local.route_trust(), crate::plugins::HubTrust::Trusted);
+            write!(pending, "Host: {address}\r\n\r\n").unwrap();
+            assert_eq!(
+                crate::plugins::read_http_response(&mut pending)?.status,
+                200
+            );
+            for key in ["invite_command", "lan_invite_command"] {
+                let invite = service.settings()["host_hub"][key]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                assert!(!invite.contains("--trust"));
+                assert!(super::host_hub::parse_hub_invite(&invite)?
+                    .get("trust")
+                    .is_none());
+            }
 
             // Saving the current port still sends an explicit settings acknowledgement.
             let settings = service.settings();

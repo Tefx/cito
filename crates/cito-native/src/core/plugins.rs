@@ -334,9 +334,34 @@ pub fn validate_hub_name(name: &str) -> bool {
 
 pub fn validate_nats_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed == "local" || trimmed == "local://" {
-        return Ok("local://".to_string());
+    if matches!(trimmed, "local" | "local://") {
+        return Ok("local://".into());
     }
+    parse_remote_hub_url(trimmed)?;
+    Ok(trimmed.to_owned())
+}
+
+pub(super) const UNRESOLVED_HUB_URL_ERROR: &str = "INVALID_INPUT: Invalid Hub URL:";
+
+fn parse_remote_hub_url(trimmed: &str) -> Result<(), String> {
+    validate_remote_base(trimmed)?;
+    url::Url::parse(&format!("{}/v1/rpc", trimmed.trim_end_matches('/')))
+        .map_err(|e| format!("{UNRESOLVED_HUB_URL_ERROR} {e}"))?;
+    Ok(())
+}
+
+// Released profiles validated the base alone but joined requests to the raw spelling.
+// Keep that read contract independent of admission for newly submitted URLs.
+pub(super) fn saved_hub_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "local" | "local://") {
+        return Ok("local://");
+    }
+    validate_remote_base(trimmed)?;
+    Ok(raw)
+}
+
+fn validate_remote_base(trimmed: &str) -> Result<(), String> {
     let invalid = "INVALID_INPUT: Hub URL must use local://, http:// or https:// without credentials, query or fragment";
     let url = url::Url::parse(trimmed).map_err(|_| invalid.to_owned())?;
     if !matches!(url.scheme(), "http" | "https")
@@ -351,7 +376,49 @@ pub fn validate_nats_url(raw: &str) -> Result<String, String> {
     {
         return Err(invalid.into());
     }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    Ok(())
+}
+
+/// Destination identity, not the user's saved URL spelling. URL serialization already
+/// normalizes the scheme, host, default port and dot segments; keep the base path.
+pub fn canonical_hub_endpoint(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "local" | "local://" => Ok("local://".into()),
+        _ => {
+            let rpc = hub_endpoint_url(raw, "/v1/rpc").map_err(|error| {
+                if error.starts_with("INVALID_INPUT:") {
+                    error
+                } else {
+                    format!("{UNRESOLVED_HUB_URL_ERROR} {error}")
+                }
+            })?;
+            let prefix = rpc
+                .as_str()
+                .strip_suffix("/v1/rpc")
+                .ok_or("Invalid Hub RPC path")?;
+            // A final dot protects the last empty path segment from the transport's slash trim.
+            Ok(if prefix.ends_with('/') {
+                format!("{prefix}/.")
+            } else {
+                prefix.to_owned()
+            })
+        }
+    }
+}
+
+/// Join before URL normalization, as in the released RPC and SSE transports.
+pub fn hub_endpoint_url(base: &str, path: &str) -> Result<url::Url, String> {
+    let trimmed = base.trim();
+    if matches!(trimmed, "local" | "local://") {
+        return Err("INVALID_INPUT: An embedded Hub has no HTTP endpoint".into());
+    }
+    validate_remote_base(trimmed)?;
+    url::Url::parse(&format!("{}{path}", base.trim_end_matches('/')))
+        .map_err(|error| error.to_string())
+}
+
+pub fn same_canonical_hub_endpoint(a: &str, b: &str) -> bool {
+    canonical_hub_endpoint(a).is_ok_and(|a| canonical_hub_endpoint(b).as_ref() == Ok(&a))
 }
 
 /// Validate OIDC issuer or resource URLs without changing their canonical bytes.
@@ -375,7 +442,10 @@ pub fn validate_oidc_url(raw: &str, issuer: bool) -> Result<url::Url, String> {
 pub fn apply_hub_url_override(name: &str, selected: &str, hub: &mut Value) -> Result<(), String> {
     if name == selected {
         if let Ok(raw) = env::var("CITO_HUB_URL").or_else(|_| env::var("CITO_NATS_URL")) {
-            hub["url"] = json!(validate_nats_url(&raw)?);
+            let url = validate_nats_url(&raw)?;
+            let trust = resolve_hub_trust(Some(hub), &url, None)?;
+            hub["url"] = json!(url);
+            hub["trust"] = json!(trust.as_str());
         }
     }
     Ok(())
@@ -1076,10 +1146,14 @@ pub(crate) fn validate_saved_profile(
     map: &serde_json::Map<String, Value>,
 ) -> Result<(), String> {
     for hub in hubs.values() {
-        validate_nats_url(hub["url"].as_str().unwrap_or(""))?;
+        let url = saved_hub_url(hub["url"].as_str().unwrap_or(""))?;
+        HubTrust::from_config(hub.get("trust"), url == "local://")?;
         if hub["authMode"] == "oidc" {
             super::login::Settings::new(hub)?;
         }
+    }
+    if let Some(host) = map.get("host_hub").or_else(|| map.get("hostHub")) {
+        HubTrust::from_config(host.get("trust"), false)?;
     }
     super::config::validate_default_hub_refs(map)?;
     if env::var("CITO_USER").is_err()
@@ -1696,6 +1770,90 @@ mod tests {
             );
         }
         assert!(!daemon_version_satisfies(None, "1.0.0"));
+    }
+
+    #[test]
+    fn hub_endpoint_identity_elides_trailing_but_not_internal_slashes() {
+        for (spelling, canonical_path) in [
+            ("/team", "/team"),
+            ("/team/", "/team"),
+            ("/team//", "/team"),
+            ("/team/.", "/team"),
+            ("/team//.", "/team//."),
+            ("/team//./", "/team//."),
+            ("/team//%2e", "/team//."),
+            ("/team//sub/..", "/team//."),
+            ("/team///", "/team"),
+            ("/team-a", "/team-a"),
+            ("/team-b", "/team-b"),
+            ("/team//archive/", "/team//archive"),
+        ] {
+            let raw = format!("https://GW.example.com:443{spelling}");
+            let canonical = format!("https://gw.example.com{canonical_path}");
+            assert_eq!(validate_nats_url(&raw), Ok(raw.clone()));
+            assert_eq!(canonical_hub_endpoint(&raw), Ok(canonical.clone()));
+            assert_eq!(canonical_hub_endpoint(&canonical), Ok(canonical.clone()));
+            for path in ["/v1/rpc", "/v1/events", "/health", "/.well-known/cito-hub"] {
+                let released =
+                    url::Url::parse(&format!("{}{path}", raw.trim_end_matches('/'))).unwrap();
+                assert_eq!(hub_endpoint_url(&raw, path).unwrap(), released);
+                assert_eq!(hub_endpoint_url(&canonical, path).unwrap(), released);
+            }
+        }
+        // The URL parser strips a terminal C0 control from a standalone base,
+        // but not from the port once a request path has been appended.
+        let legacy = "http://127.0.0.1:4291\u{1f}";
+        assert_eq!(saved_hub_url(legacy), Ok(legacy));
+        assert!(validate_nats_url(legacy)
+            .unwrap_err()
+            .starts_with(UNRESOLVED_HUB_URL_ERROR));
+        for local in ["local", "local://"] {
+            assert_eq!(canonical_hub_endpoint(local).as_deref(), Ok("local://"));
+            assert!(hub_endpoint_url(local, "/health").is_err());
+        }
+    }
+
+    #[test]
+    fn url_override_binds_trust_to_the_selected_destination() {
+        const TEST: &str =
+            "core::plugins::tests::url_override_binds_trust_to_the_selected_destination";
+        if env::var_os("TEST_OVERRIDE_WORKER").is_none() {
+            for (key, url) in [
+                ("CITO_HUB_URL", "http://GW.example.com:80/a/"),
+                ("CITO_NATS_URL", "http://gw.example.com/b"),
+                ("CITO_HUB_URL", "local://"),
+            ] {
+                let result = Command::new(env::current_exe().unwrap())
+                    .args(["--exact", TEST])
+                    .env_remove("CITO_HUB_URL")
+                    .env_remove("CITO_NATS_URL")
+                    .env(key, url)
+                    .env("TEST_OVERRIDE_WORKER", url)
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stdout)
+                );
+            }
+            return;
+        }
+        let url = env::var("TEST_OVERRIDE_WORKER").unwrap();
+        let mut hub = json!({"url":"http://gw.example.com/a", "trust":"trusted"});
+        let before = hub.clone();
+        apply_hub_url_override("work", "personal", &mut hub).unwrap();
+        assert_eq!(hub, before);
+        apply_hub_url_override("work", "work", &mut hub).unwrap();
+        assert_eq!(hub["url"], validate_nats_url(&url).unwrap());
+        assert_eq!(
+            hub["trust"],
+            if url.ends_with("/b") {
+                "untrusted"
+            } else {
+                "trusted"
+            }
+        );
     }
 
     #[test]

@@ -310,6 +310,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let nameExplicit: Bool
     }
     struct HubFormState: Equatable {
+        struct ResolvedDraft: Equatable {
+            let url: String, endpoint: String
+        }
         enum Mode: Equatable {
             case closed
             case add
@@ -324,16 +327,50 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         var error: HubInlineError?
         var parseRequest = ""
         var isInviteDraft: Bool {
-            let raw = url.trimmingCharacters(in: .whitespacesAndNewlines)
-            return raw.hasPrefix("cito setup ") || raw.hasPrefix("{")
+            let draft = effectiveURL
+            return draft.hasPrefix("cito setup ") || draft.hasPrefix("{")
         }
         var proposedName: String? = nil
         var pendingSave: PendingHubSave?
         var generation = 0
         var name = ""
         var url = ""
-        var auth = "none"
-        var authExplicit = false
+        var urlEdited = false
+        var urlChanged: Bool { !isEditing || urlEdited }
+        // Normalize authored input, not saved bytes that identify a mount.
+        var effectiveURL: String { urlChanged ? trimmedHubURL(url) : url }
+        var resolvedDraft: ResolvedDraft?
+        var auth = "auto"
+        enum TrustSelection: Equatable {
+            case inheritOrDefault
+            case explicit(HubTrust, boundURL: String, boundEndpoint: String?)
+        }
+        var trustSelection: TrustSelection = .inheritOrDefault
+
+        func knownEndpoint(knownHubs: [Hub]) -> String? {
+            let draft = effectiveURL
+            if let initial = initialHub, initial.url.utf8.elementsEqual(draft.utf8), let endpoint = initial.endpoint { return endpoint }
+            if let resolvedDraft, resolvedDraft.url.utf8.elementsEqual(draft.utf8) { return resolvedDraft.endpoint }
+            return knownHubs.first { $0.url.utf8.elementsEqual(draft.utf8) && $0.endpoint != nil }?.endpoint
+        }
+        func inheritedTrust(endpoint: String?) -> HubTrust {
+            guard let initial = initialHub, initial.matches(url: effectiveURL, endpoint: endpoint) else { return .untrusted }
+            return initial.trust
+        }
+        func displayedTrust(knownHubs: [Hub]) -> HubTrust {
+            if case let .explicit(trust, _, _) = trustSelection { return trust }
+            return inheritedTrust(endpoint: knownEndpoint(knownHubs: knownHubs))
+        }
+        // A field/form commit can discard a choice only when both destinations are known.
+        // While typing, a preview may bind the choice but must not discard it at an intermediate URL.
+        mutating func resolveTrust(endpoint: String?, commit: Bool) {
+            guard let endpoint, case let .explicit(trust, boundURL, boundEndpoint) = trustSelection else { return }
+            if let boundEndpoint {
+                if commit && endpoint != boundEndpoint { trustSelection = .inheritOrDefault }
+            } else if boundURL.utf8.elementsEqual(effectiveURL.utf8) {
+                trustSelection = .explicit(trust, boundURL: boundURL, boundEndpoint: endpoint)
+            }
+        }
         var token = ""
         var user = ""
         var issuer = ""
@@ -362,7 +399,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             name = hub.name
             url = hub.url
             auth = hub.auth_mode
-            authExplicit = true
             user = hub.user ?? ""
             issuer = hub.issuer ?? ""
             clientId = hub.client_id ?? ""
@@ -401,6 +437,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     struct SettingsChannelsState {
         var selectedHub = ""
         var subscribedHub = ""
+        var failedSubscription: (hub: String, error: String)?
         var inventory: [String: [ChannelSetupItem]] = [:]
         var errors: [String: String] = [:]
         var editors: [String: ChannelUiState] = [:]
@@ -1291,6 +1328,16 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 receiptTimers.removeValue(forKey: request)?.invalidate()
             }
             refreshChannelSettingsIfNeeded()
+            // Release after this frame's refresh check to avoid an immediate retry,
+            // but before the run loop can deliver the next shortcut or frame.
+            if let failed = settingsChannels.failedSubscription {
+                settingsChannels.failedSubscription = nil
+                if settingsChannels.subscribedHub == failed.hub,
+                   settingsChannels.inventory[failed.hub]?.isEmpty != false,
+                   settingsChannels.errors[failed.hub] == failed.error {
+                    settingsChannels.subscribedHub = ""
+                }
+            }
             if directoryVisible, directoryQueryOwner == nil {
                 refreshDirectoryViews()
                 queryDirectory()
@@ -1335,22 +1382,28 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if frame.op == "hub_invite" {
             guard !hubForm.parseRequest.isEmpty, frame.request_id == hubForm.parseRequest, let cfg = frame.config else { return }
             hubForm.parseRequest=""
-            if hubForm.isInviteDraft {
+            let replacingDraft = hubForm.isInviteDraft
+            if replacingDraft {
                 hubForm.error=nil
-                hubForm.url=cfg.url ?? ""; hubForm.name=cfg.name ?? ""
+                hubForm.url=cfg.url ?? ""; hubForm.urlEdited = true; hubForm.name=cfg.name ?? ""
                 hubForm.proposedName = cfg.resolved_name
-                hubForm.auth=cfg.authMode ?? cfg.auth_mode ?? "none"
-                hubForm.authExplicit = cfg.authMode != nil || cfg.auth_mode != nil
+                hubForm.auth=cfg.authMode ?? cfg.auth_mode ?? (hubForm.isEditing ? "none" : "auto")
+                hubForm.trustSelection = .inheritOrDefault
                 hubForm.token=cfg.token ?? ""; hubForm.user=cfg.user ?? ""
                 hubForm.issuer=cfg.issuer ?? cfg.oidcIssuer ?? ""
                 hubForm.clientId=cfg.clientId ?? cfg.client_id ?? cfg.oidcClientId ?? ""
                 hubForm.redirectPort=(cfg.redirect_port ?? cfg.redirectPort ?? cfg.oidcRedirectPort)?.text ?? ""
                 if hubForm.hasOIDCDraft { hubForm.oidcManualExpanded = true }
-                rebuildSettingsPanel(revealAddHub: true, syncFields: false)
             } else {
                 hubForm.proposedName = cfg.resolved_name
                 settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
             }
+            let endpoint = cfg.endpoint.flatMap { $0.isEmpty ? nil : $0 }
+            hubForm.resolvedDraft = endpoint.map { .init(url: hubForm.effectiveURL, endpoint: $0) }
+            let urlEditing = settingsFieldControls["settings_hub_url"]?.currentEditor() != nil
+            hubForm.resolveTrust(endpoint: endpoint, commit: !urlEditing)
+            if replacingDraft { rebuildSettingsPanel(revealAddHub: true, syncFields: false) }
+            else if !urlEditing { refreshMountedHubTrust() }
             return
         }
         // Receipt-only settlements never project settings or results from an
@@ -1740,7 +1793,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let formHub = operation == "setup_save_hub" ? (outgoing["original_name"] ?? outgoing["name"]) as? String : nil
             let hub = outgoing["hub"] as? String ?? formHub ?? (channel == nil ? "" : effectiveChannelHub)
             let session = (outgoing["session_id"] as? String).map { "\(outgoing["harness"] as? String ?? ""):\($0)" }
-            let hostTarget = action["auth_mode"] != nil ? "access" : (request == hostPort.submission?.requestId ? "port" : "sharing")
+            let hostTarget = action["trust"] != nil ? "trust" : action["auth_mode"] != nil ? "access"
+                : request == hostPort.submission?.requestId ? "port" : "sharing"
             let inboxTarget = action["paused"] != nil ? "paused" : (action["ack_on_delivery"] != nil ? "ack_on_delivery" : "scope")
             let controlTarget = operation == "set_host_hub" ? hostTarget : (operation == "human_inbox_update" ? inboxTarget : "")
             let target = channel ?? session ?? outgoing["harness"] as? String ?? controlTarget
@@ -1822,6 +1876,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         writeFrame(data + Data([10]))
     }
     func controlTextDidEndEditing(_ obj: Notification) {
+        if let field = obj.object as? NSTextField, field === settingsFieldControls["settings_hub_url"] {
+            let endpoint = hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs)
+            hubForm.resolveTrust(endpoint: endpoint, commit: true)
+            refreshMountedHubTrust()
+        }
         // Wait until AppKit releases the shared field editor before replacing views.
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -1843,13 +1902,18 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             refreshMountedHostPortFeedback()
         }
         if let field = obj.object as? NSTextField, let id = field.identifier?.rawValue, id.hasPrefix("settings_hub_") {
-            hubForm.generation += 1; hubForm.parseRequest=""
-            syncAddHubFieldsFromControls()
+            hubForm.generation += 1
             let editingURL = id == "settings_hub_url"
+            if editingURL { hubForm.urlEdited = true }
+            syncAddHubFieldsFromControls()
+            if editingURL || hubForm.isInviteDraft { hubForm.parseRequest = "" }
             if editingURL { hubForm.proposedName = nil }
             let needsName = id == "settings_hub_name" && hubForm.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hubForm.proposedName == nil
-            let url = hubForm.url.trimmingCharacters(in: .whitespacesAndNewlines)
-            if (editingURL || needsName) && (hubForm.isInviteDraft || ["http://", "https://"].contains { url.hasPrefix($0) && url.count > $0.count }) {
+            let url = hubForm.effectiveURL
+            let urlChanged = hubForm.urlChanged
+            let scheme = url.lowercased()
+            if (editingURL || (needsName && urlChanged)) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
+                ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {
                 hubForm.parseRequest = UUID().uuidString
                 var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
                 if hubForm.isEditing { action["original_name"] = hubForm.originalName }

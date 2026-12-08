@@ -67,6 +67,10 @@ pub fn normalize_slug(raw: &str) -> String {
 
 pub(super) fn resolve_explicit_hub_name(raw: &str) -> Option<String> {
     let name = raw.trim();
+    // Do not silently turn an overlong explicit name into a different saved profile.
+    if name.chars().count() > 32 {
+        return None;
+    }
     if crate::plugins::validate_hub_name(name) {
         return Some(name.to_owned());
     }
@@ -434,6 +438,18 @@ pub fn hash(raw: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+pub fn is_single_line_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Strip formatting controls from single-line display fields, not message bodies.
+pub fn sanitize_single_line_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !is_single_line_control(*c))
+        .collect()
+}
+
 pub fn sanitize_message(raw: &str) -> Result<String, String> {
     let clean: String = raw
         .chars()
@@ -712,6 +728,20 @@ mod tests {
                 id: batch
             })
         );
+    }
+
+    #[test]
+    fn single_line_fields_strip_controls_without_changing_other_unicode() {
+        let mut text = "alphaé".to_owned();
+        text.extend([
+            '\r', '\n', '\0', '\t', '\u{85}', '\u{2028}', '\u{2029}', '\u{061c}', '\u{200e}',
+            '\u{200f}',
+        ]);
+        text.extend('\u{202a}'..='\u{202e}');
+        text.extend('\u{2066}'..='\u{2069}');
+        text.push_str(" β");
+        assert_eq!(sanitize_single_line_text(&text), "alphaé β");
+        assert!(resolve_explicit_hub_name(&"w".repeat(33)).is_none());
     }
 
     #[test]

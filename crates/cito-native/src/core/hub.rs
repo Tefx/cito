@@ -34,15 +34,15 @@ const PAGE_OVERHEAD: usize = 128;
 const KV_STREAM: &str = "KV_cito_listeners";
 const KV_SELECT: &str =
     "SELECT key,revision,created_ms,CAST(value AS TEXT) AS value,hex(value) AS value_hex,principal_id,scope FROM hub_kv";
-const SIGNAL_SELECT: &str = "SELECT seq,subject,signal_id,created_ms,CAST(data AS TEXT) AS data,hex(data) AS data_hex,acked_at_ms,sender_principal_id FROM hub_signals";
+const SIGNAL_SELECT: &str = "SELECT seq,subject,signal_id,created_ms,CAST(data AS TEXT) AS data,hex(data) AS data_hex,acked_at_ms,sender_principal_id,remote_ingress FROM hub_signals";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,int_val INTEGER NOT NULL DEFAULT 0,json_val TEXT);
 CREATE TABLE IF NOT EXISTS hub_kv(key TEXT PRIMARY KEY,revision INTEGER NOT NULL,created_ms INTEGER NOT NULL,value BLOB NOT NULL,principal_id TEXT,scope TEXT);
-CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER);
+CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER,remote_ingress INTEGER DEFAULT NULL);
 CREATE TABLE IF NOT EXISTS hub_plugin_services(plugin_id TEXT PRIMARY KEY,config_json TEXT NOT NULL DEFAULT '{}',service_state_json TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS hub_human_channels(principal_id TEXT NOT NULL,plugin_id TEXT NOT NULL,owner_user TEXT NOT NULL DEFAULT 'local',enabled INTEGER NOT NULL DEFAULT 1,user_config_json TEXT NOT NULL DEFAULT '{}',display_label TEXT,last_delivered_seq INTEGER NOT NULL DEFAULT 0,updated_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(principal_id,plugin_id));
+CREATE TABLE IF NOT EXISTS hub_human_channels(principal_id TEXT NOT NULL,plugin_id TEXT NOT NULL,owner_user TEXT NOT NULL DEFAULT 'local',enabled INTEGER NOT NULL DEFAULT 1,user_config_json TEXT NOT NULL DEFAULT '{}',display_label TEXT,last_delivered_seq INTEGER NOT NULL DEFAULT 0,updated_ms INTEGER NOT NULL DEFAULT 0,remote_ingress INTEGER DEFAULT NULL,PRIMARY KEY(principal_id,plugin_id));
 CREATE TABLE IF NOT EXISTS hub_channel_deliveries(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER NOT NULL,status TEXT NOT NULL,external_msg_id TEXT,from_listener_id TEXT,delivered_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,principal_id,signal_id));
-CREATE TABLE IF NOT EXISTS hub_pairing_codes(code TEXT PRIMARY KEY,plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,owner_user TEXT NOT NULL,instruction TEXT,created_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,consumed_ms INTEGER);
+CREATE TABLE IF NOT EXISTS hub_pairing_codes(code TEXT PRIMARY KEY,plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,owner_user TEXT NOT NULL,instruction TEXT,created_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,consumed_ms INTEGER,remote_ingress INTEGER DEFAULT NULL);
 CREATE TABLE IF NOT EXISTS hub_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,ts_ms INTEGER NOT NULL,principal_id TEXT NOT NULL,action TEXT NOT NULL,target_id TEXT NOT NULL,detail_json TEXT);
 CREATE TABLE IF NOT EXISTS hub_channel_delivery_msgs(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,external_msg_id TEXT NOT NULL,signal_id TEXT NOT NULL,from_listener_id TEXT NOT NULL,PRIMARY KEY(plugin_id,principal_id,external_msg_id));
 CREATE TABLE IF NOT EXISTS hub_processed_replies(plugin_id TEXT NOT NULL,update_id TEXT NOT NULL,processed_at_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,update_id));
@@ -235,9 +235,18 @@ fn write_kv(
     entry["scope"] = scope.clone();
     Ok(entry)
 }
+/// The column is absent on rows from legacy or rollback writers. Never coerce it to local.
+fn stored_remote_ingress(row: &Value) -> Option<bool> {
+    match row["remote_ingress"].as_i64() {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
+}
+
 fn signal_wire(row: &Value) -> Result<Value, String> {
     Ok(
-        json!({"seq":row["seq"],"subject":row["subject"],"created_ms":row["created_ms"],"data_b64":B64.encode(stored_bytes(row,"data")?),"acked_at_ms":row["acked_at_ms"]}),
+        json!({"seq":row["seq"],"subject":row["subject"],"created_ms":row["created_ms"],"data_b64":B64.encode(stored_bytes(row,"data")?),"acked_at_ms":row["acked_at_ms"],"remote_ingress":stored_remote_ingress(row)}),
     )
 }
 fn default_stream(name: &str) -> Value {
@@ -426,6 +435,12 @@ struct Inner {
     before_worker_wait: Mutex<Option<WorkerWaitHook>>,
     default_human_scope: &'static str,
 }
+#[derive(Clone, Copy)]
+struct Caller<'a> {
+    principal: Option<&'a Value>,
+    remote_ingress: Option<bool>,
+}
+
 #[derive(Clone)]
 pub struct HubEngine {
     inner: Arc<Inner>,
@@ -488,7 +503,7 @@ impl HubEngine {
             .map_err(|e| e.to_string())?;
         db.transaction(|c|{
             for stmt in SCHEMA.split(';').map(str::trim).filter(|s|!s.is_empty()){c.execute(stmt,&[])?;}
-            for(table,column,ty)in [("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
+            for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
             for sql in ["CREATE INDEX IF NOT EXISTS idx_hub_signals_subject_seq ON hub_signals(subject,seq)","CREATE INDEX IF NOT EXISTS idx_hub_signals_signal_id ON hub_signals(signal_id)","CREATE INDEX IF NOT EXISTS idx_hub_channel_deliveries_recent ON hub_channel_deliveries(plugin_id,principal_id,delivered_ms DESC)"]{c.execute(sql,&[])?;}
             c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
             c.execute("INSERT OR IGNORE INTO hub_meta(key,int_val) VALUES('kv_seq',0)",&[])?;
@@ -759,11 +774,28 @@ impl HubEngine {
         params: &Value,
         principal: Option<&Value>,
     ) -> Result<Value, String> {
+        self.rpc_with_caller(
+            op,
+            params,
+            Caller {
+                principal,
+                remote_ingress: Some(false),
+            },
+        )
+    }
+
+    fn rpc_with_caller(
+        &self,
+        op: &str,
+        params: &Value,
+        context: Caller<'_>,
+    ) -> Result<Value, String> {
+        let principal = context.principal;
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err("UNAVAILABLE: Hub is closing".into());
         }
         if op.starts_with("human_channel") {
-            return self.human_rpc(op, params, principal);
+            return self.human_rpc(op, params, context);
         }
         if op == "sent_receipt" {
             let id = required(params, "signal_id")?;
@@ -781,7 +813,7 @@ impl HubEngine {
         let (result, ack_request) = self
             .inner
             .db
-            .transaction(|c| self.rpc_conn(c, op, params, principal, &mut events))?;
+            .transaction(|c| self.rpc_conn(c, op, params, context, &mut events))?;
         for event in events {
             self.emit(event)
         }
@@ -805,9 +837,10 @@ impl HubEngine {
         c: &Connection,
         op: &str,
         p: &Value,
-        caller: Option<&Value>,
+        context: Caller<'_>,
         events: &mut Vec<Value>,
     ) -> Result<(Value, Option<Value>), String> {
+        let caller = context.principal;
         maintain(c)?;
         if matches!(
             op,
@@ -825,7 +858,7 @@ impl HubEngine {
             | "human_device_heartbeat"
             | "human_device_detach"
             | "human_inbox_update" => {
-                human_operation(c, op, p, caller, self.inner.default_human_scope, events)
+                human_operation(c, op, p, context, self.inner.default_human_scope, events)
             }
             "stream_info" => stream_info(c, required(p, "stream")?),
             "stream_add" | "stream_update" => {
@@ -1117,8 +1150,11 @@ impl HubEngine {
                     .map(|row| parse(row, "value"))
                     .unwrap_or(Value::Null);
                 let mut renewed = false;
-                if let Some(channels) = data["channels"].as_object_mut() {
+                if let Some(channels) = data.get_mut("channels").and_then(Value::as_object_mut) {
                     for (id, channel) in channels {
+                        if let Some(fields) = channel.as_object_mut() {
+                            fields.remove("remote_ingress");
+                        }
                         if channel["state"] == "ACTIVE" && *channel != previous["channels"][id] {
                             channel["updated_at_ms"] = json!(now);
                             renewed = true;
@@ -1130,6 +1166,19 @@ impl HubEngine {
                         data["updated_at_ms"] = json!(now);
                     }
                     super::lease::reconcile_registration_state(&mut data, now.max(0) as u64);
+                }
+                // Non-registration KV blobs retain their opaque wire representation.
+                if [
+                    "harness",
+                    "listener_id",
+                    "channels",
+                    "state",
+                    "remote_ingress",
+                ]
+                .iter()
+                .any(|k| data.get(k).is_some())
+                {
+                    data["remote_ingress"] = json!(context.remote_ingress);
                     raw = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
                 }
                 let owner = if op == "kv_delete" {
@@ -1201,7 +1250,7 @@ impl HubEngine {
                 }
                 let data = payload_metadata(&raw);
                 let result =
-                    publish_payload(c, subject, &data, Some(&raw), msg_id, caller, events)?;
+                    publish_payload(c, subject, &data, Some(&raw), msg_id, context, events)?;
                 Ok(if op == "nc_publish" {
                     json!({"ok":true})
                 } else {
@@ -1334,8 +1383,7 @@ impl HubEngine {
                 }
             }
             "send_reply_from_human" => {
-                let sender = caller.ok_or("FORBIDDEN: Human identity required")?;
-                return publish_human_reply(c, sender, "human", p, events);
+                return publish_human_reply(c, context, "human", p, events);
             }
             "signal_claim_dispatch" => claim(c, p, caller),
             "signal_ack" => ack(c, p, caller, events),
@@ -1560,7 +1608,7 @@ impl HubEngine {
             Ok(())
         })
     }
-    fn human_rpc(&self, op: &str, p: &Value, caller: Option<&Value>) -> Result<Value, String> {
+    fn human_rpc(&self, op: &str, p: &Value, context: Caller<'_>) -> Result<Value, String> {
         if !p.is_object() {
             return Err("INVALID_INPUT: Channel params must be an object".into());
         }
@@ -1575,14 +1623,14 @@ impl HubEngine {
         if op == "human_channel_pair_cancel" {
             let mut patch = p.clone();
             patch["cancel_pair"] = json!(true);
-            return self.human_rpc("human_channels_configure", &patch, caller);
+            return self.human_rpc("human_channels_configure", &patch, context);
         }
         let local = principal(
             &env_value("CITO_USER")
                 .or_else(|| env_value("USER"))
                 .unwrap_or_else(|| "local".into()),
         );
-        let caller = caller.unwrap_or(&local);
+        let caller = context.principal.unwrap_or(&local);
         let pid = s(caller, "principal_id");
         if op == "human_channels_list" {
             return self.channel_list(caller);
@@ -1764,6 +1812,12 @@ impl HubEngine {
                     let binding_pid = old.as_ref().map_or(pid, |b| s(b,"principal_id"));
                     // Pairing callbacks may have updated the binding while its reader was reaped.
                     let (config, serialized, label) = destination(old.as_ref())?;
+                    let remote_ingress = match &old {
+                        Some(binding) if !reset_user && serialized == s(binding, "user_config_json") => {
+                            binding["remote_ingress"].clone()
+                        }
+                        _ => json!(context.remote_ingress),
+                    };
                     let updated_ms = if hub_saved && old.is_some() {
                         now_ms() // The upsert preserves the existing Hub Save watermark.
                     } else {
@@ -1771,8 +1825,8 @@ impl HubEngine {
                     };
                     let enabled = !reset_user && enabled_patch.unwrap_or_else(|| old.as_ref().is_none_or(|b| n(b,"enabled")==1));
                     let boundary = if enabled && old.as_ref().is_none_or(|b| n(b,"enabled")==0) { max_seq(c)? } else { old.as_ref().map(|b| n(b,"last_delivered_seq")).unwrap_or(0) };
-                    c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET owner_user=excluded.owner_user,enabled=excluded.enabled,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
-                        &[json!(binding_pid),json!(id),caller["owner_user"].clone(),json!(if enabled{1}else{0}),json!(serialized),label,json!(boundary),json!(updated_ms)])?;
+                    c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET remote_ingress=excluded.remote_ingress,owner_user=excluded.owner_user,enabled=excluded.enabled,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
+                        &[json!(binding_pid),json!(id),caller["owner_user"].clone(),json!(if enabled{1}else{0}),json!(serialized),label,json!(boundary),json!(updated_ms),remote_ingress])?;
                     Some((binding_pid.to_owned(), old.as_ref().map(|b|parse(b,"user_config_json")), config))
                 } else {
                     None
@@ -1941,8 +1995,8 @@ impl HubEngine {
             }
             persist_service_label(c, id, &result)?;
             cancel_pair(c,id,pid)?;
-            c.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms,instruction,pairing_command,pairing_url,bot_username,initial_human_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                &[json!(code),json!(id),caller["principal_id"].clone(),caller["owner_user"].clone(),json!(now_ms()),json!(expires),json!(instruction),result["pairing_command"].clone(),result["pairing_url"].clone(),result["bot_username"].clone(),json!(self.inner.default_human_scope)])?;
+            c.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms,instruction,pairing_command,pairing_url,bot_username,initial_human_scope,remote_ingress) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                &[json!(code),json!(id),caller["principal_id"].clone(),caller["owner_user"].clone(),json!(now_ms()),json!(expires),json!(instruction),result["pairing_command"].clone(),result["pairing_url"].clone(),result["bot_username"].clone(),json!(self.inner.default_human_scope),json!(context.remote_ingress)])?;
             Ok(())
         })?;
         self.publish_post_commit(events, ack_frames);
@@ -2521,8 +2575,8 @@ impl HubEngine {
             let (service_cfg, _) = service(c, id)?;
             let active = ready(&plugin, &service_cfg, "hub") && ready(&plugin, &config, "user");
             let boundary = if let Some(old) = old.as_ref().filter(|old| n(old,"enabled") != 0) { n(old,"last_delivered_seq") } else { max_seq(c)? };
-            c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms) VALUES(?,?,?,1,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
-                &[json!(binding_pid), json!(id), row["owner_user"].clone(), json!(channel_config_json(&config)?), f["display_label"].clone(), json!(boundary), json!(updated_ms)])?;
+            c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,1,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET remote_ingress=excluded.remote_ingress,enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
+                &[json!(binding_pid), json!(id), row["owner_user"].clone(), json!(channel_config_json(&config)?), f["display_label"].clone(), json!(boundary), json!(updated_ms),row["remote_ingress"].clone()])?;
             let candidates = replace_destination(c, &plugin, binding_pid, old.as_ref().map(|b|parse(b,"user_config_json")).as_ref(), &config)?;
             c.execute("UPDATE hub_channel_deliveries SET status='failed',attempts=0,next_retry_ms=0,last_error=NULL WHERE plugin_id=? AND principal_id IN (?,?) AND status='failed_permanent'", &[json!(id),json!(binding_pid),json!(alternate_oidc_principal(binding_pid))])?;
             verify_delivery(c, id, binding_pid, updated_ms)?;
@@ -2679,7 +2733,8 @@ impl HubEngine {
         };
         if n(binding,"enabled")!=1 { return Err("FORBIDDEN: external account is paused".into()); }
         let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true});
-        let (reply, request)=publish_human_reply(c,binding,id,&request,&mut events)?;
+        let context = Caller { principal: Some(binding), remote_ingress: stored_remote_ingress(binding) };
+        let (reply, request)=publish_human_reply(c,context,id,&request,&mut events)?;
         if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
         record_processed_reply(c, id, update)?;
         Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"signal_id":reply["signal_id"],"error":null}))
@@ -2691,11 +2746,14 @@ impl HubEngine {
 
 fn publish_human_reply(
     c: &Connection,
-    sender: &Value,
+    context: Caller<'_>,
     channel: &str,
     p: &Value,
     events: &mut Vec<Value>,
 ) -> Result<(Value, Option<Value>), String> {
+    let sender = context
+        .principal
+        .ok_or("FORBIDDEN: Human identity required")?;
     let target = p["to_listener_id"]
         .as_str()
         .or_else(|| p["to"].as_str())
@@ -2811,7 +2869,7 @@ fn publish_human_reply(
         &payload,
         None,
         msg_id.as_deref().or(Some(&sig)),
-        Some(sender),
+        context,
         events,
     )?;
     // A retry must return the committed signal ID, not the newly generated candidate.
@@ -3006,9 +3064,10 @@ fn publish_payload(
     data: &Value,
     raw: Option<&[u8]>,
     msg_id: Option<&str>,
-    caller: Option<&Value>,
+    context: Caller<'_>,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
+    let caller = context.principal;
     check_subject(subject, false)?;
     let target = subject
         .strip_prefix("cito.signal.")
@@ -3051,12 +3110,12 @@ fn publish_payload(
             .get(key)
             .filter(|v| key != "in_reply_to" || !v.is_null())
         {
-            if !value
-                .as_str()
-                .is_some_and(|id| (1..=128).contains(&id.len()))
-            {
+            if !value.as_str().is_some_and(|id| {
+                super::identity::valid_raw_id(id)
+                    && !id.chars().any(super::identity::is_single_line_control)
+            }) {
                 return Err(format!(
-                    "INVALID_INPUT: {key} must be a string of 1..128 bytes"
+                    "INVALID_INPUT: {key} must be a string of 1..128 bytes without control or directional formatting characters"
                 ));
             }
         }
@@ -3113,15 +3172,15 @@ fn publish_payload(
     }
     c.execute(
         &format!(
-            "INSERT INTO hub_signals(subject,msg_id,signal_id,created_ms,sender_principal_id,data) VALUES(?,?,?,?,?,{})",
+            "INSERT INTO hub_signals(subject,msg_id,signal_id,created_ms,sender_principal_id,remote_ingress,data) VALUES(?,?,?,?,?,?,{})",
             blob_literal(&bytes)
         ),
-        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), data["from"]["principal_id"].as_str().into()],
+        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), data["from"]["principal_id"].as_str().into(),json!(context.remote_ingress)],
     )?;
     let seq =
         one(c, "SELECT last_insert_rowid() AS seq", &[])?.unwrap_or(Value::Null)["seq"].clone();
     audit(c, principal_id(caller), "send", target, &json!({"seq":seq}))?;
-    events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&bytes),"acked_at_ms":null}));
+    events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&bytes),"acked_at_ms":null,"remote_ingress":context.remote_ingress}));
     Ok(json!({"stream":SIGNALS,"seq":seq,"duplicate":false}))
 }
 fn consumer_owner(row: &Value, p: Option<&Value>) -> Result<(), String> {
@@ -4181,6 +4240,35 @@ mod resilience_tests {
         result
     }
     #[test]
+    fn rollback_writes_remain_unknown_and_legacy_signal_keys_stay_readable() -> Result<(), String> {
+        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let hub = TestEngine(HubEngine::open(&dir)?);
+        // A previous-version writer specifies its columns and does not know ingress.
+        let raw = r#"{ "signal_id": "old\u202eleaf" }"#;
+        hub.inner.db.execute("INSERT INTO hub_signals(subject,signal_id,created_ms,data) VALUES('cito.signal.node',?,?,CAST(? AS BLOB))", &[json!("old\u{202e}leaf"), json!(now_ms()), json!(raw)])?;
+        let read = hub.rpc(
+            "stream_get_message",
+            &json!({"stream":SIGNALS,"seq":1}),
+            None,
+        )?;
+        assert!(read["remote_ingress"].is_null());
+        assert_eq!(read["data_b64"], B64.encode(raw));
+        let publish = |data: &str| {
+            hub.rpc(
+                "js_publish",
+                &json!({"subject":"cito.signal.node", "data_b64":B64.encode(data)}),
+                None,
+            )
+        };
+        assert!(publish(raw).unwrap_err().starts_with("INVALID_INPUT:"));
+        publish(r#"{ "signal_id" : "current" }"#)?;
+        assert!(publish(r#"{"signal_id":"current"}"#)
+            .unwrap_err()
+            .starts_with("INVALID_INPUT:"));
+        Ok(())
+    }
+
+    #[test]
     fn idle_backlog_and_reservations_do_not_prune_or_write() -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!(
             "cito-maintenance-{}",
@@ -4413,11 +4501,13 @@ fn human_operation(
     c: &Connection,
     op: &str,
     p: &Value,
-    caller: Option<&Value>,
+    context: Caller<'_>,
     default_scope: &'static str,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
-    let caller = caller.ok_or("FORBIDDEN: Authenticated principal required")?;
+    let caller = context
+        .principal
+        .ok_or("FORBIDDEN: Authenticated principal required")?;
     let pid = required(caller, "principal_id")?;
     let (id, existing) = find_human(c, caller)?;
     if p.get("node_id").is_some_and(|node| node != &id) {
@@ -4555,6 +4645,8 @@ fn human_operation(
             if !reg["channels"].is_object() {
                 reg["channels"] = json!({});
             }
+            attachment["remote_ingress"] = json!(context.remote_ingress);
+            reg["remote_ingress"] = json!(context.remote_ingress);
             reg["channels"][channel] = attachment;
         } else if op == "human_device_heartbeat" {
             reg["channels"][channel]["updated_at_ms"] = json!(now);
@@ -4666,7 +4758,7 @@ fn attach(
         reg["human_control_revision"] = json!(1);
     }
     let channel = format!("hub:{}", s(b, "plugin_id"));
-    reg["channels"][&channel] = json!({"channel_id":channel,"kind":"human","host_id":"hub","host_name":"Hub","display_name":plugin.map(|p|json!(p.display_name)).unwrap_or_else(||b["plugin_id"].clone()),"display_label":b["display_label"],"delivery_mode":"notify_fanout","priority":100,"state":if enabled{"ACTIVE"}else{"UNLISTENED"},"updated_at_ms":now_ms()});
+    reg["channels"][&channel] = json!({"channel_id":channel,"kind":"human","host_id":"hub","host_name":"Hub","display_name":plugin.map(|p|json!(p.display_name)).unwrap_or_else(||b["plugin_id"].clone()),"display_label":b["display_label"],"remote_ingress":stored_remote_ingress(b),"delivery_mode":"notify_fanout","priority":100,"state":if enabled{"ACTIVE"}else{"UNLISTENED"},"updated_at_ms":now_ms()});
     reg["updated_at_ms"] = json!(now_ms());
     save_human(c, &id, &mut reg)?;
     Ok(())

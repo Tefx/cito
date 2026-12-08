@@ -122,7 +122,7 @@ pub fn local_node(
     Ok(state.db.query(
         "SELECT * FROM local_listeners WHERE hub=? AND harness=? AND session_id=? AND status!='FENCED_INACTIVE' ORDER BY status='ACTIVE' DESC,binding_generation DESC",
         &[json!(client.name), json!(harness), json!(session)],
-    )?.into_iter().find(|row| (row["hub_url"].is_null() || row["hub_url"] == client.config["url"]) && principal_matches(string(row,"principal_id"), &client.identity)))
+    )?.into_iter().find(|row| (row["hub_url"].is_null() || client.matches_endpoint(string(row,"hub_url"))) && principal_matches(string(row,"principal_id"), &client.identity)))
 }
 
 pub fn local_node_id(
@@ -195,7 +195,7 @@ pub(super) fn register_endpoint_locked(
         return Ok(result);
     }
     let retirement = state.db.transaction(|c| {
-        if client.closed.load(std::sync::atomic::Ordering::Acquire) || c.query("SELECT 1 FROM local_listeners WHERE hub=? AND listener_id=? AND binding_generation=? AND endpoint_pid=? AND session_id=? AND status='ACTIVE' AND hub_url=?", &[json!(client.name),result["canonical_listener_id"].clone(),result["binding_generation"].clone(),caller["endpoint_pid"].clone(),caller["session_id"].clone(),client.config["url"].clone()])?.is_empty() { return Err("STALE_GENERATION: Endpoint registration replaced".into()); }
+        if client.closed.load(std::sync::atomic::Ordering::Acquire) || c.query("SELECT 1 FROM local_listeners WHERE hub=? AND listener_id=? AND binding_generation=? AND endpoint_pid=? AND session_id=? AND status='ACTIVE' AND hub_url=?", &[json!(client.name),result["canonical_listener_id"].clone(),result["binding_generation"].clone(),caller["endpoint_pid"].clone(),caller["session_id"].clone(),json!(client.binding_url())])?.is_empty() { return Err("STALE_GENERATION: Endpoint registration replaced".into()); }
         retire_previous_endpoints(c,client,caller)
     }).and_then(|changed| if changed { state.invalidate_discovery(string(caller,"harness")).map(|_| ()) } else { Ok(()) });
     if let Err(error) = retirement {
@@ -216,7 +216,7 @@ fn retire_previous_endpoints(
     let Some(pid) = caller["endpoint_pid"].as_u64() else {
         return Ok(false);
     };
-    let previous = c.query("SELECT hub,listener_id,hub_url,principal_id FROM local_listeners WHERE hub=? AND harness=? AND session_id<>? AND endpoint_pid=? AND status='ACTIVE' AND hub_url=?", &[json!(client.name),caller["harness"].clone(),caller["session_id"].clone(),json!(pid),client.config["url"].clone()])?;
+    let previous = c.query("SELECT hub,listener_id,hub_url,principal_id FROM local_listeners WHERE hub=? AND harness=? AND session_id<>? AND endpoint_pid=? AND status='ACTIVE' AND hub_url=?", &[json!(client.name),caller["harness"].clone(),caller["session_id"].clone(),json!(pid),json!(client.binding_url())])?;
     let mut changed = false;
     for row in previous
         .iter()
@@ -408,7 +408,7 @@ fn register_human_device(
     let public = record["public_id"].clone();
     name.with_current(|host_name| state.db.transaction(|c| {
         if client.closed.load(std::sync::atomic::Ordering::SeqCst) { return Err("HUB_UNAVAILABLE: Hub disconnected during enrollment".into()); }
-        c.execute("INSERT INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url,updated_at) VALUES(?,?,?,?,?,?,?,'human','default','','Human',?,?,'ACTIVE',?,?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET public_id=excluded.public_id,principal_id=excluded.principal_id,owner_user=excluded.owner_user,host_id=excluded.host_id,host_name=excluded.host_name,about=excluded.about,scope=excluded.scope,status='ACTIVE',binding_generation=excluded.binding_generation,owner_token=excluded.owner_token,hub_url=excluded.hub_url,updated_at=excluded.updated_at", &[json!(client.name),json!(id),public.clone(),client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(host),json!(host_name),record["about"].clone(),record["scope"].clone(),json!(generation),json!(token),client.config["url"].clone(),json!(now_ms())])?;
+        c.execute("INSERT INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url,updated_at) VALUES(?,?,?,?,?,?,?,'human','default','','Human',?,?,'ACTIVE',?,?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET public_id=excluded.public_id,principal_id=excluded.principal_id,owner_user=excluded.owner_user,host_id=excluded.host_id,host_name=excluded.host_name,about=excluded.about,scope=excluded.scope,status='ACTIVE',binding_generation=excluded.binding_generation,owner_token=excluded.owner_token,hub_url=excluded.hub_url,updated_at=excluded.updated_at", &[json!(client.name),json!(id),public.clone(),client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(host),json!(host_name),record["about"].clone(),record["scope"].clone(),json!(generation),json!(token),json!(client.binding_url()),json!(now_ms())])?;
         c.execute("DELETE FROM pending_hub_detaches WHERE hub=? AND listener_id=?", &[json!(client.name),json!(id)])?;
         Ok(())
     })).inspect_err(|_| {
@@ -690,16 +690,16 @@ fn register_locked(
                 &[json!(hub),json!(id),json!(public),tag.clone(),client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(host_id),json!(host_name),json!(harness),json!(session),caller["endpoint_pid"].clone(),json!(process_identity),json!(string(caller,"cwd")),caller["repo"].clone(),caller["branch"].clone(),json!(committed_title),json!(about),json!(scope),json!(if stale { "UNLISTENED" } else { "ACTIVE" }),json!(generation),json!(owner),json!(now_ms().max(cutoff))],
             )?;
             if changed == 0 { return Err("STALE_GENERATION: Local binding was replaced".into()); }
-            connection.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=?", &[client.config["url"].clone(),json!(hub),json!(id)])?;
+            connection.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=?", &[json!(client.binding_url()),json!(hub),json!(id)])?;
             if stale {
                 // Preserve local stop/recovery intent while retaining the published owner for cleanup.
-                connection.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES(?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[json!(hub),json!(id),client.config["url"].clone()])?;
+                connection.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES(?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[json!(hub),json!(id),json!(client.binding_url())])?;
                 return Ok(RegistrationCommit::StaleDiscovery);
             }
             if let Some(previous) = local.as_ref().filter(|row| {
                 row["status"] == "UNLISTENED" && row["user_stopped"] == 0
                     && row["retirement_reason"] == "hard_exit"
-                    && row["hub_url"] == client.config["url"]
+                    && client.matches_endpoint(string(row,"hub_url"))
                     && principal_ids_equal(string(row, "principal_id"), string(&client.identity, "principal_id"))
             }) {
                 let unread = connection.query("SELECT signal_id,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation<=? AND state='STORED_PASSIVE' AND acknowledged_at_ms IS NULL AND expires_at_ms>? AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?) AND COALESCE(held_reason,'') IN ('','driver_unavailable','unlistened','session_switched')", &[json!(hub),json!(id),previous["binding_generation"].clone(),json!(now_ms()),json!(now_ms())])?;

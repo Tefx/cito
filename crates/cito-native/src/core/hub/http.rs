@@ -404,7 +404,14 @@ fn handle_http(
         if !params.is_object() {
             return Err("INVALID_INPUT: RPC params must be an object".into());
         }
-        let result = engine.rpc(op, params, Some(&principal))?;
+        let result = engine.rpc_with_caller(
+            op,
+            params,
+            Caller {
+                principal: Some(&principal),
+                remote_ingress: Some(true),
+            },
+        )?;
         http_json(&mut stream, 200, &json!({"ok":true,"result":result}))
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -496,6 +503,74 @@ fn serve_events(
 #[cfg(test)]
 mod error_tests {
     use super::*;
+    #[test]
+    fn shared_hub_attributes_the_writer_not_the_reader_or_claimed_origin() {
+        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let engine = TestEngine(HubEngine::open(&dir).unwrap());
+        let server = engine
+            .start_server(
+                "127.0.0.1",
+                0,
+                HubAuth::new("token", Some("secret".into()), None, None).unwrap(),
+            )
+            .unwrap();
+        let client = crate::core::transport::HubClient::new(
+            "work".into(),
+            json!({"url":format!("http://{}",server.address),"authMode":"token","token":"secret"}),
+            "alice",
+            None,
+        );
+        for remote in [true, false] {
+            let rpc = |op: &str, params: Value| {
+                if remote {
+                    client.rpc(op, &params)
+                } else {
+                    engine.rpc(op, &params, Some(&principal("alice")))
+                }
+            };
+            let raw = format!(
+                "{{ \"signal_id\": \"{remote}\", \"remote_ingress\" : {} }}\n",
+                !remote
+            );
+            let params = json!({"subject":"cito.signal.target", "data_b64":B64.encode(&raw), "remote_ingress":!remote});
+            let result = rpc("js_publish", params.clone()).unwrap();
+            let dup = if remote {
+                engine.rpc("js_publish", &params, None)
+            } else {
+                client.rpc("js_publish", &params)
+            }
+            .unwrap();
+            assert_eq!(dup["seq"], result["seq"]);
+            assert_eq!(dup["duplicate"], true);
+            let name = format!("reader-{remote}");
+            let backlog = client.rpc("consumer_add", &json!({"config":{"name":name,"deliver_policy":"by_start_sequence","opt_start_seq":result["seq"]}})).unwrap();
+            let next = engine
+                .rpc("consumer_next", &json!({"name":name}), None)
+                .unwrap();
+            assert_eq!(next, backlog["backlog"][0]);
+            assert_eq!(next["remote_ingress"], remote);
+            assert_eq!(next["data_b64"], params["data_b64"]);
+            rpc("kv_put", json!({"key":"agent","data":{"harness":"agent","remote_ingress":!remote,"about":"unchanged","channels":{"a":{"remote_ingress":!remote}}}})).unwrap();
+            let registration = engine.rpc("kv_get", &json!({"key":"agent"}), None).unwrap();
+            let registration: Value = serde_json::from_slice(
+                &B64.decode(registration["value_b64"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(registration["remote_ingress"], remote);
+            assert_eq!(registration["about"], "unchanged");
+            assert!(registration["channels"]["a"]
+                .get("remote_ingress")
+                .is_none());
+            let attached = rpc("human_device_attach", json!({"host_id":"mac","host_name":"mac.local","channel_id":"mac:human","owner_token":"token","binding_generation":1,"remote_ingress":!remote})).unwrap();
+            assert_eq!(attached["record"]["remote_ingress"], remote);
+            assert_eq!(
+                attached["record"]["channels"]["mac:human"]["remote_ingress"],
+                remote
+            );
+        }
+    }
+
     #[test]
     fn sqlite_failure_is_redacted_at_the_http_boundary() {
         let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));

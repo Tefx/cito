@@ -1,5 +1,6 @@
 use super::http_boundary::{coded_error, ErrorCode};
 use crate::plugins::{ensure_daemon, http_post_mcp, LoadedPlugins, NativeConfig};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
@@ -26,29 +27,41 @@ standard input, cito runs mcp-stdio.";
 pub fn command_usage(command: &str) -> Option<&'static str> {
     Some(match command {
         "status" => "Usage: cito status [--hub <hub>] [--json]",
-        "listen" => "Usage: cito listen [description] [--hub <hub>] [--harness <id> [--session <id>]]
+        "listen" => {
+            "Usage: cito listen [description] [--hub <hub>] [--harness <id> [--session <id>]]
                    [--title <title> | -t <title>] [--tag <tag>] [--json]
                    [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
-       cito listen --harness human [--hub <hub>] [--json]",
-        "unlisten" => "Usage: cito unlisten [--hub <hub>] [--json]
+       cito listen --harness human [--hub <hub>] [--json]"
+        }
+        "unlisten" => {
+            "Usage: cito unlisten [--hub <hub>] [--json]
                      [--all | --harness <id> [--session <id>]]
-Use --harness human to detach this Human device, or --all to unregister Agent sessions.",
+Use --harness human to detach this Human device, or --all to unregister Agent sessions."
+        }
         "rename" => "Usage: cito rename <title> [--harness <id> [--session <id>]] [--json]",
-        "find" => "Usage: cito find [query] [--hub <hub>] [--harness <id>] [--json]
+        "find" => {
+            "Usage: cito find [query] [--hub <hub>] [--harness <id>] [--json]
                  [--user <user> | -u <user>] [--host <host>] [--repo <repo>]
-                 [--query <query> | -q <query>] [--limit <1-50>]",
-        "send" => "Usage: cito send --to <address> (--message <text> | -m <text>) [--hub <hub>]
+                 [--query <query> | -q <query>] [--limit <1-50>]"
+        }
+        "send" => {
+            "Usage: cito send --to <address> (--message <text> | -m <text>) [--hub <hub>]
                  [--harness <id> [--session <id>]] [--json]
-                 [--reply-to <signal-id> | --in-reply-to <signal-id>] [--idempotency-key <key>]",
-        "inbox" => "Usage: cito inbox [--hub <hub>] [--harness <id> [--session <id>]] [--json]
-                  [--unread | --peek | --no-ack | --ack-all] [--ack <signal-id>]... [--limit <1-1000>]
+                 [--reply-to <signal-id> | --in-reply-to <signal-id> | --reply-to-encoded <b64>]
+                 [--idempotency-key <key>]"
+        }
+        "inbox" => {
+            "Usage: cito inbox [--hub <hub>] [--harness <id> [--session <id>]] [--json]
+                  [--unread | --peek | --no-ack | --ack-all]
+                  [--ack <signal-id> | --ack-encoded <b64>]... [--limit <1-1000>]
        cito inbox [pause|resume] [--hub <hub>] [--about <description>] [--json]
                   [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
                   [--ack-on-delivery | --keep-unread]
-Do not combine --unread, --peek, or --no-ack with --ack-all or --ack.
-Pass signal IDs from --peek to --ack unchanged, including any Hub prefix.
+Do not combine --unread, --peek, or --no-ack with --ack-all, --ack, or --ack-encoded.
+Pass raw selectors from --peek to --ack unchanged. Copy --ack-encoded <b64> as shown.
 Use a scope flag, --about, pause/resume, or a delivery flag to update Human inbox policy.
-Use --ack-on-delivery to acknowledge signals on delivery or --keep-unread to leave them unread.",
+Use --ack-on-delivery to acknowledge signals on delivery or --keep-unread to leave them unread."
+        }
         "setup" => super::setup::USAGE,
         "hub" => super::hub::USAGE,
         "daemon" => "Usage: cito daemon\nRun the local Cito daemon in the foreground.",
@@ -66,11 +79,12 @@ pub fn parse_cli(
     plugins: &LoadedPlugins,
 ) -> Result<(Value, Value), String> {
     const INBOX_ACK_CONFLICT: &str =
-        "INVALID_INPUT: --unread, --peek and --no-ack cannot be combined with --ack-all or --ack";
+        "INVALID_INPUT: --unread, --peek and --no-ack cannot be combined with --ack-all, --ack or --ack-encoded";
     let mut input = Map::new();
     let mut meta = Map::new();
     let mut positionals = Vec::new();
     let mut scope_alias_seen = false;
+    let mut reply_is_encoded = None;
     let mut i = 0;
     while i < args.len() {
         let raw = &args[i];
@@ -94,6 +108,7 @@ pub fn parse_cli(
         }
         if let Some(plugin) = plugins.agent_plugins().into_iter().find(|p| {
             p.cli_flag
+                && !matches!(flag, "--ack-encoded" | "--reply-to-encoded")
                 && !super::plugins::reserved_cli_flag(flag.trim_start_matches('-'))
                 && flag == format!("--{}", p.id)
         }) {
@@ -194,8 +209,21 @@ pub fn parse_cli(
             "--message" | "-m" if cmd == "send" => {
                 input.insert("message".into(), json!(read_value(args, &mut i, flag)?));
             }
-            "--reply-to" | "--in-reply-to" if cmd == "send" => {
-                input.insert("in_reply_to".into(), json!(read_value(args, &mut i, flag)?));
+            "--reply-to" | "--in-reply-to" | "--reply-to-encoded" if cmd == "send" => {
+                let encoded = flag == "--reply-to-encoded";
+                if reply_is_encoded
+                    .replace(encoded)
+                    .is_some_and(|old| old != encoded)
+                {
+                    return Err("INVALID_INPUT: --reply-to-encoded cannot be combined with --reply-to or --in-reply-to".into());
+                }
+                let value = read_value(args, &mut i, flag)?;
+                let reference = if encoded {
+                    decode_inbox_reference(&value)?
+                } else {
+                    value
+                };
+                input.insert("in_reply_to".into(), json!(reference));
             }
             "--idempotency-key" if cmd == "send" => {
                 input.insert(
@@ -255,8 +283,13 @@ pub fn parse_cli(
                     return Err(INBOX_ACK_CONFLICT.into());
                 }
             }
-            "--ack" if cmd == "inbox" => {
+            "--ack" | "--ack-encoded" if cmd == "inbox" => {
                 let value = read_value(args, &mut i, flag)?;
+                let value = if flag == "--ack-encoded" {
+                    decode_inbox_reference(&value)?
+                } else {
+                    value
+                };
                 let list = input.entry("ack_ids").or_insert_with(|| json!([]));
                 if let Some(list) = list.as_array_mut() {
                     list.push(json!(value));
@@ -602,6 +635,9 @@ pub(super) fn project_status(
     hub: Option<&Value>,
     configured_host_name: Option<&str>,
 ) -> Result<Value, String> {
+    let host_trust = payload["settings"]["host_hub"]["trust"]
+        .as_str()
+        .map(str::to_owned);
     // Daemon state lists routable Hubs only. Add disabled profiles from the
     // same snapshot's Settings projection without exposing Settings itself.
     if hub.is_none() {
@@ -641,6 +677,9 @@ pub(super) fn project_status(
         });
     if let Some(hub) = hub {
         scope_status(&mut payload, hub)?;
+    }
+    if let Some(trust) = host_trust {
+        payload["host_hub"] = json!({"trust":trust});
     }
     payload["host_name"] = super::identity::host_name_status(configured_host_name, None);
     Ok(payload)
@@ -886,6 +925,7 @@ pub fn format_status(payload: &Value) -> String {
             "  {} · {status}",
             hub["name"].as_str().unwrap_or("Hub")
         );
+        let _ = write!(text, "{}", trust_label(&hub["trust"]));
         if let Some((_, Some(hint))) = blocked {
             let _ = write!(text, " · {hint}");
         }
@@ -900,6 +940,10 @@ pub fn format_status(payload: &Value) -> String {
             }
         }
         text.push('\n');
+    }
+    let sharing = trust_label(&payload["host_hub"]["trust"]);
+    if !sharing.is_empty() {
+        let _ = writeln!(text, "  Share This Mac HTTP ingress{sharing}");
     }
     text
 }
@@ -921,6 +965,36 @@ fn inbox_policy(input: &Value) -> bool {
     ["paused", "scope", "about", "ack_on_delivery"]
         .iter()
         .any(|key| input.get(*key).is_some())
+}
+
+fn trust_label(trust: &Value) -> &'static str {
+    match trust.as_str() {
+        Some("trusted") => " [trust: trusted]",
+        Some("untrusted") => " [trust: untrusted]",
+        _ => "",
+    }
+}
+
+// Encode the whole selector, including any namespace and Hub qualifier,
+// when it cannot be copied as one literal shell argument.
+fn terminal_reference(reference: &str, encoded_flag: &str) -> String {
+    if reference.starts_with('-')
+        || reference
+            .bytes()
+            .any(|b| !b.is_ascii_alphanumeric() && !b"-_.:/".contains(&b))
+    {
+        format!("{encoded_flag} {}", URL_SAFE_NO_PAD.encode(reference))
+    } else {
+        reference.into()
+    }
+}
+
+fn decode_inbox_reference(encoded: &str) -> Result<String, String> {
+    URL_SAFE_NO_PAD
+        .decode(encoded)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| "INVALID_INPUT: Invalid encoded signal reference".into())
 }
 
 fn format_receipt(cmd: &str, payload: &Value) -> String {
@@ -984,13 +1058,31 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
                         .as_str()
                         .or_else(|| from["user"].as_str())
                         .unwrap_or("Unknown sender");
-                    let _ = writeln!(
-                        output,
-                        "  {sender} ({})",
-                        signal["signal_id"].as_str().unwrap_or("")
+                    let sender = super::state::header_label(sender);
+                    let reference = terminal_reference(
+                        signal["signal_id"].as_str().unwrap_or(""),
+                        "--ack-encoded",
                     );
+                    let _ = write!(
+                        output,
+                        "  {sender} ({reference}){}",
+                        trust_label(&signal["trust"])
+                    );
+                    if let Some(reply) = signal["in_reply_to"].as_str().filter(|id| !id.is_empty())
+                    {
+                        let _ = write!(
+                            output,
+                            " · Reply {}",
+                            terminal_reference(reply, "--reply-to-encoded")
+                        );
+                    }
+                    output.push('\n');
                     if let Some(message) = signal["message"].as_str() {
-                        for line in message.lines() {
+                        for line in message
+                            .lines()
+                            .flat_map(|line| line.split(['\r', '\u{85}', '\u{2028}', '\u{2029}']))
+                        {
+                            let line = super::identity::sanitize_single_line_text(line);
                             let _ = writeln!(output, "    {line}");
                         }
                     }

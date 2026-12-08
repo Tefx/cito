@@ -77,11 +77,13 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
     let mut initial = cfg.clone();
     initial.as_object_mut().unwrap().remove("channels");
     open_settings(&f, p, &initial, "channels");
-    let mut failed = initial;
+    let mut failed = initial.clone();
     failed["channels"] = json!([]);
     failed["channel_inventory_error"] = json!("Inventory unavailable");
-    // Deliver the terminal projection after the tab actually subscribes.
-    let count = f.frames_for(p, "open_settings").count();
+    // Inspect uses stderr; wait for the initial subscription on stdout.
+    let subscriptions = || f.frames_for(p, "open_settings").count();
+    wait(|| subscriptions() > 0);
+    let count = subscriptions();
     f.send(
         p,
         json!({"op":"settings","hub":"personal","settings":failed}),
@@ -92,11 +94,20 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
         unavailable.settings("channel_inventory_error")["text"],
         "Inventory unavailable"
     );
-    assert_eq!(f.frames_for(p, "open_settings").count(), count);
-    f.send(p, json!({"op":"test_settings_key","key":"command-2"}));
-    // Inspect is returned on stderr; observe the retry on its own stdout stream.
-    wait(|| f.frames_for(p, "open_settings").count() > count);
-    assert_eq!(f.frames_for(p, "open_settings").count(), count + 1);
+    assert_eq!(subscriptions(), count);
+    let retry_key = json!({"op":"test_settings_key","key":"command-2"});
+    f.send(p, retry_key.clone());
+    wait(|| subscriptions() > count);
+    assert_eq!(subscriptions(), count + 1);
+
+    // The reader can deliver the failed receipt and shortcut in the same batch.
+    let mut failed = initial;
+    failed["channel_inventory_error"] = json!("Inventory still unavailable");
+    let receipt = json!({"op":"settings","ok":false,"source_op":"open_settings","hub":"personal",
+        "error":failed["channel_inventory_error"],"settings":failed});
+    f.send_raw(p, format!("{receipt}\n{retry_key}\n").as_bytes());
+    wait(|| subscriptions() > count + 1);
+    assert_eq!(subscriptions(), count + 2);
 
     f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
     assert!(inspect(&f, p)

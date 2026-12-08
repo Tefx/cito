@@ -549,20 +549,36 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   const commandUsage = cli.match(/\bfn command_usage\([^\n]*\{([\s\S]*?)\n}/)?.[1];
   assert.ok(commandUsage, 'cli.rs: missing command_usage');
   const expected = synopses(mainUsage);
+  const selectorSynopsis = new Map();
+  const normalize = text => text.trim().replace(/\s+/g, ' ');
   // The root USAGE mentions `help` separately from the command inventory.
   expected.delete('help');
-  for (const [, name, literal] of commandUsage.matchAll(/"([\w-]+)"\s*=>\s*"((?:[^"\\]|\\.)*)"/g)) {
+  for (const [, name, literal] of commandUsage.matchAll(/"([\w-]+)"\s*=>\s*(?:\{\s*)?"((?:[^"\\]|\\.)*)"/g)) {
     const forms = synopses(literal.replaceAll('\\n', '\n'));
     assert.ok(forms.size, `cli.rs command_usage: missing synopsis for ${name}`);
     for (const [key, value] of forms) expected.set(key, value);
+    if (name === 'inbox' || name === 'send') {
+      selectorSynopsis.set(name, normalize(literal.split(/\n(?=[A-Z])/)[0].replace(/^Usage: /, '')));
+    }
   }
   for (const name of ['hub', 'setup']) expected.set(name, flags(usage(coreSource(`${name}.rs`))));
   const sourceCommands = new Set([...expected.keys()].filter(key => key !== 'cito').map(key => key.split(' ')[0]));
   assert.deepEqual(inventoryDrift('cli.rs USAGE vs command usage', commands, sourceCommands), []);
 
   const cliReference = codeBlocks(sectionFrom(architecture, 'cli-commands')).map(([, , , code]) => decodeHtml(code));
+  const design = readFileSync(new URL('docs/DESIGN.md', root), 'utf8');
+  const designSelectorBlock = design.match(/#### Send and inbox CLI synopsis\s+```text\n([\s\S]+?)\n```/)?.[1];
+  assert.ok(designSelectorBlock, 'DESIGN.md: missing send and inbox synopsis');
+  const designForms = designSelectorBlock.split(/\n(?=cito send|cito inbox \[--hub)/);
+  for (const [name, synopsis] of selectorSynopsis) {
+    assert.equal(normalize(cliReference.find(example => example.startsWith(`cito ${name} `)) ?? ''), synopsis, `architecture.html #cmd-${name}`);
+    assert.equal(normalize(designForms.find(example => example.startsWith(`cito ${name} `)) ?? ''), synopsis, `DESIGN.md cito ${name}`);
+  }
   const setupForms = cliReference.filter(example => example.startsWith('cito setup ')).join('\n').split('\n');
   assert.deepEqual(setupForms.filter(line => line.includes('--open-app')), ['cito setup --open-app']);
+  const setupUsage = usage(coreSource('setup.rs'));
+  assert.match(setupUsage, /Auth mode 'none' means No Auth\./);
+  assert.match(sectionFrom(architecture, 'cli-commands'), /Auth mode <code>none<\/code> means <strong>No Auth<\/strong>/);
   const documented = synopses(cliReference.join('\n'));
   const errors = inventoryDrift('architecture.html CLI forms', new Set(documented.keys()), new Set(expected.keys()));
   for (const [key, expectedFlags] of expected) {
@@ -630,6 +646,25 @@ function markdownAnchors(text) {
   for (const [, id] of text.matchAll(/<a (?:id|name)="([^"]+)"/g)) ids.add(id);
   return ids;
 }
+
+test('docs align on No Auth and Two-Tier Hub Trust terminology', () => {
+  const guide = documents.get('docs/guide.html');
+  const design = readFileSync(new URL('../docs/DESIGN.md', site), 'utf8');
+  for (const [label, text] of [
+    ['docs/DESIGN.md', design],
+    ['site/docs/guide.html', guide],
+    ['site/docs/hosting.html', hosting],
+    ['site/docs/architecture.html', architecture],
+  ]) {
+    assert.doesNotMatch(text, /\bAccess:\s*Trusted\b|\bTrusted sharing\b|\bTrusted \(<code>none<\/code>\)|\btrusted-network\b/i,
+      `${label}: replace ambiguous Trusted auth terminology with No Auth`);
+    assert.match(text, /\bNo Auth\b/, `${label}: missing No Auth terminology`);
+    assert.match(text, /\b(?:HubTrust|Hub Trust)\b/, `${label}: missing HubTrust / Hub Trust documentation`);
+    assert.match(text, /\buntrusted\b/i, `${label}: missing untrusted trust-tier documentation`);
+  }
+  assert.match(design, /\bremote_ingress\b.*\bcard_trust\b.*\bbatch_submitted\b/s,
+    'docs/DESIGN.md: missing v7 additive local_signals columns');
+});
 
 test('README and repo docs link to existing files and fragments', () => {
   for (const page of markdown) {

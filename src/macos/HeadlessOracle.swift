@@ -968,7 +968,7 @@ extension Companion {
         }
         let trackIDs: Set<String> = ["header_hub_strip", "channel_hub_strip", "directory_harness_scroll",
             "directory_mode_track", "directory_scope_track", "activity_filter_track", "settings_tab_track",
-            "host_hub_addr_track", "settings_hub_auth_track"]
+            "host_hub_addr_track", "settings_hub_auth_track", "host_hub_trust_track", "settings_hub_trust_track"]
         let knownHubNames = Set(hubs.map(\.name) + (settings?.hubs.map(\.name) ?? []))
         func withoutHubSpan(_ value: String, in view: NSView) -> String {
             let owner = (view.superview as? MenuControl) ?? view
@@ -1205,7 +1205,7 @@ extension Companion {
                             (channel.configured || channel.reusable_binding == nil)
                     }
                 case "settings_hubs_tab":
-                    defaultLayout = !hubForm.isOpen && settingsHubRows.count <= 2 &&
+                    defaultLayout = !hostExpanded && !hubForm.isOpen && settingsHubRows.count <= 2 &&
                         settingsHubRows.allSatisfy { $0.enabled && $0.status == "connected" && $0.error == nil }
                 default: defaultLayout = false
                 }
@@ -1376,6 +1376,12 @@ extension Companion {
                                    midY: port.isEmpty ? 23 : parentBounds.height - 22, rightInset: 14)
                     checkActionRow("invite", items: actionItems(["host_hub_endpoint", "copy_hub_invite"]), midY: 60, rightInset: 14)
                     checkActionRow("port", items: port, midY: 24, rightInset: 14)
+                    if !port.isEmpty {
+                        let trust = actionItems(["host_hub_trust_track"]).first
+                        if trust?.frame.minY != 78 || trust?.frame.height != 26 {
+                            clippedViews.append(id + ": inbound trust must occupy y=78–104")
+                        }
+                    }
                 case "add_hub_form":
                     checkActionRow("submit", items: actionItems(["cancel_add_hub", "submit_add_hub"]), midY: 22, rightInset: 14)
                 default: break

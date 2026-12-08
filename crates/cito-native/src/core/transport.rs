@@ -795,7 +795,10 @@ impl ActiveCredential {
 pub struct HubClient {
     pub name: String,
     pub config: Value,
+    endpoint: String,
+    binding_url: Arc<Mutex<String>>,
     pub identity: Value,
+    route_trusted: Arc<AtomicBool>,
     directory_cache: Arc<Mutex<Vec<Value>>>,
     directory_revision: Arc<AtomicU64>,
     // Serialize network writers without holding the cache lock used by UI projections.
@@ -826,9 +829,17 @@ impl HubClient {
         } else {
             RpcStatus::Idle
         };
+        let endpoint = super::config::hub_authority_url(&config);
         Self {
             name,
+            route_trusted: Arc::new(AtomicBool::new(
+                endpoint != "local://" && config["trust"] == "trusted",
+            )),
+            binding_url: Arc::new(Mutex::new(
+                super::config::configured_hub_url(&config).to_owned(),
+            )),
             config,
+            endpoint,
             identity: principal(user),
             credentials: Arc::new(Mutex::new(ActiveCredential {
                 bearer,
@@ -850,6 +861,36 @@ impl HubClient {
             closed: Arc::new(AtomicBool::new(false)),
             commit_gate: Arc::default(),
             tls: HTTP_TLS.clone(),
+        }
+    }
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub fn binding_url(&self) -> String {
+        self.lock_binding_url().clone()
+    }
+    pub(super) fn lock_binding_url(&self) -> std::sync::MutexGuard<'_, String> {
+        self.binding_url.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(super) fn matches_endpoint(&self, url: &str) -> bool {
+        crate::plugins::canonical_hub_endpoint(url).as_deref() == Ok(self.endpoint())
+    }
+
+    pub fn route_trust(&self) -> super::config::HubTrust {
+        if self.route_trusted.load(Ordering::Acquire) {
+            super::config::HubTrust::Trusted
+        } else {
+            super::config::HubTrust::Untrusted
+        }
+    }
+    pub(super) fn set_route_trust(&self, policy: super::config::HubTrust) {
+        let trusted = policy == super::config::HubTrust::Trusted;
+        if self.route_trusted.load(Ordering::Acquire) != trusted {
+            let _guard = self.commit_gate.lock().unwrap_or_else(|e| e.into_inner());
+            if self.route_trusted.swap(trusted, Ordering::AcqRel) != trusted {
+                self.mutation();
+            }
         }
     }
     pub fn rpc(&self, op: &str, params: &Value) -> Result<Value, String> {
@@ -874,11 +915,8 @@ impl HubClient {
             credential.bearer.clone()
         };
         let auth = authorization(bearer.as_deref()).map_err(|e| format!("INVALID_INPUT: {e}"))?;
-        let url = url::Url::parse(&format!(
-            "{}/v1/rpc",
-            string(&self.config, "url").trim_end_matches('/')
-        ))
-        .map_err(|e| self.disconnected(e))?;
+        let url = crate::plugins::hub_endpoint_url(string(&self.config, "url"), "/v1/rpc")
+            .map_err(|e| self.disconnected(e))?;
         let mut headers = vec![
             ("Content-Type", "application/json"),
             ("X-Cito-User", string(&self.identity, "owner_user")),
@@ -1080,6 +1118,7 @@ impl HubClient {
             .lock()
             .map(|credential| (credential.bearer.clone(), credential.expires_at))
             .unwrap_or((None, 0));
+        self.binding_url = old.binding_url.clone();
         self.directory_cache = old.directory_cache.clone();
         self.directory_revision = old.directory_revision.clone();
         self.directory_updates = old.directory_updates.clone();
@@ -1093,6 +1132,9 @@ impl HubClient {
         self.human_observed_at = old.human_observed_at.clone();
         self.closed = old.closed.clone();
         self.commit_gate = old.commit_gate.clone();
+        let policy = self.route_trust();
+        self.route_trusted = old.route_trusted.clone();
+        self.set_route_trust(policy);
         self.credentials = old.credentials.clone();
         self.set_credentials(staged.0, staged.1);
         let _guard = self.event_wait.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -1372,11 +1414,8 @@ impl HubClient {
                 client.stream_live.store(false, Ordering::SeqCst);
             }));
         }
-        let url = url::Url::parse(&format!(
-            "{}/v1/events",
-            string(&self.config, "url").trim_end_matches('/')
-        ))
-        .ok()?;
+        let url =
+            crate::plugins::hub_endpoint_url(string(&self.config, "url"), "/v1/events").ok()?;
         let client = self.clone();
         Some(thread::spawn(move || {
             let mut backoff = crate::support::RetryBackoff::default();

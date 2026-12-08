@@ -68,6 +68,7 @@ const server=createServer(async(req,res)=>{
  res.end(rpcReply(name==='cito_status' ? statusReceipt(defaultRegistered) : name==='cito_unlisten' ? {ok:true,removed:1} : {
   ok:true,listener_id:legacyAddress,scope:args.scope??'workspace',
   display_address:args.about==='Review'?'work:alice/pi#review':undefined,
+  trust:args.about==='Review'?'untrusted':undefined,
  }));
 });
 const originalWatch=fs.watch;
@@ -243,6 +244,14 @@ try {
   assert(!status.includes(`Warning: ${name}:`));
  }
  assert.doesNotMatch(status,/bearer token required/);
+ const trustStatus=renderTool('status',{registered:false,hubs:[{name:'work',status:'connected',trust:'trusted'}],host_hub:{trust:'untrusted'}});
+ assert.match(trustStatus,/work \[trust: trusted\]/);
+ assert.match(trustStatus,/Share This Mac HTTP ingress \[trust: untrusted\]/);
+ const trustInbox=renderTool('inbox',{signals:[{trust:'trusted'},{trust:'untrusted'},{trust:'untrusted'}]});
+ assert.match(trustInbox,/1 \[trust: trusted\]/);
+ assert.match(trustInbox,/2 \[trust: untrusted\]/);
+ const trustCard=renderer({content:'Cito · Review [trust: untrusted]\n\nReview update'},{expanded:false},painted).render(80).join('\n');
+ assert.match(trustCard,/\[trust: untrusted\]/);
  assert.match(renderTool('status',{registered:true,display_address:null,listener_id:legacyAddress}),/alice-very-long-project-abcdefgh1234/);
  const inbox={signals:[{signal_id:'sig_1'}],warning:'Hub disconnected'};
  const renderedInbox=renderTool('inbox',inbox);
@@ -263,7 +272,7 @@ try {
   if(arg.startsWith('on ')) {
    assert.equal(badges.at(-1),'💬');
    assert.equal((await request({op:'identify'})).badge,'Cito');
-   assert.deepEqual(notices.at(-1),{s:'Cito listening as work:alice/pi#review (workspace)',t:'info'});
+   assert.deepEqual(notices.at(-1),{s:'Cito listening as work:alice/pi#review (workspace) [trust: untrusted]',t:'info'});
   } else if(arg.startsWith('only-me')) {
    assert.deepEqual(notices.at(-1),{s:`Cito listening as ${legacyAddress} (self)`,t:'info'});
   }

@@ -237,6 +237,43 @@ fn session_actions_validate_selectors_titles_and_retained_sessions() -> Result<(
 }
 
 #[test]
+fn trust_is_local_destination_bound_and_updates_existing_slot_clones() -> Result<(), String> {
+    use crate::plugins::HubTrust;
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let url = format!("http://{}", f.work.address);
+    let old = s.slot("work")?.clone();
+    let streams = s.events.len();
+    let revision = old.event_revision();
+    s.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"work","trust":"trusted"}))?;
+    assert_eq!(old.route_trust(), HubTrust::Trusted);
+    assert!(old.event_revision() > revision);
+    assert_eq!(s.events.len(), streams);
+    assert!(Arc::ptr_eq(&s.slot("work")?.closed, &old.closed));
+    assert_eq!(s.raw_config()?["hubs"]["work"]["trust"], "trusted");
+    // Rejoining (not editing) resolves the actual saved destination first.
+    let invite = format!("cito setup --hub work --url {url}/");
+    s.action(&json!({"op":"paste_hub_invite","invite":invite}))?;
+    assert_eq!(s.raw_config()?["hubs"]["work"]["trust"], "trusted");
+    // Canonically equivalent spelling can change even on a disabled profile.
+    s.action(&json!({"op":"setup_save_hub","name":"office","name_explicit":true,"url":"https://HUB.example.com:443","enabled":false,"trust":"trusted"}))?;
+    s.action(&json!({"op":"paste_hub_invite","invite":json!({"name":"office","url":"https://hub.example.com/","enabled":false,"set_default":false}).to_string()}))?;
+    assert_eq!(s.raw_config()?["hubs"]["office"]["trust"], "trusted");
+    assert!(s.raw_config()?["hubs"].get("office-2").is_none());
+    s.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"office","url":"https://hub.example.com/team"}))?;
+    assert_eq!(s.raw_config()?["hubs"]["office"]["trust"], "untrusted");
+    let before = s.raw_config()?;
+    assert!(s
+        .action(
+            &json!({"op":"setup_save_hub","edit":true,"original_name":"local","trust":"untrusted"})
+        )
+        .unwrap_err()
+        .starts_with("INVALID_INPUT:"));
+    assert_eq!(s.raw_config()?, before);
+    Ok(())
+}
+
+#[test]
 fn save_hub_honors_outer_default_selection_before_nested_config() -> Result<(), String> {
     let mut f = Fixture::new()?;
     for (name, port, outer, nested, expected) in [

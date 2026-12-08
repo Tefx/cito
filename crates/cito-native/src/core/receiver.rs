@@ -188,10 +188,10 @@ fn plugin_request_owned(
         message,
         claim_loss: None,
     })?;
-    if let Some((state, row)) = fence {
+    if let (Some((state, row)), Some((client, _))) = (fence, renew) {
         if let Some(batch) = row.get("wake_batch") {
-            state
-                .check_dispatch(row, batch, false)
+            client
+                .with_current(|| state.submit_wake_batch(row, batch, client.route_trust()))
                 .map_err(|message| WakeFailure {
                     message,
                     claim_loss: None,
@@ -226,7 +226,7 @@ pub fn poll_listener(
 ) -> Result<(), String> {
     let id = string(row, "listener_id");
     let hub = &client.name;
-    if row["hub_url"] != client.config["url"]
+    if !client.matches_endpoint(string(row, "hub_url"))
         || !super::auth::principal_ids_equal(
             string(row, "principal_id"),
             string(&client.identity, "principal_id"),
@@ -303,6 +303,8 @@ pub fn poll_listener(
                 && s["from"]["user"].is_string()
         }) {
             signal["to"] = json!(id);
+            // Only the Hub's transport envelope attests ingress, never the sender's payload.
+            signal["remote_ingress"] = json!(item["remote_ingress"].as_bool());
             let max_age = match max_age_ns {
                 Some(age) => age,
                 None => {
@@ -366,7 +368,7 @@ pub fn poll_listener(
                     let at = &message["acked_at_ms"];
                     if at.as_i64().is_some_and(|at| at >= 0) {
                         if let Some(signal) = pending.iter().find(|p| p["seq"] == message["seq"] && p["signal_id"] == message["signal_id"]) {
-                            changed |= mark_signal_acknowledged(db, signal, at)?;
+                            changed |= mark_signal_acknowledged(db, signal, at)?.is_some();
                         }
                     }
                 }
@@ -418,7 +420,7 @@ pub(super) fn settle_hard_exit(
         &target,
     )?;
     c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason=?,dispatcher_token=NULL WHERE hub=? AND listener_id=? AND state IN ('RECEIVED','DISPATCHING')", &[json!(reason),target[0].clone(),target[1].clone()])?;
-    c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES(?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[target[0].clone(),target[1].clone(),row["hub_url"].clone()])?;
+    c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) SELECT hub,listener_id,hub_url FROM local_listeners WHERE hub=? AND listener_id=? ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &target)?;
     Ok(())
 }
 
@@ -493,7 +495,8 @@ fn dispatch_listener(
     let hub = &client.name;
     let channel = format!("{}:{}", string(row, "host_id"), string(row, "harness"));
     let qualify = qualify_reply_ids(state_dir, hub)?;
-    let batch = client.with_current(|| local.claim_wake_batch_for(hub, row, qualify))?;
+    let batch = client
+        .with_current(|| local.claim_wake_batch_for(hub, row, qualify, client.route_trust()))?;
     if batch.is_empty() {
         return Ok(());
     }
@@ -554,10 +557,13 @@ fn dispatch_listener(
     let confirmed = batch
         .iter()
         .all(|r| r["queue_confirmed"].as_i64().unwrap_or(0) != 0);
+    // A legacy checkpoint has no trust assertion; never upgrade it on retry.
+    let trust = first["card_trust"].as_str().unwrap_or("untrusted");
     let payloads: Vec<_> = batch
         .iter()
         .map(|row| {
             let mut row = row.clone();
+            row["trust"] = json!(trust);
             // Only the plugin-facing references are scoped. Hub claim/ack keys stay raw.
             for field in ["signal_id", "in_reply_to"] {
                 if let Some(id) = row[field].as_str() {
@@ -569,6 +575,9 @@ fn dispatch_listener(
                     "state",
                     "dispatcher_token",
                     "batch_card",
+                    "card_trust",
+                    "remote_ingress",
+                    "batch_submitted",
                     "batch_expires_at_ms",
                     "acknowledged_at_ms",
                     "queue_written",
@@ -580,7 +589,7 @@ fn dispatch_listener(
             row
         })
         .collect();
-    let request = json!({"op":"wake","session_id":row["session_id"],"cwd":row["cwd"],"endpoint_pid":row["endpoint_pid"],"batch_id":first["batch_id"],"wake":true,"checkpoint_only":true,"text":first["batch_card"],"signals":payloads,"queue_written":queued,"queue_confirmed":confirmed,"state_dir":state_dir,"env":{}});
+    let request = json!({"op":"wake","session_id":row["session_id"],"cwd":row["cwd"],"endpoint_pid":row["endpoint_pid"],"batch_id":first["batch_id"],"wake":true,"checkpoint_only":true,"trust":trust,"text":first["batch_card"],"signals":payloads,"queue_written":queued,"queue_confirmed":confirmed,"state_dir":state_dir,"env":{}});
     let mut fenced = row.clone();
     fenced["wake_batch"] = first.clone();
     let delivery = plugin_request_owned(

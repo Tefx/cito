@@ -9,6 +9,7 @@ use crate::core::{
         sanitize_message, signal_reference, string, valid_raw_id, InboxAckSelector,
     },
     registration::{distinct_label, is_generic_session_label},
+    state::{INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE},
 };
 use crate::plugins::{now_ms, random_uuid_v4};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -1207,6 +1208,12 @@ impl HubAccess {
         // Do not rewrite binding metadata after releasing registration authority.
         let slot = self.slot(hub)?;
         let _ = slot.directory();
+        result["trust"] = json!(super::super::state::effective_trust(
+            string(&slot.config, "url"),
+            Some(0),
+            slot.route_trust(),
+        )
+        .as_str());
         result["display_address"] = json!(crate::core::identity::display_address(
             hub,
             &self.config.default_hub,
@@ -1273,7 +1280,7 @@ impl HubAccess {
         // The replacement URL may have the same deterministic node ID. Old
         // signals remain tied to their recorded authority, not the new Stop row.
         db.execute("DELETE FROM local_listeners WHERE hub=? AND listener_id=? AND status='FENCED_INACTIVE'", &[json!(hub),json!(id)])?;
-        db.execute("INSERT OR IGNORE INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,user_stopped,retirement_reason,hub_url) VALUES(?,?,?,?,?,?,?,?,?,'','','','self','UNLISTENED',1,'user',?)", &[json!(hub),json!(id),json!(crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),&id)),slot.identity["principal_id"].clone(),slot.identity["owner_user"].clone(),json!(self.host_id),json!(host_name),json!(harness),json!(session),slot.config["url"].clone()])?;
+        db.execute("INSERT OR IGNORE INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,user_stopped,retirement_reason,hub_url) VALUES(?,?,?,?,?,?,?,?,?,'','','','self','UNLISTENED',1,'user',?)", &[json!(hub),json!(id),json!(crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),&id)),slot.identity["principal_id"].clone(),slot.identity["owner_user"].clone(),json!(self.host_id),json!(host_name),json!(harness),json!(session),json!(slot.binding_url())])?;
         Ok(()) })?;
         Ok(id)
     }
@@ -1320,21 +1327,17 @@ impl HubAccess {
         {
             return Err(STALE_HUB.into());
         }
-        let hub_url = if let Some(url) = row
-            .as_ref()
-            .and_then(|r| r["hub_url"].as_str())
-            .filter(|s| !s.is_empty())
+        let offline_url = if client.is_none() && row.as_ref().is_none_or(|r| r["hub_url"].is_null())
         {
-            Some(url.to_owned())
-        } else if let Some(client) = client {
-            Some(string(&client.config, "url").to_owned())
-        } else {
             // Disabled Hubs have no live slot; their normalized configuration
             // still identifies the only target a deferred detach may affect.
             let raw = self.raw_config()?;
             let (_, hubs, _) =
                 crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
-            hubs.get(hub).map(|config| string(config, "url").to_owned())
+            hubs.get(hub)
+                .map(|h| crate::core::config::configured_hub_url(h).to_owned())
+        } else {
+            None
         };
         let active = row.as_ref().is_some_and(|row| row["status"] == "ACTIVE");
         let host_name = self.host_name.current();
@@ -1350,10 +1353,10 @@ impl HubAccess {
                     json!(hub),json!(id),json!(crate::core::identity::public_listener_id(string(&client.identity,"owner_user"),id)),
                     client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(self.host_id),json!(host_name)])?;
             } else { return Ok(()); }
-            if let Some(url) = &hub_url {
-                c.execute("UPDATE local_listeners SET hub_url=COALESCE(hub_url,?) WHERE hub=? AND listener_id=?", &[json!(url),json!(hub),json!(id)])?;
-                c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES(?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url",&[json!(hub),json!(id),json!(url)])?;
+            if let Some(url) = client.map(|slot| slot.binding_url()).or(offline_url) {
+                c.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=? AND hub_url IS NULL", &[json!(url),json!(hub),json!(id)])?;
             }
+            c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) SELECT hub,listener_id,hub_url FROM local_listeners WHERE hub=? AND listener_id=? AND hub_url<>'' ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[json!(hub),json!(id)])?;
             Ok(())
         })?;
         if let Some(row) = &row {
@@ -1805,6 +1808,7 @@ impl HubAccess {
                             "hub": name,
                             "display_address": crate::core::identity::qualify_address(name, string(&peer.row, "display_address").into()),
                             "scoped_id": format!("{name}:{}", string(&peer.row, "public_id")),
+                            "trust": peer.row["trust"],
                             "availability": if peer.active { "ACTIVE" } else { "DISCONNECTED_RETAINED" }
                         }))
                     });
@@ -1903,7 +1907,7 @@ impl DaemonService {
                 } else {
                     json!(0)
                 };
-                let hubs = self.mcp_status_hubs();
+                let (hubs, host_trust) = self.mcp_status_hubs();
                 let address = row.as_ref().map(|r| {
                     let address = self.display_address(&hub, r);
                     if self.slots.len() > 1 {
@@ -1913,7 +1917,7 @@ impl DaemonService {
                     }
                 });
                 Ok(ToolCall::Ready(
-                    json!({"ok":true,"registered":row.is_some(),"display_address":address,"title":row.as_ref().map(|r|r["title"].clone()),"about":row.as_ref().map(|r|r["about"].clone()),"scope":row.as_ref().map(|r|r["scope"].clone()),"unread_count":unread,"hubs":hubs}),
+                    json!({"ok":true,"registered":row.is_some(),"display_address":address,"title":row.as_ref().map(|r|r["title"].clone()),"about":row.as_ref().map(|r|r["about"].clone()),"scope":row.as_ref().map(|r|r["scope"].clone()),"unread_count":unread,"hubs":hubs,"host_hub":{"trust":host_trust}}),
                 ))
             }
             "cito_unlisten" => {
@@ -1956,10 +1960,10 @@ impl DaemonService {
         }
     }
 
-    fn mcp_status_hubs(&self) -> Vec<Value> {
-        let (mut names, configs, _) = self.hub_projection_config();
+    fn mcp_status_hubs(&self) -> (Vec<Value>, Value) {
+        let (mut names, configs, host) = self.hub_projection_config();
         names.sort();
-        names
+        let hubs = names
             .iter()
             .map(|name| {
                 let configured = &configs[name];
@@ -1997,15 +2001,111 @@ impl DaemonService {
                     _ => None,
                 };
                 json!({"name":name,"status":status,"auth_mode":auth_mode,"error":error,
-                    "enabled":enabled,"is_default":name == &self.config.default_hub})
+                    "enabled":enabled,"is_default":name == &self.config.default_hub,"trust":self.hub_trust(name, configured)})
             })
-            .collect()
+            .collect();
+        (hubs, json!(host["trust"].as_str().unwrap_or("untrusted")))
     }
 
     #[cfg(test)]
     pub(super) fn send(&self, default: &str, args: &Value, meta: &Value) -> Result<Value, String> {
         let caller = self.caller(meta, false)?;
         self.send_from_mcp(default, args, caller.as_ref(), meta)
+    }
+}
+
+// Read only a candidate qualifier here; the reference parsers remain the
+// authority for namespace, legacy ambiguity and raw ID validation.
+fn reference_qualifier(reference: &str) -> Option<&str> {
+    let (name, _) = reference.split_once(':')?;
+    crate::plugins::validate_hub_name(name).then_some(name)
+}
+
+enum QualifierResolution {
+    Resolved(String),
+    StaleHistorical,
+    Unknown,
+}
+
+impl QualifierResolution {
+    fn recognized(&self) -> bool {
+        matches!(self, Self::Resolved(_) | Self::StaleHistorical)
+    }
+
+    fn resolved_name(&self) -> Option<&str> {
+        match self {
+            Self::Resolved(name) => Some(name),
+            Self::StaleHistorical | Self::Unknown => None,
+        }
+    }
+}
+
+impl HubAccess {
+    // Resolve before opening the inbox transaction. An exact configured name
+    // (even disabled) wins, but a historical qualifier must prove its lineage.
+    fn reference_hub(
+        &self,
+        name: &str,
+        configs: &serde_json::Map<String, Value>,
+    ) -> Result<QualifierResolution, String> {
+        if self.slots.contains_key(name) || configs.contains_key(name) {
+            return Ok(QualifierResolution::Resolved(name.to_owned()));
+        }
+        let history = self.state.db.query(
+            "SELECT target_hub,route_url FROM local_hub_aliases WHERE alias=?",
+            &[json!(name)],
+        )?;
+        let mut matched = None;
+        let mut record = |target: &str| {
+            if matched.as_deref().is_some_and(|prior| prior != target) {
+                return Err("INVALID_INPUT: Ambiguous historical Hub prefix".to_owned());
+            }
+            matched.get_or_insert_with(|| target.to_owned());
+            Ok(())
+        };
+        if history.is_empty() {
+            for target in configs
+                .keys()
+                .chain(self.slots.keys())
+                .filter(|key| key.eq_ignore_ascii_case(name))
+            {
+                record(target)?;
+            }
+        } else {
+            let mut owner = None;
+            for row in &history {
+                let Some(target) = row["target_hub"]
+                    .as_str()
+                    .filter(|&t| self.slots.contains_key(t) || configs.contains_key(t))
+                else {
+                    continue;
+                };
+                if owner.replace(target).is_some_and(|prior| prior != target) {
+                    return Ok(QualifierResolution::StaleHistorical);
+                }
+                let route = crate::plugins::canonical_hub_endpoint(string(row, "route_url"));
+                if self.slots.get(target).map_or_else(
+                    || {
+                        configs.get(target).is_some_and(|cfg| {
+                            route.as_ref() == Ok(&crate::core::config::hub_authority_url(cfg))
+                        })
+                    },
+                    |slot| route.as_deref() == Ok(slot.endpoint()),
+                ) {
+                    record(target)?;
+                }
+            }
+        }
+        Ok(matched.map_or_else(
+            || {
+                if history.is_empty() {
+                    QualifierResolution::Unknown
+                } else {
+                    QualifierResolution::StaleHistorical
+                }
+            },
+            QualifierResolution::Resolved,
+        ))
     }
 }
 
@@ -2021,6 +2121,25 @@ fn implicit_send(args: &Value, caller: Option<&Value>) -> bool {
         && caller.is_none_or(|c| c["harness"] != "human")
 }
 
+// Alias history stores the original URL bytes, which older reservations hashed.
+fn legacy_route_aliases(
+    db: &crate::core::database::Connection,
+    slot: &crate::core::transport::HubClient,
+) -> Result<Vec<Value>, String> {
+    if slot.endpoint() == "local://" {
+        return Ok(Vec::new());
+    }
+    let mut aliases = db.query(
+        "SELECT alias, route_url FROM local_hub_aliases WHERE hub_url <> 'local://' AND route_url <> '' ORDER BY alias",
+        &[],
+    )?;
+    aliases.retain(|row| {
+        crate::plugins::canonical_hub_endpoint(string(row, "route_url")).as_deref()
+            == Ok(slot.endpoint())
+    });
+    Ok(aliases)
+}
+
 // Persisted and wire dedup IDs include the resolved listener. On a miss (or an
 // offline alias), probe using stored targets rather than consulting the directory.
 fn sent_reservation(
@@ -2028,14 +2147,41 @@ fn sent_reservation(
     hub: &str,
     target: Option<&str>,
     now: u64,
-    dedup_id: impl Fn(&str) -> String,
+    slot: &crate::core::transport::HubClient,
+    scoped_key: impl Fn(&str, &str, &str) -> String,
 ) -> Result<Option<Value>, String> {
+    let principal = string(&slot.identity, "principal_id");
+    let aliases = std::cell::OnceCell::new();
     let find = |id: &str| {
-        db.query(
+        let lookup = |url| {
+            db.query(
             "SELECT * FROM local_sent_idempotency WHERE hub=? AND dedup_id=? AND expires_at_ms>?",
-            &[json!(hub), json!(dedup_id(id)), json!(now)],
-        )
-        .map(|mut rows| rows.pop())
+            &[json!(hub), json!(scoped_key(principal, url, id)), json!(now)],
+        ).map(|mut rows| rows.pop())
+        };
+        let endpoint = slot.endpoint();
+        let raw = string(&slot.config, "url");
+        if let Some(row) = lookup(endpoint)? {
+            return Ok(Some(row));
+        }
+        if raw != endpoint {
+            if let Some(row) = lookup(raw)? {
+                return Ok(Some(row));
+            }
+        }
+        for alias in aliases
+            .get_or_init(|| legacy_route_aliases(db, slot))
+            .as_ref()
+            .map_err(Clone::clone)?
+        {
+            let route = string(alias, "route_url");
+            if route != endpoint && route != raw {
+                if let Some(row) = lookup(route)? {
+                    return Ok(Some(row));
+                }
+            }
+        }
+        Ok::<_, String>(None)
     };
     if let Some(id) = target {
         if let Some(old) = find(id)? {
@@ -2395,18 +2541,27 @@ impl HubAccess {
         if args["hub"].is_string() && hub != default {
             return Err("INVALID_INPUT: Conflicting hub prefixes".into());
         }
+        let mut qualifier = QualifierResolution::Unknown;
         let reply = args["in_reply_to"]
             .as_str()
             .map(|id| {
                 if args["in_reply_to_is_raw"] == true {
                     valid_raw_id(id).then_some((None, id))
                 } else {
-                    signal_reference(id, |name| self.slots.contains_key(name))
+                    if let Some(prefix) = reference_qualifier(id.strip_prefix("signal/").unwrap_or(id)) {
+                        let (_, configs, _) = self.hub_projection_config();
+                        qualifier = self.reference_hub(prefix, &configs)?;
+                    }
+                    let reference = signal_reference(id, |_| qualifier.recognized());
+                    if matches!(qualifier, QualifierResolution::StaleHistorical) {
+                        return Err("INVALID_INPUT: Reply belongs to another Hub".into());
+                    }
+                    reference
                 }
-                .ok_or("INVALID_INPUT: in_reply_to must contain 1..128 UTF-8 bytes after removing the Hub prefix")
+                .ok_or_else(|| "INVALID_INPUT: in_reply_to must contain 1..128 UTF-8 bytes after removing the Hub prefix".to_owned())
             })
             .transpose()?;
-        let reply_hub = reply.and_then(|(name, _)| name);
+        let reply_hub = reply.and_then(|(name, _)| qualifier.resolved_name().or(name));
         if reply_hub.is_some_and(|name| name != hub) {
             return Err("INVALID_INPUT: Reply belongs to another Hub".into());
         }
@@ -2425,7 +2580,7 @@ impl HubAccess {
         let dedup_id = |slot: &crate::core::transport::HubClient, canonical: &str| {
             scoped_key(
                 string(&slot.identity, "principal_id"),
-                string(&slot.config, "url"),
+                slot.endpoint(),
                 canonical,
             )
         };
@@ -2445,7 +2600,7 @@ impl HubAccess {
                 return Ok(None);
             }
             let slot = self.slot(hub)?;
-            let old = sent_reservation(db, hub, target, now, |id| dedup_id(slot, id))?;
+            let old = sent_reservation(db, hub, target, now, slot, scoped_key)?;
             if let Some(row) = &old {
                 check_payload(row, hub)?;
             }
@@ -2472,7 +2627,10 @@ impl HubAccess {
         let route_slot = (implicit_default && requested_key.is_some())
             .then(|| self.slot(hub))
             .transpose()?;
-        let fallback_key = route_slot.map(|slot| dedup_id(slot, string(&slot.config, "url")));
+        let fallback_key = route_slot.map(|slot| {
+            let endpoint = slot.endpoint();
+            scoped_key(string(&slot.identity, "principal_id"), endpoint, endpoint)
+        });
         let legacy_principals = std::cell::OnceCell::new();
         let local_reservation = |db: &crate::core::database::Connection, now| {
             let Some((slot, key)) = route_slot.zip(fallback_key.as_ref()) else {
@@ -2486,26 +2644,21 @@ impl HubAccess {
                 .map(|mut rows| rows.pop())
             };
             let mut old = lookup(key)?;
+            let principal = string(&slot.identity, "principal_id");
+            let raw = string(&slot.config, "url");
+            let canonical = slot.endpoint();
+            if old.is_none() && canonical != raw {
+                old = lookup(&scoped_key(principal, raw, raw))?;
+                if old.is_none() {
+                    old = lookup(&scoped_key(principal, raw, hub))?;
+                }
+            }
             if old.is_none() {
                 old = lookup(&dedup_id(slot, hub))?;
             }
-            let slot_url = string(&slot.config, "url");
-            if old.is_none() && slot_url != "local://" {
-                let canonical_slot_url = crate::plugins::validate_nats_url(slot_url)
-                    .unwrap_or_else(|_| slot_url.to_owned());
-                let principal = string(&slot.identity, "principal_id");
-                let aliases = db.query(
-                    "SELECT alias, route_url FROM local_hub_aliases WHERE hub_url <> 'local://' AND route_url <> '' ORDER BY alias",
-                    &[],
-                )?;
-                for row in aliases {
+            if old.is_none() {
+                for row in legacy_route_aliases(db, slot)? {
                     let route = string(&row, "route_url");
-                    // Saved URLs can differ from the endpoint that owned the reservation.
-                    if crate::plugins::validate_nats_url(route).ok().as_deref()
-                        != Some(canonical_slot_url.as_str())
-                    {
-                        continue;
-                    }
                     let alias = string(&row, "alias");
                     old = lookup(&dedup_id(slot, alias))?;
                     if old.is_none() {
@@ -2764,6 +2917,8 @@ impl HubAccess {
         ))
     }
 }
+type InboxQualifiers<'a> = HashMap<&'a str, QualifierResolution>;
+
 impl DaemonService {
     fn inbox(&self, hub: &str, args: &Value, caller: &Value) -> Result<Value, String> {
         let limit = args
@@ -2798,10 +2953,31 @@ impl DaemonService {
                 super::projection::address_peers(&self.state, slot),
             );
         }
+        let mut qualifiers = HashMap::new();
+        if let Some(ids) = args["ack_ids"].as_array().filter(|ids| !ids.is_empty()) {
+            let (_, configs, _) = self.hub_projection_config();
+            for raw in ids.iter().filter_map(Value::as_str) {
+                let prefix = reference_qualifier(
+                    raw.strip_prefix("batch/")
+                        .or_else(|| raw.strip_prefix("signal/"))
+                        .unwrap_or(raw),
+                );
+                if let Some(prefix) = prefix.filter(|prefix| !qualifiers.contains_key(prefix)) {
+                    qualifiers.insert(prefix, self.reference_hub(prefix, &configs)?);
+                }
+            }
+        }
         let bindings = Value::String(Value::Object(bindings).to_string());
         let channel = format!("{}:{}", self.host_id, string(caller, "harness"));
         let mut result = self.state.db.transaction(|db| {
-            self.read_and_ack_inbox(db, args, &bindings, &channel, limit as usize, &addresses)
+            self.read_and_ack_inbox(
+                db,
+                args,
+                &bindings,
+                &channel,
+                limit as usize,
+                (&addresses, &qualifiers),
+            )
         })?;
         // A HashMap iteration must not reorder diagnostics across identical inbox reads.
         warnings.sort_unstable_by(|a, b| string(a, "hub").cmp(string(b, "hub")));
@@ -2816,7 +2992,7 @@ impl DaemonService {
         bindings: &Value,
         channel: &str,
         limit: usize,
-        addresses: &std::collections::HashMap<&str, Vec<Value>>,
+        (addresses, qualifiers): (&HashMap<&str, Vec<Value>>, &InboxQualifiers<'_>),
     ) -> Result<Value, String> {
         let ack_all = args["ack_all"]
             .as_bool()
@@ -2826,7 +3002,7 @@ impl DaemonService {
         let unread = format!("{bound} WHERE s.acknowledged_at_ms IS NULL");
         let is_current = |row: &Value| {
             self.slots.get(string(row, "hub")).is_some_and(|slot| {
-                row["target_hub_url"] == slot.config["url"]
+                slot.matches_endpoint(string(row, "target_hub_url"))
                     && crate::core::auth::principal_matches(
                         string(row, "target_principal_id"),
                         &slot.identity,
@@ -2859,17 +3035,20 @@ impl DaemonService {
             }
         }
         use std::fmt::Write;
-        let mut remaining = super::super::state::INBOX_SIGNAL_BYTES;
+        let mut remaining = INBOX_SIGNAL_BYTES;
         let mut signals = Vec::new();
         db.query_while(&format!("{unread} ORDER BY s.created_at,s.hub,s.seq,s.signal_id"), std::slice::from_ref(bindings), |key| {
             if !is_current(&key) { return Ok(true); }
             let row = db.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=?", &[key["hub"].clone(),key["signal_id"].clone()])?.pop().ok_or("STATE_ERROR: Inbox row missing")?;
             let hub = string(&row, "hub");
+            let slot = self.slot(hub)?;
+            let trust = super::super::state::effective_trust(string(&slot.config, "url"), row["remote_ingress"].as_i64(), slot.route_trust());
             let reference = self.scoped_signal(hub, string(&row, "signal_id"));
-            let mut signal = json!({"hub":hub,"signal_id":reference,"seq":row["seq"],"from":{"user":row["from_user"],"host_name":row["from_host_name"],"harness":row["from_harness"],"listener_id":row["from_listener_id"],"title":row["from_title"],"about":row["from_about"]},"message":row["message"],"in_reply_to":row["in_reply_to"].as_str().map(|id|self.scoped_signal(hub,id)),"created_at":row["created_at"],"held_reason":row["held_reason"]});
+            let mut signal = json!({"hub":hub,"trust":trust.as_str(),"signal_id":reference,"seq":row["seq"],"from":{"user":row["from_user"],"host_name":row["from_host_name"],"harness":row["from_harness"],"listener_id":row["from_listener_id"],"title":row["from_title"],"about":row["from_about"]},"message":row["message"],"in_reply_to":row["in_reply_to"].as_str().map(|id|self.scoped_signal(hub,id)),"created_at":row["created_at"],"held_reason":row["held_reason"]});
             // Reserve the two outer quotes counted by single-row admission.
             // This also covers the comma between consecutive rows in a page.
-            let mut budget = TextBudget(remaining.saturating_sub(2));
+            let reserve = if signals.is_empty() { SINGLE_ROW_RESERVE } else { 0 };
+            let mut budget = TextBudget(remaining.saturating_sub(2) + reserve);
             if write!(budget, "{signal}").is_err() {
                 if signals.is_empty() { return Err("INVALID_INPUT: Signal exceeds inbox transport limit".into()); }
                 return Ok(false);
@@ -2879,19 +3058,16 @@ impl DaemonService {
                 string(&row, "from_user"), string(&row, "from_harness"),
                 addresses.get(hub).map(Vec::as_slice).unwrap_or_default(),
             ));
-            let write_address = |budget: &mut TextBudget| write!(budget, ",\"display_address\":{address}");
-            let mut with_address = TextBudget(budget.0);
-            signal["from"]["display_address"] = if write_address(&mut with_address).is_ok() {
-                remaining = with_address.0;
-                address
-            } else if !signals.is_empty() {
-                return Ok(false);
-            } else {
-                // Admission budgets the signal without the display address.
-                // Keep that row readable, spending at most 1 KiB of envelope headroom.
+            if write!(budget, ",\"display_address\":{address}").is_ok() {
+                remaining = budget.0.saturating_sub(reserve);
+                signal["from"]["display_address"] = address;
+            } else if signals.is_empty() {
+                // A legacy base row can spend the reserve itself. Omit the
+                // optional address rather than charging a second reserve.
                 remaining = 0;
-                if write_address(&mut TextBudget(budget.0 + 1024)).is_ok() { address } else { Value::Null }
-            };
+            } else {
+                return Ok(false);
+            }
             if ack_all { select(&key); }
             signals.push(signal);
             Ok(remaining > 0 && signals.len() < limit)
@@ -2901,7 +3077,7 @@ impl DaemonService {
                 .as_str()
                 .ok_or("INVALID_INPUT: Ack ID must be a string")?;
             let explicit = args["hub"].as_str();
-            let selector = InboxAckSelector::parse(raw, |name| self.slots.contains_key(name))
+            let selector = InboxAckSelector::parse(raw, |name| qualifiers.get(name).is_some_and(QualifierResolution::recognized))
                 .ok_or("INVALID_INPUT: Ack ID must contain 1..128 UTF-8 bytes after removing the Hub prefix")?;
             let (scoped_hub, id, columns, unread_only): (_, _, &[_], _) = match selector {
                 InboxAckSelector::Signal { hub, id } => {
@@ -2917,6 +3093,16 @@ impl DaemonService {
                 InboxAckSelector::LegacyBatchOrSignal { hub, id } => {
                     (hub, id, &["batch_id", "signal_id"], "")
                 }
+            };
+            let scoped_hub = match scoped_hub {
+                Some(name) => match qualifiers.get(name) {
+                    Some(QualifierResolution::StaleHistorical) => {
+                        return Err("INVALID_INPUT: Ack hub outside inbox".into())
+                    }
+                    Some(QualifierResolution::Resolved(target)) => Some(target.as_str()),
+                    Some(QualifierResolution::Unknown) | None => Some(name),
+                },
+                None => None,
             };
             if scoped_hub
                 .zip(explicit)
@@ -2975,7 +3161,7 @@ impl DaemonService {
             if !slot.can_schedule_rpc() {
                 continue;
             }
-            let key = json!([hub, slot.config["url"], slot.identity["principal_id"]]).to_string();
+            let key = json!([hub, slot.endpoint(), slot.identity["principal_id"]]).to_string();
             if self.ack_backoff.lock().is_ok_and(|retries| {
                 retries
                     .get(&key)
@@ -2995,7 +3181,7 @@ impl DaemonService {
                 "FROM pending_hub_acks WHERE hub=? AND hub_url=? AND principal_id IN (?,?)";
             let authority = [
                 json!(hub),
-                slot.config["url"].clone(),
+                json!(slot.binding_url()),
                 slot.identity["principal_id"].clone(),
                 slot.identity["legacy_principal_id"].clone(),
             ];
@@ -3013,10 +3199,14 @@ impl DaemonService {
             let flush = move || {
                 // Filter by authority before paging; retired profiles must not
                 // starve the current one, even when their rows sort first.
-                let Ok(rows) = db.query(
-                    &format!("SELECT * {PENDING} ORDER BY acked_at_ms LIMIT 256"),
-                    &authority,
-                ) else {
+                let Ok(rows) = db.read(|c| {
+                    let mut authority = authority;
+                    authority[1] = json!(slot.binding_url());
+                    c.query(
+                        &format!("SELECT * {PENDING} ORDER BY acked_at_ms LIMIT 256"),
+                        &authority,
+                    )
+                }) else {
                     return;
                 };
                 let mut failed = false;
@@ -3032,7 +3222,8 @@ impl DaemonService {
                         } => {},
                         Err(_) => { failed = true; break; }
                     }
-                    let _ = db.execute("DELETE FROM pending_hub_acks WHERE hub=? AND node_id=? AND signal_id=? AND hub_url=? AND principal_id=? AND acked_at_ms=? AND channel_id=?", &[row["hub"].clone(),row["node_id"].clone(),row["signal_id"].clone(),row["hub_url"].clone(),row["principal_id"].clone(),row["acked_at_ms"].clone(),row["channel_id"].clone()]);
+                    // Reload may have synchronized the spelling while the ACK was in flight.
+                    let _ = db.transaction(|c| c.execute("DELETE FROM pending_hub_acks WHERE hub=? AND node_id=? AND signal_id=? AND hub_url=? AND principal_id=? AND acked_at_ms=? AND channel_id=?", &[row["hub"].clone(),row["node_id"].clone(),row["signal_id"].clone(),json!(slot.binding_url()),row["principal_id"].clone(),row["acked_at_ms"].clone(),row["channel_id"].clone()]));
                 }
                 if let Ok(mut retries) = backoff.lock() {
                     if slot.closed.load(Ordering::Acquire) {

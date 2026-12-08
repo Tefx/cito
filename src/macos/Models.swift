@@ -77,6 +77,9 @@ struct Hub: Decodable, Equatable {
     }
     var hasDefaultMarker: Bool { wireDefault != nil }
     var url: String { wireURL ?? "" }
+    private(set) var endpoint: String? = nil
+    // Older or synthetic projections without an endpoint can match only by spelling.
+    var resolvedEndpoint: String { endpoint ?? url }
     var auto_listen: Bool? = nil
     var human_paused: Bool? = nil
     var human_ack_on_delivery: Bool? = nil
@@ -96,12 +99,13 @@ struct Hub: Decodable, Equatable {
     var redirect_port: Int? = nil
     var principal_id: String? = nil
     var authority_epoch: UInt64? = nil
+    var trust: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch, trust, endpoint
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -278,19 +282,33 @@ struct HostHubSummary: Decodable, Equatable {
     let invite_command: String
     let auth_mode: String?
     let error: String?
+    var trust: String? = nil
+}
+enum HubTrust: String, CaseIterable {
+    case untrusted, trusted
+
+    init(projected: String?) { self = projected == "trusted" ? .trusted : .untrusted }
+    var title: String { self == .trusted ? "Trusted" : "Untrusted" }
 }
 struct HubFormProfile: Equatable {
     var name: String
-    let url: String, issuer: String, clientId: String, redirectPort: String
+    let url: String, endpoint: String?, auth: String, issuer: String, clientId: String, redirectPort: String
+    let trust: HubTrust
+
+    func matches(url: String, endpoint: String?) -> Bool {
+        if let own = self.endpoint, let endpoint { return own == endpoint }
+        return !self.url.isEmpty && self.url.utf8.elementsEqual(url.utf8)
+    }
 }
 extension Hub {
     // Hubs & Network keeps row fields and their authority identity.
     init(name: String, url: String, auth_mode: String, enabled: Bool, is_default: Bool,
          status: String, user: String?, error: String?, issuer: String?, client_id: String?,
          is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil, principal_id: String? = nil,
-         authority_epoch: UInt64? = nil) {
+         authority_epoch: UInt64? = nil, trust: String? = nil, endpoint: String? = nil) {
         self.name = name
         self.wireURL = url
+        self.endpoint = endpoint
         self.auth_mode = auth_mode
         self.wireEnabled = enabled
         self.wireDefault = is_default
@@ -304,19 +322,20 @@ extension Hub {
         self.redirect_port = redirect_port
         self.principal_id = principal_id
         self.authority_epoch = authority_epoch
+        self.trust = trust
     }
 
     var authenticatedPrincipal: String? { principal_id.flatMap { $0.isEmpty ? nil : $0 } }
     var channelEditorPrincipal: String { authenticatedPrincipal ?? user ?? "local" }
 
     func sharesChannelAuthority(with other: Hub?) -> Bool {
-        guard let other, authority_epoch == other.authority_epoch, url == other.url, auth_mode == other.auth_mode else { return false }
+        guard let other, authority_epoch == other.authority_epoch, resolvedEndpoint == other.resolvedEndpoint, auth_mode == other.auth_mode else { return false }
         let principal = authenticatedPrincipal
         guard principal == other.authenticatedPrincipal else { return false }
         return principal != nil || user == other.user
     }
     var formProfile: HubFormProfile {
-        HubFormProfile(name: name, url: normalizedHubURL(url), issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "")
+        HubFormProfile(name: name, url: url, endpoint: endpoint, auth: auth_mode, issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "", trust: HubTrust(projected: trust))
     }
 }
 struct HostNameSettings: Codable, Equatable {
@@ -358,7 +377,7 @@ enum InvitePort: Decodable {
     }
 }
 struct HubInviteConfig: Decodable {
-    let url: String?, name: String?, resolved_name: String?, authMode: String?, auth_mode: String?
+    let url: String?, endpoint: String?, name: String?, resolved_name: String?, authMode: String?, auth_mode: String?
     let token: String?, user: String?, issuer: String?, oidcIssuer: String?
     let clientId: String?, client_id: String?, oidcClientId: String?
     let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?

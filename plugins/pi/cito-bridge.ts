@@ -175,21 +175,29 @@ interface ToolRenderState { call?: string; showResult?: boolean }
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
+function trustLabel(trust: unknown): string {
+  return trust === "trusted" || trust === "untrusted" ? ` [trust: ${trust}]` : "";
+}
 function toolSummary(body: string): string {
   const receipt = object(JSON.parse(body));
   if (!receipt || receipt.ok === false || receipt.error) return body;
   const addresses = (rows: unknown[]) => rows.flatMap(row => {
-    const address = object(row)?.display_address;
-    return typeof address === "string" && address ? [address] : [];
+    const peer = object(row);
+    const address = peer?.display_address;
+    return typeof address === "string" && address ? [address + trustLabel(peer?.trust)] : [];
   });
   const list = (rows: string[]) => [...rows.slice(0, 5), ...(rows.length > 5 ? [`And ${rows.length - 5} more`] : [])];
   const shown = Array.isArray(receipt.listeners) ? receipt.listeners.length : 0;
   const matched = typeof receipt.matched_count === "number" ? receipt.matched_count : shown;
   const summary = Array.isArray(receipt.listeners)
     ? [`${shown < matched ? `Showing ${shown} of ${matched}` : matched} listener${matched === 1 ? "" : "s"} · ${receipt.online_count ?? 0} online`, ...list(addresses(receipt.listeners))]
-    : Array.isArray(receipt.signals) ? [`${receipt.signals.length} signal${receipt.signals.length === 1 ? "" : "s"} · ${receipt.acknowledged_count ?? 0} acknowledged`]
+    : Array.isArray(receipt.signals) ? [`${receipt.signals.length} signal${receipt.signals.length === 1 ? "" : "s"} · ${receipt.acknowledged_count ?? 0} acknowledged`,
+      ...["trusted", "untrusted"].flatMap(trust => {
+        const count = (receipt.signals as unknown[]).filter(signal => object(signal)?.trust === trust).length;
+        return count ? [`${count}${trustLabel(trust)}`] : [];
+      })]
     : typeof receipt.registered === "boolean" ? [`${receipt.registered ? "Listening" : "Not listening"} · ${receipt.unread_count ?? 0} unread`, ...addresses([{ display_address: receipt.display_address ?? receipt.listener_id }])]
-    : [receipt.signal_id ?? receipt.display_address ?? receipt.listener_id ?? receipt.status].filter((value): value is string => typeof value === "string");
+    : [receipt.signal_id ?? receipt.display_address ?? receipt.listener_id ?? receipt.status].flatMap(value => typeof value === "string" ? [value + trustLabel(receipt.trust)] : []);
   const warnings = new Set<string>();
   for (const warning of [receipt.warning, receipt.maintenance_warning, ...(Array.isArray(receipt.warnings) ? receipt.warnings : [])]) {
     const row = object(warning);
@@ -199,10 +207,12 @@ function toolSummary(body: string): string {
   for (const hub of Array.isArray(receipt.hubs) ? receipt.hubs : []) {
     const row = object(hub);
     if (typeof row?.name !== "string") continue;
+    const trust = trustLabel(row.trust);
     if (row.enabled === false || row.status === "disabled" || row.status === "Disabled") {
-      summary.push(`${row.name}: Disabled`);
+      summary.push(`${row.name}: Disabled${trust}`);
       continue;
     }
+    if (trust) summary.push(`${row.name}${trust}`);
     if (row.status === "auth_required") {
       const guidance = row.auth_mode === "token"
         ? "Check or replace the shared access token in Cito Settings → Hubs & Network."
@@ -214,6 +224,8 @@ function toolSummary(body: string): string {
       warnings.add(`${row.name}: Disconnected`);
     }
   }
+  const sharing = trustLabel(object(receipt.host_hub)?.trust);
+  if (sharing) summary.push(`Share This Mac HTTP ingress${sharing}`);
   return [...summary, ...Array.from(warnings, warning => `Warning: ${warning}`)].join("\n") || body;
 }
 
@@ -721,7 +733,7 @@ export default function citoBridge(pi: BridgeAPI): void {
       const ui = session.context?.ui;
       if (!stop) {
         session.activeBadge ??= "Cito";
-        ui?.notify?.(`Cito listening as ${String(payload.display_address ?? payload.listener_id)} (${String(payload.scope)})`, "info");
+        ui?.notify?.(`Cito listening as ${String(payload.display_address ?? payload.listener_id)} (${String(payload.scope)})${trustLabel(payload.trust)}`, "info");
       } else if (targetHub) {
         ui?.notify?.(`Cito stopped listening on ${targetHub}`, "info");
       } else {

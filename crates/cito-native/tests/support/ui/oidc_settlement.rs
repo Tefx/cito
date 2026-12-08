@@ -1,6 +1,9 @@
 use super::settlement::{input, latest, open_settings as open};
 use super::*;
 
+const COLLAPSED_OIDC_FORM_HEIGHT: u64 = 284;
+const EXPANDED_OIDC_FORM_HEIGHT: u64 = 330;
+
 #[test]
 fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
     let _lock = serial();
@@ -54,7 +57,11 @@ fn payload_free_save_errors_have_only_the_form_as_their_owner() {
     open(&f, p, &cfg, "hubs");
     control(&f, p, "open_add_hub");
     control(&f, p, "settings_hub_auth:oidc");
-    assert_eq!(inspect(&f, p).settings("add_hub_form")["height"], 252);
+    let initial = inspect(&f, p);
+    assert_eq!(
+        initial.settings("add_hub_form")["height"],
+        COLLAPSED_OIDC_FORM_HEIGHT
+    );
     input(&f, p, "settings_hub_url", "https://hub.example.com");
     control(&f, p, "submit_add_hub");
     f.send(p, json!({"op":"test_settings_scroll","offset":10000}));
@@ -63,7 +70,10 @@ fn payload_free_save_errors_have_only_the_form_as_their_owner() {
     let s = inspect(&f, p);
     let error = s.settings("add_hub_error");
     assert_eq!(error["text"], "Save failed");
-    assert_eq!(s.settings("add_hub_form")["height"], 252);
+    assert_eq!(
+        s.settings("add_hub_form")["height"],
+        initial.settings("add_hub_form")["height"]
+    );
     assert_eq!(s["field_editors"][0]["id"], "settings_hub_url");
     assert_eq!(s["settings_rebuild_deferred"], true);
     assert!(s.settings("settings_hub_issuer").is_null());
@@ -71,7 +81,10 @@ fn payload_free_save_errors_have_only_the_form_as_their_owner() {
     let settled = inspect(&f, p);
     assert_eq!(settled["settings_rebuild_deferred"], false);
     assert_eq!(settled.settings("add_hub_error")["text"], "Save failed");
-    assert!(settled.settings("add_hub_form")["height"].as_f64().unwrap() > 252.0);
+    assert!(
+        settled.settings("add_hub_form")["height"].as_f64().unwrap()
+            > initial.settings("add_hub_form")["height"].as_f64().unwrap()
+    );
     assert!(s.settings("settings_error_banner").is_null());
     assert!(s.menu("menu_error_row").is_null());
 }
@@ -653,7 +666,10 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     open(&f, p, &cfg, "hubs");
     control(&f, p, "edit_hub:personal");
     let collapsed = inspect(&f, p);
-    assert_eq!(collapsed.settings("add_hub_form")["height"], 252);
+    assert_eq!(
+        collapsed.settings("add_hub_form")["height"],
+        COLLAPSED_OIDC_FORM_HEIGHT
+    );
     let summary = collapsed.settings("hub_oidc_discovery_summary");
     assert_eq!(summary["text"], "OIDC: id.example.com · Auto-discovered");
     assert_eq!(
@@ -663,7 +679,10 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     assert!(collapsed.settings("settings_hub_issuer").is_null());
     control(&f, p, "manual_hub_oidc");
     let s = inspect(&f, p);
-    assert_eq!(s.settings("add_hub_form")["height"], 298);
+    assert_eq!(
+        s.settings("add_hub_form")["height"],
+        EXPANDED_OIDC_FORM_HEIGHT
+    );
     assert_eq!(s.settings("settings_hub_redirect_port")["text"], "4317");
     let client = s.settings("settings_hub_client_id");
     let port = s.settings("settings_hub_redirect_port");
@@ -684,7 +703,10 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     input(&f, p, "settings_hub_redirect_port", "4317");
     assert_eq!(inspect(&f, p).settings("manual_hub_oidc")["enabled"], true);
     control(&f, p, "manual_hub_oidc");
-    assert_eq!(inspect(&f, p).settings("add_hub_form")["height"], 252);
+    assert_eq!(
+        inspect(&f, p).settings("add_hub_form")["height"],
+        COLLAPSED_OIDC_FORM_HEIGHT
+    );
     control(&f, p, "submit_add_hub");
     let saved = latest(&f, p, "setup_save_hub");
     assert_eq!(saved["redirect_port"], 4317);
@@ -720,7 +742,10 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     input(&f, p, "settings_hub_url", "https://hub.example.com");
     control(&f, p, "submit_add_hub");
     let discovered = latest(&f, p, "setup_save_hub");
-    assert_eq!(inspect(&f, p).settings("add_hub_form")["height"], 252);
+    assert_eq!(
+        inspect(&f, p).settings("add_hub_form")["height"],
+        COLLAPSED_OIDC_FORM_HEIGHT
+    );
     assert!(discovered.get("issuer").is_none());
     assert!(discovered.get("client_id").is_none());
     assert!(discovered.get("redirect_port").is_none());
@@ -747,12 +772,18 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
         let s = inspect(&f, p);
         assert_eq!(s.settings("settings_hub_redirect_port")["text"], "4319");
         assert_eq!(s.settings("settings_hub_client_id")["text"], "desktop");
-        assert_eq!(s.settings("add_hub_form")["height"], 298);
+        assert_eq!(
+            s.settings("add_hub_form")["height"],
+            EXPANDED_OIDC_FORM_HEIGHT
+        );
     }
     // Drafts keep their fields visible even when the manual disclosure flag is off.
     input(&f, p, "settings_hub_redirect_port", "65536");
     control(&f, p, "manual_hub_oidc");
-    assert_eq!(inspect(&f, p).settings("add_hub_form")["height"], 298);
+    assert_eq!(
+        inspect(&f, p).settings("add_hub_form")["height"],
+        EXPANDED_OIDC_FORM_HEIGHT
+    );
     control(&f, p, "submit_add_hub");
     assert_eq!(
         inspect(&f, p).settings("add_hub_error")["text"],

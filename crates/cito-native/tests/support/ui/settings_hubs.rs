@@ -477,7 +477,7 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
     };
     let dot = "settings_hub_status_dot:work";
     let subtitle = "settings_hub_status:work";
-    let row_prefix = format!("127.0.0.1:{hub_port} · Shared Token");
+    let row_prefix = format!("127.0.0.1:{hub_port} · Shared Token · Untrusted");
     let alice_text = format!("{row_prefix} · @alice");
     cycle.until(|s| {
         s.settings(subtitle)["text"] == alice_text && s.settings(dot)["matches_live_status"] == true
@@ -762,32 +762,39 @@ fn deferred_sharing_controls_send_partial_updates_while_stop_is_pending() {
 
     control(&f, p, "toggle_host_hub_auth");
     control(&f, p, "apply_host_hub_port");
+    control(&f, p, "host_hub_trust:trusted");
+    control(&f, p, "host_hub_trust:trusted");
     inspect(&f, p);
     let updates: Vec<_> = f.frames_for(p, "set_host_hub").collect();
-    assert_eq!(updates.len(), 3);
+    assert_eq!(updates.len(), 4);
     assert_eq!(updates[0]["enabled"], false);
     assert_eq!(updates[1]["auth_mode"], "token");
     assert_eq!(updates[2]["port"], 4292);
-    for (action, fields) in updates.iter().zip([
-        [true, false, false],
-        [false, true, false],
-        [false, false, true],
-    ]) {
-        for (key, present) in ["enabled", "auth_mode", "port"].into_iter().zip(fields) {
-            assert_eq!(action.get(key).is_some(), present, "{key} in {action}");
+    assert_eq!(updates[3]["trust"], "trusted");
+    assert_eq!(updates[3]["target"], "trust");
+    let keys = ["enabled", "auth_mode", "port", "trust"];
+    for (action, field) in updates.iter().zip(keys) {
+        for key in keys {
+            assert_eq!(action.get(key).is_some(), key == field, "{key} in {action}");
         }
     }
 
-    // A newer edit remains in the field as all three acknowledgements arrive.
+    // A newer edit remains in the field as all four acknowledgements arrive.
     input(&f, p, "host_hub_port", "4293");
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
     cfg["host_hub"]["running"] = json!(true);
-    for (action, key) in updates.iter().zip(["enabled", "auth_mode", "port"]) {
+    for index in [3, 0, 1, 2] {
+        let (action, key) = (&updates[index], keys[index]);
         cfg["host_hub"][key] = action[key].clone();
         f.send(p, json!({"op":"settings","source_op":"set_host_hub","request_id":action["request_id"],"ok":true,"settings":cfg}));
         let snapshot = inspect(&f, p);
         assert_eq!(snapshot.settings("host_hub_port")["text"], "4293");
+        assert_eq!(snapshot["field_editors"][0]["id"], "host_hub_port");
+        assert_eq!(
+            snapshot.settings("host_hub_trust_track")["selected_id"],
+            "host_hub_trust:trusted"
+        );
     }
     let settled = inspect(&f, p);
     assert_eq!(settled["pending_controls"], json!([]));
@@ -1527,10 +1534,20 @@ fn v39_invite_parse_receipts_stay_in_the_form_and_modal_return_cannot_submit() {
     assert_eq!(inspect(&f, p).settings("settings_hub_url")["text"], "");
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
     assert!(!inspect(&f, p).settings("add_hub_error").is_null());
+    input(&f, p, "settings_hub_url", "https://hub.example.com");
+    control(&f, p, "settings_hub_trust:trusted");
     let request = paste();
-    f.send(p,json!({"op":"hub_invite","request_id":request["request_id"],"config":{"name":"remote","url":"https://hub.example.com"}}));
+    assert_eq!(
+        inspect(&f, p).settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:trusted"
+    );
+    f.send(p,json!({"op":"hub_invite","request_id":request["request_id"],"config":{"name":"remote","url":"https://hub.example.com","trust":"trusted"}}));
     let s = inspect(&f, p);
     assert!(s.settings("add_hub_error").is_null());
+    assert_eq!(
+        s.settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:untrusted"
+    );
     assert_eq!(
         s.settings("settings_hub_url")["text"],
         "https://hub.example.com"
@@ -1549,8 +1566,116 @@ fn v39_invite_parse_receipts_stay_in_the_form_and_modal_return_cannot_submit() {
     f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
     inspect(&f, p);
-    assert_eq!(latest("setup_save_hub")["url"], "https://hub.example.com");
+    let save = latest("setup_save_hub");
+    assert_eq!(save["url"], "https://hub.example.com");
+    assert!(save.get("trust").is_none());
+    assert!(save.get("auth_mode").is_none());
     assert_eq!(f.frames_for(p, "setup_save_hub").count(), before + 1);
+}
+
+#[test]
+fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
+    let _lock = serial();
+    let url = "https://hub.example.com/team";
+    let f = Fixture::new(json!({"hubs": {
+        "local": {"url":"local://"},
+        "work": {"url":url,"enabled":false,"authMode":"none","trust":"trusted"}
+    }}));
+    f.recording_daemon();
+    let p = start(&f);
+    let snapshot = f.snapshot();
+    let mut cfg = snapshot["settings"].clone();
+    send_ui_fixture(&f, p, snapshot);
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:hubs");
+    let rows = inspect(&f, p);
+    assert!(rows.settings("settings_hub_status:work")["text"]
+        .as_str()
+        .unwrap()
+        .contains("· No Auth · Trusted"));
+    cfg["hubs"][1].as_object_mut().unwrap().remove("trust");
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    assert!(inspect(&f, p).settings("settings_hub_status:work")["text"]
+        .as_str()
+        .unwrap()
+        .contains("· No Auth · Untrusted"));
+    cfg["hubs"][1]["trust"] = json!("trusted");
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    let track = "settings_hub_trust_track";
+    let endpoint = "settings_hub_url";
+    let focus_url = || f.send(p, json!({"op":"test_focus_field","id":endpoint}));
+    let blur = || f.send(p, json!({"op":"test_end_editing"}));
+    let selected = |trust: &str| {
+        assert_eq!(
+            inspect(&f, p).settings(track)["selected_id"],
+            format!("settings_hub_trust:{trust}")
+        );
+    };
+
+    let preview = |draft: &str| {
+        input(&f, p, endpoint, draft);
+        let action = latest(&f, p, "paste_hub_invite");
+        assert_eq!(action["parse_only"], true);
+        assert_eq!(action["invite"], draft);
+        let request = action["request_id"].clone();
+        f.action_ok(action);
+        let mut reply = None;
+        wait(|| {
+            reply = ui_frames(&f)
+                .into_iter()
+                .find(|frame| frame["op"] == "hub_invite" && frame["request_id"] == request);
+            reply.is_some()
+        });
+        reply.unwrap()
+    };
+    control(&f, p, "edit_hub:work");
+    selected("trusted");
+    let form = inspect(&f, p);
+    assert_eq!(form.settings("settings_hub_auth:none")["text"], "No Auth");
+    assert!(form.settings("settings_hub_auth:auto").is_null());
+    control(&f, p, "settings_hub_trust:untrusted");
+    focus_url();
+    f.send(p, preview("https://hub.example.com/te"));
+    let equivalent = "https://hub.example.com/team/sub/%2e%2e/";
+    f.send(p, preview(equivalent));
+    blur();
+    selected("untrusted");
+    control(&f, p, "submit_add_hub");
+    let save = latest(&f, p, "setup_save_hub");
+    assert_eq!(save["url"], equivalent);
+    assert!(save.get("expected_url").is_none());
+    assert_eq!(save["trust"], "untrusted");
+    assert_eq!(save["trust_url"], url);
+    control(&f, p, "cancel_add_hub");
+
+    control(&f, p, "edit_hub:work");
+    let draft = "https://hub.example.com/team/";
+    let pending = preview(draft);
+    blur();
+    control(&f, p, "settings_hub_trust:trusted");
+    selected("trusted");
+    f.send(p, pending);
+    let invalid = preview("https://hub.example.com/team?query=1");
+    assert_eq!(invalid["config"]["endpoint"], "");
+    f.send(p, invalid);
+    selected("trusted");
+    f.send(p, preview("https://hub.example.com/team//"));
+    selected("trusted");
+    f.send(p, preview("https://hub.example.com/team-other"));
+    selected("untrusted");
+    f.send(p, preview(url));
+    selected("trusted");
+    control(&f, p, "submit_add_hub");
+    assert!(latest(&f, p, "setup_save_hub").get("trust").is_none());
+    control(&f, p, "cancel_add_hub");
+
+    control(&f, p, "open_add_hub");
+    for alias in ["local", "local://"] {
+        let receipt = preview(alias);
+        assert_eq!(receipt["config"]["endpoint"], "local://");
+        f.send(p, receipt);
+        assert_eq!(inspect(&f, p).settings(endpoint)["text"], alias);
+    }
 }
 
 #[test]
@@ -1858,14 +1983,14 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     assert!(access.get("port").is_none());
     control(&f, p, "edit_hub:work");
     let collapsed = inspect(&f, p);
-    assert_eq!(collapsed.settings("add_hub_form")["height"], 252);
+    assert_eq!(collapsed.settings("add_hub_form")["height"], 284);
     assert_eq!(
         collapsed.settings("hub_oidc_discovery_summary")["text"],
         "OIDC: id.example.com · Auto-discovered"
     );
     control(&f, p, "manual_hub_oidc");
     let s = inspect(&f, p);
-    assert_eq!(s.settings("add_hub_form")["height"], 298);
+    assert_eq!(s.settings("add_hub_form")["height"], 330);
     assert_eq!(
         s.settings("settings_hub_issuer")["text"],
         "https://id.example.com"
@@ -1878,6 +2003,8 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
                 && v["edit"] == true
                 && v.get("set_default").is_none()
                 && v["original_name"] == "work"
+                && v["expected_url"] == cfg["hubs"][1]["url"]
+                && v.get("url").is_none()
         })
     });
     control(&f, p, "cancel_add_hub");
@@ -1941,9 +2068,9 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
             action.get("name_explicit"),
             explicit.then_some(&Value::Bool(true))
         );
-        let canonical_url = url.trim().trim_end_matches('/');
-        assert_eq!(action["url"], canonical_url);
-        let saved = json!({"name":expected,"url":canonical_url,"auth_mode":action.get("auth_mode").cloned().unwrap_or(json!("none")),"enabled":true,"is_default":false,"status":"connected","user":"alice","error":null});
+        assert_eq!(action["url"], url.trim());
+        assert!(action.get("expected_url").is_none());
+        let saved = json!({"name":expected,"url":url.trim().trim_end_matches('/'),"auth_mode":action.get("auth_mode").cloned().unwrap_or(json!("none")),"enabled":true,"is_default":false,"status":"connected","user":"alice","error":null});
         let hubs = cfg["hubs"].as_array_mut().unwrap();
         if let Some(hub) = hubs.iter_mut().find(|hub| hub["name"] == expected) {
             *hub = saved;
@@ -2644,6 +2771,12 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
     });
     let mut invite = configured["hubs"]["remote"].clone();
     invite["name"] = json!("remote");
+    assert_eq!(invite["trust"], "untrusted");
+    let (status, result) =
+        client.action(json!({"op":"paste_hub_invite","invite":invite.to_string()}));
+    assert_eq!(status, 400, "{result}");
+    assert_eq!(result["error"], "INVALID_INPUT: Invalid hub invite");
+    invite.as_object_mut().unwrap().remove("trust");
     let prior = client.frames_for(ui, "paste_hub_invite").count();
     client.send(ui, json!({"op":"test_clipboard","text":invite.to_string()}));
     control(&client, ui, "paste_hub_invite");

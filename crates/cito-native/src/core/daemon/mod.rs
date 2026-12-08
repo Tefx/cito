@@ -2,7 +2,10 @@ use self::channels::ChannelInventory;
 use self::http_actions::{handle_http, respond, InteractiveLogin};
 use self::ui_ipc::{spawn_ui, UiChild, UiMailbox};
 use crate::core::{
-    config::{repair_default_hub, ConfigSnapshot},
+    config::{
+        repair_default_hub, same_effective_hub_config, same_effective_hub_config_ignoring_trust,
+        ConfigSnapshot,
+    },
     hub::HubEngine,
     identity::{effective_host_name, format_signal_reference, listener_id, os_host_name, string},
     receiver::{detach_channel_expected, poll_listener},
@@ -10,7 +13,10 @@ use crate::core::{
     state::LocalState,
     transport::HubClient,
 };
-use crate::plugins::{now_ms, random_uuid_v4, LoadedPlugins, NativeConfig, CITO_VERSION};
+use crate::plugins::{
+    canonical_hub_endpoint, now_ms, random_uuid_v4, same_canonical_hub_endpoint, LoadedPlugins,
+    NativeConfig, CITO_VERSION, UNRESOLVED_HUB_URL_ERROR,
+};
 use crate::setup::ensure_cli_shims_native;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -87,9 +93,10 @@ struct OidcRecovery {
 }
 
 fn same_profile_authority(before: &Value, after: &Value) -> bool {
-    ["url", "authMode", "issuer", "clientId"]
-        .iter()
-        .all(|key| before[*key] == after[*key])
+    same_canonical_hub_endpoint(string(before, "url"), string(after, "url"))
+        && ["authMode", "issuer", "clientId"]
+            .iter()
+            .all(|key| before[*key] == after[*key])
 }
 
 #[derive(Default)]
@@ -800,6 +807,47 @@ impl DaemonService {
         result
     }
 
+    fn sync_hub_binding(&self, name: &str, url: &str) -> Result<(), String> {
+        let Ok(endpoint) = canonical_hub_endpoint(url) else {
+            return Ok(());
+        };
+        let slot = self
+            .slots
+            .get(name)
+            .filter(|slot| slot.endpoint() == endpoint);
+        if slot.is_some_and(|slot| slot.binding_url() == url) {
+            // This slot already admitted the durable rows; all its writers share the spelling.
+            return Ok(());
+        }
+        let binding = self.state.db.transaction(|db| {
+            for table in [
+                "local_listeners",
+                "local_signals",
+                "pending_hub_acks",
+                "pending_hub_detaches",
+            ] {
+                let select =
+                    format!("SELECT DISTINCT hub_url FROM {table} WHERE hub=? AND hub_url<>?");
+                for row in db.query(&select, &[json!(name), json!(url)])? {
+                    let raw = string(&row, "hub_url");
+                    if canonical_hub_endpoint(raw).as_ref() == Ok(&endpoint) {
+                        db.execute(
+                            &format!("UPDATE {table} SET hub_url=? WHERE hub=? AND hub_url=?"),
+                            &[json!(url), json!(name), json!(raw)],
+                        )?;
+                    }
+                }
+            }
+            // Writers read the spelling inside their SQLite transaction. Take the
+            // lock in that order and hold it past COMMIT before publishing to clones.
+            Ok(slot.map(HubClient::lock_binding_url))
+        })?;
+        if let Some(mut binding) = binding {
+            url.clone_into(&mut binding);
+        }
+        Ok(())
+    }
+
     fn reload_slot_authorities(&mut self) -> Result<(), String> {
         if self.purging {
             return Err("STATE_ERROR: Local data reset in progress".into());
@@ -825,6 +873,41 @@ impl DaemonService {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(default);
+        // Reconcile file edits (including CLI setup while offline) with the same
+        // profile-owned tombstones as an interactive rename or repoint.
+        self.state.db.transaction(|db| {
+            let mut prune = false;
+            for row in db.query("SELECT alias,hub_url,route_url,target_hub FROM local_hub_aliases WHERE target_hub IS NOT NULL", &[])? {
+                let alias = string(&row, "alias");
+                let target = string(&row, "target_hub");
+                if hubs.contains_key(alias) {
+                    http_actions::retire_reused_aliases(db, alias, alias)?;
+                }
+                if let Some(mut profile) = hubs.get(target).cloned() {
+                    crate::plugins::apply_hub_url_override(target, &self.config.default_hub, &mut profile)?;
+                    let url = super::config::configured_hub_url(&profile);
+                    let route = string(&row, "route_url");
+                    let tombstone = matches!(route, "" | "repointed");
+                    let previous = if tombstone { string(&row, "hub_url") } else { route };
+                    if canonical_hub_endpoint(url).is_ok() && !same_canonical_hub_endpoint(previous, url) {
+                        // A tombstone retained at a blocked key is not evidence of a new repoint.
+                        if tombstone && db.query(
+                            "SELECT hub_url FROM local_hub_aliases WHERE alias=?1 AND target_hub IS NOT NULL AND target_hub<>?2",
+                            &[json!(alias), json!(target)],
+                        )?.iter().any(|other| same_canonical_hub_endpoint(string(other, "hub_url"), url)) {
+                            continue;
+                        }
+                        http_actions::repoint_hub_aliases(db, target, target, url)?;
+                        prune = true;
+                    }
+                } else {
+                    http_actions::remove_hub_alias_owner(db, target)?;
+                    prune = true;
+                }
+            }
+            if prune { http_actions::prune_hub_aliases(db, &hubs, &self.config.default_hub)?; }
+            Ok(())
+        })?;
         // Only a previously configured profile proves removal. Unconfigured
         // legacy recovery rows are retained; disabled profiles remain configured.
         let removed: Vec<_> = self
@@ -839,20 +922,23 @@ impl DaemonService {
                 self.purge_hub_state(&name, &hubs, &default_hub)?;
             }
         }
-        // Release disabled authorities before checking new admissions. A profile
-        // can hand an endpoint to another profile in one external config edit.
-        let inactive: Vec<_> = self
-            .slots
-            .keys()
-            .filter(|k| hubs.get(*k).is_none_or(|h| h["enabled"] == false))
-            .cloned()
-            .collect();
-        for name in inactive {
-            self.retire_slot(&name)?;
-        }
-        let mut keep = HashSet::new();
+        // Settle non-admissible profiles first: a single file edit can hand a
+        // live endpoint to a sibling that sorts before its previous owner.
+        let mut candidates = Vec::with_capacity(hubs.len());
         for (name, mut hub) in hubs {
+            let file_url = hub["url"].clone();
             crate::plugins::apply_hub_url_override(&name, &self.config.default_hub, &mut hub)?;
+            let effective_url = string(&hub, "url");
+            let binding_url = file_url
+                .as_str()
+                .filter(|&url| {
+                    url == effective_url || same_canonical_hub_endpoint(url, effective_url)
+                })
+                .unwrap_or(effective_url);
+            if hub["enabled"] == false && self.slots.contains_key(&name) {
+                self.retire_slot(&name)?;
+            }
+            self.sync_hub_binding(&name, binding_url)?;
             let control = self
                 .hubs
                 .entry(name.clone())
@@ -876,16 +962,59 @@ impl DaemonService {
                 if let Some(attempt) = control.login.take() {
                     attempt.cancelled.store(true, Ordering::SeqCst);
                 }
+                if self
+                    .hub_error(&name)
+                    .is_some_and(|(e, _)| e.starts_with(UNRESOLVED_HUB_URL_ERROR))
+                {
+                    self.clear_hub_error(&name);
+                }
+                continue;
+            }
+            if let Err(error) = canonical_hub_endpoint(effective_url) {
+                self.set_hub_error(&name, error, false);
+                self.retire_slot(&name)?;
                 continue;
             }
             if name != "local" && host_hub::is_own_host_hub_url(string(&hub, "url"), address) {
                 self.reject_slot_authority(&name, host_hub::OWN_HUB_ERROR.into())?;
                 continue;
             }
-            let access = &self.access;
-            if control.login.is_some()
-                && access.slots.get(&name).is_some_and(|old| old.config == hub)
+            let binding_override = (binding_url != effective_url).then(|| binding_url.to_owned());
+            candidates.push((name, hub, binding_override));
+        }
+        let mut keep = HashSet::new();
+        for (name, hub, binding_override) in candidates {
+            let control = self
+                .hubs
+                .get_mut(&name)
+                .and_then(|h| h.control.as_mut())
+                .expect("configured candidate has authority control");
+            // Trust is receiver policy, not a transport or credential generation.
+            // Keep the published config current without replacing the stream.
+            if let Some(slot) = self.access.slots.get_mut(&name) {
+                if slot.config != hub
+                    && same_effective_hub_config_ignoring_trust(&slot.config, &hub)
+                {
+                    if slot.config["trust"] != hub["trust"] && slot.local.is_none() {
+                        slot.set_route_trust(crate::plugins::HubTrust::from_config(
+                            hub.get("trust"),
+                            false,
+                        )?);
+                    }
+                    slot.config = hub.clone();
+                }
+            }
+            if let Some(pending) = control
+                .recovery
+                .as_mut()
+                .filter(|pending| same_effective_hub_config_ignoring_trust(&pending.config, &hub))
             {
+                pending.config = hub.clone();
+            }
+            let access = &self.access;
+            let old_slot = access.slots.get(&name);
+            let same_config = |old: &HubClient| same_effective_hub_config(&old.config, &hub);
+            if control.login.is_some() && old_slot.is_some_and(same_config) {
                 keep.insert(name);
                 continue;
             }
@@ -898,14 +1027,15 @@ impl DaemonService {
                 _ => return Err(format!("Invalid user for hub {name}")),
             };
             keep.insert(name.clone());
-            let old_slot = access.slots.get(&name);
             let rejection = old_slot
-                .filter(|old| old.config == hub)
+                .filter(|old| same_config(old))
                 .and_then(HubClient::rejection);
             let rejected_hash = rejection.as_ref().map(|r| r.hash.clone());
             let mut recovered = None;
             if let Some(pending) = control.recovery.take() {
-                if pending.config != hub || pending.rejected != rejected_hash {
+                if !same_effective_hub_config(&pending.config, &hub)
+                    || pending.rejected != rejected_hash
+                {
                     pending.cancelled.store(true, Ordering::SeqCst);
                     self.retired_auth.push(pending);
                 } else if pending.worker.is_finished() {
@@ -915,7 +1045,7 @@ impl DaemonService {
                 } else {
                     control.recovery = Some(pending);
                     if old_slot.is_some_and(|old| {
-                        old.config == hub
+                        same_config(old)
                             && rejected_hash.is_none()
                             && old.expires_at() > now_ms() / 1000
                     }) {
@@ -926,7 +1056,7 @@ impl DaemonService {
             if recovered.is_none()
                 && old_slot.is_some_and(|old| {
                     let expires_at = old.expires_at();
-                    old.config == hub
+                    same_config(old)
                         && (auth == "oidc" || string(&old.identity, "owner_user") == user)
                         && (auth != "oidc"
                             || (control.auth_retry_at > now_ms()
@@ -937,10 +1067,23 @@ impl DaemonService {
             {
                 continue;
             }
+            let mut client = HubClient::new(
+                name.clone(),
+                hub.clone(),
+                &user,
+                if hub["url"] == "local://" {
+                    Some(self.local.clone())
+                } else {
+                    None
+                },
+            );
+            if let Some(url) = binding_override {
+                *client.lock_binding_url() = url;
+            }
             let previous = old_slot.cloned();
             let mut retired_rows = Vec::new();
             if let Some(old) = &previous {
-                let changed = old.config["url"] != hub["url"]
+                let changed = old.endpoint() != client.endpoint()
                     || (auth != "oidc"
                         && !super::auth::principal_ids_equal(
                             string(&old.identity, "principal_id"),
@@ -970,16 +1113,12 @@ impl DaemonService {
                     }
                 }
             }
-            let mut client = HubClient::new(
-                name.clone(),
-                hub.clone(),
-                &user,
-                if hub["url"] == "local://" {
-                    Some(self.local.clone())
-                } else {
-                    None
-                },
-            );
+            if client.local.is_some() {
+                client.set_route_trust(crate::plugins::HubTrust::from_config(
+                    host.get("trust"),
+                    false,
+                )?);
+            }
             if auth == "oidc" {
                 if recovered.is_none() && control.recovery.is_none() {
                     let dir = self.access.config.state_dir.clone();
@@ -1019,7 +1158,7 @@ impl DaemonService {
                 if recovered.as_ref().is_none_or(|result| result.is_err())
                     && rejected_hash.is_none()
                     && previous.as_ref().is_some_and(|old| {
-                        old.config == hub && old.expires_at() > now_ms() / 1000 && old.has_bearer()
+                        same_config(old) && old.expires_at() > now_ms() / 1000 && old.has_bearer()
                     })
                 {
                     control.auth_retry_at = now_ms() + retry_delay;
@@ -1074,7 +1213,9 @@ impl DaemonService {
             // diagnostics from rejected edits on disabled or disconnected hubs.
             if previous.is_none()
                 && self.hub_error(&name).is_some_and(|(err, _)| {
-                    err == host_hub::OWN_HUB_ERROR || err.starts_with(host_hub::DUPLICATE_HUB_ERROR)
+                    err == host_hub::OWN_HUB_ERROR
+                        || err.starts_with(host_hub::DUPLICATE_HUB_ERROR)
+                        || err.starts_with(UNRESOLVED_HUB_URL_ERROR)
                 })
             {
                 self.clear_hub_error(&name);
@@ -1142,13 +1283,13 @@ impl DaemonService {
                     string(&client.identity, "principal_id"),
                 ) || row["hub_url"]
                     .as_str()
-                    .is_some_and(|url| url != string(&hub, "url"));
+                    .is_some_and(|url| !client.matches_endpoint(url));
                 if changed {
                     self.state
                         .fence_listener_for(&row, "fenced_before_dispatch")?;
                 } else if row["hub_url"].is_null() {
                     // Legacy bindings predate URL persistence; record the first known profile.
-                    self.state.db.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=? AND hub_url IS NULL", &[hub["url"].clone(),row["hub"].clone(),row["listener_id"].clone()])?;
+                    self.state.db.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=? AND hub_url IS NULL", &[json!(client.binding_url()),row["hub"].clone(),row["listener_id"].clone()])?;
                 }
             }
             if !retained && client.can_schedule_rpc() {
@@ -1203,6 +1344,13 @@ impl DaemonService {
             if client.closed.load(Ordering::Acquire) {
                 return Err("DETACH_PENDING: Hub changed before detach".into());
             }
+            let endpoint = canonical_hub_endpoint(string(&pending, "hub_url")).ok();
+            if endpoint
+                .as_deref()
+                .is_some_and(|url| url != client.endpoint())
+            {
+                continue;
+            }
             let id = string(&pending, "listener_id");
             let Some(row) = state
                 .listener(&client.name, id)?
@@ -1221,14 +1369,16 @@ impl DaemonService {
                     string(&row, "owner_token"),
                 )
             };
-            if pending["hub_url"].as_str() != Some(string(&client.config, "url")) {
+            if endpoint.is_none() {
                 clear()?;
                 continue;
             }
-            if !super::auth::principal_ids_equal(
-                string(&row, "principal_id"),
-                string(&client.identity, "principal_id"),
-            ) {
+            if !client.matches_endpoint(string(&row, "hub_url"))
+                || !super::auth::principal_ids_equal(
+                    string(&row, "principal_id"),
+                    string(&client.identity, "principal_id"),
+                )
+            {
                 continue;
             }
             let channel = format!("{host_id}:{}", string(&row, "harness"));
@@ -1308,7 +1458,7 @@ impl DaemonService {
     ) -> Result<(), String> {
         if row["status"] != "ACTIVE"
             || row["harness"] != remote["harness"]
-            || row["hub_url"] != client.config["url"]
+            || !client.matches_endpoint(string(row, "hub_url"))
             || !super::auth::principal_ids_equal(
                 string(row, "principal_id"),
                 string(&client.identity, "principal_id"),

@@ -248,9 +248,10 @@ impl DaemonService {
             "disabled"
         };
         let builtin = config["url"] == "local://";
+        let trust = self.hub_trust(name, config);
         let auth_mode = configured_auth_mode(config);
         let oidc = auth_mode == Some("oidc");
-        let mut hub = json!({"name":name,"authority_epoch":self.hub_authority_epoch(name),"url":config["url"],"auth_mode":auth_mode,"enabled":enabled,
+        let mut hub = json!({"name":name,"authority_epoch":self.hub_authority_epoch(name),"url":config["url"],"endpoint":crate::plugins::canonical_hub_endpoint(string(config, "url")).ok(),"trust":trust,"auth_mode":auth_mode,"enabled":enabled,
             "redirect_port":config["redirectPort"],"issuer":config["issuer"],"client_id":config["clientId"],
             "auto_listen":config["autoListen"].as_bool().unwrap_or(false),"status":status,"connected":enabled && status == "connected",
             "is_default":name==self.config.default_hub,"is_builtin":builtin,"supports_workspace_scope":oidc,
@@ -565,7 +566,7 @@ impl DaemonService {
         let lan_url = endpoint(&lan_advertised_host(string(host, "bind")));
         let tailscale_invite_command = tailscale_url.as_deref().map(invite);
         let lan_invite_command = invite(&lan_url);
-        let mut settings = json!({"apps":apps,"settings_hub":hub,"channel_inventory_error":channel_inventory_error,"hubs":hubs,"host_hub":{"enabled":host["enabled"].as_bool().unwrap_or(false),"running":running,"port":port,"endpoint_url":endpoint_url,"tailscale_url":tailscale_url,"tailscale_invite_command":tailscale_invite_command,"lan_url":lan_url,"lan_invite_command":lan_invite_command,"token":token,"invite_command":invite_command,"auth_mode":host_hub_auth_mode(host),"error":self.host_hub_error.as_ref().map(super::HostHubError::message)},"launch_at_login":inspect_launch_at_login(&self.config.home_dir)});
+        let mut settings = json!({"apps":apps,"settings_hub":hub,"channel_inventory_error":channel_inventory_error,"hubs":hubs,"host_hub":{"enabled":host["enabled"].as_bool().unwrap_or(false),"running":running,"port":port,"endpoint_url":endpoint_url,"tailscale_url":tailscale_url,"tailscale_invite_command":tailscale_invite_command,"lan_url":lan_url,"lan_invite_command":lan_invite_command,"token":token,"invite_command":invite_command,"auth_mode":host_hub_auth_mode(host),"trust":host["trust"].as_str().unwrap_or("untrusted"),"error":self.host_hub_error.as_ref().map(super::HostHubError::message)},"launch_at_login":inspect_launch_at_login(&self.config.home_dir)});
         if let Some(channels) = channels {
             settings["channels"] = json!(channels);
         }
@@ -696,7 +697,7 @@ impl DaemonService {
                                     && local["status"] != "FENCED_INACTIVE"
                                     && local["binding_generation"].as_u64().unwrap_or(0) > 0
                                     && (string(local, "hub_url").is_empty()
-                                        || local["hub_url"] == slot.config["url"])
+                                        || slot.matches_endpoint(string(local, "hub_url")))
                                     && principal_ids_equal(
                                         string(local, "principal_id"),
                                         string(&slot.identity, "principal_id"),
@@ -772,7 +773,7 @@ impl DaemonService {
                 self.slots.get(string(row, "hub")).is_some_and(|slot| {
                     !slot.closed.load(Ordering::SeqCst)
                         && slot.auth_valid()
-                        && row["hub_url"] == slot.config["url"]
+                        && slot.matches_endpoint(string(row, "hub_url"))
                         && crate::core::auth::principal_ids_equal(
                             string(row, "principal_id"),
                             string(&slot.identity, "principal_id"),
@@ -1175,6 +1176,29 @@ fn device_attachment(
 }
 
 impl super::HubAccess {
+    pub(super) fn hub_trust(&self, hub: &str, config: &Value) -> &'static str {
+        self.slots.get(hub).map_or_else(
+            || {
+                crate::core::config::HubTrust::from_config(
+                    config.get("trust"),
+                    config["url"] == "local://",
+                )
+                .unwrap_or(crate::core::config::HubTrust::Untrusted)
+                .as_str()
+            },
+            // The local daemon uses its in-process route. Share This Mac's
+            // separate HTTP ingress policy is projected under host_hub.
+            |slot| {
+                crate::core::state::effective_trust(
+                    string(&slot.config, "url"),
+                    Some(0),
+                    slot.route_trust(),
+                )
+                .as_str()
+            },
+        )
+    }
+
     pub(super) fn peer_dto(
         &self,
         hub: &str,
@@ -1183,7 +1207,48 @@ impl super::HubAccess {
         sample: &HubSample,
     ) -> Value {
         let mut result = json!({"hub":hub,"listener_id":row["listener_id"],"public_id":row["public_id"],"scoped_id":self.scoped(hub,string(row,"public_id")),"display_address":display,"user":row["owner_user"],"host_id":string(row,"host_id"),"host_name":string(row,"host_name"),"harness":row["harness"],"session_id":row["session_id"],"listen_mode":row["listen_mode"].as_str().unwrap_or("manual"),"custom_title":row["custom_title"],"title":row["title"],"about":row["about"],"scope":row["scope"],"last_seen_at":row["updated_at_ms"].as_u64().into_iter().chain(row["channels"].as_object().into_iter().flat_map(|channels| channels.values()).filter_map(|channel| channel["updated_at_ms"].as_u64())).max().map(iso),"cwd":row["cwd"],"repo":row["repo"],"branch":row["branch"],"is_self_principal":self.slots.get(hub).is_some_and(|s|crate::core::auth::principal_ids_equal(string(row,"principal_id"),string(&s.identity,"principal_id")))});
-        let attachments = attachments(row, &self.host_id, now_ms());
+        let now = now_ms();
+        if let Some(slot) = self.slots.get(hub) {
+            let url = string(&slot.config, "url");
+            let verified = if url == "local://" {
+                use crate::core::lease::{attachment_availability, registration_now};
+                let clock = registration_now(row, now);
+                let mut eligible = row["channels"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|c| c.values())
+                    .filter(|channel| {
+                        matches!(
+                            attachment_availability(channel, clock),
+                            "ACTIVE" | "DISCONNECTED_RETAINED"
+                        )
+                    });
+                // Agent KV has only a record-level stamp. It cannot verify
+                // independently retained siblings from an earlier write.
+                if row["harness"] == "human" {
+                    eligible.next().is_some_and(|first| {
+                        std::iter::once(first)
+                            .chain(eligible)
+                            .all(|c| c["remote_ingress"].as_bool() == Some(false))
+                    })
+                } else {
+                    eligible
+                        .next()
+                        .is_some_and(|c| c["host_id"].is_string() && c["host_id"] == row["host_id"])
+                        && eligible.next().is_none()
+                        && row["remote_ingress"].as_bool() == Some(false)
+                }
+            } else {
+                false
+            };
+            result["trust"] = json!(crate::core::state::effective_trust(
+                url,
+                verified.then_some(0),
+                slot.route_trust()
+            )
+            .as_str());
+        }
+        let attachments = attachments(row, &self.host_id, now);
         // A Human Node has no canonical device. Show the local device or an
         // unambiguous remote device without changing the Node's address.
         if row["harness"] == "human" {

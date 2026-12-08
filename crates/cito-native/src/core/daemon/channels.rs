@@ -127,7 +127,7 @@ pub(super) fn overlay_inbox_state(channel: &mut Value, paused: bool) {
 }
 
 pub(super) fn remote_channels_identity(slot: &HubClient) -> Value {
-    json!([slot.config["url"], slot.identity["principal_id"]])
+    json!([slot.endpoint(), slot.identity["principal_id"]])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -562,13 +562,7 @@ extension Companion {
         }
         if value.channels?.isEmpty != false, previousChannels?.isEmpty != false,
            let error = value.channel_inventory_error, !error.isEmpty {
-            // The frame handler immediately reconciles subscriptions. Release this one after
-            // that pass so an initial failure waits for a new refresh instead of looping.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, settingsChannels.subscribedHub == target,
-                      settingsChannels.inventory[target]?.isEmpty != false, settingsChannels.errors[target] == error else { return }
-                settingsChannels.subscribedHub = ""
-            }
+            settingsChannels.failedSubscription = (target, error)
         }
         guard let channels = value.channels else { return }
         settingsChannels.inventory[target] = channels

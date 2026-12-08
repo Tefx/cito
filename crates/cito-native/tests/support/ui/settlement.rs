@@ -1417,8 +1417,30 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
-    cfg["host_hub"]["enabled"] = json!(true);
     open_settings(&f, p, &cfg, "hubs");
+    let stopped = inspect(&f, p);
+    assert_eq!(
+        stopped.settings("settings_hubs_tab")["scroll_required"],
+        false
+    );
+    assert!(stopped.settings("host_hub_trust_track").is_null());
+    cfg["host_hub"]["enabled"] = json!(true);
+    cfg["host_hub"]["running"] = json!(true);
+    cfg["host_hub"]["lan_url"] = json!("http://192.168.1.10:4291");
+    cfg["host_hub"]["tailscale_url"] = json!("http://100.64.0.10:4291");
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    assert_eq!(
+        inspect(&f, p).settings("settings_hubs_tab")["scroll_required"],
+        true
+    );
+    let host_trust = "host_hub_trust:untrusted";
+    f.send(
+        p,
+        json!({"op":"test_control","id":host_trust,"focus_only":true}),
+    );
+    assert_eq!(inspect(&f, p).settings(host_trust)["focused"], true);
+    control(&f, p, "host_hub_addr:lan");
+    assert_eq!(inspect(&f, p).settings(host_trust)["focused"], true);
     control(&f, p, "open_add_hub");
     let s = inspect(&f, p);
     for (id, label) in [
@@ -1443,6 +1465,9 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
     f.send(p, json!({"op":"test_tab","backward":true}));
     assert_eq!(inspect(&f, p)["field_editors"][0]["id"], "settings_hub_url");
     f.send(p, json!({"op":"test_end_editing"}));
+    let trust = "settings_hub_trust:untrusted";
+    f.send(p, json!({"op":"test_control","id":trust,"focus_only":true}));
+    assert_eq!(inspect(&f, p).settings(trust)["focused"], true);
     for (mode, fields) in [
         (
             "token",
@@ -1462,7 +1487,15 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
     ] {
         control(&f, p, &format!("settings_hub_auth:{mode}"));
         let collapsed = inspect(&f, p);
-        assert_eq!(collapsed.settings("add_hub_form")["height"], 252);
+        assert_eq!(collapsed.settings("add_hub_form")["height"], 284);
+        assert_eq!(collapsed.settings(trust)["focused"], true);
+        let auth = collapsed.settings("settings_hub_auth_track");
+        let track = collapsed.settings("settings_hub_trust_track");
+        assert_eq!(
+            auth["y"].as_f64().unwrap() - track["y"].as_f64().unwrap(),
+            32.0
+        );
+        assert_eq!(track["height"], 26);
         if mode == "oidc" {
             assert_eq!(
                 collapsed.settings("manual_hub_oidc")["accessibility_label"],
@@ -1474,7 +1507,8 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
                 json!({"op":"test_focus_field","id":"settings_hub_client_id"}),
             );
             let expanded = inspect(&f, p);
-            assert_eq!(expanded.settings("add_hub_form")["height"], 298);
+            assert_eq!(expanded.settings("add_hub_form")["height"], 330);
+            assert_eq!(expanded.settings("settings_hub_trust_track")["height"], 26);
             assert_eq!(expanded["field_editors"][0]["id"], "settings_hub_client_id");
             f.send(p, json!({"op":"test_end_editing"}));
         }

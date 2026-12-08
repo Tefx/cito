@@ -1588,6 +1588,670 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
 }
 
 #[test]
+fn edit_hub_trust_settles_in_appkit_config_and_daemon_projection() {
+    let _lock = serial();
+    let f = Fixture::new(json!({"hubs": {
+        "local": {"url": "local://"},
+        "work": {"url": "https://hub.example.com/team", "enabled": false, "authMode": "none", "trust": "trusted"}
+    }}));
+    let mut l = RelayLoop::new(&f);
+    l.until(|s| s.menu("header").is_object());
+    l.control("open_settings");
+    l.control("settings_tab:hubs");
+    l.until(|s| !s.settings("edit_hub:work").is_null());
+    let ui = l.ui;
+    let selected = |trust: &str| {
+        assert_eq!(
+            inspect(&f, ui).settings("settings_hub_trust_track")["selected_id"],
+            format!("settings_hub_trust:{trust}")
+        );
+    };
+    for (saved, draft, endpoint, equivalent) in [
+        (
+            "http://[::1]/team",
+            "http://[0:0:0:0:0:0:0:1]/team",
+            "http://[::1]/team",
+            true,
+        ),
+        (
+            "https://hub.example.com/team",
+            "https://hub.example.com/team/sub/%2e%2e/",
+            "https://hub.example.com/team",
+            true,
+        ),
+        (
+            "https://hub.example.com/team//",
+            "https://hub.example.com/team//.",
+            "https://hub.example.com/team//.",
+            false,
+        ),
+        (
+            "https://hub.example.com/team",
+            "HTTPS://HUB.EXAMPLE.COM:443/team/",
+            "https://hub.example.com/team",
+            true,
+        ),
+        (
+            "https://hub.example.com/team",
+            "https://hub.example.com/team-other",
+            "https://hub.example.com/team-other",
+            false,
+        ),
+    ] {
+        for settled in [true, false] {
+            let start = l.frames.len();
+            f.action_ok(
+                json!({"op":"setup_save_hub","edit":true,"original_name":"work",
+                "url":saved,"auth_mode":"none","trust":"trusted","request_id":"restore-baseline"}),
+            );
+            wait(|| {
+                l.pump();
+                l.frames[start..].iter().any(|frame| {
+                    frame["op"] == "settings" && frame["request_id"] == "restore-baseline"
+                })
+            });
+            l.control("edit_hub:work");
+            assert_eq!(inspect(&f, ui).settings("settings_hub_url")["text"], saved);
+            selected("trusted");
+            let choice = if equivalent { "untrusted" } else { "trusted" };
+            l.control(&format!("settings_hub_trust:{choice}"));
+            let before = l.frames.len();
+            f.send(
+                ui,
+                json!({"op":"test_settings_input","id":"settings_hub_url","value":draft}),
+            );
+            if settled {
+                f.send(ui, json!({"op":"test_end_editing"}));
+                wait(|| {
+                    l.pump();
+                    l.frames[before..]
+                        .iter()
+                        .any(|frame| frame["op"] == "hub_invite" && frame["config"]["url"] == draft)
+                });
+                selected("untrusted");
+            }
+            // With no relay pump before this click, not even a ready preview can
+            // reach the Swift form before submission.
+            control(&f, ui, "submit_add_hub");
+            let newer_choice = !equivalent && !settled;
+            assert_eq!(
+                inspect(&f, ui).settings("submit_add_hub")["text"],
+                "Saving…"
+            );
+            if newer_choice {
+                l.control("settings_hub_trust:trusted");
+            }
+            l.until(|s| s["pending_hub_save"] == "");
+            let (action, status, _) = l
+                .results
+                .iter()
+                .rev()
+                .find(|(action, _, _)| action["op"] == "setup_save_hub")
+                .unwrap();
+            let case = format!("{saved} → {draft}, settled={settled}");
+            let preview = l.frames[before..]
+                .iter()
+                .find(|frame| frame["op"] == "hub_invite" && frame["config"]["url"] == draft)
+                .expect("Missing daemon endpoint preview");
+            assert_eq!(preview["config"]["endpoint"], endpoint, "{case}");
+            assert_eq!(*status, 200, "{case}");
+            assert_eq!(action["edit"], true);
+            assert_eq!(action["url"], draft);
+            assert_eq!(
+                action.get("trust").and_then(Value::as_str),
+                (!settled || equivalent).then_some(choice),
+                "{case}"
+            );
+            assert_eq!(
+                action.get("trust_url").and_then(Value::as_str),
+                (!settled || equivalent).then_some(saved),
+                "{case}"
+            );
+            let persisted = read_json(&f.config);
+            assert_eq!(persisted["hubs"]["work"]["url"], draft, "{case}");
+            assert_eq!(persisted["hubs"]["work"]["trust"], "untrusted", "{case}");
+            assert!(persisted["hubs"]["work"].get("trust_url").is_none());
+            let receipt = l.frames[before..]
+                .iter()
+                .find(|frame| {
+                    frame["op"] == "settings"
+                        && frame["source_op"] == "setup_save_hub"
+                        && frame["request_id"] == action["request_id"]
+                        && frame["ok"] == true
+                })
+                .expect("Missing correlated Hub save receipt");
+            let live_hub = receipt["settings"]["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|hub| hub["name"] == "work")
+                .expect("Saved Hub missing from live settings");
+            assert_eq!(live_hub["endpoint"], endpoint, "{case}");
+            assert_eq!(live_hub["trust"], "untrusted", "{case}");
+            if newer_choice {
+                assert_eq!(
+                    inspect(&f, ui).settings("submit_add_hub")["text"],
+                    "Save Hub"
+                );
+                selected("trusted");
+            } else {
+                assert!(inspect(&f, ui).settings("add_hub_form").is_null(), "{case}");
+                l.control("edit_hub:work");
+                selected("untrusted");
+            }
+            l.control("cancel_add_hub");
+        }
+    }
+}
+
+#[test]
+fn trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh() {
+    let _lock = serial();
+    let original = "http://127.0.0.1:1/team/ ";
+    for (updated, equivalent) in [
+        ("http://127.0.0.1:1/team/%20", true),
+        ("http://127.0.0.1:1/team", false),
+    ] {
+        let f = Fixture::new(
+            json!({"hubs":{"local":{"url":"local://"}, "work":{"url":original,"enabled":false,"authMode":"none","trust":"untrusted"}}}),
+        );
+        let mut l = RelayLoop::new(&f);
+        l.until(|s| s.menu("header").is_object());
+        l.control("open_settings");
+        l.control("settings_tab:hubs");
+        l.until(|s| s.settings("edit_hub:work").is_object());
+        l.control("edit_hub:work");
+        let form = inspect(&f, l.ui);
+        assert_eq!(form.settings("settings_hub_url")["text"], original);
+        assert_eq!(
+            form.settings("settings_hub_trust_track")["selected_id"],
+            "settings_hub_trust:untrusted"
+        );
+        l.control("settings_hub_trust:trusted");
+        f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":updated,"request_id":"background-edit"}));
+        wait(|| {
+            l.pump();
+            l.frames
+                .iter()
+                .any(|frame| frame["op"] == "settings" && frame["request_id"] == "background-edit")
+        });
+        let form = inspect(&f, l.ui);
+        assert_eq!(
+            form.settings("settings_hub_url")["text"],
+            if equivalent { updated } else { original }
+        );
+        assert_eq!(
+            form.settings("settings_hub_trust_track")["selected_id"],
+            "settings_hub_trust:trusted"
+        );
+        l.control("submit_add_hub");
+        let settled = l.until(|s| s["pending_hub_save"] == "");
+        let (save, status, response) = l
+            .results
+            .iter()
+            .find(|(action, _, _)| action["op"] == "setup_save_hub")
+            .unwrap();
+        assert_eq!(*status, if equivalent { 200 } else { 400 }, "{response}");
+        assert_eq!(settled.settings("add_hub_form").is_null(), equivalent);
+        if !equivalent {
+            assert!(settled.settings("add_hub_error")["text"]
+                .as_str()
+                .unwrap()
+                .contains("Hub URL changed while editing"));
+        }
+        assert!(save.get("url").is_none(), "{save}");
+        assert_eq!(
+            save["expected_url"],
+            if equivalent { updated } else { original }
+        );
+        assert_eq!(save["trust_url"], original);
+        assert_eq!(save["trust"], "trusted");
+        let saved = &read_json(&f.config)["hubs"]["work"];
+        assert_eq!(saved["url"], updated);
+        assert_eq!(
+            saved["trust"],
+            if equivalent { "trusted" } else { "untrusted" }
+        );
+    }
+}
+
+#[test]
+fn remote_trust_choice_does_not_cross_into_embedded_hub_save() {
+    let _lock = serial();
+    let remote = "http://127.0.0.1:1";
+    let f = Fixture::new(json!({"default_hub":"work","hubs": {
+        "work": {"url":remote,"authMode":"none","trust":"trusted"}
+    }}));
+    let mut l = RelayLoop::new(&f);
+    l.until(|s| s.menu("header").is_object());
+    l.control("open_settings");
+    l.control("settings_tab:hubs");
+    for (draft, settled) in [("local", false), ("local://", true)] {
+        l.until(|s| !s.settings("edit_hub:work").is_null());
+        l.control("edit_hub:work");
+        assert_eq!(
+            inspect(&f, l.ui).settings("settings_hub_trust_track")["selected_id"],
+            "settings_hub_trust:trusted"
+        );
+        l.control("settings_hub_trust:untrusted");
+        let before = l.frames.len();
+        f.send(
+            l.ui,
+            json!({"op":"test_settings_input","id":"settings_hub_url","value":draft}),
+        );
+        if settled {
+            f.send(l.ui, json!({"op":"test_end_editing"}));
+            wait(|| {
+                l.pump();
+                l.frames[before..].iter().any(|frame| {
+                    frame["op"] == "hub_invite" && frame["config"]["endpoint"] == "local://"
+                })
+            });
+        }
+        // Do not relay the preview before submission in the fast case.
+        control(&f, l.ui, "submit_add_hub");
+        l.until(|s| s["pending_hub_save"] == "");
+        let (save, status, receipt) = l
+            .results
+            .iter()
+            .rev()
+            .find(|(a, _, _)| a["op"] == "setup_save_hub")
+            .unwrap();
+        assert_eq!(*status, 200, "settled={settled}: {receipt}");
+        assert_eq!(
+            save.get("trust").and_then(Value::as_str),
+            (!settled).then_some("untrusted")
+        );
+        assert_eq!(
+            save.get("trust_url").and_then(Value::as_str),
+            (!settled).then_some(remote)
+        );
+        let persisted = read_json(&f.config);
+        assert_eq!(persisted["hubs"]["work"]["url"], "local://");
+        assert_eq!(persisted["hubs"]["work"]["trust"], "trusted");
+        for bound in [None, Some("local://")] {
+            let mut action = json!({"op":"setup_save_hub","edit":true,"original_name":"work","trust":"untrusted"});
+            if let Some(url) = bound {
+                action["trust_url"] = json!(url);
+            }
+            let (status, receipt) = f.action(action);
+            assert_eq!(status, 400, "{receipt}");
+            assert!(
+                receipt.to_string().contains("local:// must be trusted"),
+                "{receipt}"
+            );
+            assert_eq!(read_json(&f.config), persisted);
+        }
+        if !settled {
+            f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":remote,"trust":"trusted","request_id":"restore-remote"}));
+            wait(|| {
+                l.pump();
+                l.frames.iter().any(|frame| {
+                    frame["op"] == "settings" && frame["request_id"] == "restore-remote"
+                })
+            });
+        }
+    }
+}
+
+fn recording_hub_mounts(f: &Fixture, mount_port: u16, token: &str, control_token: &str) -> usize {
+    let hub = |dir: &str, token: &str| {
+        let upstream = port();
+        f.spawn(
+            NATIVE,
+            &[
+                "hub",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                &upstream.to_string(),
+                "--data-dir",
+                f.dir.join(dir).to_str().unwrap(),
+                "--auth",
+                "token",
+                "--token",
+                token,
+            ],
+            &[],
+        );
+        wait(|| std::net::TcpStream::connect(("127.0.0.1", upstream)).is_ok());
+        upstream
+    };
+    let upstream = hub("hub-a", token);
+    let control_upstream = hub("hub-b", control_token);
+    // Route each mount to its own Hub. Record the credential class, never the header value.
+    let mount = f.spawn("python3", &["-u", "-c", r#"
+import json, shutil, socket, socketserver, sys
+class Mount(socketserver.StreamRequestHandler):
+ def handle(self):
+  first = self.rfile.readline().split()
+  if len(first) != 3:
+   return
+  method, path, protocol = first
+  headers = []
+  length = 0
+  while (line := self.rfile.readline()) not in (b'\r\n', b''):
+   if not line.lower().startswith(b'host:'):
+    headers.append(line)
+   if line.lower().startswith(b'content-length:'):
+    length = int(line.split(b':', 1)[1])
+  for prefix, backend in ((b'/team/%20', sys.argv[2]), (b'/team', sys.argv[3])):
+   if path.startswith(prefix + b'/'):
+    suffix = path[len(prefix):]
+    break
+  else:
+   self.wfile.write(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+   return
+  auth = [h.split(b':', 1)[1].strip() for h in headers if h.lower().startswith(b'authorization:')]
+  print(json.dumps(dict(op='request', path=path.decode('ascii'), mount=prefix.decode(),
+                        auth='none' if not auth else 'control' if auth == [b'Bearer ' + sys.argv[4].encode()] else 'other')), flush=True)
+  headers.append(b'Host: 127.0.0.1:' + backend.encode('ascii') + b'\r\n')
+  with socket.create_connection(('127.0.0.1', int(backend)), timeout=5) as remote:
+   remote.sendall(b' '.join((method, suffix, protocol)) + b'\r\n' + b''.join(headers) + b'\r\n' + self.rfile.read(length))
+   with remote.makefile('rb', buffering=0) as source:
+    try:
+     shutil.copyfileobj(source, self.wfile)
+    except OSError:
+     pass
+class Server(socketserver.ThreadingTCPServer):
+ daemon_threads = True
+with Server(('127.0.0.1', int(sys.argv[1])), Mount) as server:
+ print('{"op":"ready"}', flush=True)
+ server.serve_forever()
+"#, &mount_port.to_string(), &upstream.to_string(), &control_upstream.to_string(), control_token], &[]);
+    wait(|| f.frames_for(mount, "ready").next().is_some());
+    mount
+}
+
+#[test]
+fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
+    let _lock = serial();
+    let mount_port = port();
+    let b = format!("http://127.0.0.1:{mount_port}/team");
+    let a = format!("{b}/%20");
+    let token_a = "fixture-a";
+    let token_b = "fixture-b";
+    let f = Fixture::new(json!({"hubs":{"work":{"url":a,"authMode":"token","token":token_a}}}));
+    let mount = recording_hub_mounts(&f, mount_port, token_a, token_b);
+    let mut l = RelayLoop::new(&f);
+    l.until(|s| s.menu("header").is_object());
+    l.control("open_settings");
+    l.control("settings_tab:hubs");
+    l.until(|s| s.settings("edit_hub:work").is_object());
+    l.control("edit_hub:work");
+    assert_eq!(inspect(&f, l.ui).settings("settings_hub_url")["text"], a);
+    let draft = "fixture-replacement-a";
+    l.input("settings_hub_token", draft);
+    f.action_ok(
+        json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":b,"token":token_b}),
+    );
+    let before = read_json(&f.config);
+    assert_eq!(before["hubs"]["work"]["token"], token_b);
+    assert_eq!(before["hubs"]["work"]["trust"], "untrusted");
+    // Deliberately submit before the background edit's receipt reaches the open form.
+    l.control("submit_add_hub");
+    let settled = l.until(|s| s["pending_hub_save"] == "");
+    let (save, status, response) = l
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "setup_save_hub")
+        .unwrap();
+    assert_eq!(*status, 400, "{response}");
+    assert_eq!(save["expected_url"], a);
+    assert!(save.get("url").is_none());
+    assert_eq!(save["token"], draft);
+    assert!(settled.settings("add_hub_form").is_object());
+    assert!(settled.settings("add_hub_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Hub URL changed while editing"));
+    assert_eq!(read_json(&f.config), before);
+    wait(|| {
+        f.frames_for(mount, "request")
+            .any(|r| r["path"] == "/team/v1/events" && r["auth"] == "control")
+    });
+
+    // Reopen on B and deliberately retarget the profile to A with A's credentials.
+    l.control("cancel_add_hub");
+    l.control("edit_hub:work");
+    l.input("settings_hub_url", &a);
+    l.input("settings_hub_token", token_a);
+    l.control("submit_add_hub");
+    l.until(|s| s.settings("add_hub_form").is_null());
+    let (save, status, _) = l
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "setup_save_hub")
+        .unwrap();
+    assert_eq!(*status, 200);
+    assert!(save.get("expected_url").is_none());
+    let saved = &read_json(&f.config)["hubs"]["work"];
+    assert_eq!(saved["url"], a);
+    assert_eq!(saved["token"], token_a);
+
+    l.control("edit_hub:work");
+    l.input("settings_hub_user", "alice");
+    let equivalent = format!("{a}/");
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":equivalent}));
+    l.control("submit_add_hub");
+    l.until(|s| s.settings("add_hub_form").is_null());
+    let (save, status, _) = l
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "setup_save_hub")
+        .unwrap();
+    assert_eq!(*status, 200);
+    assert_eq!(save["expected_url"], a);
+    let saved = &read_json(&f.config)["hubs"]["work"];
+    assert_eq!(saved["url"], equivalent);
+    assert_eq!(saved["user"], "alice");
+    assert!(saved.get("expected_url").is_none());
+    assert!(!f
+        .frames_for(mount, "request")
+        .any(|r| r["mount"] == "/team" && r["auth"] == "other"));
+}
+
+#[test]
+fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
+    let _lock = serial();
+    let token = "fixture-token";
+    let mount_port = port();
+    let team = format!("http://127.0.0.1:{mount_port}/team");
+    let endpoint = format!("{team}/%20");
+    let saved_url = format!("{team}/ ");
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":saved_url,"authMode":"token","token":token,"trust":"untrusted"}
+    }}));
+    let mount = recording_hub_mounts(&f, mount_port, token, "control-token");
+    let (status, health) = http(mount_port, "/team/health", None);
+    assert_eq!(status, 200, "negative control: {health}");
+    let requests = |path: &str| {
+        f.frames_for(mount, "request")
+            .filter(|request| request["path"] == path)
+            .count()
+    };
+    assert_eq!(requests("/team/health"), 1);
+    let meta = f.provider("delivered_unconfirmed");
+    let mut l = RelayLoop::new(&f);
+    let target = f.tool(
+        "cito_listen",
+        json!({"hub":"work","scope":"workspace","about":"Review requests"}),
+        meta,
+    );
+    let node = target["canonical_listener_id"].as_str().unwrap();
+    let db = f.db("state.sqlite");
+    let listener = || {
+        db.query("SELECT status,binding_generation,hub_url FROM local_listeners WHERE hub='work' AND listener_id=?", &[json!(node)]).unwrap()[0].clone()
+    };
+    let work = |rows: &Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    wait(|| work(&f.snapshot()["hubs"])["capabilities"]["sse_live"] == true);
+    let binding = listener();
+    assert_eq!(binding["status"], "ACTIVE");
+    assert_eq!(binding["hub_url"], saved_url);
+    let stream_count = requests("/team/%20/v1/events");
+    assert!(stream_count > 0);
+    l.until(|s| s.menu("header").is_object());
+    l.control("open_settings");
+    l.control("settings_tab:hubs");
+    l.until(|s| !s.settings("edit_hub:work").is_null());
+    f.send(l.ui, json!({"op":"test_settings_scroll","offset":0}));
+    let click = |id: &str| {
+        f.send(l.ui, json!({"op":"test_control","id":id,"pointer":true}));
+        inspect(&f, l.ui)
+    };
+    let form = click("edit_hub:work");
+    assert_eq!(form.settings("settings_hub_url")["text"], saved_url);
+    assert_eq!(
+        form.settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:untrusted"
+    );
+    let form = click("settings_hub_trust:trusted");
+    assert_eq!(
+        form.settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:trusted"
+    );
+    let health_count = requests("/team/%20/health");
+    assert_ne!(click("submit_add_hub")["pending_hub_save"], "");
+    let settled = l.until(|s| s["pending_hub_save"] == "");
+    let (save, status, response) = l
+        .results
+        .iter()
+        .find(|(action, _, _)| action["op"] == "setup_save_hub")
+        .unwrap();
+    assert_eq!(*status, 200, "{response}");
+    assert!(settled.settings("add_hub_form").is_null());
+    assert!(
+        save.get("url").is_none(),
+        "trust-only save included URL: {save}"
+    );
+    assert_eq!(save["trust_url"], saved_url);
+    assert_eq!(save["trust"], "trusted");
+    let saved = &read_json(&f.config)["hubs"]["work"];
+    assert_eq!(
+        saved["url"].as_str().unwrap().as_bytes(),
+        saved_url.as_bytes()
+    );
+    assert_eq!(saved["authMode"], "token");
+    assert_eq!(saved["token"], token);
+    assert_eq!(saved["trust"], "trusted");
+    let snapshot = f.snapshot();
+    for hub in [work(&snapshot["hubs"]), work(&snapshot["settings"]["hubs"])] {
+        assert_eq!(hub["url"], saved_url);
+        assert_eq!(hub["endpoint"], endpoint);
+        assert_eq!(hub["trust"], "trusted");
+        assert_eq!(hub["capabilities"]["sse_live"], true);
+    }
+    assert_eq!(listener(), binding);
+    assert!(requests("/team/%20/health") > health_count);
+    assert_eq!(requests("/team/%20/v1/events"), stream_count);
+    assert_eq!(requests("/team/health"), 1);
+    assert_eq!(requests("/team/v1/events"), 0);
+    assert_eq!(requests("/team/v1/rpc"), 0);
+
+    l.control("edit_hub:work");
+    let previews = f.frames_for(l.ui, "paste_hub_invite").count();
+    l.input("settings_hub_name", "");
+    assert_eq!(f.frames_for(l.ui, "paste_hub_invite").count(), previews);
+    let form = inspect(&f, l.ui);
+    assert_eq!(form.settings("settings_hub_url")["text"], saved_url);
+    assert_eq!(
+        form.settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:trusted"
+    );
+    l.control("cancel_add_hub");
+
+    // The submitted URL is normalized before the trust binding is compared.
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":format!("{endpoint}/ "),"trust":"trusted","trust_url":endpoint}));
+    let saved = &read_json(&f.config)["hubs"]["work"];
+    assert_eq!(saved["url"], format!("{endpoint}/"));
+    assert_eq!(saved["token"], token);
+    assert_eq!(saved["trust"], "trusted");
+    l.until(|s| {
+        s.settings("edit_hub:work").is_object()
+            && work(&f.snapshot()["settings"]["hubs"])["trust"] == "trusted"
+    });
+    let equivalent = format!("{endpoint}//");
+    let distinct = format!("{team}-other");
+    for (url, same) in [(&equivalent, true), (&distinct, false)] {
+        l.control("edit_hub:work");
+        let form = inspect(&f, l.ui);
+        assert_eq!(
+            form.settings("settings_hub_auth_track")["selected_id"],
+            "settings_hub_auth:token"
+        );
+        assert_eq!(form.settings("settings_hub_token")["secure"], true);
+        l.input("settings_hub_token", "");
+        assert_eq!(
+            form.settings("settings_hub_trust_track")["selected_id"],
+            "settings_hub_trust:trusted"
+        );
+        if !same {
+            l.control("settings_hub_trust:trusted");
+        }
+        l.input("settings_hub_url", url);
+        l.control("submit_add_hub");
+        let settled = l.until(|s| s["pending_hub_save"] == "");
+        let (save, status, response) = l
+            .results
+            .iter()
+            .rev()
+            .find(|(a, _, _)| a["op"] == "setup_save_hub")
+            .unwrap();
+        assert_eq!(*status, 200, "{response}");
+        assert!(settled.settings("add_hub_form").is_null());
+        assert_eq!(save["url"], *url);
+        assert!(save.get("token").is_none());
+        assert!(save.get("auth_mode").is_none());
+        assert_eq!(
+            save.get("trust").and_then(Value::as_str),
+            (!same).then_some("trusted")
+        );
+        assert_eq!(
+            save.get("trust_url").and_then(Value::as_str),
+            (!same).then_some(equivalent.as_str())
+        );
+        let saved = &read_json(&f.config)["hubs"]["work"];
+        assert_eq!(saved["url"], *url);
+        assert_eq!(saved["authMode"], if same { "token" } else { "none" });
+        assert_eq!(saved["trust"], if same { "trusted" } else { "untrusted" });
+        assert_eq!(
+            saved.get("token").and_then(Value::as_str),
+            same.then_some(token)
+        );
+        let snapshot = f.snapshot();
+        for hub in [work(&snapshot["hubs"]), work(&snapshot["settings"]["hubs"])] {
+            assert_eq!(hub["url"], *url);
+            assert_eq!(
+                hub["endpoint"],
+                if same { &endpoint } else { &distinct }.as_str()
+            );
+            assert_eq!(hub["capabilities"]["sse_live"], same);
+        }
+        if same {
+            let mut expected = binding.clone();
+            expected["hub_url"] = saved["url"].clone();
+            assert_eq!(listener(), expected);
+            assert_eq!(requests("/team/%20/v1/events"), stream_count);
+        } else {
+            let row = listener();
+            assert_eq!(row["status"], "FENCED_INACTIVE");
+            assert_eq!(row["hub_url"], equivalent);
+        }
+    }
+}
+
+#[test]
 fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() {
     let _lock = serial();
     let f = Fixture::new(json!({"host_hub":{"bind":"127.0.0.1","port":port()}}));
@@ -1751,6 +2415,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
             == "Enter a Hub URL using HTTP or HTTPS, without credentials, query, or fragment."
     });
     l.snapshot("settings", "r3_add_hub_daemon_error.png");
+    let persisted = || serde_json::from_slice::<Value>(&fs::read(&f.config).unwrap()).unwrap();
     for (name, url, canonical) in [
         (
             "Office Mac",
@@ -1764,6 +2429,10 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         }
         l.input("settings_hub_name", name);
         l.input("settings_hub_url", url);
+        if !name.is_empty() {
+            l.control("settings_hub_auth:none");
+            l.control("settings_hub_trust:trusted");
+        }
         l.control("submit_add_hub");
         l.until(|s| {
             s.settings("add_hub_form").is_null()
@@ -1780,11 +2449,39 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
             .unwrap();
         assert_eq!(*status, 200);
         assert!(action["request_id"].is_string());
-        assert!(l.frames.iter().any(|frame| frame["op"] == "settings"
-            && frame["ok"] == true
-            && frame["hub"] == canonical
-            && frame["source_op"] == action["op"]
-            && frame["request_id"] == action["request_id"]));
+        let (auth, trust) = if name.is_empty() {
+            (None, None)
+        } else {
+            (Some("none"), Some("trusted"))
+        };
+        assert_eq!(action.get("auth_mode").and_then(Value::as_str), auth);
+        assert_eq!(action.get("trust").and_then(Value::as_str), trust);
+        let expected_trust = trust.unwrap_or("untrusted");
+        assert_eq!(persisted()["hubs"][canonical]["trust"], expected_trust);
+        let receipt = l
+            .frames
+            .iter()
+            .find(|frame| {
+                frame["op"] == "settings"
+                    && frame["ok"] == true
+                    && frame["hub"] == canonical
+                    && frame["source_op"] == action["op"]
+                    && frame["request_id"] == action["request_id"]
+            })
+            .expect("Missing correlated Hub save receipt");
+        let projected_hub = receipt["settings"]["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == canonical)
+            .expect("Saved Hub missing from settings projection");
+        assert_eq!(projected_hub["trust"], expected_trust);
+        l.control(&format!("edit_hub:{canonical}"));
+        assert_eq!(
+            inspect(&f, l.ui).settings("settings_hub_trust_track")["selected_id"],
+            format!("settings_hub_trust:{expected_trust}")
+        );
+        l.control("cancel_add_hub");
         l.control(&format!("remove_hub:{canonical}"));
         l.until(|s| s.settings(&format!("settings_hub:{canonical}")).is_null());
     }
@@ -1798,8 +2495,47 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     // The same form remains open through validation and daemon errors, and closes
     // only on a real settings/state acknowledgement of the saved Hub.
     l.control("toggle_host_hub");
-    l.until(|s| s.settings("toggle_host_hub")["text"] == "Stop Sharing");
-    l.input("host_hub_port", &port().to_string());
+    let sharing = l.until(|s| s.settings("toggle_host_hub")["text"] == "Stop Sharing");
+    assert_eq!(
+        sharing.settings("host_hub_trust_track")["selected_id"],
+        "host_hub_trust:untrusted"
+    );
+    let committed_port = persisted()["host_hub"]["port"].clone();
+    let draft_port = port().to_string();
+    l.input("host_hub_port", &draft_port);
+    l.control("host_hub_trust:trusted");
+    let settled = l.until(|s| {
+        s["pending_controls"] == json!([])
+            && s.settings("host_hub_trust_track")["selected_id"] == "host_hub_trust:trusted"
+    });
+    assert!(settled.settings("host_hub_error").is_null());
+    assert!(settled.settings("settings_error_banner").is_null());
+    assert_eq!(settled.settings("host_hub_port")["text"], draft_port);
+    assert_eq!(persisted()["host_hub"]["trust"], "trusted");
+    assert_eq!(persisted()["host_hub"]["port"], committed_port);
+    let (action, status, _) = l
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "set_host_hub")
+        .unwrap();
+    assert_eq!(*status, 200);
+    assert_eq!(action["target"], "trust");
+    assert_eq!(action["trust"], "trusted");
+    for field in ["auth_mode", "enabled", "port"] {
+        assert!(action.get(field).is_none());
+    }
+    let receipt = l
+        .frames
+        .iter()
+        .find(|frame| {
+            frame["op"] == "settings"
+                && frame["source_op"] == action["op"]
+                && frame["request_id"] == action["request_id"]
+                && frame["ok"] == true
+        })
+        .expect("Missing correlated host trust receipt");
+    assert_eq!(receipt["settings"]["host_hub"]["trust"], "trusted");
     l.control("apply_host_hub_port");
     l.until(|s| s.settings("apply_host_hub_port")["text"] == "✓ Saved");
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1821,6 +2557,10 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.control("settings_tab:hubs");
     let s = l.until(|s| s.settings("host_hub_port")["text"] == busy);
     assert_eq!(s.settings("host_hub_port")["text"], busy);
+    assert_eq!(
+        s.settings("host_hub_trust_track")["selected_id"],
+        "host_hub_trust:trusted"
+    );
     l.control("dismiss_settings_error");
     l.until(|s| s.settings("settings_error_banner").is_null());
     l.control("paste_hub_invite");
@@ -1930,7 +2670,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
             "Missing real daemon frame: {op}"
         );
     }
-    // Both Apply submissions and the sharing toggle own correlated receipts.
+    // Both Apply submissions, the sharing toggle and inbound trust own correlated receipts.
     assert_eq!(
         l.results
             .iter()
@@ -1938,7 +2678,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
                 |(action, _, _)| action["op"] == "set_host_hub" && action["request_id"].is_string()
             )
             .count(),
-        3
+        4
     );
     // Composer failures settle on their result frame; host errors retain the action tag.
     for (action, status, _) in &l.results {
@@ -2464,6 +3204,13 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         }
     }
     let host = s.settings("host_hub_card");
+    let trust = s.settings("host_hub_trust_track");
+    assert_eq!(
+        (trust["y"].as_f64(), trust["height"].as_f64()),
+        (Some(78.0), Some(26.0))
+    );
+    assert_eq!(trust["selected_id"], "host_hub_trust:untrusted");
+    assert_eq!(s.settings("host_hub_addr_track")["y"], 114);
     let toggle = s.settings("toggle_host_hub");
     assert_eq!(
         host["height"].as_f64().unwrap()
@@ -2518,6 +3265,14 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         toggled["host_hub"]["auth_mode"] = json!(if enabled { "token" } else { "none" });
         f.send(p, json!({"op":"settings","settings":toggled}));
         let snapshot = inspect(&f, p);
+        assert_eq!(
+            snapshot.settings("toggle_host_hub_auth")["text"],
+            if enabled {
+                "Access: Token"
+            } else {
+                "Access: No Auth"
+            }
+        );
         let frames: Vec<_> = [
             "toggle_host_hub",
             "toggle_host_hub_auth",
@@ -2539,7 +3294,11 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     }
     f.send(p, json!({"op":"settings","settings":cfg}));
     let snapshot = inspect(&f, p);
-    for id in ["settings_tab_track", "host_hub_addr_track"] {
+    for id in [
+        "settings_tab_track",
+        "host_hub_addr_track",
+        "host_hub_trust_track",
+    ] {
         assert!((snapshot.settings(id)["background"][3].as_f64().unwrap() - 0.06).abs() < 0.001);
     }
     for invalid in ["0", "65536", "word", ""] {
@@ -2746,15 +3505,26 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     control(&f, p, "cancel_add_hub");
     control(&f, p, "open_add_hub");
     render_png(&f, p, "settings", "settings_hubs_add_remote.png");
-    for mode in ["none", "token", "oidc"] {
+    assert_eq!(
+        inspect(&f, p).settings("settings_hub_auth_track")["selected_id"],
+        "settings_hub_auth:auto"
+    );
+    for mode in ["none", "token", "oidc", "auto"] {
         control(&f, p, &format!("settings_hub_auth:{mode}"));
         let s = inspect(&f, p);
         let track = s.settings("settings_hub_auth_track");
+        assert_eq!(track["selected_id"], format!("settings_hub_auth:{mode}"));
         // Selection styling is checked by the contrast oracle. This assertion
         // owns packing geometry rather than implementation-specific RGBA values.
         let mut right = 0.0;
-        for candidate in ["none", "token", "oidc"] {
+        for (candidate, label) in [
+            ("auto", "Auto"),
+            ("none", "No Auth"),
+            ("token", "Token"),
+            ("oidc", "Team Sign-In"),
+        ] {
             let pill = s.settings(&format!("settings_hub_auth:{candidate}"));
+            assert_eq!(pill["text"], label);
             let x = pill["x"].as_f64().unwrap();
             assert!(x >= right);
             right = x + pill["width"].as_f64().unwrap();
@@ -3653,7 +4423,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         } else {
             assert_eq!(s.settings("copy_hub_invite")["text"], "Copy Invite Code");
             assert!(s.settings("host_hub_guidance").is_null());
-            assert_eq!(s.settings("host_hub_card")["height"], 160);
+            assert_eq!(s.settings("host_hub_card")["height"], 192);
             assert_eq!(
                 s.settings("paste_hub_invite")["text"],
                 "Join from Clipboard"
@@ -3668,9 +4438,9 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     );
     f.send(p, json!({"op":"test_settings_input","id":"settings_hub_url","value":"https://hub.example.com"}));
     let s = inspect(&f, p);
-    assert_eq!(s.settings("host_hub_card")["height"], 160);
+    assert_eq!(s.settings("host_hub_card")["height"], 192);
     assert_eq!(s.settings("add_hub_form")["y"], 8);
-    assert_eq!(s.settings("add_hub_form")["height"], 252);
+    assert_eq!(s.settings("add_hub_form")["height"], 284);
     assert_eq!(
         s.settings("hub_visibility_caption")["text"],
         "Personal Hubs connect your Macs automatically; Team Sign-In (OIDC) Hubs start private to your account (@user) until shared with Everyone."
@@ -3690,7 +4460,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     scroll_to_top();
     control(&f, p, "settings_hub_auth:oidc");
     let collapsed = inspect(&f, p);
-    assert_action_bar_visible(&collapsed, 252.0);
+    assert_action_bar_visible(&collapsed, 284.0);
     assert_eq!(
         collapsed.settings("manual_hub_oidc")["text"],
         "▸ Configure OIDC settings manually…"
@@ -3703,7 +4473,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     scroll_to_top();
     control(&f, p, "manual_hub_oidc");
     let expanded = inspect(&f, p);
-    assert_action_bar_visible(&expanded, 298.0);
+    assert_action_bar_visible(&expanded, 330.0);
     assert!(expanded.settings("hub_oidc_discovery_summary").is_null());
     let caption = expanded.settings("hub_visibility_caption");
     assert_eq!(caption["y"], 40);
@@ -3714,7 +4484,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         let (x, y) = (coord(child, "x"), coord(child, "y"));
         let (right, top) = (x + coord(child, "width"), y + coord(child, "height"));
         assert!(
-            x >= 6.0 && y >= 6.0 && right <= 474.0 && top <= 292.0,
+            x >= 6.0 && y >= 6.0 && right <= 474.0 && top <= 324.0,
             "{child}"
         );
         for other in &children[i + 1..] {
@@ -3759,7 +4529,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     control(&f, p, "cancel_add_hub");
     control(&f, p, "edit_hub:work");
     let remote = inspect(&f, p);
-    assert_action_bar_visible(&remote, 252.0);
+    assert_action_bar_visible(&remote, 284.0);
     assert_eq!(
         remote.settings("hub_oidc_discovery_summary")["text"],
         "OIDC: id.example.com · Auto-discovered"

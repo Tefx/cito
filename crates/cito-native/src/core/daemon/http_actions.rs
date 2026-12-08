@@ -10,13 +10,16 @@ use super::{
 use crate::core::{
     config::{
         apply_host_hub_patch, available_hub_name, configured_hub_url, hub_enabled,
-        ordered_hub_names, repair_default_hub, valid_advertised_name,
+        ordered_hub_names, repair_default_hub, resolve_hub_trust, same_effective_hub_config,
+        same_effective_hub_config_ignoring_trust, valid_advertised_name,
     },
     database::Connection,
     http_boundary::{coded_error, ErrorCode},
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
-use crate::plugins::{apply_hub_url_override, now_ms, validate_nats_url};
+use crate::plugins::{
+    apply_hub_url_override, canonical_hub_endpoint, now_ms, same_canonical_hub_endpoint,
+};
 use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged, set_launch_at_login};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -590,7 +593,10 @@ fn run_login(
                 same_profile_authority(&config, &slot.config) && slot.rejection().is_some()
             });
         s.mutate_config(|v| {
-            if config != login_profile(&config_path, &hub)? {
+            if !same_effective_hub_config_ignoring_trust(
+                &config,
+                &login_profile(&config_path, &hub)?,
+            ) {
                 return Err("STALE_GENERATION: Hub changed during login".into());
             }
             if !v["hubs"].is_object() || !v["hubs"][&hub].is_object() {
@@ -729,27 +735,86 @@ fn run_login(
     )
 }
 
+// A structured invite can carry whitespace inside the URL field. Admit the
+// submitted spelling before the invite parser checks its destination.
+fn parse_submitted_invite(raw: &str) -> Result<Value, String> {
+    if raw.trim_start().starts_with('{') {
+        let mut invite: Value =
+            serde_json::from_str(raw).map_err(|_| "INVALID_INPUT: Invalid hub invite")?;
+        if let Some(url) = invite["url"].as_str() {
+            invite["url"] = json!(crate::plugins::validate_nats_url(url)?);
+        }
+        parse_hub_invite(&invite.to_string())
+    } else {
+        parse_hub_invite(raw)
+    }
+}
+
 fn prepare_save_hub(
     service: &DaemonService,
     before: &Value,
     action: &Value,
     replay: &mut Option<String>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<Value>), String> {
     use crate::core::config::merge_hub_config;
 
     let patch = action
         .get("config")
         .filter(|v| v.is_object())
         .unwrap_or(action);
+    let check_endpoint = |profile: &Value| -> Result<(), String> {
+        let current = configured_hub_url(profile);
+        for expected in [&action["expected_url"], &action["config"]["expected_url"]] {
+            if expected.is_null() {
+                continue;
+            }
+            let expected = expected
+                .as_str()
+                .ok_or("INVALID_INPUT: expected_url must be a string")?;
+            if !(expected == current
+                || crate::plugins::same_canonical_hub_endpoint(expected, current))
+            {
+                return Err(
+                    "INVALID_INPUT: Hub URL changed while editing; reopen and confirm".into(),
+                );
+            }
+        }
+        Ok(())
+    };
+    let merge = |base: &Value| {
+        check_endpoint(base)?;
+        let mut patch = patch.clone();
+        let fields = patch
+            .as_object_mut()
+            .ok_or("INVALID_INPUT: Expected Hub patch")?;
+        fields.remove("expected_url");
+        let bound = fields.remove("trust_url");
+        let submitted = fields
+            .remove("trust")
+            .or_else(|| action.get("trust").cloned());
+        let mut merged = merge_hub_config(base, &patch)?;
+        let choice = submitted.filter(|_| {
+            action["trust_url"]
+                .as_str()
+                .or_else(|| bound.as_ref().and_then(Value::as_str))
+                .is_none_or(|url| {
+                    crate::plugins::same_canonical_hub_endpoint(url, configured_hub_url(&merged))
+                })
+        });
+        if let Some(trust) = &choice {
+            merged["trust"] = trust.clone();
+        }
+        Ok((merged, choice))
+    };
     let hubs = &before["hubs"];
     let Some(original) = edited_hub(action) else {
-        return Ok(merge_hub_config(&Value::Null, patch));
+        return merge(&Value::Null);
     };
     if let Some(source) = hubs.get(&original) {
-        return Ok(merge_hub_config(source, patch));
+        return merge(source);
     }
     if original == "local" {
-        return Ok(merge_hub_config(&Value::Null, patch));
+        return merge(&json!({"url":"local://"}));
     }
 
     // The rename pre-image, not a profile guessed from its endpoint, supplies
@@ -760,7 +825,7 @@ fn prepare_save_hub(
         .db
         .query(
             "SELECT target_hub, source_config FROM local_hub_aliases
-         WHERE alias=? AND target_hub IS NOT NULL AND source_config IS NOT NULL LIMIT 1",
+         WHERE alias=? AND target_hub IS NOT NULL AND source_config <> 'null' LIMIT 1",
             &[json!(original)],
         )?
         .pop()
@@ -773,36 +838,131 @@ fn prepare_save_hub(
     {
         return Err(unknown.into());
     }
+    check_endpoint(&hubs[target])?;
     *replay = Some(target.to_owned());
-    Ok(merge_hub_config(&saved["profile"], patch))
+    merge(&saved["profile"])
 }
 
-fn prune_hub_aliases(
+pub(super) fn prune_hub_aliases(
     db: &Connection,
     remaining: &Map<String, Value>,
     default_hub: &str,
 ) -> Result<(), String> {
-    let mut urls = remaining
-        .values()
-        .map(|profile| validate_nats_url(configured_hub_url(profile)))
-        .collect::<Result<HashSet<_>, _>>()?;
-    if let Some(profile) = remaining.get(default_hub) {
-        let mut effective = profile.clone();
-        apply_hub_url_override(default_hub, default_hub, &mut effective)?;
-        urls.insert(validate_nats_url(configured_hub_url(&effective))?);
+    let mut effective = remaining.get(default_hub).cloned();
+    if let Some(profile) = &mut effective {
+        apply_hub_url_override(default_hub, default_hub, profile)?;
     }
+    let raw_urls: HashSet<_> = remaining
+        .values()
+        .chain(&effective)
+        .map(configured_hub_url)
+        .collect();
+    let endpoints: HashSet<_> = raw_urls
+        .iter()
+        .filter_map(|url| canonical_hub_endpoint(url).ok())
+        .collect();
     for row in db.query(
-        "SELECT hub_url, alias, route_url FROM local_hub_aliases",
+        "SELECT hub_url, alias, route_url, target_hub FROM local_hub_aliases",
         &[],
     )? {
-        let retained = ["hub_url", "route_url"]
-            .into_iter()
-            .any(|key| validate_nats_url(string(&row, key)).is_ok_and(|url| urls.contains(&url)));
+        let retained = row["target_hub"]
+            .as_str()
+            .is_some_and(|target| remaining.contains_key(target))
+            || ["hub_url", "route_url"].into_iter().any(|key| {
+                let raw = string(&row, key);
+                row["route_url"] != ""
+                    && (raw_urls.contains(raw)
+                        || canonical_hub_endpoint(raw)
+                            .is_ok_and(|endpoint| endpoints.contains(&endpoint)))
+            });
         if !retained {
             db.execute(
                 "DELETE FROM local_hub_aliases WHERE hub_url=? AND alias=?",
                 &[row["hub_url"].clone(), row["alias"].clone()],
             )?;
+        }
+    }
+    Ok(())
+}
+
+// A configured spelling takes precedence without removing another profile's history.
+pub(super) fn retire_reused_aliases(
+    db: &Connection,
+    original: &str,
+    name: &str,
+) -> Result<(), String> {
+    let args = [json!(original), json!(name)];
+    db.execute("DELETE FROM local_hub_aliases WHERE target_hub=?1 AND alias=?2 AND route_url IN ('','repointed')", &args)?;
+    db.execute("UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE target_hub=?1 AND alias=?2", &args)?;
+    db.execute("UPDATE local_hub_aliases SET route_url='', source_config='null'
+        WHERE alias IN (?1,?2) AND target_hub<>?1 AND (route_url<>'' OR source_config IS NOT 'null')", &args)?;
+    Ok(())
+}
+
+pub(super) fn remove_hub_alias_owner(db: &Connection, hub: &str) -> Result<(), String> {
+    db.execute("DELETE FROM local_hub_aliases WHERE (target_hub=?1 OR (alias=?1 AND target_hub IS NULL)) AND route_url IN ('','repointed')", &[json!(hub)])?;
+    db.execute("UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE target_hub=?1 OR (alias=?1 AND target_hub IS NULL)", &[json!(hub)])?;
+    Ok(())
+}
+
+fn aliases_at_endpoint(db: &Connection, alias: &str, url: &str) -> Result<Vec<Value>, String> {
+    let mut rows = db.query(
+        "SELECT hub_url,target_hub FROM local_hub_aliases WHERE alias=? ORDER BY hub_url",
+        &[json!(alias)],
+    )?;
+    rows.retain(|row| same_canonical_hub_endpoint(string(row, "hub_url"), url));
+    Ok(rows)
+}
+
+// Keep legacy route bytes in their own rows, without qualifier ownership.
+// JSON null marks tombstones without a rename receipt; SQL NULL with an empty
+// route would make the released schema backfill an endpoint into route_url.
+pub(super) fn repoint_hub_aliases(
+    db: &Connection,
+    original: &str,
+    name: &str,
+    url: &str,
+) -> Result<(), String> {
+    for row in db.query(
+        "SELECT hub_url,alias,route_url FROM local_hub_aliases WHERE target_hub=? AND alias<>?",
+        &[json!(original), json!(name)],
+    )? {
+        let raw = string(&row, "hub_url");
+        let alias = string(&row, "alias");
+        let key = [json!(raw), json!(alias)];
+        if same_canonical_hub_endpoint(raw, url) {
+            if original != name {
+                db.execute(
+                    "UPDATE local_hub_aliases SET target_hub=?3 WHERE hub_url=?1 AND alias=?2",
+                    &[json!(raw), json!(alias), json!(name)],
+                )?;
+            }
+            continue;
+        }
+        let destination = aliases_at_endpoint(db, alias, url)?;
+        if destination
+            .iter()
+            .filter_map(|row| row["target_hub"].as_str())
+            .any(|owner| owner != original && owner != name)
+        {
+            // A third owner blocks the move across every spelling of this endpoint.
+            db.execute("UPDATE local_hub_aliases SET route_url='',target_hub=?3,source_config='null' WHERE hub_url=?1 AND alias=?2", &[json!(raw), json!(alias), json!(name)])?;
+            continue;
+        }
+        if !destination.iter().any(|row| row["target_hub"].is_string()) {
+            let key_url = destination
+                .first()
+                .map_or(url, |row| string(row, "hub_url"));
+            db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub,source_config) VALUES(?,?,'',?,'null')
+                ON CONFLICT(hub_url,alias) DO UPDATE SET route_url='',target_hub=excluded.target_hub,source_config='null'", &[json!(key_url), json!(alias), json!(name)])?;
+        }
+        if matches!(string(&row, "route_url"), "" | "repointed") {
+            db.execute(
+                "DELETE FROM local_hub_aliases WHERE hub_url=? AND alias=?",
+                &key,
+            )?;
+        } else {
+            db.execute("UPDATE local_hub_aliases SET target_hub=NULL,source_config=NULL WHERE hub_url=? AND alias=?", &key)?;
         }
     }
     Ok(())
@@ -848,7 +1008,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let mut resolved = None;
         let mut replay = None;
         let (mut submitted, merged) = if op == "paste_hub_invite" {
-            let invite = parse_hub_invite(string(action, "invite"))?;
+            let invite = parse_submitted_invite(string(action, "invite"))?;
             // An invite supplies a profile, never an edit of an existing one.
             let submitted = json!({
                 "op":"setup_save_hub",
@@ -858,7 +1018,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             });
             (
                 submitted,
-                Ok(crate::core::config::merge_hub_config(&Value::Null, &invite)),
+                crate::core::config::merge_hub_config(&Value::Null, &invite).map(|cfg| (cfg, None)),
             )
         } else {
             (
@@ -870,13 +1030,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         // locked save rechecks the entire profile with the then-current port.
         let address = s.host_server.as_ref().map(|server| server.address);
         drop(guard);
-        let discovered = merged.and_then(|merged| {
+        let discovered = merged.and_then(|(merged, trust_choice)| {
             if hub_enabled(&merged)
                 && super::host_hub::is_own_host_hub_url(string(&merged, "url"), address)
             {
                 Err(super::host_hub::OWN_HUB_ERROR.into())
             } else {
                 crate::core::config::discover_hub_config(merged)
+                    .map(|config| (config, trust_choice))
             }
         });
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
@@ -887,14 +1048,20 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             // config snapshot that the save will check under its publication lock.
             resolved = Some(invite_hub_name(
                 &submitted,
-                discovered.as_ref().ok(),
+                discovered.as_ref().ok().map(|(config, _)| config),
                 &before,
             ));
         }
-        let result = discovered.and_then(|config| {
+        let result = discovered.and_then(|(config, trust_choice)| {
             submitted["config"] = config;
             s.reload_slots()?;
-            let maintenance = s.save_hub(&submitted, &mut resolved, replay.as_deref(), &before)?;
+            let maintenance = s.save_hub(
+                &submitted,
+                &mut resolved,
+                replay.as_deref(),
+                &before,
+                trust_choice.as_ref(),
+            )?;
             Ok(committed_projection(
                 json!({"ok":true}),
                 maintenance.and(s.reload_slots()),
@@ -1214,10 +1381,7 @@ impl DaemonService {
             for table in HUB_TABLES {
                 db.execute(&format!("DELETE FROM {table} WHERE hub=?"), &[json!(hub)])?;
             }
-            db.execute(
-                "UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE target_hub=?1 OR alias=?1",
-                &[json!(hub)],
-            )?;
+            remove_hub_alias_owner(db, hub)?;
             prune_hub_aliases(db, remaining, default_hub)
         })?;
         let token = self.config.state_dir.join(format!("oidc-token-{hub}.json"));
@@ -1240,6 +1404,7 @@ impl DaemonService {
         resolved_hub: &mut Option<String>,
         replay_destination: Option<&str>,
         before: &Value,
+        trust_choice: Option<&Value>,
     ) -> Result<Result<(), String>, String> {
         let editing = action["edit"] == true;
         let original = edited_hub(action).unwrap_or_default();
@@ -1265,11 +1430,13 @@ impl DaemonService {
             return Err("INVALID_INPUT: Unknown hub to edit".into());
         }
         let source_profile = before["hubs"][&original].clone();
-        let before_effective = self
-            .normalized_hub_profile(before, &original)?
+        let before_profile = self.normalized_hub_profile(before, &original)?;
+        let before_effective = before_profile
+            .as_ref()
             .and_then(|profile| profile["url"].as_str().map(str::to_owned));
-        let canonical_endpoint =
-            |url: Option<&str>| url.and_then(|url| validate_nats_url(url).ok());
+        let canonical_endpoint = |url: Option<&str>| {
+            url.and_then(|url| crate::plugins::canonical_hub_endpoint(url).ok())
+        };
         let before_endpoint = canonical_endpoint(before_effective.as_deref());
         let mut renamed_order = None;
         let mut saved_config = Value::Null;
@@ -1280,8 +1447,10 @@ impl DaemonService {
             }
             // Materialize the implicit local Hub before saving/editing a
             // first explicit Hub, so first-run edits cannot discard it.
-            if v["hubs"].is_null() {
-                v["hubs"] = json!({"local":{"url":"local://"}});
+            if v["hubs"].is_null()
+                || (original == "local" && before_profile.is_some() && source_profile.is_null())
+            {
+                v["hubs"]["local"] = json!({"url":"local://"});
             }
             let hubs = v["hubs"]
                 .as_object()
@@ -1344,15 +1513,26 @@ impl DaemonService {
                     "name_explicit",
                     "discovered_name",
                     "request_id",
+                    "expected_url",
+                    "trust_url",
                 ] {
                     m.remove(k);
                 }
             }
+            let destination = string(&cfg, "url").to_owned();
+            let saved = if editing && source_exists {
+                hubs.get(&original)
+            } else {
+                hubs.get(&name)
+            };
+            cfg["trust"] = json!(resolve_hub_trust(saved, &destination, trust_choice)?.as_str());
             if editing && !source_exists {
                 let default_matches = !set_default || v["default_hub"] == name;
                 if replay_destination == Some(name.as_str())
                     && original != name
-                    && hubs.get(&name) == Some(&cfg)
+                    && hubs
+                        .get(&name)
+                        .is_some_and(|saved| same_effective_hub_config(saved, &cfg))
                     && default_matches
                 {
                     // Reject a replay if retained source rows indicate an unresolved move.
@@ -1379,7 +1559,11 @@ impl DaemonService {
                         && if editing {
                             other != &original
                         } else {
-                            other != &name || existing["url"] != cfg["url"]
+                            other != &name
+                                || !crate::plugins::same_canonical_hub_endpoint(
+                                    configured_hub_url(existing),
+                                    &destination,
+                                )
                         }
                 })
             {
@@ -1388,10 +1572,20 @@ impl DaemonService {
             // An unnamed re-import of the identical saved remote profile is a
             // rejoin, even if the server now advertises a different name.
             if replayable_invite && cfg["url"] != "local://" && v["hubs"][&name].is_null() {
-                if let Some((alias, _)) = v["hubs"]
-                    .as_object()
-                    .and_then(|hubs| hubs.iter().find(|(_, saved)| **saved == cfg))
-                {
+                if let Some((alias, saved)) = hubs.iter().find(|(_, saved)| {
+                    if !crate::plugins::same_canonical_hub_endpoint(
+                        configured_hub_url(saved),
+                        &destination,
+                    ) {
+                        return false;
+                    }
+                    let mut comparable = (*saved).clone();
+                    comparable["url"] = cfg["url"].clone();
+                    comparable["trust"] = cfg["trust"].clone();
+                    comparable == cfg
+                }) {
+                    cfg["trust"] =
+                        json!(resolve_hub_trust(Some(saved), &destination, trust_choice)?.as_str());
                     name = alias.clone();
                     *resolved_hub = Some(name.clone());
                 }
@@ -1482,7 +1676,7 @@ impl DaemonService {
                     .map(|profile| {
                         let mut after_profile = profile.clone();
                         apply_hub_url_override(&name, &after_default_hub, &mut after_profile)?;
-                        Ok::<_, String>(configured_hub_url(&after_profile).to_owned())
+                        Ok::<_, String>(after_profile)
                     })
                     .transpose()?;
                 after = Some((after_default_hub, hubs, after_effective));
@@ -1493,27 +1687,40 @@ impl DaemonService {
             return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
         }
         if let Some(name) = resolved_hub.as_ref() {
-            self.cancel_hub_interaction(name);
-            let after_effective = after.as_ref().and_then(|(_, _, url)| url.as_deref());
+            let after_profile = after.as_ref().and_then(|(_, _, profile)| profile.as_ref());
+            let policy_only = name == &original
+                && before_profile
+                    .as_ref()
+                    .zip(after_profile)
+                    .is_some_and(|(old, new)| same_effective_hub_config_ignoring_trust(old, new));
+            if !policy_only {
+                self.cancel_hub_interaction(name);
+            }
+            let after_effective = after_profile.map(configured_hub_url);
             let after_endpoint = canonical_endpoint(after_effective);
             let same_effective_endpoint = before_endpoint
                 .as_deref()
-                .is_some_and(|url| url != "local://" && Some(url) == after_endpoint.as_deref());
+                .is_some_and(|url| Some(url) == after_endpoint.as_deref());
             if !editing || *name == original {
                 let after_url = configured_hub_url(&saved_config);
                 return Ok(self.state.db.transaction(|db| {
-                    db.execute(
-                        "UPDATE local_hub_aliases SET source_config=NULL WHERE target_hub=?1 OR alias=?1",
-                        &[json!(name)],
-                    )?;
+                    // A spelling-only edit leaves the renamed profile and its replay receipt valid.
+                    if configured_hub_url(&source_profile) == after_url || !same_effective_hub_config(&source_profile, &saved_config) {
+                        db.execute(
+                            "UPDATE local_hub_aliases SET source_config=CASE WHEN route_url='' THEN 'null' END WHERE target_hub=?1",
+                            &[json!(name)],
+                        )?;
+                    }
+                    retire_reused_aliases(db, name, name)?;
                     if let Some((default, remaining, _)) = &after {
                         if before_endpoint != after_endpoint {
-                            db.execute("UPDATE local_hub_aliases SET target_hub=NULL WHERE target_hub=?1", &[json!(name)])?;
+                            repoint_hub_aliases(db, name, name, after_url)?;
                             prune_hub_aliases(db, remaining, default)?;
                         } else if same_effective_endpoint && before_effective.as_deref() != after_effective {
                             db.execute(
                                 "INSERT INTO local_hub_aliases(hub_url,alias,route_url) VALUES(?,?,?)
-                                 ON CONFLICT(hub_url,alias) DO UPDATE SET route_url=excluded.route_url",
+                                 ON CONFLICT(hub_url,alias) DO UPDATE SET route_url=excluded.route_url
+                                 WHERE local_hub_aliases.target_hub IS NULL",
                                 &[json!(after_url), json!(name), json!(before_effective)],
                             )?;
                         }
@@ -1524,8 +1731,7 @@ impl DaemonService {
             let route_url = if same_effective_endpoint {
                 before_effective.as_deref().unwrap_or_default()
             } else {
-                // Distinguish a repoint from an empty legacy route eligible for backfill.
-                "repointed"
+                ""
             };
             self.teardown_hub_runtime(&original)?;
             let old_token = self
@@ -1545,29 +1751,27 @@ impl DaemonService {
                         &[json!(name), json!(original)],
                     )?;
                 }
-                db.execute(
-                    "UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE alias IN (?1, ?2)",
-                    &[json!(original), json!(name)],
-                )?;
+                retire_reused_aliases(db, &original, name)?;
                 if same_effective_endpoint {
                     db.execute(
-                        "UPDATE local_hub_aliases SET target_hub=?1, source_config=NULL WHERE target_hub=?2",
+                        "UPDATE local_hub_aliases SET target_hub=?1, source_config=CASE WHEN route_url='' THEN 'null' END WHERE target_hub=?2",
                         &[json!(name), json!(original)],
                     )?;
                 } else {
-                    db.execute(
-                        "UPDATE local_hub_aliases SET target_hub=NULL WHERE target_hub=?1",
-                        &[json!(original)],
-                    )?;
+                    repoint_hub_aliases(db, &original, name, configured_hub_url(&saved_config))?;
                 }
                 // A repoint still has an HTTP replay receipt, but no fallback route lineage.
+                let url = configured_hub_url(&saved_config);
+                if aliases_at_endpoint(db, &original, url)?.iter().any(|row| row["target_hub"].as_str().is_some_and(|owner| owner != name)) {
+                    return Err("INVALID_INPUT: Another Hub owns this historical name at the destination".into());
+                }
                 db.execute(
                     "INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub,source_config) VALUES(?,?,?,?,?)
                      ON CONFLICT(hub_url,alias) DO UPDATE SET route_url=excluded.route_url,target_hub=excluded.target_hub,source_config=excluded.source_config",
-                    &[json!(configured_hub_url(&saved_config)), json!(original), json!(route_url),
+                    &[json!(url), json!(original), json!(route_url),
                         json!(name), json!(json!({"profile": source_profile, "reset_name": reset_name}).to_string())],
                 )?;
-                crate::core::state::LocalState::refresh_renamed_batch_cards(db, name)?;
+                crate::core::state::LocalState::release_renamed_batches(db, name)?;
                 match old_token.symlink_metadata() {
                     Ok(_) => {
                         rename_hub_token(&old_token, &new_token, case_only)?;
@@ -2403,7 +2607,20 @@ impl DaemonService {
                 })?;
             }
             "paste_hub_invite" => {
-                let mut invite = parse_hub_invite(string(action, "invite"))?;
+                let trimmed = string(action, "invite").trim();
+                let parse_only = action["parse_only"] == true;
+                let structured = trimmed.starts_with('{') || trimmed.starts_with("cito ");
+                let mut invite = if !parse_only || structured {
+                    parse_submitted_invite(trimmed)?
+                } else {
+                    match canonical_hub_endpoint(trimmed) {
+                        Ok(endpoint) if endpoint == "local://" => {
+                            json!({"url":endpoint,"endpoint":endpoint})
+                        }
+                        Ok(endpoint) => json!({"url":trimmed,"endpoint":endpoint}),
+                        Err(_) => json!({"url":trimmed,"endpoint":""}),
+                    }
+                };
                 if let Some(port) = invite
                     .get("redirectPort")
                     .or_else(|| invite.get("oidcRedirectPort"))
@@ -2411,16 +2628,16 @@ impl DaemonService {
                 {
                     invite["redirect_port"] = port;
                 }
-                if action["parse_only"] == true {
+                if parse_only && structured {
+                    invite["endpoint"] = json!(canonical_hub_endpoint(string(&invite, "url")).ok());
+                }
+                if parse_only && !matches!(string(&invite, "endpoint"), "" | "local://") {
                     let raw_config = self.raw_config().ok();
                     let editing = action["original_name"].as_str().filter(|s| !s.is_empty());
-                    let preview_url = crate::plugins::validate_nats_url(string(&invite, "url"))
-                        .map(Value::String)
-                        .unwrap_or_else(|_| invite["url"].clone());
                     let resolved = available_hub_name(
                         None,
                         raw_config.as_ref().and_then(|raw| raw["hubs"].as_object()),
-                        &preview_url,
+                        &invite["url"],
                         editing,
                     );
                     invite["resolved_name"] = json!(resolved);
@@ -2523,8 +2740,24 @@ impl DaemonService {
                 let result = self.mutate_config(|v| {
                     let (_, _, rest) =
                         crate::plugins::try_normalize_existing_config(Some(&v.to_string()))?;
-                    v["host_hub"] =
-                        apply_host_hub_patch(rest.get("host_hub").unwrap_or(&Value::Null), action)?;
+                    let base = &rest["host_hub"];
+                    v["host_hub"] = if action.get("trust").is_some()
+                        && ["enabled", "port", "bind", "auth_mode", "token"]
+                            .iter()
+                            .all(|key| action.get(*key).is_none())
+                    {
+                        // No socket provisioning on a policy edit (including older,
+                        // tokenless profiles that intentionally use anonymous access).
+                        let mut host = base.clone();
+                        host["trust"] = json!(crate::plugins::HubTrust::from_config(
+                            action.get("trust"),
+                            false
+                        )?
+                        .as_str());
+                        host
+                    } else {
+                        apply_host_hub_patch(base, action)?
+                    };
                     let settings = host_hub_server_config(&v["host_hub"])?;
                     let ephemeral = settings.as_ref().is_some_and(|(_, port, _)| *port == 0);
                     if !ephemeral {
@@ -2536,7 +2769,7 @@ impl DaemonService {
                             None,
                         )?;
                     }
-                    if !self.closing {
+                    if !self.closing && !self.host_socket_unchanged(&v["host_hub"]) {
                         prepared = prepare_host_hub_server(self.host_server.as_ref(), settings)?;
                         applied = Some(v["host_hub"].clone());
                     }
@@ -2544,7 +2777,14 @@ impl DaemonService {
                         m.remove("hostHub");
                     }
                     if ephemeral {
-                        validate_hub_endpoints(v, prepared.as_ref().map(|s| s.address), None)?;
+                        validate_hub_endpoints(
+                            v,
+                            prepared
+                                .as_ref()
+                                .map(|s| s.address)
+                                .or_else(|| self.host_server.as_ref().map(|s| s.address)),
+                            None,
+                        )?;
                     }
                     Ok(())
                 });
@@ -2554,8 +2794,8 @@ impl DaemonService {
                 }
                 if applied.is_some() {
                     self.install_host_server(prepared);
+                    self.applied_host_config = applied;
                 }
-                self.applied_host_config = applied;
                 self.host_hub_error = None;
             }
             "set_launch_at_login" => {

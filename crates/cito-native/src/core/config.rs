@@ -45,6 +45,75 @@ pub(super) fn configured_hub_url(cfg: &Value) -> &str {
         .unwrap_or("local://")
 }
 
+pub fn hub_authority_url(config: &Value) -> String {
+    let url = configured_hub_url(config);
+    crate::plugins::canonical_hub_endpoint(url).unwrap_or_else(|_| url.to_owned())
+}
+
+pub fn same_effective_hub_config(a: &Value, b: &Value) -> bool {
+    a.get("trust") == b.get("trust") && same_effective_hub_config_ignoring_trust(a, b)
+}
+
+pub fn same_effective_hub_config_ignoring_trust(a: &Value, b: &Value) -> bool {
+    let (Some(a_fields), Some(b_fields)) = (a.as_object(), b.as_object()) else {
+        return false;
+    };
+    let other_fields = |key: &str| !matches!(key, "url" | "natsUrl" | "trust");
+    crate::plugins::same_canonical_hub_endpoint(configured_hub_url(a), configured_hub_url(b))
+        && a_fields
+            .iter()
+            .all(|(key, value)| !other_fields(key) || b_fields.get(key) == Some(value))
+        && b_fields
+            .keys()
+            .all(|key| !other_fields(key) || a_fields.contains_key(key))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubTrust {
+    Trusted,
+    Untrusted,
+}
+
+impl HubTrust {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Trusted => "trusted",
+            Self::Untrusted => "untrusted",
+        }
+    }
+
+    pub fn from_config(choice: Option<&Value>, embedded: bool) -> Result<Self, String> {
+        match choice {
+            Some(v) if v == "trusted" => Ok(Self::Trusted),
+            Some(v) if v == "untrusted" && embedded => {
+                Err("INVALID_INPUT: local:// must be trusted".into())
+            }
+            Some(v) if v == "untrusted" => Ok(Self::Untrusted),
+            Some(_) => Err("INVALID_INPUT: trust must be trusted or untrusted".into()),
+            None if embedded => Ok(Self::Trusted),
+            None => Ok(Self::Untrusted),
+        }
+    }
+}
+
+/// Only a local choice or the same saved destination can grant remote trust.
+pub fn resolve_hub_trust(
+    saved: Option<&Value>,
+    destination: &str,
+    choice: Option<&Value>,
+) -> Result<HubTrust, String> {
+    let endpoint = crate::plugins::canonical_hub_endpoint(destination)?;
+    let choice = choice.or_else(|| {
+        saved
+            .filter(|profile| {
+                crate::plugins::canonical_hub_endpoint(configured_hub_url(profile)).as_ref()
+                    == Ok(&endpoint)
+            })
+            .and_then(|profile| profile.get("trust"))
+    });
+    HubTrust::from_config(choice, endpoint == "local://")
+}
+
 fn is_embedded_url(profile: &Value) -> bool {
     matches!(configured_hub_url(profile).trim(), "local" | "local://")
 }
@@ -88,7 +157,7 @@ fn complete_hub_profiles(hubs: &mut Map<String, Value>, requested: Option<&str>)
     if embedded.is_none() && !hubs.contains_key("local") {
         hubs.insert(
             "local".into(),
-            json!({"url":"local://", "authMode":"none", "enabled":true}),
+            json!({"url":"local://", "authMode":"none", "trust":"trusted", "enabled":true}),
         );
         if requested == Some("local") || !hub_enabled(&hubs[&default]) {
             return "local".into();
@@ -408,12 +477,7 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
                 .ok_or("INVALID_INPUT: Hub URL must be a string")?,
             None => "local://",
         };
-        let canonical = crate::plugins::validate_nats_url(url)?;
-        let url = if canonical == "local://" {
-            canonical
-        } else {
-            url.to_owned()
-        };
+        let url = crate::plugins::saved_hub_url(url)?.to_owned();
         if hm.get("user").is_some_and(|user| !valid_profile_user(user)) {
             return Err(format!("Invalid user for hub {name}"));
         }
@@ -426,6 +490,8 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
         // Older profiles may contain an empty placeholder. Keep them loadable
         // so the daemon can start and the user can repair their credentials.
         validate_hub_token(hm.get("token").filter(|value| value.as_str() != Some("")))?;
+        let trust = HubTrust::from_config(hm.get("trust"), url == "local://")?;
+        hm.insert("trust".into(), json!(trust.as_str()));
         hm.insert("authMode".into(), json!(auth));
         hm.remove("request_id");
         hm.insert("url".to_string(), json!(url));
@@ -435,6 +501,15 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
         redirect_port(value)?;
     }
     fold_retired_root_keys(&mut obj);
+    let host = obj.entry("host_hub").or_insert_with(|| json!({}));
+    if host.is_null() {
+        *host = json!({});
+    }
+    let host = host
+        .as_object_mut()
+        .ok_or("INVALID_INPUT: Host hub must be an object")?;
+    let trust = HubTrust::from_config(host.get("trust"), false)?;
+    host.insert("trust".into(), json!(trust.as_str()));
     let camel = obj.remove("defaultHub");
     let snake = obj.remove("default_hub");
     let requested = snake
@@ -462,11 +537,13 @@ pub(crate) fn apply_host_hub_patch(base: &Value, patch: &Value) -> Result<Value,
         Value::Object(settings) => settings.clone(),
         _ => return Err("INVALID_INPUT: Host hub must be an object".into()),
     };
-    for key in ["enabled", "port", "bind", "auth_mode", "token"] {
+    for key in ["enabled", "port", "bind", "auth_mode", "token", "trust"] {
         if let Some(value) = patch.get(key) {
             host.insert(key.into(), value.clone());
         }
     }
+    let trust = HubTrust::from_config(host.get("trust"), false)?;
+    host.insert("trust".into(), json!(trust.as_str()));
     let enabled = host
         .entry("enabled")
         .or_insert(json!(false))
@@ -514,17 +591,28 @@ pub(crate) fn apply_host_hub_patch(base: &Value, patch: &Value) -> Result<Value,
 }
 
 /// Merge a submitted Hub patch before performing discovery or taking a write lock.
-pub fn merge_hub_config(base: &Value, patch: &Value) -> Value {
+pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
     let mut base = base.clone();
     let mut patch = patch.clone();
     canonicalize_hub_aliases(&mut base);
     canonicalize_hub_aliases(&mut patch);
+    if let Some(url) = patch.get_mut("url") {
+        *url = json!(crate::plugins::validate_nats_url(
+            url.as_str()
+                .ok_or("INVALID_INPUT: Hub URL must be a string")?
+        )?);
+    } else if base.is_object() && is_embedded_url(&base) {
+        base["url"] = json!("local://");
+    }
     let mut merged = base.as_object().cloned().unwrap_or_default();
-    let changed_url = patch
-        .get("url")
-        .is_some_and(|url| url.as_str() != Some(configured_hub_url(&base)));
-    if changed_url {
+    if patch.get("url").is_some()
+        && !crate::plugins::same_canonical_hub_endpoint(
+            configured_hub_url(&base),
+            configured_hub_url(&patch),
+        )
+    {
         for key in [
+            "trust",
             "authMode",
             "issuer",
             "clientId",
@@ -551,14 +639,14 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Value {
                 continue;
             }
             // Keep a submitted invalid token for the validator to reject.
-            if value.is_null() && key != "token" {
+            if value.is_null() && !matches!(key.as_str(), "token" | "trust") {
                 merged.remove(key);
             } else {
                 merged.insert(key.clone(), value.clone());
             }
         }
     }
-    Value::Object(merged)
+    Ok(Value::Object(merged))
 }
 
 pub(super) fn valid_advertised_name(name: &str) -> bool {
@@ -586,7 +674,13 @@ pub(super) fn available_hub_name(
             match other {
                 None => return name,
                 // Reuse the saved spelling when rejoining the same profile.
-                Some((saved, existing)) if editing.is_none() && existing["url"] == *url => {
+                Some((saved, existing))
+                    if editing.is_none()
+                        && crate::plugins::same_canonical_hub_endpoint(
+                            configured_hub_url(existing),
+                            url.as_str().unwrap_or_default(),
+                        ) =>
+                {
                     return saved.clone();
                 }
                 _ => {}
@@ -603,13 +697,13 @@ pub(super) fn available_hub_name(
 }
 
 /// Bounded, credential-free discovery. Call outside configuration and service locks.
-pub fn discover_hub_config(mut config: Value) -> Result<Value, String> {
+pub fn discover_hub_config(config: Value) -> Result<Value, String> {
     if !valid_profile_user(&config["user"]) {
         return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
     }
-    let url = crate::plugins::validate_nats_url(config["url"].as_str().unwrap_or_default())?;
-    let health = probe_hub_health(&url, hub_enabled(&config));
-    config["url"] = json!(url);
+    let url = config["url"].as_str().unwrap_or_default();
+    crate::plugins::validate_nats_url(url)?;
+    let health = probe_hub_health(url, hub_enabled(&config));
     let mut config = apply_hub_auth(config, &health)?;
     if let Some(name) = advertised_name(&health) {
         config["discovered_name"] = json!(name);
@@ -622,13 +716,13 @@ pub(super) fn advertised_name(health: &Value) -> Option<&str> {
 }
 
 pub(super) fn probe_hub_health(url: &str, enabled: bool) -> Value {
-    if !enabled || url == "local://" {
+    if !enabled {
         return Value::Null;
     }
     use super::transport::{http_request, HttpDeadline, HTTP_TLS};
     use std::time::{Duration, Instant};
 
-    let Ok(url) = url::Url::parse(&format!("{url}/health")) else {
+    let Ok(url) = crate::plugins::hub_endpoint_url(url, "/health") else {
         return Value::Null;
     };
     let now = Instant::now();
@@ -640,7 +734,11 @@ pub(super) fn probe_hub_health(url: &str, enabled: bool) -> Value {
         .ok()
         .filter(|response| (200..300).contains(&response.status))
         .and_then(|response| response.read_body(65_536).ok())
-        .and_then(|body| serde_json::from_slice(&body).ok())
+        .and_then(|body| serde_json::from_slice::<Map<String, Value>>(&body).ok())
+        .map(|mut health| {
+            health.retain(|key, _| matches!(key.as_str(), "name" | "auth_mode" | "oidc"));
+            Value::Object(health)
+        })
         .unwrap_or(Value::Null)
 }
 
@@ -648,6 +746,8 @@ pub(super) fn apply_hub_auth(mut config: Value, health: &Value) -> Result<Value,
     if let Some(fields) = config.as_object_mut() {
         fields.remove("discovered_name");
     }
+    let trust = HubTrust::from_config(config.get("trust"), is_embedded_url(&config))?;
+    config["trust"] = json!(trust.as_str());
     let nonempty = |key: &str| config[key].as_str().is_some_and(|s| !s.trim().is_empty());
     validate_hub_token(config.get("token"))?;
     if config["url"] == "local://" {
@@ -704,6 +804,75 @@ pub(super) fn apply_hub_auth(mut config: Value, health: &Value) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trust_defaults_and_explicit_choices_are_endpoint_bound() {
+        let long = "x".repeat(33);
+        let mut raw = json!({"hubs":{"personal":{"url":"local"}, &long:{"url":"https://gw.example.com/team-a"}}});
+        let (_, hubs, rest) = try_normalize_existing_config(Some(&raw.to_string())).unwrap();
+        assert_eq!(hubs["personal"]["trust"], "trusted");
+        assert_eq!(hubs[&long]["trust"], "untrusted");
+        assert_eq!(rest["host_hub"]["trust"], "untrusted");
+        assert!(crate::plugins::validate_hub_name(&long[..32]));
+        assert!(!crate::plugins::validate_hub_name(&long));
+        crate::plugins::validate_saved_profile(&hubs, raw.as_object().unwrap()).unwrap();
+        raw["hubs"]["personal"]["trust"] = json!("untrusted");
+        assert!(try_normalize_existing_config(Some(&raw.to_string()))
+            .unwrap_err()
+            .starts_with("INVALID_INPUT:"));
+        for invalid in [
+            Value::Null,
+            json!(false),
+            json!(""),
+            json!(" trusted"),
+            json!("TRUSTED"),
+            json!("other"),
+        ] {
+            for raw in [
+                json!({"hubs":{"work":{"url":"https://gw.example.com","trust":invalid}}}),
+                json!({"host_hub":{"trust":invalid}}),
+            ] {
+                assert!(try_normalize_existing_config(Some(&raw.to_string()))
+                    .unwrap_err()
+                    .starts_with("INVALID_INPUT:"));
+            }
+            assert!(apply_host_hub_patch(&Value::Null, &json!({"trust":invalid})).is_err());
+            let merged = merge_hub_config(&hubs[&long], &json!({"trust":invalid})).unwrap();
+            assert!(apply_hub_auth(merged, &Value::Null).is_err());
+        }
+        let base = json!({"url":"https://GW.example.com:443/team-a/","trust":"trusted"});
+        for (url, expected) in [
+            ("https://gw.example.com/team-a", HubTrust::Trusted),
+            ("https://gw.example.com/team-a//", HubTrust::Trusted),
+            ("https://gw.example.com/team-a//.", HubTrust::Untrusted),
+            ("https://gw.example.com/team-a///", HubTrust::Trusted),
+            (
+                "https://gw.example.com/team-a//archive",
+                HubTrust::Untrusted,
+            ),
+            ("https://gw.example.com/team-b", HubTrust::Untrusted),
+            ("http://gw.example.com/team-a", HubTrust::Untrusted),
+            ("https://gw.example.com:8443/team-a", HubTrust::Untrusted),
+            ("local://", HubTrust::Trusted),
+        ] {
+            assert_eq!(resolve_hub_trust(Some(&base), url, None), Ok(expected));
+            let merged = merge_hub_config(&base, &json!({"url":url})).unwrap();
+            assert_eq!(
+                apply_hub_auth(merged, &Value::Null).unwrap()["trust"],
+                expected.as_str()
+            );
+        }
+        let dest = "http://gw.example.com/team-a";
+        assert_eq!(resolve_hub_trust(None, dest, None), Ok(HubTrust::Untrusted));
+        assert_eq!(
+            resolve_hub_trust(Some(&base), dest, Some(&json!("trusted"))),
+            Ok(HubTrust::Trusted)
+        );
+        assert_eq!(
+            apply_host_hub_patch(&Value::Null, &json!({"trust":"trusted"})).unwrap()["trust"],
+            "trusted"
+        );
+    }
 
     #[test]
     fn host_name_validation_is_symmetric_for_load_and_write() {
@@ -772,20 +941,28 @@ mod tests {
             json!({"auth_mode":"oidc","oidc":{"issuer":"https://id.example.com","client_id":"discovered","redirect_port":4280}}),
             json!({"auth_mode":"oidc","oidc":{"issuer":"https://id.example.com","client_id":"discovered","redirect_port":4280}}),
             json!({"auth_mode":"token"}),
-            json!({"auth_mode":"token"}),
+            json!({"auth_mode":"token", "trust":"trusted"}),
             json!({"auth_mode":"none", "name":"local"}),
             json!({"auth_mode":"none", "name":"Bad Name"}),
         ];
         let server = std::thread::spawn(move || {
-            for value in responses {
-                let (mut stream, _) = listener.accept().unwrap();
+            for (value, path) in responses.into_iter().zip([
+                "/team/health",
+                "/team/health",
+                "/team/health",
+                "/team-other//health",
+                "/health",
+                "/health",
+            ]) {
+                let mut stream =
+                    super::super::http_boundary::accept_test_client(&listener).unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                     .unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
                 assert!(reader.read_line(&mut line).unwrap() > 0);
-                assert_eq!(line, "GET /health HTTP/1.1\r\n");
+                assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
                 loop {
                     line.clear();
                     assert!(reader.read_line(&mut line).unwrap() > 0);
@@ -804,19 +981,24 @@ mod tests {
                 .unwrap();
             }
         });
-        let found = discover_hub_config(json!({"url":url})).unwrap();
+        let found = discover_hub_config(json!({"url":format!("{url}/team")})).unwrap();
         assert_eq!(found["authMode"], "oidc");
         assert_eq!(found["clientId"], "discovered");
         assert_eq!(found["redirectPort"], 4280);
-        let override_config = discover_hub_config(json!({"url":url,"authMode":"oidc","issuer":"https://override.example.com","clientId":"explicit","redirectPort":0})).unwrap();
+        let override_config = discover_hub_config(json!({"url":format!("{url}/team/"),"authMode":"oidc","issuer":"https://override.example.com","clientId":"explicit","redirectPort":0})).unwrap();
+        assert_eq!(override_config["url"], format!("{url}/team/"));
         assert_eq!(override_config["issuer"], "https://override.example.com");
         assert_eq!(override_config["clientId"], "explicit");
         assert_eq!(override_config["redirectPort"], 0);
-        assert!(discover_hub_config(json!({"url":url}))
+        assert!(discover_hub_config(json!({"url":format!("{url}/team//")}))
             .unwrap_err()
             .starts_with("INVALID_INPUT:"));
-        let authenticated = discover_hub_config(json!({"url":url,"token":"configured"})).unwrap();
+        let authenticated =
+            discover_hub_config(json!({"url":format!("{url}/team-other//."),"token":"configured"}))
+                .unwrap();
+        assert_eq!(authenticated["url"], format!("{url}/team-other//."));
         assert_eq!(authenticated["token"], "configured");
+        assert_eq!(authenticated["trust"], "untrusted");
         for _ in 0..2 {
             let found = discover_hub_config(json!({"url":url})).unwrap();
             assert_eq!(found["authMode"], "none");
@@ -909,9 +1091,10 @@ mod tests {
             assert!(base.get(alias).is_none());
         }
         let base = json!({"url":"https://old.example.com","authMode":"oidc","issuer":"https://id.example.com","clientId":"old","redirectPort":4280,"scopes":["openid"],"autoListen":true,"defaultScope":"workspace"});
-        let same = merge_hub_config(&base, &json!({"url":base["url"],"enabled":false}));
+        let same = merge_hub_config(&base, &json!({"url":base["url"],"enabled":false})).unwrap();
         assert!(same.get("defaultScope").is_none());
         assert!(merge_hub_config(&same, &json!({"defaultScope":"self"}))
+            .unwrap()
             .get("defaultScope")
             .is_none());
         assert_eq!(same["redirectPort"], 4280);
@@ -922,7 +1105,8 @@ mod tests {
         let changed = merge_hub_config(
             &with_legacy,
             &json!({"url":"https://new.example.com","natsUrl":base["url"]}),
-        );
+        )
+        .unwrap();
         for key in ["issuer", "clientId", "redirectPort", "scopes", "natsUrl"] {
             assert!(changed.get(key).is_none());
         }
@@ -930,11 +1114,12 @@ mod tests {
             let changed = merge_hub_config(
                 &base,
                 &json!({"url":"https://new.example.com", key:["openid", "email"]}),
-            );
+            )
+            .unwrap();
             assert_eq!(changed["scopes"], json!(["openid", "email"]));
         }
         for key in ["issuer", "clientId", "redirectPort", "scopes"] {
-            let cleared = merge_hub_config(&base, &json!({key:null}));
+            let cleared = merge_hub_config(&base, &json!({key:null})).unwrap();
             assert!(cleared.get(key).is_none());
             for preserved in ["issuer", "clientId", "redirectPort", "scopes"]
                 .into_iter()
@@ -948,23 +1133,23 @@ mod tests {
     #[test]
     fn token_is_bound_to_the_configured_endpoint() {
         let base = json!({"natsUrl":"https://old.example.com","authMode":"token","token":"old-token","autoListen":true});
-        let rejoin = merge_hub_config(&base, &json!({"url":"https://old.example.com"}));
+        let rejoin = merge_hub_config(&base, &json!({"url":"https://old.example.com"})).unwrap();
         assert_eq!(rejoin["token"], "old-token");
         assert_eq!(rejoin["autoListen"], true);
         assert!(rejoin.get("natsUrl").is_none());
         for url_key in ["url", "natsUrl"] {
             let patch = json!({url_key:"https://new.example.com"});
-            let changed = merge_hub_config(&base, &patch);
+            let changed = merge_hub_config(&base, &patch).unwrap();
             assert_eq!(changed["url"], "https://new.example.com");
             assert!(changed.get("token").is_none());
             let mut patch = patch;
             patch["token"] = json!("new-token");
-            let changed = merge_hub_config(&base, &patch);
+            let changed = merge_hub_config(&base, &patch).unwrap();
             assert_eq!(changed["token"], "new-token");
         }
         for invalid in [Value::Null, json!(true), json!(42)] {
             let patch = json!({"url":"local://","token":invalid});
-            let merged = merge_hub_config(&base, &patch);
+            let merged = merge_hub_config(&base, &patch).unwrap();
             assert!(discover_hub_config(merged)
                 .unwrap_err()
                 .contains("must be a string"));
@@ -987,14 +1172,19 @@ mod tests {
             (legacy, json!({"user":"alice"})),
             (&Value::Null, json!({"url":legacy["url"],"token":""})),
         ] {
-            assert!(apply_hub_auth(merge_hub_config(base, &patch), &Value::Null)
-                .unwrap_err()
-                .contains("token is required"));
+            assert!(
+                apply_hub_auth(merge_hub_config(base, &patch).unwrap(), &Value::Null)
+                    .unwrap_err()
+                    .contains("token is required")
+            );
         }
-        let repaired = merge_hub_config(legacy, &json!({"token":"replacement"}));
+        let repaired = merge_hub_config(legacy, &json!({"token":"replacement"})).unwrap();
         let repaired = apply_hub_auth(repaired, &Value::Null).unwrap();
         assert_eq!(repaired["token"], "replacement");
-        assert_eq!(merge_hub_config(&repaired, &json!({"token":""})), repaired);
+        assert_eq!(
+            merge_hub_config(&repaired, &json!({"token":""})).unwrap(),
+            repaired
+        );
     }
 
     #[test]
@@ -1029,7 +1219,7 @@ mod tests {
         assert_eq!(default, "work");
         assert_eq!(
             hubs["work"],
-            json!({"url":"https://work.example.com","authMode":"token","user":"bob","enabled":true})
+            json!({"url":"https://work.example.com","authMode":"token","user":"bob","enabled":true,"trust":"untrusted"})
         );
         assert_eq!(hubs["personal"]["url"], "https://personal.example.com");
         assert_eq!(hubs["local"]["url"], "local://");
@@ -1040,7 +1230,7 @@ mod tests {
         }
         assert_eq!(
             Value::Object(rest),
-            json!({"host_hub":{"enabled":false},"other":7})
+            json!({"host_hub":{"enabled":false,"trust":"untrusted"},"other":7})
         );
     }
     #[test]
@@ -1130,7 +1320,10 @@ mod tests {
             assert_eq!(default, snake, "{raw}");
             assert_eq!(hubs.len(), 1);
             assert_eq!(hubs[snake]["authMode"], "none");
-            assert_eq!(Value::Object(rest), json!({"other":7}));
+            assert_eq!(
+                Value::Object(rest),
+                json!({"other":7,"host_hub":{"trust":"untrusted"}})
+            );
         }
     }
     #[test]

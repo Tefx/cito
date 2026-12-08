@@ -286,11 +286,10 @@ pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) ->
         .is_ok_and(|mut addrs| addrs.any(|a| reaches(a.ip())))
 }
 
-pub(super) fn remote_endpoint(hub: &Value) -> Option<url::Url> {
-    let url = string(hub, "url").trim().trim_end_matches('/');
-    url::Url::parse(url)
+pub(super) fn remote_endpoint(hub: &Value) -> Option<String> {
+    crate::plugins::canonical_hub_endpoint(string(hub, "url"))
         .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .filter(|endpoint| endpoint != "local://")
 }
 
 pub(super) const DUPLICATE_HUB_ERROR: &str = "INVALID_INPUT: Hub URL is already configured under";
@@ -434,6 +433,12 @@ pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
             return Err(invalid());
         }
         let fields = value.as_object_mut().ok_or_else(invalid)?;
+        if ["trust", "--trust", "config"]
+            .iter()
+            .any(|key| fields.contains_key(*key))
+        {
+            return Err(invalid());
+        }
         for key in ["edit", "original_name", "reset_name"] {
             fields.remove(key);
         }
@@ -492,11 +497,8 @@ pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
     {
         return Err(invalid());
     }
-    if string(&value, "url") != "local://" {
-        let url = url::Url::parse(string(&value, "url")).map_err(|_| invalid())?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err(invalid());
-        }
+    if crate::plugins::canonical_hub_endpoint(string(&value, "url"))? == "local://" {
+        return Err(invalid());
     }
     value["op"] = json!("setup_save_hub");
     if value["set_default"].is_null() {
@@ -513,9 +515,23 @@ impl DaemonService {
         self.reconcile_local_channels_active();
     }
 
+    pub(super) fn host_socket_unchanged(&self, host: &Value) -> bool {
+        self.applied_host_config.as_ref().is_some_and(|applied| {
+            ["enabled", "bind", "port", "auth_mode", "token"]
+                .iter()
+                .all(|key| applied[*key] == host[*key])
+                && (host["enabled"] != true
+                    || self.host_server.as_ref().is_some_and(HubServer::is_running))
+        })
+    }
+
     pub(super) fn sync_host_hub(&mut self, host: &Value) -> Result<(), String> {
         if self.closing {
             return Ok(());
+        }
+        let trust = crate::plugins::HubTrust::from_config(host.get("trust"), false)?;
+        for slot in self.slots.values().filter(|slot| slot.local.is_some()) {
+            slot.set_route_trust(trust);
         }
         let running = self.host_server.as_ref().is_some_and(HubServer::is_running);
         if !running && self.host_server.is_some() {
@@ -552,7 +568,8 @@ impl DaemonService {
                 }
             }
         }
-        if self.applied_host_config.as_ref() == Some(host) && (host["enabled"] != true || running) {
+        if self.host_socket_unchanged(host) {
+            self.applied_host_config = Some(host.clone());
             // Restoring the applied config resolves reload errors, not rejected UI actions.
             if matches!(self.host_hub_error, Some(super::HostHubError::Reload(_))) {
                 self.host_hub_error = None;

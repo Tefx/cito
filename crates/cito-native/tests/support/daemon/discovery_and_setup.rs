@@ -98,14 +98,25 @@ fn cli_status_uses_daemon_auth_mode_and_lists_disabled_profiles() {
     f.daemon(&[]);
     let (ok, out, err) = f.command(NATIVE, &["status"], "");
     assert!(ok, "{err}");
-    let (inboxes, hubs) = out.split_once("HUBS\n").unwrap();
-    for section in [inboxes, hubs] {
-        assert!(
-            section.contains("work · Access token required"),
-            "{section}"
-        );
-        assert!(section.contains("personal · Sign-in required"), "{section}");
-        assert!(section.contains("local · Disabled\n"), "{section}");
+    let (_, sections) = out.split_once("HUMAN INBOXES\n").unwrap();
+    let (inboxes, hubs) = sections.split_once("HUBS\n").unwrap();
+    assert!(
+        inboxes.contains("  work · Access token required"),
+        "{inboxes}"
+    );
+    assert!(
+        inboxes.contains("  personal · Sign-in required"),
+        "{inboxes}"
+    );
+    assert!(inboxes.contains("  local · Disabled\n"), "{inboxes}");
+    assert!(!inboxes.contains("[trust:"), "{inboxes}");
+    for row in [
+        "  local · Disabled [trust: trusted]\n",
+        "  work · Access token required [trust: untrusted]",
+        "  personal · Sign-in required [trust: untrusted]",
+        "  Share This Mac HTTP ingress [trust: untrusted]\n",
+    ] {
+        assert!(hubs.contains(row), "Missing {row:?} in {hubs}");
     }
     let (ok, out, err) = f.command(NATIVE, &["status", "--json"], "");
     assert!(ok, "{err}");
@@ -2358,7 +2369,10 @@ fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
     let f = Fixture::new(legacy.clone());
     let assert_canonical = |value: &Value| {
         assert_eq!(value["default_hub"], "work");
-        assert_eq!(value["host_hub"], legacy["hostHub"]);
+        assert_eq!(
+            value["host_hub"],
+            json!({"enabled":false,"port":4291,"trust":"untrusted"})
+        );
         assert_eq!(
             value["hubs"]["work"]["url"],
             legacy["hubs"]["work"]["natsUrl"]
@@ -2397,21 +2411,22 @@ fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
     fs::write(f.state.join("plugins/fixture/options.json"), "{").unwrap();
     f.recording_daemon();
     f.action(json!({"op":"open_settings"}));
-    let mut settings = Value::Null;
+    let mut app = None;
     wait(|| {
-        settings = ui_frames(&f)
+        app = ui_frames(&f)
             .into_iter()
             .rfind(|v| v["op"] == "settings")
-            .unwrap_or(Value::Null);
-        settings.is_object()
+            .and_then(|settings| {
+                settings["settings"]["apps"]
+                    .as_array()?
+                    .iter()
+                    .find(|a| a["id"] == "fixture")
+                    .cloned()
+            });
+        app.as_ref().is_some_and(|app| app["status"] != "checking")
     });
-    let app = settings["settings"]["apps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["id"] == "fixture")
-        .unwrap();
-    assert_eq!(app["status"], "error", "{settings}");
+    let app = app.unwrap();
+    assert_eq!(app["status"], "error", "{app}");
     assert!(app["configured"].is_null());
     assert!(!app["detail"].as_str().unwrap().is_empty());
 }

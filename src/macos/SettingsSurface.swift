@@ -370,7 +370,8 @@ extension Companion {
         settingsDirty = false
         settingsDeferredTabs.subtract(targets)
         let replaceChrome = full && targets == allTabs
-        let stripIDs = ["settings_tab_track", "channel_hub_strip", "host_hub_addr_track", "settings_hub_auth_track"]
+        let stripIDs = ["settings_tab_track", "channel_hub_strip", "host_hub_addr_track", "settings_hub_auth_track",
+                        "host_hub_trust_track", "settings_hub_trust_track"]
         let focusedSegment = window.firstResponder as? MenuControl
         let handoffs = Dictionary(uniqueKeysWithValues: stripIDs.compactMap { id -> (String, SegmentedPillStrip.Handoff)? in
             let strip: SegmentedPillStrip? = findView(in: root, id: id)

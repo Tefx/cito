@@ -162,7 +162,7 @@
         <li><strong>SSE invalidation</strong>: <code>/v1/events</code> wakes client reconciliation; it is not the durable signal queue. The embedded Hub uses in-process notifications for the same purpose.</li>
         <li><strong>Durable read and transport ACK</strong>: <code>consumer_next</code> returns the next eligible stored signal and advances the durable cursor to its sequence plus one. After local admission, <code>consumer_ack</code> independently records a per-consumer transport receipt for that sequence, excluding it from backlog without marking the message read on other devices.</li>
         <li><strong>Business Read Acknowledgment</strong>: Acknowledging messages through <code>cito_inbox</code>, confirmed agent wake delivery, and marking Human Activity read or replying to it use business <code>signal_ack</code> semantics. By default, the Hub also marks a Human signal read after all eligible external channels settle and at least one delivers successfully. The Hub broadcasts <code>node_ack</code> to synchronize read state on Macs and sends <code>on_acked</code> to channel plugins; this does not guarantee that an external app clears its own unread badges.</li>
-        <li><strong>Exclusive Single-Execution Wake</strong>: For wake-capable agent channels, the Hub atomically claims each batch with a 30-second lease to deduplicate concurrent wakes. A 30.5-second fallback retries after a crash or unacknowledged loss; this does not guarantee at-most-once delivery across crashes.</li>
+        <li><strong>Exclusive Single-Execution Wake &amp; Two-Tier Hub Trust</strong>: For wake-capable agent channels, the Hub atomically claims each batch with a 30-second lease to deduplicate concurrent wakes. A 30.5-second fallback retries after a crash or unacknowledged loss; this does not guarantee at-most-once delivery across crashes. Receiver-local <code>HubTrust</code> (<code>trusted</code> vs <code>untrusted</code>) is orthogonal to Hub authentication (<code>No Auth</code> / <code>Token</code> / <code>Team Sign-In</code>): remote Hubs and <code>Share This Mac</code> HTTP ingress default to <code>untrusted</code>, <code>local://</code> is intrinsically <code>trusted</code> only for verified in-process <code>remote_ingress=false</code> signals, and invites never carry trust. Signals, channel bindings, and pairing codes track <code>remote_ingress</code> (<code>0|1|NULL</code>); wake cards display <code>[trust: trusted|untrusted]</code> and append a Line-2 safety caution when <code>untrusted</code>.</li>
       </ul>
 
       <p>In <strong>Activity</strong>, only unacknowledged messages to your Human Node count as unread; <strong>All Activity</strong> can show agent messages without adding them to the unread count. <strong>Clear…</strong> hides the confirmed set of messages in local Activity history, respecting the selected Hub, activity filter, and search. It acknowledges unread Human messages in that set; it does not acknowledge agent messages or delete Hub history.</p>
@@ -266,20 +266,26 @@
       </article>
       <article class="reference-card">
         <h4 id="cmd-send"><code>cito send</code><a class="heading-anchor" href="#cmd-send" aria-label="Link to cito send">#</a></h4>
-        <p>Send a signal to a session or a Human inbox. Use a Hub-qualified address to preserve the intended route.</p>
+        <p>Send a signal to a session or a Human inbox. Use a Hub-qualified address to preserve the intended route. Pass an ID from JSON unchanged to either raw reply flag, or copy <code>--reply-to-encoded</code> from inbox text. Use only one form.</p>
         <div class="code-block">
         <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
-        <pre tabindex="0"><code>cito send --to &lt;target&gt; (--message|-m &lt;text&gt;) [--hub &lt;hub&gt;] [--reply-to|--in-reply-to &lt;signal_id&gt;] [--idempotency-key &lt;key&gt;] [--harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]</code></pre>
+        <pre tabindex="0"><code>cito send --to &lt;address&gt; (--message &lt;text&gt; | -m &lt;text&gt;) [--hub &lt;hub&gt;]
+          [--harness &lt;id&gt; [--session &lt;id&gt;]] [--json]
+          [--reply-to &lt;signal-id&gt; | --in-reply-to &lt;signal-id&gt; | --reply-to-encoded &lt;b64&gt;]
+          [--idempotency-key &lt;key&gt;]</code></pre>
         </div>
       </article>
       <article class="reference-card">
         <h4 id="cmd-inbox"><code>cito inbox</code><a class="heading-anchor" href="#cmd-inbox" aria-label="Link to cito inbox">#</a></h4>
-        <p>Administer shared Human inbox policy, or read and acknowledge messages as the calling agent. Policy flags and agent-read flags cannot be mixed.</p>
+        <p>Administer shared Human inbox policy, or read and acknowledge messages as the calling agent. Policy flags and agent-read flags cannot be mixed. Pass raw IDs from <code>--json --peek</code> unchanged to <code>--ack</code>, or copy <code>--ack-encoded</code> from text output. Only the encoded flags decode unpadded Base64url UTF-8.</p>
         <div class="code-block">
         <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
-        <pre tabindex="0"><code>cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;text&gt;] [--ack-on-delivery | --keep-unread] [--json]
-           [--scope &lt;self|workspace&gt; | --only-me | --self | --everyone | --workspace | --team]
-cito inbox [--hub &lt;hub&gt;] [--unread|--peek|--no-ack|--ack-all] [--ack &lt;id&gt;]... [--limit &lt;1..1000&gt;] [--harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]</code></pre>
+        <pre tabindex="0"><code>cito inbox [--hub &lt;hub&gt;] [--harness &lt;id&gt; [--session &lt;id&gt;]] [--json]
+           [--unread | --peek | --no-ack | --ack-all]
+           [--ack &lt;signal-id&gt; | --ack-encoded &lt;b64&gt;]... [--limit &lt;1-1000&gt;]
+cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;description&gt;] [--json]
+           [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
+           [--ack-on-delivery | --keep-unread]</code></pre>
         </div>
       </article>
       <article class="reference-card">
@@ -308,7 +314,7 @@ cito inbox [--hub &lt;hub&gt;] [--unread|--peek|--no-ack|--ack-all] [--ack &lt;i
       </article>
       <article class="reference-card">
         <h4 id="cmd-setup"><code>cito setup</code><a class="heading-anchor" href="#cmd-setup" aria-label="Link to cito setup">#</a></h4>
-        <p>Use primary operations separately; <code>--open-app</code> takes no other flags. <code>--status --build-app</code> is a read-only inspection, not a build. Configuration edits can be grouped when they do not conflict.</p>
+        <p>Use primary operations separately; <code>--open-app</code> takes no other flags. <code>--status --build-app</code> is a read-only inspection, not a build. Configuration edits can be grouped when they do not conflict. Auth mode <code>none</code> means <strong>No Auth</strong>; use <code>--trust trusted|untrusted</code> with <code>--url</code> or <code>--hub</code> to set remote trust, and <code>--share-trust trusted|untrusted</code> for <code>Share This Mac</code> HTTP ingress.</p>
         <div class="code-block">
         <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito setup --open-app
@@ -319,8 +325,8 @@ cito setup --print-invite
 cito setup --disconnect-all [--purge-data] [--dry-run] [--json]
 cito setup --uninstall [--purge-data] [--dry-run] [--json]
 cito setup [--url &lt;url&gt; [--hub &lt;name&gt;] [--user &lt;user&gt;] [--auth &lt;none|token|oidc&gt;] [--token &lt;t&gt;] [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;0..65535&gt;] [--default]]
-           [--enable-hub &lt;name&gt; | --disable-hub &lt;name&gt; | --remove-hub &lt;name&gt;] [--host-name &lt;name&gt;] [--enable &lt;harness&gt; | --disable &lt;harness&gt;]
-           [--share-hub | --no-share-hub] [--share-port &lt;port&gt;] [--login-item | --no-login-item] [--dry-run] [--force] [--json]</code></pre>
+           [--trust &lt;trusted|untrusted&gt;] [--enable-hub &lt;name&gt; | --disable-hub &lt;name&gt; | --remove-hub &lt;name&gt;] [--host-name &lt;name&gt;] [--enable &lt;harness&gt; | --disable &lt;harness&gt;]
+           [--share-hub | --no-share-hub] [--share-port &lt;port&gt;] [--share-trust &lt;trusted|untrusted&gt;] [--login-item | --no-login-item] [--dry-run] [--force] [--json]</code></pre>
         </div>
       </article>
       <article class="reference-card">

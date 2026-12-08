@@ -683,6 +683,7 @@ fn rpc_error_fails_closed_even_with_one_channel_and_preserves_frozen_retry() -> 
     let failed = f.rows()?;
     assert_eq!(failed[0]["state"], "RECEIVED");
     assert!(!failed[0]["batch_card"].is_null());
+    assert_eq!(failed[0]["batch_submitted"], 0);
     assert!(f.listener()?["dispatcher_token"].is_null());
     assert_eq!(f.retries()?.len(), 1);
     f.dispatch(&f.plugin(DELIVER))?;
@@ -690,10 +691,14 @@ fn rpc_error_fails_closed_even_with_one_channel_and_preserves_frozen_retry() -> 
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["batch_id"], failed[0]["batch_id"]);
     assert_eq!(requests[0]["text"], failed[0]["batch_card"]);
+    let text = string(&requests[0], "text");
     assert_eq!(
-        requests[0]["text"],
-        "Cito · bob@other · Sender [signal_id: s]\n\nmessage <s>"
+        text.lines().next(),
+        Some("Cito · bob@other · Sender [signal_id: s] [trust: untrusted]")
     );
+    assert!(text.ends_with("\n\nmessage <s>"));
+    assert_eq!(requests[0]["trust"], "untrusted");
+    assert_eq!(requests[0]["signals"][0]["trust"], "untrusted");
     assert_eq!(f.rows()?[0]["state"], "DISPATCHED");
     assert!(f.rows()?[0]["acknowledged_at_ms"].is_number());
     Ok(())
@@ -925,7 +930,9 @@ fn explicit_non_delivery_retries_even_when_queue_and_open_were_confirmed() -> Re
 fn frozen_restart_preserves_queue_written_and_does_not_ack_unknown_insertion() -> Result<(), String>
 {
     let f = Fixture::seeded(&["s"])?;
-    let batch = f.state.claim_wake_batch_for("local", &f.row, false)?;
+    let batch = f
+        .state
+        .claim_wake_batch_for("local", &f.row, false, f.client.route_trust())?;
     f.state.db.execute(
         "UPDATE local_signals SET queue_written=1,batch_card='exact persisted card'",
         &[],
@@ -1677,6 +1684,53 @@ fn colon_bearing_wake_references_round_trip_without_changing_hub_ack_keys() -> R
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["signal_id"], "local:part:two");
     assert!(pending[0]["acked_at_ms"].is_number());
+    Ok(())
+}
+
+#[test]
+fn poll_preserves_transport_ingress_and_submits_homogeneous_cards_before_plugin_entry(
+) -> Result<(), String> {
+    let f = Fixture::new()?;
+    let server = f.engine.start_server(
+        "127.0.0.1",
+        0,
+        crate::core::auth::HubAuth::new("none", None, None, None)?,
+    )?;
+    let http = HubClient::new(
+        "shared".into(),
+        json!({"url":format!("http://{}",server.address)}),
+        "alice",
+        None,
+    );
+    for (id, client) in [("in-process", &f.client), ("http", &http)] {
+        let signal = json!({"signal_id":id,"to":f.listener_id(),"target_generation":f.row["binding_generation"],"from":{"user":"alice","host_name":"desk"},"message":"hello","remote_ingress":id=="in-process","trust":"trusted"});
+        client.rpc("js_publish", &json!({"subject":format!("cito.signal.{}", f.listener_id()),"data_b64":STANDARD.encode(signal.to_string())}))?;
+    }
+    drop(server);
+    poll_listener(&f.state, &f.client, &f.row, None, &f.dir, |_| {})?;
+    let rows = f.rows()?;
+    assert_eq!(
+        (&rows[0]["remote_ingress"], &rows[1]["remote_ingress"]),
+        (&json!(0), &json!(1))
+    );
+    let plugin = f.plugin("import sqlite3\nwith sqlite3.connect(os.path.join(root,'state.sqlite')) as db:\n assert db.execute('SELECT DISTINCT batch_submitted FROM local_signals WHERE batch_id=?',(r['batch_id'],)).fetchall()==[(1,)]\nprint(json.dumps({'ok':True,'outcome':'delivered'}))");
+    f.dispatch(&plugin)?;
+    f.dispatch(&plugin)?;
+    for (request, (id, trust)) in f
+        .requests()?
+        .iter()
+        .zip([("in-process", "trusted"), ("http", "untrusted")])
+    {
+        assert_eq!(request["signals"].as_array().unwrap().len(), 1);
+        assert_eq!(request["signals"][0]["signal_id"], id);
+        assert_eq!(request["signals"][0]["trust"], trust);
+        assert!(string(request, "text")
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with(&format!(" [trust: {trust}]")));
+    }
+    assert_eq!(f.requests()?.len(), 2);
     Ok(())
 }
 

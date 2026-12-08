@@ -3,6 +3,70 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 
 #[test]
+fn rpc_and_sse_use_canonical_hub_request_paths() {
+    use crate::core::http_boundary::{accept_test_client, read_head};
+
+    for (base, prefix) in [
+        ("/team", "/team"),
+        ("/team/", "/team"),
+        ("/team//", "/team"),
+        ("/team//.", "/team/"),
+        ("/team/ ", "/team/%20"),
+        ("/team///", "/team"),
+        ("/team-other", "/team-other"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}{base}", listener.local_addr().unwrap());
+        let client = HubClient::new("work".into(), json!({"url":url}), "alice", None);
+        let endpoint = client.endpoint();
+        assert_eq!(
+            crate::plugins::canonical_hub_endpoint(endpoint).unwrap(),
+            endpoint
+        );
+        for path in ["/v1/rpc", "/v1/events", "/health", "/.well-known/cito-hub"] {
+            let released =
+                url::Url::parse(&format!("{}{path}", url.trim_end_matches('/'))).unwrap();
+            assert_eq!(
+                crate::plugins::hub_endpoint_url(endpoint, path).unwrap(),
+                released
+            );
+        }
+        let server = thread::spawn(move || {
+            for (method, path, content_type, body) in [
+                (
+                    "POST",
+                    "/v1/rpc",
+                    "application/json",
+                    r#"{"ok":true,"result":{"seen":true}}"#,
+                ),
+                ("GET", "/v1/events", "text/event-stream", "data: ready\n\n"),
+            ] {
+                let mut socket = accept_test_client(&listener).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let head = read_head(&mut reader, 16_384).unwrap();
+                assert_eq!(head.method, method);
+                assert_eq!(head.target, format!("{prefix}{path}"), "{base}");
+                let mut request = vec![0; head.length];
+                reader.read_exact(&mut request).unwrap();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        assert_eq!(
+            client.rpc("fixture", &json!({})).unwrap(),
+            json!({"seen":true})
+        );
+        let worker = client.start_events().unwrap();
+        let result = server.join();
+        client.close();
+        worker.join().unwrap();
+        result.unwrap();
+    }
+}
+
+#[test]
 fn silent_established_sse_reconnects_without_peer_eof() {
     use std::os::fd::AsRawFd;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -266,11 +330,14 @@ fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
         &json!({"server_now_ms":1000,"record":{"listener_id":"human","human_paused":true}}),
     );
     old.stream_live.store(true, Ordering::SeqCst);
-    let mut renewed = HubClient::new("work".into(), config, "alice", None);
+    let mut renewed_profile = config;
+    renewed_profile["trust"] = json!("trusted");
+    let mut renewed = HubClient::new("work".into(), renewed_profile, "alice", None);
     let token = "a".repeat(32 * 1024);
     renewed.set_credentials(Some(token.clone()), old_expires_at + 300);
     renewed.inherit_authority(&old);
     assert!(Arc::ptr_eq(&old.closed, &renewed.closed));
+    assert_eq!(old.route_trust(), crate::plugins::HubTrust::Trusted);
     assert!(Arc::ptr_eq(&old.event_revision, &renewed.event_revision));
     assert!(Arc::ptr_eq(&old.event_wait, &renewed.event_wait));
     assert!(Arc::ptr_eq(&old.directory_cache, &renewed.directory_cache));

@@ -26,9 +26,9 @@ func compactHomePath(_ path: String, home: String = NSHomeDirectory()) -> String
     path == home ? "~" : path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
 }
 
-func normalizedHubURL(_ raw: String) -> String {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.hasSuffix("://") ? trimmed : trimmed.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+func trimmedHubURL(_ raw: String) -> String {
+    raw.replacingOccurrences(of: #"\A\p{White_Space}+|\p{White_Space}+\z"#,
+                             with: "", options: .regularExpression)
 }
 
 extension NSColor {

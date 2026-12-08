@@ -131,7 +131,7 @@ fn bounded_receipts_and_key_pages_handle_legacy_rows_and_escaped_ids() {
     let dir = temp();
     let e = test_engine(&dir);
     e.pause_worker();
-    let id = "\u{0001}".repeat(128);
+    let id = "\"".repeat(128);
     let publish = |subject, id: &str, text| {
         e.rpc(
             "js_publish",
@@ -220,7 +220,19 @@ fn signal_references_share_a_raw_utf8_byte_budget() {
         )
     };
     for field in ["signal_id", "in_reply_to"] {
-        for invalid in [json!(""), json!(format!("{id}x")), json!(42)] {
+        for invalid in [
+            json!(""),
+            json!(format!("{id}x")),
+            json!(42),
+            json!("a\nb"),
+            json!("a\u{85}b"),
+            json!("a\u{2028}b"),
+            json!("a\u{2029}b"),
+            json!("a\u{061c}b"),
+            json!("a\u{200e}b"),
+            json!("a\u{202e}b"),
+            json!("a\u{2066}b"),
+        ] {
             assert!(publish(json!({field:invalid}))
                 .unwrap_err()
                 .starts_with("INVALID_INPUT:"));
@@ -1155,6 +1167,7 @@ fn directory_reads_reconcile_only_active_implicit_non_oidc_agent_scope() {
             if changed {
                 node["scope"] = json!(expected);
             }
+            node["remote_ingress"] = json!(false);
             assert_eq!(record, node, "{mode}/{key}");
             assert_eq!(entry["revision"] != initial, changed, "{mode}/{key}");
             let reread = engine.rpc("kv_get", &json!({"key":key}), None).unwrap();
@@ -1170,17 +1183,20 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
     let root = fixture(&dir);
     let e = Arc::new(test_engine(&dir));
     e.set_plugin_roots(std::slice::from_ref(&root)).unwrap();
-    let server = e
-        .start_server(
-            "127.0.0.1",
-            0,
-            HubAuth::new("token", Some("test-only".into()), None, None).unwrap(),
-        )
-        .unwrap();
-    let client = |user: &str| {
+    let start_server = |engine: &HubEngine| {
+        engine
+            .start_server(
+                "127.0.0.1",
+                0,
+                HubAuth::new("token", Some("test-only".into()), None, None).unwrap(),
+            )
+            .unwrap()
+    };
+    let server = start_server(&e);
+    let client = |port: u16, user: &str| {
         HubClient::new(
             "work".into(),
-            json!({"url":format!("http://127.0.0.1:{}", server.port()),"authMode":"token","token":"test-only"}),
+            json!({"url":format!("http://127.0.0.1:{port}"),"authMode":"token","token":"test-only"}),
             user,
             None,
         )
@@ -1191,14 +1207,14 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
         .rpc("human_device_attach", &device, Some(&trusted))
         .unwrap();
     assert_eq!(local["record"]["scope"], "workspace");
-    let device_first = client("device");
+    let device_first = client(server.port(), "device");
     assert_eq!(
         device_first
             .human_request("human_device_attach", &device)
             .unwrap()["record"]["scope"],
         "workspace"
     );
-    let manual_first = client("manual");
+    let manual_first = client(server.port(), "manual");
     manual_first.rpc("human_channels_configure", &json!({"plugin_id":"fixture","hub_config":{"credential":"test-only"},"user_config":{"address":"room"}})).unwrap();
     assert_eq!(
         manual_first
@@ -1208,7 +1224,7 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
             .0["scope"],
         "workspace"
     );
-    let pairing_first = client("paired");
+    let pairing_first = client(server.port(), "paired");
     let pair = pairing_first
         .rpc("human_channel_pair_start", &json!({"plugin_id":"fixture"}))
         .unwrap();
@@ -1237,6 +1253,49 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
         .transaction(|c| Ok(parse(&kv_row(c, &id)?.unwrap(), "value")))
         .unwrap();
     assert_eq!(record["scope"], "workspace");
+    let check_reply = |e: &HubEngine, signal: &str, provenance: Value| {
+        put(e, "sender", "none#paired", "workspace");
+        send_from(e, &id, signal, "none#paired", "sender");
+        wait_for(|| {
+            !e.inner
+                .db
+                .query(
+                    "SELECT 1 FROM hub_channel_delivery_msgs WHERE signal_id=?",
+                    &[json!(signal)],
+                )
+                .unwrap()
+                .is_empty()
+        });
+        let result = e.inbound_reply("fixture", &json!({"update_id":signal,"external_chat_id":"paired-chat","external_user_id":"paired-user","reply_to_external_msg_id":format!("{signal}-2"),"text":"Approved","remote_ingress":provenance != true})).unwrap();
+        let consumer = e
+            .rpc(
+                "consumer_add",
+                &json!({"config":{"filter_subject":"cito.signal.sender"}}),
+                None,
+            )
+            .unwrap();
+        let reply = consumer["backlog"].as_array().unwrap().last().unwrap();
+        let data: Value =
+            serde_json::from_slice(&B64.decode(s(reply, "data_b64")).unwrap()).unwrap();
+        assert_eq!(data["signal_id"], result["signal_id"]);
+        assert_eq!(reply.get("remote_ingress"), Some(&provenance));
+    };
+    let maintenance = || {
+        [
+            json!({"plugin_id":"fixture","enabled":false}),
+            json!({"plugin_id":"fixture","display_label":"Paired channel"}),
+            json!({"plugin_id":"fixture","enabled":true}),
+        ]
+    };
+    assert_eq!(record["channels"]["hub:fixture"]["remote_ingress"], true);
+    for patch in maintenance() {
+        assert_eq!(
+            e.rpc("human_channels_configure", &patch, Some(&owner))
+                .unwrap()["committed"],
+            true
+        );
+    }
+    check_reply(&e, "network-paired", json!(true));
     e.rpc(
         "human_inbox_update",
         &json!({"node_id":id,"expected_control_revision":1,"scope":"self"}),
@@ -1252,6 +1311,16 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
         )
         .unwrap();
     e.redeem("fixture", &json!({"code":pair["code"],"is_private_chat":true,"external_chat_id":"paired-chat","external_user_id":"paired-user","user_config_patch":{"address":"paired-room"}})).unwrap();
+    let server = start_server(&e);
+    let remote = client(server.port(), "paired");
+    for patch in maintenance() {
+        assert_eq!(
+            remote.rpc("human_channels_configure", &patch).unwrap()["committed"],
+            true
+        );
+    }
+    check_reply(&e, "locally-paired", json!(false));
+    server.shutdown();
     e.shutdown();
     let e = test_engine(&dir);
     e.set_plugin_roots(&[root]).unwrap();
@@ -1273,7 +1342,23 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
             })
             .unwrap();
         assert_eq!(record["scope"], scope, "{user}");
+        if matches!(user, "manual" | "paired") {
+            assert_eq!(
+                record["channels"]["hub:fixture"]["remote_ingress"],
+                user == "manual"
+            );
+        }
     }
+    // A binding from before provenance was recorded must remain unknown.
+    e.inner.db.execute("UPDATE hub_human_channels SET remote_ingress=NULL WHERE principal_id='none#paired' AND plugin_id='fixture'", &[]).unwrap();
+    for patch in maintenance() {
+        assert_eq!(
+            e.rpc("human_channels_configure", &patch, Some(&owner))
+                .unwrap()["committed"],
+            true
+        );
+    }
+    check_reply(&e, "legacy-paired", Value::Null);
 }
 
 #[test]
@@ -2683,7 +2768,7 @@ fn manual_private_identity_and_pair_redemption_share_ownership_policy() {
     e.pause_worker();
     let alice = json!({"principal_id":"oidc:https://id.example.com|alice","owner_user":"alice"});
     let bob = json!({"principal_id":"none#bob","owner_user":"bob"});
-    e.human_rpc(
+    e.rpc(
         "human_channels_configure",
         &json!({"plugin_id":"fixture","user_config":{"destination":" 42 "},"enabled":false}),
         Some(&alice),
@@ -2702,7 +2787,7 @@ fn manual_private_identity_and_pair_redemption_share_ownership_policy() {
     assert_eq!(parse(&binding, "user_config_json")["destination"], "42");
     for destination in ["42", " 42 "] {
         assert!(e
-            .human_rpc(
+            .rpc(
                 "human_channels_configure",
                 &json!({"plugin_id":"fixture","user_config":{"destination":destination}}),
                 Some(&bob)
@@ -2783,10 +2868,10 @@ fn unthreaded_reply_uses_latest_settlement_and_threaded_reply_disambiguates_lega
         ack,
         json!({"op":"reply_ack","update_id":"two-senders","ok":true,"signal_id":ack["signal_id"],"error":null})
     );
-    let routed = e.inner.db.query("SELECT subject, json_extract(CAST(data AS TEXT),'$.in_reply_to') AS source FROM hub_signals WHERE signal_id=?", &[ack["signal_id"].clone()]).unwrap();
+    let routed = e.inner.db.query("SELECT subject, remote_ingress, json_extract(CAST(data AS TEXT),'$.in_reply_to') AS source FROM hub_signals WHERE signal_id=?", &[ack["signal_id"].clone()]).unwrap();
     assert_eq!(
         routed,
-        vec![json!({"subject":"cito.signal.sender-b","source":"b1"})]
+        vec![json!({"subject":"cito.signal.sender-b","source":"b1","remote_ingress":null})]
     );
     for missing in [Value::Null, json!("")] {
         e.inner
@@ -5239,6 +5324,15 @@ fn non_destructive_upgrade_preserves_legacy_payloads() {
         .unwrap();
     assert_eq!(signals[0]["signal_id"], "original");
     assert_eq!(signals[0]["data"], raw);
+    let consumer = e
+        .rpc("consumer_add", &json!({"config":{"name":"legacy"}}), None)
+        .unwrap();
+    let next = e
+        .rpc("consumer_next", &json!({"name":"legacy"}), None)
+        .unwrap();
+    assert_eq!(next, consumer["backlog"][0]);
+    assert!(next["remote_ingress"].is_null());
+    assert_eq!(next["data_b64"], B64.encode(raw));
     let mappings = e
         .inner
         .db
@@ -6059,10 +6153,14 @@ fn rpc_preserves_payload_bytes() {
     let b64 = B64.encode(registration);
     e.rpc("kv_put", &json!({"key":"target","data_b64":b64}), None)
         .unwrap();
+    let wire = e.rpc("kv_get", &json!({"key":"target"}), None).unwrap();
+    let mut stored: Value =
+        serde_json::from_slice(&B64.decode(s(&wire, "value_b64")).unwrap()).unwrap();
     assert_eq!(
-        e.rpc("kv_get", &json!({"key":"target"}), None).unwrap()["value_b64"],
-        b64
+        stored.as_object_mut().unwrap().remove("remote_ingress"),
+        Some(json!(false))
     );
+    assert_eq!(stored, serde_json::from_str::<Value>(registration).unwrap());
     let signal = "{ \"signal_id\": \"s1\", \"message\" : \"hello\" }\n";
     let b64 = B64.encode(signal);
     e.rpc(
@@ -6515,7 +6613,7 @@ fn personal_pause_and_delivery_retry_ledger_are_durable_without_io() {
         .push(json!({"key":"transport","scope":"hub","type":"secret","required":true}));
     send(&e, &node, "after-binding");
     e.inner.plugins.lock().unwrap().push(plugin);
-    e.human_rpc(
+    e.rpc(
         "human_channels_configure",
         &json!({"plugin_id":"fixture","hub_config":{"credential":"new"}}),
         Some(&json!({"principal_id":"none#alice","owner_user":"alice"})),
@@ -6529,7 +6627,7 @@ fn personal_pause_and_delivery_retry_ledger_are_durable_without_io() {
         "effect_unknown"
     );
     e.inner.db.execute("UPDATE hub_channel_deliveries SET status='failed_permanent',attempts=6,next_retry_ms=9000",&[]).unwrap();
-    e.human_rpc(
+    e.rpc(
         "human_channels_configure",
         &json!({"plugin_id":"fixture","user_config":{}}),
         Some(&json!({"principal_id":"none#alice","owner_user":"alice"})),

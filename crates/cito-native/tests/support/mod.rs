@@ -482,10 +482,13 @@ impl Fixture {
         self.db("state.sqlite").query(sql, &[]).unwrap()
     }
     pub fn recording_daemon(&self) -> usize {
-        self.daemon(&[
+        let index = self.daemon(&[
             ("CITO_DISABLE_UI", "0"),
             ("CITO_UI_BINARY", self.recording_ui().to_str().unwrap()),
-        ])
+        ]);
+        // The first recorded frame confirms the daemon attached the UI mailbox.
+        wait(|| self.home.join("ui-pid").exists() && !ui_frames(self).is_empty());
+        index
     }
     pub fn recording_ui(&self) -> PathBuf {
         let path = self.dir.join("ui.py");
