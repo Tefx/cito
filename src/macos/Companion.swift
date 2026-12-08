@@ -1456,6 +1456,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         if frame.op == "reopen_ui" {
             _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            if let id = frame.reopen_id {
+                emit(["op": "reopen_ack", "reopen_id": id], userInitiated: false)
+            }
             return
         }
         if frame.op == "hub_invite" {

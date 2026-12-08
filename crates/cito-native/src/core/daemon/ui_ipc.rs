@@ -9,15 +9,24 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 pub(super) const REQUEST_LIMIT: usize = 1_048_576;
+
+// The daemon loop owns process creation. Reopen workers can expedite an existing
+// retry and sleep on the service's actual mailbox predicate without holding it.
+#[derive(Default)]
+pub(super) struct UiLaunch {
+    pub(super) requested: AtomicBool,
+    pub(super) attached: std::sync::Condvar,
+}
 
 #[derive(Default)]
 pub(super) struct UiMailbox {
     pub(super) pending: Mutex<std::collections::VecDeque<(Option<String>, Vec<u8>)>>,
     ready: std::sync::Condvar,
+    reopens: Mutex<HashMap<String, mpsc::Sender<()>>>,
     pub(super) closed: AtomicBool,
 }
 
@@ -73,10 +82,35 @@ impl UiMailbox {
             pending = self.ready.wait(pending).ok()?;
         }
     }
+    pub(super) fn reopen(&self, request_id: Option<&Value>, deadline: std::time::Instant) -> bool {
+        let Ok(id) = crate::plugins::try_random_hex(16) else {
+            return false;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.reopens.lock().unwrap().insert(id.clone(), tx);
+        let mut frame = json!({"op":"reopen_ui", "reopen_id":id});
+        if let Some(value) = request_id {
+            frame["request_id"] = value.clone();
+        }
+        let handled = self.emit(frame)
+            && rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .is_ok();
+        self.reopens.lock().unwrap().remove(&id);
+        handled
+    }
+
+    pub(super) fn acknowledge_reopen(&self, id: &str) {
+        if let Some(waiter) = self.reopens.lock().unwrap().remove(id) {
+            let _ = waiter.send(());
+        }
+    }
+
     pub(super) fn close(&self) {
         // The predicate and wait share this mutex so shutdown cannot lose its wake.
         let _pending = self.pending.lock();
         self.closed.store(true, Ordering::SeqCst);
+        self.reopens.lock().unwrap().clear();
         self.ready.notify_all();
     }
 }
@@ -147,6 +181,15 @@ pub(super) fn spawn_ui_binary(
     };
     let child_mailbox = mailbox.clone();
     let reader = thread::spawn(move || {
+        // An acknowledgement is a transport receipt, not the next UI action:
+        // keep reading it even while the preceding action waits on a Hub.
+        let (actions, requests) = mpsc::channel();
+        let action_service = Arc::clone(&service);
+        let dispatcher = thread::spawn(move || {
+            for action in requests {
+                let _ = dispatch_action(&action_service, &action, Some(ui_generation));
+            }
+        });
         let mut reader = BufReader::new(output);
         let mut logins: HashMap<String, thread::JoinHandle<()>> = HashMap::new();
         loop {
@@ -166,10 +209,7 @@ pub(super) fn spawn_ui_binary(
             if line.len() > REQUEST_LIMIT {
                 // Discard the rest without allocating or interpreting a partial UTF-8 action.
                 let drained = reader.skip_until(b'\n');
-                if let Ok(s) = service.lock() {
-                    let error = "INVALID_INPUT: Message is too large to send";
-                    s.emit(json!({"op":"error","error":error}));
-                }
+                mailbox.emit(json!({"op":"error","error":"Message is too large to send"}));
                 if drained.is_err() {
                     break;
                 }
@@ -179,6 +219,10 @@ pub(super) fn spawn_ui_binary(
                 break;
             }
             if let Ok(action) = serde_json::from_slice::<Value>(&line) {
+                if action["op"] == "reopen_ack" {
+                    mailbox.acknowledge_reopen(string(&action, "reopen_id"));
+                    continue;
+                }
                 if let (true, Some(hub)) = (
                     interactive_login(&action),
                     action["hub"].as_str().filter(|hub| !hub.trim().is_empty()),
@@ -211,8 +255,8 @@ pub(super) fn spawn_ui_binary(
                             mailbox.emit(receipt);
                         }
                     }
-                } else {
-                    let _ = dispatch_action(&service, &action, Some(ui_generation));
+                } else if actions.send(action).is_err() {
+                    break;
                 }
             }
         }
@@ -226,6 +270,8 @@ pub(super) fn spawn_ui_binary(
             }
         }
         wake_daemon();
+        drop(actions);
+        let _ = dispatcher.join();
         for login in logins.into_values() {
             let _ = login.join();
         }

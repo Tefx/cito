@@ -148,6 +148,88 @@ impl Drop for ServiceCleanup {
 }
 
 #[test]
+fn reopen_ui_waits_for_attachment_and_preserves_the_request() -> Result<(), String> {
+    let (_dir, service) = TestService::local()?;
+    let owner = Mutex::new(service.into_inner());
+    let result = thread::scope(|scope| -> Result<(), String> {
+        let launch = owner.lock().unwrap().ui_launch.clone();
+        let waiter = scope.spawn(|| {
+            http_actions::reopen_ui(&owner, Some(&json!(42)), None, Some(Duration::from_secs(3)))
+        });
+        let limit = Instant::now() + Duration::from_secs(2);
+        while !launch.requested.load(Ordering::Acquire) {
+            assert!(Instant::now() < limit, "reopen did not request a UI launch");
+            thread::yield_now();
+        }
+        let mailbox = Arc::new(UiMailbox::default());
+        owner.lock().unwrap().set_ui(mailbox.clone());
+        let next_reopen = |mailbox: &UiMailbox| loop {
+            let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+            if frame["op"] == "reopen_ui" {
+                break frame;
+            }
+        };
+        let frame = next_reopen(&mailbox);
+        assert_eq!(frame["request_id"], 42);
+        assert!(!waiter.is_finished());
+        mailbox.acknowledge_reopen(frame["reopen_id"].as_str().unwrap());
+        assert_eq!(waiter.join().unwrap()?, json!({"ok":true}));
+
+        let waiter = scope
+            .spawn(|| http_actions::reopen_ui(&owner, None, None, Some(Duration::from_secs(3))));
+        let pending = next_reopen(&mailbox);
+        owner.lock().unwrap().set_ui(Arc::new(UiMailbox::default()));
+        mailbox.acknowledge_reopen(pending["reopen_id"].as_str().unwrap());
+        assert_eq!(
+            waiter.join().unwrap().unwrap_err(),
+            "UNAVAILABLE: UI is not connected"
+        );
+        // Neither disabled UI nor an elapsed deadline may deliver to a late mailbox.
+        for wait in [None, Some(Duration::ZERO)] {
+            assert_eq!(
+                http_actions::reopen_ui(&owner, None, None, wait).unwrap_err(),
+                "UNAVAILABLE: UI is not connected"
+            );
+        }
+        owner.lock().unwrap().disconnect_ui();
+        assert_eq!(
+            http_actions::reopen_ui(&owner, None, None, Some(Duration::from_millis(10)))
+                .unwrap_err(),
+            "UNAVAILABLE: UI is not connected"
+        );
+        Ok(())
+    });
+    owner.lock().unwrap().shutdown();
+    assert_eq!(
+        http_actions::reopen_ui(&owner, None, None, None).unwrap_err(),
+        "Shutting down"
+    );
+    result
+}
+
+#[test]
+fn reopen_fails_when_spawned_companion_never_reads_stdin() -> Result<(), String> {
+    let (dir, service) = TestService::local()?;
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let script = dir.join("stalled-ui");
+    fs::write(&script, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut ui = ui_ipc::spawn_ui_binary(service.clone(), &script).ok_or("Cannot start test UI")?;
+    let result = http_actions::reopen_ui(&service, None, None, Some(Duration::from_millis(50)));
+    let running = ui.child.try_wait().unwrap().is_none();
+    let _ = ui.child.kill();
+    ui.child.wait().unwrap();
+    ui.reader.join().unwrap();
+    ui.writer.join().unwrap();
+    assert!(running);
+    assert_eq!(result.unwrap_err(), "UNAVAILABLE: UI is not connected");
+    Ok(())
+}
+
+#[test]
 fn composer_prearm_failures_settle_once() -> Result<(), String> {
     let dir = TestDirectory(std::env::temp_dir().join(format!("cito-prearm-{}", random_uuid_v4())));
     fs::create_dir_all(dir.join("home")).map_err(|e| e.to_string())?;

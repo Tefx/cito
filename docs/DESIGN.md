@@ -153,6 +153,61 @@ cito inbox [pause|resume] [--hub <hub>] [--about <description>] [--json]
 
 Pass IDs from `cito inbox --json --peek` unchanged to `--ack`, `--reply-to`, or `--in-reply-to`. These flags never decode Base64, even for a literal `cito-b64/` prefix. Use `--flag=value` for a raw ID starting with `-`. Text output shows safe IDs verbatim and prints `--ack-encoded <b64>` or `--reply-to-encoded <b64>` for references unsafe to copy as a single shell argument. The encoded flags always decode unpadded Base64url UTF-8 of the entire reference, including any Hub prefix; `--reply-to-encoded` cannot be combined with either raw reply flag.
 
+#### Desktop Applications relocation guard
+
+The DMG-era desktop launcher enters through the exact `cito setup --open-app`
+form. Check bundle origin before `ensure_daemon`, `DaemonService::open`, or
+CLI shim installation. Other CLI forms and headless or disabled UI launches
+bypass relocation. An installer launch must not start a daemon or install
+shims pointing into a temporary mount.
+
+- **Classify origin:** Use component-aware bundle paths and POSIX `statfs`
+  (`MNT_RDONLY`), not private `SecTranslocate*` APIs. Non-bundle launches and
+  writable installed or development bundles bypass relocation. A read-only
+  mount (including App Translocation) offers Move or Quit. A writable bundle
+  under `~/Downloads` or `~/Desktop` can also open without moving. Only an
+  app directly at `/Volumes/<volume>/Cito.app` on a read-only volume with a
+  root `Applications` symlink whose literal target is `/Applications` is
+  eligible for installer-volume unmount. Unknown and translocated mounts do
+  not authorize deletion or eject.
+- **Choose the destination under lock:** Hold a non-blocking exclusive runtime
+  lock across the prompt and relocation. A repeat launch requests that the
+  profile's open alert come forward; it never starts a second prompt or copy.
+  If `/Applications/Cito.app` exists, target only that copy;
+  permission failure must not fall back to a competing installation. If it is
+  absent, prefer `/Applications` and fall back to `~/Applications` only on a
+  permission denial (`EACCES` or `EPERM`).
+- **Stage, verify, then commit:** Use `ditto` to copy to a private staging
+  directory beside the destination, preserving the bundle root's permissions,
+  symlinks, and signature. Pass `--qtn` so macOS propagates quarantine to the
+  copy. Run `codesign --verify --deep --strict` before touching the destination
+  or stopping the existing profile daemon. If `stop_daemon` cannot confirm
+  shutdown, abort without changing the destination. Use an atomic same-filesystem
+  swap for an existing target or exclusive publication for a new target. Lock
+  the canonical destination parent across staging and handoff so relocations
+  from other profiles cannot interleave. Recheck the selected device and inode
+  before swapping. If the exchanged item is not that generation, retain it in
+  private staging, report its path, and abort handoff and source cleanup.
+- **Hand off and wait for readiness:** Launch the installed `Cito` with
+  `setup --open-app` from `/` with nonstandard file descriptors closed, stripping
+  inherited `CITO_BUILTIN_PLUGINS_DIR` and `CITO_UI_BINARY` so the installed
+  bundle supplies its own resources. On a cold start, `reopen_ui` gives the
+  enabled companion one bounded interval to connect and acknowledge handling
+  this request. Neither wait holds the daemon service mutex. An acknowledgement
+  from another companion or for another request cannot authorize cleanup.
+  A disabled, disconnected, or unresponsive UI returns `UNAVAILABLE`.
+- **Clean up only after successful handoff:** Remove a writable transient
+  source only if its device and inode still match the original. Request a
+  non-forced unmount of an eligible installer DMG after the launcher exits;
+  leave a changed or busy volume mounted. If relaunch fails after publication,
+  preserve the source and direct the user to open the installed app.
+
+The standalone one-shot `cito-ui` relocation and error alert runs before
+creating the `Companion`, menu bar status item, or standard-input EOF monitor.
+It activates its AppKit alert, defaults Return to Move to Applications and
+Escape to Quit, returns a machine-readable choice, and exits without using
+daemon IPC.
+
 ### 3.5 Delivery Guarantees, Activity Scope & Channel Lifecycle
 
 **Discovery trust is not signal provenance.** On the embedded Hub, `cito_find` reports conservative route-level trust in `listeners[*].trust` and `addresses[*].trust`: `"trusted"` when all active or retained attachments are verified local (`remote_ingress = false`), otherwise `host_hub.trust` when any HTTP or unverified attachment exists. Remote Hub routes use that profile's configured trust. `cito_inbox` reports per-signal effective trust in `signals[*].trust` based on `remote_ingress`: verified local signals stay `"trusted"` on `local://` even when the sender has mixed attachments; HTTP or unknown ingress uses `host_hub.trust`, and remote signals use the receiving profile's trust.
@@ -310,11 +365,12 @@ Hub renames record the original alias, pre-rename effective `route_url`, and ren
    - Maintain cobalt squircle `AppIcon.icns`, `cito-mark.svg`, stroke-free `cito-logo-{dark,light}.svg`, `favicon.svg`, `og-card.png`, and `architecture-topology.svg` (depicting `Agent Session Nodes + local cito daemon :4290` ↔ `Cito Hub :4291 / local` ↔ `Human Node (@alice) with Mac Menu Bar/Activity & Hub-Hosted Telegram Channel`).
    - `crates/cito-native/build.rs` checks `TARGET == "aarch64-apple-darwin"` before discovering `src/macos/*.swift` and runs Swift with `-warnings-as-errors`. Linux Docker builds do not read the Swift sources.
    - `deploy/hub/Dockerfile` sets `ENV CITO_BUILTIN_PLUGINS_DIR=/app/plugins` (preserving `/data/plugins` overrides) and `deploy/hub/README.md` + `site/docs/hosting.html` document standalone `cito hub`, Docker Compose, Linux `systemd`, generic reverse-proxy SSE/Host requirements (with optional Caddy/Nginx examples), generic OIDC PKCE + `CITO_OIDC_ADMIN_USERS` + optional `CITO_OIDC_REQUIRED_ROLE` (`--required-role`) + `redirectPort` (`8400` example), Telegram `409` single-poller limit + `CITO_PLUGIN_<ID>_<KEY>` env seeding, SQLite WAL backup, and the complete categorized `CITO_*` environment variable reference.
-   - Bundle verification checks the arm64 native executables, required integration files, versions, permissions, strict code signature, and Cask quit identifiers. Before executing the launcher from a final archive, the release workflow also verifies the ZIP checksum, expected Apple Team ID, and notarization staple. See [the release gates](RELEASING.md) for candidate reuse and publication.
+   - `build/candidate.zip` is the internal ad-hoc-signed CI handoff, not the public installer. Bundle verification checks the arm64 native executables, required integration files, versions, permissions, strict code signature, and Cask quit identifiers.
+   - The public `Cito-macos-arm64.dmg` is Developer ID signed, notarized as an image, and stapled before hashing. Release verification checks the final checksum, strict image signature, expected Apple Team ID, and stapled ticket. On a private, read-only `nobrowse` mount, it verifies the `Applications` symlink and checks the app bundle's layout, strict deep signature, and Team ID before executing the packaged CLI. Cleanup unmounts without force; failure blocks verification and does not mask an earlier check failure. Promotion requires verification of the actual remote draft asset digest. See [the release gates](RELEASING.md#bundle-and-archive-verification) for details.
 2. **Audience-Segmented Website, README & Repo Docs Sync**:
    - The site shares **Overview**, **Docs**, **Download**, and **GitHub** navigation. Docs add cross-page navigation, a desktop sticky On this page outline (native collapsible outline at narrower widths), and Previous/Next navigation. Preserve existing fragments, including `#pi`, `#codex`, `#antigravity`, and `#claude`. Keep code examples keyboard-scrollable and copy their full visible text. The first-signal walkthrough uses native controls and does not require JavaScript.
    - Sync `README.md` and `site/docs/*.html` with `--pi` / `cito rename` CLI flags, `1.5s` `resolve_caller` budget, Codex `enabled = true`, non-empty `host_hub` token placeholder, `"redirectPort": 8400`, and refreshed screenshots (`menu-dark.png`, `settings-channels-dark.png`).
-   - `site-clipboard.mjs` validates all pages (`index.html`, `docs/{guide,hosting,plugins,architecture}.html`), links/anchors, and copy buttons.
+   - `site-clipboard.mjs` validates all pages (`index.html`, `docs/{guide,hosting,plugins,architecture}.html`), links/anchors, and copy buttons. It couples the 12 site download links and the README link to the website version: ZIP below `0.30.0`, DMG at `0.30.0` and later. Keep the guide's `#installation` and `#option-2-download-cito-app-for-macos` fragments stable across the cutover.
 
 ---
 

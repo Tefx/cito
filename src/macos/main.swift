@@ -19,6 +19,14 @@ if invocation.path.hasSuffix("/Helpers/cito-ui"),
     exit(EXIT_FAILURE)
 }
 
+func bundledIcon() -> URL {
+    Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        ?? executable.deletingLastPathComponent().appendingPathComponent("AppIcon.icns")
+}
+if CommandLine.arguments.dropFirst().first == "--relocation-alert" {
+    runRelocationAlert(CommandLine.arguments.dropFirst(2), icon: bundledIcon())
+}
+
 // Headless tests use a real private pasteboard without changing the user clipboard.
 let usesPrivatePasteboard = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1"
 let appPasteboard = usesPrivatePasteboard ? NSPasteboard.withUniqueName() : NSPasteboard.general
@@ -29,9 +37,7 @@ let companion = Companion()
 app.delegate = companion
 app.setActivationPolicy(.accessory)
 if !companion.headless {
-    let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
-        ?? executable.deletingLastPathComponent().appendingPathComponent("AppIcon.icns")
-    if let image = NSImage(contentsOf: icon) { app.applicationIconImage = image }
+    if let image = NSImage(contentsOf: bundledIcon()) { app.applicationIconImage = image }
 }
 companion.start()
 if let menu = app.mainMenu?.items.first?.submenu {

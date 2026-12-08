@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn cold_reopen_waits_for_ui_without_blocking_health() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let ui = f.dir.join("companion");
+    // Exercise actual spawn failure before making the signed helper available.
+    fs::write(&ui, "not executable").unwrap();
+    f.daemon(&[
+        ("CITO_DISABLE_UI", "0"),
+        ("CITO_UI_BINARY", ui.to_str().unwrap()),
+    ]);
+    let port = f.port;
+    let open = std::thread::spawn(move || http(port, "/control", Some(&json!({"op":"reopen_ui"}))));
+    let (status, health) = http(f.port, "/health", None);
+    assert_eq!((status, &health["ok"]), (200, &json!(true)));
+    assert!(!open.is_finished());
+    // Pause the successfully exec'd child before it consumes stdin. An attached
+    // mailbox must neither complete the reopen nor block a separate /health call.
+    let gate = f.home.join("resume-ui");
+    assert!(
+        f.command("/usr/bin/mkfifo", &[gate.to_str().unwrap()], "")
+            .0
+    );
+    let mut resume = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(gate)
+        .unwrap();
+    std::os::unix::fs::symlink(
+        root().join("bin/cito-ui-darwin-arm64"),
+        f.home.join("real-ui"),
+    )
+    .unwrap();
+    let ready = f.dir.join("ready");
+    script(&ready, "#!/bin/sh\n: > \"$HOME/attached\"\nread -r go < \"$HOME/resume-ui\"\nexec \"$HOME/real-ui\"\n");
+    fs::rename(ready, ui).unwrap();
+    wait(|| f.home.join("attached").exists());
+    assert_eq!(http(f.port, "/health", None).1["ok"], true);
+    assert!(!open.is_finished());
+    std::io::Write::write_all(&mut resume, b"go\n").unwrap();
+    assert_eq!(open.join().unwrap(), (200, json!({"ok":true})));
+}
+
+#[test]
 fn cli_setup_sets_and_clears_host_name_and_both_status_commands_report_precedence() {
     let _lock = serial();
     let mut f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
@@ -777,6 +820,21 @@ fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
     fs::write(&staged, "staged").unwrap();
     let config_lock = fs::File::create(f.state.join("config.json.lock")).unwrap();
     let staging_lock = fs::File::create(runtime.join("staging.lock")).unwrap();
+    let relocation_lock = fs::File::create(runtime.join("relocate.lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(relocation_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let (ok, _, error) = f.command(
+        NATIVE,
+        &["setup", "--uninstall", "--purge-data", "--json"],
+        "",
+    );
+    assert!(!ok && error.contains("relocation in progress"), "{error}");
+    assert_eq!(
+        unsafe { libc::flock(relocation_lock.as_raw_fd(), libc::LOCK_UN) },
+        0
+    );
     let owner = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -820,12 +878,13 @@ fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
         entries(&f.state),
         ["config.json.lock", "daemon.lock", "runtime"]
     );
-    assert_eq!(entries(&runtime), ["staging.lock"]);
+    assert_eq!(entries(&runtime), ["relocate.lock", "staging.lock"]);
     // A recreated pathname would permit a second writer to lock a different inode.
     for (file, path) in [
         (owner, f.state.join("daemon.lock")),
         (config_lock, f.state.join("config.json.lock")),
         (staging_lock, runtime.join("staging.lock")),
+        (relocation_lock, runtime.join("relocate.lock")),
     ] {
         let before = file.metadata().unwrap();
         let after = fs::symlink_metadata(&path).unwrap();

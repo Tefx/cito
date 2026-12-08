@@ -945,6 +945,52 @@ pub(super) fn repoint_hub_aliases(
     Ok(())
 }
 
+pub(super) fn reopen_ui<S: std::borrow::BorrowMut<DaemonService>>(
+    owner: &Mutex<S>,
+    request_id: Option<&Value>,
+    generation: Option<u64>,
+    wait: Option<Duration>,
+) -> Result<Value, String> {
+    const UNAVAILABLE: &str = "UNAVAILABLE: UI is not connected";
+    let deadline = wait.map(|budget| Instant::now() + budget);
+    let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+    let launch = (*guard).borrow_mut().ui_launch.clone();
+    loop {
+        let service = (*guard).borrow_mut();
+        service.check_action(generation)?;
+        let deadline = deadline.ok_or(UNAVAILABLE)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(UNAVAILABLE.into());
+        }
+        if let Some(mailbox) = service.ui.clone() {
+            drop(guard);
+            let handled = mailbox.reopen(request_id, deadline);
+            let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+            let service = (*guard).borrow_mut();
+            service.check_action(generation)?;
+            return if handled
+                && !mailbox.closed.load(Ordering::Acquire)
+                && service
+                    .ui
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &mailbox))
+            {
+                Ok(json!({"ok":true}))
+            } else {
+                Err(UNAVAILABLE.into())
+            };
+        }
+        launch.requested.store(true, Ordering::Release);
+        wake_daemon();
+        guard = launch
+            .attached
+            .wait_timeout(guard, remaining)
+            .map_err(|_| "Daemon lock poisoned")?
+            .0;
+    }
+}
+
 /// Capture the work under service, release it for discovery, registration locks and RPCs,
 /// then settle against the captured Hub and UI generations.
 fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
@@ -952,9 +998,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     action: &Value,
     ui: Option<u64>,
 ) -> Result<Value, String> {
+    let op = string(action, "op");
+    if op == "reopen_ui" {
+        let wait = (std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1"))
+            .then_some(Duration::from_secs(5));
+        return reopen_ui(owner, action.get("request_id"), ui, wait);
+    }
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
     let s = (*guard).borrow_mut();
-    let op = string(action, "op");
     let send = op == "send_signal";
     if let Err(error) = s.check_action(ui) {
         let result = Err(error);
@@ -2308,20 +2359,6 @@ impl DaemonService {
             }
             "set_launch_at_login" if !action["enabled"].is_boolean() => {
                 return Err("INVALID_INPUT: enabled must be a boolean".into())
-            }
-            "reopen_ui" => {
-                let queued = self.ui.as_ref().is_some_and(|ui| {
-                    let mut event = json!({"op":op});
-                    if let Some(id) = action.get("request_id") {
-                        event["request_id"] = id.clone();
-                    }
-                    ui.emit(event)
-                });
-                return if queued {
-                    Ok(ToolCall::Ready(json!({"ok":true})))
-                } else {
-                    Err("UNAVAILABLE: UI is not connected".into())
-                };
             }
             "open_directory" | "query_directory" if action["mode"] == "activity" => {
                 let hub = Self::directory_hub(action)?;

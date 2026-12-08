@@ -78,9 +78,6 @@ test('install clipboard copies visible code and handles pending and failed copie
 });
 
 const pages = readdirSync(site, {recursive: true}).filter(name => name.endsWith('.html')).sort();
-for (const required of ['index.html', 'docs/guide.html', 'docs/hosting.html', 'docs/plugins.html', 'docs/architecture.html']) {
-  assert.ok(pages.includes(required), `Missing required page: ${required}`);
-}
 const documents = new Map(pages.map(page => [page, readFileSync(new URL(page, site), 'utf8')]));
 const homepage = documents.get('index.html');
 const architecture = documents.get('docs/architecture.html');
@@ -92,16 +89,12 @@ assert.doesNotMatch(deployment, /^\|.*`CITO_|^#{2,} .*Environment Variable/im, '
 assert.match(hosting, /Linux, use kernel 5\.3 or newer with <code>pidfd_open<\/code>/);
 assert.match(hosting, /<code>libsqlite3-dev<\/code> and <code>pkg-config<\/code> for source builds and <code>libsqlite3-0<\/code> on the runtime host/);
 
-const attributes = markup => Object.fromEntries([...markup.matchAll(/(?:^|\s)([\w-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)]
-  .map(([, name, , doubleQuoted, singleQuoted]) => [name, doubleQuoted ?? singleQuoted]));
+const attributes = (markup, html = false) => Object.fromEntries(
+  [...markup.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)].map(([, name, double, single, unquoted]) => {
+    const value = double ?? single ?? unquoted ?? '';
+    return html ? [name.toLowerCase(), decodeHtml(value)] : [name, value];
+  }));
 const publishedSite = new URL('https://tefx.github.io/cito/');
-const anchorIds = new Map();
-for (const [page, html] of documents) {
-  const ids = [...html.matchAll(/<[a-z][\w-]*\b([^>]*)>/gi)]
-    .map(([, attrs]) => attributes(attrs).id).filter(id => id !== undefined).map(decodeHtml);
-  assert.equal(new Set(ids).size, ids.length, `${page}: duplicate IDs`);
-  anchorIds.set(page, new Set(ids));
-}
 const sitePath = target => decodeURIComponent(target.pathname.slice(publishedSite.pathname.length)).replace(/(^|\/)$/, '$1index.html');
 const isPublished = target => target.origin === publishedSite.origin && target.pathname.startsWith(publishedSite.pathname);
 const siteRoot = realpathSync(site) + sep;
@@ -110,20 +103,239 @@ function assertSiteFile(target, label) {
   assert.ok(existsSync(file), `${label}: broken reference`);
   assert.ok(realpathSync(file).startsWith(siteRoot), `${label}: reference escapes the site directory`);
 }
-const download = 'https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.zip';
+const guidePage = 'docs/guide.html';
+const downloadOption = 'option-2-download-cito-app-for-macos';
+function scanPage(html) {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  const ids = [], links = [], meta = [], controls = [], sources = [], open = [];
+  let start = 0, depth = 0, tag;
+  while ((tag = tags.exec(html))) {
+    if (!depth && tag.index > start) {
+      for (const parent of open) {
+        if (parent.text !== undefined) parent.text += decodeHtml(html.slice(start, tag.index));
+      }
+    }
+    const [token, closing, spelling] = tag;
+    const name = spelling?.toLowerCase();
+    start = tags.lastIndex;
+    if (!name) continue; // Comment.
+    const rawText = !closing && /^(script|style|noscript|textarea|title)$/.test(name);
+    if (rawText) {
+      // Even inside a template, only the matching end tag ends raw text.
+      const end = new RegExp(`</${name}\\s*>`, 'gi');
+      end.lastIndex = start;
+      start = tags.lastIndex = end.exec(html) ? end.lastIndex : html.length;
+    }
+    if (name === 'template') {
+      depth = closing ? Math.max(0, depth - 1) : depth + 1;
+      continue;
+    }
+    if (depth) continue;
+    if (closing) {
+      const i = open.findLastIndex(parent => parent.name === name);
+      if (i < 0) continue;
+      const {attrs} = open[i];
+      open.length = i;
+      // The guide uses a heading-defined subsection, not a wrapping <section>.
+      if (/^h[23]$/.test(name) && attrs.id === downloadOption && open.length) open.at(-1).optionHeading = name;
+      continue;
+    }
+    const attrs = attributes(token.slice(1 + spelling.length, -1), true);
+    const element = {name, attrs};
+    if (attrs.src !== undefined || (name === 'source' && attrs.srcset !== undefined)) sources.push(element);
+    if (attrs.id !== undefined) ids.push(attrs.id);
+    if (rawText) continue;
+    if (/^h[1-6]$/.test(name)) {
+      for (const parent of open) if (parent.optionHeading && name <= parent.optionHeading) delete parent.optionHeading;
+    }
+    if ((name === 'header' || name === 'footer') && (attrs.class ?? '').split(/\s+/).includes(`site-${name}`)) element.slot = name;
+    if (name === 'section' && attrs['aria-labelledby'] === 'hero-heading') element.slot = 'hero';
+    if (name === 'section' && attrs.id === downloadOption) element.slot = 'installation';
+    if (name === 'a' || name === 'button') {
+      element.text = '';
+      controls.push(element);
+    }
+    if (name === 'a') {
+      element.slots = open.map(parent => parent.slot).filter(Boolean);
+      if (open.some(parent => parent.optionHeading)) element.slots.push('installation');
+    }
+    if (name === 'a' || name === 'link') links.push(element);
+    if (name === 'meta') meta.push(attrs);
+    if (!/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name)) open.push(element);
+  }
+  return {ids, links, meta, controls, sources};
+}
+const scanPages = documents => new Map(Array.from(documents, ([page, html]) => [page, scanPage(html)]));
+const publishedPages = scanPages(documents);
+const anchorIds = new Map();
+for (const [page, {ids}] of publishedPages) {
+  assert.equal(new Set(ids).size, ids.length, `${page}: duplicate IDs`);
+  anchorIds.set(page, new Set(ids));
+}
+const downloadCounts = new Map([
+  ['index.html', 3], [guidePage, 3], ['docs/hosting.html', 2],
+  ['docs/plugins.html', 2], ['docs/architecture.html', 2],
+]);
+const downloadPrefix = 'https://github.com/Tefx/cito/releases/latest/download/';
+const zipAsset = 'Cito-macos-arm64.zip';
+const dmgAsset = 'Cito-macos-arm64.dmg';
+const zipCTA = 'Download Cito.app';
+const dmgCTA = 'Download Cito for macOS';
+const isLatestDownload = href => href.includes('/releases/latest/download/');
+
+// Validate the supplied repository text without reading files or changing the input.
+export function validateDownloadCutover(documents, readme) {
+  for (const page of downloadCounts.keys()) assert.ok(documents.has(page), `Missing required page: ${page}`);
+  const pages = scanPages(documents);
+  const versionOf = (page, {meta}) => {
+    const versions = meta.filter(({name}) => name === 'application-version');
+    assert.equal(versions.length, 1, `${page}: expected one application-version`);
+    return versions[0].content;
+  };
+  const version = versionOf('index.html', pages.get('index.html'));
+  const parts = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
+  assert.ok(parts, 'index.html: application-version must be MAJOR.MINOR.PATCH');
+  const [, major, minor] = parts;
+  const useDmg = major !== '0' || BigInt(minor) >= 30n;
+  const download = downloadPrefix + (useDmg ? dmgAsset : zipAsset);
+  const cta = useDmg ? dmgCTA : undefined;
+
+  for (const [page, parsed] of pages) {
+    assert.equal(versionOf(page, parsed), version, `${page}: application-version differs from index.html`);
+    const links = parsed.links.filter(({name, attrs}) => name === 'a' && isLatestDownload(attrs.href ?? ''));
+    assert.equal(links.length, downloadCounts.get(page) ?? 0, `${page}: latest release download anchor count`);
+    for (const {attrs, text} of links) assert.equal(attrs.href, download, `${page}: ${text} must link to ${download}`);
+    const raw = documents.get(page);
+    if (useDmg) assert.ok(!decodeHtml(raw).includes(zipAsset), `${page}: leftover ${zipAsset} reference`);
+    if (!downloadCounts.has(page)) continue;
+    const assertSlot = (slot, expected) => {
+      const matches = links.filter(({slots}) => slots.includes(slot));
+      assert.equal(matches.length, 1, `${page} ${slot}: expected one latest release download anchor`);
+      if (expected !== undefined) assert.equal(matches[0].text.trim().replace(/\s+/g, ' '), expected, `${page} ${slot}: expected ${expected}`);
+    };
+    assertSlot('header', 'Download');
+    assertSlot('footer', cta);
+    if (page === 'index.html') assertSlot('hero', cta);
+    if (page === guidePage) {
+      for (const id of ['installation', downloadOption]) assert.ok(parsed.ids.includes(id), `${page}: missing #${id}`);
+      assertSlot('installation');
+    }
+    for (const {slots} of links) assert.equal(slots.length, 1, `${page}: each download anchor must occupy exactly one slot`);
+  }
+  const readmeLinks = markdownLinks(readme).map(decodeHtml).filter(isLatestDownload);
+  assert.ok(readmeLinks.length, 'README.md: missing latest release download link');
+  for (const href of readmeLinks) assert.equal(href, download, `README.md: must link to ${download}`);
+  if (useDmg) assert.ok(!decodeHtml(readme).includes(zipAsset), `README.md: leftover ${zipAsset} reference`);
+}
+
+test('published downloads follow the version-coupled ZIP to DMG cutover', () => {
+  validateDownloadCutover(documents, readme);
+});
+
+// Exercise both eras with the shipped page structure, regardless of its current version.
+function downloadFixture(version, asset, cta) {
+  const update = text => text.replaceAll(/Cito-macos-arm64\.(?:zip|dmg)/g, asset);
+  return {
+    pages: new Map([...documents].map(([page, html]) => [page, update(html)
+      .replace(/(name="application-version" content=")[^"]+/, (_, prefix) => prefix + version)
+      .replaceAll(/>Download Cito(?:\.app| for macOS)<\/a>/g, `>${cta}</a>`)])),
+    readme: update(readme),
+  };
+}
+
+test('download cutover accepts stable patch versions below the threshold and later releases', () => {
+  for (const [version, asset, cta] of [
+    ['0.29.0', zipAsset, zipCTA], ['0.29.10', zipAsset, zipCTA],
+    ['0.30.0', dmgAsset, dmgCTA], ['1.0.0', dmgAsset, dmgCTA],
+  ]) {
+    const fixture = downloadFixture(version, asset, cta);
+    validateDownloadCutover(fixture.pages, fixture.readme);
+  }
+  const invalid = downloadFixture('0.030.0', dmgAsset, dmgCTA);
+  assert.throws(() => validateDownloadCutover(invalid.pages, invalid.readme), /MAJOR\.MINOR\.PATCH/);
+});
+
+test('download cutover rejects stale or premature links, incorrect CTA text, and lost fragments', () => {
+  const cases = [
+    ['0.30.0', 'docs/plugins.html', dmgAsset, zipAsset, /plugins\.html: Download must link/],
+    ['0.30.0', guidePage, `class="text-link" href="${downloadPrefix + dmgAsset}`, `class="text-link" href="${downloadPrefix + zipAsset}`, /guide\.html: .*must link/],
+    ['0.30.0', 'README.md', dmgAsset, zipAsset, /README\.md: must link/],
+    ['0.30.0', 'README.md', downloadPrefix + dmgAsset, `${downloadPrefix + dmgAsset}) and [old](https://github.com/Tefx/cito/releases/download/v0.29.0/${zipAsset}`, /README\.md: leftover/],
+    ['0.30.0', 'index.html', `>${dmgCTA}</a>`, `>${zipCTA}</a>`, /index\.html hero: expected/],
+    ['0.30.0', 'docs/architecture.html', `>${dmgCTA}</a>`, `>${zipCTA}</a>`, /architecture\.html footer: expected/],
+    ['0.30.0', 'docs/hosting.html', '>Download</a>', `>${dmgCTA}</a>`, /hosting\.html header: expected Download/],
+    ['0.30.0', guidePage, 'id="installation"', `data-example=' id="installation"'`, /guide\.html: missing #installation/],
+    ['0.30.0', guidePage, '<ol>\n        <li>Download', '<h3>Next option</h3><ol>\n        <li>Download', /guide\.html installation: expected one/],
+    ['0.30.0', 'docs/plugins.html', /<header\b[^>]*>([\s\S]*?)<\/header>/, '<div data-open="<header>">$1<span data-close="</header>"></span></div>', /plugins\.html header: expected one/],
+    ['0.29.0', 'docs/plugins.html', /<footer\b[^>]*>([\s\S]*?)<\/footer>/, '<div data-open="<footer>">$1<span data-close="</footer>"></span></div>', /plugins\.html footer: expected one/],
+    ['0.29.0', 'docs/plugins.html', /<meta name="application-version"[^>]*>/, "<span data-example='$&'></span>", /plugins\.html: expected one application-version/],
+    ['0.30.0', guidePage, `id="${downloadOption}"`, 'id="manual-download"', /guide\.html: missing #option-2-download-cito-app-for-macos/],
+    ['0.30.0', 'docs/plugins.html', downloadPrefix + dmgAsset, 'https://github.com/Tefx/cito/releases', /plugins\.html: latest release download anchor count/],
+    ['0.30.0', 'docs/hosting.html', 'content="0.30.0"', 'content="0.29.0"', /hosting\.html: application-version differs/],
+    ['0.29.0', 'index.html', zipAsset, dmgAsset, /index\.html: Download must link/],
+  ];
+  for (const [version, page, from, to, error] of cases) {
+    const fixture = version === '0.30.0' ? downloadFixture(version, dmgAsset, dmgCTA) : downloadFixture(version, zipAsset, zipCTA);
+    const original = page === 'README.md' ? fixture.readme : fixture.pages.get(page);
+    const changed = original.replace(from, to);
+    assert.notEqual(changed, original, `${page}: negative control must change the fixture`);
+    if (page === 'README.md') fixture.readme = changed;
+    else fixture.pages.set(page, changed);
+    assert.throws(() => validateDownloadCutover(fixture.pages, fixture.readme), error);
+  }
+});
+
+for (const [version, asset, cta] of [['0.29.0', zipAsset, zipCTA], ['0.30.0', dmgAsset, dmgCTA]]) {
+  test(`guide download slots cannot share an anchor at ${version}`, () => {
+    const {pages, readme} = downloadFixture(version, asset, cta);
+    const html = pages.get(guidePage);
+    const link = `<a href="${downloadPrefix + asset}">Download</a>`;
+    for (const [attrs, error] of [['', /guide\.html header: expected one/], [' class="site-header"', /exactly one slot/]]) {
+      pages.set(guidePage, html.replace(/<a\b[^>]*>Download<\/a>/, '').replace('</header>', `</header>${link}`)
+        .replace(/<a class="text-link"[^>]*><code>Cito-macos-arm64\.(?:zip|dmg)<\/code><\/a>/, `<header${attrs}>${link}</header>`));
+      assert.throws(() => validateDownloadCutover(pages, readme), error);
+    }
+  });
+  test(`commented README download does not count at ${version}`, () => {
+    const {pages, readme} = downloadFixture(version, asset, cta);
+    const commented = readme.replace(/\[[^\]\n]+\]\([^)]*\/releases\/latest\/download\/[^)]+\)/g, '<!-- $& -->');
+    assert.throws(() => validateDownloadCutover(pages, commented), /README\.md: missing latest release download link/);
+  });
+  test(`inert plugins header downloads do not count at ${version}`, () => {
+    const fixture = downloadFixture(version, asset, cta);
+    const page = 'docs/plugins.html';
+    const html = fixture.pages.get(page);
+    const headerLink = /<a\b[^>]*>Download<\/a>/;
+    for (const inert of ["<span data-example='$&'></span>", '<span data-example="$&"></span>',
+      '<!--$&-->', '<template>$&</template>', '<template><template></template>$&</template>',
+      ...['script', 'style', 'noscript', 'textarea', 'title'].map(tag => `<${tag}>$&</${tag}>`),
+      '<template><!--</template>--><script>"</template>"</script>$&</template>']) {
+      const changed = html.replace(headerLink, inert);
+      assert.notEqual(changed, html);
+      fixture.pages.set(page, changed);
+      assert.throws(() => validateDownloadCutover(fixture.pages, fixture.readme), /plugins\.html: latest release download anchor count/);
+    }
+  });
+}
+
+test('quoted and inert markup does not change active links, labels, or nested hero membership', () => {
+  const page = scanPage(`<section aria-labelledby="hero-heading"><section></section>
+    <a data-example='<link href="fake">' href="real"><span title="a > b">Down</span><!-- ignored -->
+      <template>ignored</template><script>ignored</script>load</a></section>
+    <link href="next"><a href="outside">After</a>`);
+  assert.deepEqual(page.links.map(({name, attrs, slots}) => [name, attrs.href, slots]), [
+    ['a', 'real', ['hero']], ['link', 'next', undefined], ['a', 'outside', []],
+  ]);
+  assert.equal(page.links[0].text.trim().replace(/\s+/g, ' '), 'Down load');
+});
 
 test('all published pages carry the canonical URL, social metadata, and static release footer', () => {
   const card = new URL('assets/og-card.png', publishedSite).href;
   for (const [page, html] of documents) {
-    const metadata = new Map([...html.matchAll(/<meta\b([^>]*)>/gi)].map(([, attrs]) => {
-      const {name, property, content} = attributes(attrs);
-      return [property ?? name, content];
-    }));
+    const {meta, links} = publishedPages.get(page);
+    const metadata = new Map(meta.map(({name, property, content}) => [property ?? name, content]));
     const canonical = new URL(page === 'index.html' ? './' : page, publishedSite).href;
-    assert.ok([...html.matchAll(/<link\b([^>]*)>/g)].some(([, attrs]) => {
-      const {rel, href} = attributes(attrs);
-      return rel === 'canonical' && href === canonical;
-    }), page);
+    assert.ok(links.some(({name, attrs}) => name === 'link' && attrs.rel === 'canonical' && attrs.href === canonical), page);
     assert.equal(metadata.get('og:url'), canonical, page);
     assert.equal(metadata.get('og:type'), page === 'index.html' ? 'website' : 'article', page);
     assert.equal(metadata.get('og:image'), card, page);
@@ -164,29 +376,26 @@ assert.deepEqual(quickstartCommands, [
   'curl --fail http://127.0.0.1:4291/health',
   'docker compose -f deploy/hub/docker-compose.yml stop'
 ]);
-for (const [page, html] of documents) {
-  for (const [, markup] of html.matchAll(/<[a-z][\w-]*\b([^>]*)>/gi)) {
-    const src = attributes(markup).src;
+for (const [page, {links, sources}] of publishedPages) {
+  for (const {attrs: {src}} of sources) {
     if (src === undefined) continue;
-    const target = new URL(decodeHtml(src), new URL(page, publishedSite));
+    const target = new URL(src, new URL(page, publishedSite));
     if (isPublished(target)) assertSiteFile(target, `${page}: src ${src}`);
     else assert.match(src, /^(?:https?:|data:|\/\/)/i, `${page}: src escapes site root: ${src}`);
   }
-  for (const [, markup] of html.matchAll(/<source\b([^>]*)>/gi)) {
-    const {srcset} = attributes(markup);
-    if (srcset === undefined) continue;
+  for (const {name, attrs: {srcset}} of sources) {
+    if (name !== 'source' || srcset === undefined) continue;
     // Published source sets use site-local URLs, optionally with a size descriptor.
-    for (const candidate of decodeHtml(srcset).split(',')) {
+    for (const candidate of srcset.split(',')) {
       const src = candidate.trim().split(/\s+/)[0];
       const target = new URL(src, new URL(page, publishedSite));
       assert.ok(src && isPublished(target), `${page}: invalid source srcset URL: ${src}`);
       assertSiteFile(target, `${page}: srcset ${src}`);
     }
   }
-  for (const [, anchor, label, link] of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>|<link\b([^>]*)>/g)) {
-    const attrs = attributes(anchor ?? link);
-    assert.ok(attrs.href, `${page}: ${anchor === undefined ? 'link' : 'a'} missing href`);
-    const href = decodeHtml(attrs.href);
+  for (const {name, attrs} of links) {
+    assert.ok(attrs.href, `${page}: ${name} missing href`);
+    const {href} = attrs;
     const target = new URL(href, new URL(page, publishedSite));
     if (isPublished(target)) {
       const path = sitePath(target);
@@ -199,10 +408,9 @@ for (const [page, html] of documents) {
       assert.ok(/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href), `${page}: link escapes the site root: ${href}`);
       assert.ok(['https:', 'http:', 'mailto:'].includes(target.protocol), `${page}: unsupported link ${href}`);
     }
-    if (anchor !== undefined && href.startsWith('https://github.com/Tefx/cito')) {
+    if (name === 'a' && href.startsWith('https://github.com/Tefx/cito')) {
       assert.equal(attrs.target, '_blank', page);
       assert.ok(attrs.rel?.split(/\s+/).includes('noopener') && attrs.rel?.split(/\s+/).includes('noreferrer'), page);
-      if (/Download Cito\.app|Cito-macos-arm64\.zip/.test(label)) assert.equal(href, download, page);
     }
   }
 }
@@ -216,9 +424,9 @@ function decodeHtml(html) {
 }
 
 test('links and buttons bind trailing arrows to their labels', () => {
-  for (const [page, html] of documents) {
-    for (const [, , label] of html.matchAll(/<(a|button)(?=[\s>])[^>]*>([\s\S]*?)<\/\1\s*>/gi)) {
-      const text = decodeHtml(label.replace(/<[^>]*>/g, '')).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  for (const [page, {controls}] of publishedPages) {
+    for (const {text: label} of controls) {
+      const text = label.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
       if (/[→↗]$/.test(text)) assert.match(text, /\u00a0[→↗]$/, `${page}: bind the arrow in ${JSON.stringify(text)}`);
     }
   }
@@ -666,18 +874,22 @@ test('docs align on No Auth and Two-Tier Hub Trust terminology', () => {
     'docs/DESIGN.md: missing v7 additive local_signals columns');
 });
 
+function markdownLinks(text) {
+  const prose = unfenced(text).replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g, ' ');
+  return [
+    ...[...prose.matchAll(/\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g)].map(([, href]) => href),
+    ...[...prose.matchAll(/<(?:a|img|source)\b([^>]*)>/gi)].map(([, attrs]) => {
+      const {href, src, srcset} = attributes(attrs);
+      return href ?? src ?? srcset;
+    }).filter(Boolean),
+  ];
+}
+
 test('README and repo docs link to existing files and fragments', () => {
+  assert.deepEqual(markdownLinks('`<!--` `` `<!--` [code](fake) `` [live](real) <!-- [hidden](fake) -->'), ['real']);
   for (const page of markdown) {
     const location = new URL(page, root);
-    const prose = unfenced(readFileSync(location, 'utf8'));
-    const links = [
-      ...[...prose.matchAll(/\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g)].map(([, href]) => href),
-      ...[...prose.matchAll(/<(?:a|img|source)\b([^>]*)>/gi)].map(([, attrs]) => {
-        const {href, src, srcset} = attributes(attrs);
-        return href ?? src ?? srcset;
-      }).filter(Boolean),
-    ];
-    for (const link of links) {
+    for (const link of markdownLinks(readFileSync(location, 'utf8'))) {
       const target = new URL(decodeHtml(link), location);
       const fragment = decodeURIComponent(target.hash.slice(1));
       if (isPublished(target)) {

@@ -423,6 +423,19 @@ impl Fixture {
         let p = port();
         (self.hub_on(p), p)
     }
+    pub fn inventory_proxy(&self, proxy_port: u16, hub_port: u16) {
+        let script = root().join("crates/cito-native/tests/support/inventory-proxy.py");
+        let proxy = self.spawn(
+            "python3",
+            &[
+                script.to_str().unwrap(),
+                &proxy_port.to_string(),
+                &hub_port.to_string(),
+            ],
+            &[],
+        );
+        wait(|| self.frames_for(proxy, "ready").next().is_some());
+    }
     pub fn hub_on(&self, p: u16) -> usize {
         let index = self.spawn(
             NATIVE,

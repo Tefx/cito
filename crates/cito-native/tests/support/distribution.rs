@@ -665,6 +665,213 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     assert!(ok, "{err}");
     assert_eq!(out, "{}\n");
 }
+// The fixture owns only the consent decision and the system Applications root.
+// The source launcher, filesystem, signer, process handoff and daemon are real.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "invoked by the relocation fixture in its own profile"]
+fn relocation_consent_worker() {
+    use std::os::fd::AsRawFd;
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let source = home.join("Downloads/Cito.app");
+    let descriptor = fs::File::open(source.join("Contents/Info.plist")).unwrap();
+    // Model a Finder launcher that did not set close-on-exec on a source file.
+    assert_eq!(
+        unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_SETFD, 0) },
+        0
+    );
+    std::env::set_current_dir(&source).unwrap();
+    let mut expected = String::new();
+    std::io::stdin().read_line(&mut expected).unwrap();
+    let notification = std::cell::Cell::new(None);
+    let result = cito_native::setup::handle_bundle_launch(
+        &source,
+        &home.join("Applications"),
+        |mode, _, _| match mode {
+            "writable" => Ok("move".into()),
+            "error" | "installed" => {
+                notification.set(Some(mode.to_owned()));
+                Ok("quit".into())
+            }
+            other => panic!("Unexpected alert: {other}"),
+        },
+    );
+    assert_eq!(
+        notification.take().as_deref().unwrap_or("success"),
+        expected.trim(),
+        "{result:?}"
+    );
+    assert_eq!(result.is_ok(), expected.trim() == "success");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
+    use std::os::unix::fs::MetadataExt;
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let source = f.home.join("Downloads/Cito.app");
+    let installed = f.home.join("Applications/Cito.app");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--build-app", source.to_str().unwrap(), "--json"],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    let source = source.canonicalize().unwrap();
+    let inherited_ino = fs::metadata(source.join("Contents/Info.plist"))
+        .unwrap()
+        .ino();
+    let launcher = source.join("Contents/MacOS/Cito");
+    f.env.insert("CITO_DISABLE_UI".into(), "0".into());
+    for (key, path) in [
+        ("CITO_UI_BINARY", "Contents/Helpers/cito-ui"),
+        ("CITO_BUILTIN_PLUGINS_DIR", "Contents/Resources/plugins"),
+    ] {
+        f.env
+            .insert(key.into(), source.join(path).display().to_string());
+    }
+    // Exercise the real non-headless Finder entry before any daemon exists.
+    // A second launch while another prompt owns the lock must not publish shims.
+    let shim = f.state.join("bin/cito-mcp");
+    fs::remove_file(&shim).unwrap();
+    let lock_path = f.state.join("runtime/relocate.lock");
+    let prompt = cito_native::support::FileLock::acquire(&lock_path).unwrap();
+    let lock = lock_path.metadata().unwrap();
+    let topic = format!(
+        "user.uid.{}.cito.relocation.{}.{}",
+        lock.uid(),
+        lock.dev(),
+        lock.ino()
+    );
+    // Register before the Finder launch. Setting state on the same token gives
+    // the test a readiness barrier without displaying an AppKit window.
+    let observer = f.spawn(
+        "/usr/bin/notifyutil",
+        &["-1", &topic, "-s", &topic, "1"],
+        &[],
+    );
+    wait(|| {
+        f.command("/usr/bin/notifyutil", &["-g", &topic], "")
+            .1
+            .trim()
+            == format!("{topic} 1")
+    });
+    f.env.insert("CITO_UI_HEADLESS".into(), "0".into());
+    let (ok, out, err) = f.command(launcher.to_str().unwrap(), &[], "");
+    assert!(ok && !shim.exists(), "{out} {err}");
+    wait(|| f.exited(observer) && f.output(observer, false).lines().any(|line| line == topic));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", f.port)).is_err());
+    drop(prompt);
+    // A previous Open Without Moving may have left a source daemon. The normal
+    // headless entry starts that real daemon without displaying an AppKit window.
+    f.env.insert("CITO_UI_HEADLESS".into(), "1".into());
+    let (ok, out, err) = f.command(launcher.to_str().unwrap(), &[], "");
+    assert!(ok, "{out} {err}");
+    let consent = |f: &Fixture, expect: &str| {
+        let (ok, out, err) = f.command(
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            &[
+                "--ignored",
+                "--exact",
+                "distribution::relocation_consent_worker",
+                "--nocapture",
+            ],
+            expect,
+        );
+        assert!(ok, "{out} {err}");
+        assert!(fs::read_dir(installed.parent().unwrap())
+            .unwrap()
+            .all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".Cito-")));
+    };
+    // Bad signed resources must not stop the source daemon or publish a candidate.
+    let initial_pid = http(f.port, "/health", None).1["pid"].clone();
+    let icon = source.join("Contents/Resources/AppIcon.icns");
+    let original = fs::read(&icon).unwrap();
+    fs::write(&icon, "damaged").unwrap();
+    consent(&f, "error\n");
+    assert_eq!(http(f.port, "/health", None).1["pid"], initial_pid);
+    assert!(!installed.exists());
+    fs::write(&icon, original).unwrap();
+    // This profile fails admission in the installed launcher after publication.
+    let user = f
+        .env
+        .insert("CITO_USER".into(), "invalid user".into())
+        .unwrap();
+    consent(&f, "installed\n");
+    assert!(source.is_dir() && installed.is_dir());
+    assert_eq!(
+        installed.metadata().unwrap().mode() & 0o777,
+        source.metadata().unwrap().mode() & 0o777
+    );
+    let alias = Path::new("Contents/Helpers/cito-ui");
+    assert_eq!(
+        fs::read_link(installed.join(alias)).unwrap(),
+        fs::read_link(source.join(alias)).unwrap()
+    );
+    f.env.insert("CITO_USER".into(), user);
+    let (ok, out, err) = f.command(launcher.to_str().unwrap(), &[], "");
+    assert!(ok, "{out} {err}");
+    let old_pid = http(f.port, "/health", None).1["pid"].clone();
+    assert!(fs::read_to_string(f.state.join("bin/cito-mcp"))
+        .unwrap()
+        .contains(source.to_str().unwrap()));
+    consent(&f, "success\n");
+    let installed = installed.canonicalize().unwrap();
+    assert!(!source.exists());
+    let shim = f.state.join("bin/cito-mcp");
+    let body = fs::read_to_string(&shim).unwrap();
+    assert!(
+        !body.contains(source.to_str().unwrap())
+            && body.contains(
+                installed
+                    .join("Contents/Helpers/cito-native")
+                    .to_str()
+                    .unwrap()
+            ),
+        "{body}"
+    );
+    assert!(f.command(shim.to_str().unwrap(), &["--version"], "").0);
+    let health = http(f.port, "/health", None).1;
+    assert_eq!(health["stateDir"], json!(f.state));
+    assert_ne!(old_pid, health["pid"]);
+    let pid = health["pid"].to_string();
+    let (ok, children, err) = f.command("/usr/bin/pgrep", &["-P", &pid, "-x", "cito-ui"], "");
+    assert!(ok, "{err}");
+    for (pid, exe) in [
+        (&pid[..], "Contents/Helpers/cito-native"),
+        (
+            children.trim(),
+            "Contents/Helpers/Cito.app/Contents/MacOS/cito-ui",
+        ),
+    ] {
+        let (ok, actual, err) = f.command("/bin/ps", &["-p", pid, "-o", "comm="], "");
+        assert!(ok, "{err}");
+        assert_eq!(Path::new(actual.trim()), installed.join(exe));
+        let (ok, files, err) = f.command("/usr/sbin/lsof", &["-nP", "-p", pid, "-Ffin"], "");
+        assert!(
+            ok && files.contains(installed.to_str().unwrap()),
+            "{files} {err}"
+        );
+        assert!(
+            !files.contains(source.to_str().unwrap())
+                && !files
+                    .lines()
+                    .any(|line| line == format!("i{inherited_ino}")),
+            "{files}"
+        );
+    }
+    assert_eq!(
+        http(f.port, "/control", Some(&json!({"op":"reopen_ui"}))),
+        (200, json!({"ok":true}))
+    );
+}
+
 #[test]
 fn website_diagram_is_accessible_and_png_assets_decode() {
     let _lock = serial();

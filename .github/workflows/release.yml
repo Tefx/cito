@@ -99,7 +99,7 @@ jobs:
           cargo test --workspace --locked -- --test-threads=2
           RUSTFLAGS='-D warnings' cargo build --release --locked
           python3 packaging/release.py bundle build/candidate.zip
-      - name: Sign, notarize, staple, and create the final ZIP
+      - name: Sign, notarize, staple, and verify the final DMG
         if: steps.assets.outputs.reused != 'true'
         env:
           APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
@@ -110,10 +110,10 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           ditto -x -k build/candidate.zip build/unsigned
-          python3 packaging/release.py sign build/unsigned/Cito.app dist/Cito-macos-arm64.zip
+          python3 packaging/release.py sign build/unsigned/Cito.app dist/Cito-macos-arm64.dmg
       - name: Generate the Cask from the final archive checksum
         run: |
-          checksum=$(awk '{print $1}' dist/Cito-macos-arm64.zip.sha256)
+          checksum=$(awk '{print $1}' dist/Cito-macos-arm64.dmg.sha256)
           python3 packaging/release.py render-cask --sha256 "$checksum" --output build/cito.rb
           /usr/bin/ruby -c build/cito.rb
       - name: Publish the verified immutable assets

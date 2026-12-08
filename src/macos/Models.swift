@@ -607,6 +607,7 @@ private struct FleetWireTrace: Encodable {
 #endif
 
 struct FrameProjection: Decodable {
+    let reopen_id: String?
     let config: HubInviteConfig?
     let warnings: [String]?
     let warning_kinds: [String: String]?

@@ -19,7 +19,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE = "Cito-macos-arm64.zip"
+ARCHIVE = "Cito-macos-arm64.dmg"
 CI_JOB = "Check and build arm64 candidate"
 HOST_MANIFESTS = (
     "claude/.claude-plugin/plugin.json",
@@ -178,7 +178,7 @@ def isolated_env(home):
     }
 
 
-def verify_bundle(app, expected):
+def verify_bundle(app, expected, *, require_nested=False):
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if info.get("CFBundleShortVersionString") != expected or info.get("CFBundleVersion") != expected:
@@ -187,6 +187,8 @@ def verify_bundle(app, expected):
     helpers = app / "Contents/Helpers"
     nested = helpers / "Cito.app"
     ui = helpers / "cito-ui"
+    if require_nested and (nested.is_symlink() or not nested.is_dir()):
+        raise ReleaseError("The final DMG requires the nested Contents/Helpers/Cito.app directory.")
     if nested.exists() or nested.is_symlink():
         with (nested / "Contents/Info.plist").open("rb") as stream:
             info = plistlib.load(stream)
@@ -199,6 +201,9 @@ def verify_bundle(app, expected):
         if not isinstance(executable, str) or not executable or executable in (".", "..") or "/" in executable:
             raise ReleaseError("Nested Cito.app must name a bundle executable.")
         ui = nested / "Contents/MacOS" / executable
+        alias = helpers / "cito-ui"
+        if not alias.is_symlink() or alias.readlink() != ui.relative_to(helpers):
+            raise ReleaseError("The cito-ui helper alias must point to the bundled companion.")
     template = (ROOT / "packaging/homebrew/cito.rb").read_text()
     quit_fields = re.findall(r'^\s*(?:uninstall\s+)?quit:[ \t]*("[^"\r\n]+"|\[[^]]*\])', template, re.M)
     if len(quit_fields) != 1:
@@ -424,72 +429,116 @@ def signing_credentials():
             )
 
 
-def write_checksum(archive):
+def archive_digest(archive):
     with archive.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def write_checksum(archive):
+    digest = archive_digest(archive)
     archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n")
     return digest
 
 
-def verify_team_id(app):
+def verify_checksum(archive, checksum):
+    digest = archive_digest(archive)
+    if checksum.read_text().split() != [digest, archive.name]:
+        raise ReleaseError("Release checksum does not match the DMG bytes and filename.")
+    return digest
+
+
+def verify_team_id(artifact):
     expected = required("APPLE_TEAM_ID")
     if not re.fullmatch(r"[A-Z0-9]{10}", expected):
         raise ReleaseError("APPLE_TEAM_ID must be a 10-character Apple Team ID.")
-    details = run(["/usr/bin/codesign", "--display", "--verbose=4", app]).stderr
+    details = run(["/usr/bin/codesign", "--display", "--verbose=4", artifact]).stderr
     if re.findall(r"^TeamIdentifier=([^\r\n]+)$", details, re.M) != [expected]:
-        raise ReleaseError("Signed bundle Team ID does not match APPLE_TEAM_ID.")
+        raise ReleaseError("Signed artifact Team ID does not match APPLE_TEAM_ID.")
 
 
 def verify_archive(archive):
-    expected = archive.with_suffix(archive.suffix + ".sha256").read_text().split()
-    with archive.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if expected != [actual, archive.name]:
-        raise ReleaseError("Release checksum does not match its immutable ZIP.")
     with tempfile.TemporaryDirectory() as directory:
-        run(["/usr/bin/ditto", "-x", "-k", archive, directory])
-        app = Path(directory) / "Cito.app"
+        # hdiutil can reuse an attachment of the same image. A private copy also
+        # binds the checksum and signature checks to the exact bytes we mount.
+        image = Path(directory) / archive.name
+        shutil.copyfile(archive, image)
+        digest = verify_checksum(image, archive.with_suffix(archive.suffix + ".sha256"))
+        run(["/usr/bin/codesign", "--verify", "--strict", image])
+        verify_team_id(image)
+        run(["/usr/bin/xcrun", "stapler", "validate", image])
         expected_version = version()
-        verify_bundle(app, expected_version)
-        verify_team_id(app)
-        run(["/usr/bin/xcrun", "stapler", "validate", app])
-        verify_cli(app, expected_version)
+        # Keep the mountpoint outside recursive temporary-directory cleanup.
+        mountpoint = Path(tempfile.mkdtemp(prefix="cito-release-mount-")).resolve()
+        detach = lambda: run(["/usr/bin/hdiutil", "detach", mountpoint])
+        try:
+            try:
+                run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+                     "-mountpoint", mountpoint, image])
+            except BaseException:
+                cleanup_steps(lambda: detach() if mountpoint.is_mount() else None)
+                raise
+            try:
+                applications = mountpoint / "Applications"
+                if not applications.is_symlink() or os.readlink(applications) != "/Applications":
+                    raise ReleaseError("The DMG must contain an Applications symlink to /Applications.")
+                app = mountpoint / "Cito.app"
+                if app.is_symlink() or not app.is_dir():
+                    raise ReleaseError("The DMG must contain Cito.app as a directory.")
+                verify_bundle(app, expected_version, require_nested=True)
+                verify_team_id(app)
+                verify_cli(app, expected_version)
+            finally:
+                cleanup_steps(detach)
+        finally:
+            cleanup_steps(mountpoint.rmdir)
+    return digest
+
+
+def create_dmg(app, archive):
+    with tempfile.TemporaryDirectory() as directory:
+        staging = Path(directory)
+        run(["/usr/bin/ditto", app, staging / "Cito.app"])
+        (staging / "Applications").symlink_to("/Applications")
+        run(["/usr/bin/hdiutil", "create", "-srcfolder", staging, "-fs", "HFS+",
+             "-format", "UDZO", "-volname", "Cito", archive])
 
 
 def notarize(app, archive):
-    if archive.exists():
+    if os.path.lexists(archive):
         raise ReleaseError("Refusing to overwrite an existing release archive.")
     expected = version()
-    verify_bundle(app, expected)
+    verify_bundle(app, expected, require_nested=True)
     archive.parent.mkdir(parents=True, exist_ok=True)
     with signing_credentials() as (keychain, identity):
         sign_bundle(app, identity, keychain=keychain)
         verify_team_id(app)
-        with tempfile.TemporaryDirectory() as directory:
-            submission_zip = Path(directory) / f"Cito-v{expected}-notarize.zip"
-            run(["/usr/bin/ditto", "-c", "-k", "--keepParent", app, submission_zip])
-            try:
-                result = run([
-                    "/usr/bin/xcrun", "notarytool", "submit", submission_zip,
-                    "--keychain-profile", "cito-release", "--keychain", keychain,
-                    "--wait", "--timeout", "20m", "--output-format", "json",
-                ], check=False, timeout=1260)
-            except subprocess.TimeoutExpired as error:
-                raise ReleaseError("Apple notarization timed out; reconcile the submission before retrying.") from error
-            try:
-                report = json.loads(result.stdout)
-            except json.JSONDecodeError:
-                report = {}
-            if re.fullmatch(r"[0-9a-fA-F-]{36}", report.get("id", "")):
-                print(f"Apple notarization submission ID: {report['id']}")
-            if result.returncode or report.get("status") != "Accepted":
-                raise ReleaseError("Notarization did not complete as Accepted. Reconcile Apple's submission history/log before retrying; no release was published.")
-        run(["/usr/bin/xcrun", "stapler", "staple", app])
-        run(["/usr/bin/xcrun", "stapler", "validate", app])
-        verify_bundle(app, expected)
-        verify_cli(app, expected)
-        run(["/usr/bin/ditto", "-c", "-k", "--keepParent", app, archive])
+        create_dmg(app, archive)
+        run(["/usr/bin/codesign", "--force", "--sign", identity, "--keychain", keychain, "--timestamp", archive])
+        run(["/usr/bin/codesign", "--verify", "--strict", archive])
+        verify_team_id(archive)
+        try:
+            result = run([
+                "/usr/bin/xcrun", "notarytool", "submit", archive,
+                "--keychain-profile", "cito-release", "--keychain", keychain,
+                "--wait", "--timeout", "20m", "--output-format", "json",
+            ], check=False, timeout=1260)
+        except subprocess.TimeoutExpired as error:
+            raise ReleaseError("Apple notarization timed out; reconcile the submission before retrying.") from error
+        try:
+            report = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            report = {}
+        if not isinstance(report, dict):
+            report = {}
+        submission_id = report.get("id")
+        if isinstance(submission_id, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", submission_id):
+            print(f"Apple notarization submission ID: {submission_id}")
+        if result.returncode or report.get("status") != "Accepted":
+            raise ReleaseError("Notarization did not complete as Accepted. Reconcile Apple's submission history/log before retrying; no release was published.")
+        run(["/usr/bin/xcrun", "stapler", "staple", archive])
+        run(["/usr/bin/xcrun", "stapler", "validate", archive])
     write_checksum(archive)
+    verify_archive(archive)
     print("Developer ID signing, notarization, staple, and final archive verification passed.")
 
 
@@ -575,6 +624,11 @@ def validate_tag(tag):
     output("version", version())
 
 
+def download_asset(tag, directory, name):
+    run(["gh", "release", "download", tag, "--repo", repository(), "--pattern", name, "--dir", directory])
+    return directory / name
+
+
 def existing_assets(tag, directory):
     info = release_info(tag)
     if not info:
@@ -585,40 +639,54 @@ def existing_assets(tag, directory):
             raise ReleaseError("Existing release assets are incomplete. Reconcile them before retrying.")
         return False
     directory.mkdir(parents=True, exist_ok=True)
-    run(["gh", "release", "download", tag, "--repo", repository(), "--pattern", ARCHIVE, "--dir", directory])
-    archive = directory / ARCHIVE
-    checksum_file = directory / (ARCHIVE + ".sha256")
-    if checksum_file.name in names:
-        run(["gh", "release", "download", tag, "--repo", repository(), "--pattern", checksum_file.name, "--dir", directory])
-    elif info["isDraft"]:
-        write_checksum(archive)
-    else:
+    checksum_name = ARCHIVE + ".sha256"
+    if checksum_name not in names and not info["isDraft"]:
         raise ReleaseError("Published release is missing its checksum; refusing to mutate it.")
+    archive = download_asset(tag, directory, ARCHIVE)
+    if checksum_name in names:
+        download_asset(tag, directory, checksum_name)
+    else:
+        write_checksum(archive)
     verify_archive(archive)
     return True
+
+
+def verify_remote_assets(tag, digest, *, with_checksum):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        archive = download_asset(tag, root, ARCHIVE)
+        if with_checksum:
+            checksum = download_asset(tag, root, ARCHIVE + ".sha256")
+            actual = verify_checksum(archive, checksum)
+        else:
+            actual = archive_digest(archive)
+        if actual != digest:
+            raise ReleaseError("Existing release payload differs; immutable assets will not be replaced.")
 
 
 def publish(tag, directory):
     archive = directory / ARCHIVE
     checksum = directory / (ARCHIVE + ".sha256")
-    verify_archive(archive)
+    digest = verify_archive(archive)
     info = release_info(tag)
-    if not info:
+    if info is None:
         run(["gh", "release", "create", tag, archive, checksum, "--repo", repository(), "--draft", "--verify-tag", "--title", f"Cito {tag}", "--generate-notes"])
         info = release_info(tag)
-        if info is None:
-            raise ReleaseError("Created release could not be read back. Reconcile it before retrying.")
-    elif info["assets"]:
-        with tempfile.TemporaryDirectory() as existing:
-            if not existing_assets(tag, Path(existing)):
-                raise ReleaseError("Existing release assets changed during verification.")
-            if (Path(existing) / checksum.name).read_text() != checksum.read_text():
-                raise ReleaseError("Existing release payload differs; immutable assets will not be replaced.")
-    if info["isDraft"]:
-        names = {asset["name"] for asset in info["assets"]}
-        for asset in (archive, checksum):
-            if asset.name not in names:
-                run(["gh", "release", "upload", tag, asset, "--repo", repository()])
+        if info is None or not info["isDraft"]:
+            raise ReleaseError("Created draft could not be read back. Reconcile it before retrying.")
+    names = {asset["name"] for asset in info["assets"]}
+    if archive.name not in names and (names or not info["isDraft"]):
+        raise ReleaseError("Existing release assets are incomplete. Reconcile them before retrying.")
+    if checksum.name not in names and not info["isDraft"]:
+        raise ReleaseError("Published release is missing its checksum; refusing to mutate it.")
+    if archive.name in names and checksum.name not in names:
+        # Check the already uploaded DMG before writing a missing sidecar to a draft.
+        verify_remote_assets(tag, digest, with_checksum=False)
+    for asset in (archive, checksum):
+        if asset.name not in names:
+            run(["gh", "release", "upload", tag, asset, "--repo", repository()])
+    # Read both actual assets back, including after creation or a partial upload.
+    verify_remote_assets(tag, digest, with_checksum=True)
     if info["isDraft"]:
         pages = gh(["api", "--paginate", "--slurp", f"repos/{repository()}/releases?per_page=100"])
         newer = False
@@ -805,7 +873,7 @@ def main():
         elif args.command == "assets":
             output("reused", str(existing_assets(args.tag, args.directory.resolve())).lower())
         elif args.command == "sign":
-            notarize(args.app.resolve(), args.archive.resolve())
+            notarize(args.app.resolve(), args.archive.absolute())
         elif args.command == "publish":
             publish(args.tag, args.directory.resolve())
         elif args.command == "tap":

@@ -2,7 +2,8 @@
 
 Cito supports direct development on `main`. Pull requests are optional. GitHub
 Actions performs continuous checks on source changes and publishes a release only
-when an annotated stable version tag is selected.
+when an annotated stable version tag is selected. The public DMG procedure
+below applies starting with `v0.30.0`; older tags retain their own workflows.
 
 ## Workflows
 
@@ -45,11 +46,13 @@ CLI is checked without starting the desktop UI or a real login item. Cargo
 downloads are cached. The build directory remains incremental within a job;
 it is not restored independently of the post-link staged binaries.
 
-A passing run uploads `cito-candidate-<commit-sha>` for 14 days. This artifact is
-ad-hoc signed and has not been notarized. Reuse requires a successful
-**push-to-main** CI run on the exact selected commit, with exactly one completed,
-successful job named `Check and build arm64 candidate`. Pull-request artifacts
-and artifacts from other commits are ineligible.
+A passing run uploads `cito-candidate-<commit-sha>-<run-attempt>` for 14 days. Its
+`build/candidate.zip` is the internal CI-to-release handoff, not a public
+installer. The candidate is ad-hoc signed and has not been notarized. Reuse
+requires a successful **push-to-main** CI run on the exact selected commit,
+with exactly one completed, successful job named `Check and build arm64 candidate`
+on the selected attempt. Pull-request artifacts and artifacts from other commits
+are ineligible.
 
 A matching completed run that failed blocks release, even if a later run was
 successful. If the selected run is still active, release waits up to 20 minutes;
@@ -74,6 +77,20 @@ commit on `main` updating:
   example in `README.md`. Use plain, canonical footer markup with no inline
   `style` attributes on the footer, its ancestors, or its descendants.
   Update release callouts to reflect what the binaries ship.
+- **Download cutover at `v0.30.0`:** Keep the public `Cito-macos-arm64.zip`
+  links while `application-version` is below `0.30.0`. Starting with `0.30.0`,
+  switch all 12 site download anchors (including the five header links and the
+  manual download in `site/docs/guide.html`) and the `README.md` download link to
+  `https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg`.
+  Remove leftover `Cito-macos-arm64.zip` download references and update the README
+  and guide instructions for mounting the DMG and dragging `Cito.app` to
+  Applications. Keep the header labels as **Download** and use **Download Cito
+  for macOS** for the homepage hero and all page footers. Preserve the guide's
+  `#installation` and `#option-2-download-cito-app-for-macos` fragments.
+  `crates/cito-native/tests/support/site-clipboard.mjs` enforces the cutover
+  against the website metadata. Pages deploys on pushes to `main`: arrange to
+  hold the cutover deployment before pushing the version commit. Deploy it
+  only once the latest public release serves the DMG.
 - When the UI changes, refresh the matching images in `site/assets/screenshots/`
   (Menu, Directory, Activity, Agent Apps, Human Channels, and Hubs & Network).
   Check their rendered dimensions, alt text, and captions against the new images.
@@ -86,17 +103,18 @@ from `CARGO_PKG_VERSION`.
 `packaging/homebrew/cito.rb` is a **template**, not an installable development
 Cask. It contains `__VERSION__` and `__SHA256__` tokens. Do not invent a future
 archive checksum or copy a local-build checksum into the source tree. Release
-fills both fields only after the signed, notarized, stapled ZIP is final. The tap
-stores the concrete installable Cask.
+fills both fields only after the signed, notarized, stapled DMG is final. The Cask
+URL is `https://github.com/Tefx/cito/releases/download/v#{version}/Cito-macos-arm64.dmg`.
+The tap stores the concrete installable Cask.
 
 Push the version commit, wait for its CI, then tag that exact commit. For example,
-if the canonical version has been updated to `0.22.0`:
+if the canonical version has been updated to `0.30.0`:
 
 ```sh
 git push origin main
 # Wait for CI to pass for this exact commit.
-git tag -a v0.22.0 -m "Release v0.22.0"
-git push origin v0.22.0
+git tag -a v0.30.0 -m "Release v0.30.0"
+git push origin v0.30.0
 ```
 
 The release workflow requires:
@@ -131,8 +149,9 @@ workflow. Its public deploy key must have **Allow write access** enabled. The
 default repository `GITHUB_TOKEN` cannot push to that other repository. Do not copy a personal `gh` login token into Actions as a
 shortcut. Keep an independent encrypted P12 backup for device replacement.
 
-CI jobs receive none of these credentials. Release scopes Apple credentials to
-the signing step and the SSH key to tap preflight/push steps. Passwords travel
+CI jobs receive none of these credentials. The release signing step receives the
+Apple credentials; asset reuse and publication also receive `APPLE_TEAM_ID` to
+verify signatures. The SSH key is scoped to tap preflight and push. Passwords travel
 through standard input or native hidden prompts, not command arguments. The
 release producer suppresses credential-bearing native diagnostics.
 
@@ -148,8 +167,11 @@ The outer `Cito.app` contains the launcher at `Contents/MacOS/Cito`, the native
 CLI and daemon executable at `Contents/Helpers/cito-native`, the nested AppKit
 companion at `Contents/Helpers/Cito.app`, and bundled plugins under
 `Contents/Resources/plugins`. The nested app declares its executable in its own
-`Info.plist`. The verifier accepts the earlier flat `Contents/Helpers/cito-ui`
-layout only when the Cask quit targets match the app identifiers for that layout.
+`Info.plist`. The verifier checks that `Contents/Helpers/cito-ui`, used for the
+Finder relocation alert, is a relative symlink to that executable. Internal
+candidate checks still accept the earlier flat layout with matching Cask quit
+targets. Signing and final DMG verification require the nested companion and
+relative alias before the mounted CLI can run.
 
 Candidate verification checks the app and plugin versions (including the Pi
 package), artwork, and required host integration files (Codex and Claude plugin
@@ -161,29 +183,41 @@ executable permissions (including the outer launcher) and the strict bundle
 signature. The app bundle identifiers, including the nested companion's when
 present, must match the Cask's quit targets.
 
-For a final ZIP, including downloaded assets on retry, verify the archive
-checksum, bundle layout, versions and signature, the exact `APPLE_TEAM_ID`, and
-the stapled notarization ticket **before** executing the packaged `Cito --version`.
-A failed or missing check blocks reuse and publication.
+For the final `Cito-macos-arm64.dmg`, including assets downloaded on retry,
+verify the sidecar's filename and SHA-256, the image's strict signature and
+exact `APPLE_TEAM_ID`, and its stapled notarization ticket before attachment.
+Attach read-only with `nobrowse` at a fresh, private mount point owned by the
+verifier. Check the mounted `Applications` symlink's literal target
+(`/Applications`) and verify `Cito.app` for layout, versions, strict deep code
+signature, and the same Team ID **before** running the packaged `Cito --version`
+in an isolated environment. Always unmount the owned volume without forcing it;
+never detach another mount. An unmount failure blocks reuse and publication if
+verification otherwise passed, and never masks a prior verification failure.
 
 ## Release sequence
 
 1. Validate the tag and metadata; require the scoped tap credential before any
    publication.
-2. On retry, reuse existing assets only after the final ZIP verification above.
-3. Otherwise obtain the exact-commit CI candidate, or check and rebuild that
-   source commit when no reusable candidate exists.
-4. Import the signing identity, validate Apple notarization credentials, and sign
-   all Mach-O files and nested code bundles from the inside out. Sign the outer
-   App last. `--deep` is used for verification, not release signing.
-5. Submit the signed App for notarization and wait up to 20 minutes. Continue only
-   on `Accepted`; staple and validate the ticket.
-6. Create `Cito-macos-arm64.zip` and its `.sha256` sidecar. Compute the checksum
-   after signing and stapling. Do not modify or repackage the App afterward.
-7. Generate the Cask from the final checksum and check its Ruby syntax. Verify
-   the ZIP before uploading to a draft GitHub Release; publish only after the
-   expected assets exist. An older release does not replace a newer version as
-   GitHub's latest release.
+2. On retry, reuse existing assets only after the final DMG verification above.
+3. Otherwise obtain the exact-commit `build/candidate.zip` from CI, or check and
+   rebuild that source commit when no reusable candidate exists.
+4. Import the Developer ID Application signing identity, validate Apple
+   notarization credentials, and sign all Mach-O files and nested code bundles
+   from the inside out. Sign the outer `Cito.app` last. `--deep` is used for
+   verification, not release signing.
+5. Copy the signed App into a clean staging directory with an `Applications`
+   symlink to `/Applications`. Use `hdiutil` to create the compressed `UDZO`
+   `Cito-macos-arm64.dmg` headlessly, without Finder or AppleScript, and sign
+   the image with Developer ID and a secure timestamp.
+6. Submit only the outer DMG to notarization, once, with a wait of up to 20
+   minutes. On `Accepted`, staple and validate the ticket on the DMG itself.
+   Compute `Cito-macos-arm64.dmg.sha256` **after** stapling and validation. Do
+   not modify the image afterward.
+7. Verify the final image and generate the Cask from its checksum, checking the
+   Ruby syntax. Upload the image and sidecar to a draft GitHub Release. Before
+   promotion, verify that the actual remote image and sidecar match the locally
+   verified digest; asset names alone are insufficient. An older release does
+   not replace a newer version as GitHub's latest release.
 8. Test the actual public download through Homebrew before pushing the tap.
 9. Push the verified Cask and read back the tap's `main` commit. Never force-push
    or downgrade a newer tap version.
@@ -200,7 +234,7 @@ uses `--zap`. It restores the runner's local tap files afterward.
 GitHub Release publication and the tap push are separate transactions. The public
 Release can exist while the tap job fails. A later retry reuses those immutable
 assets instead of signing/notarizing again. Install verification uses the public
-release URL, not a locally substituted ZIP.
+release URL, not a locally substituted DMG.
 
 ## Retrying and recovery
 
@@ -208,7 +242,7 @@ For a tag created after this workflow was introduced, retry with its own workflo
 revision and explicit tag from a checkout of the release repository:
 
 ```sh
-gh workflow run release.yml --ref v0.22.0 -f tag=v0.22.0
+gh workflow run release.yml --ref v0.30.0 -f tag=v0.30.0
 ```
 
 Tags predating this workflow are not supported by this command. A workflow run
@@ -223,7 +257,7 @@ on a branch cannot stand in for an explicitly selected tag.
   `notarytool history` and the submission log first. Do not blindly rerun or
   assume a nonzero command exit means Apple received nothing. The workflow does
   not automatically resubmit an uncertain request.
-- **Draft upload failure:** inspect the draft assets. A complete ZIP is reused;
+- **Draft upload failure:** inspect the draft assets. A verified DMG is reused;
   its missing checksum can be reconstructed in a draft. Unexpected partial or
   mismatched state stops the workflow. No `--clobber` is used.
 - **Published release / tap failure:** fix the tap credential, install failure,
@@ -257,4 +291,4 @@ a release. An ad-hoc candidate is intended for testing, not a signed release.
 The first Developer ID rollout and later changes to signing identity,
 entitlements, or launch packaging need a manual first-launch check on a clean
 Mac. Automated bundle/install checks do not establish Gatekeeper first-launch
-behavior or replace a full App notarization acceptance.
+behavior or replace notarization acceptance.

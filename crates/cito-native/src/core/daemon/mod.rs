@@ -1,6 +1,6 @@
 use self::channels::ChannelInventory;
 use self::http_actions::{handle_http, respond, InteractiveLogin};
-use self::ui_ipc::{spawn_ui, UiChild, UiMailbox};
+use self::ui_ipc::{spawn_ui, UiChild, UiLaunch, UiMailbox};
 use crate::core::{
     config::{
         repair_default_hub, same_effective_hub_config, same_effective_hub_config_ignoring_trust,
@@ -224,6 +224,7 @@ pub struct DaemonService {
     probes: HashMap<String, EndpointProbe>,
     session_activity: Option<super::session_activity::SessionActivity>,
     ui: Option<Arc<UiMailbox>>,
+    ui_launch: Arc<UiLaunch>,
     ui_generation: u64,
     last_ui: Instant,
     closing: bool,
@@ -307,6 +308,7 @@ fn run_daemon_inner(
     }
     let service = DaemonService::open(config, plugins)?;
     service.record_owner()?;
+    let ui_demand = service.ui_launch.clone();
     let service = Arc::new(Mutex::new(service));
     SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
     SIGNAL_PIPE.store(write_pipe.as_raw_fd(), Ordering::SeqCst);
@@ -425,7 +427,8 @@ fn run_daemon_inner(
             ui_started = Instant::now();
             ui_retry = ui.is_none().then(|| ui_started + ui_backoff.failed());
         }
-        if ui_retry.is_some_and(|at| at <= Instant::now()) {
+        let expedite = ui_demand.requested.swap(false, Ordering::AcqRel);
+        if ui_retry.is_some_and(|at| expedite || at <= Instant::now()) {
             ui_retry = None;
             let service = service.clone();
             let ready = ui_ready.clone();
@@ -489,6 +492,7 @@ fn run_daemon_inner(
     // Set closing before draining calls, then close the final host server after drain.
     let directory_worker = service.lock().ok().and_then(|mut s| {
         s.closing = true;
+        s.ui_launch.attached.notify_all();
         s.directory_pending = None;
         s.cancel_logins();
         s.directory_worker.take()
@@ -600,6 +604,7 @@ impl DaemonService {
                 config, plugins,
             )),
             ui: None,
+            ui_launch: Arc::default(),
             ui_generation: 0,
             last_ui: Instant::now() - Duration::from_secs(1),
             closing: false,
@@ -2548,6 +2553,7 @@ impl DaemonService {
         self.disconnect_ui();
         self.ui_generation += 1;
         self.ui = Some(mailbox);
+        self.ui_launch.attached.notify_all();
         if let Ok(mut previous) = self.last_ui_revision.lock() {
             *previous = None;
         }

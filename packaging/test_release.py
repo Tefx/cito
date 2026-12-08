@@ -17,7 +17,6 @@ import sys
 import tempfile
 import time
 import unittest
-import zipfile
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("cito_release", Path(__file__).with_name("release.py"))
@@ -65,6 +64,10 @@ def bundle_fixture(app, version, plugin_ids, *, nested=True):
         path.write_bytes(data)
         executable = name in ("MacOS/Cito", "Helpers/cito-native", ui, HOOK) or name.endswith("/driver")
         path.chmod(0o755 if executable else 0o644)
+    if nested:
+        alias = contents / "Helpers/cito-ui"
+        alias.unlink(missing_ok=True)
+        alias.symlink_to((contents / ui).relative_to(alias.parent))
     for path in (app, *app.rglob("*")):
         if path.is_dir():
             path.chmod(0o755)
@@ -166,6 +169,16 @@ class BundleVerificationTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "Nested Cito.app is missing Resources/AppIcon.icns"):
                 release.verify_bundle(self.app, "1.2.3")
             native.assert_not_called()
+
+    def test_nested_companion_requires_a_relocatable_finder_alert_alias(self):
+        nested_ui = bundle_fixture(self.app, "1.2.3", self.plugin_ids)
+        alias = self.app / "Contents/Helpers/cito-ui"
+        for target in (None, "cito-native", nested_ui):
+            alias.unlink(missing_ok=True)
+            if target is not None:
+                alias.symlink_to(target)
+            with self.subTest(target=target), self.assertRaisesRegex(release.ReleaseError, "helper alias"):
+                release.verify_bundle(self.app, "1.2.3")
 
     def test_host_manifests_require_the_expected_version(self):
         with patch.object(release, "run") as native:
@@ -318,6 +331,37 @@ class BundleLauncherTests(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         daemon.kill()
                         daemon.wait()
+
+    def test_real_dmg_passes_release_verification_and_detaches_owned_mount(self):
+        archive = self.root / release.ARCHIVE
+        release.create_dmg(self.app, archive)
+        release.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", archive])
+        digest = release.write_checksum(archive)
+        native = release.run
+        mountpoints = []
+
+        def observe_native(argv, **kwargs):
+            if argv[:3] == ["/usr/bin/xcrun", "stapler", "validate"]:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[:2] == ["/usr/bin/hdiutil", "attach"]:
+                mountpoints.append(argv[argv.index("-mountpoint") + 1])
+            return native(argv, **kwargs)
+
+        # An attachment of the original image must neither be reused nor detached.
+        preexisting = self.root / "preexisting-mount"
+        preexisting.mkdir()
+        native(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+                "-mountpoint", preexisting, archive])
+        try:
+            with patch.object(release, "run", side_effect=observe_native), patch.object(release, "verify_team_id"):
+                self.assertEqual(release.verify_archive(archive), digest)
+            self.assertTrue(preexisting.is_mount())
+        finally:
+            native(["/usr/bin/hdiutil", "detach", preexisting])
+        mountpoint, = mountpoints
+        self.assertEqual(release.archive_digest(archive), digest)
+        self.assertNotIn(str(mountpoint), native(["/sbin/mount"]).stdout)
+        self.assertFalse(mountpoint.exists())
 
     def test_generated_bundle_passes_release_verification(self):
         release.verify_bundle(self.app, release.version())
@@ -536,11 +580,9 @@ class ReleaseAssetTests(unittest.TestCase):
         self.local.mkdir()
         self.tag = f"v{release.version()}"
         self.archive = self.local / release.ARCHIVE
-        app = self.root / "Cito.app"
-        bundle_fixture(app, release.version(), [path.parent.name for path in (release.ROOT / "plugins").glob("*/plugin.json")])
-        with zipfile.ZipFile(self.archive, "w") as archive:
-            for path in (app, *app.rglob("*")):
-                archive.write(path, path.relative_to(self.root))
+        self.app = self.root / "Cito.app"
+        bundle_fixture(self.app, release.version(), [path.parent.name for path in (release.ROOT / "plugins").glob("*/plugin.json")])
+        self.archive.write_bytes(b"opaque DMG fixture")
         release.write_checksum(self.archive)
         self.remote = {
             path.name: path.read_bytes() for path in self.local.iterdir()
@@ -550,6 +592,8 @@ class ReleaseAssetTests(unittest.TestCase):
         self.infos = []
         self.commands = []
         self.reject_staple = False
+        self.applications_target = "/Applications"
+        self.reject_detach = False
         self.team_details = "TeamIdentifier=A1B2C3D4E5\n"
         for patcher in (
             patch.dict(os.environ, {"GITHUB_OUTPUT": str(self.output), "GITHUB_REPOSITORY": "acme/service",
@@ -575,19 +619,33 @@ class ReleaseAssetTests(unittest.TestCase):
             stdout = json.dumps(info)
         elif argv[:3] == ["gh", "release", "download"]:
             name = argv[argv.index("--pattern") + 1]
+            if name not in self.remote:
+                raise release.ReleaseError("Remote asset download failed.")
             (Path(argv[argv.index("--dir") + 1]) / name).write_bytes(self.remote[name])
         elif argv[:2] == ["gh", "api"]:
             stdout = "[[]]"
         elif argv[:3] == ["gh", "release", "edit"]:
             # The next view response models the external publish result.
             return subprocess.CompletedProcess(argv, 0, "", "")
-        elif argv[:3] == ["gh", "release", "upload"]:
-            self.assertEqual(Path(argv[4]).read_bytes(), self.remote[Path(argv[4]).name])
-        elif argv[:3] == ["/usr/bin/ditto", "-x", "-k"]:
-            with zipfile.ZipFile(argv[3]) as archive:
-                archive.extractall(argv[4])
-                for entry in archive.infolist():
-                    (Path(argv[4]) / entry.filename).chmod(entry.external_attr >> 16)
+        elif argv[:3] in (["gh", "release", "create"], ["gh", "release", "upload"]):
+            assets = argv[4:6] if argv[2] == "create" else argv[4:5]
+            for asset in assets:
+                self.assertNotIn(asset.name, self.remote)
+                self.remote[asset.name] = asset.read_bytes()
+        elif argv[:2] == ["/usr/bin/hdiutil", "attach"]:
+            self.assertIn("-readonly", argv)
+            self.assertIn("-nobrowse", argv)
+            mountpoint = argv[argv.index("-mountpoint") + 1]
+            self.assertEqual(list(mountpoint.iterdir()), [])
+            shutil.copytree(self.app, mountpoint / "Cito.app", symlinks=True)
+            if self.applications_target is not None:
+                (mountpoint / "Applications").symlink_to(self.applications_target)
+        elif argv[:2] == ["/usr/bin/hdiutil", "detach"]:
+            mountpoint, = argv[2:]  # Non-forced and only on the owned mountpoint.
+            shutil.rmtree(mountpoint / "Cito.app")
+            (mountpoint / "Applications").unlink(missing_ok=True)
+            if self.reject_detach:
+                raise release.ReleaseError("Native detach failed.")
         elif argv[:2] == ["/usr/bin/codesign", "--verify"]:
             return subprocess.CompletedProcess(argv, 0, "", "")
         elif argv[:2] == ["/usr/bin/codesign", "--display"]:
@@ -602,6 +660,65 @@ class ReleaseAssetTests(unittest.TestCase):
         else:
             self.fail(f"Unexpected external command: {argv}")
         return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    def test_sign_submits_only_the_signed_dmg_and_checksums_after_stapling(self):
+        archive = self.root / "signing" / release.ARCHIVE
+        sidecar = archive.with_suffix(".dmg.sha256")
+        identity = "fixture-identity"
+        keychain = self.root / "fixture-keychain"
+        submission_id = "f01a2fac-10c0-422d-bf0b-cdcb99e356cf"
+        stages = []
+
+        def sign_command(argv, **kwargs):
+            if argv[:2] == ["/usr/bin/codesign", "--force"]:
+                if argv[-1] == archive:
+                    self.assertEqual(argv[2:-1], ["--sign", identity, "--keychain", keychain, "--timestamp"])
+                    stages.append("sign DMG")
+                else:
+                    self.assertIn("runtime", argv)
+                    self.assertIn("--timestamp", argv)
+                    stages.append(f"sign {argv[-1].relative_to(self.app.parent)}")
+            elif argv[0] == "/usr/bin/ditto":
+                shutil.copytree(argv[1], argv[2], symlinks=True)
+            elif argv[:2] == ["/usr/bin/hdiutil", "create"]:
+                staging = argv[argv.index("-srcfolder") + 1]
+                self.assertEqual({path.name for path in staging.iterdir()}, {"Cito.app", "Applications"})
+                self.assertEqual(os.readlink(staging / "Applications"), "/Applications")
+                self.assertEqual(argv[argv.index("-format") + 1], "UDZO")
+                self.assertEqual(argv[argv.index("-volname") + 1], "Cito")
+                self.assertEqual(argv[-1], archive)
+                archive.write_bytes(b"signed fixture")
+                stages.append("create DMG")
+            elif argv[:3] == ["/usr/bin/xcrun", "notarytool", "submit"]:
+                self.assertEqual(argv[3], archive)
+                self.assertIn("--wait", argv)
+                self.assertEqual(argv[argv.index("--timeout") + 1], "20m")
+                self.assertEqual(kwargs, {"check": False, "timeout": 1260})
+                stages.append("submit DMG")
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"id": submission_id, "status": "Accepted"}), "")
+            elif argv[:3] == ["/usr/bin/xcrun", "stapler", "staple"]:
+                self.assertEqual(argv[3], archive)
+                self.assertFalse(sidecar.exists())
+                archive.write_bytes(b"stapled fixture")
+                stages.append("staple DMG")
+            else:
+                if argv[:3] == ["/usr/bin/xcrun", "stapler", "validate"] and argv[3] == archive:
+                    self.assertFalse(sidecar.exists())
+                    stages.append("validate staple")
+                if argv[-1] == "--version":
+                    self.assertEqual(sidecar.read_text(), f"{release.archive_digest(archive)}  {archive.name}\n")
+                    stages.append("verify final pair")
+                return self.command(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch.object(release, "signing_credentials", return_value=contextlib.nullcontext((keychain, identity))), \
+                patch.object(release, "run", side_effect=sign_command), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            release.notarize(self.app, archive)
+            with self.assertRaisesRegex(release.ReleaseError, "Refusing to overwrite"):
+                release.notarize(self.app, archive)
+        self.assertEqual(stages, ["sign Cito.app/Contents/Helpers/Cito.app", "sign Cito.app", "create DMG",
+                                  "sign DMG", "submit DMG", "staple DMG", "validate staple", "verify final pair"])
+        self.assertIn(f"Apple notarization submission ID: {submission_id}", stdout.getvalue())
 
     def test_assets_cli_reports_reuse_only_for_verified_assets(self):
         for info, reused in ((None, False), (self.info(True, []), False), (self.info(), True),
@@ -624,17 +741,26 @@ class ReleaseAssetTests(unittest.TestCase):
                     self.assertEqual((destination / (release.ARCHIVE + ".sha256")).read_bytes(),
                                      self.remote[release.ARCHIVE + ".sha256"])
                     cli, = (index for index, argv in enumerate(self.commands) if argv[-1] == "--version")
-                    for gate in (["/usr/bin/codesign", "--verify"], ["/usr/bin/codesign", "--display"],
-                                 ["/usr/bin/xcrun", "stapler", "validate"]):
-                        stage, = (index for index, argv in enumerate(self.commands) if argv[:len(gate)] == gate)
-                        self.assertLess(stage, cli)
+                    attach, = (index for index, argv in enumerate(self.commands)
+                               if argv[:2] == ["/usr/bin/hdiutil", "attach"])
+                    for gate in (["/usr/bin/codesign", "--verify"], ["/usr/bin/codesign", "--display"]):
+                        outer, bundle = (index for index, argv in enumerate(self.commands) if argv[:len(gate)] == gate)
+                        self.assertLess(outer, attach)
+                        self.assertLess(attach, bundle)
+                        self.assertLess(bundle, cli)
+                    staple, = (index for index, argv in enumerate(self.commands)
+                               if argv[:3] == ["/usr/bin/xcrun", "stapler", "validate"])
+                    self.assertLess(staple, attach)
 
     def test_publish_retry_reuses_assets_without_emitting_workflow_outputs(self):
         for draft, names in ((False, None), (True, None), (True, [release.ARCHIVE])):
             with self.subTest(draft=draft, names=names):
                 self.commands.clear()
                 info = self.info(draft, names)
-                self.infos = [info, info, self.info()]
+                final = self.info()
+                self.infos = [info, final]
+                if names is not None:
+                    del self.remote[release.ARCHIVE + ".sha256"]
                 with contextlib.redirect_stdout(io.StringIO()) as stdout:
                     release.publish(self.tag, self.local)
                 self.assertIn("is published", stdout.getvalue())
@@ -648,16 +774,12 @@ class ReleaseAssetTests(unittest.TestCase):
                 self.assertEqual(mutations, expected)
                 self.assertEqual(self.infos, [])
 
-    def test_publish_rejects_disappeared_or_empty_draft_on_requery(self):
-        for changed in (None, self.info(True, [])):
-            with self.subTest(changed=changed):
-                self.commands.clear()
-                self.infos = [self.info(True), changed]
-                with self.assertRaisesRegex(release.ReleaseError, "changed during verification"):
-                    release.publish(self.tag, self.local)
-                self.assert_no_mutations()
-                self.assertEqual(self.output.read_text(), "sentinel=yes\n")
-                self.assertEqual(self.infos, [])
+    def test_publish_rejects_disappeared_draft_assets(self):
+        self.infos = [self.info(True)]
+        self.remote.clear()
+        with self.assertRaisesRegex(release.ReleaseError, "download failed"):
+            release.publish(self.tag, self.local)
+        self.assert_no_mutations()
 
     def assert_no_mutations(self):
         self.assertFalse([argv for argv in self.commands if argv[:2] == ["gh", "release"]
@@ -680,7 +802,7 @@ class ReleaseAssetTests(unittest.TestCase):
                     self.commands.clear()
                     self.remote[checksum] = b"invalid checksum\n" if corrupt else original
                     info = self.info(draft, names)
-                    self.infos = [self.info(True), info] if publishing else [info]
+                    self.infos = [info]
                     with self.assertRaisesRegex(release.ReleaseError, message):
                         if publishing:
                             release.publish(self.tag, self.local)
@@ -690,7 +812,7 @@ class ReleaseAssetTests(unittest.TestCase):
                     self.assertEqual(self.output.read_text(), "sentinel=yes\n")
                     self.assertEqual(self.infos, [])
 
-    def test_remote_native_verification_failure_prevents_publish_mutations(self):
+    def test_staple_verification_failure_prevents_mount_and_publish_mutations(self):
         self.reject_staple = True
         for draft in (False, True):
             with self.subTest(draft=draft):
@@ -703,23 +825,72 @@ class ReleaseAssetTests(unittest.TestCase):
                 self.assertEqual(self.infos, [])
                 self.assertEqual(self.output.read_text(), "sentinel=yes\n")
 
-                # Allow the local archive, then reject the downloaded remote copy.
-                self.infos = [self.info(draft), self.info(draft)]
-                original_command = self.command
-
-                def reject_remote(argv, **kwargs):
-                    if argv[:3] == ["/usr/bin/xcrun", "stapler", "validate"] and self.infos:
-                        return subprocess.CompletedProcess(argv, 0, "", "")
-                    return original_command(argv, **kwargs)
-
                 self.commands.clear()
-                with patch.object(release, "run", side_effect=reject_remote):
-                    with self.assertRaisesRegex(release.ReleaseError, "staple verification"):
-                        release.publish(self.tag, self.local)
+                with self.assertRaisesRegex(release.ReleaseError, "staple verification"):
+                    release.publish(self.tag, self.local)
                 self.assert_no_mutations()
-                self.assertEqual(sum(argv[-1] == "--version" for argv in self.commands), 1)
-                self.assertEqual(self.infos, [])
+                self.assertFalse(any(argv[0] == "/usr/bin/hdiutil" for argv in self.commands))
                 self.assertEqual(self.output.read_text(), "sentinel=yes\n")
+
+    def test_draft_creation_reads_back_both_assets_before_promotion(self):
+        complete = self.info()
+        self.infos = [None, self.info(True), complete]
+        self.remote.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            release.publish(self.tag, self.local)
+        self.assertEqual([argv[2] for argv in self.commands if argv[:2] == ["gh", "release"]],
+                         ["view", "create", "view", "download", "download", "edit", "view"])
+
+    def test_draft_promotion_requires_remote_dmg_bytes_and_matching_sidecar(self):
+        checksum = release.ARCHIVE + ".sha256"
+        local_sidecar = self.remote[checksum]
+        self.remote[release.ARCHIVE] = payload = b"different DMG fixture"
+        remote_digest = hashlib.sha256(payload).hexdigest()
+        for sidecar, message in ((local_sidecar, "checksum"),
+                                 (f"{remote_digest}  {release.ARCHIVE}\n".encode(), "payload differs"),
+                                 (None, "payload differs")):
+            with self.subTest(sidecar=sidecar):
+                if sidecar is None:
+                    del self.remote[checksum]
+                else:
+                    self.remote[checksum] = sidecar
+                self.infos = [self.info(True)]
+                self.commands.clear()
+                with self.assertRaisesRegex(release.ReleaseError, message):
+                    release.publish(self.tag, self.local)
+                self.assert_no_mutations()
+
+    def test_flat_dmg_is_rejected_before_cli_and_detached(self):
+        helpers = self.app / "Contents/Helpers"
+        ui = helpers / "cito-ui"
+        executable = ui.resolve(strict=True)
+        ui.unlink()
+        executable.rename(ui)
+        shutil.rmtree(helpers / "Cito.app")
+        with self.assertRaisesRegex(release.ReleaseError, "requires the nested"):
+            release.verify_archive(self.archive)
+        self.assertFalse(any(argv[-1] == "--version" for argv in self.commands))
+        self.assertEqual(self.commands[-1][:2], ["/usr/bin/hdiutil", "detach"])
+
+    def test_invalid_applications_symlink_is_rejected_before_cli_and_detached(self):
+        for target in (None, "/Applications/", "/tmp"):
+            with self.subTest(target=target):
+                self.applications_target = target
+                self.commands.clear()
+                with self.assertRaisesRegex(release.ReleaseError, "Applications symlink"):
+                    release.verify_archive(self.archive)
+                self.assertFalse(any(argv[-1] == "--version" for argv in self.commands))
+                self.assertEqual(self.commands[-1][:2], ["/usr/bin/hdiutil", "detach"])
+
+    def test_detach_failure_fails_closed_and_preserves_a_primary_validation_error(self):
+        self.reject_detach = True
+        for target, error in (("/Applications", "Release cleanup failed"), (None, "Applications symlink")):
+            with self.subTest(target=target), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.applications_target = target
+                with self.assertRaisesRegex(release.ReleaseError, error):
+                    release.verify_archive(self.archive)
+                self.assertIn("WARNING: Release cleanup failed", stderr.getvalue())
+                self.assertEqual(self.commands[-1][:2], ["/usr/bin/hdiutil", "detach"])
 
     def test_downloaded_archive_requires_expected_team_before_running_cli(self):
         for details, expected, message in (
@@ -798,14 +969,18 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaises(release.ReleaseError):
             release.tap_allows_update(None, 'version "0.10.0"', "0.10.0")
 
-    def test_archive_payload_change_is_rejected_before_extraction(self):
+    def test_archive_payload_or_sidecar_filename_change_is_rejected_before_attach(self):
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / release.ARCHIVE
             archive.write_bytes(b"original")
             release.write_checksum(archive)
-            archive.write_bytes(b"changed")
             with patch.object(release, "run") as native:
+                archive.write_bytes(b"changed")
                 with self.assertRaisesRegex(release.ReleaseError, "checksum"):
+                    release.verify_archive(archive)
+                sidecar = archive.with_suffix(".dmg.sha256")
+                sidecar.write_text(f"{release.archive_digest(archive)}  different.dmg\n")
+                with self.assertRaisesRegex(release.ReleaseError, "filename"):
                     release.verify_archive(archive)
                 native.assert_not_called()
 
@@ -815,7 +990,7 @@ class ArtifactTests(unittest.TestCase):
             archive.write_bytes(b"final signed and stapled archive fixture")
             expected = hashlib.sha256(archive.read_bytes()).hexdigest()
             self.assertEqual(release.write_checksum(archive), expected)
-            self.assertEqual(archive.with_suffix(".zip.sha256").read_text(), f"{expected}  {release.ARCHIVE}\n")
+            self.assertEqual(archive.with_suffix(".dmg.sha256").read_text(), f"{expected}  {release.ARCHIVE}\n")
 
     def test_child_failure_does_not_expose_native_diagnostics(self):
         with self.assertRaises(release.ReleaseError) as error:

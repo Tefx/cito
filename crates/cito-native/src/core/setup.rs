@@ -161,7 +161,7 @@ pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), S
             .iter()
             .any(|p| p.starts_with(lock) || lock.starts_with(p))
     };
-    for name in ["daemon.lock", "runtime/staging.lock"] {
+    for name in ["daemon.lock", "runtime/staging.lock", RELOCATION_LOCK] {
         let lock = state.join(name);
         if overlaps(&lock) || resolve(&lock).is_ok_and(|p| overlaps(&p)) {
             return Err("Config path conflicts with an ownership lock".into());
@@ -327,9 +327,19 @@ fn publish_directory(candidate: &Path, target: &Path) -> Result<(), String> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    if !target.exists() {
-        return fs::rename(candidate, target).map_err(|e| e.to_string());
-    }
+    publish_directory_generation(
+        candidate,
+        target,
+        target.try_exists().map_err(|e| e.to_string())?,
+    )
+}
+
+// Pin the publication mode at destination selection, not after the copy finishes.
+fn publish_directory_generation(
+    candidate: &Path,
+    target: &Path,
+    replace: bool,
+) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     let from =
         std::ffi::CString::new(candidate.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
@@ -337,7 +347,17 @@ fn publish_directory(candidate: &Path, target: &Path) -> Result<(), String> {
     // SAFETY: both paths are live NUL-terminated strings on the same filesystem.
     // Exchange preserves the old generation at candidate until cleanup on return.
     #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
+    let result = unsafe {
+        libc::renamex_np(
+            from.as_ptr(),
+            to.as_ptr(),
+            if replace {
+                libc::RENAME_SWAP
+            } else {
+                libc::RENAME_EXCL
+            },
+        )
+    };
     #[cfg(target_os = "linux")]
     let result = unsafe {
         libc::renameat2(
@@ -345,7 +365,11 @@ fn publish_directory(candidate: &Path, target: &Path) -> Result<(), String> {
             from.as_ptr(),
             libc::AT_FDCWD,
             to.as_ptr(),
-            libc::RENAME_EXCHANGE,
+            if replace {
+                libc::RENAME_EXCHANGE
+            } else {
+                libc::RENAME_NOREPLACE
+            },
         )
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -762,6 +786,11 @@ use super::config::ConfigSnapshot;
 use crate::plugins::try_normalize_existing_config;
 
 mod app_bundle;
+#[cfg(target_os = "macos")]
+mod relocation;
+#[cfg(target_os = "macos")]
+pub use relocation::handle_bundle_launch;
+const RELOCATION_LOCK: &str = "runtime/relocate.lock";
 #[cfg(test)]
 use app_bundle::build_mac_app_bundle_from_root;
 pub use app_bundle::build_mac_app_bundle_native;
@@ -995,6 +1024,9 @@ pub fn uninstall_setup_native(
     purge_data: bool,
 ) -> Result<(String, Vec<SetupAction>), String> {
     let resolved_config = crate::support::publication_target(config_path)?;
+    let _relocating =
+        crate::support::FileLock::try_acquire_exclusive(&state_dir.join(RELOCATION_LOCK))?
+            .ok_or("Application relocation in progress; try uninstall again after it finishes")?;
     let mut before = ConfigSnapshot::read(config_path)?;
     let config = daemon_control_config(state_dir, config_path, home_dir, Some(&before))?;
     let default_hub = config.default_hub.clone();
@@ -1045,7 +1077,11 @@ pub fn uninstall_setup_native(
         config_targets.dedup();
     }
     let staging = state.join("runtime/staging.lock");
-    let mut keep = vec![state.join("daemon.lock"), staging.clone()];
+    let mut keep = vec![
+        state.join("daemon.lock"),
+        staging.clone(),
+        state.join(RELOCATION_LOCK),
+    ];
     for target in &config_targets {
         let mut name = target.as_os_str().to_owned();
         name.push(".lock");
@@ -1293,6 +1329,10 @@ Other options: --dry-run, --force, --json";
 pub fn run_setup_cli(args: &[String]) {
     let run = || -> Result<bool, String> {
         if args == ["--open-app"] {
+            #[cfg(target_os = "macos")]
+            if relocation::intercept()? {
+                return Ok(false);
+            }
             let (config, _) = crate::plugins::load_native_config()?;
             crate::plugins::ensure_daemon(&config)?;
             if env::var("CITO_DISABLE_UI").as_deref() != Ok("1") {

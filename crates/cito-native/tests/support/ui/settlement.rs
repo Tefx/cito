@@ -476,25 +476,48 @@ fn menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it() {
 }
 
 #[test]
-fn control_reopen_reaches_the_companion_and_opens_settings() {
+fn control_reopen_opens_settings_before_remote_inventory_settles() {
+    use std::time::{Duration, Instant};
+
     let _lock = serial();
-    let f = Fixture::new(json!({}));
-    let mut l = RelayLoop::new(&f);
+    let host = Fixture::new(json!({}));
+    let plugin = host.state.join("hub/plugins/remote-channel");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.json"), json!({"id":"remote-channel","kind":"human-channel","displayName":"Remote channel","scope":"hub",
+        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"fields":[]}).to_string()).unwrap();
+    let (_, hub_port) = host.hub();
+    let proxy = port();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://","enabled":false},
+        "work":{"url":format!("http://127.0.0.1:{proxy}"),"authMode":"none","user":"alice"}
+    }}));
+    f.inventory_proxy(proxy, hub_port);
+    let mut l = ClosedLoop::new(&f);
     assert_eq!(
         l.until(|s| s.menu("header").is_object())["settings_open"],
         false
     );
-    let event = json!({"op":"reopen_ui"});
-    let (status, reply) = http(f.port, "/control", Some(&event));
-    assert_eq!((status, reply), (200, json!({"ok":true})));
+    let gate = json!({"name":"reopen"});
+    assert_eq!(http(proxy, "/gate", Some(&gate)).0, 200);
+
+    let port = f.port;
+    let start = Instant::now();
+    let reopen =
+        std::thread::spawn(move || http(port, "/control", Some(&json!({"op":"reopen_ui"}))));
+    wait(|| http(proxy, "/status", None).1["waiting"] == json!(["reopen"]));
+    let held = Instant::now();
+    assert_eq!(http(port, "/health", None).0, 200);
+    assert_eq!(reopen.join().unwrap(), (200, json!({"ok":true})));
+    assert!(start.elapsed() < Duration::from_secs(5));
     l.until(|s| s["settings_open"] == true);
-    assert_eq!(
-        l.frames
-            .iter()
-            .filter(|frame| frame["op"] == "reopen_ui")
-            .collect::<Vec<_>>(),
-        vec![&event]
-    );
+    assert_eq!(f.snapshot()["settings"]["channels"], json!([]));
+
+    // Outlast the real reopen deadline, but not the Hub's ten-second RPC timeout.
+    std::thread::sleep(Duration::from_millis(5100).saturating_sub(held.elapsed()));
+    assert_eq!(http(proxy, "/release/reopen", None).0, 200);
+    wait(|| f.snapshot()["settings"]["channels"][0]["id"] == "remote-channel");
+    l.control("settings_tab:channels");
+    l.until(|s| s.settings("settings_channel:remote-channel").is_object());
 }
 
 #[test]

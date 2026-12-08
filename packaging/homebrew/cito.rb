@@ -3,7 +3,7 @@ cask "cito" do
   version "__VERSION__"
   sha256 "__SHA256__"
 
-  url "https://github.com/Tefx/cito/releases/download/v#{version}/Cito-macos-arm64.zip"
+  url "https://github.com/Tefx/cito/releases/download/v#{version}/Cito-macos-arm64.dmg"
   name "Cito"
   desc "Cross-harness agent and human signaling network"
   homepage "https://tefx.github.io/cito/"

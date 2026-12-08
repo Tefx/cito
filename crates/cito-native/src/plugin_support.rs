@@ -763,6 +763,7 @@ pub struct FileLock {
 
 enum LockMode<'a> {
     Exclusive(Option<&'a mut dyn FnMut() -> Result<()>>),
+    TryExclusive,
     Shared,
 }
 
@@ -776,6 +777,10 @@ impl FileLock {
         wait: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Self> {
         Self::acquire_exclusive(path, Some(wait))
+    }
+
+    pub fn try_acquire_exclusive(path: &Path) -> Result<Option<Self>> {
+        Self::acquire_inner(path, LockMode::TryExclusive)
     }
 
     /// Acquire a shared lock without waiting for an exclusive holder.
@@ -794,7 +799,7 @@ impl FileLock {
         use std::io::ErrorKind::{Interrupted, NotFound, WouldBlock};
         let flags = match &mode {
             LockMode::Exclusive(None) => libc::LOCK_EX,
-            LockMode::Exclusive(Some(_)) => libc::LOCK_EX | libc::LOCK_NB,
+            LockMode::Exclusive(Some(_)) | LockMode::TryExclusive => libc::LOCK_EX | libc::LOCK_NB,
             LockMode::Shared => libc::LOCK_SH | libc::LOCK_NB,
         };
         if let Some(p) = path.parent() {
@@ -819,7 +824,7 @@ impl FileLock {
                 let error = std::io::Error::last_os_error();
                 match (&mut mode, error.kind()) {
                     (LockMode::Exclusive(Some(wait)), Interrupted | WouldBlock) => wait()?,
-                    (LockMode::Shared, WouldBlock) => return Ok(None),
+                    (LockMode::Shared | LockMode::TryExclusive, WouldBlock) => return Ok(None),
                     (_, Interrupted) => {}
                     _ => return Err(error.to_string()),
                 }
@@ -1803,7 +1808,7 @@ pub fn resolve_cli_binary(
         .find(|path| executable(path))
 }
 
-fn process_executable_path(pid: u32) -> Option<PathBuf> {
+pub(crate) fn process_executable_path(pid: u32) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         use std::{ffi::CStr, os::unix::ffi::OsStrExt};
