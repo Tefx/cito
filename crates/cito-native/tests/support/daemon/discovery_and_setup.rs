@@ -87,7 +87,7 @@ fn cli_setup_sets_and_clears_host_name_and_both_status_commands_report_precedenc
 }
 
 #[test]
-fn cli_status_uses_daemon_auth_mode_and_lists_disabled_profiles() {
+fn cli_status_uses_daemon_auth_reason_and_lists_disabled_profiles() {
     let _lock = serial();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
         "local":{"url":"local://","enabled":false},
@@ -124,6 +124,12 @@ fn cli_status_uses_daemon_auth_mode_and_lists_disabled_profiles() {
     assert!(dto.get("settings").is_none());
     assert!(
         dto["hubs"].as_array().unwrap().iter().any(|hub| {
+            hub["name"] == "work" && hub["capabilities"]["auth_reason"] == "token_missing"
+        }),
+        "{dto}"
+    );
+    assert!(
+        dto["hubs"].as_array().unwrap().iter().any(|hub| {
             hub["name"] == "local" && hub["enabled"] == false && hub["status"] == "disabled"
         }),
         "{dto}"
@@ -143,6 +149,97 @@ fn cli_status_uses_daemon_auth_mode_and_lists_disabled_profiles() {
         !ok && err.contains("Unknown or disabled Hub: local"),
         "{err}"
     );
+}
+
+#[test]
+fn cli_setup_url_rejects_online_misconfiguration_but_conserves_offline_and_metadata_edits() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let host = Fixture::new(json!({}));
+    host.daemon(&[]);
+    let non_hub_url = format!("http://127.0.0.1:{}", host.port);
+    let hub_port = port();
+    let url = format!("http://127.0.0.1:{hub_port}");
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &[
+            "setup",
+            "--hub",
+            "work",
+            "--url",
+            &url,
+            "--auth",
+            "token",
+            "--token",
+            "candidate-token",
+            "--json",
+        ],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        receipt["warning"]
+            .as_str()
+            .unwrap()
+            .contains("Hub saved, but it could not be reached"),
+        "{receipt}"
+    );
+    let before = fs::read(&f.config).unwrap();
+    let saved: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(saved["hubs"]["work"]["url"], url);
+    assert_eq!(saved["hubs"]["work"]["token"], "candidate-token");
+    assert_eq!(saved["hubs"]["work"]["authMode"], "token");
+
+    let engine = cito_native::core::hub::HubEngine::open(&host.state.join("remote")).unwrap();
+    let auth =
+        cito_native::core::auth::HubAuth::new("token", Some("expected-token".into()), None, None)
+            .unwrap();
+    let server = engine.start_server("127.0.0.1", hub_port, auth).unwrap();
+    for (target, endpoint, extra, message) in [
+        (
+            "work",
+            url.as_str(),
+            &["--auth", "none"][..],
+            "Choose Token access",
+        ),
+        (
+            "work",
+            url.as_str(),
+            &["--auth", "token", "--token", "wrong-token"],
+            "Shared access token was rejected",
+        ),
+        ("studio", non_hub_url.as_str(), &[], "not a Cito Hub"),
+    ] {
+        let mut args = vec!["setup", "--hub", target, "--url", endpoint];
+        args.extend_from_slice(extra);
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(!ok && err.contains(message), "{args:?}: {out} {err}");
+        assert_eq!(fs::read(&f.config).unwrap(), before, "{args:?}");
+    }
+    // The now-reachable Hub would reject the preserved token. A metadata edit
+    // must not turn this existing profile into a new credential submission.
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &[
+            "setup", "--hub", "work", "--url", &url, "--user", "alice", "--json",
+        ],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    assert!(
+        serde_json::from_str::<Value>(&out)
+            .unwrap()
+            .get("warning")
+            .is_none(),
+        "{out}"
+    );
+    let after: Value = serde_json::from_slice(&fs::read(&f.config).unwrap()).unwrap();
+    let mut expected = saved;
+    expected["hubs"]["work"]["user"] = json!("alice");
+    assert_eq!(after, expected);
+    server.shutdown();
+    engine.shutdown();
 }
 
 #[test]

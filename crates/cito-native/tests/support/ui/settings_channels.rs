@@ -1473,6 +1473,171 @@ fn channel_hub_strip_keyboard_and_accessibility_reach_offscreen_hubs() {
 }
 
 #[test]
+fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let mut frame = state();
+    for (mode, reason, label, guidance, field) in [
+        (
+            "token",
+            Some("token_missing"),
+            "Access token required",
+            "Access token required — Check or replace the shared access token in Edit.",
+            Some("settings_hub_token"),
+        ),
+        (
+            "token",
+            Some("token_rejected"),
+            "Access token required",
+            "Access token required — Check or replace the shared access token in Edit.",
+            Some("settings_hub_token"),
+        ),
+        (
+            "none",
+            Some("anonymous_rejected"),
+            "Authentication required",
+            "Authentication required — This Hub requires authentication — check Access in Edit.",
+            Some("settings_hub_url"),
+        ),
+        ("none", None, "Hub unavailable", "Hub unavailable", None),
+    ] {
+        for hub in [&mut cfg["hubs"][1], &mut frame["hubs"][1]] {
+            hub["auth_mode"] = json!(mode);
+            hub["status"] = json!(if reason.is_some() {
+                "auth_required"
+            } else {
+                "disconnected"
+            });
+            hub["capabilities"] = json!({"auth_reason":reason});
+        }
+        if reason.is_none() {
+            // The target is below the initial Settings viewport.
+            let rows = cfg["hubs"].as_array_mut().unwrap();
+            for index in 0..5 {
+                let mut row = rows[1].clone();
+                row["enabled"] = json!(false);
+                row["name"] = json!(format!("archive-{index}"));
+                rows.insert(1, row);
+            }
+        }
+        frame["settings"] = cfg.clone();
+        send_ui_fixture(&f, p, frame.clone());
+        control(&f, p, "open_settings");
+        control(&f, p, "settings_tab:channels");
+        control(&f, p, "channel_hub_selector:work");
+        let inbox = inspect_as(&f, p, Some("dark"));
+        let summary = inbox.settings("inbox_control_summary");
+        assert_eq!(summary["text"], label);
+        assert_eq!(summary["tooltip"], guidance);
+        assert_eq!(summary["accessibility_label"], guidance);
+        assert!(
+            summary["label_measured_width"].as_f64().unwrap()
+                <= summary["label_width"].as_f64().unwrap(),
+            "The reason must fit without truncation: {summary}"
+        );
+        assert_eq!(summary["maximum_lines"], 1);
+        assert_eq!(summary["wraps"], false);
+        assert_eq!(inbox.settings("inbox_control_bar")["height"], 50);
+        assert_eq!(inbox.settings("toggle_inbox")["enabled"], false);
+        assert!(inbox.settings("sign_in_inbox").is_null());
+        let (id, title) = if field.is_some() {
+            ("edit_inbox_hub", "Edit Hub…")
+        } else {
+            ("open_inbox_hub_settings", "Hub Settings…")
+        };
+        assert_eq!(inbox.settings(id)["text"], title);
+        assert_eq!(inbox.settings(id)["y"], 14);
+        control(&f, p, id);
+        let target = inspect_as(&f, p, Some("dark"));
+        assert_eq!(target["settings_tab"], "hubs");
+        if let Some(field) = field {
+            assert_eq!(target["field_editors"][0]["id"], field);
+            assert_eq!(target.settings("submit_add_hub")["text"], "Save Hub");
+            control(&f, p, "cancel_add_hub");
+        } else {
+            let scroll = target.settings("settings_hubs_tab");
+            let row = target.settings("settings_hub:work");
+            let y = row["y"].as_f64().unwrap();
+            let visible = scroll["content_y"].as_f64().unwrap();
+            assert!(
+                y >= visible
+                    && y + row["height"].as_f64().unwrap()
+                        <= visible + scroll["content_height"].as_f64().unwrap()
+            );
+            assert!(target.settings("add_hub_form").is_null());
+            assert_eq!(
+                inbox.settings("inbox_control_dot")["background"],
+                target.settings("settings_hub_status_dot:work")["background"]
+            );
+        }
+    }
+}
+
+#[test]
+fn inbox_recovery_preserves_an_unsaved_add_or_edit_draft_on_another_tab() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let project = |status| {
+        let mut frame = state_with_settings(settings());
+        frame["settings"]["hubs"][1]["status"] = json!(status);
+        frame["hubs"][1] = frame["settings"]["hubs"][1].clone();
+        send_ui_fixture(&f, p, frame);
+    };
+
+    for (open, field, value, submit) in [
+        (
+            "open_add_hub",
+            "settings_hub_url",
+            "https://draft.example.com",
+            "Join Hub",
+        ),
+        (
+            "edit_hub:personal",
+            "settings_hub_user",
+            "draft-user",
+            "Save",
+        ),
+    ] {
+        project("disconnected");
+        control(&f, p, "open_settings");
+        control(&f, p, "settings_tab:hubs");
+        control(&f, p, open);
+        input(&f, p, field, value);
+        control(&f, p, "settings_tab:channels");
+        control(&f, p, "channel_hub_selector:work");
+        control(&f, p, "open_inbox_hub_settings");
+        let settings = inspect(&f, p);
+        assert_eq!(settings["settings_tab"], "hubs");
+        assert_eq!(settings.settings("add_hub_form")["hidden"], false);
+        assert_eq!(settings.settings(field)["text"], value);
+        assert_eq!(settings.settings("submit_add_hub")["text"], submit);
+        assert!(settings.settings("add_hub_error").is_null());
+
+        project("auth_required");
+        control(&f, p, "settings_tab:channels");
+        control(&f, p, "edit_inbox_hub");
+        let blocked = inspect(&f, p);
+        assert_eq!(blocked["settings_tab"], "hubs");
+        assert_eq!(blocked.settings(field)["text"], value);
+        assert_eq!(blocked.settings("submit_add_hub")["text"], submit);
+        assert_eq!(blocked.settings("add_hub_error")["hidden"], false);
+        assert_eq!(
+            blocked.settings("add_hub_error")["text"],
+            "Save or cancel the current Hub draft before editing work."
+        );
+        control(&f, p, "cancel_add_hub");
+    }
+
+    control(&f, p, "settings_tab:channels");
+    control(&f, p, "edit_inbox_hub");
+    let edit = inspect(&f, p);
+    assert_eq!(edit["settings_tab"], "hubs");
+    assert_eq!(edit.settings("settings_hub_name")["text"], "work");
+    assert!(edit.settings("add_hub_error").is_null());
+}
+
+#[test]
 fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));

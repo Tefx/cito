@@ -79,24 +79,15 @@ private final class SettingsHubsView: NSView, NSTextFieldDelegate {
 
 extension Hub {
     var settingsRowDetail: String? {
-        let diagnostic = (error?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        switch enabled ? status : "disabled" {
-        case "disabled": return "Disabled"
-        case "auth_required" where auth_mode == "oidc":
-            let title = "Sign-in required"
-            return diagnostic.map { $0 == title ? title : "\(title) · \($0)" } ?? title
-        case "auth_required" where auth_mode == "token": return "Check or replace the shared access token in Edit."
-        case "connected": return diagnostic
-        case "connecting": return diagnostic ?? "Connecting…"
-        case "disconnected": return diagnostic ?? "Offline"
-        default: return diagnostic ?? "Unavailable"
+        switch readiness {
+        case .connected: return diagnostic
+        case .connecting, .offline: return diagnostic ?? readiness.detail
+        default: return readiness.labelAndDetail
         }
     }
 
     func representsSettingsDiagnostic(_ text: String) -> Bool {
-        if text == settingsRowDetail { return true }
-        return enabled && status == "auth_required" && auth_mode == "oidc" &&
-            text == error?.trimmingCharacters(in: .whitespacesAndNewlines)
+        text == settingsRowDetail || (readiness.requiresAuthentication && representsDiagnostic(text))
     }
 
     var settingsRowSubtitle: String {
@@ -121,14 +112,14 @@ extension Companion {
                 return Hub(name: hub.name, url: hub.url, auth_mode: hub.auth_mode, enabled: hub.enabled,
                     is_default: hub.is_default, status: readiness.status, user: hub.user, error: readiness.error, issuer: hub.issuer,
                     client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: readiness.can_login, redirect_port: hub.redirect_port,
-                    principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint)
+                    principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: readiness.capabilities)
             }
         }
         return hubs.map { hub in
             Hub(name: hub.name, url: "", auth_mode: hub.auth_mode, enabled: hub.enabled,
                 is_default: hub.is_default, status: hub.status, user: hub.user, error: hub.error,
                 issuer: nil, client_id: nil, is_builtin: hub.is_builtin, can_login: hub.can_login,
-                principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint)
+                principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: hub.capabilities)
         }
     }
 
@@ -179,6 +170,10 @@ extension Companion {
             }
         }
         if hubForm.auth == previous.auth { hubForm.auth = saved.auth }
+        if hubForm.user == previous.user, previous.user != saved.user {
+            hubForm.user = saved.user
+            updateUnfocusedHubField("settings_hub_user", saved.user)
+        }
         if hubForm.issuer == previous.issuer, previous.issuer != saved.issuer {
             hubForm.issuer = saved.issuer
             updateUnfocusedHubField("settings_hub_issuer", saved.issuer)
@@ -266,7 +261,7 @@ extension Companion {
     }
 
     var hostError: HubInlineError? {
-        hostPort.error ?? (projectedHostActionOwner == nil ? sharingError.map { .init($0) } : nil)
+        hostPort.error ?? (hostDiagnosticOwnedByBanner ? nil : sharingError.map { .init($0) })
     }
     var hostExpanded: Bool { settings?.host_hub.enabled == true || hostPort.pending || hostPort.draft != nil || hostError != nil }
     func refreshMountedHostPortFeedback() {
@@ -933,7 +928,7 @@ extension Companion {
                     }
                 }
                 let profile = HubFormProfile(name: name, url: url, endpoint: endpoint, auth: self.hubForm.auth,
-                    issuer: self.hubForm.issuer, clientId: self.hubForm.clientId,
+                    user: self.hubForm.user, issuer: self.hubForm.issuer, clientId: self.hubForm.clientId,
                     redirectPort: self.hubForm.redirectPort, trust: submittedTrust)
                 let pending = PendingHubSave(profile: profile, requestId: UUID().uuidString, generation: self.hubForm.generation, nameExplicit: nameExplicit)
                 self.hubForm.pendingSave=pending; self.hubForm.error=nil
@@ -983,9 +978,7 @@ extension Companion {
         var rowTop = headerAction.frame.minY - 10
         for (index, hub) in hubs.enumerated() {
             let local=hub.is_builtin == true
-            let status = hub.enabled ? hub.status : "disabled"
-            let switchAccount = status == "connected" && hub.auth_mode == "oidc"
-            let canAuthenticate = hub.enabled && (hub.can_login == true || switchAccount)
+            let readiness = hub.readiness
             let subtitle = hub.settingsRowSubtitle
             let row = roundedView(NSRect(x:16,y:0,width:cardWidth,height:0),radius:9,color:.labelColor.withAppearanceAlpha(0.05),border:.labelColor.withAppearanceAlpha(0.10))
             row.autoresizingMask = [.width]
@@ -1023,7 +1016,7 @@ extension Companion {
             rowTop -= 6
             for action in orderActions { action.frame.origin.y = 7 + (lowerRowHeight - action.frame.height) / 2 }
             row.identifier = NSUserInterfaceItemIdentifier("settings_hub:\(hub.name)")
-            let dot = roundedView(NSRect(x:CitoMetrics.cardInset,y:rowHeight-24,width:8,height:8),radius:4,color:statusColor(status))
+            let dot = roundedView(NSRect(x:CitoMetrics.cardInset,y:rowHeight-24,width:8,height:8),radius:4,color:readiness.color)
             dot.identifier = NSUserInterfaceItemIdentifier("settings_hub_status_dot:\(hubName)")
             row.addSubview(dot)
             let nameLabel = textLabel(hub.name,NSRect(x:28,y:rowHeight-24,width:0,height:16),size:12.5,weight:.semibold)
@@ -1037,25 +1030,21 @@ extension Companion {
             subtitleLabel.autoresizingMask = [.width]
             row.addSubview(subtitleLabel)
 
-            let edit=MenuControl("Edit",frame:NSRect(x:0,y:rowHeight-25,width:52,height:22),radius:6)
+            let editTitle = readiness.recovery == .editHub ? HubReadiness.Recovery.editHub.title : "Edit"
+            let edit=MenuControl(editTitle,frame:NSRect(x:0,y:rowHeight-25,width:editTitle == "Edit" ? 52 : 0,height:22),radius:6)
             edit.identifier=NSUserInterfaceItemIdentifier("edit_hub:\(hub.name)")
             edit.style = .neutral
-            edit.pressed={ [weak self] in
-                guard let self=self else{return}
-                self.hubForm = HubFormState(editing: hub)
-                self.rebuildSettingsPanel(revealAddHub: true, syncFields: false)
-                if let field = self.hubFormFocusTarget() { self.settingsPanel?.makeFirstResponder(field) }
-            }
+            edit.pressed={ [weak self] in self?.openHubSettings(hub: hubName, edit: true) }
             row.addSubview(edit)
             let login: MenuControl?
-            if canAuthenticate {
-                let loginBtn = MenuControl(switchAccount ? "Switch Account" : "Sign In…", frame: NSRect(x: 0, y: 0, width: 0, height: 22), radius: 6)
+            if let authentication = hub.authenticationAction, let action = authentication.hubAction {
+                let loginBtn = MenuControl(authentication.title, frame: NSRect(x: 0, y: 0, width: 0, height: 22), radius: 6)
                 loginBtn.identifier = NSUserInterfaceItemIdentifier("login_hub:\(hubName)")
                 loginBtn.reservedTitles = ["Sign In…", "Switch Account", "Signing In…"].map { ($0, nil) }
                 if isPending("hub_action", hub: hubName) { loginBtn.setPending("Signing In…") }
                 loginBtn.pressed = { [weak self] in
                     guard let self, !self.isPending("hub_action", hub: hubName) else { return }
-                    self.emit(["op": "hub_action", "hub": hubName, "action": switchAccount ? "switch_account" : "login"])
+                    self.emit(["op": "hub_action", "hub": hubName, "action": action])
                 }
                 row.addSubview(loginBtn)
                 login = loginBtn

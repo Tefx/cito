@@ -882,6 +882,146 @@ fn host_hub_failed_projection_and_trailing_error_have_one_error_surface() {
 }
 
 #[test]
+fn real_hub_admission_keeps_rejected_drafts_and_settles_unreachable_saves() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let hub_port = port();
+    remote.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            remote.state.to_str().unwrap(),
+            "--auth",
+            "token",
+            "--token",
+            "fixture-token",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
+    let remote_url = format!("http://127.0.0.1:{hub_port}");
+    let non_hub_url = format!("http://127.0.0.1:{}", f.port);
+    let mut cycle = ClosedLoop::new(&f);
+    cycle.open_panel("settings", None);
+    cycle.control("settings_tab:hubs");
+    cycle.control("open_add_hub");
+    cycle.input("settings_hub_name", "work");
+    let initial = read_json(&f.config);
+    for (url, mode, error) in [
+        (&non_hub_url, "none", "this URL is not a Cito Hub"),
+        (
+            &remote_url,
+            "none",
+            "This Hub requires a shared access token",
+        ),
+        (
+            &remote_url,
+            "token",
+            "Shared access token was rejected by this Hub",
+        ),
+    ] {
+        cycle.input("settings_hub_url", url);
+        cycle.control(&format!("settings_hub_auth:{mode}"));
+        if mode == "token" {
+            cycle.input("settings_hub_token", "wrong-token");
+        }
+        // A second identical, rejected submission also proves the secure token draft survived.
+        for _ in 0..if mode == "token" { 2 } else { 1 } {
+            cycle.control("submit_add_hub");
+            let rejected = cycle.until(|s| {
+                s["pending_hub_save"] == ""
+                    && s.settings("add_hub_error")["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains(error))
+            });
+            assert_eq!(rejected.settings("settings_hub_url")["text"], url.as_str());
+            assert_eq!(rejected.settings("settings_hub_name")["text"], "work");
+            assert_eq!(rejected.settings("submit_add_hub")["enabled"], true);
+            assert!(rejected.settings("settings_error_banner").is_null());
+            assert_eq!(read_json(&f.config), initial);
+        }
+    }
+
+    let warning =
+        "Hub saved, but it could not be reached right now. Cito will retry automatically.";
+    let offline = format!("http://127.0.0.1:{}", port());
+    cycle.input("settings_hub_url", &offline);
+    cycle.control("settings_hub_auth:none");
+    cycle.control("submit_add_hub");
+    let saved = cycle.until(|s| {
+        s.settings("settings_error_label")["text"] == warning
+            && s.settings("add_hub_form").is_null()
+            && s.settings("settings_hub:work").is_object()
+    });
+    assert_eq!(saved["pending_hub_save"], "");
+    assert_eq!(read_json(&f.config)["hubs"]["work"]["url"], offline);
+    cycle.control("dismiss_settings_error");
+
+    let invite = format!("http://127.0.0.1:{}", port());
+    cycle.send_command(json!({"op":"test_clipboard","text":json!({"url":invite,"name":"archive","auth_mode":"none"}).to_string()}));
+    cycle.control("paste_hub_invite");
+    let joined = cycle.until(|s| {
+        s.settings("settings_error_label")["text"] == warning
+            && s.settings("settings_hub:archive").is_object()
+    });
+    assert_ne!(joined.settings("paste_hub_invite")["text"], "Joining…");
+    assert_eq!(read_json(&f.config)["hubs"]["archive"]["url"], invite);
+}
+
+#[test]
+fn duplicate_endpoint_admission_detail_reaches_settings_and_cli_status() {
+    let _lock = serial();
+    let url = format!("http://127.0.0.1:{}", port());
+    let f = Fixture::new(json!({"hubs":{
+        "personal":{"url":url,"user":"alice"},
+        "work":{"url":format!("{url}/"),"user":"alice"}
+    }}));
+    let mut cycle = ClosedLoop::new(&f);
+    let detail = "Hub URL is already configured under 'personal'";
+    let snapshot = f.snapshot();
+    let work = snapshot["settings"]["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "work")
+        .unwrap();
+    assert_eq!(work["status"], "disconnected");
+    assert_eq!(work["error"], format!("INVALID_INPUT: {detail}"));
+    assert!(!snapshot["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["name"] == "work"));
+
+    cycle.open_panel("settings", None);
+    cycle.control("settings_tab:hubs");
+    let view = cycle.until(|s| s.settings("settings_hub_status:work").is_object());
+    let row = view.settings("settings_hub_status:work");
+    for field in ["text", "tooltip"] {
+        assert!(
+            row[field]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(" · {detail}")),
+            "{row}"
+        );
+    }
+    for args in [&["status"][..], &["status", "--hub", "work"]] {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(
+            ok && out.contains(&format!("work · Hub unavailable · {detail}")),
+            "{out} {err}"
+        );
+    }
+}
+
+#[test]
 fn editing_host_port_retires_saved_feedback_in_place() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -1004,13 +1144,14 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
     cfg["hubs"][1]["status"] = json!("auth_required");
     cfg["hubs"][1]["auth_mode"] = json!("oidc");
     cfg["hubs"][1]["can_login"] = json!(true);
-    cfg["hubs"][1]["error"] = json!("Account lacks required role");
+    cfg["hubs"][1]["capabilities"] = json!({"auth_reason":"oidc_sign_in"});
+    cfg["hubs"][1]["error"] = json!("Sign in to reconnect");
     f.send(p, json!({"op":"settings","settings":cfg}));
     let snapshot = inspect(&f, p);
     assert!(snapshot.settings("settings_hub_status:work")["text"]
         .as_str()
         .unwrap()
-        .ends_with("Sign-in required · Account lacks required role"));
+        .ends_with(" · Sign-in required"));
     assert_eq!(snapshot.settings("login_hub:work")["text"], "Sign In…");
     control(&f, p, "login_hub:work");
     let login = latest(&f, p, "hub_action");
@@ -1019,6 +1160,7 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
     cfg["hubs"][1]["auth_mode"] = json!("token");
     cfg["hubs"][1]["can_login"] = json!(false);
     cfg["hubs"][1]["error"] = json!("Authentication failed");
+    cfg["hubs"][1]["capabilities"]["auth_reason"] = json!("token_rejected");
     f.send(p, json!({"op":"settings","settings":cfg}));
     let snapshot = inspect(&f, p);
     assert!(snapshot.settings("settings_hub_status:work")["text"]
@@ -1027,8 +1169,9 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
         .ends_with("Check or replace the shared access token in Edit."));
     assert!(snapshot.settings("login_hub:work").is_null());
 
-    // The row's underlying error matches the receipt, but the text actually
-    // rendered inline is generic Edit guidance, so it cannot replace the banner.
+    // The row already covers the matching projected auth failure. A stale
+    // request must not retire the pending action; the matching receipt does.
+    assert_eq!(snapshot.settings("edit_hub:work")["text"], "Edit Hub…");
     for request in [json!("stale-login"), login["request_id"].clone()] {
         f.send(
             p,
@@ -1036,13 +1179,8 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
             "request_id":request,"error":"Authentication failed"}),
         );
         let settled = inspect(&f, p);
-        if request != login["request_id"] {
-            assert!(settled.settings("settings_error_banner").is_null());
-        } else {
-            assert_eq!(
-                settled.settings("settings_error_label")["text"],
-                "Authentication failed"
-            );
+        assert!(settled.settings("settings_error_banner").is_null());
+        if request == login["request_id"] {
             assert_eq!(
                 settled.settings("settings_hub_status:work")["text"],
                 snapshot.settings("settings_hub_status:work")["text"]
@@ -1058,63 +1196,83 @@ fn hub_row_owns_only_the_banner_copy_it_currently_renders() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "hubs");
-    let token = "Check or replace the shared access token in Edit.";
-    for (auth, status, error, banner, hub) in [
+    for (auth, reason, label, detail) in [
         (
             "token",
-            "auth_required",
-            Some("Access denied"),
-            token,
-            Some("work"),
+            Some("token_missing"),
+            Some("Access token required"),
+            "Check or replace the shared access token in Edit.",
         ),
-        ("token", "auth_required", Some("Access denied"), token, None),
+        (
+            "token",
+            Some("token_rejected"),
+            Some("Access token required"),
+            "Check or replace the shared access token in Edit.",
+        ),
+        ("oidc", Some("oidc_sign_in"), None, "Sign-in required"),
         (
             "oidc",
-            "auth_required",
-            Some("Account not authorized"),
-            "Account not authorized",
+            Some("oidc_role_denied"),
             None,
+            "Account lacks required role",
         ),
         (
-            "oidc",
-            "auth_required",
-            Some("Account not authorized"),
-            "Sign-in required · Account not authorized",
-            Some("work"),
+            "none",
+            Some("anonymous_rejected"),
+            Some("Authentication required"),
+            "This Hub requires authentication — check Access in Edit.",
         ),
-        ("none", "disconnected", None, "Offline", None),
+        ("none", None, None, "Hub unavailable."),
     ] {
         let work = &mut cfg["hubs"][1];
         work["auth_mode"] = json!(auth);
-        work["status"] = json!(status);
-        work["error"] = json!(error);
+        work["status"] = json!(if reason.is_some() {
+            "auth_required"
+        } else {
+            "disconnected"
+        });
+        work["error"] = json!(reason.map(|_| "Access denied"));
+        work["capabilities"] = json!({"auth_reason":reason});
         send_companion(&f, p, json!({"op":"settings","settings":cfg}));
-        let mut failure = json!({"op":"error","source_op":"hub_action","error":banner});
-        if let Some(hub) = hub {
-            failure["hub"] = json!(hub);
-        }
-        send_companion(&f, p, failure);
+        send_companion(
+            &f,
+            p,
+            json!({"op":"error","source_op":"hub_action","hub":"work","error":detail}),
+        );
         let view = inspect(&f, p);
+        let ending = match label {
+            Some(label) => format!(" · {label} — {detail}"),
+            None => format!(" · {detail}"),
+        };
         assert!(view.settings("settings_hub_status:work")["text"]
             .as_str()
             .unwrap()
-            .ends_with(&format!(" · {banner}")));
+            .ends_with(&ending));
+        if reason == Some("oidc_role_denied") {
+            assert_eq!(view.settings("login_hub:work")["text"], "Switch Account");
+        }
         assert!(view.settings("settings_error_banner").is_null());
     }
 
     control(&f, p, "open_add_hub");
     let form = inspect(&f, p);
     assert!(form.settings("settings_hub_status:work").is_null());
-    assert_eq!(form.settings("settings_error_label")["text"], "Offline");
+    assert_eq!(
+        form.settings("settings_error_label")["text"],
+        "Hub unavailable."
+    );
     send_companion(
         &f,
         p,
-        json!({"op":"error","source_op":"setup_save_hub","error":"Offline"}),
+        json!({"op":"error","source_op":"setup_save_hub","error":"Hub unavailable."}),
     );
     let failed = inspect(&f, p);
-    assert_eq!(failed.settings("add_hub_error")["text"], "Offline");
+    assert_eq!(failed.settings("add_hub_error")["text"], "Hub unavailable.");
     // Identical form copy does not own the existing hub_action banner.
-    assert_eq!(failed.settings("settings_error_label")["text"], "Offline");
+    assert_eq!(
+        failed.settings("settings_error_label")["text"],
+        "Hub unavailable."
+    );
     control(&f, p, "cancel_add_hub");
     let rows = inspect(&f, p);
     assert!(rows.settings("settings_hub_status:work").is_object());
@@ -1151,6 +1309,14 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
     assert_eq!(foreign.settings("settings_error_label")["text"], error);
 
     cfg["hubs"][1]["error"] = json!(error);
+    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    let blocked = inspect(&f, p);
+    assert!(blocked.settings("settings_hub_status:work")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(" · Sign-in required"));
+    assert_eq!(blocked.settings("settings_error_label")["text"], error);
+    cfg["hubs"][1]["status"] = json!("connected");
     send_companion(&f, p, json!({"op":"settings","settings":cfg}));
     let own = inspect(&f, p);
     assert!(row_has_error(&own, "personal"));
@@ -1239,21 +1405,29 @@ fn host_port_and_other_host_targets_keep_independent_timeout_diagnostics() {
 fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    let mut frame = state_with_settings(settings());
-    frame["settings"]["host_hub"]["enabled"] = json!(true);
-    send_ui_fixture(&f, p, frame);
+    let mut cfg = settings();
+    cfg["host_hub"]["enabled"] = json!(true);
+    send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
     for id in ["toggle_host_hub", "toggle_host_hub_auth"] {
         control(&f, p, id);
         let request = latest(&f, p, "set_host_hub");
         assert_eq!(inspect(&f, p).settings(id)["enabled"], false);
-        f.send(p, json!({"op":"error","source_op":"set_host_hub","request_id":request["request_id"],"error":"Sharing failed"}));
+        cfg["host_hub"]["error"] = json!("Sharing failed");
+        f.send(p, json!({"op":"settings","source_op":"set_host_hub","request_id":request["request_id"],"ok":false,"error":"Sharing failed","settings":cfg}));
         let s = inspect(&f, p);
         assert_eq!(s["pending_controls"], json!([]));
         assert_eq!(s.settings(id)["enabled"], true);
         assert_eq!(s.settings("settings_error_label")["text"], "Sharing failed");
+        assert!(s.settings("host_hub_error").is_null());
         control(&f, p, "dismiss_settings_error");
+        let dismissed = inspect(&f, p);
+        assert!(dismissed.settings("settings_error_banner").is_null());
+        let card = dismissed.settings("host_hub_card");
+        assert!(nodes(&card["children"]).iter().any(|n| {
+            n["id"] == "host_hub_error" && n["hidden"] == false && n["text"] == "Sharing failed"
+        }));
     }
 }
 

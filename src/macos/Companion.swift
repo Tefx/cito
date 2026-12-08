@@ -61,6 +61,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var availableCollapsed = true
     var collapsedGroups = Set<String>()
     var directoryWarnings: [String] = []
+    var directoryWarningKinds: [String: String] = [:]
     var directorySessionMode: DirectorySessionMode = .standard
     var previousFrontmostApp: NSRunningApplication?
     var directoryQuerySynchronized = false
@@ -126,12 +127,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var headlessMenuPanel: KeyWindow?
     #endif
     var directoryVisible = false
+    var directoryVisitGeneration: Int = 0
     var directoryQuery = "" { didSet { if oldValue != directoryQuery { resetDirectoryActionContext() } } }
     var directoryScopeFilter = "all" { didSet { if oldValue != directoryScopeFilter { resetDirectoryActionContext() } } }
     var directoryHarnessFilter: DirectoryHarnessSelection = .all { didSet { if oldValue != directoryHarnessFilter { resetDirectoryActionContext() } } }
     var directoryHub = "" { didSet {
         if directoryHub != oldValue {
-            resetDirectoryActionContext()
+            endDirectoryVisit()
             directoryDirty = true
         }
     } }
@@ -378,6 +380,20 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         var redirectPort = ""
         var oidcManualExpanded = false
 
+        var hasUnsavedDraft: Bool {
+            switch mode {
+            case .closed:
+                return false
+            case .add:
+                return pendingSave != nil || !name.isEmpty || !url.isEmpty || auth != "auto" ||
+                    trustSelection != .inheritOrDefault || !token.isEmpty || !user.isEmpty || hasOIDCDraft
+            case .edit(let initial):
+                return pendingSave != nil || name != initial.name || urlEdited || auth != initial.auth ||
+                    trustSelection != .inheritOrDefault || !token.isEmpty || user != initial.user ||
+                    issuer != initial.issuer || clientId != initial.clientId || redirectPort != initial.redirectPort
+            }
+        }
+
         var hasOIDCDraft: Bool { !issuer.isEmpty || !clientId.isEmpty || !redirectPort.isEmpty }
         var oidcExpanded: Bool {
             if oidcManualExpanded { return true }
@@ -395,17 +411,68 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
         init(mode: Mode = .closed) { self.mode = mode }
         init(editing hub: Hub) {
-            mode = .edit(hub.formProfile)
-            name = hub.name
-            url = hub.url
-            auth = hub.auth_mode
-            user = hub.user ?? ""
-            issuer = hub.issuer ?? ""
-            clientId = hub.client_id ?? ""
-            redirectPort = hub.redirect_port.map(String.init) ?? ""
+            let initial = hub.formProfile
+            mode = .edit(initial)
+            name = initial.name
+            url = initial.url
+            auth = initial.auth
+            user = initial.user
+            issuer = initial.issuer
+            clientId = initial.clientId
+            redirectPort = initial.redirectPort
         }
     }
     var hubForm = HubFormState()
+
+    func openHubSettings(hub name: String, edit: Bool) {
+        if !settingsVisible || settingsActiveTab != SettingsTab.hubs.rawValue {
+            openSettingsPanel(tab: SettingsTab.hubs.rawValue)
+        } else if !headless, let window = settingsPanel, !window.isKeyWindow {
+            presentPanel(window)
+        }
+        guard settingsActiveTab == SettingsTab.hubs.rawValue,
+              let window = settingsPanel, let root = window.contentView else { return }
+        if hubForm.hasUnsavedDraft {
+            if edit && hubForm.initialHub?.name != name {
+                hubForm.error = .init("Save or cancel the current Hub draft before editing \(name).")
+                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
+                if let error: NSView = findView(in: root, id: "add_hub_error") {
+                    error.scrollToVisible(error.bounds)
+                }
+                return
+            }
+            if !edit {
+                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
+                if let submit: NSView = findView(in: root, id: "submit_add_hub") {
+                    submit.scrollToVisible(submit.bounds)
+                }
+                return
+            }
+        }
+        if edit, let hub = resolvedSettingsHubs.first(where: { $0.name == name }) {
+            if hubForm.initialHub?.name != name {
+                guard window.makeFirstResponder(nil) else { return }
+                hubForm = HubFormState(editing: hub)
+            }
+            rebuildSettingsPanel(preservingEditor: false, revealAddHub: true, syncFields: false, tabs: [.hubs])
+            let readiness = hub.readiness
+            let tokenField = readiness == .tokenMissing || readiness == .tokenRejected
+                ? settingsFieldControls["settings_hub_token"] : nil
+            if let field = tokenField ?? hubFormFocusTarget() {
+                field.scrollToVisible(field.bounds)
+                window.makeFirstResponder(field)
+            }
+        } else if !edit {
+            if hubForm.isOpen {
+                guard window.makeFirstResponder(nil) else { return }
+                hubForm = HubFormState()
+                rebuildSettingsPanel(preservingEditor: false, syncFields: false, tabs: [.hubs])
+            }
+            if let row: NSView = findView(in: root, id: "settings_hub:\(name)") {
+                row.scrollToVisible(row.bounds)
+            }
+        }
+    }
 
     func normalizeHubName(_ raw: String) -> String {
         // Match Rust's Unicode White_Space trim and preserve valid explicit names.
@@ -477,7 +544,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         settingsChannels.errors.removeValue(forKey: hub)
         let obsolete = pendingControls.filter { _, pending in
-            pending.hub == hub && (pending.bannerOwner.scope.surface == .menu ||
+            pending.hub == hub && (pending.bannerOwner.scope.surface != .settings ||
                 Self.channelControlOps.contains(pending.op) || pending.op == "human_inbox_update")
         }
         for request in obsolete.keys {
@@ -496,6 +563,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     var projectedHostActionOwner: DiagnosticOwner?
+    var hostDiagnosticOwnedByBanner: Bool {
+        guard let owner = projectedHostActionOwner else { return false }
+        return visibleSettingsBanner?.owner == owner
+    }
     var hostPort = HostHubPortState()
     var hubInvite = HubInviteState()
     var activeUninstallAlert: NSAlert?
@@ -514,6 +585,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let surface: ActionSurface
         let tab: String?
         let hub: String
+        var visit: Int = 0
     }
     struct DiagnosticOwner: Equatable {
         let requestID: String?
@@ -551,7 +623,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         switch surface {
         case .menu: return .init(surface: .menu, tab: nil, hub: effectiveTargetHub)
         case .settings: return .init(surface: .settings, tab: settingsActiveTab, hub: settingsActiveTab == "channels" ? effectiveChannelHub : "")
-        case .directory: return .init(surface: .directory, tab: directoryMode, hub: directoryHub)
+        case .directory: return .init(surface: .directory, tab: directoryMode, hub: directoryHub, visit: directoryVisitGeneration)
         }
     }
 
@@ -598,7 +670,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             switch surface {
             case .settings: if notice != nil || settingsBanner?.owner == owner { settingsBanner = notice }
             case .menu: if notice != nil || menuBanner?.owner == owner { menuBanner = notice }
-            case .directory: directoryActionNotice = notice; updateDirectoryWarnings()
+            case .directory:
+                if notice != nil || directoryActionNotice?.owner == owner {
+                    directoryActionNotice = notice; updateDirectoryWarnings()
+                }
             }
         }
     }
@@ -610,6 +685,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         if matches(settingsBanner) { settingsBanner = nil }
         if matches(menuBanner) { menuBanner = nil }
+        if matches(directoryActionNotice) { clearDirectoryActionError() }
     }
     var settingsFieldControls: [String: NSTextField] = [:]
     static let channelResetOps = ["channel_cancel_pair", "channel_unpair", "disconnect_human_channel"]
@@ -1034,13 +1110,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             return hubs.first(where: {
                 $0.is_default == true &&
                 (!requireEnabled || $0.enabled != false) &&
-                (!requireConnected || $0.status == "connected")
+                (!requireConnected || $0.readiness == .connected)
             })?.name
         }
         return settings?.hubs.first(where: {
             $0.is_default &&
             (!requireEnabled || $0.enabled) &&
-            (!requireConnected || $0.status == "connected")
+            (!requireConnected || $0.readiness == .connected)
         }).flatMap { item in
             (!requireConnected || hubs.contains(where: { $0.name == item.name })) ? item.name : nil
         }
@@ -1341,6 +1417,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if directoryVisible, directoryQueryOwner == nil {
                 refreshDirectoryViews()
                 queryDirectory()
+            } else if directoryVisible, directoryMode == "directory", let matched, matched.op == "hub_action",
+                      Self.hubSignInActions.contains(matched.bannerOwner.target) {
+                updateDirectoryEmptyState()
             }
             let invalidatedChannels = channelsAuthorityInvalidated
             channelsAuthorityInvalidated = false
@@ -1724,8 +1803,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 selectorChanged || directoryAllPeers != peers || directoryMatchedCount != (frame.matched_count ?? peers.count) ||
                 scopedDirectoryOnlineCount != online))
             if directoryMode == "directory" {
-                let warningsChanged = (frame.warnings ?? directoryWarnings) != directoryWarnings
-                directoryWarnings = frame.warnings ?? directoryWarnings
+                let warnings = frame.warnings ?? []
+                let kinds = frame.warning_kinds ?? [:]
+                let warningsChanged = warnings != directoryWarnings || kinds != directoryWarningKinds
+                directoryWarnings = warnings
+                directoryWarningKinds = kinds
                 directoryAllPeers = peers
                 serverDirectoryQuery = directoryQuery
                 serverDirectoryScope = directoryScopeFilter
@@ -1832,6 +1914,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 }
             }
             pendingControls[request] = pending
+            if directoryVisible, directoryMode == "directory", operation == "hub_action",
+               Self.hubSignInActions.contains(bannerTarget) {
+                updateDirectoryEmptyState()
+            }
         }
         if directoryActionOps.contains(operation), let request = outgoing["request_id"] as? String {
             // Full-message copy already owns this ID through its multipart buffer.

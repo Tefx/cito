@@ -1,5 +1,5 @@
 use crate::core::{
-    cli::companion_error,
+    cli::{companion_error, hub_blocked_copy, hub_disabled},
     identity::string,
     plugins::account_home_dir,
     registration::{distinct_label, is_generic_session_label},
@@ -7,6 +7,7 @@ use crate::core::{
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, path::Path};
 
+// Legacy action receipts do not carry a sampled Hub capability row.
 pub(super) fn diagnostic(raw: &str, auth_mode: Option<&str>) -> String {
     let message = companion_error(raw);
     let lower = message.to_ascii_lowercase();
@@ -36,6 +37,22 @@ fn diagnostics(row: &mut Value, keys: &[&str]) {
         if let Some(raw) = row[*key].as_str() {
             row[*key] = json!(diagnostic(raw, row["auth_mode"].as_str()));
         }
+    }
+}
+
+fn hub_diagnostic(hub: &mut Value) {
+    match hub_blocked_copy(hub) {
+        Some((title, Some(hint))) => hub["error"] = json!(format!("{title}. {hint}")),
+        Some(_) if hub_disabled(hub) => hub["error"] = Value::Null,
+        Some((title, None)) => {
+            let detail = hub["error"]
+                .as_str()
+                .map(|raw| diagnostic(raw, hub["auth_mode"].as_str()))
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| format!("{title}."));
+            hub["error"] = json!(detail);
+        }
+        None => diagnostics(hub, &["error"]),
     }
 }
 
@@ -147,7 +164,7 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
     }
     let hub_users: HashMap<_, _> = rows(frame, "hubs")
         .map(|hub| {
-            diagnostics(hub, &["error"]);
+            hub_diagnostic(hub);
             (
                 string(hub, "name").to_owned(),
                 hub["user"].as_str().unwrap_or("local").to_owned(),
@@ -163,7 +180,7 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
             diagnostics(host, &["error"]);
         }
         for hub in rows(settings, "hubs") {
-            diagnostics(hub, &["error"]);
+            hub_diagnostic(hub);
         }
         for app in rows(settings, "apps") {
             diagnostics(app, &["detail"]);
@@ -224,6 +241,36 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_diagnostics_use_structured_rejection_on_both_row_lists() {
+        let hubs = json!([
+            {"status":"auth_required","auth_mode":"none","error":"UNAUTHORIZED: bearer token required",
+                "capabilities":{"auth_reason":"anonymous_rejected"}},
+            {"status":"auth_required","auth_mode":"oidc","capabilities":{"auth_reason":"oidc_role_denied"}},
+            {"status":"disconnected","enabled":true},
+            {"status":"disconnected","error":"FAILED: "},
+            {"status":"disconnected","error":"INVALID_INPUT: Hub URL is already configured under 'personal'."},
+            {"status":"disabled","enabled":false,"error":"invalid_grant"}
+        ]);
+        let mut frame = json!({"hubs":hubs,"settings":{"hubs":hubs}});
+        project_companion_frame(&mut frame, Path::new("/home/alice"));
+        assert_eq!(frame["hubs"], frame["settings"]["hubs"]);
+        for (index, error) in [
+            json!("Authentication required. This Hub requires authentication — check Access in Settings → Hubs & Network."),
+            json!("Account lacks the required Hub role. Choose Switch Account in Cito."),
+            json!("Hub unavailable."),
+            json!("Hub unavailable."),
+            json!("Hub URL is already configured under 'personal'."),
+            Value::Null,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(frame["hubs"][index]["error"], error);
+            assert_eq!(frame["hubs"][index]["capabilities"], hubs[index]["capabilities"]);
+        }
+    }
 
     #[test]
     fn directory_presentation_names_humans_and_preserves_search_snippets() {

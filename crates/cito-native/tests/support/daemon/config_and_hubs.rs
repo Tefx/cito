@@ -604,7 +604,7 @@ fn static_token_epoch_tracks_cli_and_settings_edits_only_in_token_mode() {
         epoch
     };
     let first = epoch(true);
-    let (ok, _, err) = f.command(
+    let (ok, out, err) = f.command(
         NATIVE,
         &[
             "setup",
@@ -621,6 +621,13 @@ fn static_token_epoch_tracks_cli_and_settings_edits_only_in_token_mode() {
         "",
     );
     assert!(ok, "{err}");
+    let saved: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(saved["ok"], true);
+    assert_eq!(saved["committed"], true);
+    assert_eq!(
+        saved["warning"],
+        "Hub saved, but it could not be reached right now. Cito will retry automatically."
+    );
     wait(|| epoch(true) == first + 1);
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
     assert_eq!(epoch(false), first + 1);
@@ -639,7 +646,7 @@ fn static_token_epoch_tracks_cli_and_settings_edits_only_in_token_mode() {
 fn same_endpoint_auth_mode_change_resets_rpc_observation() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
-    let (_, remote) = host.hub();
+    let (peer, remote) = host.hub();
     let url = format!("http://127.0.0.1:{remote}");
     let f = Fixture::new(json!({"hubs":{"work":{"url":url,"authMode":"none"}}}));
     f.daemon(&[]);
@@ -653,12 +660,18 @@ fn same_endpoint_auth_mode_change_resets_rpc_observation() {
             .clone()
     };
     wait(|| work()["capabilities"]["rpc_status"] == "connected");
+    host.stop(peer);
     let save = f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work","url":url,"authMode":"oidc","issuer":"http://127.0.0.1:1","clientId":"client"}));
     assert_eq!(save["committed"], true, "{save}");
+    assert_eq!(
+        save["warning"],
+        "Hub saved, but it could not be reached right now. Cito will retry automatically."
+    );
     let replacement = work();
     assert_eq!(replacement["url"], url);
     assert_eq!(replacement["auth_mode"], "oidc");
     assert_eq!(replacement["status"], "auth_required");
+    assert_eq!(replacement["capabilities"]["auth_reason"], "oidc_sign_in");
     assert_eq!(replacement["capabilities"]["rpc_status"], "idle");
     assert_eq!(replacement["capabilities"]["sse_live"], false);
 }
@@ -1180,6 +1193,100 @@ fn live_user_reload_and_auth_mode_canonicalization_survive_restart() {
         .iter()
         .all(|r| r["status"] == "FENCED_INACTIVE" && r["hub_url"] == "local://"));
 }
+#[test]
+fn hub_saves_reject_invalid_bodies_but_commit_when_unreachable() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let server = f.spawn(
+        "python3",
+        &[
+            "-u",
+            "-c",
+            r#"import http.server, json
+class Hub(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        if not self.path.endswith('/health'):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Length', '4')
+        self.end_headers()
+        self.wfile.write(b'oops' if self.path.startswith('/malformed/') else b'no')
+        if self.path.startswith('/stall/'):
+            self.connection.recv(1)  # Keep the partial body open until the client's deadline.
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub)
+print(json.dumps(server.server_port), flush=True)
+server.serve_forever()
+"#,
+        ],
+        &[],
+    );
+    wait(|| !f.frames(server).is_empty());
+    let listening = f.frames(server)[0].as_u64().unwrap() as u16;
+    let refused = port();
+    for case in ["truncated", "malformed", "stall", "refused"] {
+        let reject = matches!(case, "truncated" | "malformed");
+        let port = if case == "refused" {
+            refused
+        } else {
+            listening
+        };
+        for surface in ["cli", "settings", "invite"] {
+            let name = format!("{surface}-{case}");
+            let url = format!("http://127.0.0.1:{port}/{case}/{surface}");
+            let before = fs::read(&f.config).unwrap();
+            let receipt = if surface == "cli" {
+                let (ok, out, err) = f.command(
+                    NATIVE,
+                    &[
+                        "setup",
+                        "--hub",
+                        &name,
+                        "--url",
+                        &url,
+                        "--json",
+                        "--no-login-item",
+                    ],
+                    "",
+                );
+                assert_eq!(ok, !reject, "{name}: {out} {err}");
+                if reject {
+                    json!({"error":err})
+                } else {
+                    serde_json::from_str(&out).unwrap()
+                }
+            } else {
+                let action = if surface == "settings" {
+                    json!({"op":"setup_save_hub","name":name,"name_explicit":true,"url":url})
+                } else {
+                    json!({"op":"paste_hub_invite","invite":json!({"name":name,"url":url}).to_string()})
+                };
+                let (status, receipt) = f.action(action);
+                assert_eq!(status, if reject { 400 } else { 200 }, "{name}: {receipt}");
+                receipt
+            };
+            if reject {
+                assert!(
+                    receipt["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("this URL is not a Cito Hub"),
+                    "{name}: {receipt}"
+                );
+                assert_eq!(fs::read(&f.config).unwrap(), before, "{name}");
+            } else {
+                assert_eq!(receipt["committed"], true, "{name}: {receipt}");
+                assert_eq!(receipt["warning"], "Hub saved, but it could not be reached right now. Cito will retry automatically.", "{name}");
+                let saved = read_json(&f.config);
+                assert_eq!(saved["hubs"][&name]["url"], url, "{saved}");
+                assert_eq!(saved["hubs"][&name]["authMode"], "none");
+            }
+        }
+    }
+}
+
 #[test]
 fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
     let _lock = serial();
@@ -2131,6 +2238,10 @@ class Mount(socketserver.StreamRequestHandler):
     length = int(line.split(b':', 1)[1])
   if path.endswith(b'/health'):
    print(json.dumps({'op':'health','path':path.decode()}), flush=True)
+  if path == b'/team/health':
+   body = json.dumps({'ok':True, 'auth_mode':'none'}).encode()
+   self.wfile.write(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
+   return
   if path not in (b'/team/%20/health', b'/team/%20/v1/rpc', b'/team/%20/v1/events'):
    self.wfile.write(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
    return
@@ -2177,6 +2288,15 @@ with Server(('127.0.0.1', int(sys.argv[1])), Mount) as server:
     let binding = listener();
     assert_eq!(binding["status"], "ACTIVE");
     assert_eq!(binding["hub_url"], raw);
+    // A credential edit probes the precise saved path. Metadata edits below must not.
+    let (_, rejected) = f.action(
+        json!({"op":"setup_save_hub","edit":true,"original_name":"work","token":"replacement"}),
+    );
+    assert_eq!(
+        rejected["error"],
+        "UNAUTHORIZED: Shared access token was rejected by this Hub."
+    );
+    let health_reads = f.frames_for(mount, "health").count();
     let (ok, out, err) = f.command(
         NATIVE,
         &["setup", "--hub", "work", "--trust", "trusted"],
@@ -2194,6 +2314,7 @@ with Server(('127.0.0.1', int(sys.argv[1])), Mount) as server:
         assert_eq!(work(&f.snapshot()["hubs"])["endpoint"], endpoint);
         assert_eq!(listener(), binding);
         assert_eq!(f.frames_for(mount, "events").count(), stream_count);
+        assert_eq!(f.frames_for(mount, "health").count(), health_reads);
         assert_eq!(
             f.frames_for(mount, "health").last().unwrap()["path"],
             "/team/%20/health"

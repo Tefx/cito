@@ -274,6 +274,110 @@ fn trust_is_local_destination_bound_and_updates_existing_slot_clones() -> Result
 }
 
 #[test]
+fn hub_admission_and_live_readiness_follow_the_remote_authority() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let token_hub = f._work_engine.start_server(
+        "127.0.0.1",
+        0,
+        HubAuth::new("token", Some("shared-key".into()), None, None)?,
+    )?;
+    let url = format!("http://{}", token_hub.address);
+    let form = json!({"op":"setup_save_hub","name":"studio","name_explicit":true,"url":url});
+    let before = f.service.raw_config()?;
+    for mode in ["none", "oidc", "token"] {
+        let mut draft = form.clone();
+        draft["auth_mode"] = json!(mode);
+        draft["token"] = json!("wrong-key");
+        let error = f.service.action(&draft).unwrap_err();
+        assert_eq!(
+            error,
+            if mode == "token" {
+                "UNAUTHORIZED: Shared access token was rejected by this Hub."
+            } else {
+                "INVALID_INPUT: This Hub requires a shared access token. Choose Token access."
+            }
+        );
+        assert_eq!(f.service.raw_config()?, before);
+    }
+    let mut draft = form;
+    draft["token"] = json!("shared-key");
+    let saved = f.service.action(&draft)?;
+    assert_eq!(saved["committed"], true);
+    assert!(saved["warning"].is_null());
+    let slot = f.service.slot("studio")?.clone();
+    assert!(slot.rpc("account_info", &json!({}))?["streams"].is_number());
+    let settings = f.service.settings_for_hub("studio");
+    let row = settings["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "studio")
+        .unwrap();
+    assert_eq!(row["capabilities"]["rpc_status"], "connected");
+    assert_eq!(row["capabilities"].get("auth_reason"), Some(&Value::Null));
+    token_hub.shutdown();
+    // Both named and unnamed offline rejoins retain the profile's original credential.
+    for invite in [json!({"name":"studio","url":url}).to_string(), url.clone()] {
+        let receipt = f
+            .service
+            .action(&json!({"op":"paste_hub_invite","invite":invite}))?;
+        assert_eq!(receipt["ok"], true);
+        assert_eq!(receipt["committed"], true);
+        assert!(string(&receipt, "warning").contains("Cito will retry automatically"));
+        assert_eq!(
+            f.service.raw_config()?["hubs"]["studio"]["token"],
+            "shared-key"
+        );
+    }
+    f.service.mutate_config(|config| {
+        config["hubs"]["studio"]["token"] = json!("");
+        Ok(())
+    })?;
+    let receipt = f.service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"studio","name":"archive","trust":"trusted","autoListen":false,"user":"bob"}))?;
+    assert_eq!(receipt["committed"], true);
+    assert!(receipt["warning"].is_null());
+    let saved = &f.service.raw_config()?["hubs"]["archive"];
+    assert_eq!(saved["authMode"], "token");
+    assert_eq!(saved["token"], "");
+    assert_eq!(saved["user"], "bob");
+    assert_eq!(saved["trust"], "trusted");
+    assert_eq!(saved["autoListen"], false);
+    let oidc = f._work_engine.start_server(
+        "127.0.0.1",
+        0,
+        HubAuth::new(
+            "oidc",
+            None,
+            Some("https://id.example.com".into()),
+            Some("studio".into()),
+        )?,
+    )?;
+    let invite = json!({"name":"team","url":format!("http://{}",oidc.address)});
+    let mut mismatch = invite.clone();
+    mismatch["authMode"] = json!("token");
+    let action = |invite: &Value| json!({"op":"paste_hub_invite","invite":invite.to_string()});
+    assert_eq!(
+        f.service.action(&action(&mismatch)).unwrap_err(),
+        "INVALID_INPUT: This Hub requires Team Sign-In."
+    );
+    let receipt = f.service.action(&action(&invite))?;
+    assert_eq!(receipt["committed"], true);
+    assert!(receipt["warning"].is_null());
+    let settings = f.service.settings_for_hub("team");
+    let team = settings["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "team")
+        .unwrap();
+    assert_eq!(team["issuer"], "https://id.example.com");
+    assert_eq!(team["client_id"], "studio");
+    assert_eq!(team["can_login"], true);
+    assert_eq!(team["capabilities"]["auth_reason"], "oidc_sign_in");
+    Ok(())
+}
+
+#[test]
 fn save_hub_honors_outer_default_selection_before_nested_config() -> Result<(), String> {
     let mut f = Fixture::new()?;
     for (name, port, outer, nested, expected) in [

@@ -276,7 +276,7 @@ impl DaemonService {
             hub["user"] = json!(self.config.effective_user(name).ok());
             hub["attachments"] = json!([]);
             if !enabled {
-                hub["capabilities"] = json!({"status":"disabled","auth_valid":false,"role_denied":false,"rpc_status":"disconnected","sse_live":false,"observation_current":false});
+                hub["capabilities"] = json!({"status":"disabled","auth_valid":false,"auth_reason":null,"role_denied":false,"rpc_status":"disconnected","sse_live":false,"observation_current":false});
             }
             self.project_human(None, false, false)
         };
@@ -410,6 +410,12 @@ impl DaemonService {
             if let Some(inbox_paused) = paused {
                 super::channels::overlay_inbox_state(channel, inbox_paused);
             }
+        }
+        if !samples
+            .get(hub)
+            .is_some_and(|sample| sample.capabilities.auth_valid())
+        {
+            return (channels, None);
         }
         if inventory["status"] == "error" {
             // Retained rows describe the last successful read, not the current service.

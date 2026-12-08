@@ -97,6 +97,11 @@ impl ChannelInventory {
             .completed_gen
             .checked_add(1)
             .ok_or("Channel inventory generation exhausted")?;
+        // Authorization belongs to Hub readiness, not the channel inventory. Keep
+        // the last inventory; the credential revision makes its bindings stale.
+        if result.is_err() && !slot.auth_valid() {
+            return Ok(());
+        }
         let refresh_error = result.as_ref().err().cloned();
         cached.value = match result {
             Ok(value) => value,

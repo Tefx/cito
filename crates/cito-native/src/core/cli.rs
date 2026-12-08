@@ -638,24 +638,24 @@ pub(super) fn project_status(
     let host_trust = payload["settings"]["host_hub"]["trust"]
         .as_str()
         .map(str::to_owned);
-    // Daemon state lists routable Hubs only. Add disabled profiles from the
-    // same snapshot's Settings projection without exposing Settings itself.
-    if hub.is_none() {
-        let disabled: Vec<_> = payload["settings"]["hubs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| hub_disabled(row))
-            .cloned()
-            .collect();
-        if let Some(rows) = payload["hubs"].as_array_mut() {
-            for mut row in disabled {
-                if !rows.iter().any(|live| live["name"] == row["name"]) {
-                    row["status"] = json!("disabled");
-                    row["error"] = Value::Null;
-                    rows.push(row);
-                }
+    // An enabled profile rejected at admission, like a disabled profile, has
+    // a Settings row but no routable slot. Include it for status reporting only.
+    let configured = payload.pointer_mut("/settings/hubs").map(Value::take);
+    if let (Some(Value::Array(configured)), Some(rows)) = (
+        configured,
+        payload.get_mut("hubs").and_then(Value::as_array_mut),
+    ) {
+        for mut row in configured {
+            if rows.iter().any(|live| live["name"] == row["name"]) {
+                continue;
             }
+            if hub_disabled(&row) {
+                row["status"] = json!("disabled");
+                row["error"] = Value::Null;
+            } else if row["status"] != "disconnected" {
+                continue;
+            }
+            rows.push(row);
         }
     }
     payload
@@ -721,25 +721,44 @@ fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn hub_disabled(hub: &Value) -> bool {
+pub(super) fn hub_disabled(hub: &Value) -> bool {
     hub["enabled"] == false || hub["status"] == "disabled"
 }
 
-fn hub_blocked_copy(hub: &Value) -> Option<(&'static str, Option<&'static str>)> {
+pub(super) fn hub_auth_copy(capabilities: &Value) -> (&'static str, &'static str) {
+    match capabilities["auth_reason"].as_str() {
+        Some("oidc_sign_in") => ("Sign-in required", "Sign in to this Hub in Cito."),
+        Some("oidc_role_denied") => (
+            "Account lacks the required Hub role",
+            "Choose Switch Account in Cito.",
+        ),
+        Some("token_missing" | "token_rejected") => (
+            "Access token required",
+            "Check or replace the shared access token in Settings → Hubs & Network.",
+        ),
+        Some("anonymous_rejected") => (
+            "Authentication required",
+            "This Hub requires authentication — check Access in Settings → Hubs & Network.",
+        ),
+        _ => (
+            "Authentication required",
+            "Check Access in Settings → Hubs & Network.",
+        ),
+    }
+}
+
+pub(super) fn hub_blocked_copy(hub: &Value) -> Option<(&'static str, Option<&'static str>)> {
     if hub_disabled(hub) {
         return Some(("Disabled", None));
     }
-    if hub["status"] != "auth_required" {
-        return None;
+    match hub["status"].as_str() {
+        Some("auth_required") => {
+            let (title, hint) = hub_auth_copy(&hub["capabilities"]);
+            Some((title, Some(hint)))
+        }
+        Some("disconnected") => Some(("Hub unavailable", None)),
+        _ => None,
     }
-    Some(match hub["auth_mode"].as_str() {
-        Some("token") => (
-            "Access token required",
-            Some("Check or replace the shared access token in Settings → Hubs & Network"),
-        ),
-        Some("oidc") => ("Sign-in required", Some("Sign in to this Hub in Cito")),
-        _ => ("Authentication required", None),
-    })
 }
 
 pub(super) fn format_host_name_status(host: &Value) -> String {
@@ -917,7 +936,6 @@ pub fn format_status(payload: &Value) -> String {
                 .unwrap_or_else(|| match hub["status"].as_str() {
                     Some("connected") => "Connected",
                     Some("connecting") => "Connecting",
-                    Some("disconnected") => "Disconnected",
                     _ => "Unavailable",
                 });
         let _ = write!(
@@ -925,19 +943,18 @@ pub fn format_status(payload: &Value) -> String {
             "  {} · {status}",
             hub["name"].as_str().unwrap_or("Hub")
         );
-        let _ = write!(text, "{}", trust_label(&hub["trust"]));
-        if let Some((_, Some(hint))) = blocked {
-            let _ = write!(text, " · {hint}");
-        }
-        if let Some(raw) = hub["error"].as_str().filter(|_| !hub_disabled(hub)) {
-            let error = presentation_error(raw);
-            if !error.is_empty()
-                && (blocked.is_none()
-                    || (hub["auth_mode"] == "oidc"
-                        && error == super::http_boundary::OIDC_ROLE_DENIAL))
-            {
-                let _ = write!(text, " · {error}");
+        let hint = blocked.and_then(|(_, hint)| hint);
+        if hint.is_none() && !hub_disabled(hub) {
+            if let Some(raw) = hub["error"].as_str() {
+                let error = presentation_error(raw);
+                if !error.trim().is_empty() {
+                    let _ = write!(text, " · {error}");
+                }
             }
+        }
+        let _ = write!(text, "{}", trust_label(&hub["trust"]));
+        if let Some(hint) = hint {
+            let _ = write!(text, " · {hint}");
         }
         text.push('\n');
     }
@@ -1518,9 +1535,15 @@ mod tests {
     fn status_auth_and_disabled_override_cached_inbox_state() {
         let output = format_status(&json!({"hubs":[
             {"name":"personal","auth_mode":"token","status":"auth_required","human_state_status":"stale",
+                "capabilities":{"auth_reason":"token_rejected"},
                 "human_availability":"ACTIVE","error":"UNAUTHORIZED: bearer token required"},
             {"name":"work","auth_mode":"oidc","status":"auth_required","human_state_status":"stale",
-                "human_paused":true,"error":"FORBIDDEN: Account lacks required OIDC role"},
+                "capabilities":{"auth_reason":"oidc_role_denied"},"human_paused":true},
+            {"name":"studio","auth_mode":"none","status":"auth_required",
+                "capabilities":{"auth_reason":"anonymous_rejected"},"error":"invalid_grant"},
+            {"name":"offline","status":"disconnected","human_availability":"ACTIVE"},
+            {"name":"duplicate","status":"disconnected","error":"INVALID_INPUT: Hub URL is already configured under 'personal'."},
+            {"name":"empty","status":"disconnected","error":"FAILED: "},
             {"name":"local","enabled":false,"status":"auth_required","human_state_status":"stale",
                 "error":"UNAUTHORIZED: Stale diagnostic"}
         ]}));
@@ -1534,12 +1557,38 @@ mod tests {
                 section.contains("Check or replace the shared access token"),
                 "{section}"
             );
-            assert!(section.contains("work · Sign-in required"), "{section}");
-            assert!(section.contains("Sign in to this Hub in Cito"), "{section}");
+            assert!(
+                section.contains("work · Account lacks the required Hub role"),
+                "{section}"
+            );
+            assert!(
+                section.contains("Choose Switch Account in Cito"),
+                "{section}"
+            );
+            assert!(
+                section.contains("studio · Authentication required"),
+                "{section}"
+            );
+            assert!(
+                section.contains("check Access in Settings → Hubs & Network"),
+                "{section}"
+            );
+            assert!(section.contains("offline · Hub unavailable"), "{section}");
             assert!(section.contains("local · Disabled\n"), "{section}");
         }
-        assert!(hubs.contains("Account lacks required OIDC role"));
-        for absent in ["bearer token required", "Paused", "Stale diagnostic"] {
+        assert!(hubs.contains(
+            "duplicate · Hub unavailable · Hub URL is already configured under 'personal'.\n"
+        ));
+        for name in ["offline", "empty"] {
+            assert!(hubs.contains(&format!("{name} · Hub unavailable\n")));
+        }
+        for absent in [
+            "bearer token required",
+            "Sign-in required",
+            "invalid_grant",
+            "Paused",
+            "Stale diagnostic",
+        ] {
             assert!(!output.contains(absent), "{output}");
         }
     }

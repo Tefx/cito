@@ -658,7 +658,8 @@ enum HubAuthState {
     MissingToken,
     OidcSignInRequired,
     OidcRoleForbidden,
-    Rejected,
+    TokenRejected,
+    AnonymousRejected,
 }
 
 #[derive(Clone, Copy)]
@@ -696,16 +697,15 @@ impl HubCapabilities {
     }
 
     pub(super) fn status(self) -> &'static str {
-        match self.auth {
-            HubAuthState::MissingToken
-            | HubAuthState::OidcSignInRequired
-            | HubAuthState::OidcRoleForbidden
-            | HubAuthState::Rejected => "auth_required",
-            HubAuthState::Valid if self.sse_live => "connected",
-            HubAuthState::Valid => match self.rpc_status {
+        if !self.auth_valid() {
+            "auth_required"
+        } else if self.sse_live {
+            "connected"
+        } else {
+            match self.rpc_status {
                 RpcStatus::Idle => "connecting",
-                status @ (RpcStatus::Connected | RpcStatus::Disconnected) => status.wire(),
-            },
+                status => status.wire(),
+            }
         }
     }
 
@@ -713,6 +713,14 @@ impl HubCapabilities {
         json!({
             "status": self.status(),
             "auth_valid": self.auth_valid(),
+            "auth_reason": match self.auth {
+                HubAuthState::Valid => None,
+                HubAuthState::MissingToken => Some("token_missing"),
+                HubAuthState::OidcSignInRequired => Some("oidc_sign_in"),
+                HubAuthState::OidcRoleForbidden => Some("oidc_role_denied"),
+                HubAuthState::TokenRejected => Some("token_rejected"),
+                HubAuthState::AnonymousRejected => Some("anonymous_rejected"),
+            },
             "role_denied": self.role_denied(),
             "rpc_status": self.rpc_status.wire(),
             "sse_live": self.sse_live,
@@ -746,7 +754,10 @@ fn oidc_role_denied(status: u16, error: &Value) -> bool {
     status == 403
         && error["code"].as_str().and_then(ErrorCode::from_wire) == Some(ErrorCode::Forbidden)
         && error["message"].as_str().is_some_and(|message| {
-            message.strip_prefix("FORBIDDEN: ").unwrap_or(message) == OIDC_ROLE_DENIAL
+            super::http_boundary::is_oidc_role_denial(&hub_error(
+                ErrorCode::Forbidden.wire(),
+                message,
+            ))
         })
 }
 
@@ -944,6 +955,8 @@ impl HubClient {
         let status = response.status;
         if status == 401 {
             self.reject_request(bearer.as_deref(), false);
+            let bytes = response.read_body(RPC_BODY_LIMIT).unwrap_or_default();
+            return self.parse_rpc_response(status, &bytes, &bearer);
         }
         deadline.check().map_err(|e| self.disconnected(e))?;
         let bytes = if status == 202 && url.scheme() == "http" {
@@ -971,50 +984,42 @@ impl HubClient {
         bytes: &[u8],
         bearer: &Option<String>,
     ) -> Result<Value, RpcError> {
-        let response = serde_json::from_slice::<Value>(bytes);
-        let code = response
-            .as_ref()
-            .ok()
-            .and_then(|value| value["error"]["code"].as_str())
-            .and_then(ErrorCode::from_wire);
-        let role_denial = self.config["authMode"] == "oidc"
-            && response
-                .as_ref()
-                .is_ok_and(|value| oidc_role_denied(status, &value["error"]));
+        let response = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+        let error = &response["error"];
+        let detail = || {
+            error["message"]
+                .as_str()
+                .or_else(|| response["message"].as_str())
+                .unwrap_or("Hub rejected request")
+        };
+        // A rejected request cannot become an outage or a revision conflict via its body.
+        if status == 401 {
+            let (_, message) = super::http_boundary::coded_error(detail());
+            return Err(hub_error(ErrorCode::Unauthorized.wire(), message.trim_start()).into());
+        }
+        let code = error["code"].as_str().and_then(ErrorCode::from_wire);
+        let role_denial = self.config["authMode"] == "oidc" && oidc_role_denied(status, error);
         if role_denial {
             self.reject_request(bearer.as_deref(), true);
+        } else if let Ok(mut state) = self.rpc_status.lock() {
+            *state = if status < 500
+                && code != Some(ErrorCode::AuthUnavailable)
+                && (response["ok"] == true
+                    || error["code"].is_string()
+                    || error["message"].is_string())
+            {
+                RpcStatus::Connected
+            } else {
+                RpcStatus::Disconnected
+            };
         }
-        if let Ok(mut state) = self.rpc_status.lock() {
-            if status >= 500 || code == Some(ErrorCode::AuthUnavailable) || response.is_err() {
-                *state = RpcStatus::Disconnected;
-            } else if status != 401 && !role_denial {
-                *state = RpcStatus::Connected;
-            }
-        }
-        let response = match response {
-            Ok(value) => value,
-            Err(_) if status != 200 => Value::Null,
-            Err(_) => {
-                return Err("HUB_UNAVAILABLE: Invalid Hub response JSON"
-                    .to_owned()
-                    .into())
-            }
-        };
-        let error = &response["error"];
         if status != 200 || response["ok"] == false || !error.is_null() {
             let fallback = match status {
-                401 => ErrorCode::Unauthorized,
                 403 => ErrorCode::Forbidden,
                 200 | 500..=599 => ErrorCode::HubUnavailable,
                 _ => ErrorCode::InvalidInput,
             };
-            let message = hub_error(
-                error["code"].as_str().unwrap_or(fallback.wire()),
-                error["message"]
-                    .as_str()
-                    .or_else(|| response["message"].as_str())
-                    .unwrap_or("Hub rejected request"),
-            );
+            let message = hub_error(error["code"].as_str().unwrap_or(fallback.wire()), detail());
             if code == Some(ErrorCode::ControlRevisionConflict) && error["snapshot"].is_object() {
                 return Err(RpcError {
                     message,
@@ -1174,11 +1179,10 @@ impl HubClient {
             HubAuthState::OidcSignInRequired => {
                 Err("UNAUTHORIZED: Sign in to this Hub in Cito".into())
             }
-            HubAuthState::Rejected if self.config["authMode"] == "oidc" => {
-                Err("UNAUTHORIZED: Sign in to this Hub in Cito".into())
+            // Static and anonymous access can recover through validated server success.
+            HubAuthState::Valid | HubAuthState::TokenRejected | HubAuthState::AnonymousRejected => {
+                Ok(())
             }
-            // A present static token can recover through validated server success.
-            HubAuthState::Valid | HubAuthState::Rejected => Ok(()),
         }
     }
     fn credential_state(&self, credential: &ActiveCredential) -> HubAuthState {
@@ -1188,23 +1192,30 @@ impl HubClient {
             HubAuthState::MissingToken
         } else if self.config["authMode"] == "oidc"
             && (credential.bearer.is_none()
+                || credential.rejection.is_some()
                 || credential.expires_at <= crate::plugins::now_ms() / 1000)
         {
             HubAuthState::OidcSignInRequired
         } else if credential.rejection.is_none() {
             HubAuthState::Valid
+        } else if credential.bearer.is_some() {
+            HubAuthState::TokenRejected
         } else {
-            HubAuthState::Rejected
+            HubAuthState::AnonymousRejected
         }
     }
     fn auth_state(&self) -> HubAuthState {
         if self.local.is_some() {
             return HubAuthState::Valid;
         }
-        self.credentials
-            .lock()
-            .map(|credential| self.credential_state(&credential))
-            .unwrap_or(HubAuthState::Rejected)
+        match self.credentials.lock() {
+            Ok(credential) => self.credential_state(&credential),
+            Err(_) => match self.config["authMode"].as_str() {
+                Some("oidc") => HubAuthState::OidcSignInRequired,
+                Some("token") => HubAuthState::TokenRejected,
+                _ => HubAuthState::AnonymousRejected,
+            },
+        }
     }
     pub(super) fn auth_valid(&self) -> bool {
         self.auth_state() == HubAuthState::Valid

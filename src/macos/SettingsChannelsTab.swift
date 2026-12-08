@@ -398,26 +398,6 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     }
 }
 
-enum ChannelHubReadiness: Equatable {
-    case connected, connecting, disabled, offline(String?)
-    case authRequired(message: String, canLogin: Bool)
-
-    init(_ hub: Hub?) {
-        guard let hub else { self = .offline(nil); return }
-        guard hub.enabled else { self = .disabled; return }
-        let detail = hub.error.flatMap { $0.isEmpty ? nil : $0 }
-        switch hub.status {
-        case "connected": self = .connected
-        case "connecting": self = .connecting
-        case "disabled": self = .disabled
-        case "auth_required":
-            let fallback = hub.auth_mode == "token" ? "Check the Hub access token" : "Sign-in required"
-            self = .authRequired(message: detail ?? fallback, canLogin: hub.can_login == true)
-        default: self = .offline(detail)
-        }
-    }
-}
-
 struct ChannelsPresentation: Equatable {
     let hub: String
     let enabledHubs: [String]
@@ -431,17 +411,13 @@ struct ChannelsPresentation: Equatable {
     let paused: Bool
     let ackOnDelivery: Bool
     let attachments: [ChannelAttachment]
-    let readiness: ChannelHubReadiness
+    let readiness: HubReadiness
+    let representedAuthDiagnostic: String?
     let signingIn: Bool
     let current: Bool
     let scope: String
     let revision: Int
     let scopeListener: String?
-
-    var canSignIn: Bool {
-        if case .authRequired(_, let canLogin) = readiness { return canLogin }
-        return false
-    }
 
     var visibleChannels: [ChannelSetupItem] {
         inventory.filter { $0.can_configure_hub == true || $0.hub_ready == true || $0.can_unpair == true }
@@ -453,16 +429,19 @@ struct ChannelsPresentation: Equatable {
         guard let owner = diagnostic.owner, owner.requestID == nil, !diagnostic.advisory,
               owner.scope.hub == hub, owner.hub.isEmpty || owner.hub == hub else { return false }
         let text = diagnostic.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        let summary = statusSummary
-        return [summary.text, summary.tooltip, inventoryDiagnostic].contains(text) ||
+        return representsStatus(text) || inventoryDiagnostic == text ||
             visibleChannels.contains { $0.warning == true && $0.detail == text }
     }
 
     var inventoryDiagnostic: String? {
         guard let error, !error.isEmpty else { return nil }
+        return representsStatus(error.trimmingCharacters(in: .whitespacesAndNewlines)) ? nil : error
+    }
+
+    private func representsStatus(_ text: String) -> Bool {
         let summary = statusSummary
-        let text = error.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text == summary.text || text == summary.tooltip ? nil : error
+        return [summary.text, summary.tooltip, readiness.label, representedAuthDiagnostic].contains(text) ||
+            (readiness.requiresAuthentication && text == readiness.detail)
     }
 
     var statusSummary: (text: String, tooltip: String, color: NSColor) {
@@ -471,14 +450,15 @@ struct ChannelsPresentation: Equatable {
             return (delivery.summary, delivery.tooltip, paused ? CitoPalette.warningText : CitoPalette.successText)
         }
         switch readiness {
-        case .authRequired(let message, _): return (message, message, CitoPalette.dangerText)
-        case .connecting: return ("Connecting…", "Connecting…", CitoPalette.warningText)
         case .connected: return ("Waiting for inbox status…", "Waiting for inbox status…", CitoPalette.warningText)
-        case .disabled: return ("Hub disabled", "Hub disabled", CitoPalette.secondaryText)
         case .offline(let detail):
             // If the inventory reports the same failure, keep it readable in the inbox summary.
-            let text = detail == error ? (detail ?? "Hub unavailable") : "Hub unavailable"
-            return (text, detail ?? text, CitoPalette.secondaryText)
+            let unavailable = readiness.availabilityLabel
+            let text = detail == error ? (detail ?? unavailable) : unavailable
+            return (text, detail ?? text, readiness.color)
+        default:
+            let text = readiness.availabilityLabel
+            return (text, readiness.requiresAuthentication ? readiness.labelAndDetail : text, readiness.color)
         }
     }
 }
@@ -504,16 +484,18 @@ extension Companion {
         "\(scope)|\(key)"
     }
 
-    func channelHubReadiness(_ hub: String) -> ChannelHubReadiness {
+    func channelHubReadiness(_ hub: String) -> HubReadiness {
+        channelReadinessRow(hub)?.readiness ?? .offline(nil)
+    }
+
+    private func channelReadinessRow(_ hub: String) -> Hub? {
         let config = settings?.hubs.first { $0.name == hub }
         let live = hubs.first { $0.name == hub }
         // A state-only loss of readiness must veto a cached Settings projection.
-        if let live, config?.enabled != false {
-            let observed = ChannelHubReadiness(live)
-            if observed != .connected { return observed }
-        }
-        if let config, let principal = live?.authenticatedPrincipal, config.authenticatedPrincipal != principal { return .offline(nil) }
-        return ChannelHubReadiness(config ?? live)
+        if let config, !config.enabled { return config }
+        if let live, live.readiness != .connected { return live }
+        if let config, let principal = live?.authenticatedPrincipal, config.authenticatedPrincipal != principal { return nil }
+        return config ?? live
     }
 
     private func normalizedChannelFieldValue(_ raw: String?, type: String) -> String {
@@ -528,7 +510,8 @@ extension Companion {
         let runtimeHub = hubs.first { $0.name == hub }
         let inventory = settingsChannels.inventory[hub] ?? []
         let user = metadata?.user ?? "local"
-        let readiness = channelHubReadiness(hub)
+        let readinessRow = channelReadinessRow(hub)
+        let readiness = readinessRow?.readiness ?? .offline(nil)
         let scopeEnabled = metadata?.supports_workspace_scope == true && metadata?.human_can_set_scope == true
         let editors = settingsChannels.editors.filter { $0.key.hasPrefix("\(hub)|\(channelPrincipal(for: hub))|") }
         var feedbackDeadlines: [TransientFeedbackStore.Key: Date] = [:]
@@ -543,7 +526,9 @@ extension Companion {
             readyReuseSources: reuseSources.filter { channelHubReadiness($0) == .connected }, error: settingsChannels.errors[hub], editors: editors, feedbackDeadlines: feedbackDeadlines,
             user: user, principalID: metadata?.principal_id, paused: metadata?.human_paused ?? false,
             ackOnDelivery: metadata?.human_ack_on_delivery ?? runtimeHub?.human_ack_on_delivery ?? true,
-            attachments: metadata?.attachments ?? [], readiness: readiness, signingIn: isPending("hub_action", hub: hub),
+            attachments: metadata?.attachments ?? [], readiness: readiness,
+            representedAuthDiagnostic: readiness.requiresAuthentication ? readinessRow?.diagnostic : nil,
+            signingIn: hubSignInPending(hub),
             current: readiness == .connected && metadata?.human_state_status == "current" &&
                 runtimeHub?.human_state_status != "stale" && runtimeHub?.human_state_status != "unknown",
             scope: metadata?.human_scope ?? "self", revision: metadata?.human_control_revision ?? 1,
@@ -823,7 +808,7 @@ extension Companion {
         let inboxDetail = textLabel(delivery.text, .zero, size: 10, color: pausedAppearance || !inbox.current ? delivery.color : CitoPalette.secondaryText)
         inboxDetail.identifier = NSUserInterfaceItemIdentifier("inbox_control_summary")
         inboxDetail.toolTip = delivery.tooltip
-        inboxDetail.setAccessibilityLabel(delivery.text)
+        inboxDetail.setAccessibilityLabel(inbox.readiness.requiresAuthentication ? delivery.tooltip : delivery.text)
         inboxDetail.maximumNumberOfLines = 1
         inboxDetail.lineBreakMode = .byTruncatingTail
         inboxDetail.cell?.wraps = false
@@ -839,21 +824,29 @@ extension Companion {
         if inbox.current && pausePending { inboxToggle.setPending(inboxPaused ? resumingInboxTitle : pausingInboxTitle) }
         inboxBar.addSubview(inboxToggle)
         var inboxActions: [NSView] = []
-        if inbox.canSignIn {
-            let signIn = MenuControl("Sign In…", frame: NSRect(x: 0, y: 0, width: 0, height: 22), radius: 6)
-            signIn.identifier = NSUserInterfaceItemIdentifier("sign_in_inbox")
-            signIn.reservedTitles = [("Sign In…", nil), ("Signing In…", nil)]
-            signIn.isEnabled = effectiveChannelHub == inboxHub
-            signIn.pressed = { [weak self] in
-                guard let self, effectiveChannelHub == inboxHub else { return }
-                let current = channelsPresentation(hub: inboxHub)
-                guard current.canSignIn, !current.signingIn else { return }
-                emit(["op": "hub_action", "hub": inboxHub, "action": "login"])
-                // The generic hub-action path also refreshes Hubs & Network.
-                rebuildSettingsPanel(tabs: [.channels])
+        if let recovery = inbox.readiness.recovery {
+            let action = recovery.hubAction
+            let button = MenuControl(recovery.title, frame: NSRect(x: 0, y: 0, width: 0, height: 22), radius: 6)
+            let id = action != nil ? "sign_in_inbox" : recovery == .editHub ? "edit_inbox_hub" : "open_inbox_hub_settings"
+            button.identifier = NSUserInterfaceItemIdentifier(id)
+            button.isEnabled = effectiveChannelHub == inboxHub
+            button.pressed = { [weak self] in
+                guard let self, effectiveChannelHub == inboxHub,
+                      channelHubReadiness(inboxHub).recovery == recovery else { return }
+                if let action {
+                    guard !hubSignInPending(inboxHub) else { return }
+                    emit(["op": "hub_action", "hub": inboxHub, "action": action])
+                    // The generic hub-action path also refreshes Hubs & Network.
+                    rebuildSettingsPanel(tabs: [.channels])
+                } else {
+                    openHubSettings(hub: inboxHub, edit: recovery == .editHub)
+                }
             }
-            if inbox.signingIn { signIn.setPending("Signing In…") }
-            inboxBar.addSubview(signIn); inboxActions.append(signIn)
+            if action != nil {
+                button.reservedTitles = [(recovery.title, nil), ("Signing In…", nil)]
+                if inbox.signingIn { button.setPending("Signing In…") }
+            }
+            inboxBar.addSubview(button); inboxActions.append(button)
         }
         if inbox.current, let id = inbox.scopeListener {
             let scope = makeInboxScopeControl(id: id, inbox: inbox, enabled: inboxEnabled, pending: scopePending)

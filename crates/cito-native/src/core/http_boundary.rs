@@ -139,6 +139,11 @@ error_codes! {
 
 pub(super) const OIDC_ROLE_DENIAL: &str = "Account lacks required OIDC role";
 
+pub(super) fn is_oidc_role_denial(error: &str) -> bool {
+    let (code, message) = coded_error(error);
+    code == ErrorCode::Forbidden.wire() && message.trim() == OIDC_ROLE_DENIAL
+}
+
 // HubEngine still returns legacy string errors for in-process callers.
 pub(super) fn legacy_hub_error(error: &str) -> (ErrorCode, Option<serde_json::Value>) {
     let (prefix, detail) = coded_error(error);

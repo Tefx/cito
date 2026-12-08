@@ -1027,13 +1027,13 @@ fn http_rpc_response_status_and_error_envelopes() {
             200,
             json!({"ok":false,"message":"Retry"}),
             Err("HUB_UNAVAILABLE: Retry"),
-            "connected",
+            "disconnected",
         ),
         (
             200,
             json!({}),
             Err("HUB_UNAVAILABLE: Invalid Hub RPC envelope"),
-            "connected",
+            "disconnected",
         ),
         (
             200,
@@ -1048,10 +1048,22 @@ fn http_rpc_response_status_and_error_envelopes() {
             "auth_required",
         ),
         (
+            401,
+            json!({"error":{"code":"HUB_UNAVAILABLE","message":"Retry"}}),
+            Err("UNAUTHORIZED: Retry"),
+            "auth_required",
+        ),
+        (
+            403,
+            json!({"error":{}}),
+            Err("FORBIDDEN: Hub rejected request"),
+            "disconnected",
+        ),
+        (
             403,
             json!({}),
             Err("FORBIDDEN: Hub rejected request"),
-            "connected",
+            "disconnected",
         ),
         (
             500,
@@ -1119,6 +1131,14 @@ fn missing_and_expired_credentials_do_not_open_rpc_or_sse_connections() {
             .unwrap_err()
             .starts_with("UNAUTHORIZED:"));
         assert_eq!(client.connection_status(), "auth_required");
+        assert_eq!(
+            client.capabilities()["auth_reason"],
+            if mode == "token" {
+                "token_missing"
+            } else {
+                "oidc_sign_in"
+            }
+        );
         assert!(!socket_ready(
             listener.as_raw_fd(),
             libc::POLLIN,
@@ -1158,12 +1178,16 @@ fn rpc_observes_401_before_body_failure_and_rejects_non_json_200() {
         });
         assert_eq!(
             client.rpc("kv_keys", &json!({})).unwrap_err(),
-            "HUB_UNAVAILABLE: Invalid Hub response JSON"
+            "HUB_UNAVAILABLE: Invalid Hub RPC envelope"
         );
         assert_eq!(client.connection_status(), "disconnected");
         assert!(client.auth_valid());
-        assert!(client.rpc("kv_keys", &json!({})).is_err());
+        assert_eq!(
+            client.rpc("kv_keys", &json!({})).unwrap_err(),
+            "UNAUTHORIZED: Hub rejected request"
+        );
         assert_eq!(client.connection_status(), "auth_required");
+        assert_eq!(client.capabilities()["auth_reason"], "token_rejected");
         assert_eq!(
             client.rejection().map(|r| r.hash).as_deref(),
             Some(super::super::identity::hash("shared-token").as_str())

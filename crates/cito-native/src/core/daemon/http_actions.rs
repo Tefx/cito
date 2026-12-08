@@ -11,10 +11,10 @@ use crate::core::{
     config::{
         apply_host_hub_patch, available_hub_name, configured_hub_url, hub_enabled,
         ordered_hub_names, repair_default_hub, resolve_hub_trust, same_effective_hub_config,
-        same_effective_hub_config_ignoring_trust, valid_advertised_name,
+        same_effective_hub_config_ignoring_trust, valid_advertised_name, HubNameUse,
     },
     database::Connection,
-    http_boundary::{coded_error, ErrorCode},
+    http_boundary::{coded_error, is_oidc_role_denial, ErrorCode},
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
 use crate::plugins::{
@@ -98,10 +98,10 @@ fn edited_hub(action: &Value) -> Option<String> {
         .or_else(|| resolve_explicit_hub_name(string(action, "name")))
 }
 
-fn invite_hub_name(invite: &Value, discovered: Option<&Value>, raw: &Value) -> String {
+fn invite_hub_name(invite: &Value, advertised: Option<&str>, raw: &Value) -> String {
     let requested = string(invite, "name");
     let base = if requested.is_empty() {
-        discovered.and_then(|config| config["discovered_name"].as_str().map(str::to_owned))
+        advertised.map(str::to_owned)
     } else if let Some(name) =
         resolve_explicit_hub_name(requested).filter(|name| valid_advertised_name(name))
     {
@@ -113,8 +113,12 @@ fn invite_hub_name(invite: &Value, discovered: Option<&Value>, raw: &Value) -> S
     available_hub_name(
         base,
         raw["hubs"].as_object(),
-        &discovered.unwrap_or(invite)["url"],
-        None,
+        &invite["url"],
+        if requested.is_empty() {
+            HubNameUse::Fresh
+        } else {
+            HubNameUse::Rejoin
+        },
     )
 }
 
@@ -750,18 +754,12 @@ fn parse_submitted_invite(raw: &str) -> Result<Value, String> {
     }
 }
 
-fn prepare_save_hub(
+fn save_hub_base(
     service: &DaemonService,
     before: &Value,
     action: &Value,
     replay: &mut Option<String>,
-) -> Result<(Value, Option<Value>), String> {
-    use crate::core::config::merge_hub_config;
-
-    let patch = action
-        .get("config")
-        .filter(|v| v.is_object())
-        .unwrap_or(action);
+) -> Result<Value, String> {
     let check_endpoint = |profile: &Value| -> Result<(), String> {
         let current = configured_hub_url(profile);
         for expected in [&action["expected_url"], &action["config"]["expected_url"]] {
@@ -781,40 +779,19 @@ fn prepare_save_hub(
         }
         Ok(())
     };
-    let merge = |base: &Value| {
+    let checked = |base: &Value| {
         check_endpoint(base)?;
-        let mut patch = patch.clone();
-        let fields = patch
-            .as_object_mut()
-            .ok_or("INVALID_INPUT: Expected Hub patch")?;
-        fields.remove("expected_url");
-        let bound = fields.remove("trust_url");
-        let submitted = fields
-            .remove("trust")
-            .or_else(|| action.get("trust").cloned());
-        let mut merged = merge_hub_config(base, &patch)?;
-        let choice = submitted.filter(|_| {
-            action["trust_url"]
-                .as_str()
-                .or_else(|| bound.as_ref().and_then(Value::as_str))
-                .is_none_or(|url| {
-                    crate::plugins::same_canonical_hub_endpoint(url, configured_hub_url(&merged))
-                })
-        });
-        if let Some(trust) = &choice {
-            merged["trust"] = trust.clone();
-        }
-        Ok((merged, choice))
+        Ok(base.clone())
     };
     let hubs = &before["hubs"];
     let Some(original) = edited_hub(action) else {
-        return merge(&Value::Null);
+        return checked(&Value::Null);
     };
     if let Some(source) = hubs.get(&original) {
-        return merge(source);
+        return checked(source);
     }
     if original == "local" {
-        return merge(&json!({"url":"local://"}));
+        return checked(&json!({"url":"local://"}));
     }
 
     // The rename pre-image, not a profile guessed from its endpoint, supplies
@@ -840,7 +817,7 @@ fn prepare_save_hub(
     }
     check_endpoint(&hubs[target])?;
     *replay = Some(target.to_owned());
-    merge(&saved["profile"])
+    checked(&saved["profile"])
 }
 
 pub(super) fn prune_hub_aliases(
@@ -1007,52 +984,96 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let before = s.raw_config()?;
         let mut resolved = None;
         let mut replay = None;
-        let (mut submitted, merged) = if op == "paste_hub_invite" {
-            let invite = parse_submitted_invite(string(action, "invite"))?;
-            // An invite supplies a profile, never an edit of an existing one.
-            let submitted = json!({
-                "op":"setup_save_hub",
-                "name":invite["name"],
-                "url":invite["url"],
-                "set_default":invite["set_default"],
-            });
-            (
-                submitted,
-                crate::core::config::merge_hub_config(&Value::Null, &invite).map(|cfg| (cfg, None)),
-            )
+        use crate::core::config::{
+            admit_hub_config, canonicalize_hub_aliases, merge_hub_config, probe_hub_health,
+        };
+        let invite = op == "paste_hub_invite";
+        let mut submitted = if invite {
+            parse_submitted_invite(string(action, "invite"))?
         } else {
-            (
-                action.clone(),
-                prepare_save_hub(s, &before, action, &mut replay),
-            )
+            action.clone()
+        };
+        let base = if invite {
+            Ok(Value::Null)
+        } else {
+            save_hub_base(s, &before, &submitted, &mut replay)
         };
         // Refuse a self-invite before contacting its discovery endpoint. The
         // locked save rechecks the entire profile with the then-current port.
         let address = s.host_server.as_ref().map(|server| server.address);
         drop(guard);
-        let discovered = merged.and_then(|(merged, trust_choice)| {
-            if hub_enabled(&merged)
-                && super::host_hub::is_own_host_hub_url(string(&merged, "url"), address)
-            {
-                Err(super::host_hub::OWN_HUB_ERROR.into())
-            } else {
-                crate::core::config::discover_hub_config(merged)
-                    .map(|config| (config, trust_choice))
+        let discovered = base.and_then(|mut base| {
+            let mut patch = submitted
+                .get("config")
+                .filter(|v| v.is_object())
+                .unwrap_or(&submitted)
+                .clone();
+            canonicalize_hub_aliases(&mut patch);
+            let mut health = None;
+            if invite {
+                let url = configured_hub_url(&patch);
+                let unnamed = string(&patch, "name").is_empty();
+                let saved = if unnamed {
+                    crate::core::config::unique_hub_at_endpoint(before["hubs"].as_object(), &patch)?
+                } else {
+                    None
+                };
+                let name = if let Some(saved) = saved {
+                    saved.to_owned()
+                } else {
+                    if unnamed {
+                        if hub_enabled(&patch) && super::host_hub::is_own_host_hub_url(url, address)
+                        {
+                            return Err(super::host_hub::OWN_HUB_ERROR.into());
+                        }
+                        health = Some(probe_hub_health(url, hub_enabled(&patch)));
+                    }
+                    invite_hub_name(&patch, health.as_ref().and_then(|h| h.name()), &before)
+                };
+                base = before["hubs"][&name].clone();
+                resolved = Some(name);
             }
+            let choice = patch
+                .as_object_mut()
+                .and_then(|fields| fields.remove("trust"))
+                .or_else(|| submitted.get("trust").cloned());
+            let mut merged = merge_hub_config(&base, &patch)?;
+            let trust_choice = choice.filter(|_| {
+                submitted["trust_url"]
+                    .as_str()
+                    .or_else(|| patch["trust_url"].as_str())
+                    .is_none_or(|url| same_canonical_hub_endpoint(url, configured_hub_url(&merged)))
+            });
+            if let Some(trust) = &trust_choice {
+                merged["trust"] = trust.clone();
+            }
+            if hub_enabled(&merged)
+                && super::host_hub::is_own_host_hub_url(configured_hub_url(&merged), address)
+            {
+                return Err(super::host_hub::OWN_HUB_ERROR.into());
+            }
+            let explicit_auth = patch["authMode"].is_string();
+            let metadata_edit = ["user", "autoListen", "trust"]
+                .iter()
+                .any(|key| merged.get(*key) != base.get(*key))
+                || edited_hub(&submitted).is_some_and(|name| {
+                    submitted["name"]
+                        .as_str()
+                        .is_some_and(|new| !new.is_empty() && new != name)
+                });
+            admit_hub_config(
+                &base,
+                merged,
+                explicit_auth,
+                invite || submitted["reset_name"] == true || (explicit_auth && !metadata_edit),
+                health,
+            )
+            .map(|(config, warning)| (config, trust_choice, warning))
         });
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.check_action(ui)?;
-        if op == "paste_hub_invite" {
-            // Discovery may normalize the URL. Resolve collisions against the same
-            // config snapshot that the save will check under its publication lock.
-            resolved = Some(invite_hub_name(
-                &submitted,
-                discovered.as_ref().ok().map(|(config, _)| config),
-                &before,
-            ));
-        }
-        let result = discovered.and_then(|(config, trust_choice)| {
+        let result = discovered.and_then(|(config, trust_choice, warning)| {
             submitted["config"] = config;
             s.reload_slots()?;
             let maintenance = s.save_hub(
@@ -1062,8 +1083,12 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 &before,
                 trust_choice.as_ref(),
             )?;
+            let mut receipt = json!({"ok":true});
+            if let Some(warning) = warning {
+                receipt["warning"] = json!(warning);
+            }
             Ok(committed_projection(
-                json!({"ok":true}),
+                receipt,
                 maintenance.and(s.reload_slots()),
             ))
         });
@@ -1456,8 +1481,7 @@ impl DaemonService {
                 .as_object()
                 .ok_or("INVALID_INPUT: Hubs must be an object")?;
             let source_exists = hubs.get(&original).is_some_and(Value::is_object);
-            let replayable_invite = resolved_hub.is_some() && requested_name.is_empty();
-            let mut name = if editing && !source_exists {
+            let name = if editing && !source_exists {
                 explicit_name
                     .or_else(|| replay_destination.map(str::to_owned))
                     .ok_or("INVALID_INPUT: Unknown hub to edit")?
@@ -1475,7 +1499,11 @@ impl DaemonService {
                     cfg["discovered_name"].as_str().map(str::to_owned),
                     Some(hubs),
                     &cfg["url"],
-                    reset_name.then_some(original.as_str()),
+                    if reset_name {
+                        HubNameUse::Rename(&original)
+                    } else {
+                        HubNameUse::Rejoin
+                    },
                 )
             };
             *resolved_hub = Some(name.clone());
@@ -1568,27 +1596,6 @@ impl DaemonService {
                 })
             {
                 return Err("INVALID_INPUT: Hub name already exists".into());
-            }
-            // An unnamed re-import of the identical saved remote profile is a
-            // rejoin, even if the server now advertises a different name.
-            if replayable_invite && cfg["url"] != "local://" && v["hubs"][&name].is_null() {
-                if let Some((alias, saved)) = hubs.iter().find(|(_, saved)| {
-                    if !crate::plugins::same_canonical_hub_endpoint(
-                        configured_hub_url(saved),
-                        &destination,
-                    ) {
-                        return false;
-                    }
-                    let mut comparable = (*saved).clone();
-                    comparable["url"] = cfg["url"].clone();
-                    comparable["trust"] = cfg["trust"].clone();
-                    comparable == cfg
-                }) {
-                    cfg["trust"] =
-                        json!(resolve_hub_trust(Some(saved), &destination, trust_choice)?.as_str());
-                    name = alias.clone();
-                    *resolved_hub = Some(name.clone());
-                }
             }
             if !enabled {
                 check_last_enabled_hub(v, if editing { &original } else { &name })?;
@@ -2166,24 +2173,26 @@ impl DaemonService {
         let mut result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
         let shown =
             super::projection::project_directory_peers(hub, result["listeners"].as_array_mut());
-        let (warnings, companion_warnings): (Vec<_>, Vec<_>) = result["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|warning| {
-                let name = string(warning, "hub");
-                let message = string(warning, "message");
-                let mode = self
-                    .slots
-                    .get(name)
-                    .and_then(|s| crate::core::hub::configured_auth_mode(&s.config));
-                let diagnostic = super::companion_projection::diagnostic(message, mode);
-                (
-                    format!("{name}: {message}"),
-                    format!("{name}: {diagnostic}"),
-                )
-            })
-            .unzip();
+        let mut warnings = Vec::new();
+        let mut companion_warnings = Vec::new();
+        let mut warning_kinds = Map::new();
+        for warning in result["warnings"].as_array().into_iter().flatten() {
+            let name = string(warning, "hub");
+            let message = string(warning, "message");
+            let mode = self
+                .slots
+                .get(name)
+                .and_then(|s| crate::core::hub::configured_auth_mode(&s.config));
+            let diagnostic = super::companion_projection::diagnostic(message, mode);
+            let kind = if super::mcp::requires_auth_retry(message) || is_oidc_role_denial(message) {
+                "auth_required"
+            } else {
+                "unavailable"
+            };
+            warnings.push(format!("{name}: {message}"));
+            companion_warnings.push(format!("{name}: {diagnostic}"));
+            warning_kinds.insert(name.into(), json!(kind));
+        }
         let mut frame = json!({"op":"directory","hub":hub,"request_id":action["request_id"],"query":string(action,"query"),"scope":action["scope"].as_str().unwrap_or("all"),"harness":action["harness"].as_str().unwrap_or("all"),"matched_count":result["matched_count"],"online_count":result["online_count"],"shown_count":shown,"peers":result["listeners"],"warnings":warnings});
         if let Some(mode @ ("all" | "human" | "plugin")) = action["harness_mode"].as_str() {
             frame["harness_mode"] = json!(mode);
@@ -2191,6 +2200,7 @@ impl DaemonService {
         self.project_activity(&mut frame, &self.address_book())?;
         let mut projection = frame.clone();
         projection["warnings"] = json!(companion_warnings);
+        projection["warning_kinds"] = Value::Object(warning_kinds);
         self.emit(projection);
         Ok(frame)
     }
@@ -2638,7 +2648,7 @@ impl DaemonService {
                         None,
                         raw_config.as_ref().and_then(|raw| raw["hubs"].as_object()),
                         &invite["url"],
-                        editing,
+                        editing.map_or(HubNameUse::Rejoin, HubNameUse::Rename),
                     );
                     invite["resolved_name"] = json!(resolved);
                 }
@@ -3210,4 +3220,36 @@ impl DaemonService {
         self.clear_disconnected_candidates();
         crate::setup::purge_disconnected_metadata(&self.config.state_dir)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn directory_forbidden_warnings_do_not_request_credential_refresh() -> Result<(), String> {
+    use crate::core::http_boundary::OIDC_ROLE_DENIAL;
+    let mut fixture = super::event_tests::Fixture::new()?;
+    let mailbox = Arc::new(super::UiMailbox::default());
+    fixture.service.ui = Some(mailbox.clone());
+    for (error, kind) in [
+        (format!("FORBIDDEN:  {OIDC_ROLE_DENIAL} "), "auth_required"),
+        ("FORBIDDEN: admin required".into(), "unavailable"),
+        (
+            "FORBIDDEN: target registration not found".into(),
+            "unavailable",
+        ),
+        (
+            format!("FORBIDDEN_TARGET_SCOPE: {OIDC_ROLE_DENIAL}"),
+            "unavailable",
+        ),
+    ] {
+        assert!(!super::mcp::requires_auth_retry(&error));
+        fixture.service.directory_result(
+            &json!({"request_id":"search"}),
+            Ok(json!({"warnings":[{"hub":"work","message":error}]})),
+        )?;
+        assert!(!mailbox.pending.lock().unwrap().is_empty());
+        let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        assert_eq!(frame["op"], "directory");
+        assert_eq!(frame["warning_kinds"], json!({"work":kind}), "{error}");
+    }
+    Ok(())
 }

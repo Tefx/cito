@@ -596,7 +596,13 @@ extension Companion {
             let dismiss=MenuControl("Dismiss",frame:NSRect(x:450,y:10,width:22,height:20),symbol:"xmark")
             dismiss.identifier=NSUserInterfaceItemIdentifier("dismiss_settings_error")
             dismiss.style = .subtleHeader
-            dismiss.pressed={ [weak self] in self?.settingsBannerError=nil; self?.rebuildSettingsPanel(tabs: []) }
+            dismiss.pressed = { [weak self] in
+                guard let self else { return }
+                let restoreHostError = hostDiagnosticOwnedByBanner
+                settingsBannerError = nil
+                if restoreHostError { projectedHostActionOwner = nil }
+                rebuildSettingsPanel(tabs: restoreHostError ? [.hubs] : [])
+            }
             banner.addSubview(dismiss)
             layoutBar(in: banner, insetLeft: 10, insetRight: 8, y: 7, height: 26, spacing: 8,
                       flexible: label, trailing: [dismiss])

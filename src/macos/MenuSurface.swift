@@ -1,10 +1,5 @@
 import AppKit
 
-func menuDiagnostic(_ message: String) -> String {
-    message.replacingOccurrences(of: #"(?i)\bbearer\s+token\s+required\b"#, with: "Access token required", options: .regularExpression)
-        .replacingOccurrences(of: #"(?i)\binvalid_grant\b"#, with: "Sign-in authorization was rejected", options: .regularExpression)
-}
-
 extension Companion: NSMenuDelegate {
     func uniqueSessionCount(for hub: String = "") -> Int {
         Dictionary(grouping: listeners.filter { $0.harness != "human" && (hub.isEmpty || $0.hub == hub) }, by: \.harness)
@@ -12,34 +7,30 @@ extension Companion: NSMenuDelegate {
     }
     var humanListening: Bool { hubs.first { $0.name == effectiveTargetHub }?.human_availability == "ACTIVE" }
 
-    func statusColor(_ status: String) -> NSColor {
-        status == "connected" ? CitoPalette.successText : status == "connecting" ? CitoPalette.warningText : status == "auth_required" ? CitoPalette.dangerText : CitoPalette.secondaryText
-    }
+    #if CITO_HEADLESS_ORACLE
+    func statusColor(_ status: String) -> NSColor { HubReadiness(status: status).color }
+    #endif
     var effectiveTargetHub: String {
         if !selectedTargetHub.isEmpty && hubs.contains(where: { $0.name == selectedTargetHub }) {
             return selectedTargetHub
         }
         return resolvedDefaultHub(requireEnabled: true, requireConnected: true)
-            ?? hubs.first(where: { $0.status == "connected" })?.name
+            ?? hubs.first(where: { $0.readiness == .connected })?.name
             ?? hubs.first?.name ?? ""
     }
 
     private var showsMenuHubControls: Bool {
-        hubs.count != 1 || hubs.contains { !($0.is_builtin == true && $0.status == "connected" && $0.error == nil) }
+        hubs.count != 1 || hubs.contains { !($0.is_builtin == true && $0.readiness == .connected && $0.diagnostic == nil) }
     }
 
     private func needsAttention(_ hub: Hub) -> Bool {
-        (hub.status != "connected" && hub.status != "connecting") || hub.error != nil
+        (hub.readiness != .connected && hub.readiness != .connecting) || hub.diagnostic != nil
     }
 
     private func drawerStatus(_ hub: Hub) -> String {
-        if let error = hub.error { return menuDiagnostic(error) }
-        switch hub.status {
-        case "connected": return "Connected"
-        case "connecting": return "Connecting to hub…"
-        case "auth_required": return "Sign-in required"
-        default: return "Offline"
-        }
+        let readiness = hub.readiness
+        if readiness.requiresAuthentication || readiness == .disabled { return readiness.detail }
+        return hub.diagnostic ?? readiness.label
     }
 
     private func showsAttentionDrawer(_ hub: Hub) -> Bool {
@@ -78,11 +69,12 @@ extension Companion: NSMenuDelegate {
     func menuProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
         guard let owner = diagnostic.owner, !diagnostic.advisory, showsMenuHubControls,
               owner.requestID == nil || owner.op == "hub_action" else { return false }
-        let message = menuDiagnostic(diagnostic.message)
+        let message = diagnostic.message.trimmingCharacters(in: .whitespacesAndNewlines)
         return hubs.contains { hub in
-            let status = drawerStatus(hub)
-            return (owner.hub.isEmpty || owner.hub == hub.name) && showsAttentionDrawer(hub) &&
-                (message == status || message == "\(hub.name) · \(status)")
+            guard (owner.hub.isEmpty || owner.hub == hub.name), showsAttentionDrawer(hub) else { return false }
+            let prefix = "\(hub.name) · "
+            let detail = message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
+            return hub.representsDiagnostic(detail)
         }
     }
 
@@ -108,7 +100,7 @@ extension Companion: NSMenuDelegate {
             cardMenu.removeItem(item)
         }
         guard let notice = visibleMenuBanner else { return }
-        let message = menuDiagnostic(notice.message)
+        let message = notice.message
         let label = NSTextField(wrappingLabelWithString: message)
         label.font = .systemFont(ofSize: 10)
         label.textColor = notice.advisory ? CitoPalette.warningText : CitoPalette.dangerText
@@ -167,7 +159,7 @@ extension Companion: NSMenuDelegate {
     }
 
     func updateStatusItem() {
-        let warning = hubs.contains { $0.status != "connected" || $0.error != nil }
+        let warning = hubs.contains { $0.readiness != .connected || $0.error != nil }
         let count = uniqueSessionCount()
         let icon: StatusIconState = warning ? .warning : (count > 0 || unreadCount > 0) ? .active : .idle
         var detail = warning ? "Hub connection needs attention"
@@ -430,8 +422,8 @@ extension Companion: NSMenuDelegate {
         let header = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 40))
         header.addSubview(textLabel("Cito", NSRect(x: 12, y: 12, width: 32, height: 18), size: 13, weight: .bold))
         let humanHub = hubs.first { $0.name == targetHub }
-        let signInRequired = "Sign-in required", offline = "Offline"
-        let compactHeader = hubs.count > 1 && humanHub?.status == "connected" && humanHub?.human_paused != true && humanHub?.error == nil
+        let targetReadiness = humanHub?.readiness ?? .offline(nil)
+        let compactHeader = hubs.count > 1 && targetReadiness == .connected && humanHub?.human_paused != true && humanHub?.error == nil
         let hubGap: CGFloat = 4
         func hubPillWidth(_ title: String) -> CGFloat { measureTextWidth(title, font: btnFont) + 24 }
         let hubPillNaturalWidths = hubs.map { hubPillWidth($0.name) }
@@ -441,9 +433,7 @@ extension Companion: NSMenuDelegate {
             subWidth = 0
         } else {
             let subtitleText: String
-            if humanHub?.status == "auth_required" { subtitleText = signInRequired }
-            else if ["unreachable","error","disconnected"].contains(humanHub?.status ?? "") { subtitleText = "Hub unavailable" }
-            else if humanHub?.status != "connected" { subtitleText = "Connecting…" }
+            if targetReadiness != .connected { subtitleText = targetReadiness.availabilityLabel }
             else if humanHub?.human_paused == true { subtitleText = "Inbox paused" }
             else if humanHub?.error != nil { subtitleText = "Hub needs attention" }
             else if !sortedFleet.isEmpty { subtitleText = "Sessions listening" }
@@ -471,31 +461,27 @@ extension Companion: NSMenuDelegate {
                 drawer.addSubview(control); controls.append(control)
                 return control
             }
+            let readiness = hub.readiness
             let signingIn = hubSignInPending(hub.name)
-            // can_login describes sign-in recovery; connected OIDC Hubs can switch accounts.
-            let canSwitchAccount = hub.enabled && hub.status == "connected" && hub.auth_mode == "oidc"
-            if attention && !signingIn && hub.enabled && hub.status != "auth_required" {
-                button(hub.status == "connected" ? "Reconnect" : "Connect", "reconnect") { [weak self] in
+            if attention && !signingIn && readiness != .disabled && !readiness.requiresAuthentication {
+                button(readiness == .connected ? "Reconnect" : "Connect", "reconnect") { [weak self] in
                     self?.emit(["op": "hub_action", "hub": hub.name, "action": "reconnect"], from: .menu)
                 }.style = .prominent
             }
-            if signingIn || (account && canSwitchAccount) || (attention && hub.can_login == true) {
-                let title = account ? "Switch Account" : "Sign In…"
-                let login = button(title, "login") { [weak self] in
-                    self?.emit(["op": "hub_action", "hub": hub.name, "action": account ? "switch_account" : "login"], from: .menu)
+            if let authentication = hub.authenticationAction, let action = authentication.hubAction,
+               readiness != .connected || account || signingIn {
+                let login = button(authentication.title, "login") { [weak self] in
+                    self?.emit(["op": "hub_action", "hub": hub.name, "action": action], from: .menu)
                 }
-                login.reservedTitles = [(title, nil), ("Signing In…", nil)]
+                login.reservedTitles = [(authentication.title, nil), ("Signing In…", nil)]
                 if signingIn { login.setPending("Signing In…") }
-                else if hub.status == "auth_required" { login.style = .prominent }
+                else if readiness.requiresAuthentication { login.style = .prominent }
             }
-            _ = button("Hub Settings…", "open_hub_settings") { [weak self] in
+            let settingsAction: HubReadiness.Recovery = readiness.recovery == .editHub ? .editHub : .hubSettings
+            _ = button(settingsAction.title, "open_hub_settings") { [weak self] in
                 guard let self else { return }
                 self.cardMenu.cancelTracking()
-                self.openSettingsPanel(tab: "hubs")
-                if let root = self.settingsPanel?.contentView,
-                   let row: NSView = self.findView(in: root, id: "settings_hub:\(hub.name)") {
-                    row.scrollToVisible(row.bounds)
-                }
+                self.openHubSettings(hub: hub.name, edit: settingsAction == .editHub)
             }
             if attention {
                 button("Dismiss attention for \(hub.name)", "dismiss_hub_attention", symbol: "xmark") { [weak self] in
@@ -532,12 +518,7 @@ extension Companion: NSMenuDelegate {
             let isSingleDefault = hubs.count == 1 && hub.is_builtin == true
             let title: String
             if isSingleDefault {
-                switch hub.status {
-                case "connected": title = hub.user ?? "Connected"
-                case "connecting": title = "Connecting…"
-                case "auth_required": title = "Sign In"
-                default: title = offline
-                }
+                title = hub.readiness == .connected ? hub.user ?? hub.readiness.label : hub.readiness.label
             } else {
                 title = hub.name
             }
@@ -552,14 +533,14 @@ extension Companion: NSMenuDelegate {
             }
             let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: geometry.pillHeight), radius: geometry.pillRadius)
             pill.identifier = NSUserInterfaceItemIdentifier("hub:\(hub.name)")
-            if hubs.count == 1 { pill.style = hub.status == "connected" && hub.error == nil ? .prominent : .neutral }
+            if hubs.count == 1 { pill.style = hub.readiness == .connected && hub.error == nil ? .prominent : .neutral }
             pill.label.font = btnFont
             pill.label.lineBreakMode = .byTruncatingMiddle
-            pill.segmentIndicatorColor = CitoPalette.segmentInk(statusColor(hub.enabled ? hub.status : "disabled"))
+            pill.segmentIndicatorColor = CitoPalette.segmentInk(hub.readiness.color)
             let dot = roundedView(.zero, radius: 3, color: pill.segmentIndicatorColor)
             pill.addSubview(dot)
             pill.segmentIndicator = dot
-            pill.toolTip = isSingleDefault ? (hub.status == "connected" ? "Connected · \(hub.user ?? "local")" : title) : "\(hub.name) · \(["connected":"Connected", "auth_required":signInRequired, "disconnected":offline, "connecting":"Connecting…"][hub.status] ?? "Unavailable")"
+            pill.toolTip = isSingleDefault ? (hub.readiness == .connected ? "Connected · \(hub.user ?? "local")" : title) : "\(hub.name) · \(hub.readiness.label)"
             pill.setAccessibilityLabel(pill.toolTip ?? hub.name)
             pill.pressed = { [weak self] in
                 guard let self else { return }
@@ -583,7 +564,7 @@ extension Companion: NSMenuDelegate {
         }
         var activeRows: [(id: String, view: NSView)] = []
         let targetHubObj = humanHub
-        let hubConnected = targetHubObj?.status == "connected"
+        let hubConnected = targetReadiness == .connected
         let hubAvailable = available.filter { targetHub.isEmpty || $0.listening_hubs?.contains(targetHub) != true }
         let candidatesByHarness = Dictionary(grouping: hubAvailable, by: \.harness)
         let availableHarnesses = candidatesByHarness.keys.sorted {
@@ -684,7 +665,7 @@ extension Companion: NSMenuDelegate {
         let hostHeight: CGFloat = 24
         let viewportHeight = showAvailable && !availableCollapsed ? 4 * rowHeight : CitoMetrics.sessionViewportHeight
         let workspaceSupported = targetHubObj?.auth_mode == "oidc" && targetHubObj?.supports_workspace_scope == true
-        let scopeAvailable = workspaceSupported && targetHubObj?.enabled == true && targetHubObj?.status != "auth_required"
+        let scopeAvailable = workspaceSupported && targetReadiness != .disabled && !targetReadiness.requiresAuthentication
         func layout(_ entry: FleetEntry) -> (hasActions: Bool, canSetScope: Bool, stripHeight: CGFloat) {
             let canSetScope = entry.is_local && scopeAvailable && entry.can_set_scope
             let hasActions = entry.is_local && (entry.can_pin || entry.can_rename || entry.can_stop || canSetScope)
@@ -938,7 +919,7 @@ extension Companion: NSMenuDelegate {
             let discoveryBusy = discovery.contains { $0.status == "scanning" || $0.status == "error" }
             for item in discovery where item.status == "scanning" || item.status == "error" {
                 let visual = resolveHarnessVisual(item.harness,harnesses:map)
-                let text = item.status == "scanning" ? "\(visual.name) · Scanning sessions…" : "\(visual.name) · " + menuDiagnostic(item.error ?? "Session discovery failed. Try refreshing.")
+                let text = item.status == "scanning" ? "\(visual.name) · Scanning sessions…" : "\(visual.name) · " + (item.error ?? "Session discovery failed. Try refreshing.")
                 let label = textLabel(text,NSRect(x:46,y:4,width:322,height:26),size:10.5,color:item.status == "error" ? CitoPalette.dangerText : CitoPalette.secondaryText)
                 label.maximumNumberOfLines = 0; label.lineBreakMode = .byWordWrapping; label.cell?.wraps = true; label.toolTip = text
                 label.frame.size.height = max(26, measureWrappedHeight(text, width: label.bounds.width, font: label.font!))
@@ -1008,7 +989,7 @@ extension Companion: NSMenuDelegate {
             let textInset = CitoMetrics.menuInset + max(reloadWidth, listenWidth) + 54
             func candidateHint(_ candidate: Candidate, harnessName: String) -> String? {
                 guard candidate.needs_reload == true else { return nil }
-                if let hint = candidate.reload_hint { return menuDiagnostic(hint) }
+                if let hint = candidate.reload_hint { return hint }
                 if let command = reloadCommand(candidate) { return "Run \(command) in \(harnessName) to enable 1-click listen" }
                 return "Reload \(harnessName) to enable 1-click listen"
             }
@@ -1110,10 +1091,8 @@ extension Companion: NSMenuDelegate {
                         listenBtn.autoresizingMask.insert(.minXMargin)
                         listenBtn.identifier = NSUserInterfaceItemIdentifier("listen:\(c.harness):\(c.session_id)")
                         listenBtn.isEnabled = hubConnected && candidateIsOpen(c)
-                        if targetHubObj?.status == "auth_required" {
-                            listenBtn.toolTip = targetHubObj?.auth_mode == "token"
-                                ? "Check the access token for \(targetHub) in Hub Settings to listen"
-                                : "Sign in to \(targetHub) to listen"
+                        if targetReadiness.requiresAuthentication {
+                            listenBtn.toolTip = targetReadiness.detail
                         } else if !hubConnected {
                             listenBtn.toolTip = "Connect to the Hub to listen"
                         } else if !candidateIsOpen(c) {

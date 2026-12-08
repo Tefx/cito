@@ -2095,12 +2095,14 @@ fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
             .unwrap()
             .clone()
     };
-    wait(|| work(&f.snapshot()["hubs"])["capabilities"]["sse_live"] == true);
+    wait(|| {
+        requests("/team/%20/v1/events") > 0
+            && work(&f.snapshot()["hubs"])["capabilities"]["sse_live"] == true
+    });
     let binding = listener();
     assert_eq!(binding["status"], "ACTIVE");
     assert_eq!(binding["hub_url"], saved_url);
     let stream_count = requests("/team/%20/v1/events");
-    assert!(stream_count > 0);
     l.until(|s| s.menu("header").is_object());
     l.control("open_settings");
     l.control("settings_tab:hubs");
@@ -2153,7 +2155,8 @@ fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
         assert_eq!(hub["capabilities"]["sse_live"], true);
     }
     assert_eq!(listener(), binding);
-    assert!(requests("/team/%20/health") > health_count);
+    // A metadata-only edit reuses the admitted credentials and live stream.
+    assert_eq!(requests("/team/%20/health"), health_count);
     assert_eq!(requests("/team/%20/v1/events"), stream_count);
     assert_eq!(requests("/team/health"), 1);
     assert_eq!(requests("/team/v1/events"), 0);
@@ -2182,7 +2185,9 @@ fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
             && work(&f.snapshot()["settings"]["hubs"])["trust"] == "trusted"
     });
     let equivalent = format!("{endpoint}//");
-    let distinct = format!("{team}-other");
+    // A reachable 404 is a rejected non-Hub, not an admissible replacement.
+    // An unreachable endpoint still commits, and must fence the old binding.
+    let distinct = format!("http://127.0.0.1:{}/team-other", port());
     for (url, same) in [(&equivalent, true), (&distinct, false)] {
         l.control("edit_hub:work");
         let form = inspect(&f, l.ui);
@@ -2489,9 +2494,16 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.input("settings_hub_name", "scratch");
     l.input("settings_hub_url", &format!("http://127.0.0.1:{}", port()));
     l.control("submit_add_hub");
-    l.until(|s| {
+    let saved = l.until(|s| {
         s.settings("add_hub_form").is_null() && !s.settings("settings_hub:scratch").is_null()
     });
+    let advisory = saved.settings("settings_error_label");
+    assert_eq!(advisory["diagnostic_tone"], "advisory");
+    assert_eq!(
+        advisory["text"],
+        "Hub saved, but it could not be reached right now. Cito will retry automatically."
+    );
+    l.control("dismiss_settings_error");
     // The same form remains open through validation and daemon errors, and closes
     // only on a real settings/state acknowledgement of the saved Hub.
     l.control("toggle_host_hub");
@@ -5403,6 +5415,7 @@ enum HubMatrixState {
     OidcMissing,
     OidcRoleForbidden,
     StaticInvalid,
+    AnonymousRejected,
     Offline,
     Disabled,
 }
@@ -5410,6 +5423,31 @@ enum HubMatrixState {
 #[track_caller]
 fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
     let enabled = state != HubMatrixState::Disabled;
+    let (label, detail, action) = match state {
+        HubMatrixState::Connected => ("Connected", "@alice", ""),
+        HubMatrixState::OidcMissing => ("Sign-in required", "Sign-in required", "Sign In…"),
+        HubMatrixState::OidcRoleForbidden => (
+            "Account lacks required role",
+            "Account lacks required role",
+            "Switch Account",
+        ),
+        HubMatrixState::StaticInvalid => (
+            "Access token required",
+            "Check or replace the shared access token in Edit.",
+            "Edit Hub…",
+        ),
+        HubMatrixState::AnonymousRejected => (
+            "Authentication required",
+            "This Hub requires authentication — check Access in Edit.",
+            "Edit Hub…",
+        ),
+        HubMatrixState::Offline => ("Offline", "Hub unavailable.", "Hub Settings…"),
+        HubMatrixState::Disabled => ("Disabled", "Disabled", "Hub Settings…"),
+    };
+    let oidc = matches!(
+        state,
+        HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden
+    );
     if enabled {
         let initial = cycle.until(|s| !s.menu("hub:work").is_null());
         if initial.menu("header_hub_strip")["selected_id"] != "hub:work" {
@@ -5420,35 +5458,30 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
                 s.menu("hub:work")["tooltip"] == "work · Connected"
                     && s.menu("drawer:work").is_null()
             }
-            HubMatrixState::OidcMissing => s.menu("login:work")["text"] == "Sign In…",
-            HubMatrixState::OidcRoleForbidden => {
-                s.menu("login:work")["text"] == "Sign In…"
-                    && s.menu("hub_error:work")["text"]
-                        .as_str()
-                        .is_some_and(|t| t.contains("Account lacks required OIDC role"))
+            HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden => {
+                s.menu("login:work")["text"] == action
             }
-            HubMatrixState::StaticInvalid => {
-                s.menu("hub:work")["tooltip"] == "work · Sign-in required"
-                    && !s.menu("open_hub_settings:work").is_null()
+            HubMatrixState::StaticInvalid
+            | HubMatrixState::AnonymousRejected
+            | HubMatrixState::Offline => {
+                s.menu("open_hub_settings:work")["text"] == action
+                    && s.menu("hub:work")["tooltip"] == format!("work · {label}")
             }
-            HubMatrixState::Offline => s.menu("reconnect:work")["text"] == "Connect",
             HubMatrixState::Disabled => unreachable!(),
         });
         assert_eq!(menu["semantic_violations"], json!([]));
-        let err_node = menu.menu("hub_error:work");
-        let err_text = err_node["text"].as_str().unwrap_or("");
-        if state == HubMatrixState::OidcMissing {
-            assert!(
-                !err_text.contains("Account lacks required OIDC role"),
-                "{err_text}"
-            );
+        if state != HubMatrixState::Connected {
+            assert_eq!(menu.menu("hub:work")["tooltip"], format!("work · {label}"));
         }
-        if !matches!(
-            state,
-            HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden
-        ) {
-            assert!(menu.menu("login:work").is_null());
+        if state != HubMatrixState::Connected {
+            assert!(nodes(&menu.menu("drawer:work")["children"])
+                .iter()
+                .any(|n| n["text"] == format!("work · {detail}")));
         }
+        if state == HubMatrixState::Offline {
+            assert_eq!(menu.menu("reconnect:work")["text"], "Connect");
+        }
+        assert_eq!(!menu.menu("login:work").is_null(), oidc);
     } else {
         let menu = cycle.until(|s| s.menu("hub:work").is_null());
         assert_eq!(menu["semantic_violations"], json!([]));
@@ -5472,37 +5505,29 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
                             })
                     }
                     HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden => {
-                        s.directory("dir_empty_sign_in")["text"] == "Sign In…"
+                        s.directory("dir_empty_sign_in")["text"] == action
                     }
-                    HubMatrixState::StaticInvalid => {
-                        s.directory("dir_empty_hub_settings")["text"] == "Hub Settings…"
-                            && nodes(&s["directory_items"])
-                                .iter()
-                                .any(|n| n["text"] == "Access token required")
-                    }
-                    HubMatrixState::Offline => {
-                        s.directory("dir_empty_hub_settings")["text"] == "Hub Settings…"
-                            && nodes(&s["directory_items"])
-                                .iter()
-                                .any(|n| n["text"] == "Hub unavailable")
+                    HubMatrixState::StaticInvalid
+                    | HubMatrixState::AnonymousRejected
+                    | HubMatrixState::Offline => {
+                        s.directory("dir_empty_hub_settings")["text"] == action
+                            && nodes(&s["directory_items"]).iter().any(|n| {
+                                n["text"]
+                                    == if state == HubMatrixState::Offline {
+                                        "Hub unavailable"
+                                    } else {
+                                        label
+                                    }
+                            })
                     }
                     HubMatrixState::Disabled => unreachable!(),
                 }
         });
         assert_eq!(dir["semantic_violations"], json!([]));
+        assert_eq!(!dir.directory("dir_empty_sign_in").is_null(), oidc);
         assert_eq!(
-            dir.directory("dir_empty_sign_in").is_null(),
-            !matches!(
-                state,
-                HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden
-            )
-        );
-        assert_eq!(
-            dir.directory("dir_empty_hub_settings").is_null(),
-            !matches!(
-                state,
-                HubMatrixState::StaticInvalid | HubMatrixState::Offline
-            )
+            !dir.directory("dir_empty_hub_settings").is_null(),
+            !oidc && state != HubMatrixState::Connected
         );
     } else {
         let dir = cycle.until(|s| s["directory_mode"] == "directory");
@@ -5544,40 +5569,36 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
             .is_some_and(|o| o.iter().any(|v| v == "work")));
     }
 
+    let edit_recovery = action == "Edit Hub…";
+    let guidance = if edit_recovery {
+        format!("{label} — {detail}")
+    } else {
+        detail.to_owned()
+    };
     cycle.control("open_settings");
     cycle.control("settings_tab:hubs");
-    let expected_hub_diag = match state {
-        HubMatrixState::Connected => "@alice",
-        HubMatrixState::OidcMissing => "Sign-in required",
-        HubMatrixState::OidcRoleForbidden => "Account lacks required OIDC role",
-        HubMatrixState::StaticInvalid => "Check or replace the shared access token in Edit.",
-        HubMatrixState::Offline => "Offline",
-        HubMatrixState::Disabled => "Disabled",
-    };
     let hubs_tab = cycle.until(|s| {
         s.settings("settings_hub_status:work")["text"]
             .as_str()
-            .is_some_and(|t| t.contains(expected_hub_diag))
+            .is_some_and(|t| t.contains(&guidance))
     });
+    assert!(hubs_tab.settings("settings_hub_status:work")["tooltip"]
+        .as_str()
+        .is_some_and(|t| t.contains(&guidance)));
     assert_eq!(hubs_tab["semantic_violations"], json!([]));
-    let status_node = hubs_tab.settings("settings_hub_status:work");
-    let hub_status = status_node["text"].as_str().unwrap();
-    if state == HubMatrixState::OidcMissing {
-        assert!(
-            !hub_status.contains("Account lacks required OIDC role"),
-            "{hub_status}"
-        );
-    }
-    if matches!(
-        state,
-        HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden
-    ) {
-        assert_eq!(hubs_tab.settings("login_hub:work")["text"], "Sign In…");
+    let row_dot = hubs_tab.settings("settings_hub_status_dot:work");
+    if oidc {
+        assert_eq!(hubs_tab.settings("login_hub:work")["text"], action);
     } else {
         assert!(hubs_tab.settings("login_hub:work").is_null());
     }
     if !enabled {
         assert!(hubs_tab.settings("set_default_hub:work").is_null());
+    } else {
+        assert_eq!(row_dot["matches_live_status"], true);
+    }
+    if edit_recovery {
+        assert_eq!(hubs_tab.settings("edit_hub:work")["text"], action);
     }
 
     cycle.control("settings_tab:channels");
@@ -5586,30 +5607,39 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
         let ch = cycle.until(|s| {
             s["settings_channel_hub"] == "work"
                 && s.settings("toggle_inbox")["enabled"] == (state == HubMatrixState::Connected)
-                && match state {
-                    HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden => {
-                        s.settings("sign_in_inbox")["text"] == "Sign In…"
-                            && (state != HubMatrixState::OidcRoleForbidden
-                                || nodes(&s["settings_items"]).iter().any(|n| {
-                                    n["text"].as_str().is_some_and(|t| {
-                                        t.contains("Account lacks required OIDC role")
-                                    })
-                                }))
-                    }
-                    HubMatrixState::Offline => nodes(&s["settings_items"])
-                        .iter()
-                        .any(|n| n["text"] == "Hub unavailable"),
-                    _ => true,
-                }
         });
         assert_eq!(ch["semantic_violations"], json!([]));
-        assert_eq!(
-            !ch.settings("sign_in_inbox").is_null(),
-            matches!(
-                state,
-                HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden
-            )
-        );
+        if state != HubMatrixState::Connected {
+            let summary = ch.settings("inbox_control_summary");
+            let recovery = if oidc {
+                "sign_in_inbox"
+            } else if state == HubMatrixState::Offline {
+                "open_inbox_hub_settings"
+            } else {
+                "edit_inbox_hub"
+            };
+            assert_eq!(ch.settings(recovery)["text"], action);
+            assert_eq!(
+                summary["text"],
+                if state == HubMatrixState::Offline {
+                    "Hub unavailable"
+                } else {
+                    label
+                }
+            );
+            if edit_recovery {
+                assert_eq!(summary["tooltip"], guidance);
+                assert_eq!(summary["accessibility_label"], guidance);
+            }
+            assert_eq!(summary["maximum_lines"], 1);
+            assert_eq!(summary["wraps"], false);
+            assert_eq!(ch.settings("inbox_control_bar")["height"], 50);
+            assert_eq!(
+                ch.settings("inbox_control_dot")["background"],
+                row_dot["background"]
+            );
+        }
+        assert_eq!(!ch.settings("sign_in_inbox").is_null(), oidc);
     } else {
         let ch = cycle.inspect();
         assert_eq!(ch["semantic_violations"], json!([]));
@@ -5690,7 +5720,7 @@ fn closed_loop_matrix_oidc_missing_and_role_forbidden_cover_four_surfaces() {
 }
 
 #[test]
-fn closed_loop_matrix_static_token_invalid_covers_four_surfaces_and_recovers() {
+fn closed_loop_matrix_token_and_anonymous_rejections_cover_four_surfaces_and_recover() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
@@ -5712,56 +5742,52 @@ fn closed_loop_matrix_static_token_invalid_covers_four_surfaces_and_recovers() {
         &[],
     );
     wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
-    let f = Fixture::new(json!({
-        "default_hub": "work",
-        "hubs": {"local": {"url": "local://"}, "work": {"url": format!("http://127.0.0.1:{hub_port}"), "authMode": "token", "token": "expected-token"}}
-    }));
-    let mut cycle = ClosedLoop::new(&f);
-
-    cycle.until(|s| !s.menu("hub:work").is_null() && !s.menu("open_settings").is_null());
-    cycle.control("open_settings");
-    cycle.control("settings_tab:channels");
-    cycle.control("channel_hub_selector:work");
-    cycle.until(|s| s.settings("toggle_inbox")["enabled"] == true);
-    cycle.control("toggle_inbox");
-    cycle.until(|s| s.settings("toggle_inbox")["text"] == "Resume");
-
-    cycle.control("settings_tab:hubs");
-    cycle.control("edit_hub:work");
-    cycle.input("settings_hub_token", "wrong-token");
-    cycle.control("submit_add_hub");
-    assert_row(&mut cycle, HubMatrixState::StaticInvalid);
-
-    cycle.control("settings_tab:hubs");
-    // A sign-in request aimed at this token Hub fails independently of the row's
-    // generic Edit guidance. The real daemon publishes the failure to Settings.
-    let (status, result) = f.action(json!({"op":"hub_action","hub":"work","action":"login"}));
-    assert_eq!(status, 400, "{result}");
-    let failure = "Hub does not use OIDC sign-in";
-    let failed = cycle.until(|s| s.settings("settings_error_label")["text"] == failure);
-    assert!(failed.settings("settings_hub_status:work")["text"]
-        .as_str()
-        .unwrap()
-        .ends_with("Check or replace the shared access token in Edit."));
-    assert_eq!(
-        nodes(&failed["settings_items"])
-            .iter()
-            .filter(|node| node["hidden"] == false && node["text"] == failure)
-            .count(),
-        1
-    );
-    cycle.control("dismiss_settings_error");
-    assert!(cycle.inspect().settings("settings_error_banner").is_null());
-
-    cycle.control("edit_hub:work");
-    cycle.input("settings_hub_token", "expected-token");
-    cycle.control("submit_add_hub");
-    cycle.until(|s| {
-        s.settings("settings_hub_status:work")["text"]
-            .as_str()
-            .is_some_and(|t| t.contains("@alice") && !t.contains("token in Edit"))
-            && s.settings("settings_hub_status_dot:work")["matches_live_status"] == true
-    });
+    let url = format!("http://127.0.0.1:{hub_port}");
+    for (profile, state, reason, focus) in [
+        (
+            json!({"url":url,"authMode":"token","token":"old-token"}),
+            HubMatrixState::StaticInvalid,
+            "token_rejected",
+            "settings_hub_token",
+        ),
+        (
+            json!({"url":url,"authMode":"none"}),
+            HubMatrixState::AnonymousRejected,
+            "anonymous_rejected",
+            "settings_hub_url",
+        ),
+    ] {
+        let f = Fixture::new(
+            json!({"default_hub":"work","hubs":{"local":{"url":"local://"},"work":profile}}),
+        );
+        let mut cycle = ClosedLoop::new(&f);
+        wait(|| {
+            f.snapshot()["hubs"].as_array().is_some_and(|rows| {
+                rows.iter().any(|hub| {
+                    hub["name"] == "work" && hub["capabilities"]["auth_reason"] == reason
+                })
+            })
+        });
+        assert_row(&mut cycle, state);
+        cycle.control("edit_inbox_hub");
+        let form = cycle.inspect();
+        assert_eq!(form["field_editors"][0]["id"], focus);
+        assert_eq!(form.settings("settings_hub_url")["text"], url);
+        if state == HubMatrixState::AnonymousRejected {
+            cycle.control("settings_hub_auth:token");
+        }
+        cycle.input("settings_hub_token", "expected-token");
+        cycle.control("submit_add_hub");
+        cycle.until(|s| {
+            s.settings("add_hub_form").is_null()
+                && s.menu("hub:work")["tooltip"] == "work · Connected"
+                && s.settings("settings_hub_status_dot:work")["matches_live_status"] == true
+        });
+        assert_eq!(
+            read_json(&f.config)["hubs"]["work"]["token"],
+            "expected-token"
+        );
+    }
 }
 
 #[test]
@@ -5887,8 +5913,8 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     assert_eq!(with_banner["semantic_violations"], json!([]));
     assert!(!with_banner.settings("settings_error_banner").is_null());
 
-    // Legacy menu diagnostics are normalized on presentation, not by changing
-    // the authored session and activity data that contain the same phrases.
+    // Auth copy follows the structured projection, not the authored session
+    // and activity data that contain the same phrases.
     assert_eq!(
         with_banner.menu("session_title:personal:repo-abcdefghijkl")["text"],
         frame["listeners"][0]["title"]
@@ -5896,13 +5922,22 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     assert!(nodes(&with_banner["directory_items"])
         .iter()
         .any(|node| { node["text"] == frame["activity"][0]["message"] }));
-    for (legacy, presented) in [
-        ("bearer token required", "Access token required"),
-        ("invalid_grant", "Sign-in authorization was rejected"),
+    for (reason, projected_error, presented) in [
+        (
+            "oidc_sign_in",
+            "Sign in to this Hub again in Cito.",
+            "Sign-in required",
+        ),
+        (
+            "oidc_role_denied",
+            "Account lacks the required Hub role. Choose Switch Account in Cito.",
+            "Account lacks required role",
+        ),
     ] {
-        let mut stale = frame.clone();
-        stale["hubs"][0]["error"] = json!(legacy);
-        send_ui_fixture(&f, p, stale);
+        let mut sample = frame.clone();
+        sample["hubs"][0]["capabilities"] = json!({"auth_reason":reason});
+        sample["hubs"][0]["error"] = json!(projected_error);
+        send_ui_fixture(&f, p, sample);
         let s = inspect_as(&f, p, Some("dark"));
         let presented = format!("personal · {presented}");
         assert_eq!(s.menu("hub_error:personal")["text"], presented);

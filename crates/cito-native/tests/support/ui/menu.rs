@@ -217,11 +217,15 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
         frame["hubs"][0]["error"] = json!(raw);
         send_companion(&f, p, frame);
         let s = inspect(&f, p);
-        assert_eq!(
-            s.menu("hub_error:personal")["text"],
-            format!("personal · {expected}"),
-            "{raw}"
-        );
+        if expected.trim().is_empty() {
+            assert!(s.menu("drawer:personal").is_null(), "{raw}");
+        } else {
+            assert_eq!(
+                s.menu("hub_error:personal")["text"],
+                format!("personal · {}", expected.trim()),
+                "{raw}"
+            );
+        }
     }
     let clean = "Cannot scan the session directory. Check the app data location and permissions, then refresh discovery to try again. ".repeat(4);
     for appearance in ["light", "dark"] {
@@ -275,7 +279,11 @@ fn menu_banner_follows_visible_drawer_copy_not_the_selected_hub() {
     frame["hubs"][1]["status"] = json!("disconnected");
     send_companion(&f, p, frame.clone());
     let guidance = "Check the Hub access settings in Settings → Hubs & Network.";
-    for (error, expected) in [(None, "Offline"), (Some("bearer token required"), guidance)] {
+    for (status, error, expected) in [
+        ("disconnected", None, "Hub unavailable."),
+        ("connected", Some("bearer token required"), guidance),
+    ] {
+        frame["hubs"][1]["status"] = json!(status);
         frame["hubs"][1]["error"] = json!(error);
         send_companion(&f, p, frame.clone());
         send_companion(
@@ -340,6 +348,15 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     assert!(banner_has_error(&foreign));
 
     frame["hubs"][1]["error"] = json!(error);
+    send_companion(&f, p, frame.clone());
+    let blocked = inspect(&f, p);
+    assert!(nodes(&blocked.menu("drawer:work")["children"])
+        .iter()
+        .any(|node| node["text"] == "work · Sign-in required"));
+    assert!(banner_has_error(&blocked));
+    // The failed operation is not the auth diagnosis. Hide its banner only
+    // when Work actually displays the same action failure.
+    frame["hubs"][1]["status"] = json!("connected");
     send_companion(&f, p, frame);
     let own = inspect(&f, p);
     assert!(drawer_has_error(&own, "personal"));
@@ -369,7 +386,9 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     recovered["hubs"][1]["can_login"] = json!(true);
     send_companion(&f, p, recovered);
     assert!(
-        drawer_has_error(&inspect(&f, p), "work"),
+        nodes(&inspect(&f, p).menu("drawer:work")["children"])
+            .iter()
+            .any(|node| node["text"] == "work · Sign-in required"),
         "recovery must re-arm Work's attention drawer"
     );
     control(&f, p, "login:work");
@@ -411,19 +430,28 @@ fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
     let mut cycle = ClosedLoop::new(&f);
     cycle.until(|s| s.menu("hub:work").is_object());
     cycle.control("hub:work");
-    let denied = cycle.until(|s| s.menu("header_subtitle")["text"] == "Sign-in required");
+    let denied = cycle.until(|s| s.menu("header_subtitle")["text"] == "Authentication required");
     let drawer = denied.menu("drawer:work");
     assert_eq!(drawer["hidden"], false);
     assert!(
         nodes(&drawer["children"]).iter().any(|node| {
-            node["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("Sign-in required"))
+            node["text"].as_str().is_some_and(|text| {
+                text.contains("This Hub requires authentication — check Access in Edit.")
+            })
         }),
         "{drawer}"
     );
     assert!(denied.menu("login:work").is_null());
+    assert_eq!(
+        denied.menu("hub:work")["tooltip"],
+        "work · Authentication required"
+    );
+    assert_eq!(denied.menu("open_hub_settings:work")["text"], "Edit Hub…");
     assert_eq!(denied.menu("open_hub_settings:work")["enabled"], true);
+    cycle.control("open_hub_settings:work");
+    let edit = cycle.inspect();
+    assert_eq!(edit["settings_tab"], "hubs");
+    assert_eq!(edit["field_editors"][0]["id"], "settings_hub_url");
     assert_eq!(
         denied["button_tooltip"],
         "Cito · Hub connection needs attention"

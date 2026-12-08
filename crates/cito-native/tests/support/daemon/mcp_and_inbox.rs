@@ -4306,7 +4306,7 @@ fn activity_reply_tracks_the_senders_current_scope() {
 }
 
 #[test]
-fn mcp_status_distinguishes_rejected_token_signed_out_oidc_and_disabled_local() {
+fn mcp_status_distinguishes_hub_auth_reasons_and_disabled_local() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
@@ -4330,35 +4330,111 @@ fn mcp_status_distinguishes_rejected_token_signed_out_oidc_and_disabled_local() 
         &[],
     );
     wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
-    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+    let f = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    fs::write(&f.config, json!({"default_hub":"work","hubs":{
         "local":{"url":"local://","enabled":false},
         "work":{"url":hub_url,"authMode":"token","token":"wrong-token"},
-        "personal":{"url":oidc_url,"authMode":"oidc","issuer":oidc_url,"clientId":"fixture-client"}
-    }}));
+        "personal":{"url":oidc_url,"authMode":"oidc","issuer":oidc_url,"clientId":"fixture-client"},
+        "studio":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0},
+        "shared":{"url":format!("http://127.0.0.1:{}", port()),"authMode":"token"}
+    }}).to_string()).unwrap();
+    let opener = f.dir.join("browser");
+    script(
+        &opener,
+        r#"#!/usr/bin/env python3
+import sys, urllib.parse as u, urllib.request as r
+p = u.parse_qs(u.urlparse(sys.argv[1]).query)
+r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()
+"#,
+    );
     let meta = f.provider("delivered_unconfirmed");
-    f.daemon(&[]);
+    f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
+    f.action_ok(json!({"op":"hub_action","action":"login","hub":"studio"}));
     // Trigger a real rejection, not just missing-credential admission.
     let find = f.tool("cito_find", json!({"hub":"work"}), json!({}));
     assert_eq!(find["warnings"][0]["hub"], "work", "{find}");
     let status = f.tool("cito_status", json!({"hub":"work"}), meta.clone());
     assert_eq!(status["registered"], false);
     let hubs = status["hubs"].as_array().unwrap();
-    assert_eq!(hubs.len(), 3, "{status}");
+    assert_eq!(hubs.len(), 5, "{status}");
     assert_eq!(
         hubs[0],
         json!({"name":"local","status":"disabled","auth_mode":"none","error":null,"enabled":false,"is_default":false,"trust":"trusted"})
     );
-    assert_eq!(hubs[1]["name"], "personal");
-    assert_eq!(hubs[1]["status"], "auth_required");
-    assert_eq!(hubs[1]["auth_mode"], "oidc");
-    assert!(hubs[1]["error"].as_str().unwrap().contains("Sign In"));
-    assert_eq!(hubs[2]["name"], "work");
-    assert_eq!(hubs[2]["status"], "auth_required");
-    assert_eq!(hubs[2]["auth_mode"], "token");
-    assert_eq!(hubs[2]["is_default"], true);
-    let error = hubs[2]["error"].as_str().unwrap();
-    assert!(error.contains("shared access token") && error.contains("Hubs & Network"));
-    assert!(!error.contains("Sign In"), "{error}");
+    let mut snapshot = f.snapshot();
+    cito_native::core::daemon::project_companion_frame(&mut snapshot, &f.home);
+    let (ok, cli, err) = f.command(NATIVE, &["status"], "");
+    assert!(ok, "{err}");
+    for (name, mode, reason, title, hint, send_code) in [
+        (
+            "personal",
+            "oidc",
+            "oidc_sign_in",
+            "Sign-in required",
+            "Sign in to this Hub in Cito.",
+            "UNAUTHORIZED",
+        ),
+        (
+            "shared",
+            "token",
+            "token_missing",
+            "Access token required",
+            "Check or replace the shared access token",
+            "UNAUTHORIZED",
+        ),
+        (
+            "studio",
+            "oidc",
+            "oidc_role_denied",
+            "Account lacks the required Hub role",
+            "Choose Switch Account in Cito.",
+            "FORBIDDEN",
+        ),
+        (
+            "work",
+            "token",
+            "token_rejected",
+            "Access token required",
+            "Check or replace the shared access token",
+            "UNAUTHORIZED",
+        ),
+    ] {
+        let mcp = hubs.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(mcp["status"], "auth_required", "{mcp}");
+        assert_eq!(mcp["auth_mode"], mode);
+        assert_eq!(mcp["is_default"], name == "work");
+        let error = mcp["error"].as_str().unwrap();
+        assert!(error.starts_with(title) && error.contains(hint), "{mcp}");
+        for rows in [&snapshot["hubs"], &snapshot["settings"]["hubs"]] {
+            let row = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap();
+            assert_eq!(row["capabilities"]["auth_reason"], reason, "{row}");
+            assert_eq!(row["error"], error, "{row}");
+        }
+        assert_eq!(
+            cli.lines()
+                .filter(
+                    |line| line.starts_with(&format!("  {name} · {title}")) && line.contains(hint)
+                )
+                .count(),
+            2,
+            "{cli}"
+        );
+        let result = f.tool_result(
+            "cito_send",
+            json!({"hub":name,"to":"@self","message":"Not delivered"}),
+            meta.clone(),
+        );
+        assert_eq!(result["isError"], true, "{result}");
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], send_code, "{body}");
+    }
     let wire = status.to_string();
     for private in [
         "wrong-token",
@@ -4376,17 +4452,110 @@ fn mcp_status_distinguishes_rejected_token_signed_out_oidc_and_disabled_local() 
     );
     assert_eq!(inbox["signals"], json!([]));
     assert_eq!(inbox["acknowledged_count"], 0);
-    assert_eq!(
-        inbox["warnings"],
-        json!([
-            {"hub":"personal","message":"UNAUTHORIZED: Hub requires authentication"},
-            {"hub":"work","message":"UNAUTHORIZED: Hub requires authentication"}
-        ])
-    );
+    let expected = ["personal", "shared", "studio", "work"]
+        .map(|name| json!({"hub":name,"message":"UNAUTHORIZED: Hub requires authentication"}));
+    assert_eq!(inbox["warnings"], json!(expected));
     let scoped = f.tool_result("cito_inbox", json!({"hub":"work"}), meta.clone());
     assert_eq!(scoped["isError"], true, "{scoped}");
     let disabled = f.tool_result("cito_status", json!({"hub":"local"}), meta);
     assert_eq!(disabled["isError"], true, "{disabled}");
+}
+
+#[test]
+fn anonymous_401_with_truncated_rpc_body_does_not_fallback_to_local() {
+    let _lock = serial();
+    let remote = port();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{remote}"),"authMode":"none"}
+    }}));
+    let upstream = f.spawn(
+        "node",
+        &[
+            "-e",
+            r#"
+const http = require('node:http');
+http.createServer(async (req, res) => {
+ if (req.method !== 'POST' || req.url !== '/v1/rpc') {
+   res.writeHead(503); return res.end();
+ }
+ for await (const _ of req) {}
+ console.log('rejected RPC');
+ res.writeHead(401, {'Content-Length': '64', 'Connection': 'close'});
+ res.end();
+}).listen(+process.argv[1], '127.0.0.1', () => console.log('ready'));
+"#,
+            &remote.to_string(),
+        ],
+        &[],
+    );
+    wait(|| f.output(upstream, false).contains("ready"));
+    let meta = f.provider("delivered");
+    f.daemon(&[]);
+    // The implicit target is deliverable on local; a misclassified outage would publish.
+    f.tool(
+        "cito_send",
+        json!({"hub":"local","to":"@self","message":"Local control"}),
+        meta.clone(),
+    );
+    let local = f.db("hub.sqlite");
+    let signals = || {
+        local
+            .query("SELECT signal_id FROM hub_signals", &[])
+            .unwrap()
+    };
+    let before = signals();
+    assert_eq!(before.len(), 1);
+    let reservations = || f.rows("SELECT * FROM local_sent_idempotency");
+    let before_reservations = reservations();
+    let result = f.tool_result(
+        "cito_send",
+        json!({"to":"@self","message":"Not delivered","idempotency_key":"rejected"}),
+        meta.clone(),
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "UNAUTHORIZED", "{body}");
+    assert!(f.output(upstream, false).contains("rejected RPC"));
+    assert_eq!(signals(), before);
+    assert_eq!(reservations(), before_reservations);
+
+    let status = f.tool("cito_status", json!({"hub":"work"}), meta);
+    let mcp = status["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "work")
+        .unwrap();
+    assert_eq!(mcp["status"], "auth_required", "{mcp}");
+    let expected = "Authentication required. This Hub requires authentication — check Access in Settings → Hubs & Network.";
+    assert_eq!(mcp["error"], expected, "{mcp}");
+    let mut snapshot = f.snapshot();
+    cito_native::core::daemon::project_companion_frame(&mut snapshot, &f.home);
+    for rows in [&snapshot["hubs"], &snapshot["settings"]["hubs"]] {
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap();
+        assert_eq!(
+            row["capabilities"]["auth_reason"], "anonymous_rejected",
+            "{row}"
+        );
+        assert_eq!(row["error"], expected, "{row}");
+    }
+    let (ok, cli, err) = f.command(NATIVE, &["status", "--hub", "work"], "");
+    assert!(ok, "{err}");
+    assert_eq!(
+        cli.matches("work · Authentication required").count(),
+        2,
+        "{cli}"
+    );
+    assert!(
+        !cli.contains("Sign-in required") && !cli.contains("Unavailable"),
+        "{cli}"
+    );
 }
 
 #[test]

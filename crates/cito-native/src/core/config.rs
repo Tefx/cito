@@ -653,11 +653,48 @@ pub(super) fn valid_advertised_name(name: &str) -> bool {
     name != "local" && crate::plugins::validate_hub_name(name)
 }
 
+/// An unnamed rejoin may inherit credentials only from one matching account.
+/// A shared URL alone cannot choose between several profiles.
+pub(super) fn unique_hub_at_endpoint<'a>(
+    hubs: Option<&'a Map<String, Value>>,
+    patch: &Value,
+) -> Result<Option<&'a str>, String> {
+    let url = configured_hub_url(patch);
+    if url == "local://" {
+        return Ok(None);
+    }
+    let mut matching = hubs.into_iter().flatten().filter(|(_, saved)| {
+        if !crate::plugins::same_canonical_hub_endpoint(configured_hub_url(saved), url) {
+            return false;
+        }
+        let mut saved = (*saved).clone();
+        canonicalize_hub_aliases(&mut saved);
+        ["user", "issuer", "clientId"].iter().all(|key| {
+            patch
+                .get(*key)
+                .is_none_or(|value| saved.get(*key) == Some(value))
+        })
+    });
+    let first = matching.next().map(|(name, _)| name.as_str());
+    if matching.next().is_some() {
+        return Err(
+            "INVALID_INPUT: Multiple saved Hub profiles match this URL. Specify a Hub name.".into(),
+        );
+    }
+    Ok(first)
+}
+
+pub(super) enum HubNameUse<'a> {
+    Fresh,
+    Rejoin,
+    Rename(&'a str),
+}
+
 pub(super) fn available_hub_name(
     base: Option<String>,
     hubs: Option<&Map<String, Value>>,
     url: &Value,
-    editing: Option<&str>,
+    usage: HubNameUse<'_>,
 ) -> String {
     let base = base.unwrap_or_else(|| {
         super::daemon::host_hub::hub_name_from_url(url.as_str().unwrap_or_default())
@@ -668,14 +705,15 @@ pub(super) fn available_hub_name(
         if !name.eq_ignore_ascii_case("local") {
             let other = hubs.and_then(|hubs| {
                 hubs.iter().find(|(other, _)| {
-                    other.eq_ignore_ascii_case(&name) && editing != Some(other.as_str())
+                    other.eq_ignore_ascii_case(&name)
+                        && !matches!(usage, HubNameUse::Rename(original) if original == other.as_str())
                 })
             });
             match other {
                 None => return name,
                 // Reuse the saved spelling when rejoining the same profile.
                 Some((saved, existing))
-                    if editing.is_none()
+                    if matches!(usage, HubNameUse::Rejoin)
                         && crate::plugins::same_canonical_hub_endpoint(
                             configured_hub_url(existing),
                             url.as_str().unwrap_or_default(),
@@ -696,58 +734,222 @@ pub(super) fn available_hub_name(
     }
 }
 
-/// Bounded, credential-free discovery. Call outside configuration and service locks.
-pub fn discover_hub_config(config: Value) -> Result<Value, String> {
+/// Bounded, credential-free discovery. Only commit-time admission verifies a shared token.
+pub fn discover_hub_config(mut config: Value) -> Result<Value, String> {
+    validate_hub_draft(&mut config)?;
+    let health = probe_hub_health(configured_hub_url(&config), hub_enabled(&config));
+    apply_hub_auth(config, &health)
+}
+
+fn validate_hub_draft(config: &mut Value) -> Result<(), String> {
     if !valid_profile_user(&config["user"]) {
         return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
     }
-    let url = config["url"].as_str().unwrap_or_default();
-    crate::plugins::validate_nats_url(url)?;
-    let health = probe_hub_health(url, hub_enabled(&config));
-    let mut config = apply_hub_auth(config, &health)?;
-    if let Some(name) = advertised_name(&health) {
-        config["discovered_name"] = json!(name);
+    let trust = HubTrust::from_config(config.get("trust"), is_embedded_url(config))?;
+    config["trust"] = json!(trust.as_str());
+    if let Some(fields) = config.as_object_mut() {
+        fields.remove("discovered_name");
     }
-    Ok(config)
+    crate::plugins::validate_nats_url(config["url"].as_str().unwrap_or_default())?;
+    if config
+        .get("authMode")
+        .is_some_and(|value| !value.is_string())
+    {
+        return Err("INVALID_INPUT: Choose a valid access mode.".into());
+    }
+    Ok(())
+}
+
+/// Probe before the write lock. A pre-read health result can also select an unnamed profile.
+/// Local metadata edits keep the load contract of the existing credentials.
+pub(super) fn admit_hub_config(
+    base: &Value,
+    mut config: Value,
+    explicit_auth: bool,
+    rediscover: bool,
+    health: Option<HubProbeOutcome>,
+) -> Result<(Value, Option<&'static str>), String> {
+    validate_hub_draft(&mut config)?;
+    let url = configured_hub_url(&config);
+    let mut base = base.clone();
+    canonicalize_hub_aliases(&mut base);
+    if !rediscover
+        && health.is_none()
+        && base.is_object()
+        && crate::plugins::same_canonical_hub_endpoint(configured_hub_url(&base), url)
+        && hub_enabled(&base) == hub_enabled(&config)
+        && [
+            "authMode",
+            "token",
+            "issuer",
+            "clientId",
+            "redirectPort",
+            "scopes",
+        ]
+        .iter()
+        .all(|key| base.get(*key) == config.get(*key))
+    {
+        return Ok((config, None));
+    }
+    let health = if hub_enabled(&config) {
+        health.unwrap_or_else(|| probe_hub_health(url, true))
+    } else {
+        HubProbeOutcome::Skipped
+    };
+    let mut warning = match &health {
+        HubProbeOutcome::Skipped | HubProbeOutcome::Healthy { .. } => None,
+        HubProbeOutcome::InvalidHubResponse(_reason) => {
+            return Err("INVALID_INPUT: Reached server, but this URL is not a Cito Hub.".into())
+        }
+        HubProbeOutcome::Unreachable(_reason) => {
+            Some("Hub saved, but it could not be reached right now. Cito will retry automatically.")
+        }
+    };
+    if let HubProbeOutcome::Healthy { auth_mode, .. } = &health {
+        if explicit_auth
+            && config["authMode"]
+                .as_str()
+                .is_some_and(|mode| !mode.eq_ignore_ascii_case(auth_mode))
+        {
+            return Err(match auth_mode.as_str() {
+                "token" => {
+                    "INVALID_INPUT: This Hub requires a shared access token. Choose Token access."
+                }
+                "oidc" => "INVALID_INPUT: This Hub requires Team Sign-In.",
+                _ => "INVALID_INPUT: This Hub does not require authentication. Choose No Auth.",
+            }
+            .into());
+        }
+    }
+    let config = apply_hub_auth(config, &health)?;
+    if let HubProbeOutcome::Healthy { auth_mode, .. } = health {
+        if auth_mode == "token" && config["authMode"] == "token" {
+            warning = probe_shared_token(
+                configured_hub_url(&config),
+                config["token"].as_str().unwrap(),
+            )?;
+        }
+    }
+    Ok((config, warning))
 }
 
 pub(super) fn advertised_name(health: &Value) -> Option<&str> {
     health["name"].as_str().filter(|s| valid_advertised_name(s))
 }
 
-pub(super) fn probe_hub_health(url: &str, enabled: bool) -> Value {
-    if !enabled {
-        return Value::Null;
-    }
-    use super::transport::{http_request, HttpDeadline, HTTP_TLS};
-    use std::time::{Duration, Instant};
-
-    let Ok(url) = crate::plugins::hub_endpoint_url(url, "/health") else {
-        return Value::Null;
-    };
-    let now = Instant::now();
-    let deadline = HttpDeadline {
-        connect_at: Some(now + Duration::from_secs(1)),
-        ..HttpDeadline::uncancelled(now + Duration::from_secs(2))
-    };
-    http_request(&url, "GET", &[], None, deadline, &HTTP_TLS)
-        .ok()
-        .filter(|response| (200..300).contains(&response.status))
-        .and_then(|response| response.read_body(65_536).ok())
-        .and_then(|body| serde_json::from_slice::<Map<String, Value>>(&body).ok())
-        .map(|mut health| {
-            health.retain(|key, _| matches!(key.as_str(), "name" | "auth_mode" | "oidc"));
-            Value::Object(health)
-        })
-        .unwrap_or(Value::Null)
+#[derive(Debug)]
+pub(super) enum HubProbeOutcome {
+    Skipped,
+    Unreachable(String),
+    InvalidHubResponse(String),
+    Healthy {
+        name: Option<String>,
+        auth_mode: String,
+        oidc: Value,
+    },
 }
 
-pub(super) fn apply_hub_auth(mut config: Value, health: &Value) -> Result<Value, String> {
-    if let Some(fields) = config.as_object_mut() {
-        fields.remove("discovered_name");
+impl HubProbeOutcome {
+    pub(super) fn name(&self) -> Option<&str> {
+        match self {
+            Self::Healthy { name, .. } => name.as_deref(),
+            _ => None,
+        }
     }
-    let trust = HubTrust::from_config(config.get("trust"), is_embedded_url(&config))?;
-    config["trust"] = json!(trust.as_str());
+}
+
+fn probe_deadline() -> super::transport::HttpDeadline<'static> {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    super::transport::HttpDeadline {
+        connect_at: Some(now + Duration::from_secs(1)),
+        ..super::transport::HttpDeadline::uncancelled(now + Duration::from_secs(2))
+    }
+}
+
+pub(super) fn probe_hub_health(url: &str, enabled: bool) -> HubProbeOutcome {
+    use super::transport::{http_request, HTTP_TLS};
+    if !enabled || url == "local://" {
+        return HubProbeOutcome::Skipped;
+    }
+    let url = match crate::plugins::hub_endpoint_url(url, "/health") {
+        Ok(url) => url,
+        Err(error) => return HubProbeOutcome::InvalidHubResponse(error),
+    };
+    let classify = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::FileTooLarge => {
+            HubProbeOutcome::InvalidHubResponse(err.to_string())
+        }
+        _ => HubProbeOutcome::Unreachable(err.to_string()),
+    };
+    let response = match http_request(&url, "GET", &[], None, probe_deadline(), &HTTP_TLS) {
+        Ok(response) if (200..300).contains(&response.status) => response,
+        Ok(response) => {
+            return HubProbeOutcome::InvalidHubResponse(format!("HTTP {}", response.status))
+        }
+        Err(err) => return classify(err),
+    };
+    let body = match response.read_body(65_536) {
+        Ok(body) => body,
+        // EOF after headers proves the declared body was incomplete; a read timeout does not.
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return HubProbeOutcome::InvalidHubResponse(err.to_string())
+        }
+        Err(err) => return classify(err),
+    };
+    let mut health: Value = match serde_json::from_slice(&body) {
+        Ok(health) => health,
+        Err(err) => return HubProbeOutcome::InvalidHubResponse(err.to_string()),
+    };
+    match health["auth_mode"].as_str() {
+        Some(mode @ ("none" | "token" | "oidc")) if health["ok"] == true => {
+            HubProbeOutcome::Healthy {
+                name: advertised_name(&health).map(str::to_owned),
+                auth_mode: mode.into(),
+                oidc: health["oidc"].take(),
+            }
+        }
+        _ => HubProbeOutcome::InvalidHubResponse("Invalid health response".into()),
+    }
+}
+
+fn probe_shared_token(url: &str, token: &str) -> Result<Option<&'static str>, String> {
+    use super::transport::{http_request, HTTP_TLS};
+    let rpc = crate::plugins::hub_endpoint_url(url, "/v1/rpc")?;
+    let auth = format!("Bearer {token}");
+    let result = http_request(
+        &rpc,
+        "POST",
+        &[
+            ("Authorization", &auth),
+            ("Content-Type", "application/json"),
+        ],
+        Some(br#"{"op":"account_info","params":{}}"#),
+        probe_deadline(),
+        &HTTP_TLS,
+    );
+    match result {
+        Ok(response) if response.status == 401 => {
+            Err("UNAUTHORIZED: Shared access token was rejected by this Hub.".into())
+        }
+        other => {
+            let verified = other.is_ok_and(|response| {
+                response.status == 200
+                    && response.read_body(65_536).is_ok_and(|bytes| {
+                        serde_json::from_slice::<Value>(&bytes).is_ok_and(|rpc| {
+                            rpc["ok"] == true && rpc["error"].is_null() && rpc["result"].is_object()
+                        })
+                    })
+            });
+            Ok((!verified).then_some("Hub saved, but the shared access token could not be verified right now. Cito will retry automatically."))
+        }
+    }
+}
+
+fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, String> {
+    if let Some(name) = health.name() {
+        config["discovered_name"] = json!(name);
+    }
     let nonempty = |key: &str| config[key].as_str().is_some_and(|s| !s.trim().is_empty());
     validate_hub_token(config.get("token"))?;
     if config["url"] == "local://" {
@@ -755,43 +957,40 @@ pub(super) fn apply_hub_auth(mut config: Value, health: &Value) -> Result<Value,
         config["authMode"] = json!("none");
         return Ok(config);
     }
-    let configured = config["authMode"].as_str().unwrap_or_else(|| {
-        if nonempty("token") {
-            "token"
-        } else if nonempty("issuer") || nonempty("clientId") {
-            "oidc"
-        } else {
-            ""
-        }
-    });
-    let mode = if configured.is_empty() {
-        health["auth_mode"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("none")
-    } else {
-        configured
-    }
-    .to_ascii_lowercase();
-    if mode == "oidc" && health["auth_mode"] == "oidc" {
-        for (canonical, remote) in [
-            ("issuer", "issuer"),
-            ("clientId", "client_id"),
-            ("redirectPort", "redirect_port"),
-        ] {
-            if config.get(canonical).is_none() {
-                if let Some(value) = health["oidc"].get(remote).filter(|v| !v.is_null()) {
-                    config[canonical] = value.clone();
+    let mode = config["authMode"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match health {
+            HubProbeOutcome::Healthy { auth_mode, .. } => auth_mode,
+            _ if nonempty("token") => "token",
+            _ if nonempty("issuer") || nonempty("clientId") => "oidc",
+            _ => "none",
+        })
+        .to_ascii_lowercase();
+    if let HubProbeOutcome::Healthy {
+        oidc, auth_mode, ..
+    } = health
+    {
+        if mode == "oidc" && auth_mode == "oidc" {
+            for (canonical, remote) in [
+                ("issuer", "issuer"),
+                ("clientId", "client_id"),
+                ("redirectPort", "redirect_port"),
+            ] {
+                if config.get(canonical).is_none() {
+                    if let Some(value) = oidc.get(remote).filter(|v| !v.is_null()) {
+                        config[canonical] = value.clone();
+                    }
                 }
             }
         }
     }
     if !matches!(mode.as_str(), "none" | "token" | "oidc") {
-        return Err("INVALID_INPUT: Invalid authMode".into());
+        return Err("INVALID_INPUT: Choose a valid access mode.".into());
     }
     config["authMode"] = json!(mode);
     if mode == "token" && config["token"].as_str().is_none_or(|s| s.trim().is_empty()) {
-        return Err("INVALID_INPUT: Hub token is required in token mode".into());
+        return Err("INVALID_INPUT: A shared access token is required.".into());
     }
     if mode == "oidc" {
         super::login::Settings::new(&config)?;
@@ -838,7 +1037,14 @@ mod tests {
             }
             assert!(apply_host_hub_patch(&Value::Null, &json!({"trust":invalid})).is_err());
             let merged = merge_hub_config(&hubs[&long], &json!({"trust":invalid})).unwrap();
-            assert!(apply_hub_auth(merged, &Value::Null).is_err());
+            assert!(admit_hub_config(
+                &Value::Null,
+                merged,
+                false,
+                false,
+                Some(HubProbeOutcome::Skipped)
+            )
+            .is_err());
         }
         let base = json!({"url":"https://GW.example.com:443/team-a/","trust":"trusted"});
         for (url, expected) in [
@@ -858,7 +1064,15 @@ mod tests {
             assert_eq!(resolve_hub_trust(Some(&base), url, None), Ok(expected));
             let merged = merge_hub_config(&base, &json!({"url":url})).unwrap();
             assert_eq!(
-                apply_hub_auth(merged, &Value::Null).unwrap()["trust"],
+                admit_hub_config(
+                    &Value::Null,
+                    merged,
+                    false,
+                    false,
+                    Some(HubProbeOutcome::Skipped)
+                )
+                .unwrap()
+                .0["trust"],
                 expected.as_str()
             );
         }
@@ -972,6 +1186,8 @@ mod tests {
                     assert!(!line.to_ascii_lowercase().contains("authorization:"));
                     assert!(!line.to_ascii_lowercase().contains("cookie:"));
                 }
+                let mut value = value;
+                value["ok"] = json!(true);
                 let body = value.to_string();
                 write!(
                     stream,
@@ -1035,15 +1251,21 @@ mod tests {
     }
 
     #[test]
-    fn discovery_rejects_oversized_and_stalled_health_responses() {
+    fn discovery_distinguishes_invalid_health_responses_from_unreachable_hubs() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::time::{Duration, Instant};
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        assert!(probe_hub_health("local://", true).is_null());
-        assert!(probe_hub_health(&url, false).is_null());
+        assert!(matches!(
+            probe_hub_health("local://", true),
+            HubProbeOutcome::Skipped
+        ));
+        assert!(matches!(
+            probe_hub_health(&url, false),
+            HubProbeOutcome::Skipped
+        ));
         listener.set_nonblocking(true).unwrap();
         assert_eq!(
             listener.accept().unwrap_err().kind(),
@@ -1051,10 +1273,12 @@ mod tests {
         );
         listener.set_nonblocking(false).unwrap();
         let server = std::thread::spawn(move || {
-            for response in [
-                // A truncated read could accept the valid JSON at the front.
-                "HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n{}",
-                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{",
+            for (response, wait_for_client_close) in [
+                ("HTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n{}", true),
+                ("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nno", true),
+                ("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nno", false),
+                ("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\noops", false),
+                ("", false),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -1067,16 +1291,33 @@ mod tests {
                     request.push(byte[0]);
                 }
                 stream.write_all(response.as_bytes()).unwrap();
-                // The peer must close without needing us to finish the response.
-                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                if wait_for_client_close {
+                    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                }
             }
         });
         let start = Instant::now();
-        assert!(probe_hub_health(&url, true).is_null());
+        assert!(matches!(
+            probe_hub_health(&url, true),
+            HubProbeOutcome::InvalidHubResponse(_)
+        ));
         assert!(start.elapsed() < Duration::from_secs(1));
         let start = Instant::now();
-        assert!(probe_hub_health(&url, true).is_null());
+        assert!(matches!(
+            probe_hub_health(&url, true),
+            HubProbeOutcome::Unreachable(_)
+        ));
         assert!(start.elapsed() < Duration::from_secs(3));
+        for _ in 0..2 {
+            assert!(matches!(
+                probe_hub_health(&url, true),
+                HubProbeOutcome::InvalidHubResponse(_)
+            ));
+        }
+        assert!(matches!(
+            probe_hub_health(&url, true),
+            HubProbeOutcome::Unreachable(_)
+        ));
         server.join().unwrap();
     }
 
@@ -1172,14 +1413,15 @@ mod tests {
             (legacy, json!({"user":"alice"})),
             (&Value::Null, json!({"url":legacy["url"],"token":""})),
         ] {
-            assert!(
-                apply_hub_auth(merge_hub_config(base, &patch).unwrap(), &Value::Null)
-                    .unwrap_err()
-                    .contains("token is required")
-            );
+            assert!(apply_hub_auth(
+                merge_hub_config(base, &patch).unwrap(),
+                &HubProbeOutcome::Skipped
+            )
+            .unwrap_err()
+            .contains("token is required"));
         }
         let repaired = merge_hub_config(legacy, &json!({"token":"replacement"})).unwrap();
-        let repaired = apply_hub_auth(repaired, &Value::Null).unwrap();
+        let repaired = apply_hub_auth(repaired, &HubProbeOutcome::Skipped).unwrap();
         assert_eq!(repaired["token"], "replacement");
         assert_eq!(
             merge_hub_config(&repaired, &json!({"token":""})).unwrap(),

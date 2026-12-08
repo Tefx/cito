@@ -246,6 +246,10 @@ fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
     cycle.until(|s| s.menu("hub:work").is_object());
     cycle.control("open_directory");
     let s = cycle.until(|s| s.directory("directory_warning_label")["hidden"] == false);
+    assert_eq!(
+        s.directory("directory_warning_label")["text"],
+        "Some Hubs require authentication. Results may be incomplete."
+    );
     let (_, _, result) = cycle
         .results
         .iter()
@@ -261,11 +265,77 @@ fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
         .unwrap();
     assert_eq!(
         result["warnings"],
-        json!(["work: AUTHORIZATION_VIOLATION: bearer token required"])
+        json!(["work: UNAUTHORIZED: bearer token required"])
     );
+    assert!(result.get("warning_kinds").is_none());
+    assert!(cycle.frames.iter().any(|frame| frame["op"] == "directory"
+        && frame["request_id"] == result["request_id"]
+        && frame["warning_kinds"] == json!({"work":"auth_required"})));
     assert_eq!(
         s.directory("directory_warning_label")["tooltip"],
         "work: Check the Hub access settings in Settings → Hubs & Network."
+    );
+}
+
+#[test]
+fn directory_role_denial_preserves_healthy_peers_and_names_the_denied_hub() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    fs::write(&f.config, json!({"hubs":{"local":{"url":"local://"},
+        "work":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}}).to_string()).unwrap();
+    let browser = f.dir.join("browser");
+    script(
+        &browser,
+        r#"#!/usr/bin/env python3
+import sys, urllib.parse as u, urllib.request as r
+p = u.parse_qs(u.urlparse(sys.argv[1]).query)
+r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'code': p['nonce'][0]}), timeout=5).read()
+"#,
+    );
+    f.env
+        .insert("CITO_BROWSER_BIN".into(), browser.display().to_string());
+    let meta = f.provider("delivered_unconfirmed");
+    let mut cycle = RelayLoop::new(&f);
+    f.tool(
+        "cito_listen",
+        json!({"hub":"local","about":"Directory peer"}),
+        meta,
+    );
+    f.action_ok(json!({"op":"hub_action","hub":"work","action":"login"}));
+    cycle.until(|s| s.menu("hub:work").is_object());
+    wait(|| {
+        f.snapshot()["hubs"].as_array().unwrap().iter().any(|hub| {
+            hub["name"] == "work" && hub["capabilities"]["auth_reason"] == "oidc_role_denied"
+        })
+    });
+    cycle.control("open_directory");
+    let s = cycle.until(|s| s.directory("directory_warning_label")["hidden"] == false);
+    let frame = cycle
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame["op"] == "directory")
+        .unwrap();
+    assert_eq!(frame["warning_kinds"], json!({"work":"auth_required"}));
+    let peer = frame["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["hub"] == "local" && p["harness"] == "fixture")
+        .unwrap();
+    let id = peer["scoped_id"].as_str().unwrap();
+    assert_eq!(s.directory(&format!("dir_title:{id}"))["hidden"], false);
+    let warning = s.directory("directory_warning_label");
+    assert_eq!(
+        warning["text"],
+        "Some Hubs require authentication. Results may be incomplete."
+    );
+    assert_eq!(warning["tooltip"], frame["warnings"][0]);
+    let tooltip = warning["tooltip"].as_str().unwrap();
+    assert!(
+        tooltip.starts_with("work: ") && tooltip.contains("required OIDC role"),
+        "{tooltip}"
     );
 }
 
@@ -1788,11 +1858,9 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     own_human["harness"] = json!("human");
     own_human["display_address"] = json!("@bob");
     own_human["is_self_principal"] = json!(true);
-    send_fixture(
-        &f,
-        p,
-        json!({"op":"directory","peers":[own, own_human],"warnings":["work: Hub unavailable"]}),
-    );
+    let mut partial = json!({"op":"directory","peers":[own, own_human],"warnings":["work: Check Hub access."],
+        "warning_kinds":{"work":"unavailable"}});
+    send_fixture(&f, p, partial.clone());
     let all = inspect(&f, p);
     let tooltip = all.directory("dir_title:personal:own")["tooltip"].clone();
     assert!(tooltip.as_str().unwrap().contains("acme/service"));
@@ -1814,6 +1882,35 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     f.send(p, json!({"op":"test_directory_key","key":"shift-return"}));
     assert_eq!(inspect(&f, p)["composer_open"], false);
     assert_eq!(all.directory("directory_warning_label")["hidden"], false);
+    assert_eq!(
+        all.directory("directory_warning_label")["text"],
+        "Some Hubs are unavailable. Results may be incomplete."
+    );
+
+    // The Directory reply can arrive before a Hub's connected snapshot catches up.
+    for (kind, expected) in [
+        (
+            Some("auth_required"),
+            "Some Hubs require authentication. Results may be incomplete.",
+        ),
+        (
+            None,
+            "Some Hubs could not be searched. Results may be incomplete.",
+        ),
+    ] {
+        if let Some(kind) = kind {
+            partial["warning_kinds"]["work"] = json!(kind);
+        } else {
+            partial.as_object_mut().unwrap().remove("warning_kinds");
+        }
+        send_fixture(&f, p, partial.clone());
+        let partial = inspect(&f, p);
+        assert_eq!(
+            partial.directory("directory_warning_label")["text"],
+            expected
+        );
+        assert!(partial.directory("dir_title:personal:own").is_object());
+    }
 
     let query = latest(&f, p, "open_directory");
     f.send(p, json!({"op":"error","source_op":"open_directory","request_id":query["request_id"],"error":"Hub unavailable"}));
@@ -1830,19 +1927,127 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     assert_eq!(activity.directory("directory_query_retry")["hidden"], true);
 
     control(&f, p, "dir_mode:directory");
-    f.send(p, json!({"op":"test_select_directory_hub","value":"work"}));
     frame["hubs"][1]["status"] = json!("auth_required");
     frame["hubs"][1]["auth_mode"] = json!("oidc");
     frame["hubs"][1]["can_login"] = json!(true);
-    send_ui_fixture(&f, p, frame.clone());
-    let auth = inspect(&f, p);
-    assert_eq!(auth.directory("directory_warning_label")["hidden"], true);
-    assert_eq!(auth.directory("dir_empty_sign_in")["text"], "Sign In…");
-    control(&f, p, "dir_empty_sign_in");
-    inspect(&f, p);
-    let login = latest(&f, p, "hub_action");
-    assert_eq!(login["hub"], "work");
-    assert_eq!(login["action"], "login");
+    let mut mixed = frame.clone();
+    mixed["hubs"][0]["status"] = json!("disconnected");
+    send_ui_fixture(&f, p, mixed);
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"warnings":["work: Sign-in required", "personal: Hub unavailable."]}),
+    );
+    assert_eq!(
+        inspect(&f, p).directory("directory_warning_label")["text"],
+        "Some Hubs are unavailable or require authentication. Results may be incomplete."
+    );
+    f.send(p, json!({"op":"test_select_directory_hub","value":"work"}));
+    let submit = |action: &str| {
+        control(&f, p, "dir_empty_sign_in");
+        let view = inspect(&f, p);
+        let pending = view.directory("dir_empty_sign_in");
+        assert_eq!(pending["text"], "Signing In…");
+        assert_eq!(pending["enabled"], false);
+        assert_eq!(pending["width"], 188);
+        assert_eq!(view.directory("directory_warning_label")["hidden"], true);
+        let login = latest(&f, p, "hub_action");
+        assert_eq!(login["hub"], "work");
+        assert_eq!(login["action"], action);
+        login
+    };
+    for (reason, title, action) in [
+        ("oidc_sign_in", "Sign In…", "login"),
+        ("oidc_role_denied", "Switch Account", "switch_account"),
+    ] {
+        frame["hubs"][1]["capabilities"] = json!({"auth_reason":reason});
+        send_ui_fixture(&f, p, frame.clone());
+        let request = submit(action);
+        let failure = if action == "login" {
+            settlement::rejected_hub_action(&f, &request)
+        } else {
+            json!({"op":"settings","ok":false,"source_op":"hub_action","request_id":request["request_id"],"error":"The account request did not finish."})
+        };
+        let error = failure["error"].as_str().unwrap().to_owned();
+        // Editing the search is not a new visit for a Hub action.
+        f.send(p, json!({"op":"test_directory_query","query":action}));
+        f.send(p, failure);
+        let failed = inspect(&f, p);
+        let retry = failed.directory("dir_empty_sign_in");
+        assert_eq!(retry["text"], title);
+        assert_eq!(retry["enabled"], true);
+        assert_eq!(retry["width"], 188);
+        assert_eq!(failed.directory("directory_warning_label")["text"], error);
+        assert_eq!(failed.directory("directory_warning_label")["hidden"], false);
+        assert_eq!(
+            nodes(&failed["directory_items"])
+                .iter()
+                .filter(|n| n["text"] == error)
+                .count(),
+            1
+        );
+        assert_eq!(failed["settings_open"], false);
+        assert!(failed.menu("menu_error_row").is_null());
+        let request = submit(action);
+        f.send(p, json!({"op":"state","source_op":"hub_action","request_id":request["request_id"],"ok":true,"committed":true}));
+        let settled = inspect(&f, p);
+        assert_eq!(settled.directory("dir_empty_sign_in")["enabled"], true);
+        assert_eq!(settled.directory("directory_warning_label")["hidden"], true);
+
+        for (leave, field, away, back) in [
+            (
+                json!({"op":"test_control","id":"dir_mode:activity"}),
+                "directory_mode",
+                json!("activity"),
+                json!({"op":"test_control","id":"dir_mode:directory"}),
+            ),
+            (
+                json!({"op":"test_select_directory_hub","value":"personal"}),
+                "directory_hub",
+                json!("personal"),
+                json!({"op":"test_select_directory_hub","value":"work"}),
+            ),
+            (
+                json!({"op":"test_directory_key","key":"command-w"}),
+                "directory_open",
+                json!(false),
+                json!({"op":"test_open_panel","surface":"directory","mode":"directory"}),
+            ),
+        ] {
+            let request = submit(action);
+            f.send(p, leave);
+            assert_eq!(inspect(&f, p)[field], away);
+            f.send(p, back);
+            let returned = inspect(&f, p);
+            assert_eq!(returned["directory_open"], true);
+            assert_eq!(returned["directory_mode"], "directory");
+            assert_eq!(returned["directory_hub"], "work");
+            assert_eq!(returned.directory("dir_empty_sign_in")["enabled"], false);
+            assert_eq!(returned["pending_controls"], json!([request["request_id"]]));
+            f.send(p, json!({"op":"error","source_op":"hub_action","request_id":request["request_id"],"error":"Previous Directory visit."}));
+            let settled = inspect(&f, p);
+            assert_eq!(settled["pending_controls"], json!([]));
+            let button = settled.directory("dir_empty_sign_in");
+            assert_eq!(button["enabled"], true);
+            assert_eq!(button["text"], title);
+            assert_eq!(button["width"], 188);
+            assert_eq!(settled.directory("directory_warning_label")["hidden"], true);
+        }
+    }
+    for change in [
+        json!({"op":"test_control","id":"dir_mode:activity"}),
+        json!({"op":"test_select_directory_hub","value":"personal"}),
+    ] {
+        let request = submit("switch_account");
+        f.send(p, change);
+        f.send(p, json!({"op":"error","source_op":"hub_action","request_id":request["request_id"],"error":"Previous Directory scope."}));
+        assert_eq!(
+            inspect(&f, p).directory("directory_warning_label")["hidden"],
+            true
+        );
+        control(&f, p, "dir_mode:directory");
+        f.send(p, json!({"op":"test_select_directory_hub","value":"work"}));
+    }
     frame["hubs"][1]["status"] = json!("disconnected");
     send_ui_fixture(&f, p, frame);
     let offline = inspect(&f, p);
@@ -1851,6 +2056,28 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
         "Hub Settings…"
     );
     assert!(offline.directory("dir_empty_sign_in").is_null());
+
+    let mut cfg = settings();
+    cfg["hubs"][1]["status"] = json!("auth_required");
+    cfg["hubs"][1]["capabilities"] = json!({"auth_reason":"anonymous_rejected"});
+    let mut denied = state_with_settings(cfg);
+    denied["hubs"][1] = denied["settings"]["hubs"][1].clone();
+    send_ui_fixture(&f, p, denied);
+    let rejected = inspect(&f, p);
+    assert_eq!(
+        rejected.directory("dir_empty_hub_settings")["text"],
+        "Edit Hub…"
+    );
+    assert!(
+        nodes(&rejected.directory("directory_empty_state")["children"])
+            .iter()
+            .any(|n| n["text"] == "Authentication required")
+    );
+    control(&f, p, "dir_empty_hub_settings");
+    let edit = inspect(&f, p);
+    assert_eq!(edit["directory_open"], false);
+    assert_eq!(edit["settings_tab"], "hubs");
+    assert_eq!(edit["field_editors"][0]["id"], "settings_hub_url");
 }
 
 #[test]

@@ -29,6 +29,7 @@ None pending triage.
 | **FB-13** | 2026-11-24 | Automatic listeners inherited obsolete scopes after the Hub profile or authentication mode changed. | Automatic registration follows `defaultScope` and then the authentication-mode default, while retaining an explicit or manually chosen scope. | `RESOLVED (v61)` |
 | **FB-14** | 2026-11-24 | Multi-Hub discovery returned duplicate listeners and UI-only action flags. | Unqualified `cito_find` groups a listener's reachable Hubs, prefers the default Hub's row, and omits UI action flags from the MCP result. | `RESOLVED (v61)` |
 | **FB-15** | 2026-11-24 | A remote outage prevented an unqualified send to an otherwise reachable same-host listener. | Before publication, a transient default-Hub transport failure can use the connected local Hub for an active matching listener. Explicit Hub choices and uncertain publish outcomes are not rerouted. | `RESOLVED (v61)` |
+| **FB-16** | 2026-12-08 | A `work` Hub could be saved with the wrong access mode or shared token. A Hub rejecting No Auth could look signed out or offline, and the Human Channels inbox bar offered no way to fix the profile. | Verify reachable Hubs before saving access changes; allow an unreachable Hub to be saved with an advisory. Show the actual rejection reason and route **Edit Hub…** or **Hub Settings…** to the affected profile. | `RESOLVED (v95)` |
 
 ### Earlier resolutions
 

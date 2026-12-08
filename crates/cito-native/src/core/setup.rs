@@ -1647,7 +1647,14 @@ pub fn run_setup_cli(args: &[String]) {
                     "Unlisten all, stop daemon and remove integrations".to_string()
                 },
             };
-            emit_setup_result(&config_path, &current_default, true, &[action], json_output);
+            emit_setup_result(
+                &config_path,
+                &current_default,
+                true,
+                &[action],
+                json_output,
+                None,
+            );
             return Ok(false);
         }
 
@@ -1727,7 +1734,14 @@ pub fn run_setup_cli(args: &[String]) {
                         );
                     }
                 })?;
-            emit_setup_result(&config_path, &default_hub, false, &actions, json_output);
+            emit_setup_result(
+                &config_path,
+                &default_hub,
+                false,
+                &actions,
+                json_output,
+                None,
+            );
             return Ok(false);
         }
         let raw_config = crate::plugins::read_config_text(&config_path)?;
@@ -1808,7 +1822,14 @@ pub fn run_setup_cli(args: &[String]) {
             if !dry_run {
                 reconcile(None)?;
             }
-            emit_setup_result(&config_path, &default_hub, dry_run, &actions, json_output);
+            emit_setup_result(
+                &config_path,
+                &default_hub,
+                dry_run,
+                &actions,
+                json_output,
+                None,
+            );
             return Ok(!dry_run);
         }
 
@@ -1917,12 +1938,42 @@ pub fn run_setup_cli(args: &[String]) {
                             detail: "Updated Hub trust settings".into(),
                         }],
                         json_output,
+                        None,
                     );
                     return Ok(false);
                 }
             }
         }
+        let editing_endpoints = (url.is_some() && trust_target.is_none())
+            || !enable_hubs.is_empty()
+            || !disable_hubs.is_empty()
+            || !remove_hubs.is_empty()
+            || host_edit;
+        // An ephemeral listener's port belongs to the daemon, not the file.
+        let host = rest.get("host_hub").unwrap_or(&Value::Null);
+        let live_port = if editing_endpoints
+            && share_hub != Some(false)
+            && share_port.is_none()
+            && host["enabled"] == true
+            && host["port"] == 0
+        {
+            let control = daemon_control_config(&state_dir, &config_path, &home_dir, None)?;
+            if crate::plugins::probe_daemon_health(&control).is_some() {
+                let snapshot =
+                    super::cli::control_request(&control, &json!({"op":"get_snapshot"}))?;
+                let host = &snapshot["settings"]["host_hub"];
+                host["port"]
+                    .as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|_| host["running"] == true)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut validated_hub: Option<(String, Value)> = None;
+        let mut hub_warning = None;
         if let Some(url) = url.as_deref().filter(|_| trust_target.is_none()) {
             if explicit_name.as_ref().is_some_and(|name| {
                 existing_hubs
@@ -1968,53 +2019,56 @@ pub fn run_setup_cli(args: &[String]) {
                     },
                 );
             }
-            entry.insert("enabled".to_string(), json!(true));
             if let Some(port) = hub_redirect_port {
                 entry.insert("redirectPort".into(), port);
             }
-            let health = super::config::probe_hub_health(url, true);
-            let name = explicit_name.unwrap_or_else(|| {
+            let patch = Value::Object(entry);
+            let selected = match explicit_name {
+                Some(name) => Some(name),
+                None => super::config::unique_hub_at_endpoint(Some(&existing_hubs), &patch)?
+                    .map(str::to_owned),
+            };
+            // Only credential-free discovery may be needed to choose an unnamed target.
+            let health = selected
+                .is_none()
+                .then(|| super::config::probe_hub_health(url, true));
+            let name = selected.unwrap_or_else(|| {
                 super::config::available_hub_name(
-                    super::config::advertised_name(&health).map(str::to_owned),
+                    health.as_ref().and_then(|h| h.name()).map(str::to_owned),
                     Some(&existing_hubs),
-                    &entry["url"],
-                    None,
+                    &patch["url"],
+                    super::config::HubNameUse::Fresh,
                 )
             });
             let base = existing_hubs.get(&name).unwrap_or(&Value::Null);
-            let entry = super::config::merge_hub_config(base, &Value::Object(entry))?;
-            validated_hub = Some((name, super::config::apply_hub_auth(entry, &health)?));
+            let mut entry = super::config::merge_hub_config(base, &patch)?;
+            if disable_hubs.contains(&name) || enable_hubs.contains(&name) || base.is_null() {
+                entry["enabled"] = json!(!disable_hubs.contains(&name));
+            }
+            if host["enabled"] == true
+                && share_hub != Some(false)
+                && share_port.is_none()
+                && super::config::hub_enabled(&entry)
+            {
+                // Check the selected endpoint before sending a submitted credential.
+                super::daemon::host_hub::validate_hub_edit(
+                    &json!({"host_hub":host,"hubs":{&name:{"url":url}}}),
+                    live_port,
+                    Some(&name),
+                )?;
+            }
+            let (mut entry, warning) = super::config::admit_hub_config(
+                base,
+                entry,
+                hub_auth.is_some(),
+                hub_user.is_none() && hub_trust.is_none(),
+                health,
+            )?;
+            entry.as_object_mut().unwrap().remove("discovered_name");
+            validated_hub = Some((name, entry));
+            hub_warning = warning;
         }
 
-        let editing_endpoints = validated_hub.is_some()
-            || !enable_hubs.is_empty()
-            || !disable_hubs.is_empty()
-            || !remove_hubs.is_empty()
-            || host_edit;
-        // An existing ephemeral listener has no usable port in the file. Ask
-        // its owner before taking the config lock; never start a daemon here.
-        let live_port = if editing_endpoints
-            && share_hub != Some(false)
-            && share_port.is_none()
-            && rest
-                .get("host_hub")
-                .is_some_and(|host| host["enabled"] == true && host["port"] == 0)
-        {
-            let control = daemon_control_config(&state_dir, &config_path, &home_dir, None)?;
-            if crate::plugins::probe_daemon_health(&control).is_some() {
-                let snapshot =
-                    super::cli::control_request(&control, &json!({"op":"get_snapshot"}))?;
-                let host = &snapshot["settings"]["host_hub"];
-                host["port"]
-                    .as_u64()
-                    .and_then(|p| u16::try_from(p).ok())
-                    .filter(|_| host["running"] == true)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
         let mut resolved_default_hub = "local".to_string();
         let config_action = mutate_file("cito", &config_path, dry_run, Some(0o600), |existing| {
             let (mut def_hub, mut hubs, mut rest) = try_normalize_existing_config(existing)?;
@@ -2244,6 +2298,7 @@ pub fn run_setup_cli(args: &[String]) {
             dry_run,
             &actions,
             json_output,
+            hub_warning.filter(|_| !dry_run),
         );
         Ok(!dry_run)
     };
@@ -2273,18 +2328,26 @@ fn emit_setup_result(
     dry_run: bool,
     actions: &[SetupAction],
     json_output: bool,
+    advisory: Option<&str>,
 ) {
     let ok = !actions.iter().any(|a| a.status == "conflict");
     if json_output {
-        let out = json!({
+        let mut out = json!({
             "ok": ok,
             "dryRun": dry_run,
             "configPath": config_path.to_string_lossy(),
             "default_hub": default_hub,
             "actions": actions.iter().map(|a| a.to_json()).collect::<Vec<_>>(),
         });
+        if let Some(warning) = advisory {
+            out["warning"] = json!(warning);
+            out["committed"] = json!(true);
+        }
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
+        if let Some(warning) = advisory {
+            eprintln!("{warning}");
+        }
         for a in actions {
             println!("[{}] {}: {} ({})", a.status, a.target, a.path, a.detail);
         }
@@ -2927,7 +2990,7 @@ mod tests {
             (vec!["--hub", "Work Internal"], "Work-Internal"),
         ] {
             fs::write(&path, initial.to_string()).unwrap();
-            let mut args = vec!["--url", &url, "--auth", "none", "--default"];
+            let mut args = vec!["--url", &url, "--default"];
             args.extend(extra);
             let output = cli_child(&root, &root, &args);
             assert!(output.status.success(), "{output:?}");
@@ -2937,6 +3000,15 @@ mod tests {
             assert!(saved["hubs"][name].get("discovered_name").is_none());
             assert_eq!(saved["hubs"]["acme-cloud"]["url"], "local://");
         }
+        let bytes = fs::read(&path).unwrap();
+        let rejected = cli_child(
+            &root,
+            &root,
+            &["--url", &url, "--auth", "token", "--token", "shared-key"],
+        );
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("Choose No Auth."));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         let before =
             json!({"hubs":{"acme-cloud":{"url":url,"authMode":"token","token":"saved-token"}}});
         fs::write(&path, before.to_string()).unwrap();
@@ -2946,9 +3018,62 @@ mod tests {
         assert!(saved["hubs"].get("Acme-Cloud").is_none());
         assert_eq!(saved["hubs"]["acme-cloud"]["authMode"], "token");
         assert_eq!(saved["hubs"]["acme-cloud"]["token"], "saved-token");
+
+        // A server's advertised name cannot choose between two saved accounts.
+        let mut ambiguous = saved;
+        ambiguous["hubs"]["second"] = json!({"url":url,"user":"bob","authMode":"none"});
+        fs::write(&path, ambiguous.to_string()).unwrap();
+        let output = cli_child(&root, &root, &["--url", &url]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Specify a Hub name"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), ambiguous.to_string());
+        let output = cli_child(&root, &root, &["--url", &url, "--user", "carol"]);
+        assert!(output.status.success(), "{output:?}");
+        let joined: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            joined["hubs"]["acme-cloud"],
+            ambiguous["hubs"]["acme-cloud"]
+        );
+        let fresh = &joined["hubs"]["Acme-Cloud-2"];
+        assert_eq!(fresh["user"], "carol");
+        assert_eq!(fresh["authMode"], "none");
+        assert!(fresh.get("token").is_none());
         server.shutdown();
         engine.shutdown();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn offline_metadata_edit_preserves_a_legacy_empty_token_without_discovery() {
+        let (root, _) = fixture();
+        let _cleanup = Candidate(root.clone());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let path = root.join("config.json");
+        fs::write(
+            &path,
+            json!({"hubs":{"work":{"url":url,"authMode":"token","token":""}}}).to_string(),
+        )
+        .unwrap();
+        let output = cli_child(
+            &root,
+            &root,
+            &[
+                "--hub", "work", "--url", &url, "--user", "bob", "--trust", "trusted",
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let work = &saved["hubs"]["work"];
+        assert_eq!(work["authMode"], "token");
+        assert_eq!(work["token"], "");
+        assert_eq!(work["user"], "bob");
+        assert_eq!(work["trust"], "trusted");
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]
@@ -3171,7 +3296,7 @@ mod tests {
                 "--hub",
                 "cloud",
                 "--url",
-                "https://example.com",
+                "http://127.0.0.1:1",
                 "--auth",
                 "NoNe",
             ],
@@ -3185,6 +3310,7 @@ mod tests {
         let config: Value =
             serde_json::from_str(&fs::read_to_string(root.join("config.json")).unwrap()).unwrap();
         assert_eq!(config["hubs"]["cloud"]["authMode"], "none");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Cito will retry automatically"));
         let result = cli_child(&root, &root, &[]);
         assert!(
             result.status.success(),

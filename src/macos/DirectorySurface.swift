@@ -52,6 +52,11 @@ private final class DirectoryHubMenuItem: NSMenuItem {
 }
 
 extension Companion: NSTableViewDataSource, NSTableViewDelegate {
+    func endDirectoryVisit() {
+        directoryVisitGeneration += 1
+        resetDirectoryActionContext()
+    }
+
     func resetDirectoryActionContext() {
         activityClearConfirmation = nil
         directoryActionOwner = nil
@@ -114,6 +119,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             directoryMatchedCount = directoryAllPeers.count
             scopedDirectoryOnlineCount = directoryAllPeers.count
             directoryWarnings = []
+            directoryWarningKinds = [:]
         }
         if includes(serverActivityHub) {
             serverActivityFilter = nil
@@ -125,7 +131,18 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryViewports.removeAll()
         mountedDirectoryMode = nil // Do not recapture the invalidated mounted viewport.
         directoryDirty = true
-        resetDirectoryActionContext()
+        endDirectoryVisit()
+    }
+
+    private enum WarningKind: String { case auth = "auth_required", unavailable, unknown }
+
+    private func directoryWarningKind(_ warning: String) -> WarningKind {
+        guard let separator = warning.range(of: ": ") else { return .unknown }
+        let name = String(warning[..<separator.lowerBound])
+        if let kind = directoryWarningKinds[name] { return WarningKind(rawValue: kind) ?? .unknown }
+        guard let readiness = hubs.first(where: { $0.name == name })?.readiness else { return .unknown }
+        if readiness.requiresAuthentication { return .auth }
+        return readiness == .connected ? .unknown : .unavailable
     }
 
     func updateDirectoryWarnings() {
@@ -142,8 +159,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         warning.isHidden = !hasWarning
         label.isHidden = !hasWarning
         retry.isHidden = queryNotice == nil
-        if error != nil {
-            if directoryMode == "activity" {
+        if let error {
+            if directoryMode == "directory", notice?.owner?.op == "hub_action" {
+                label.stringValue = error
+            } else if directoryMode == "activity" {
                 label.stringValue = queryNotice != nil ? "Cannot refresh Activity. Retry to update the results." : "Cannot update Activity. Please try again."
             } else {
                 label.stringValue = "Cannot refresh Directory. Showing the last available results."
@@ -151,9 +170,18 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         } else if advisory {
             label.stringValue = "Action completed. Results may be incomplete."
         } else {
-            label.stringValue = "Some Hubs are unavailable. Results may be incomplete."
+            let kinds = Set(warnings.map(directoryWarningKind))
+            if kinds == [.auth] {
+                label.stringValue = "Some Hubs require authentication. Results may be incomplete."
+            } else if kinds == [.unavailable] {
+                label.stringValue = "Some Hubs are unavailable. Results may be incomplete."
+            } else if kinds.contains(.auth) {
+                label.stringValue = "Some Hubs are unavailable or require authentication. Results may be incomplete."
+            } else {
+                label.stringValue = "Some Hubs could not be searched. Results may be incomplete."
+            }
         }
-        // The daemon supplies warnings with their Hub labels intact.
+        // Keep the Hub-specific guidance available without changing banner precedence.
         label.toolTip = notice?.message ?? warnings.joined(separator: "\n")
         label.textColor = error != nil ? CitoPalette.dangerText : CitoPalette.warningText
         let top = directoryFacetBar?.frame.minY ?? 362
@@ -545,9 +573,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private func prepareDirectoryMode(_ mode: String) {
         guard directoryMode != mode else { return }
         if mountedDirectoryMode == directoryMode { saveDirectoryViewport() }
-        if directoryMode == "activity" { directoryWarnings.removeAll() }
+        directoryWarnings.removeAll()
+        directoryWarningKinds.removeAll()
         directoryMode = mode
-        resetDirectoryActionContext()
+        endDirectoryVisit()
         directoryDirty = true
     }
 
@@ -618,9 +647,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             error = "This draft’s Hub is no longer available. Your draft is preserved."
         } else if bar.authority?.sharesChannelAuthority(with: hub) != true {
             error = "The Hub or signed-in account changed. Your draft is preserved."
-        } else if hub?.status == "auth_required" {
+        } else if hub?.readiness.requiresAuthentication == true {
             error = "Restore access to this Hub to send. Your draft is preserved."
-        } else if hub?.status != "connected" {
+        } else if hub?.readiness != .connected {
             error = "Reconnect to this Hub to send. Your draft is preserved."
         } else { error = nil }
         if let pendingComposer, error != nil, composerDraftIdempotencyKey == pendingComposer.composerDraftIdempotencyKey {
@@ -853,7 +882,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let names = enabledDirectoryHubs
         let selected = directoryHub.isEmpty && names.count == 1 ? names[0] : directoryHub
         let unavailable = directoryMode == "directory" ? hubs.first {
-            $0.name == selected && $0.status != "connected" && $0.status != "connecting"
+            $0.name == selected && $0.readiness.recovery != nil
         } : nil
         if !matchesCurrentProjection && unavailable == nil {
             if currentDirectoryQueryNotice == nil {
@@ -867,23 +896,26 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let title:String, subtitle:String, id:String, label:String
         let action:()->Void
-        if let hub = unavailable {
-            let authRequired = hub.status == "auth_required"
-            let canSignIn = authRequired && hub.can_login == true
-            title = authRequired ? (hub.auth_mode == "token" ? "Access token required" : "Sign-in required") : "Hub unavailable"
-            subtitle = authRequired
-                ? (canSignIn ? "Sign in to search this Hub." : "Check your access in Hub Settings to search this Hub.")
-                : "Check the Hub connection to search for sessions and people."
-            id = canSignIn ? "dir_empty_sign_in" : "dir_empty_hub_settings"
-            label = canSignIn ? "Sign In…" : "Hub Settings…"
+        if let hub = unavailable, let recovery = hub.readiness.recovery {
+            let readiness = hub.readiness
+            let hubAction = recovery.hubAction
+            title = readiness.availabilityLabel
+            switch recovery {
+            case .signIn: subtitle = "Sign in to search this Hub."
+            case .switchAccount: subtitle = "Switch to an account with access to search this Hub."
+            case .editHub: subtitle = readiness.detail
+            case .hubSettings: subtitle = "Check the Hub connection to search for sessions and people."
+            }
+            id = hubAction != nil ? "dir_empty_sign_in" : "dir_empty_hub_settings"
+            label = recovery.title
             action = { [weak self] in
                 guard let self else { return }
-                if canSignIn {
-                    guard !self.isPending("hub_action", hub: hub.name) else { return }
-                    self.emit(["op": "hub_action", "hub": hub.name, "action": "login"])
+                if let hubAction {
+                    guard !self.hubSignInPending(hub.name) else { return }
+                    self.emit(["op": "hub_action", "hub": hub.name, "action": hubAction], from: .directory)
                 } else {
                     self.closeDirectoryPanel()
-                    self.openSettingsPanel(tab: "hubs")
+                    self.openHubSettings(hub: hub.name, edit: recovery == .editHub)
                 }
             }
         } else if directoryMode=="directory" {
@@ -922,12 +954,18 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             id="act_empty_open_channels"; label="Configure Human Channels…"
             action={ [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: "channels") }
         }
-        let heading = textLabel(title,NSRect(x:20,y:96,width:480,height:22),size:15,weight:.semibold)
+        let heading = textLabel(title,NSRect(x:20,y:96,width:480,height:22),size:15,weight:.semibold,
+                                color: unavailable?.readiness.color ?? .labelColor)
         let detail = textLabel(subtitle,NSRect(x:20,y:64,width:480,height:20),size:12,color:CitoPalette.secondaryText)
         heading.alignment = .center; detail.alignment = .center
         box.addSubview(heading); box.addSubview(detail)
         let button=MenuControl(label,frame:NSRect(x:166,y:18,width:188,height:26),radius:6)
-        button.identifier=NSUserInterfaceItemIdentifier(id); button.pressed=action; box.addSubview(button)
+        button.identifier=NSUserInterfaceItemIdentifier(id); button.pressed=action
+        if let hub = unavailable, id == "dir_empty_sign_in" {
+            button.reservedTitles = [(label, nil), ("Signing In…", nil)]
+            if hubSignInPending(hub.name) { button.setPending("Signing In…") }
+        }
+        box.addSubview(button)
     }
     private func saveDirectoryViewport() {
         guard let table = directoryTableView, let offset = directoryScrollView?.contentView.bounds.origin else { return }
@@ -1051,7 +1089,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directorySessionMode = .standard
         previousFrontmostApp = nil
         directoryDirty = true
-        resetDirectoryActionContext()
+        endDirectoryVisit()
         directoryPanel?.orderOut(nil)
         restoreAccessoryPolicyIfNoWindows()
         emit(["op": "close_directory"])

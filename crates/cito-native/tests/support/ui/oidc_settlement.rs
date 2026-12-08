@@ -162,10 +162,9 @@ r.urlopen(args['redirect_uri'][0] + '?' + u.urlencode({'state': args['state'][0]
     fs::write(f.home.join("complete-sign-in"), "").unwrap();
     let denied = cycle.until(|s| {
         s["pending_controls"] == json!([])
-            && s.settings("sign_in_inbox")["text"] == "Sign In…"
-            && s.menu("hub_error:work")["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("Account lacks required OIDC role"))
+            && s.settings("sign_in_inbox")["text"] == "Switch Account"
+            && s.menu("login:work")["text"] == "Switch Account"
+            && s.menu("hub_error:work")["text"] == "work · Account lacks required role"
     });
     assert_eq!(denied.menu("login:work")["enabled"], true);
     assert_eq!(
@@ -202,15 +201,19 @@ fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing
     for (status, summary) in [
         ("connecting", "Connecting…"),
         ("disconnected", "Hub unavailable"),
-        ("auth_required", "Check the Hub access token"),
+        ("auth_required", "Access token required"),
     ] {
         live["hubs"][0]["status"] = json!(status);
         send_ui_fixture(&f, p, live.clone());
         let unavailable = inspect(&f, p);
-        assert_eq!(
-            unavailable.settings("inbox_control_summary")["text"],
-            summary
-        );
+        let status_label = unavailable.settings("inbox_control_summary");
+        assert_eq!(status_label["text"], summary);
+        if status == "auth_required" {
+            let guidance =
+                "Access token required — Check or replace the shared access token in Edit.";
+            assert_eq!(status_label["tooltip"], guidance);
+            assert_eq!(status_label["accessibility_label"], guidance);
+        }
         assert_eq!(unavailable.settings("toggle_inbox")["enabled"], false);
         assert!(unavailable.settings("sign_in_inbox").is_null());
     }
@@ -617,10 +620,10 @@ fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
                 break;
             }
         }
-        let body = json!({"auth_mode":"oidc","oidc":{"issuer":"https://new-id.example.com","client_id":"new-client","redirect_port":8500}}).to_string();
+        let body = json!({"ok":true,"auth_mode":"oidc","oidc":{"issuer":"https://new-id.example.com","client_id":"new-client","redirect_port":8500}}).to_string();
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();

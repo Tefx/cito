@@ -64,7 +64,121 @@ struct DiscoveryState: Decodable, Equatable {
     let harness: String, status: String
     let error: String?
 }
+enum HubReadiness: Equatable {
+    case connected, connecting, disabled, offline(String?)
+    case oidcSignIn, oidcRoleDenied, tokenMissing, tokenRejected, anonymousRejected
+
+    enum Recovery {
+        case signIn, switchAccount, editHub, hubSettings
+
+        var title: String {
+            switch self {
+            case .signIn: return "Sign In…"
+            case .switchAccount: return "Switch Account"
+            case .editHub: return "Edit Hub…"
+            case .hubSettings: return "Hub Settings…"
+            }
+        }
+
+        var hubAction: String? {
+            switch self {
+            case .signIn: return "login"
+            case .switchAccount: return "switch_account"
+            case .editHub, .hubSettings: return nil
+            }
+        }
+    }
+
+    var recovery: Recovery? {
+        switch self {
+        case .connected, .connecting: return nil
+        case .oidcSignIn: return .signIn
+        case .oidcRoleDenied: return .switchAccount
+        case .tokenMissing, .tokenRejected, .anonymousRejected: return .editHub
+        case .offline, .disabled: return .hubSettings
+        }
+    }
+
+    var requiresAuthentication: Bool {
+        switch self {
+        case .oidcSignIn, .oidcRoleDenied, .tokenMissing, .tokenRejected, .anonymousRejected: return true
+        case .connected, .connecting, .disabled, .offline: return false
+        }
+    }
+
+    var color: NSColor {
+        switch self {
+        case .connected: return CitoPalette.successText
+        case .connecting: return CitoPalette.warningText
+        case .oidcSignIn, .oidcRoleDenied, .tokenMissing, .tokenRejected, .anonymousRejected: return CitoPalette.dangerText
+        case .offline, .disabled: return CitoPalette.secondaryText
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .connected: return "Connected"
+        case .connecting: return "Connecting…"
+        case .disabled: return "Disabled"
+        case .offline: return "Offline"
+        case .oidcSignIn: return "Sign-in required"
+        case .oidcRoleDenied: return "Account lacks required role"
+        case .tokenMissing, .tokenRejected: return "Access token required"
+        case .anonymousRejected: return "Authentication required"
+        }
+    }
+
+    var availabilityLabel: String {
+        switch self {
+        case .offline: return "Hub unavailable"
+        case .disabled: return "Hub disabled"
+        default: return label
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .tokenMissing, .tokenRejected: return "Check or replace the shared access token in Edit."
+        case .anonymousRejected: return "This Hub requires authentication — check Access in Edit."
+        default: return label
+        }
+    }
+
+    var labelAndDetail: String {
+        let guidance = detail
+        return guidance == label ? label : "\(label) — \(guidance)"
+    }
+
+    init(status: String, authMode: String = "oidc", authReason: String? = nil, diagnostic: String? = nil) {
+        switch status {
+        case "disabled": self = .disabled
+        case "connected": self = .connected
+        case "connecting": self = .connecting
+        case "auth_required":
+            switch authReason {
+            case "oidc_sign_in": self = .oidcSignIn
+            case "oidc_role_denied": self = .oidcRoleDenied
+            case "token_missing": self = .tokenMissing
+            case "token_rejected": self = .tokenRejected
+            case "anonymous_rejected": self = .anonymousRejected
+            default:
+                // Older rows had no structured reason. Fall back to their configured access mode.
+                switch authMode {
+                case "oidc": self = .oidcSignIn
+                case "token": self = .tokenRejected
+                default: self = .anonymousRejected
+                }
+            }
+        default: self = .offline(diagnostic)
+        }
+    }
+}
+
 struct Hub: Decodable, Equatable {
+    struct Capabilities: Decodable, Equatable {
+        let auth_reason: String?
+    }
+
     let name: String, status: String, auth_mode: String
     let user: String?, error: String?
     private var wireEnabled: Bool? = nil
@@ -100,12 +214,38 @@ struct Hub: Decodable, Equatable {
     var principal_id: String? = nil
     var authority_epoch: UInt64? = nil
     var trust: String? = nil
+    private(set) var capabilities: Capabilities? = nil
+
+    var diagnostic: String? {
+        error.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    var readiness: HubReadiness {
+        HubReadiness(status: enabled ? status : "disabled", authMode: auth_mode,
+                     authReason: capabilities?.auth_reason, diagnostic: diagnostic)
+    }
+
+    var authenticationAction: HubReadiness.Recovery? {
+        let readiness = readiness
+        if let action = readiness.recovery, action.hubAction != nil { return action }
+        switch readiness {
+        case .connected where auth_mode == "oidc": return .switchAccount
+        // Honor the projected sign-in affordance on non-rejected rows, including
+        // older rows. It is separate from the connection's Settings recovery.
+        case .connected, .connecting, .offline: return can_login == true ? .signIn : nil
+        default: return nil
+        }
+    }
+
+    func representsDiagnostic(_ text: String) -> Bool {
+        text == readiness.label || text == readiness.detail || (readiness != .disabled && text == diagnostic)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch, trust, endpoint
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch, trust, endpoint, capabilities
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -292,7 +432,7 @@ enum HubTrust: String, CaseIterable {
 }
 struct HubFormProfile: Equatable {
     var name: String
-    let url: String, endpoint: String?, auth: String, issuer: String, clientId: String, redirectPort: String
+    let url: String, endpoint: String?, auth: String, user: String, issuer: String, clientId: String, redirectPort: String
     let trust: HubTrust
 
     func matches(url: String, endpoint: String?) -> Bool {
@@ -305,7 +445,7 @@ extension Hub {
     init(name: String, url: String, auth_mode: String, enabled: Bool, is_default: Bool,
          status: String, user: String?, error: String?, issuer: String?, client_id: String?,
          is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil, principal_id: String? = nil,
-         authority_epoch: UInt64? = nil, trust: String? = nil, endpoint: String? = nil) {
+         authority_epoch: UInt64? = nil, trust: String? = nil, endpoint: String? = nil, capabilities: Capabilities? = nil) {
         self.name = name
         self.wireURL = url
         self.endpoint = endpoint
@@ -323,6 +463,7 @@ extension Hub {
         self.principal_id = principal_id
         self.authority_epoch = authority_epoch
         self.trust = trust
+        self.capabilities = capabilities
     }
 
     var authenticatedPrincipal: String? { principal_id.flatMap { $0.isEmpty ? nil : $0 } }
@@ -335,7 +476,9 @@ extension Hub {
         return principal != nil || user == other.user
     }
     var formProfile: HubFormProfile {
-        HubFormProfile(name: name, url: url, endpoint: endpoint, auth: auth_mode, issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "", trust: HubTrust(projected: trust))
+        HubFormProfile(name: name, url: url, endpoint: endpoint, auth: auth_mode, user: user ?? "",
+                       issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "",
+                       trust: HubTrust(projected: trust))
     }
 }
 struct HostNameSettings: Codable, Equatable {
@@ -466,6 +609,7 @@ private struct FleetWireTrace: Encodable {
 struct FrameProjection: Decodable {
     let config: HubInviteConfig?
     let warnings: [String]?
+    let warning_kinds: [String: String]?
     let code: String?
     let instruction: String?
     let pairing_command: String?

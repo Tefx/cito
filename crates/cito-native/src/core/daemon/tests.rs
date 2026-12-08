@@ -1174,8 +1174,14 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
                 let error = result.unwrap_err();
                 assert_eq!(s.hub_error(target).unwrap().0, error);
                 assert_eq!(frames.len(), 1);
-                assert_eq!(error, "INVALID_INPUT: Hub token is required in token mode");
-                assert_eq!(frames[0]["error"], "Hub token is required in token mode");
+                assert_eq!(
+                    error,
+                    "INVALID_INPUT: This Hub does not require authentication. Choose No Auth."
+                );
+                assert_eq!(
+                    frames[0]["error"],
+                    "This Hub does not require authentication. Choose No Auth."
+                );
             }
             _ => {
                 let result = result?;
@@ -1777,7 +1783,9 @@ fn url_derived_hub_rename_replays_only_a_settled_move() -> Result<(), String> {
         .contains("Unknown hub to edit"));
     assert_eq!(service.raw_config()?, remaining);
 
-    let moved = format!("{url}/other");
+    let replacement =
+        engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let moved = format!("http://{}", replacement.address);
     let explicit = json!({"op":"setup_save_hub","edit":true,"original_name":"remote","name":"account","user":"carol","url":moved});
     assert_eq!(service.action(&explicit)?["committed"], true);
     assert_eq!(service.action(&explicit)?["committed"], true);
@@ -1898,8 +1906,8 @@ fn advertised_explicit_hub_names_reach_standalone_health() -> Result<(), String>
     let server = engine.start_server("127.0.0.1", 0, Arc::new(auth))?;
     let url = format!("http://{}", server.address);
     assert_eq!(
-        crate::core::config::probe_hub_health(&url, true)["name"],
-        "Work_Internal"
+        crate::core::config::probe_hub_health(&url, true).name(),
+        Some("Work_Internal")
     );
     Ok(())
 }
@@ -2254,6 +2262,47 @@ fn disabled_hub_does_not_probe_or_trust_a_submitted_discovery_name() {
 }
 
 #[test]
+fn hub_save_distinguishes_invalid_health_and_unverified_access() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let before = service.raw_config()?;
+    for (status, body) in [
+        (404, json!({"ok":true,"auth_mode":"none"})),
+        (200, json!({"auth_mode":"token"})),
+        (200, json!({"ok":true})),
+        (200, json!({"ok":true,"auth_mode":"other"})),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = serve_responses(listener, [(status, body)]);
+        let result = service
+            .action(&json!({"op":"setup_save_hub","name":"studio","name_explicit":true,"url":url}));
+        server.join().unwrap()?;
+        assert_eq!(
+            result.unwrap_err(),
+            "INVALID_INPUT: Reached server, but this URL is not a Cito Hub."
+        );
+        assert_eq!(service.raw_config()?, before);
+    }
+    for (name, rpc) in [
+        ("studio", (503, json!({"message":"Try again"}))),
+        ("personal", (200, json!({"ok":true}))),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = serve_responses(
+            listener,
+            [(200, json!({"ok":true,"auth_mode":"token"})), rpc],
+        );
+        let receipt = service.action(&json!({"op":"setup_save_hub","name":name,"name_explicit":true,"url":url,"token":"shared-key"}))?;
+        server.join().unwrap()?;
+        assert_eq!(receipt["committed"], true);
+        assert!(string(&receipt, "warning").contains("could not be verified"));
+        assert_eq!(service.raw_config()?["hubs"][name]["token"], "shared-key");
+    }
+    Ok(())
+}
+
+#[test]
 fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
 ) -> Result<(), String> {
     use std::io::Write;
@@ -2300,7 +2349,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
                 started.send(()).map_err(|e| e.to_string())?;
                 wait.recv_timeout(Duration::from_secs(3))
                     .map_err(|e| e.to_string())?;
-                let mut health = json!({"auth_mode":"oidc","oidc":{"issuer":"http://127.0.0.1:1","client_id":"client","redirect_port":4280}});
+                let mut health = json!({"ok":true,"auth_mode":"oidc","oidc":{"issuer":"http://127.0.0.1:1","client_id":"client","redirect_port":4280}});
                 if target != "remote" {
                     health["name"] = json!("team_hub");
                 }
@@ -3964,6 +4013,7 @@ fn channel_settings_offer_ordered_reuse_only_for_matching_services() -> Result<(
     let preferred = json!({"id":"fixture","configured":true,"service_identity":"shared-service",
         "display_label":"  Preferred Account ","fields":fields("preferred")});
     let mut backup_listener = None;
+    let mut target_listener = None;
     for (name, channels) in [
         (
             "incomplete",
@@ -4002,6 +4052,8 @@ fn channel_settings_offer_ordered_reuse_only_for_matching_services() -> Result<(
         service.replace_slot(slot.clone());
         if name == "backup" {
             backup_listener = Some(listener.try_clone().unwrap());
+        } else if name == "target" {
+            target_listener = Some(listener.try_clone().unwrap());
         }
         let server = serve_responses(
             listener,
@@ -4053,6 +4105,15 @@ fn channel_settings_offer_ordered_reuse_only_for_matching_services() -> Result<(
         service.settings_for_hub("target")["channels"][0]["reusable_binding"]["source_hub"],
         "first"
     );
+    let server = serve_responses(target_listener.unwrap(), [(401, json!({}))]);
+    let target = service.slot("target")?.clone();
+    service.channel_inventory(&target).refresh(&target, 1)?;
+    server.join().unwrap()?;
+    let settings = service.settings_for_hub("target");
+    assert_eq!(target.capabilities()["auth_reason"], "anonymous_rejected");
+    assert!(settings["channel_inventory_error"].is_null());
+    assert_eq!(settings["channels"][0]["id"], "fixture");
+    assert!(settings["channels"][0].get("reusable_binding").is_none());
     Ok(())
 }
 
@@ -6811,7 +6872,7 @@ fn directory_warnings_keep_hub_labels_and_only_sanitize_companion_copy() -> Resu
     let receipt = service.action(&json!({"op":"query_directory","request_id":"search"}))?;
     assert_eq!(
         receipt["warnings"],
-        json!(["work: AUTHORIZATION_VIOLATION: bearer token required"])
+        json!(["work: UNAUTHORIZED: bearer token required"])
     );
     assert!(!mailbox.pending.lock().unwrap().is_empty());
     let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();

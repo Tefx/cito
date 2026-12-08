@@ -2003,10 +2003,16 @@ fn setup_retires_legacy_hub_default_scope() {
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let remote = format!("http://127.0.0.1:{port}");
+    let engine = cito_native::core::hub::HubEngine::open(&host.state.join("token-hub")).unwrap();
+    let token_auth =
+        cito_native::core::auth::HubAuth::new("token", Some("example-token".into()), None, None)
+            .unwrap();
+    let token_hub = engine.start_server("127.0.0.1", 0, token_auth).unwrap();
+    let token_url = format!("http://{}", token_hub.address);
     for (name, url, auth) in [
         ("local", "local://", "none"),
         ("work", remote.as_str(), "none"),
-        ("work", remote.as_str(), "token"),
+        ("work", token_url.as_str(), "token"),
     ] {
         let f = Fixture::new(json!({}));
         let mut args = vec!["setup", "--hub", name, "--url", url, "--auth", auth];
@@ -2042,6 +2048,8 @@ fn setup_retires_legacy_hub_default_scope() {
             check_status();
         }
     }
+    token_hub.shutdown();
+    engine.shutdown();
 }
 
 #[test]

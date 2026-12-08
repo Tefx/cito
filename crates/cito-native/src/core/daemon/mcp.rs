@@ -2,7 +2,8 @@ use super::{
     projection::directory_identity, shutdown_requested, DaemonService, HubAccess, HubWorker,
 };
 use crate::core::{
-    http_boundary::{coded_error, ErrorCode, OIDC_ROLE_DENIAL},
+    cli::hub_auth_copy,
+    http_boundary::{coded_error, ErrorCode},
     hub::configured_auth_mode,
     identity::{
         canonical_node_id, hash, human_handle, iso, listener_id, normalize_slug, readable_alias,
@@ -27,7 +28,7 @@ fn legacy_code(error: &str) -> Option<ErrorCode> {
     ErrorCode::from_wire(coded_error(error).0)
 }
 
-fn requires_auth_retry(error: &str) -> bool {
+pub(super) fn requires_auth_retry(error: &str) -> bool {
     matches!(
         legacy_code(error),
         Some(ErrorCode::Unauthorized | ErrorCode::AuthorizationViolation)
@@ -1977,27 +1978,12 @@ impl DaemonService {
                     (true, None) => "disconnected",
                 };
                 // Never expose raw remote diagnostics or credentials in MCP status.
-                let error = match (status, auth_mode) {
-                    ("auth_required", Some("token")) => Some(
-                        "Check or replace the shared access token in Cito Settings → Hubs & Network.",
-                    ),
-                    ("auth_required", Some("oidc")) => {
-                        let role_denied = capabilities.is_some_and(|c| c.role_denied())
-                            || self.hub_error(name).is_some_and(|(raw, _)| {
-                                let (code, detail) = coded_error(raw);
-                                ErrorCode::from_wire(code) == Some(ErrorCode::Forbidden)
-                                    && detail.trim() == OIDC_ROLE_DENIAL
-                            });
-                        Some(if role_denied {
-                            "Account lacks required OIDC role. Choose Switch Account in Cito."
-                        } else {
-                            "Sign-in required. Choose Sign In… or Switch Account in Cito."
-                        })
+                let error = match (status, capabilities) {
+                    ("auth_required", Some(capabilities)) => {
+                        let (title, hint) = hub_auth_copy(&capabilities.into_json());
+                        Some(format!("{title}. {hint}"))
                     }
-                    ("auth_required", _) => {
-                        Some("Authentication required. Check Cito Settings → Hubs & Network.")
-                    }
-                    ("disconnected", _) => Some("Hub is disconnected."),
+                    ("disconnected", _) => Some("Hub unavailable.".into()),
                     _ => None,
                 };
                 json!({"name":name,"status":status,"auth_mode":auth_mode,"error":error,

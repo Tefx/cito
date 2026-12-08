@@ -607,11 +607,11 @@ else:
     f.action_ok(login.clone());
     wait(|| {
         f.frames(provider).contains(&json!("denied"))
-            && f.snapshot()["hubs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|h| h["name"] == "work" && h["capabilities"]["auth_valid"] == false)
+            && f.snapshot()["hubs"].as_array().unwrap().iter().any(|h| {
+                h["name"] == "work"
+                    && h["capabilities"]["auth_valid"] == false
+                    && h["capabilities"]["auth_reason"] == "oidc_role_denied"
+            })
     });
     let cache = f.state.join("oidc-token-work.json");
     let before = fs::read(&cache).unwrap();
