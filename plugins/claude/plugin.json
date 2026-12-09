@@ -21,7 +21,7 @@
     {"scriptName": "cli.mjs", "pathContains": "/claude-code/"}
   ],
   "channelEnv": "CITO_CLAUDE_CHANNEL",
-  "version": "0.29.0",
+  "version": "0.30.0",
   "surfaces": "claude CLI · Claude.app (Code tab only)",
   "postSetupHint": "Restart open Claude Code sessions, then click + Listen",
   "postDisconnectHint": "Disconnected · Active Claude Code listeners stopped"

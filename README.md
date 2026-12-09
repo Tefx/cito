@@ -4,15 +4,15 @@
 
 <a name="quick-start-apple-silicon-macos-ventura-13"></a>
 
-Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew or download the [signed Cito.app ZIP](https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.zip), move `Cito.app` to `/Applications`, and launch it.
+Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew or download the [signed Cito.app DMG](https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg), open the disk image, drag `Cito.app` to `Applications`, and launch it (if launched directly from the disk image or Downloads, Cito offers to move itself to `/Applications` on first launch).
 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.29.0
+# -> cito v0.30.0
 ```
 
-For a ZIP install, launch the app before using `~/.cito/bin/cito`. If migrating from the old formula, run `brew uninstall --formula tefx/tap/cito` before installing the cask.
+For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating from the old formula, run `brew uninstall --formula tefx/tap/cito` before installing the cask.
 
 <a name="60-second-walkthrough"></a>
 
