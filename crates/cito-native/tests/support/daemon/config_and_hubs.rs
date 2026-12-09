@@ -813,7 +813,7 @@ fn background_oidc_recovery_does_not_block_health_or_a_healthy_hub() {
 #[test]
 fn gui_purge_removes_credentials_idempotency_hub_history_and_personal_profile_data() {
     let _lock = serial();
-    let f = Fixture::new(json!({}));
+    let f = Fixture::new(json!({"launch_at_login":true,"global_shortcut":"disabled"}));
     let meta = f.provider("delivered");
     f.daemon(&[]);
     let human = f
@@ -835,8 +835,22 @@ fn gui_purge_removes_credentials_idempotency_hub_history_and_personal_profile_da
     .unwrap();
     fs::create_dir_all(f.state.join("activity/fixture")).unwrap();
     fs::write(f.state.join("activity/fixture/source.json"), "{}").unwrap();
-    let result = f.action(json!({"op":"setup_disconnect_all","purge_data":true}));
+    let purge = json!({"op":"setup_disconnect_all","purge_data":true});
+    let update = cito_native::support::FileLock::acquire(&f.state.join("update.lock")).unwrap();
+    let denied = f.action(purge.clone());
+    assert_ne!(denied.0, 200, "{}", denied.1);
+    assert!(denied.1["error"]
+        .as_str()
+        .unwrap()
+        .contains("Update in progress"));
+    assert_eq!(read_json(&f.config)["global_shortcut"], "disabled");
+    assert!(f.state.join("activity/fixture/source.json").exists());
+    assert!(!f.rows("SELECT * FROM local_sent_idempotency").is_empty());
+    drop(update);
+    let result = f.action(purge);
     assert_eq!(result.0, 200, "{}", result.1);
+    let config = read_json(&f.config);
+    assert!(config.get("launch_at_login").is_none() && config.get("global_shortcut").is_none());
     assert!(!f.state.join("oidc-token-work.json").exists());
     assert!(!f.state.join("activity").exists());
     for table in [
@@ -1904,6 +1918,88 @@ fn setting_remote_default_preserves_embedded_alias_and_activity() {
     );
     assert_eq!(fs::read_to_string(&f.config).unwrap(), raw);
     assert_eq!(listener(), active);
+}
+
+#[test]
+fn profile_preferences_survive_daemon_config_writes_and_restart() {
+    use cito_native::core::config::{read_launch_at_login, write_launch_at_login, GlobalShortcut};
+
+    let _lock = serial();
+    let legacy = json!({"defaultHub":"personal", "hubs":{"personal":{"natsUrl":"local://"}}});
+    for (shortcut, login) in [
+        (GlobalShortcut::Default, None),
+        (GlobalShortcut::Disabled, Some(false)),
+        (
+            GlobalShortcut::Custom {
+                key_code: 49,
+                modifiers: 2048,
+            },
+            Some(true),
+        ),
+    ] {
+        let mut config = legacy.clone();
+        let root = config.as_object_mut().unwrap();
+        shortcut.write_to(root).unwrap();
+        write_launch_at_login(root, login);
+        let f = Fixture::new(config.clone());
+        let daemon = f.daemon(&[]);
+        f.action_ok(json!({"op":"setup_reorder_hub","hub":"personal","direction":"up"}));
+        f.stop(daemon);
+        let saved = read_json(&f.config);
+        assert_eq!(saved["default_hub"], "personal");
+        assert!(saved.get("defaultHub").is_none());
+        assert_eq!(saved.get("global_shortcut"), config.get("global_shortcut"));
+        assert_eq!(saved.get("launch_at_login"), config.get("launch_at_login"));
+        let daemon = f.daemon(&[]);
+        let (status, snapshot) = f.action(json!({"op":"get_snapshot"}));
+        assert_eq!(status, 200, "{snapshot}");
+        assert_eq!(snapshot["hub"], "personal");
+        let persisted = read_json(&f.config);
+        assert_eq!(
+            GlobalShortcut::from_config(persisted.get("global_shortcut")),
+            Ok(shortcut)
+        );
+        assert_eq!(
+            read_launch_at_login(persisted.get("launch_at_login")),
+            Ok(login)
+        );
+        f.stop(daemon);
+    }
+}
+
+#[test]
+fn malformed_profile_preferences_are_rejected_by_cli_and_daemon_config_writes() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let daemon = f.daemon(&[]);
+    for (key, invalid, diagnostic) in [
+        ("global_shortcut", json!(null), "global_shortcut"),
+        (
+            "global_shortcut",
+            json!({"key_code":49,"modifiers":0}),
+            "global_shortcut",
+        ),
+        (
+            "global_shortcut",
+            json!({"key_code":40,"modifiers":256}),
+            "⌘K is reserved",
+        ),
+        ("launch_at_login", json!("true"), "launch_at_login"),
+    ] {
+        let raw = json!({key: invalid}).to_string();
+        fs::write(&f.config, &raw).unwrap();
+        let (ok, out, err) = f.command(NATIVE, &["status", "--json"], "");
+        assert!(!ok && err.contains(diagnostic), "{out}\n{err}");
+        let (status, rejected) =
+            f.action(json!({"op":"setup_reorder_hub","hub":"local","direction":"up"}));
+        assert_eq!(status, 400, "{rejected}");
+        assert!(
+            rejected["error"].as_str().unwrap().contains(diagnostic),
+            "{rejected}"
+        );
+        assert_eq!(fs::read_to_string(&f.config).unwrap(), raw);
+    }
+    f.stop(daemon);
 }
 
 #[test]

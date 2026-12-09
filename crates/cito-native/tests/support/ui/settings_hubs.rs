@@ -192,66 +192,6 @@ fn settings_tab_press_and_slide_keep_geometry_and_white_symbol_mask() {
 }
 
 #[test]
-fn global_shortcut_recorder_validates_cancels_changes_and_clears() {
-    let _lock = serial();
-    let (f, p) = ui_fixture();
-    open_settings(&f, p, &settings(), "apps");
-    let key = |character: &str, key_code: u16, modifiers: &[&str]| {
-        f.send(p, json!({"op":"test_key_event","surface":"settings","character":character,"key_code":key_code,"modifiers":modifiers}));
-        inspect(&f, p)
-    };
-    assert!(
-        nodes(&inspect(&f, p).settings("global_shortcut_row")["children"])
-            .iter()
-            .any(|row| row["text"] == "Global Shortcut")
-    );
-    control(&f, p, "record_global_shortcut");
-    assert_eq!(
-        inspect(&f, p).settings("record_global_shortcut")["text"],
-        "Recording…"
-    );
-    assert_eq!(
-        key("k", 40, &[]).settings("global_shortcut_status")["text"],
-        "Use a key with Command, Option, or Control."
-    );
-    let reserved = key("k", 40, &["command"]);
-    assert_eq!(
-        reserved.settings("global_shortcut_status")["text"],
-        "⌘K is reserved for opening Directory inside Cito."
-    );
-    assert_eq!(
-        reserved.settings("record_global_shortcut")["text"],
-        "Recording…"
-    );
-    assert_eq!(
-        key("\u{1b}", 53, &[]).settings("record_global_shortcut")["text"],
-        "Record…"
-    );
-    control(&f, p, "record_global_shortcut");
-    let recorded = key("k", 40, &["control", "option"]);
-    assert_eq!(
-        recorded.settings("global_shortcut_status")["text"],
-        "⌃⌥K · Open Directory"
-    );
-    assert_eq!(
-        recorded.settings("record_global_shortcut")["text"],
-        "Change…"
-    );
-    control(&f, p, "record_global_shortcut");
-    assert_eq!(
-        key("\u{1b}", 53, &[]).settings("global_shortcut_status")["text"],
-        "⌃⌥K · Open Directory"
-    );
-    control(&f, p, "clear_global_shortcut");
-    let cleared = inspect(&f, p);
-    assert_eq!(
-        cleared.settings("global_shortcut_status")["text"],
-        "Open Directory from any app"
-    );
-    assert_eq!(cleared.settings("clear_global_shortcut")["enabled"], false);
-}
-
-#[test]
 fn normal_mode_onboarding_does_not_activate_and_records_only_committed_setup() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -2333,7 +2273,7 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
         loading.directory("directory_loading")["text"],
         "Loading Directory…"
     );
-    assert!(loading.directory("dir_empty_open_apps").is_null());
+    assert!(loading.directory("directory_reset_filters").is_null());
     send_fixture(
         &f,
         p,
@@ -2341,7 +2281,15 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     );
     let s = inspect(&f, p);
     assert_eq!(s.directory("directory_empty_state")["hidden"], false);
-    assert!(!s.directory("dir_empty_open_apps").is_null());
+    assert_eq!(
+        s.directory("directory_empty_heading")["text"],
+        "No matching sessions or people"
+    );
+    assert_eq!(
+        s.directory("directory_reset_filters")["text"],
+        "Reset Filters"
+    );
+    assert_eq!(s.directory("directory_reset_filters")["enabled"], true);
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
     assert!(inspect(&f, p)
         .directory("directory_reset_filters")

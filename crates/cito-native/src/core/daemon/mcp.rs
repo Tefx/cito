@@ -1,13 +1,18 @@
 use super::{
-    projection::directory_identity, shutdown_requested, DaemonService, HubAccess, HubWorker,
+    projection::directory_identity,
+    search::{
+        about_snippet, directory_hub_constraint, directory_tokens, enabled_hub, rank_text,
+        DirectoryToken, MatchTier, NodeAddress,
+    },
+    shutdown_requested, DaemonService, HubAccess, HubWorker,
 };
 use crate::core::{
     cli::hub_auth_copy,
     http_boundary::{coded_error, ErrorCode},
     hub::configured_auth_mode,
     identity::{
-        canonical_node_id, hash, human_handle, iso, listener_id, normalize_slug, readable_alias,
-        sanitize_message, signal_reference, string, valid_raw_id, InboxAckSelector,
+        canonical_node_id, hash, human_handle, iso, listener_id, normalize_slug, sanitize_message,
+        signal_reference, string, valid_raw_id, InboxAckSelector,
     },
     registration::{distinct_label, is_generic_session_label},
     state::{INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE},
@@ -35,13 +40,6 @@ pub(super) fn requires_auth_retry(error: &str) -> bool {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum MatchTier {
-    IdentityPrefix,
-    Context,
-    About,
-}
-
 struct DirectoryCandidate {
     row: Value,
     active: bool,
@@ -57,23 +55,7 @@ type DirectoryRoute<'a> = (
     &'a [DirectoryCandidate],
 );
 
-enum NodeAddress<'a> {
-    Human(&'a str),
-    Alias(&'a str, Option<&'a str>, &'a str),
-    Canonical(String),
-}
-
-impl<'a> NodeAddress<'a> {
-    fn parse(address: &'a str) -> Option<Self> {
-        if let Some(handle) = human_handle(address) {
-            return Some(Self::Human(handle));
-        }
-        if let Some((user, harness, prefix)) = readable_alias(address) {
-            return Some(Self::Alias(user, harness, prefix));
-        }
-        canonical_node_id(address).ok().map(Self::Canonical)
-    }
-
+impl NodeAddress<'_> {
     fn matches(&self, row: &Value, is_self: bool) -> bool {
         let user = string(row, "owner_user");
         let harness = string(row, "harness");
@@ -116,84 +98,6 @@ fn exact_legacy_alias<'a>(prefix: &str, ids: impl IntoIterator<Item = &'a str>) 
         .find(|id| id.strip_prefix("c_") == Some(prefix))
 }
 
-enum DirectoryToken<'a> {
-    Address(Option<&'a str>, NodeAddress<'a>),
-    Hub(&'a str),
-    Host(&'a str),
-    Field(&'static str, &'a str),
-    ExactField(&'static str, &'a str),
-    Text(&'a str),
-}
-
-impl<'a> DirectoryToken<'a> {
-    fn parse(token: &'a str, known_hub: impl FnOnce(&str) -> bool) -> Self {
-        if let Some((hub, value)) = token.split_once(':').filter(|(_, value)| !value.is_empty()) {
-            // A pasted address wins on a configured Hub named after an operator.
-            let facet = match hub {
-                "hub" => Some(Self::Hub(value)),
-                "host" => Some(Self::Host(value)),
-                "user" => Some(Self::Field("owner_user", value)),
-                "repo" => Some(Self::Field("repo", value)),
-                "harness" => Some(Self::Field("harness", value)),
-                "is" => Some(Self::ExactField("harness", value)),
-                "scope" => Some(Self::ExactField("scope", value)),
-                _ => None,
-            };
-            if (facet.is_none() || known_hub(hub)) && crate::plugins::validate_hub_name(hub) {
-                if let Some(address) = NodeAddress::parse(value) {
-                    return Self::Address(Some(hub), address);
-                }
-            }
-            if let Some(facet) = facet {
-                return facet;
-            }
-        }
-        NodeAddress::parse(token).map_or(Self::Text(token), |address| Self::Address(None, address))
-    }
-
-    fn hub(&self) -> Option<&'a str> {
-        match *self {
-            Self::Address(hub, _) => hub,
-            Self::Hub(hub) => Some(hub),
-            _ => None,
-        }
-    }
-}
-
-fn boundary_prefix(field: &str, token: &str) -> bool {
-    field.starts_with(token)
-        || field.char_indices().any(|(offset, ch)| {
-            !ch.is_alphanumeric() && field[offset + ch.len_utf8()..].starts_with(token)
-        })
-}
-
-fn about_snippet(about: &str, matched: std::ops::Range<usize>) -> String {
-    const WIDTH: usize = 64;
-    // Walk original characters while counting the corresponding UTF-8 bytes
-    // in the lowercased text. A lowercase expansion can span several bytes.
-    let mut folded_offset = 0;
-    let (mut before, mut through) = (0, 0);
-    for ch in about.chars() {
-        if folded_offset >= matched.end {
-            break;
-        }
-        through += 1;
-        folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-        before += usize::from(folded_offset <= matched.start);
-    }
-    let count = about.chars().count();
-    let context = WIDTH.saturating_sub(through - before) / 2;
-    let start = before
-        .saturating_sub(context)
-        .min(count.saturating_sub(WIDTH));
-    let window: String = about.chars().skip(start).take(WIDTH).collect();
-    format!(
-        "{}{}{}",
-        if start > 0 { "…" } else { "" },
-        window.split_whitespace().collect::<Vec<_>>().join(" "),
-        if start + WIDTH < count { "…" } else { "" }
-    )
-}
 type DirectorySnapshot<'a> = (
     &'a crate::core::transport::HubClient,
     Result<Vec<Value>, String>,
@@ -340,6 +244,8 @@ pub(super) enum ToolCall {
     Find {
         args: Value,
         harness: Option<String>,
+        // None means the explicit Hub constraints could not be satisfied.
+        candidate_hub: Option<String>,
         mine: bool,
     },
     Listen {
@@ -424,9 +330,16 @@ impl ToolCall {
             }
             Self::McpFind(args) => return snapshot.find_listeners(args, None, |_| Ok(())),
             Self::Find {
+                candidate_hub: None,
+                ..
+            } => Ok(
+                json!({"ok":true,"shown_count":0,"listeners":[],"warnings":[],"matched_count":0,"online_count":0}),
+            ),
+            Self::Find {
                 args,
                 harness,
                 mine,
+                ..
             } => {
                 return snapshot.find_listeners(args, Some((harness.as_deref(), *mine)), |_| Ok(()))
             }
@@ -790,6 +703,28 @@ fn publication_receipts_require_sqlite_sequences_and_signal_identity() {
         publication_receipt(&json!({"seq":1,"signal_id":"canonical"}), None).unwrap(),
         ("canonical".into(), 1)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn search_address_facets_require_a_matching_hub_node() {
+    let query = "work:alice/agent#0123 is:agent repo:acme";
+    let tokens = directory_tokens(query, query, |_| true);
+    assert_eq!(tokens[0].hub(), Some("work"));
+    let row = json!({"owner_user":"Alice","harness":"agent","repo":"acme/service","listener_id":"c_0123456789ab"});
+    let matches = |row: &Value| {
+        tokens.iter().all(|token| {
+            token.matches_facets(
+                |address| address.matches(row, false),
+                |_| false,
+                |field| string(row, field),
+            )
+        })
+    };
+    assert!(matches(&row));
+    let mut different = row;
+    different["listener_id"] = json!("c_aaaa456789ab");
+    assert!(!matches(&different));
 }
 
 pub(super) fn default_session_title(
@@ -1218,7 +1153,7 @@ impl HubAccess {
         result["display_address"] = json!(crate::core::identity::display_address(
             hub,
             &self.config.default_hub,
-            &json!({"owner_user":result["user"],"harness":result["harness"],"listener_id":result["canonical_listener_id"]}),
+            &json!({"owner_user":slot.identity["owner_user"],"harness":result["harness"],"listener_id":result["canonical_listener_id"]}),
             &super::projection::address_peers(&self.state, slot),
         ));
         result["listener_id"] = json!(self.scoped(hub, string(&result, "listener_id")));
@@ -1385,16 +1320,17 @@ impl HubAccess {
         ui_filters: Option<(Option<&str>, bool)>,
         settle: impl FnOnce(&mut [DirectorySnapshot<'_>]) -> Result<(), String>,
     ) -> Result<(Value, bool), String> {
-        let hub = args["hub"]
-            .as_str()
-            .unwrap_or(&self.config.default_hub)
-            .to_string();
         let limit = args
             .get("limit")
             .map_or(Some(20), json_integer_u64)
             .filter(|&n| n <= 50)
             .ok_or("INVALID_INPUT: limit must be 1..50")?;
-        let (order, _, _) = self.hub_projection_config();
+        let (order, configured, _) = self.hub_projection_config();
+        let enabled: Vec<_> = order
+            .iter()
+            .filter(|name| configured[*name]["enabled"] != false)
+            .map(String::as_str)
+            .collect();
         let ranks: BTreeMap<_, _> = order
             .iter()
             .enumerate()
@@ -1402,16 +1338,15 @@ impl HubAccess {
             .collect();
         let hub_rank = |name: &str| ranks.get(name).copied().unwrap_or(usize::MAX);
         let default_priority = |name: &str| ui_filters.is_none() && name != self.config.default_hub;
-        let query = string(args, "query").to_lowercase();
-        let tokens: Vec<_> = query
-            .split_whitespace()
-            .map(|token| {
-                DirectoryToken::parse(token, |name| {
-                    self.slots.keys().any(|hub| hub.eq_ignore_ascii_case(name))
-                })
-            })
-            .collect();
-        let hub_filters: Vec<_> = tokens.iter().filter_map(DirectoryToken::hub).collect();
+        let query = string(args, "query");
+        let folded = query.to_lowercase();
+        let tokens = directory_tokens(query, &folded, |name| enabled_hub(&enabled, name).is_some());
+        // UI requests already carry the canonical constrained route resolved at ingress.
+        let route = if ui_filters.is_some() {
+            Ok(args["hub"].as_str())
+        } else {
+            directory_hub_constraint(&enabled, args["hub"].as_str(), &tokens)
+        };
         // All address tokens must match; distinct 12-character prefixes cannot
         // both match a row, so only one legacy prefix can narrow the result.
         let legacy_prefix = tokens.iter().find_map(|token| match token {
@@ -1420,13 +1355,7 @@ impl HubAccess {
             }
             _ => None,
         });
-        let text: Vec<_> = tokens
-            .iter()
-            .filter_map(|token| match *token {
-                DirectoryToken::Text(term) => Some(term),
-                _ => None,
-            })
-            .collect();
+        let text: Vec<_> = tokens.iter().filter_map(DirectoryToken::text).collect();
         let searching = !text.is_empty();
         let labels =
             searching.then(|| super::companion_projection::NodeLabels::new(&self.config.home_dir));
@@ -1457,10 +1386,7 @@ impl HubAccess {
                 .slots
                 .iter()
                 .filter(|(name, _)| {
-                    (!args["hub"].is_string() || *name == &hub)
-                        && hub_filters
-                            .iter()
-                            .all(|filter| name.eq_ignore_ascii_case(filter))
+                    route.is_ok_and(|target| target.is_none_or(|hub| hub == name.as_str()))
                 })
                 .map(|(_, slot)| {
                     let worker = scope.spawn(move || self.directory_flights.refresh(slot));
@@ -1541,16 +1467,12 @@ impl HubAccess {
                         }) {
                             continue;
                         }
-                        if !tokens.iter().all(|token| match token {
-                            DirectoryToken::Address(_, address) => address.matches(row, own),
-                            DirectoryToken::Host(term) => host_matches(term),
-                            DirectoryToken::Field(key, term) => {
-                                string(row, key).to_lowercase().contains(term)
-                            }
-                            DirectoryToken::ExactField(key, term) => {
-                                string(row, key).eq_ignore_ascii_case(term)
-                            }
-                            DirectoryToken::Hub(_) | DirectoryToken::Text(_) => true,
+                        if !tokens.iter().all(|token| {
+                            token.matches_facets(
+                                |address| address.matches(row, own),
+                                host_matches,
+                                |key| string(row, key),
+                            )
                         }) {
                             continue;
                         }
@@ -1567,8 +1489,7 @@ impl HubAccess {
                         } else {
                             &display_address
                         };
-                        let (mut tier, mut prose_match) = (MatchTier::IdentityPrefix, None);
-                        if let Some(labels) = &labels {
+                        let (tier, prose_match) = if let Some(labels) = &labels {
                             let user = string(row, "owner_user");
                             let id = string(row, "listener_id");
                             let fingerprint = id.strip_prefix("c_").unwrap_or(id);
@@ -1586,56 +1507,40 @@ impl HubAccess {
                                 &qualified_address,
                                 &full_alias,
                                 user,
-                            ]
-                            .map(str::to_lowercase);
+                            ];
                             let scoped_id = self.scoped(name, string(row, "public_id"));
-                            let ids = [fingerprint, id, string(row, "public_id"), &scoped_id]
-                                .map(str::to_lowercase);
+                            let session_id = if ui_filters.is_some() {
+                                string(row, "session_id")
+                            } else {
+                                ""
+                            };
+                            let ids = [
+                                fingerprint,
+                                id,
+                                string(row, "public_id"),
+                                &scoped_id,
+                                session_id,
+                            ];
                             let context = [
                                 string(row, "cwd"),
                                 string(row, "branch"),
                                 &hub_name,
                                 harness,
-                            ]
-                            .map(str::to_lowercase);
-                            let about = string(row, "about").to_lowercase();
-                            if !text.iter().all(|term| {
-                                let matched = if let Some(id) =
-                                    term.strip_prefix('#').filter(|id| !id.is_empty())
-                                {
-                                    if ids.iter().any(|field| boundary_prefix(field, id)) {
-                                        MatchTier::IdentityPrefix
-                                    } else if ids.iter().any(|field| field.contains(id)) {
-                                        MatchTier::Context
-                                    } else {
-                                        return false;
-                                    }
-                                } else if primary
-                                    .iter()
-                                    .chain(&ids)
-                                    .any(|field| boundary_prefix(field, term))
-                                {
-                                    MatchTier::IdentityPrefix
-                                } else if primary
-                                    .iter()
-                                    .chain(&ids)
-                                    .chain(&context)
-                                    .any(|field| field.contains(term))
-                                    || host_matches(term)
-                                {
-                                    MatchTier::Context
-                                } else if let Some(start) = about.find(term) {
-                                    prose_match.get_or_insert(start..start + term.len());
-                                    MatchTier::About
-                                } else {
-                                    return false;
-                                };
-                                tier = tier.max(matched);
-                                true
-                            }) {
+                            ];
+                            let Some(matched) = rank_text(
+                                &text,
+                                primary,
+                                ids,
+                                context,
+                                string(row, "about"),
+                                host_matches,
+                            ) else {
                                 continue;
-                            }
-                        }
+                            };
+                            matched
+                        } else {
+                            (MatchTier::IdentityPrefix, None)
+                        };
                         let mut dto = self.peer_dto(name, row, display_address, &sample);
                         if let Some(matched) = prose_match.filter(|_| ui_filters.is_some()) {
                             dto["display_about"] =

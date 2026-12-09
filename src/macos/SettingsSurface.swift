@@ -226,9 +226,11 @@ extension Companion {
             let changed = switchSettingsTab(to: tab)
             if settingsActiveTab == SettingsTab.channels.rawValue { refreshChannelSettingsIfNeeded() }
             if changed { rebuildSettingsPanel() }
+            closeUpdates(restoringFocus: false)
         case "escape":
-            if settingsActiveTab == "hubs" && hubForm.isOpen { hubForm = HubFormState(); rebuildSettingsPanel() }
-            else if settingsActiveTab == "channels", let mounted = mountedChannelsSettings { cancelChannelEditing(in: mounted) }
+            if mountedUpdates != nil { closeUpdates() }
+            else if !draftEditFenceActive && settingsActiveTab == "hubs" && hubForm.isOpen { hubForm = HubFormState(); rebuildSettingsPanel() }
+            else if !draftEditFenceActive && settingsActiveTab == "channels", let mounted = mountedChannelsSettings { cancelChannelEditing(in: mounted) }
             else { closeSettingsPanel() }
         case "return":
             if let focused = settingsPanel?.firstResponder as? MenuControl {
@@ -254,7 +256,7 @@ extension Companion {
         field.setAccessibilityLabel(accessibilityLabel)
         field.placeholderString = placeholder
         field.stringValue = value
-        field.isEditable = true
+        field.isEditable = !draftEditFenceActive
         field.isSelectable = true
         field.isBezeled = true
         field.bezelStyle = .roundedBezel
@@ -334,6 +336,7 @@ extension Companion {
             }
             return
         }
+        refreshMenuDirectoryShortcut()
         guard settingsVisible || renderingForInspection, let window = settingsPanel, let root = window.contentView else {
             settingsDirty = true
             return
@@ -391,7 +394,7 @@ extension Companion {
         }
         if replaceChrome {
             MenuControl.clearHoverWhere { $0.window === window }
-            root.subviews.filter { !($0 is NSVisualEffectView) }.forEach { $0.removeFromSuperview() }
+            root.subviews.filter { !($0 is NSVisualEffectView || $0 is UpdateSurface) }.forEach { $0.removeFromSuperview() }
         }
 
         let header: NSView? = findView(in: root, id: "settings_header")
@@ -403,9 +406,14 @@ extension Companion {
             root.subviews.contains { $0.identifier?.rawValue == "settings_error_banner" } ? 364 : 412
         }
         let mountedTop = contentTop()
+        let appsScroll = root.subviews.first { $0.identifier?.rawValue == SettingsTab.apps.scrollId } as? NSScrollView
+        let appsWasAtTop = appsScroll.map { scroll in
+            (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height - scroll.contentView.bounds.origin.y < 1
+        } ?? true
         let renderedHub = effectiveChannelHub
+        func channelHubBar() -> NSView? { root.subviews.first { $0.identifier?.rawValue == "settings_channel_hub_bar" } }
         if targets.contains(.channels) {
-            if let oldBar: NSView = findView(in: root, id: "settings_channel_hub_bar") {
+            if let oldBar = channelHubBar() {
                 MenuControl.clearHoverWhere { $0.isDescendant(of: oldBar) }
                 oldBar.removeFromSuperview()
             }
@@ -413,7 +421,7 @@ extension Companion {
                 mountChannelHubBar(in: root, top: mountedTop, renderedHub: renderedHub, handoff: handoffs["channel_hub_strip"])
             }
         }
-        let hubBar: NSView? = findView(in: root, id: "settings_channel_hub_bar")
+        let hubBar = channelHubBar()
         let channelTop = hubBar?.frame.minY ?? mountedTop
         for tab in SettingsTab.allCases where targets.contains(tab) {
             let top = tab == .channels ? channelTop : mountedTop
@@ -437,10 +445,20 @@ extension Companion {
             let top = contentTop()
             hubBar?.frame.origin.y = top - CitoMetrics.settingsHubBarHeight
             for case let scroll as SettingsScrollView in root.subviews {
-                layoutSettingsScroll(scroll, top: scroll.identifier?.rawValue == SettingsTab.channels.scrollId ? hubBar?.frame.minY ?? top : top)
+                layoutSettingsScroll(scroll, top: scroll.identifier?.rawValue == SettingsTab.channels.scrollId ? hubBar?.frame.minY ?? top : top,
+                                     keepTop: scroll.identifier?.rawValue == SettingsTab.apps.scrollId && appsWasAtTop)
             }
         }
-        if !targets.isEmpty || chromeChanged || replacedHubRows { window.recalculateKeyViewLoop() }
+        let updates = mountedUpdates
+        for case let scroll as SettingsScrollView in root.subviews {
+            scroll.isHidden = updates != nil || scroll.identifier?.rawValue != active?.scrollId
+        }
+        hubBar?.isHidden = updates != nil
+        if let updates {
+            updates.frame = NSRect(x: 0, y: 44, width: root.bounds.width, height: contentTop() - 44)
+            updates.refresh()
+        }
+        if !targets.isEmpty || chromeChanged || replacedHubRows || tabs?.isEmpty == true { window.recalculateKeyViewLoop() }
         window.invalidateShadow()
         if let settlementFocus {
             for id in settlementFocus {
@@ -510,7 +528,7 @@ extension Companion {
     }
 
 
-    private func layoutSettingsScroll(_ scroll: NSScrollView, top: CGFloat) {
+    private func layoutSettingsScroll(_ scroll: NSScrollView, top: CGFloat, keepTop: Bool = false) {
         let height = top - scroll.frame.minY
         guard scroll.frame.height != height else { return }
         // Showing or dismissing a banner changes the viewport's top edge. Keep
@@ -518,7 +536,7 @@ extension Companion {
         let origin = scroll.contentView.bounds.origin
         scroll.setFrameSize(NSSize(width: scroll.frame.width, height: height))
         let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
-        scroll.contentView.scroll(to: NSPoint(x: origin.x, y: min(maxY, max(0, origin.y))))
+        scroll.contentView.scroll(to: NSPoint(x: origin.x, y: keepTop ? maxY : min(maxY, max(0, origin.y))))
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
@@ -540,7 +558,8 @@ extension Companion {
                 let changed = switchSettingsTab(to: tab)
                 if settingsActiveTab == SettingsTab.channels.rawValue { refreshChannelSettingsIfNeeded() }
                 if changed { rebuildSettingsPanel() }
-                else if let track = pill?.enclosingScrollView as? SegmentedPillStrip,
+                if mountedUpdates != nil { closeUpdates(restoringFocus: false) }
+                else if !changed, let track = pill?.enclosingScrollView as? SegmentedPillStrip,
                         let selected: MenuControl = findView(in: track, id: "settings_tab:\(settingsActiveTab)") { track.select(selected) }
             }
             return pill
@@ -566,7 +585,11 @@ extension Companion {
         uninstallBtn.style = .destructiveHover
         uninstallBtn.pressed = { [weak self] in self?.presentUninstallAlert() }
         footerBar.addSubview(uninstallBtn)
-        layoutBar(in: footerBar, insetLeft: 20, insetRight: 20, y: 10, height: 24, leading: [loginBtn], trailing: [uninstallBtn])
+        let updates = MenuControl("Updates…", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+        updates.identifier = NSUserInterfaceItemIdentifier("open_updates")
+        updates.pressed = { [weak self] in self?.showUpdates() }
+        footerBar.addSubview(updates)
+        layoutBar(in: footerBar, insetLeft: 20, insetRight: 20, y: 10, height: 24, leading: [loginBtn], trailing: [updates, uninstallBtn])
         root.addSubview(footerBar)
 
     }
@@ -623,7 +646,10 @@ extension Companion {
         let previousTab = settingsActiveTab
         let previousHub = effectiveChannelHub
         if let channelHub { settingsChannels.selectedHub = channelHub }
-        if let tab = tab.flatMap(SettingsTab.init(rawValue:)) { switchSettingsTab(to: tab) }
+        if let tab = tab.flatMap(SettingsTab.init(rawValue:)) {
+            switchSettingsTab(to: tab)
+            closeUpdates(restoringFocus: false)
+        }
         if !settingsVisible || settingsActiveTab != previousTab || effectiveChannelHub != previousHub {
             settingsVisible = true
             rebuildSettingsPanel()
@@ -638,6 +664,10 @@ extension Companion {
     func closeSettingsPanel() {
         MenuControl.clearHoverWhere { $0.window === self.settingsPanel }
         settingsVisible = false
+        if let updates = mountedUpdates {
+            updates.removeFromSuperview()
+            rebuild(preservingEditor: true)
+        }
         recordingGlobalHotKey = false
         settingsChannels.subscribedHub = ""
         settingsBannerError = nil; hostPort.error = nil

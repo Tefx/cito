@@ -273,8 +273,7 @@ pub(super) fn dispatch_action(
             s.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
             return Err(error);
         }
-        s.begin_directory_request();
-        s.directory_pending = Some((generation, s.directory_request, action.clone()));
+        s.queue_directory_request(generation, action);
         if s.directory_worker
             .as_ref()
             .is_none_or(std::thread::JoinHandle::is_finished)
@@ -340,6 +339,17 @@ fn settle_action(
     mut result: Result<Value, String>,
 ) -> Result<Value, String> {
     let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+    // A purge can commit the preference reset but fail its independent data cleanup.
+    let committed_error = action["op"] == "setup_disconnect_all"
+        && action["purge_data"] == true
+        && result
+            .as_ref()
+            .is_ok_and(|v| v["ok"] == false && v["committed"] == true);
+    if let Ok(value) = &result {
+        if committed_error {
+            result = Err(string(value, "error").to_owned());
+        }
+    }
     if refreshes_setup(action) {
         let (guard, inspection) = settle_setup(service, s, ui_generation)?;
         s = guard;
@@ -398,6 +408,9 @@ fn settle_action(
         };
         if !has_receipt {
             let mut frame = json!({"op":"error","error":error,"request_id":action["request_id"],"hub":action["hub"]});
+            if committed_error {
+                frame["committed"] = json!(true);
+            }
             // A standalone error must not be discarded as a stale form or
             // composer result by the companion's request-correlation guards.
             if !matches!(op, "send_signal" | "setup_save_hub") {
@@ -434,12 +447,6 @@ fn run_directory_action(
             }
             // Periodic maintenance owns slot reconciliation. Keystrokes use
             // the installed authority and recheck it before publishing.
-            guard.update_discovery_demand();
-            if string(action, "op") == "open_directory" {
-                if let Some(activity) = guard.session_activity.as_mut() {
-                    activity.refresh_discovery();
-                }
-            }
             let work = guard.prepare_directory_call(action)?;
             (work, guard.access.clone())
         };
@@ -452,7 +459,14 @@ fn run_directory_action(
         {
             return Ok(());
         }
-        guard.directory_result(action, result)?;
+        if let ToolCall::Find {
+            harness,
+            candidate_hub,
+            ..
+        } = work
+        {
+            guard.directory_result(action, harness.as_deref(), candidate_hub.as_deref(), result)?;
+        }
         guard.push_ui();
         Ok(())
     })();
@@ -1016,6 +1030,33 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         }
         return result;
     }
+    if op == "confirm_staged_restart" {
+        return s.confirm_staged_restart(action, ui);
+    }
+    if matches!(op, "check_for_updates" | "install_update") {
+        return s.request_update(action);
+    }
+    // Admit the purge before retiring bindings or changing any durable state. A
+    // discovery check may hold update.lock; it must finish outside the service mutex.
+    let _update = if op == "setup_disconnect_all" && action["purge_data"] == true {
+        s.check_update_reset()?;
+        let dir = s.config.state_dir.clone();
+        let worker = s.retire_update_check();
+        s.purging = true;
+        drop(guard);
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+        let lock = super::updater::try_lock(&dir);
+        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        let s = (*guard).borrow_mut();
+        s.purging = false;
+        s.check_action(ui)?;
+        Some(lock?)
+    } else {
+        None
+    };
+    let s = (*guard).borrow_mut();
     // Local commits do not reload slots or wait for Hub authority. Send the
     // receipt before the normal background projection and drift reconciliation.
     let local_commit = match op {
@@ -1205,13 +1246,24 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                         break 'settle Err("STALE_GENERATION: Listener retirement started; setup operation was not completed".into());
                     }
                 }
-                if matches!(work, ToolCall::Find { .. }) {
+                if let ToolCall::Find {
+                    harness,
+                    candidate_hub,
+                    ..
+                } = &work
+                {
                     if stale || !s.directory_open || request != s.directory_request {
                         break 'settle Err("STALE_GENERATION: Directory query superseded".into());
                     }
-                    s.directory_result(action, result)
+                    s.directory_result(action, harness.as_deref(), candidate_hub.as_deref(), result)
                 } else if stale {
                     work.degraded(result, super::mcp::STALE_HUB)
+                        .map(|mut value| {
+                            if op == "listen_session" {
+                                value["authority_changed"] = json!(true);
+                            }
+                            value
+                        })
                 } else {
                     result
                 }
@@ -1248,6 +1300,7 @@ pub(super) fn mutating_action(action: &Value) -> bool {
                 | "setup_toggle_hub"
                 | "hub_action"
                 | "set_launch_at_login"
+                | "set_global_shortcut"
                 | "set_auto_listen"
                 | "set_scope"
                 | "set_listen_mode"
@@ -1929,6 +1982,9 @@ impl DaemonService {
             }
             // Fence enrollment while applying the admitted plan. Never take the service
             // mutex under the config lock: other writers acquire them in the opposite order.
+            if purge {
+                s.check_update_reset()?;
+            }
             s.purging = true;
             drop(guard);
             let removed = crate::plugins::with_config_lock(&target, || {
@@ -1972,8 +2028,13 @@ impl DaemonService {
                 Ok(None) => {}
                 Ok(Some(workers)) => {
                     // The reset owns admission until all retired workers have exited.
-                    let mut activity = (*guard).borrow_mut().session_activity.take();
+                    let s = (*guard).borrow_mut();
+                    let mut activity = s.session_activity.take();
+                    let check = s.retire_update_check();
                     drop(guard);
+                    if let Some(worker) = check {
+                        let _ = worker.join();
+                    }
                     for worker in workers {
                         let _ = worker.join();
                     }
@@ -1992,10 +2053,17 @@ impl DaemonService {
                             &format!("Badge cleanup failed: {error}"),
                         );
                     }
-                    let purge = s.finish_purge();
-                    s.purging = false;
+                    let database = s.finish_purge();
+                    drop(guard);
+                    let purge = crate::setup::finish_data_purge(&config.state_dir, database);
+                    guard = owner
+                        .lock()
+                        .map_err(|_| "Daemon lock poisoned during reset")?;
+                    (*guard).borrow_mut().purging = false;
                     if let Err(error) = purge {
-                        result = Err(format!("RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {error}"));
+                        result = Ok(
+                            json!({"ok":false, "committed":true, "error":format!("RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {error}")}),
+                        );
                     }
                 }
             }
@@ -2024,6 +2092,24 @@ impl DaemonService {
             return result.map(|v| {
                 committed_projection(v, Err("STALE_GENERATION: UI changed during reset".into()))
             });
+        }
+        if action["op"] == "listen_session" {
+            if let Ok(mut receipt) = result {
+                // MCP returns its scoped public address as listener_id. Directory rows
+                // distinguish the canonical listener, the public ID and its Hub scope.
+                let scoped = string(&receipt, "listener_id");
+                receipt["public_id"] = json!(scoped.split_once(':').map_or(scoped, |(_, id)| id));
+                receipt["scoped_id"] = receipt["listener_id"].take();
+                receipt["listener_id"] = receipt["canonical_listener_id"].clone();
+                receipt["request_id"] = action["request_id"].clone();
+                s.emit(json!({"op":"state", "source_op":"listen_session", "request_id":receipt["request_id"],
+                    "ok":true, "committed":true, "hub":receipt["hub"], "listener_id":receipt["listener_id"],
+                    "public_id":receipt["public_id"], "scoped_id":receipt["scoped_id"],
+                    "display_address":receipt["display_address"], "warning":receipt["warning"],
+                    "authority_changed":receipt["authority_changed"]}));
+                s.push_ui();
+                return Ok(receipt);
+            }
         }
         if action["op"] == "send_signal" {
             s.emit_composer_result(action, &result);
@@ -2158,18 +2244,23 @@ impl DaemonService {
         }
     }
 
-    fn begin_directory_request(&mut self) {
-        self.directory_open = true;
-        self.directory_request = self.directory_request.wrapping_add(1);
-        self.directory_pending = None;
+    pub(super) fn queue_directory_request(&mut self, generation: u64, action: &Value) {
+        self.begin_directory_request(action);
+        self.directory_pending = Some((generation, self.directory_request, action.clone()));
     }
 
-    fn prepare_directory(&mut self, action: &Value) -> Result<ToolCall, String> {
-        self.begin_directory_request();
+    fn begin_directory_request(&mut self, action: &Value) {
+        self.directory_open = true;
+        // Record discovery demand at ingress, before a newer query can replace
+        // the pending Hub search. The daemon poll owns provider IO and reaping.
         if action["op"] == "open_directory" {
-            self.refresh_available()?;
+            if let Some(activity) = self.session_activity.as_mut() {
+                activity.refresh_discovery();
+            }
+            wake_daemon();
         }
-        self.prepare_directory_call(action)
+        self.directory_request = self.directory_request.wrapping_add(1);
+        self.directory_pending = None;
     }
 
     fn directory_hub(action: &Value) -> Result<&str, String> {
@@ -2192,10 +2283,28 @@ impl DaemonService {
 
     fn prepare_directory_call(&mut self, action: &Value) -> Result<ToolCall, String> {
         let hub = Self::directory_hub(action)?;
-        let mut args = json!({"query":string(action,"query"),"limit":50});
-        if !hub.is_empty() {
-            args["hub"] = json!(hub);
+        let query = string(action, "query");
+        let enabled = self.directory_enabled_hubs();
+        let folded = query.to_lowercase();
+        let tokens = super::search::directory_tokens(query, &folded, |name| {
+            super::search::enabled_hub(&enabled, name).is_some()
+        });
+        let route = super::search::directory_hub_constraint(
+            &enabled,
+            (!hub.is_empty()).then_some(hub),
+            &tokens,
+        );
+        let mut args = json!({"query":query,"limit":50});
+        if let Ok(Some(name)) = route {
+            args["hub"] = json!(name);
         }
+        let candidate_hub = route.ok().map(|target| {
+            target
+                .or_else(|| super::search::enabled_hub(&enabled, &self.config.default_hub))
+                .or_else(|| enabled.first().map(String::as_str))
+                .unwrap_or_default()
+                .to_owned()
+        });
         validate_tool_input("cito_find", &args)?;
         let id = action["harness"].as_str();
         let harness = match action.get("harness_mode").map(Value::as_str) {
@@ -2204,7 +2313,8 @@ impl DaemonService {
                     .ok_or("INVALID_INPUT: A valid plugin harness ID is required")?,
             ),
             Some(Some("human")) => Some("human"),
-            None | Some(Some("all")) => id.filter(|id| !id.is_empty() && *id != "all"),
+            Some(Some("all")) => None,
+            None => id.filter(|id| !id.is_empty() && *id != "all"),
             _ => return Err("INVALID_INPUT: Unknown harness mode".into()),
         }
         .map(str::to_owned);
@@ -2212,12 +2322,15 @@ impl DaemonService {
         Ok(ToolCall::Find {
             args,
             harness,
+            candidate_hub,
             mine: matches!(action["scope"].as_str(), Some("mine" | "self")),
         })
     }
     fn directory_result(
         &self,
         action: &Value,
+        harness: Option<&str>,
+        candidate_hub: Option<&str>,
         result: Result<Value, String>,
     ) -> Result<Value, String> {
         let hub = &self.activity_hub;
@@ -2248,6 +2361,12 @@ impl DaemonService {
         if let Some(mode @ ("all" | "human" | "plugin")) = action["harness_mode"].as_str() {
             frame["harness_mode"] = json!(mode);
         }
+        frame["local_candidates"] = match candidate_hub {
+            Some(target) => {
+                self.directory_local_candidates(target, string(action, "query"), harness)?
+            }
+            None => json!([]),
+        };
         self.project_activity(&mut frame, &self.address_book())?;
         let mut projection = frame.clone();
         projection["warnings"] = json!(companion_warnings);
@@ -2363,11 +2482,13 @@ impl DaemonService {
             "open_directory" | "query_directory" if action["mode"] == "activity" => {
                 let hub = Self::directory_hub(action)?;
                 // Supersede queued/in-flight Directory work before publishing local Activity.
-                self.begin_directory_request();
+                self.begin_directory_request(action);
                 self.set_activity_selector(action, hub);
                 return self
                     .directory_result(
                         action,
+                        None,
+                        None,
                         Ok(json!({"listeners":[],"matched_count":0,"online_count":0})),
                     )
                     .map(ToolCall::Ready);
@@ -2713,7 +2834,10 @@ impl DaemonService {
                 self.flush_acks();
             }
             "listen_session" => {
-                if let Some(title) = action.get("title") {
+                // Directory candidates submit the canonical Hub. Do not fall back
+                // to a different profile if that Hub is no longer available.
+                let explicit_title = action.get("title").filter(|v| !v.is_null());
+                if let Some(title) = explicit_title {
                     crate::core::registration::validate_title(
                         title
                             .as_str()
@@ -2772,14 +2896,15 @@ impl DaemonService {
                     args["tag"] = tag.clone();
                 }
                 if caller["harness"] != "human" {
-                    if let Some(title) = action.get("title") {
+                    if let Some(title) = explicit_title {
                         args["title"] = title.clone();
                     }
                 }
                 return Ok(ToolCall::Listen { hub, args, caller });
             }
             "open_directory" | "query_directory" => {
-                return self.prepare_directory(action);
+                self.begin_directory_request(action);
+                return self.prepare_directory_call(action);
             }
             "set_host_hub" => {
                 let mut prepared = None;
@@ -2845,13 +2970,38 @@ impl DaemonService {
                 }
                 self.host_hub_error = None;
             }
-            "set_launch_at_login" => {
-                set_launch_at_login(
-                    action["enabled"] == true,
-                    &self.config.state_dir,
-                    &self.config.home_dir,
-                    &self.plugins,
+            "set_global_shortcut" => {
+                let value = action
+                    .get("global_shortcut")
+                    .ok_or("INVALID_INPUT: global_shortcut required")?;
+                let shortcut = crate::core::config::GlobalShortcut::from_config(
+                    (value != "default").then_some(value),
                 )?;
+                self.mutate_config(|raw| {
+                    if action["if_default"] == true && raw.get("global_shortcut").is_some() {
+                        return Ok(());
+                    }
+                    shortcut.write_to(raw.as_object_mut().unwrap())
+                })?;
+                return Ok(ToolCall::Ready(
+                    json!({"ok":true,"request_id":action["request_id"]}),
+                ));
+            }
+            "set_launch_at_login" => {
+                let enabled = action["enabled"] == true;
+                self.mutate_config(|raw| {
+                    set_launch_at_login(
+                        enabled,
+                        &self.config.state_dir,
+                        &self.config.home_dir,
+                        &self.plugins,
+                    )?;
+                    crate::core::config::write_launch_at_login(
+                        raw.as_object_mut().unwrap(),
+                        Some(enabled),
+                    );
+                    Ok(())
+                })?;
             }
             "refresh_available" => {
                 self.refresh_available()?;
@@ -3235,6 +3385,9 @@ impl DaemonService {
     }
 
     fn finish_purge(&mut self) -> Result<(), String> {
+        self.updates.known = None;
+        self.updates.phase = super::UpdatePhase::Idle;
+        self.updates.next_check = Instant::now() + super::DaemonUpdates::INTERVAL;
         self.slots.clear();
         for hub in self.hubs.values_mut() {
             hub.channel_inventory = None;
@@ -3255,7 +3408,7 @@ impl DaemonService {
         })()
         .inspect_err(|_| request_shutdown())?;
         self.clear_disconnected_candidates();
-        crate::setup::purge_disconnected_metadata(&self.config.state_dir)
+        Ok(())
     }
 }
 
@@ -3281,6 +3434,8 @@ fn directory_forbidden_warnings_do_not_request_credential_refresh() -> Result<()
         assert!(!super::mcp::requires_auth_retry(&error));
         fixture.service.directory_result(
             &json!({"request_id":"search"}),
+            None,
+            None,
             Ok(json!({"warnings":[{"hub":"work","message":error}]})),
         )?;
         assert!(!mailbox.pending.lock().unwrap().is_empty());

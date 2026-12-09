@@ -1,5 +1,6 @@
 //! Cached discovery and serialized, endpoint-local badge effects. No worker owns a DB lock.
 use super::{
+    daemon::search::{rank_text, DirectoryToken, MatchTier},
     identity::{normalize_hub_name, normalize_slug, string},
     registration::is_generic_session_label,
     state::LocalState,
@@ -9,6 +10,7 @@ use crate::plugins::{
     PluginDescriptor,
 };
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -107,6 +109,38 @@ impl AvailableInventory<'_> {
             .copied()
             .unwrap_or_default()
     }
+}
+
+/// In-memory inputs supplied by the Directory, not by MCP or CLI find.
+#[derive(Default)]
+pub(super) struct LocalDirectoryQuery<'a, 'query> {
+    pub tokens: &'query [DirectoryToken<'query>],
+    /// The canonical enrollment Hub, or empty if no Hub is enabled.
+    pub hub: &'a str,
+    /// The resolved facet: `None` means all, `Some("human")` means People,
+    /// and `Some("all")` selects the literal plugin ID `all`.
+    pub harness: Option<&'query str>,
+    pub host_name: &'query str,
+    pub host_id: &'query str,
+    pub owner_user: &'query str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LocalDirectoryCandidate<'a> {
+    pub harness: &'a str,
+    pub harness_label: &'a str,
+    pub session_id: &'a str,
+    pub title: &'a str,
+    pub custom_title: Option<String>,
+    pub cwd: &'a str,
+    pub repo: &'a str,
+    pub branch: &'a str,
+    pub hub: &'a str,
+    pub endpoint_pid: Option<u64>,
+    pub ready_to_listen: bool,
+    pub needs_reload: bool,
+    pub reload_command: Option<&'a str>,
+    pub last_active_ms: Option<u64>,
 }
 
 /// Call `tick` after receiver reconciliation and after admission/ack/unlisten/
@@ -356,6 +390,134 @@ impl SessionActivity {
                     candidate
                 })
             })
+    }
+
+    /// Rank the full retained discovery cache for Directory presentation only.
+    /// All rows are local, so the Directory's Mine scope uses the same result.
+    /// `live_active` must be the authoritative live receiver snapshot, not peers
+    /// or retained Hub registrations. Enrollment still validates the endpoint.
+    pub(super) fn query_local_directory<'a>(
+        &'a self,
+        query: &LocalDirectoryQuery<'a, '_>,
+        live_active: &[Value],
+        mut lookup_title: impl FnMut(&str, &str) -> Result<Option<String>, String>,
+    ) -> Result<Vec<LocalDirectoryCandidate<'a>>, String> {
+        const LIMIT: usize = 50;
+        let hub = query.hub;
+        let tokens = query.tokens;
+        let text: Vec<_> = tokens.iter().filter_map(DirectoryToken::text).collect();
+        if query.harness == Some("human") || text.contains(&"hub:") {
+            return Ok(Vec::new());
+        }
+        let mut live_sessions = HashSet::new();
+        let mut live_endpoints = HashSet::new();
+        for row in live_active
+            .iter()
+            .filter(|row| !hub.is_empty() && row["hub"] == hub)
+        {
+            let harness = string(row, "harness");
+            live_sessions.insert((harness, string(row, "session_id")));
+            if let Some(pid) = endpoint_pid(row) {
+                live_endpoints.insert((harness, pid));
+            }
+        }
+        let host_fields = [query.host_name, query.host_id].map(str::to_lowercase);
+        let host_matches = |term: &str| host_fields.iter().any(|field| field.contains(term));
+        let mut matched = Vec::new();
+        for provider in &self.discovery {
+            let harness = provider.plugin.id.as_str();
+            if query.harness.is_some_and(|id| id != harness) {
+                continue;
+            }
+            for row in &provider.cached {
+                let session_id = string(row, "session_id");
+                let pid = endpoint_pid(row);
+                let repo = string(row, "repo");
+                if live_sessions.contains(&(harness, session_id))
+                    || pid.is_some_and(|pid| live_endpoints.contains(&(harness, pid)))
+                    || !tokens.iter().all(|token| {
+                        matches!(token, DirectoryToken::ExactField("scope", "mine"))
+                            || token.matches_facets(
+                                |_| false,
+                                host_matches,
+                                |key| match key {
+                                    "harness" => harness,
+                                    "repo" => repo,
+                                    "owner_user" => query.owner_user,
+                                    "scope" => "self",
+                                    _ => "",
+                                },
+                            )
+                    })
+                {
+                    continue;
+                }
+                let title = string(row, "title");
+                let custom_title = lookup_title(harness, session_id)?;
+                let cwd = string(row, "cwd");
+                let branch = string(row, "branch");
+                let harness_label = provider.plugin.display_name.as_str();
+                let tier = if text.is_empty() {
+                    MatchTier::IdentityPrefix
+                } else {
+                    let Some((tier, _)) = rank_text(
+                        &text,
+                        [
+                            custom_title.as_deref().unwrap_or(title),
+                            repo,
+                            repo.rsplit('/').next().unwrap_or_default(),
+                        ],
+                        [session_id],
+                        [cwd, branch, hub, harness, harness_label],
+                        string(row, "about"),
+                        host_matches,
+                    ) else {
+                        continue;
+                    };
+                    tier
+                };
+                let needs_reload = row["needs_reload"] == true;
+                matched.push((
+                    tier,
+                    LocalDirectoryCandidate {
+                        harness,
+                        harness_label,
+                        session_id,
+                        title,
+                        custom_title,
+                        cwd,
+                        repo,
+                        branch,
+                        hub,
+                        endpoint_pid: pid,
+                        ready_to_listen: !hub.is_empty() && !needs_reload,
+                        needs_reload,
+                        reload_command: provider
+                            .plugin
+                            .reload_command
+                            .as_deref()
+                            .filter(|_| needs_reload),
+                        last_active_ms: row["updated_at_ms"].as_u64(),
+                    },
+                ));
+            }
+        }
+        matched.sort_by_key(|(tier, row)| {
+            (
+                *tier,
+                Reverse(row.last_active_ms),
+                row.harness,
+                row.session_id,
+                row.endpoint_pid,
+            )
+        });
+        let mut seen = HashSet::new();
+        Ok(matched
+            .into_iter()
+            .map(|(_, row)| row)
+            .filter(|row| seen.insert((row.harness, row.session_id, row.endpoint_pid)))
+            .take(LIMIT)
+            .collect())
     }
 
     /// Return the bounded display rows from the retained discovery inventory.
@@ -1859,6 +2021,157 @@ print(json.dumps(response), flush=True)
             .all(|r| r["session_id"] != "s13"));
         assert!(f.calls("rejected", "discover_sessions").is_empty());
         activity.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn directory_search_ranks_the_full_cache_before_its_own_cap() -> Result<(), String> {
+        use super::super::daemon::search::directory_tokens;
+
+        let mut f = Fixture::new()?;
+        let mut sessions: Vec<_> = (0..60)
+            .map(|i| {
+                json!({"harness":"agent","session_id":format!("session-{i}"),
+                    "title":"Notebook","cwd":"/workspace","about":"Review notes",
+                    "endpoint_pid":100+i,"updated_at_ms":i})
+            })
+            .collect();
+        sessions[1]["branch"] = json!("review");
+        sessions[2]["title"] = json!("Archived notebook");
+        f.provider("agent", json!({"sessions":sessions}))?;
+        let mut activity = SessionActivity::new(&f.config, &f.plugins);
+        pump(&mut activity, &f, &[], |a| a.candidates().count() == 60)?;
+        let menu = activity.available(&[], 1);
+        assert_eq!(menu.len(), 8);
+        assert_eq!(menu[0]["session_id"], "session-59");
+        assert!(menu.iter().all(|row| row["session_id"] != "session-0"));
+        // Rename after discovery so this exercises the query-time overlay, not a scan.
+        f.state
+            .set_custom_title("agent", "session-0", "Review notes")?;
+        f.state
+            .set_custom_title("agent", "session-2", "Unique title")?;
+        let search = |query| {
+            activity.query_local_directory(
+                &LocalDirectoryQuery {
+                    tokens: &directory_tokens(query, query, |_| false),
+                    ..Default::default()
+                },
+                &[],
+                |harness, session| f.state.custom_title(harness, session),
+            )
+        };
+        assert!(search("")?.iter().all(|row| row.session_id != "session-0"));
+        let rows = search("review")?;
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0].session_id, "session-0");
+        assert_eq!(rows[1].session_id, "session-1");
+        assert_eq!(rows[2].session_id, "session-59");
+        let unique = search("unique")?;
+        assert_eq!(unique.len(), 1);
+        assert_eq!(unique[0].session_id, "session-2");
+        assert_eq!(unique[0].custom_title.as_deref(), Some("Unique title"));
+        assert!(search("archived")?.is_empty());
+        assert_eq!(activity.available(&[], 1), menu);
+        Ok(())
+    }
+
+    #[test]
+    fn directory_search_filters_local_facets_and_receivers_on_the_target_hub() -> Result<(), String>
+    {
+        use super::super::daemon::search::directory_tokens;
+
+        let mut f = Fixture::new()?;
+        f.provider(
+            "all",
+            json!({"reloadCommand":"/refresh", "sessions":[
+                {"harness":"all","session_id":"target","title":"Review notebook","cwd":"/workspace",
+                 "repo":"acme/service","branch":"topic","endpoint_pid":42,"updated_at_ms":123,
+                 "needs_reload":true,"reload_command":"Not authoritative"}
+            ]}),
+        )?;
+        f.provider(
+            "agent",
+            json!({"sessions":[{"harness":"agent","session_id":"other","cwd":"/workspace"}]}),
+        )?;
+        let mut activity = SessionActivity::new(&f.config, &f.plugins);
+        pump(&mut activity, &f, &[], |a| a.candidates().count() == 2)?;
+        let live = [
+            json!({"harness":"all","session_id":"target","hub":"personal"}),
+            json!({"harness":"agent","session_id":"switched","endpoint_pid":42,"hub":"work"}),
+        ];
+        let search = |hub, query, harness| {
+            activity.query_local_directory(
+                &LocalDirectoryQuery {
+                    hub,
+                    tokens: &directory_tokens(query, query, |_| false),
+                    harness,
+                    owner_user: "alice",
+                    host_name: "Studio",
+                    host_id: "device-1",
+                },
+                &live,
+                |_, _| Ok(None),
+            )
+        };
+        let rows = search("personal", "", None)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].harness, rows[0].hub), ("agent", "personal"));
+        assert!(rows[0].ready_to_listen);
+        let rows = search("", "", None)?;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.hub.is_empty() && !r.ready_to_listen));
+        let all_plugin = Some("all");
+        assert!(search("personal", "", all_plugin)?.is_empty());
+        for query in [
+            "hub:",
+            "host:remote",
+            "is:al",
+            "repo:other",
+            "user:bob",
+            "scope:workspace",
+            "@alice",
+        ] {
+            assert!(search("work", query, all_plugin)?.is_empty(), "{query}");
+        }
+        assert!(search("work", "", Some("human"))?.is_empty());
+        let filtered = search(
+            "work",
+            "host:studio repo:acme harness:al is:all user:alice scope:mine review",
+            all_plugin,
+        )?;
+        assert_eq!(
+            filtered,
+            [LocalDirectoryCandidate {
+                harness: "all",
+                harness_label: "all",
+                session_id: "target",
+                title: "Review notebook",
+                custom_title: None,
+                cwd: "/workspace",
+                repo: "acme/service",
+                branch: "topic",
+                hub: "work",
+                endpoint_pid: Some(42),
+                ready_to_listen: false,
+                needs_reload: true,
+                reload_command: Some("/refresh"),
+                last_active_ms: Some(123),
+            }]
+        );
+        assert_eq!(search("work", "scope:self", None)?.len(), 2);
+        let switched =
+            [json!({"harness":"all","session_id":"switched","endpoint_pid":42,"hub":"work"})];
+        assert!(activity
+            .query_local_directory(
+                &LocalDirectoryQuery {
+                    hub: "work",
+                    harness: all_plugin,
+                    ..Default::default()
+                },
+                &switched,
+                |_, _| Ok(None),
+            )?
+            .is_empty());
         Ok(())
     }
 

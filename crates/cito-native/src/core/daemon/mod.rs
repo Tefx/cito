@@ -12,6 +12,7 @@ use crate::core::{
     registration::{self, HostName},
     state::LocalState,
     transport::HubClient,
+    updater::{self, InstallOwnership, UpdateState},
 };
 use crate::plugins::{
     canonical_hub_endpoint, now_ms, random_uuid_v4, same_canonical_hub_endpoint, LoadedPlugins,
@@ -36,6 +37,7 @@ pub(crate) mod host_hub;
 mod http_actions;
 mod mcp;
 mod projection;
+pub(super) mod search;
 pub use companion_projection::project_companion_frame;
 #[cfg(test)]
 mod tests;
@@ -214,7 +216,160 @@ enum HubWorker {
 
 type HubWorkerKey = (String, HubWorker);
 
+/// Release discovery and operation progress are independent: a failed install
+/// does not erase the version or release notes the user selected.
+struct DaemonUpdates {
+    ownership: Option<InstallOwnership>,
+    known: Option<UpdateState>,
+    phase: UpdatePhase,
+    next_check: Instant,
+}
+
+enum UpdateCommand {
+    Check,
+    Install {
+        version: String,
+        confirm_major: bool,
+        verifying: Arc<AtomicBool>,
+    },
+}
+
+impl UpdateCommand {
+    fn op(&self) -> &'static str {
+        match self {
+            Self::Check => "check_for_updates",
+            Self::Install { .. } => "install_update",
+        }
+    }
+}
+
+enum UpdateOutcome {
+    Check(InstallOwnership, Result<(UpdateState, Duration), String>),
+    Install(InstallOwnership, Result<updater::StagedUpdate, String>),
+}
+
+enum UpdatePhase {
+    Idle,
+    Running {
+        command: UpdateCommand,
+        request: Option<(u64, Value)>,
+        worker: thread::JoinHandle<UpdateOutcome>,
+    },
+    Staged(updater::Handover, Option<RestartRequest>),
+    Failed(String),
+}
+
+struct RestartRequest {
+    id: String,
+    input: std::process::ChildStdin,
+    expires: Instant,
+}
+
+impl DaemonUpdates {
+    const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+    fn new() -> Self {
+        Self {
+            ownership: None,
+            known: None,
+            phase: UpdatePhase::Idle,
+            next_check: Instant::now(),
+        }
+    }
+
+    fn projection(&self) -> Value {
+        let (availability, release) = match self.known.as_ref() {
+            Some(UpdateState::Unmanaged) => ("unmanaged", None),
+            Some(UpdateState::Current(r)) => ("current", Some(r)),
+            Some(UpdateState::Available(r)) => ("available", Some(r)),
+            Some(UpdateState::HomebrewAvailable(r)) => ("homebrew_available", Some(r)),
+            Some(UpdateState::ConfirmationRequired(r)) => ("confirmation_required", Some(r)),
+            None if self.ownership == Some(InstallOwnership::Unmanaged) => ("unmanaged", None),
+            None => ("unchecked", None),
+        };
+        let (progress, error) = match &self.phase {
+            UpdatePhase::Idle => ("idle", None),
+            UpdatePhase::Running {
+                command: UpdateCommand::Check,
+                ..
+            } => ("checking", None),
+            UpdatePhase::Running {
+                command: UpdateCommand::Install { verifying, .. },
+                ..
+            } if verifying.load(Ordering::Acquire) => ("verifying", None),
+            UpdatePhase::Running { .. } => ("installing", None),
+            UpdatePhase::Staged(..) => ("staged", None),
+            UpdatePhase::Failed(error) => ("failed", Some(error)),
+        };
+        let owner = self.ownership.map(|owner| match owner {
+            InstallOwnership::Unmanaged => "unmanaged",
+            InstallOwnership::HomebrewManaged => "homebrew_managed",
+            InstallOwnership::StandaloneManaged => "standalone_managed",
+        });
+        fn major(s: &str) -> Option<(usize, &str)> {
+            crate::plugins::parse_semver(s).map(|v| v[0])
+        }
+        let restart_request = match &self.phase {
+            UpdatePhase::Staged(_, Some(request)) => Some(&request.id),
+            _ => None,
+        };
+        json!({"restart_request":restart_request,"install_ownership":owner,"current_version":CITO_VERSION,"state":availability,"progress":progress,"error":error,
+            "latest_version":release.map(|r| &r.latest_version), "release_url":release.map(|r| &r.release_url),
+            "major_jump":release.is_some_and(|r| major(&r.latest_version) > major(CITO_VERSION))})
+    }
+
+    fn start(
+        &mut self,
+        command: UpdateCommand,
+        request: Option<(u64, Value)>,
+        state_dir: std::path::PathBuf,
+    ) -> Result<(), String> {
+        if matches!(
+            self.phase,
+            UpdatePhase::Running { .. } | UpdatePhase::Staged(..)
+        ) {
+            return Err("Update already in progress".into());
+        }
+        let install = match &command {
+            UpdateCommand::Check => None,
+            UpdateCommand::Install {
+                version,
+                confirm_major,
+                verifying,
+            } => Some((version.clone(), *confirm_major, verifying.clone())),
+        };
+        let worker = thread::Builder::new()
+            .name("release-updater".into())
+            .spawn(move || {
+                let outcome = match install {
+                    None => {
+                        let (owner, check) = updater::check_update(&state_dir);
+                        UpdateOutcome::Check(owner, check)
+                    }
+                    Some((version, confirm, verifying)) => {
+                        let (owner, install) =
+                            updater::install_update(&state_dir, &version, confirm, || {
+                                verifying.store(true, Ordering::Release);
+                                wake_daemon();
+                            });
+                        UpdateOutcome::Install(owner, install)
+                    }
+                };
+                wake_daemon();
+                outcome
+            })
+            .map_err(|e| e.to_string())?;
+        self.phase = UpdatePhase::Running {
+            command,
+            request,
+            worker,
+        };
+        Ok(())
+    }
+}
+
 pub struct DaemonService {
+    updates: DaemonUpdates,
     access: HubAccess,
     pub local: Arc<HubEngine>,
     hubs: HashMap<String, HubRuntime>,
@@ -223,6 +378,7 @@ pub struct DaemonService {
     workers: HashMap<HubWorkerKey, thread::JoinHandle<()>>,
     probes: HashMap<String, EndpointProbe>,
     session_activity: Option<super::session_activity::SessionActivity>,
+    discovery_revision: u64,
     ui: Option<Arc<UiMailbox>>,
     ui_launch: Arc<UiLaunch>,
     ui_generation: u64,
@@ -284,14 +440,26 @@ fn run_daemon_inner(
     accept: impl Fn(&TcpListener) -> std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>,
     wait: impl Fn(&mut [libc::pollfd], Option<Instant>) -> Result<bool, String>,
 ) -> Result<(), String> {
-    if crate::plugins::handover_stale_daemon(config)? {
+    let crate::plugins::DaemonAdmission::Start(gate) =
+        crate::plugins::handover_stale_daemon(config)?
+    else {
         return Ok(());
-    }
+    };
     let _lock = crate::setup::acquire_daemon_owner(&config.state_dir)?;
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     let listener =
         TcpListener::bind(("127.0.0.1", config.daemon_port)).map_err(|e| e.to_string())?;
+    // Reusing a published-version permit means this daemon is the replacement,
+    // not the owner of the helper Child. Observe its fence without blocking startup.
+    let handover = match &gate {
+        None => updater::observe_handover(&config.state_dir).map(Some),
+        Some(_) => match updater::take_handover_error(&config.state_dir) {
+            Ok(None) => Ok(None),
+            Ok(Some(error)) | Err(error) => Err(error),
+        },
+    };
+    drop(gate); // Listener and daemon owner now exclude a competing start.
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let mut pipe = [-1; 2];
     // SAFETY: pipe points at two writable descriptors; flags keep signal writes nonblocking.
@@ -306,7 +474,15 @@ fn run_daemon_inner(
         libc::fcntl(write_pipe.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
         libc::fcntl(read_pipe.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
     }
-    let service = DaemonService::open(config, plugins)?;
+    let mut service = DaemonService::open(config, plugins)?;
+    match handover {
+        Ok(Some(receipt)) => service.updates.phase = UpdatePhase::Staged(receipt, None),
+        Ok(None) => (),
+        Err(error) => {
+            service.updates.phase = UpdatePhase::Failed(error);
+            service.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
+        }
+    }
     service.record_owner()?;
     let ui_demand = service.ui_launch.clone();
     let service = Arc::new(Mutex::new(service));
@@ -375,6 +551,7 @@ fn run_daemon_inner(
             let service = Arc::clone(&service);
             poll_worker = Some(thread::spawn(move || {
                 if let Ok(mut s) = service.lock() {
+                    s.poll_updates();
                     if let Err(e) = s.poll() {
                         eprintln!("cito poll: {e}");
                     }
@@ -584,6 +761,7 @@ impl DaemonService {
         fs::set_permissions(&host_path, fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
         let mut service = Self {
+            updates: DaemonUpdates::new(),
             access: HubAccess {
                 config: config.clone(),
                 plugins: plugins.clone(),
@@ -603,6 +781,7 @@ impl DaemonService {
             session_activity: Some(super::session_activity::SessionActivity::new(
                 config, plugins,
             )),
+            discovery_revision: 0,
             ui: None,
             ui_launch: Arc::default(),
             ui_generation: 0,
@@ -1604,6 +1783,213 @@ impl HubAccess {
     }
 }
 impl DaemonService {
+    fn poll_updates(&mut self) {
+        if self.purging || self.closing {
+            return;
+        }
+        if matches!(&self.updates.phase, UpdatePhase::Running { worker, .. } if worker.is_finished())
+        {
+            self.finish_update();
+        }
+        if let UpdatePhase::Staged(_, pending) = &mut self.updates.phase {
+            if pending
+                .as_ref()
+                .is_some_and(|r| Instant::now() >= r.expires)
+            {
+                pending.take();
+            }
+        }
+        if matches!(&self.updates.phase, UpdatePhase::Staged(worker, _) if worker.is_finished()) {
+            let UpdatePhase::Staged(worker, _) =
+                std::mem::replace(&mut self.updates.phase, UpdatePhase::Idle)
+            else {
+                unreachable!()
+            };
+            if let Err(error) = worker
+                .join()
+                .unwrap_or_else(|_| Err("Update helper waiter stopped".into()))
+            {
+                self.updates.phase = UpdatePhase::Failed(error);
+                self.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
+            }
+        }
+        if self.updates.next_check <= Instant::now()
+            && matches!(
+                self.updates.phase,
+                UpdatePhase::Idle | UpdatePhase::Failed(_)
+            )
+        {
+            if let Err(error) = self.updates.start(
+                UpdateCommand::Check,
+                None,
+                self.access.config.state_dir.clone(),
+            ) {
+                self.updates.phase = UpdatePhase::Failed(error);
+                self.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
+            }
+        }
+    }
+
+    fn finish_update(&mut self) {
+        let UpdatePhase::Running {
+            command,
+            request,
+            worker,
+        } = std::mem::replace(&mut self.updates.phase, UpdatePhase::Idle)
+        else {
+            return;
+        };
+        let mut receipt = json!({"op":"state", "source_op":command.op(), "ok":true});
+        let result = match worker.join() {
+            Ok(UpdateOutcome::Check(owner, checked)) => {
+                self.updates.ownership = Some(owner);
+                let age = checked.as_ref().map_or(Duration::ZERO, |(_, age)| *age);
+                self.updates.next_check =
+                    Instant::now() + DaemonUpdates::INTERVAL.saturating_sub(age);
+                checked.map(|(known, _)| self.updates.known = Some(known))
+            }
+            Ok(UpdateOutcome::Install(owner, installed)) => {
+                self.updates.ownership = Some(owner);
+                installed.and_then(|(mut input, helper)| {
+                    let current = request
+                        .as_ref()
+                        .is_some_and(|(g, _)| *g == self.ui_generation);
+                    let pending = if !current || self.closing {
+                        None // Dropping the pipe without confirmation cancels staging.
+                    } else if self.ui.is_some() {
+                        Some(RestartRequest {
+                            id: random_uuid_v4(),
+                            input,
+                            expires: Instant::now() + Duration::from_secs(600),
+                        })
+                    } else {
+                        std::io::Write::write_all(&mut input, b"restart\n")
+                            .map_err(|e| e.to_string())?;
+                        None
+                    };
+                    self.updates.phase = UpdatePhase::Staged(helper, pending);
+                    receipt["committed"] = json!(true);
+                    Ok(())
+                })
+            }
+            Err(_) => Err("Update worker stopped".into()),
+        };
+        if let Err(error) = result {
+            receipt["ok"] = json!(false);
+            receipt["op"] = json!("error");
+            receipt["error"] = json!(error);
+            self.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
+            self.updates.phase = UpdatePhase::Failed(error);
+        }
+        if let Some((_, id)) = request.filter(|(generation, _)| *generation == self.ui_generation) {
+            receipt["request_id"] = id;
+            receipt["update"] = self.updates.projection();
+            self.emit(receipt);
+        }
+    }
+
+    fn retire_update_check(&mut self) -> Option<thread::JoinHandle<UpdateOutcome>> {
+        // The purge gate excludes installs. Drain discovery outside the service
+        // lock before deleting its cache; a retired request cannot publish again.
+        if !matches!(
+            self.updates.phase,
+            UpdatePhase::Running {
+                command: UpdateCommand::Check,
+                ..
+            }
+        ) {
+            return None;
+        }
+        if let UpdatePhase::Running {
+            worker,
+            request,
+            command,
+        } = std::mem::replace(&mut self.updates.phase, UpdatePhase::Idle)
+        {
+            if let Some((_, id)) = request.filter(|(g, _)| *g == self.ui_generation) {
+                self.emit(json!({"op":"error", "request_id":id,"source_op":command.op(), "error":"Update check superseded by local data reset"}));
+            }
+            Some(worker)
+        } else {
+            None
+        }
+    }
+
+    fn check_update_reset(&self) -> Result<(), String> {
+        if matches!(
+            self.updates.phase,
+            UpdatePhase::Running {
+                command: UpdateCommand::Install { .. },
+                ..
+            } | UpdatePhase::Staged(..)
+        ) {
+            Err("Update in progress; wait before deleting local data".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn confirm_staged_restart(
+        &mut self,
+        action: &Value,
+        generation: Option<u64>,
+    ) -> Result<Value, String> {
+        let accept = action["confirm"]
+            .as_bool()
+            .ok_or("INVALID_INPUT: confirm must be boolean")?;
+        let UpdatePhase::Staged(_, pending) = &mut self.updates.phase else {
+            return Err("No staged update".into());
+        };
+        if generation != Some(self.ui_generation)
+            || self
+                .ui
+                .as_ref()
+                .is_none_or(|ui| ui.closed.load(Ordering::SeqCst))
+            || !pending
+                .as_ref()
+                .is_some_and(|r| action["restart_request"] == r.id && Instant::now() < r.expires)
+        {
+            return Err("Stale restart confirmation".into());
+        }
+        let mut request = pending.take().unwrap();
+        if accept {
+            std::io::Write::write_all(&mut request.input, b"restart\n")
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(json!({"ok":true}))
+    }
+
+    fn request_update(&mut self, action: &Value) -> Result<Value, String> {
+        let command = if action["op"] == "check_for_updates" {
+            UpdateCommand::Check
+        } else {
+            UpdateCommand::Install {
+                version: action["version"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("INVALID_INPUT: version required")?
+                    .to_owned(),
+                verifying: Arc::default(),
+                confirm_major: action
+                    .get("confirm_major")
+                    .map(|v| {
+                        v.as_bool()
+                            .ok_or("INVALID_INPUT: confirm_major must be boolean")
+                    })
+                    .transpose()?
+                    .unwrap_or(false),
+            }
+        };
+        self.updates.start(
+            command,
+            Some((self.ui_generation, action["request_id"].clone())),
+            self.access.config.state_dir.clone(),
+        )?;
+        Ok(
+            json!({"accepted":true,"ok":true,"source_op":action["op"],"request_id":action["request_id"]}),
+        )
+    }
+
     pub fn poll(&mut self) -> Result<(), String> {
         if self.purging {
             return Ok(());
@@ -1845,6 +2231,7 @@ impl DaemonService {
             .map(|activity| activity.tick(&self.access.state, &live))
             .transpose()?
             .unwrap_or(false);
+        self.discovery_revision = self.discovery_revision.wrapping_add(u64::from(changed));
         self.auto_listen()?;
         if changed || inventory_finished || self.last_ui.elapsed() >= Duration::from_secs(1) {
             if self.should_poll_push_ui() {
@@ -2571,6 +2958,9 @@ impl DaemonService {
     }
 
     fn disconnect_ui(&mut self) {
+        if let UpdatePhase::Staged(_, pending) = &mut self.updates.phase {
+            pending.take();
+        }
         self.ui_generation += 1;
         if let Some(mailbox) = self.ui.take() {
             mailbox.close();
@@ -2621,7 +3011,9 @@ impl DaemonService {
             activity.refresh_discovery();
             loop {
                 let observed = activity.completion_revision();
-                activity.tick(&self.access.state, &live)?;
+                if activity.tick(&self.access.state, &live)? {
+                    self.discovery_revision = self.discovery_revision.wrapping_add(1);
+                }
                 if !activity.discovery_pending()
                     || Instant::now() >= deadline
                     || shutdown_requested()
@@ -2716,6 +3108,9 @@ impl DaemonService {
 
     fn shutdown(&mut self) {
         self.closing = true;
+        if matches!(self.updates.phase, UpdatePhase::Running { .. }) {
+            self.finish_update();
+        }
         self.cancel_logins();
         for entry in self.setup_inspections.values_mut() {
             if let Some((_, worker)) = entry.worker.take() {

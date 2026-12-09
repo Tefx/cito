@@ -56,7 +56,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var harnessMap: [String: HarnessMeta] { Dictionary(uniqueKeysWithValues: harnesses.map { ($0.id, $0) }) }
     var selectedTargetHub: String = "" { didSet { discardOutOfScopeBanners() } }
     var expandedSessionActions = Set<String>()
-    var renamingSessionKey: String?
+    var sessionRenameDraft: (key: String, initialTitle: String, text: String)?
+    var renamingSessionKey: String? { sessionRenameDraft?.key }
     weak var renameField: NSTextField?
     var availableCollapsed = true
     var collapsedGroups = Set<String>()
@@ -119,6 +120,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var activityFilteredItems: [ActivityItem] = []
     var directoryAllPeers: [RemotePeer] = []
     var directoryFilteredPeers: [RemotePeer] = []
+    var directoryRows: [DirectoryRow] = []
     let feedback = TransientFeedbackStore.shared
     var settingsDeferredTabs: Set<SettingsTab> = []
     var settingsRebuildDeferred: Bool { !settingsDeferredTabs.isEmpty }
@@ -127,7 +129,19 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var headlessMenuPanel: KeyWindow?
     #endif
     var directoryVisible = false
-    var directoryVisitGeneration: Int = 0
+    private(set) var localCandidates: [DirectoryCandidate] = []
+    private var listenAndComposeRequest: String?
+    var directoryVisitGeneration: Int = 0 { didSet { listenAndComposeRequest = nil; localCandidates.removeAll() } }
+
+    func listenToCandidate(_ candidate: DirectoryCandidate, compose: Bool = false) {
+        guard directoryVisible, directoryQuerySynchronized, localCandidates.contains(candidate), candidate.ready_to_listen else { return }
+        let request = UUID().uuidString
+        listenAndComposeRequest = compose ? request : nil
+        var action: [String: Any] = ["op":"listen_session", "request_id":request, "hub":candidate.hub,
+            "harness":candidate.harness, "session_id":candidate.session_id, "cwd":candidate.cwd]
+        if let pid = candidate.endpoint_pid { action["endpoint_pid"] = pid }
+        emit(action, from: .directory)
+    }
     var directoryQuery = "" { didSet { if oldValue != directoryQuery { resetDirectoryActionContext() } } }
     var directoryScopeFilter = "all" { didSet { if oldValue != directoryScopeFilter { resetDirectoryActionContext() } } }
     var directoryHarnessFilter: DirectoryHarnessSelection = .all { didSet { if oldValue != directoryHarnessFilter { resetDirectoryActionContext() } } }
@@ -236,11 +250,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var hostNameEditor = HostNameEditor()
     var hostNameSettings: HostNameSettings? { settings?.host_name }
     func editHostName(_ draft: String) {
+        guard !draftEditFenceActive else { return }
         hostNameEditor.draft = draft
         if case .pending = hostNameEditor.settlement {} else { hostNameEditor.settlement = .idle }
     }
     func saveHostName() {
-        guard let hostNameSettings, !hostNameSettings.env_override, let draft = hostNameEditor.draft else { return }
+        guard !draftEditFenceActive, let hostNameSettings, !hostNameSettings.env_override, let draft = hostNameEditor.draft else { return }
         if case .pending = hostNameEditor.settlement { return }
         let request = UUID().uuidString
         let owner = bannerOwner(surface: .settings, op: "set_host_name", requestID: request)
@@ -254,39 +269,159 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     private var globalHotKey: GlobalHotKey?
+    #if CITO_HEADLESS_ORACLE
+    var testUnavailableGlobalHotKey: GlobalHotKey.Binding?
+    #endif
     private let hotKeyDefaultsKey = "CitoDirectoryHotKey"
-    private(set) var globalHotKeyBinding: GlobalHotKey.Binding?
+    private var shortcutRegistration = ShortcutRegistration()
+    var globalHotKeyPreference: GlobalHotKey.Preference { shortcutRegistration.preference ?? .default }
+    var globalHotKeyBinding: GlobalHotKey.Binding? { globalHotKeyPreference.binding }
+    var activeGlobalHotKeyBinding: GlobalHotKey.Binding? { shortcutRegistration.activeBinding }
+    var globalHotKeyRegistrationConflict: String? { shortcutRegistration.conflict }
     var recordingGlobalHotKey = false
-    private(set) var globalHotKeyError: String?
+    private var recordingError: String?
+    var globalHotKeyError: String? { recordingError ?? globalHotKeyRegistrationConflict }
+    private var migrationRequest: String?
+    private(set) var updateState: UpdateState?
+    // Keep the decision's identity even after the daemon consumes restart_request.
+    private var approvedRestart: String? {
+        willSet {
+            if approvedRestart == nil, newValue != nil { syncLiveDraftEditors() }
+        }
+        didSet {
+            guard oldValue != approvedRestart else { return }
+            if draftEditFenceActive {
+                recordingGlobalHotKey = false
+                renameField?.window?.endEditing(for: nil)
+                if composerInputField?.currentEditor() != nil { directoryPanel?.endEditing(for: nil) }
+                if settingsFieldControls.values.contains(where: { $0.isEditable && $0.currentEditor() != nil }) {
+                    settingsPanel?.endEditing(for: nil)
+                }
+            }
+            composerInputField?.isEditable = !draftEditFenceActive
+            renameField?.isEditable = !draftEditFenceActive
+            layoutComposer()
+            rebuild(preservingEditor: !draftEditFenceActive)
+            rebuildSettingsPanel(preservingEditor: false, tabs: [.apps, .hubs, .channels])
+        }
+    }
+    var draftEditFenceActive: Bool { approvedRestart != nil }
+
+    func decideRestart(_ request: String, confirm: Bool) {
+        guard updateState?.progress == .staged, updateState?.restart_request == request else { return }
+        syncLiveDraftEditors()
+        draftRestartRequest = nil
+        if confirm { approvedRestart = request }
+        emit(["op":"confirm_staged_restart", "request_id":request, "restart_request":request, "confirm":confirm])
+        mountedUpdates?.refresh()
+    }
+
+    var draftRestartRequest: String?
+
+    // AppKit may not send textDidChange until composition commits. Only mounted
+    // draft controls participate; the directory search field is navigation.
+    private var liveSettingsDrafts: [(field: NSTextField, text: String)] {
+        settingsFieldControls.compactMap { id, field in
+            guard let editor = field.currentEditor() else { return nil }
+            let baseline: String
+            switch id {
+            case "host_name": baseline = hostNameEditor.draft ?? hostNameSettings?.configured ?? ""
+            case "host_hub_port": baseline = hostPort.draft ?? settings?.host_hub.port.description ?? "4291"
+            default:
+                if let key = HubFormState.fieldKeys[id], hubForm.isOpen { baseline = hubForm[keyPath: key] }
+                else if let view = field.delegate as? ChannelsSettingsView, let (channel, schema) = view.channelField(id) {
+                    baseline = view.fieldText(channel: channel, schema: schema, in: self)
+                } else { return nil }
+            }
+            let text = editor.string
+            guard (editor as? NSTextInputClient)?.hasMarkedText() == true || !text.utf8.elementsEqual(baseline.utf8) else { return nil }
+            return (field, text)
+        }
+    }
+
+    func syncLiveDraftEditors(only ending: NSTextField? = nil) {
+        guard !draftEditFenceActive else { return }
+        if ending == nil || ending === renameField, let text = renameField?.currentEditor()?.string { sessionRenameDraft?.text = text }
+        if let field = composerInputField, ending == nil || ending === field, let editor = field.currentEditor(),
+           (editor as? NSTextInputClient)?.hasMarkedText() == true || !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
+            field.stringValue = editor.string
+            composerDraftIdempotencyKey = UUID().uuidString
+        }
+        for (field, text) in liveSettingsDrafts where ending == nil || ending === field {
+            guard let id = field.identifier?.rawValue else { continue }
+            switch id {
+            case "host_name": editHostName(text); refreshMountedHostNameFeedback()
+            case "host_hub_port": editHostPort(text)
+            default:
+                if let key = HubFormState.fieldKeys[id] { editHubField(key, text) }
+                else if let view = field.delegate as? ChannelsSettingsView, let (channel, schema) = view.channelField(id) {
+                    view.updateDraft(text, channel: channel, schema: schema, in: self)
+                }
+            }
+        }
+    }
+
+    var hasUnsavedDrafts: Bool {
+        sessionRenameDraft.map { !(renameField?.currentEditor()?.string ?? $0.text).utf8.elementsEqual($0.initialTitle.utf8) } == true ||
+            (renameField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
+            !composerDraftText.isEmpty || pendingComposer != nil || (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
+            !liveSettingsDrafts.isEmpty || hubForm.hasUnsavedDraft ||
+            hostNameEditor.draft != nil || hostPort.draft.map { $0 != settings?.host_hub.port.description } == true ||
+            settingsChannels.editors.values.contains { !$0.drafts.isEmpty }
+    }
+
+    func checkForUpdates() { emit(["op":"check_for_updates"]) }
+    func installUpdate(version: String, confirmMajor: Bool) {
+        emit(["op":"install_update", "version":version, "confirm_major":confirmMajor])
+    }
 
     private func loadGlobalHotKey() {
         guard !headless else { return }
         globalHotKey = GlobalHotKey { [weak self] in self?.openQuickSelect() }
-        if let data = UserDefaults.standard.data(forKey: hotKeyDefaultsKey),
-           let binding = try? JSONDecoder().decode(GlobalHotKey.Binding.self, from: data) {
-            setGlobalHotKeyBinding(binding)
-        }
     }
 
-    func setGlobalHotKeyBinding(_ binding: GlobalHotKey.Binding?) {
-        let unchanged = binding == globalHotKeyBinding
-        guard headless || unchanged || globalHotKey?.bind(binding) == true else {
-            globalHotKeyError = "This shortcut is unavailable. Choose a different shortcut."
-            return
-        }
-        globalHotKeyBinding = binding
-        globalHotKeyError = nil
-        recordingGlobalHotKey = false
-        if !headless { UserDefaults.standard.set(binding.flatMap { try? JSONEncoder().encode($0) }, forKey: hotKeyDefaultsKey) }
+    private func bindShortcut(_ binding: GlobalHotKey.Binding?) -> Bool {
+        #if CITO_HEADLESS_ORACLE
+        if headless { return binding.map { $0 != testUnavailableGlobalHotKey } ?? true }
+        #else
+        if headless { return true }
+        #endif
+        return globalHotKey?.bind(binding) == true
     }
 
-    private func recordGlobalHotKey(_ event: NSEvent) {
-        if event.keyCode == 53 { recordingGlobalHotKey = false; globalHotKeyError = nil }
+    private func applyShortcut(_ preference: GlobalHotKey.Preference, explicit: Bool) {
+        let first = shortcutRegistration.preference == nil
+        let changed = shortcutRegistration.preference != preference || explicit
+        shortcutRegistration.apply(preference, force: explicit, bind: bindShortcut)
+        if changed { recordingError = nil; rebuildSettingsPanel(preservingEditor: true, tabs: [.apps]) }
+        guard first, preference == .default, let data = UserDefaults.standard.data(forKey: hotKeyDefaultsKey),
+              let legacy = try? JSONDecoder().decode(GlobalHotKey.Binding.self, from: data),
+              let binding = try? GlobalHotKey.Binding(keyCode: legacy.keyCode, modifiers: legacy.modifiers) else { return }
+        let request = UUID().uuidString
+        migrationRequest = request
+        emit(["op":"set_global_shortcut", "global_shortcut":GlobalHotKey.Preference.custom(binding).wireValue,
+              "if_default":true, "request_id":request], from: .settings)
+    }
+
+    private func setShortcut(_ preference: GlobalHotKey.Preference) {
+        recordingGlobalHotKey = false; recordingError = nil
+        emit(["op":"set_global_shortcut", "global_shortcut":preference.wireValue], from: .settings)
+    }
+    func setGlobalHotKeyDefault() { setShortcut(.default) }
+    func clearGlobalHotKey() { setShortcut(.disabled) }
+    func setGlobalHotKeyBinding(_ binding: GlobalHotKey.Binding?) { setShortcut(binding.map(GlobalHotKey.Preference.custom) ?? .disabled) }
+
+    func recordGlobalHotKey(_ event: NSEvent, in window: NSWindow?) -> Bool {
+        guard recordingGlobalHotKey, let window, window === settingsPanel, settingsActiveTab == "apps",
+              (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
+        if event.isARepeat { return true }
+        if event.keyCode == 53 { recordingGlobalHotKey = false; recordingError = nil }
         else {
             do { setGlobalHotKeyBinding(try GlobalHotKey.Binding(event: event)) }
-            catch { globalHotKeyError = error.rawValue }
+            catch { recordingError = error.rawValue }
         }
         rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
+        return true
     }
 
     func openQuickSelect() {
@@ -380,6 +515,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         var redirectPort = ""
         var oidcManualExpanded = false
 
+        static let fieldKeys: [String: WritableKeyPath<Self, String>] = [
+            "settings_hub_name": \.name, "settings_hub_url": \.url, "settings_hub_token": \.token,
+            "settings_hub_user": \.user, "settings_hub_issuer": \.issuer,
+            "settings_hub_client_id": \.clientId, "settings_hub_redirect_port": \.redirectPort,
+        ]
+
         var hasUnsavedDraft: Bool {
             switch mode {
             case .closed:
@@ -425,6 +566,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var hubForm = HubFormState()
 
     func openHubSettings(hub name: String, edit: Bool) {
+        guard !draftEditFenceActive || !edit else { return }
         if !settingsVisible || settingsActiveTab != SettingsTab.hubs.rawValue {
             openSettingsPanel(tab: SettingsTab.hubs.rawValue)
         } else if !headless, let window = settingsPanel, !window.isKeyWindow {
@@ -525,6 +667,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     private func invalidateHubAuthority(_ hub: String) {
         invalidateMenuAuthority(hub)
+        localCandidates.removeAll { $0.hub == hub }
         invalidateDirectoryAuthority(hub)
         fleet.removeAll { $0.hub == hub }
         for target in feedback.deadlines(for: .menuCopy).keys {
@@ -693,7 +836,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     static let channelControlOps = channelResetOps + channelSaveOps + ["channel_pair", "channel_test", "channel_toggle"]
     static let hubOrderOps = ["setup_reorder_hub", "setup_set_default_hub"]
     private static let hubSignInActions = ["login", "switch_account"]
-    private static let trackedOps = channelControlOps + hubOrderOps + ["set_host_hub", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_remove_hub", "set_scope", "set_auto_listen", "unlisten_session", "set_listen_mode", "rename_session", "hub_action", "setup_toggle_hub", "set_launch_at_login", "setup_disconnect_all", "listen_session", "setup_save_hub", "paste_hub_invite"]
+    static let updateOps = ["check_for_updates", "install_update"]
+    private static let trackedOps = channelControlOps + hubOrderOps + updateOps + ["set_host_hub", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_remove_hub", "set_scope", "set_auto_listen", "unlisten_session", "set_listen_mode", "rename_session", "hub_action", "setup_toggle_hub", "set_launch_at_login", "setup_disconnect_all", "listen_session", "setup_save_hub", "paste_hub_invite", "set_global_shortcut"]
+
+    private func clearUpdateFailure() {
+        if let op = menuBanner?.owner?.op, Self.updateOps.contains(op) { menuBanner = nil }
+        if updateState?.progress == .failed { updateState?.progress = .idle }
+        updateState?.error = nil
+    }
     private lazy var receiptTimeout: TimeInterval = {
         if headless, let raw = ProcessInfo.processInfo.environment["CITO_UI_RECEIPT_TIMEOUT"],
            let seconds = TimeInterval(raw), seconds.isFinite, seconds > 0 { return seconds }
@@ -755,6 +905,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
         let op: String, hub: String, target: String
         let appCheck: Bool
+        var purgesData = false
         let bannerOwner: DiagnosticOwner
         let channelEditor: String?
         // A superseded save still owns its control receipt, but cannot reconcile drafts.
@@ -908,6 +1059,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         guard headless || (menuOpen && field != nil && field === renameField && field?.enclosingMenuItem?.menu === cardMenu) else { return false }
         let key = key.lowercased()
         guard !editor.hasMarkedText(), editor.isEditable || (editor.isSelectable && ["command-a", "command-c"].contains(key)) else { return false }
+        if draftEditFenceActive && ["command-v", "command-x", "command-z", "shift-command-z"].contains(key) { return true }
         func changeText(_ change: () -> Void) {
             editor.allowsUndo = true
             editor.breakUndoCoalescing()
@@ -973,8 +1125,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let window = event.window ?? NSApp.keyWindow
             if window?.sheetParent === self.settingsPanel && window?.sheetParent != nil { return event }
             if self.recordingGlobalHotKey, window === self.settingsPanel, self.settingsActiveTab == "apps" {
-                if !event.isARepeat { self.recordGlobalHotKey(event) }
-                return nil
+                return self.recordGlobalHotKey(event, in: window) ? nil : event
             }
             let onPanelKey: ((String) -> Void)?
             if self.directoryVisible && window === self.directoryPanel { onPanelKey = self.handleDirectoryKey }
@@ -991,12 +1142,27 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             // Do not let a rejected window shortcut fall through to the application menu.
             if event.modifierFlags.contains(.command), let character = panelShortcutCharacter(event),
                [",", "k"].contains(character) || (self.headless && character == "w") { return nil }
-            if window === self.directoryPanel, self.directoryVisible, [36, 76].contains(event.keyCode),
-               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-               let editor = self.directorySearchField?.currentEditor() as? NSTextView, window?.firstResponder === editor {
-                if editor.hasMarkedText() { return event }
-                if !event.isARepeat { self.handleDirectorySearchReturn(shift: event.modifierFlags.contains(.shift)) }
-                return nil
+            if window === self.directoryPanel, self.directoryVisible, [36, 76].contains(event.keyCode) {
+                let responder = window?.firstResponder
+                if let field = self.directorySearchField,
+                   responder === field || (field.currentEditor() != nil && responder === field.currentEditor()) {
+                    if (responder as? NSTextInputClient)?.hasMarkedText() == true { return event }
+                    if let key = Self.directoryReturnKey(event) { self.handleDirectoryKey(key) }
+                    return nil
+                }
+                if let table = self.directoryTableView, responder === table {
+                    if let key = Self.directoryReturnKey(event) { self.handleDirectoryKey(key) }
+                    return nil
+                }
+                // Preserve ordinary Return activation without routing other
+                // controls' modified or repeated events to the selected row.
+                if let button = responder as? NSControl, button is MenuControl || button is NSButton,
+                   !button.isHiddenOrHasHiddenAncestor, !button.visibleRect.isEmpty,
+                   Self.directoryReturnKey(event) == "return" {
+                    self.handleDirectoryKey("return")
+                    return nil
+                }
+                return event
             }
             // Text Services owns navigation and commit keys while the field editor is active.
             guard let onPanelKey, !(window?.firstResponder is NSTextView),
@@ -1368,6 +1534,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     private func receive(_ envelope: ReceiptEnvelope, decodeProjection: () -> Frame?) {
         let previousSettings = settingsPanel == nil ? nil : settingsPresentation()
+        let previousMenuBanner = visibleMenuBanner
+        let previousSettingsBanner = visibleSettingsBanner
         let pendingReceipt = envelope.request_id.flatMap { pendingControls[$0] }
         var matched = takeControlReceipt(envelope)
         let projection = decodeProjection()
@@ -1384,11 +1552,56 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let projectedSave = matched.flatMap { pending in
             projection.flatMap { pending.channelSave == nil ? nil : channelSaveProjection($0, for: pending) }
         }
-        if let matched { applyControlReceipt(envelope, pending: matched, hasSaveProjection: projectedSave != nil) }
+        let committed = envelope.committed == true && envelope.authority_changed != true
+        let purged = matched?.purgesData == true && committed
+        if let matched {
+            applyControlReceipt(envelope, pending: matched, hasSaveProjection: projectedSave != nil)
+            if purged {
+                migrationRequest = nil
+                UserDefaults.standard.removeObject(forKey: hotKeyDefaultsKey)
+                shortcutRegistration.purge(bind: bindShortcut)
+                recordingError = nil; recordingGlobalHotKey = false
+            }
+            if matched.op == "set_global_shortcut", let request = envelope.request_id, request == migrationRequest {
+                if committed { UserDefaults.standard.removeObject(forKey: hotKeyDefaultsKey) }
+                migrationRequest = nil
+            }
+            if matched.op == "listen_session", let request = envelope.request_id, request == listenAndComposeRequest {
+                listenAndComposeRequest = nil
+                if committed, !envelope.failed, matched.bannerOwner.scope == bannerScope(.directory), directoryVisible,
+                   envelope.hub == matched.hub, !hasUnsavedDrafts, let target = envelope.scoped_id, !target.isEmpty,
+                   let address = envelope.display_address, !address.isEmpty {
+                    openComposer(target: target, hub: matched.hub, displayTarget: address)
+                }
+            }
+        }
+        let updateReceipt = matched.map { Self.updateOps.contains($0.op) } ?? false
+        let nextUpdate = projection?.update ?? projection?.settings?.update
+        let previousUpdate = updateState
+        if updateReceipt || (nextUpdate != previousUpdate && nextUpdate?.error == nil && nextUpdate?.progress == .idle) {
+            clearUpdateFailure()
+        }
+        if let nextUpdate { updateState = nextUpdate }
+        else if updateReceipt, [.checking, .installing, .verifying].contains(updateState?.progress) { updateState?.progress = .idle }
+        if purged || nextUpdate?.progress == .failed || nextUpdate?.progress == .idle ||
+            (approvedRestart != nil && (matched?.op == "confirm_staged_restart" || envelope.operation == "confirm_staged_restart") &&
+             envelope.request_id == approvedRestart && envelope.failed) {
+            approvedRestart = nil
+            draftRestartRequest = nil
+        } else if let nextUpdate, nextUpdate.restart_request != previousUpdate?.restart_request {
+            if let request = nextUpdate.restart_request, request != approvedRestart { approvedRestart = nil }
+            draftRestartRequest = nil
+            if let request = nextUpdate.restart_request {
+                if hasUnsavedDrafts { draftRestartRequest = request; showUpdates(openSettings: true) }
+                else { decideRestart(request, confirm: true) }
+            }
+        }
+        let updateChanged = updateState != previousUpdate
+        if !purged, let preference = projection?.global_shortcut ?? projection?.settings?.global_shortcut, envelope.authority_changed != true {
+            applyShortcut(preference, explicit: matched?.op == "set_global_shortcut" && committed)
+        }
         var revealHubError = false
         var revealPairingChannel: String?
-        let previousMenuBanner = visibleMenuBanner
-        let previousSettingsBanner = visibleSettingsBanner
         let portAdvisory = matched.flatMap { pending -> Diagnostic? in
             guard pending.bannerOwner.inlineTarget == .hostPort,
                   !envelope.failed, envelope.committed == true || envelope.ok == true,
@@ -1427,7 +1640,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 let current = settingsPresentation()
                 var tabs = current.changedTabs(from: previousSettings)
                 if invalidatedChannels { tabs.insert(.channels) }
-                if !tabs.isEmpty || current.banner != previousSettings.banner || current.launchAtLogin != previousSettings.launchAtLogin {
+                if !tabs.isEmpty || current.banner != previousSettings.banner || current.launchAtLogin != previousSettings.launchAtLogin ||
+                    updateChanged || updateReceipt {
                     let closedForm = previousSettings.hubForm.isOpen && !current.hubForm.isOpen && settingsActiveTab == "hubs"
                     // Legacy form errors without a submission still reveal the full layout.
                     let editor = settingsPanel?.firstResponder as? NSTextView
@@ -1690,7 +1904,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                frame.request_id == nil || !Self.trackedOps.contains(frame.source_op ?? "") {
                 showStandaloneBanner(warning, surface: .settings, op: frame.source_op ?? "settings", hub: frame.hub, advisory: true)
             }
-            if !settingsChanges.isEmpty || matched?.op == "hub_action" || visibleMenuBanner != previousMenuBanner { rebuild(preservingEditor: true) }
+            if !settingsChanges.isEmpty || matched?.op == "hub_action" || updateChanged || updateReceipt || visibleMenuBanner != previousMenuBanner {
+                rebuild(preservingEditor: true)
+            }
             return
         }
         if frame.op == "pair_code", frame.authority_changed != true, let id = frame.channel_id {
@@ -1764,7 +1980,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 // menuWillOpen freezes rank, but all other Fleet changes remain live.
                 return !entries.elementsEqual(fleet) { $0.withoutRecency == $1.withoutRecency }
             } ?? false
-            let surfaceChanged = !hasRenderedState || settledControl || discoveryChanged || harnessesChanged || settingsChanged ||
+            let surfaceChanged = !hasRenderedState || updateChanged || settledControl || discoveryChanged || harnessesChanged || settingsChanged ||
                 settingsReceipt || visibleMenuBanner != previousMenuBanner || visibleSettingsBanner != previousSettingsBanner || activityChanged || directoryMembershipChanged ||
                 a != available || networkCountChanged || fleetChanged
             if surfaceChanged {
@@ -1803,7 +2019,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let activityProjectionChanged = updateActivity(frame)
             let selectorChanged = directoryMode == "directory" && !matchesDirectoryProjection
             let rowsChanged = menuChanged || activityProjectionChanged || (directoryMode == "directory" && (
-                selectorChanged || directoryAllPeers != peers || directoryMatchedCount != (frame.matched_count ?? peers.count) ||
+                selectorChanged || localCandidates != (frame.local_candidates ?? []) || directoryAllPeers != peers || directoryMatchedCount != (frame.matched_count ?? peers.count) ||
                 scopedDirectoryOnlineCount != online))
             if directoryMode == "directory" {
                 let warnings = frame.warnings ?? []
@@ -1811,6 +2027,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 let warningsChanged = warnings != directoryWarnings || kinds != directoryWarningKinds
                 directoryWarnings = warnings
                 directoryWarningKinds = kinds
+                localCandidates = frame.local_candidates ?? []
                 directoryAllPeers = peers
                 serverDirectoryQuery = directoryQuery
                 serverDirectoryScope = directoryScopeFilter
@@ -1827,7 +2044,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if headless { diagnostic("directory peers=\(peers.count) matched=\(directoryMatchedCount) online=\(scopedDirectoryOnlineCount)") }
         } else if frame.op == "state" {
             showStateBanner()
-            if visibleMenuBanner != previousMenuBanner { rebuild(preservingEditor: true) }
+            if updateChanged || updateReceipt || visibleMenuBanner != previousMenuBanner { rebuild(preservingEditor: true) }
         }
     }
 
@@ -1843,6 +2060,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             menuBannerError = nil; rebuild(preservingEditor: true)
         }
         var outgoing = action
+        // Titles are display projections. Only rename_session authors a title.
+        if operation == "listen_session" { outgoing.removeValue(forKey: "title") }
         let isParsePreview = operation == "paste_hub_invite" && (action["parse_only"] as? Bool == true)
         let tracked = Self.trackedOps
         if tracked.contains(operation) || directoryActionOps.contains(operation) {
@@ -1888,9 +2107,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 : operation == "setup_save_hub" ? .hubForm : .banner
             let owner = bannerOwner(surface: surface, op: operation, hub: hub, target: bannerTarget,
                                     requestID: request, inlineTarget: inlineTarget)
-            clearBannerForRetry(owner)
+            if Self.updateOps.contains(operation) { clearUpdateFailure() }
+            else { clearBannerForRetry(owner) }
             let editor = channel.map { channelEditorKey(hub: hub, channel: $0) }
             var pending = PendingControl(op: operation, hub: hub, target: target, appCheck: appCheck, bannerOwner: owner, channelEditor: editor)
+            pending.purgesData = operation == "setup_disconnect_all" && action["purge_data"] as? Bool == true
             if let key = editor {
                 if operation == "channel_pair" {
                     var pairing = settingsChannels.editors[key]?.pairing ?? .init(origin: .requested(request))
@@ -1955,6 +2176,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 rebuildSettingsPanel(preservingEditor: true, tabs: [tab])
             }
         }
+        if Self.updateOps.contains(operation) {
+            rebuild(preservingEditor: true)
+            mountedUpdates?.refresh()
+        }
         if operation == "open_settings", let hub = outgoing["hub"] as? String {
             settingsChannels.subscribedHub = hub
         }
@@ -1965,6 +2190,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         writeFrame(data + Data([10]))
     }
     func controlTextDidEndEditing(_ obj: Notification) {
+        if let field = obj.object as? NSTextField { syncLiveDraftEditors(only: field) }
         if let field = obj.object as? NSTextField, field === settingsFieldControls["settings_hub_url"] {
             let endpoint = hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs)
             hubForm.resolveTrust(endpoint: endpoint, commit: true)
@@ -1978,45 +2204,68 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
     }
 
+    func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
+        !draftEditFenceActive || control === directorySearchField
+    }
+
     func controlTextDidChange(_ obj: Notification) {
         if let field = obj.object as? NSSearchField, field === directorySearchField {
             updateDirectoryQuery(field.stringValue)
             return
         }
+        guard !draftEditFenceActive else { return }
+        if let field = obj.object as? NSTextField, field === renameField {
+            sessionRenameDraft?.text = field.stringValue
+            return
+        }
         if let field = obj.object as? NSTextField, field === composerInputField { composerDraftIdempotencyKey = UUID().uuidString }
         if let field = obj.object as? NSTextField, field.identifier?.rawValue == "host_hub_port" {
-            hostPort.draft = field.stringValue
-            feedback.expire(.init(.hostPort))
-            hostPort.error = nil
-            refreshMountedHostPortFeedback()
+            editHostPort(field.stringValue)
         }
-        if let field = obj.object as? NSTextField, let id = field.identifier?.rawValue, id.hasPrefix("settings_hub_") {
-            hubForm.generation += 1
-            let editingURL = id == "settings_hub_url"
-            if editingURL { hubForm.urlEdited = true }
-            syncAddHubFieldsFromControls()
-            if editingURL || hubForm.isInviteDraft { hubForm.parseRequest = "" }
-            if editingURL { hubForm.proposedName = nil }
-            let needsName = id == "settings_hub_name" && hubForm.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hubForm.proposedName == nil
-            let url = hubForm.effectiveURL
-            let urlChanged = hubForm.urlChanged
-            let scheme = url.lowercased()
-            if (editingURL || (needsName && urlChanged)) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
-                ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {
-                hubForm.parseRequest = UUID().uuidString
-                var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
-                if hubForm.isEditing { action["original_name"] = hubForm.originalName }
-                emit(action)
-            }
-            settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
+        if let field = obj.object as? NSTextField, let id = field.identifier?.rawValue, let key = HubFormState.fieldKeys[id] {
+            editHubField(key, field.stringValue)
         }
+    }
+
+    private func editHostPort(_ text: String) {
+        hostPort.draft = text
+        feedback.expire(.init(.hostPort))
+        hostPort.error = nil
+        refreshMountedHostPortFeedback()
+    }
+
+    private func editHubField(_ key: WritableKeyPath<HubFormState, String>, _ text: String) {
+        hubForm.generation += 1
+        let editingURL = key == \.url
+        if editingURL { hubForm.urlEdited = true }
+        hubForm[keyPath: key] = text
+        refreshMountedOIDCDisclosure()
+        if editingURL || hubForm.isInviteDraft { hubForm.parseRequest = "" }
+        if editingURL { hubForm.proposedName = nil }
+        let needsName = key == \.name && hubForm.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hubForm.proposedName == nil
+        let url = hubForm.effectiveURL
+        let scheme = url.lowercased()
+        if (editingURL || (needsName && hubForm.urlChanged)) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
+            ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {
+            hubForm.parseRequest = UUID().uuidString
+            var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
+            if hubForm.isEditing { action["original_name"] = hubForm.originalName }
+            emit(action)
+        }
+        settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
+    }
+
+    private static func directoryReturnKey(_ event: NSEvent) -> String? {
+        guard !event.isARepeat, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return nil }
+        return event.modifierFlags.contains(.shift) ? "shift-return" : "return"
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if textView.hasMarkedText() { return false }
         if control.identifier?.rawValue.hasPrefix("rename_field:") == true {
+            guard !draftEditFenceActive else { return true }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                renamingSessionKey = nil; rebuild(); return true
+                cancelSessionRename(); rebuild(); return true
             }
             if commandSelector == #selector(NSResponder.insertNewline(_:)), let key = renamingSessionKey,
                let listener = listeners.first(where: { $0.scoped_id == key && $0.hub == effectiveTargetHub && $0.can_rename == true }) {
@@ -2029,7 +2278,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     rebuild(preservingEditor: true); return true
                 }
                 emit(["op":"rename_session", "harness":listener.harness, "session_id":listener.session_id, "title":newTitle])
-                renamingSessionKey = nil; rebuild(); return true
+                cancelSessionRename(); rebuild(); return true
             }
             return false
         }
@@ -2048,9 +2297,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             if control === directorySearchField {
-                handleDirectorySearchReturn(shift: NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
+                let event = NSApp.currentEvent.flatMap { $0.type == .keyDown ? $0 : nil }
+                if let event {
+                    if let key = Self.directoryReturnKey(event) { handleDirectoryKey(key) }
+                } else { handleDirectoryKey("return") }
                 return true
             }
+            guard control === composerInputField else { return false }
             handleDirectoryKey(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? "shift-return" : "return")
             return true
         }

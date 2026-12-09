@@ -83,7 +83,7 @@ pub(super) fn is_plugin_dir_intact(
             && source.is_some_and(|p| contains_plugin_files(&p.plugin_dir, dir, compare_contents)))
 }
 
-fn contains_plugin_files(source: &Path, target: &Path, compare_contents: bool) -> bool {
+pub(super) fn contains_plugin_files(source: &Path, target: &Path, compare_contents: bool) -> bool {
     fn equal_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
         use std::io::Read;
         let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
@@ -161,7 +161,14 @@ pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), S
             .iter()
             .any(|p| p.starts_with(lock) || lock.starts_with(p))
     };
-    for name in ["daemon.lock", "runtime/staging.lock", RELOCATION_LOCK] {
+    for name in [
+        "daemon.lock",
+        "runtime/staging.lock",
+        RELOCATION_LOCK,
+        super::updater::LOCK,
+        super::updater::CACHE,
+        super::updater::WORK,
+    ] {
         let lock = state.join(name);
         if overlaps(&lock) || resolve(&lock).is_ok_and(|p| overlaps(&p)) {
             return Err("Config path conflicts with an ownership lock".into());
@@ -284,7 +291,8 @@ fn ensure_plugins_staged<'a>(
     Ok(written)
 }
 
-struct Candidate(PathBuf);
+#[derive(Debug)]
+pub(crate) struct Candidate(PathBuf);
 impl Drop for Candidate {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -787,6 +795,8 @@ use crate::plugins::try_normalize_existing_config;
 
 mod app_bundle;
 #[cfg(target_os = "macos")]
+pub(crate) mod bundle_install;
+#[cfg(target_os = "macos")]
 mod relocation;
 #[cfg(target_os = "macos")]
 pub use relocation::handle_bundle_launch;
@@ -878,14 +888,29 @@ pub(super) fn purge_database_files(dir: &Path) -> Result<(), String> {
     remove_matching_files(dir, is_sqlite_data)
 }
 
-pub(super) fn purge_disconnected_metadata(dir: &Path) -> Result<(), String> {
-    remove_matching_files(dir, |name| name.starts_with(b"oidc-token-"))?;
-    match fs::remove_dir_all(dir.join("activity")) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("STATE_ERROR: Cannot remove session activity metadata".into()),
+pub(super) fn finish_data_purge(dir: &Path, database: Result<(), String>) -> Result<(), String> {
+    let tokens = remove_matching_files(dir, |name| name.starts_with(b"oidc-token-"));
+    let activity = match fs::remove_dir_all(dir.join("activity")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "STATE_ERROR: Cannot remove session activity metadata: {error}"
+        )),
+    };
+    let errors: Vec<_> = [
+        database,
+        tokens,
+        activity,
+        super::updater::purge_locked(dir),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
-    Ok(())
 }
 
 fn is_sqlite_data(name: &[u8]) -> bool {
@@ -951,10 +976,15 @@ pub(super) fn validate_purge_target(
     let state = fs::canonicalize(&config.state_dir).map_err(|e| e.to_string())?;
     let deletes_config = |path: &Path| {
         path.starts_with(state.join("activity"))
+            || path.starts_with(state.join(super::updater::WORK))
+            || path == state.join(super::updater::CACHE)
+            || path == state.join(super::updater::LOCK)
             || (path.parent() == Some(&state)
                 && path.file_name().is_some_and(|name| {
                     let name = name.as_encoded_bytes();
-                    is_sqlite_data(name) || name.starts_with(b"oidc-token-")
+                    is_sqlite_data(name)
+                        || name.starts_with(b"oidc-token-")
+                        || name.starts_with(b"update-check.json.tmp-")
                 }))
     };
     let mut deletes_alias = false;
@@ -972,6 +1002,7 @@ fn disconnect_offline(
     purge: bool,
 ) -> Result<Value, String> {
     let dir = &config.state_dir;
+    let _update = purge.then(|| super::updater::try_lock(dir)).transpose()?;
     let _owner = acquire_daemon_owner(dir)?;
     // An absent matching health response can also mean a foreign or unhealthy listener.
     let _endpoint = std::net::TcpListener::bind(("127.0.0.1", config.daemon_port))
@@ -994,13 +1025,11 @@ fn disconnect_offline(
         if purge {
             set_launch_at_login(false, dir, &config.home_dir, &plugins)?;
             before.reset_hubs_locked(&config.config_path, target)?;
-            purge_database_files(dir)
-                .and_then(|()| purge_disconnected_metadata(dir))
-                .map_err(|e| {
-                    format!(
+            finish_data_purge(dir, purge_database_files(dir)).map_err(|e| {
+                format!(
                     "RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {e}"
                 )
-                })?;
+            })?;
         }
         let warnings: Vec<_> = actions
             .iter()
@@ -1027,6 +1056,7 @@ pub fn uninstall_setup_native(
     let _relocating =
         crate::support::FileLock::try_acquire_exclusive(&state_dir.join(RELOCATION_LOCK))?
             .ok_or("Application relocation in progress; try uninstall again after it finishes")?;
+    let _updating = super::updater::try_lock(state_dir)?;
     let mut before = ConfigSnapshot::read(config_path)?;
     let config = daemon_control_config(state_dir, config_path, home_dir, Some(&before))?;
     let default_hub = config.default_hub.clone();
@@ -1081,6 +1111,9 @@ pub fn uninstall_setup_native(
         state.join("daemon.lock"),
         staging.clone(),
         state.join(RELOCATION_LOCK),
+        state.join(super::updater::LOCK),
+        // Only clear_work may remove this tree, even if a plugin has the same ID.
+        state.join(super::updater::WORK),
     ];
     for target in &config_targets {
         let mut name = target.as_os_str().to_owned();
@@ -1221,7 +1254,11 @@ pub fn uninstall_setup_native(
                 fs::remove_file(config_path).map_err(|e| e.to_string())?;
             }
             if state_dir.exists() {
-                remove_except(&state, &keep).map_err(|e| e.to_string())?;
+                // Do not recurse into a failed updater mount or unlink its active lock early.
+                let work = super::updater::clear_work(&state);
+                let cleanup = remove_except(&state, &keep).map_err(|e| e.to_string());
+                work.and(cleanup)?;
+                fs::remove_file(state.join(super::updater::LOCK)).map_err(|e| e.to_string())?;
                 actions.push(SetupAction {
                     target: "cito".to_string(),
                     path: state_dir.to_string_lossy().to_string(),
@@ -1333,7 +1370,18 @@ pub fn run_setup_cli(args: &[String]) {
             if relocation::intercept()? {
                 return Ok(false);
             }
-            let (config, _) = crate::plugins::load_native_config()?;
+            let (config, plugins) = crate::plugins::load_native_config()?;
+            crate::plugins::with_config_lock(&config.config_path, || {
+                let (_, _, rest) = read_normalized_config(&config.config_path)?;
+                if super::config::read_launch_at_login(rest.get("launch_at_login"))? == Some(true)
+                    && !launch_agent_plist_path(&config.home_dir)
+                        .try_exists()
+                        .map_err(|e| e.to_string())?
+                {
+                    set_launch_at_login(true, &config.state_dir, &config.home_dir, &plugins)?;
+                }
+                Ok(())
+            })?;
             crate::plugins::ensure_daemon(&config)?;
             if env::var("CITO_DISABLE_UI").as_deref() != Ok("1") {
                 super::cli::control_request(&config, &json!({"op":"reopen_ui"}))?;
@@ -2175,6 +2223,9 @@ pub fn run_setup_cli(args: &[String]) {
                 rest.insert("host_hub".into(), host);
             }
 
+            if launch_at_login.is_some() {
+                super::config::write_launch_at_login(&mut rest, launch_at_login);
+            }
             match &host_name {
                 Some(Some(name)) => {
                     rest.insert("host_name".into(), json!(name));
@@ -2206,6 +2257,10 @@ pub fn run_setup_cli(args: &[String]) {
             }
             super::config::repair_default_hub(&mut next);
             resolved_default_hub = next["default_hub"].as_str().unwrap_or("local").to_owned();
+            // Publish the preference only after the validated plist operation succeeds.
+            if let Some(enabled) = launch_at_login.filter(|_| !dry_run) {
+                set_launch_at_login(enabled, &state_dir, &home_dir, &plugins)?;
+            }
             let next_content = format!("{}\n", serde_json::to_string_pretty(&next).unwrap());
             match existing {
                 None => Ok((
@@ -2326,9 +2381,6 @@ pub fn run_setup_cli(args: &[String]) {
         }
 
         if !dry_run {
-            if let Some(en) = launch_at_login {
-                set_launch_at_login(en, &state_dir, &home_dir, &plugins).map_err(setup_error)?;
-            }
             reconcile(None).map_err(setup_error)?;
         }
 

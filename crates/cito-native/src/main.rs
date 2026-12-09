@@ -198,6 +198,12 @@ fn run_mcp_stdio() -> Result<(), String> {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
+    use std::os::unix::fs::MetadataExt;
+    // Once displaced, this transport may forward to the new daemon, but must
+    // never use its old version policy to signal or spawn a daemon again.
+    let executable = env::current_exe().map_err(|e| e.to_string())?;
+    let generation = || std::fs::metadata(&executable).map(|m| (m.dev(), m.ino()));
+    let original = generation().map_err(|e| e.to_string())?;
     let (config, plugins) = load_native_config()?;
     ensure_daemon(&config)?;
     let endpoint = cito_native::support::enclosing_endpoint_pid_for(
@@ -412,7 +418,11 @@ fn run_mcp_stdio() -> Result<(), String> {
             if current.state_dir != config.state_dir {
                 return Err("MCP state directory changed; restart the client".into());
             }
-            ensure_daemon(&current)?;
+            if generation().ok() == Some(original) {
+                ensure_daemon(&current)?;
+            } else if plugins::probe_daemon_health(&current).is_none() {
+                return Err("Updated daemon is not available; retry after restart".into());
+            }
             if STDIO_STOP.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("MCP transport stopped".into());
             }
@@ -486,6 +496,13 @@ fn main() {
     }
     match args.get(1).map(String::as_str) {
         Some("--version" | "-v") => println!("cito v{CITO_VERSION}"),
+        #[cfg(target_os = "macos")]
+        Some("--apply-staged-update") => {
+            if let Err(error) = cito_native::core::updater::apply_staged_update(&args[2..]) {
+                let _ = writeln!(std::io::stdout().lock(), "{error}");
+                plugins::exit_cli_error("cito update", &error);
+            }
+        }
         Some("setup") => setup::run_setup_cli(&args[2..]),
         Some("hub") => hub::run_hub_cli(&args[2..]),
         Some("daemon") => {

@@ -17,10 +17,16 @@ For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating 
 <a name="60-second-walkthrough"></a>
 
 1. **Connect.** Open **Settings → Agent Apps**, choose **Set Up**, then **+ Listen** beside an open session in the menu bar. Run `/reload` in an open Pi session or restart an open Claude Code session after setup.
-2. **Send.** Ask the agent to send a signal to `@self` with `cito_send`. To start a new message yourself, use **⌘K** inside Cito to open or search **Directory**, then choose **Message** on a peer row.
+2. **Send.** Ask the agent to send a signal to `@self` with `cito_send`. To start a new message yourself, press **⌃⌥K** from any app to open **Directory**, then choose **Message** on an **In Network** peer row. **⌘K** is reserved for Directory inside Cito and focuses search when the window is open.
 3. **Reply.** Open **Activity…** from the menu bar and choose **Reply** on the incoming signal. The reply wakes the sending session if its return route is still active and authorized. [Telegram](https://tefx.github.io/cito/docs/guide.html#telegram-pairing) can notify you and, in Primary mode, route direct replies.
 
 <img src="site/assets/screenshots/directory-dark.png" width="560" alt="Cito Directory with app filters, copyable addresses, and Message buttons on peer rows" />
+
+In Directory, use **+ Listen** under **Available on This Mac** (or **Available on This Mac · <hub>** when viewing multiple Hubs) to join a local session to the target Hub. **⇧Return** on a ready candidate (**Listen & Message**) joins it and opens a composer without sending. If the session needs a reload, copy the command from its pill and run it in the agent app. MCP `cito_find` and CLI `cito find` search Hub registrations only, not local candidates.
+
+**Settings → Agent Apps → Global Shortcut** shows the **Default** binding (**⌃⌥K**). Use **Record…** or **Change…** to set your own, **Clear** to turn it **Off**, or **Reset** when shown to restore the default.
+
+**Updates:** Cito checks automatically every 24 hours while running. Use **Settings → Updates…** to review and install a standalone update; Cito checks the download checksum, signatures, and Gatekeeper approval with stock macOS tools. For Homebrew, use `brew upgrade --cask tefx/tap/cito` instead. After an upgrade, open Cito normally from Applications, Spotlight, or the Dock; the saved **Start Cito at Login** preference carries forward. See [Updates in the User Guide](https://tefx.github.io/cito/docs/guide.html#updates).
 
 Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Disconnect Agent Apps…**. See [uninstall and data reset](https://tefx.github.io/cito/docs/guide.html#uninstall) for the cleanup options.
 

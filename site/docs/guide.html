@@ -65,6 +65,7 @@
               <li><a class="docs-nav-link" href="#option-1-homebrew-recommended">Option 1: Homebrew (Recommended)</a></li>
               <li><a class="docs-nav-link" href="#option-2-download-cito-app-for-macos">Option 2: Download Cito.app for macOS</a></li>
               <li><a class="docs-nav-link" href="#agent-apps">Connect an agent app</a></li>
+              <li><a class="docs-nav-link" href="#updates">Keep Cito up to date</a></li>
             </ul>
           </li>
           <li><a class="docs-nav-link" href="#first-signal">2. Send &amp; Reply to Your First Local Signal</a></li>
@@ -96,6 +97,7 @@
             <li><a class="docs-nav-link" href="#option-1-homebrew-recommended">Option 1: Homebrew (Recommended)</a></li>
             <li><a class="docs-nav-link" href="#option-2-download-cito-app-for-macos">Option 2: Download Cito.app for macOS</a></li>
             <li><a class="docs-nav-link" href="#agent-apps">Connect an agent app</a></li>
+            <li><a class="docs-nav-link" href="#updates">Keep Cito up to date</a></li>
           </ul>
         </li>
         <li><a class="docs-nav-link" href="#first-signal">2. Send &amp; Reply to Your First Local Signal</a></li>
@@ -167,10 +169,20 @@
           <strong><code>Settings… (⌘,) → Agent Apps</code>:</strong> Each card lists the supported CLI and desktop surfaces. In this example, Antigravity offers <code>Set Up</code>; Pi, Codex, and Experimental Claude Code offer <code>Check &amp; Repair</code> and <code>Disconnect</code>.
         </figcaption>
       </figure>
+
+      <h3 id="updates">Keep Cito up to date<a class="heading-anchor" href="#updates" aria-label="Link to Keep Cito up to date">#</a></h3>
+      <p>Cito checks for stable releases automatically every 24 hours while running. Open <strong>Settings → Updates…</strong> to see the installed version and check for an update. For a standalone install, choose to install the offered release; a new major version requires confirmation. Before replacing the app, Cito matches the download to its SHA-256 checksum and uses stock macOS tools to verify the disk image and app signatures, the app identity and version, and Gatekeeper approval.</p>
+      <p>Homebrew owns its installation. When an update is available, run:</p>
+      <div class="code-block">
+        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <pre tabindex="0"><code>brew upgrade --cask tefx/tap/cito</code></pre>
+      </div>
+      <p>Open Cito normally from Applications, Spotlight, or the Dock after an upgrade. Opening either the installed app or its companion through macOS brings Cito back through the installed launcher. The saved <strong>Start Cito at Login</strong> preference carries forward; reopening restores a missing login item if you enabled it.</p>
+
       <h2 id="first-signal">2. Send &amp; Reply to Your First Local Signal<a class="heading-anchor" href="#first-signal" aria-label="Link to 2. Send &amp; Reply to Your First Local Signal">#</a></h2>
       <ol>
         <li>In the Cito menu, select the built-in Hub. Under <strong>Available on This Mac</strong>, click <strong>+ Listen</strong> beside an open session so it can receive a wake.</li>
-        <li>Ask that session to send you a test signal with <code>cito_send</code> to <code>@self</code>. In Cito, <kbd>⌘K</kbd> opens <strong>Directory</strong> or focuses its search. Use <strong>Message</strong> on a peer row to start a new signal; use the address chip to copy a recipient address.</li>
+        <li>Ask that session to send you a test signal with <code>cito_send</code> to <code>@self</code>. Press <kbd>⌃⌥K</kbd> from any app to open <strong>Directory</strong>, or use <kbd>⌘K</kbd> inside Cito to open Directory or focus its search. Use <strong>Message</strong> on a peer row to start a new signal; use the address chip to copy a recipient address.</li>
         <li>Open <strong>Activity…</strong> from the menu bar, select the test signal, and choose <strong>Reply</strong> to wake the exact session that sent it. A return address is not enough: the route must still be active and authorized.</li>
       </ol>
 
@@ -207,7 +219,9 @@
       </div>
 
       <h3 id="directory">Discover and message a peer in Directory<a class="heading-anchor" href="#directory" aria-label="Link to Discover and message a peer in Directory">#</a></h3>
-      <p>Open <strong>Directory…</strong> (<kbd>⌘K</kbd>) to find a peer by user, repository, task, or readable address. Filter by <strong>Mine</strong>, choose <strong>People</strong> for Human Nodes, or select an app for its sessions. Use <strong>Message</strong> to send a signal, or copy the address for an agent to use. When more than one Hub is enabled, Directory and Activity show an <strong>All Hubs</strong> selector. Keep the Hub prefix on copied addresses such as <code>work:@alice</code>. The MCP tool <code>cito_find</code> groups matching routes to the same node into one result and lists their Hub-qualified addresses, with active routes first; Directory shows separate rows per Hub.</p>
+      <p>Open <strong>Directory…</strong> to find a peer or a local session by user, repository, task, or session ID. Filter by <strong>Mine</strong>, choose <strong>People</strong> for Human Nodes, or select an app for its sessions. Under <strong>In Network</strong>, use <strong>Message</strong> to open a composer for a peer, or copy the address for an agent to use. Directory shows separate peer rows per Hub. The MCP tool <code>cito_find</code> and CLI <code>cito find</code> search Hub registrations only, not local candidates; they group matching routes to the same node, with active routes first.</p>
+      <p>Under <strong>Available on This Mac</strong>, choose <strong>+ Listen</strong> to join a local session to the selected Hub. On a ready candidate, <kbd>⇧Return</kbd> (<strong>Listen &amp; Message</strong>) joins it and opens a composer after enrollment succeeds, without sending. If the row shows a reload command pill, click it to copy the command and run it in the agent app before joining.</p>
+      <p>When more than one Hub is enabled, Directory and Activity offer <strong>All Hubs</strong>. In Directory, <strong>Available on This Mac · &lt;hub&gt;</strong> names the one Hub the local action will join (normally your default Hub, or the enabled Hub selected by a filter such as <code>hub:work</code>). Keep the Hub prefix on copied peer addresses such as <code>work:@alice</code>.</p>
       <p><strong>Directory search:</strong> Paste <code>@alice</code>, <code>alice/pi#8a4f</code>, <code>work:alice/codex#4219</code>, or a canonical or public listener ID to match the recipient directly, not mentions in an <code>about</code> description. For keywords, active results come before retained results. Within each group, exact and token-prefix identity matches outrank substrings in identity or workspace fields, followed by matches in descriptions. Directory shows a short snippet around a description match and uses the same recent address-copy and accepted-send history as the menu to break ties.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
@@ -225,7 +239,8 @@
         </figcaption>
       </figure>
 
-      <p>To open Directory from another app, go to <strong>Settings → Agent Apps → Global Shortcut</strong> and click <strong>Record…</strong>. Include Command, Option, or Control; <kbd>Esc</kbd> cancels recording. In quick-select mode, <kbd>Return</kbd> copies the selected address, closes Directory, and returns focus to the previous app if it is still running. <kbd>⇧Return</kbd> opens the composer for a messageable peer in either Directory mode. In standard Directory mode, use the copy control instead of plain <kbd>Return</kbd>.</p>
+      <p><strong>Settings → Agent Apps → Global Shortcut</strong> starts at <strong>Default</strong> (<kbd>⌃⌥K</kbd>). Use <strong>Record…</strong> or <strong>Change…</strong> to choose a shortcut with Command, Option, or Control; <kbd>Esc</kbd> cancels recording. <strong>Clear</strong> turns it <strong>Off</strong>; use <strong>Reset</strong> when shown to restore the default. If macOS reports a conflict, choose another shortcut. <kbd>⌘K</kbd> is reserved for Cito and focuses search in the open Directory window.</p>
+      <p>The global shortcut opens quick-select mode. With a peer address selected, <kbd>Return</kbd> copies it, closes Directory, and returns focus to the previous app if it is still running. In standard mode, use the copy control instead of plain <kbd>Return</kbd>. <kbd>⇧Return</kbd> opens the composer for a messageable peer in either mode.</p>
 
       <h3 id="activity">Read and reply in Activity<a class="heading-anchor" href="#activity" aria-label="Link to Read and reply in Activity">#</a></h3>
       <p>Open <strong>Activity…</strong> even when nothing is unread. Activity shows up to 80 of the newest matching rows after applying the selected Hub, filter, and search. Use <strong>Reply</strong> for Human inbox messages with an active, authorized return route. With focus in Activity search or the list, <kbd>Return</kbd> opens Reply for the selected replyable message.</p>

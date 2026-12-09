@@ -61,6 +61,10 @@ private final class SettingsHubsView: NSView, NSTextFieldDelegate {
     // Nil when the Hub form occupies the rows' space.
     var renderedRows: [Hub]?
 
+    func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
+        companion?.control(control, textShouldBeginEditing: fieldEditor) ?? false
+    }
+
     // The host name has its own draft, independent of the Hub form.
     func controlTextDidChange(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, let companion else { return }
@@ -239,10 +243,10 @@ extension Companion {
         } else {
             let title = hubForm.isEditing ? (editingBuiltinHub ? "Save" : "Save Hub") : "Join Hub"
             submit.clearFeedback(title: title, accessibilityLabel: title)
-            submit.isEnabled = true
+            submit.isEnabled = !draftEditFenceActive
             submit.toolTip = title
         }
-        if let add: MenuControl = findView(in: root, id: "open_add_hub") { add.isEnabled = hubForm.pendingSave == nil }
+        if let add: MenuControl = findView(in: root, id: "open_add_hub") { add.isEnabled = !draftEditFenceActive && hubForm.pendingSave == nil }
         refreshMountedOIDCDisclosure()
         if settingsFieldControls["settings_hub_url"]?.currentEditor() == nil { refreshMountedHubTrust() }
         settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
@@ -306,20 +310,20 @@ extension Companion {
         if hostPort.pending { apply.setPending("Applying…"); return }
         apply.clearFeedback(title: "Apply", accessibilityLabel: "Apply")
         apply.toolTip = "Apply"
-        apply.isEnabled = Int((hostPort.draft ?? "\(committedPort)").trimmingCharacters(in: .whitespacesAndNewlines)) != committedPort
+        apply.isEnabled = !draftEditFenceActive && Int((hostPort.draft ?? "\(committedPort)").trimmingCharacters(in: .whitespacesAndNewlines)) != committedPort
         if !apply.isEnabled { apply.showFeedback("✓ Saved", key: .init(.hostPort)) }
     }
 
     private func updateOIDCDisclosure(_ control: MenuControl) {
         var draft = hubForm
         draft.oidcManualExpanded = false
-        control.isEnabled = !draft.oidcExpanded
+        control.isEnabled = !draftEditFenceActive && !draft.oidcExpanded
         control.toolTip = control.isEnabled ? control.label.stringValue : (draft.isEditing
             ? "Restore saved OIDC settings to collapse manual fields"
             : "Clear manual OIDC fields to return to automatic discovery")
     }
 
-    private func refreshMountedOIDCDisclosure() {
+    func refreshMountedOIDCDisclosure() {
         guard let root = settingsPanel?.contentView, let control: MenuControl = findView(in: root, id: "manual_hub_oidc") else { return }
         updateOIDCDisclosure(control)
     }
@@ -328,15 +332,11 @@ extension Companion {
         hubForm.isEditing && (settings?.hubs.first { $0.name == hubForm.originalName }?.is_builtin ?? hubs.first { $0.name == hubForm.originalName }?.is_builtin) == true
     }
     func syncAddHubFieldsFromControls() {
-        guard hubForm.isOpen else { return }
+        guard !draftEditFenceActive, hubForm.isOpen else { return }
         if editingBuiltinHub, let hub = settings?.hubs.first(where: { $0.name == hubForm.originalName }) { hubForm.name = hub.name; hubForm.url = hub.url }
-        if let nameField = settingsFieldControls["settings_hub_name"] { hubForm.name = nameField.stringValue }
-        if hubForm.urlChanged, let urlField = settingsFieldControls["settings_hub_url"] { hubForm.url = urlField.stringValue }
-        if let tokenField = settingsFieldControls["settings_hub_token"] { hubForm.token = tokenField.stringValue }
-        if let userField = settingsFieldControls["settings_hub_user"] { hubForm.user = userField.stringValue }
-        if let issuerField = settingsFieldControls["settings_hub_issuer"] { hubForm.issuer = issuerField.stringValue }
-        if let clientField = settingsFieldControls["settings_hub_client_id"] { hubForm.clientId = clientField.stringValue }
-        if let portField = settingsFieldControls["settings_hub_redirect_port"] { hubForm.redirectPort = portField.stringValue }
+        for (id, key) in HubFormState.fieldKeys where key != \.url || hubForm.urlChanged {
+            if let field = settingsFieldControls[id] { hubForm[keyPath: key] = field.currentEditor()?.string ?? field.stringValue }
+        }
         refreshMountedOIDCDisclosure()
     }
 
@@ -467,7 +467,7 @@ extension Companion {
             if case let .error(detail) = hostNameEditor.settlement { message = detail }
             save.clearFeedback(title: "Save", accessibilityLabel: "Save Host Name")
             save.toolTip = "Save Host Name"
-            save.isEnabled = hostNameEditor.draft.map { !$0.unicodeScalars.elementsEqual((projection.configured ?? "").unicodeScalars) } == true
+            save.isEnabled = !draftEditFenceActive && hostNameEditor.draft.map { !$0.unicodeScalars.elementsEqual((projection.configured ?? "").unicodeScalars) } == true
         }
         error.isHidden = message == nil
         error.stringValue = message ?? ""
@@ -487,7 +487,7 @@ extension Companion {
     }
 
     private func mountTrustPills(in card: NSView, id: String, title: String, x: CGFloat, y: CGFloat,
-                                 allowance: CGFloat, selected: HubTrust, handoff: SegmentedPillStrip.Handoff?,
+                                 allowance: CGFloat, enabled: Bool = true, selected: HubTrust, handoff: SegmentedPillStrip.Handoff?,
                                  changed: @escaping (HubTrust) -> Void) {
         let label = textLabel(title, NSRect(x: 14, y: y + 6, width: x - 20, height: 14),
                               size: 10, weight: .semibold, color: CitoPalette.secondaryText)
@@ -495,6 +495,7 @@ extension Companion {
         let pills = HubTrust.allCases.map { trust in
             let pill = MenuControl(trust.title, frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth(trust.title), height: 22))
             pill.identifier = NSUserInterfaceItemIdentifier("\(id):\(trust.rawValue)")
+            pill.isEnabled = enabled
             pill.pressed = { changed(trust) }
             return pill
         }
@@ -688,13 +689,13 @@ extension Companion {
         let addBtn = MenuControl("Add Hub…", frame: NSRect(x: 396, y: 190 + hubOffset, width: 104, height: 22), leadingSymbol: "plus", radius: 6)
         addBtn.identifier = NSUserInterfaceItemIdentifier("open_add_hub")
         addBtn.pressed = { [weak self] in
-            guard let self = self else { return }
+            guard let self, !draftEditFenceActive else { return }
             let open = self.hubForm.isEditing || !self.hubForm.isOpen
             self.hubForm = HubFormState(mode: open ? .add : .closed)
             self.rebuildSettingsPanel(revealAddHub: open, syncFields: false)
             if let field = self.hubFormFocusTarget() { self.settingsPanel?.makeFirstResponder(field) }
         }
-        addBtn.isEnabled = hubForm.pendingSave == nil
+        addBtn.isEnabled = !draftEditFenceActive && hubForm.pendingSave == nil
         hubsView.addSubview(addBtn)
         layoutBar(in:hubsView,insetLeft:16,insetRight:16,y:190+hubOffset,height:22,flexible:connectedTitle,trailing:[pasteBtn,addBtn])
 
@@ -755,6 +756,7 @@ extension Companion {
                     [("none", "No Auth"), ("token", "Token"), ("oidc", "Team Sign-In")]
                 let authPills = authOptions.map { mode, label in
                     let pill=MenuControl(label,frame:NSRect(x:0,y:3,width:MenuControl.intrinsicWidth(label),height:22),radius:11)
+                    pill.isEnabled = !draftEditFenceActive
                     pill.identifier=NSUserInterfaceItemIdentifier("settings_hub_auth:\(mode)")
                     pill.pressed={ [weak self] in
                         guard let self=self else{return}
@@ -769,7 +771,7 @@ extension Companion {
                     selected: authPills.first { $0.identifier?.rawValue == "settings_hub_auth:\(hubForm.auth)" },
                     handoff: handoffs["settings_hub_auth_track"])
                 mountTrustPills(in: form, id: "settings_hub_trust", title: "Hub Trust", x: 78, y: 118,
-                                allowance: allowance, selected: hubForm.displayedTrust(knownHubs: settings?.hubs ?? hubs), handoff: handoffs["settings_hub_trust_track"]) { [weak self] trust in
+                                allowance: allowance, enabled: !draftEditFenceActive, selected: hubForm.displayedTrust(knownHubs: settings?.hubs ?? hubs), handoff: handoffs["settings_hub_trust_track"]) { [weak self] trust in
                     guard let self else { return }
                     self.syncAddHubFieldsFromControls()
                     let url = self.hubForm.effectiveURL
@@ -842,6 +844,7 @@ extension Companion {
             form.setError(error, frame: NSRect(x: 14, y: 40, width: fieldWidth, height: errorHeight))
             let cancelBtn = MenuControl("Cancel", frame: NSRect(x: 306, y: 12, width: 72, height: 24), radius: 6)
             cancelBtn.identifier = NSUserInterfaceItemIdentifier("cancel_add_hub")
+            cancelBtn.isEnabled = !draftEditFenceActive
             cancelBtn.pressed = { [weak self] in
                 guard let self = self else { return }
                 self.hubForm = HubFormState()
@@ -852,6 +855,7 @@ extension Companion {
             let submitBtn = MenuControl(hubForm.isEditing ? (editingBuiltinHub ? "Save" : "Save Hub") : "Join Hub", frame: NSRect(x: 386, y: 12, width: 0, height: 24), radius: 6)
             submitBtn.identifier = NSUserInterfaceItemIdentifier("submit_add_hub")
             submitBtn.style = .prominent
+            submitBtn.isEnabled = !draftEditFenceActive
             submitBtn.reservedTitles = ["Save", "Save Hub", "Join Hub", "Saving…", "Adding…"].map { ($0, nil) }
             if hubForm.pendingSave != nil { submitBtn.setPending(hubForm.isEditing ? "Saving…" : "Adding…") }
             submitBtn.pressed = { [weak self] in
@@ -1034,6 +1038,7 @@ extension Companion {
             let edit=MenuControl(editTitle,frame:NSRect(x:0,y:rowHeight-25,width:editTitle == "Edit" ? 52 : 0,height:22),radius:6)
             edit.identifier=NSUserInterfaceItemIdentifier("edit_hub:\(hub.name)")
             edit.style = .neutral
+            edit.isEnabled = !draftEditFenceActive
             edit.pressed={ [weak self] in self?.openHubSettings(hub: hubName, edit: true) }
             row.addSubview(edit)
             let login: MenuControl?

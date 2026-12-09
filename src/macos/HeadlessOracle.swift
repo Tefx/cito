@@ -109,6 +109,38 @@ extension Companion {
                 }
                 return true
             }
+            if op == "test_shortcut_key_label", let code = object["key_code"] as? UInt16 {
+                let label = shortcutKeyLabel(keyCode: code, layoutCharacters: object["layout_characters"] as? String)
+                diagnostic("shortcut-key-label \(code): \(label ?? "<none>")")
+                return true
+            }
+            if op == "test_unavailable_global_shortcut" {
+                testUnavailableGlobalHotKey = (object["key_code"] as? UInt32).flatMap { keyCode in
+                    (object["carbon_modifiers"] as? UInt32).flatMap { try? GlobalHotKey.Binding(keyCode: keyCode, modifiers: $0) }
+                }
+                return true
+            }
+            if op == "test_shortcut_ime", let window = settingsPanel, let root = window.contentView,
+               let preedit = object["preedit"] as? String {
+                let previous = window.firstResponder
+                let input = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+                root.addSubview(input)
+                defer {
+                    input.unmarkText()
+                    window.makeFirstResponder(previous)
+                    input.removeFromSuperview()
+                }
+                guard window.makeFirstResponder(input),
+                      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.option],
+                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                          characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38) else { return true }
+                input.setMarkedText(preedit, selectedRange: NSRange(location: preedit.utf16.count, length: 0),
+                                    replacementRange: NSRange(location: NSNotFound, length: 0))
+                let wasMarked = input.hasMarkedText()
+                let consumed = recordGlobalHotKey(event, in: window)
+                diagnostic("shortcut-ime marked=\(wasMarked) consumed=\(consumed) recording=\(recordingGlobalHotKey)")
+                return true
+            }
             if op == "test_terminate" {
                 if let menu = NSApp.mainMenu?.items.first?.submenu,
                    let quit = menu.items.firstIndex(where: { $0.action == #selector(NSApplication.terminate(_:)) }) {
@@ -445,7 +477,7 @@ extension Companion {
                 return true
             }
             if op == "test_end_editing" {
-                for window in [settingsPanel, headlessMenuPanel].compactMap({ $0 }) { window.makeFirstResponder(nil) }
+                for window in [settingsPanel, headlessMenuPanel, directoryPanel].compactMap({ $0 }) { window.makeFirstResponder(nil) }
                 return true
             }
             if activeUninstallAlert != nil, ["test_settings_scroll", "test_settings_input"].contains(op) { return true }
@@ -453,12 +485,12 @@ extension Companion {
                let id = object["id"] as? String,
                ["settings_hub_issuer", "settings_hub_client_id", "settings_hub_redirect_port"].contains(id),
                settingsActiveTab == "hubs", hubForm.isOpen, hubForm.auth == "oidc", !editingBuiltinHub,
-               activeUninstallAlert == nil, !hubForm.oidcManualExpanded {
+               activeUninstallAlert == nil, !draftEditFenceActive, !hubForm.oidcManualExpanded {
                 hubForm.oidcManualExpanded = true
                 rebuildSettingsPanel(syncFields: true)
             }
             if op == "test_focus_field", let id = object["id"] as? String {
-                if id.hasPrefix("rename_field:"), let field = renameField, let root = cardMenu.items.compactMap({ $0.view }).first(where: { findView(in:$0,id:id,as:NSTextField.self) != nil }) {
+                if id.hasPrefix("rename_field:"), let field = renameField, field.isEditable, let root = cardMenu.items.compactMap({ $0.view }).first(where: { findView(in:$0,id:id,as:NSTextField.self) != nil }) {
                     let panel = headlessMenuPanel ?? KeyWindow(contentRect:NSRect(x:0,y:0,width:380,height:600),styleMask:[.titled],backing:.buffered,defer:false)
                     headlessMenuPanel = panel
                     panel.contentView?.addSubview(root)
@@ -477,8 +509,13 @@ extension Companion {
                         }
                         return true
                     }
+                    if let root = window.contentView, let button: MenuControl = findView(in: root, id: id),
+                       button.canBecomeKeyView {
+                        window.makeFirstResponder(button)
+                        return true
+                    }
                 }
-                diagnostic("selectable field not found: \(id)"); return true
+                diagnostic("focusable control not found: \(id)"); return true
             }
             if op == "test_settings_scroll", let offset = object["offset"] as? Double {
                 for case let scroll as NSScrollView in settingsPanel?.contentView?.subviews ?? [] where !scroll.isHidden {
@@ -491,6 +528,7 @@ extension Companion {
             if op == "test_settings_input", let id = object["id"] as? String, let value = object["value"] as? String {
                 let composerField = id == "composer_input" ? composerInputField : nil
                 if let field = composerField ?? settingsFieldControls[id] ?? (settingsPanel?.contentView.flatMap { findView(in: $0, id: id, as: NSTextField.self) }) ?? cardMenu.items.compactMap({ $0.view }).compactMap({ findView(in: $0, id: id, as: NSTextField.self) }).first {
+                    guard field.isEditable else { return true }
                     field.stringValue = value
                     field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
                 }
@@ -498,6 +536,7 @@ extension Companion {
             }
             if op == "test_composer_input", let value = object["value"] as? String {
                 if let field = composerInputField {
+                    guard field.isEditable else { return true }
                     field.stringValue = value
                     controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
                 }
@@ -659,7 +698,12 @@ extension Companion {
                 }
                 if id.hasPrefix("dir_peer:"), let table = directoryTableView {
                     let scopedId = String(id.dropFirst("dir_peer:".count))
-                    if let row = directoryFilteredPeers.firstIndex(where: { $0.scoped_id == scopedId }) {
+                    let row = directoryRows.isEmpty ? directoryFilteredPeers.firstIndex { $0.scoped_id == scopedId }
+                        : directoryRows.firstIndex {
+                            if case .peer(let peer) = $0 { return peer.scoped_id == scopedId }
+                            return false
+                        }
+                    if let row {
                         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                     }
                 }
@@ -898,8 +942,11 @@ extension Companion {
                 return name(parent) == "menu_error_row" ? parent.subviews.filter { $0 is MenuControl } : []
             }
         }
+        // Read-only inputs retain their input bezel, placeholder and cell geometry.
+        func isTextInput(_ field: NSTextField) -> Bool { field.isEditable || field.isBezeled }
+
         func peerCenterY(_ peer: NSView, in parent: NSView) -> CGFloat? {
-            if let title = peer as? NSTextField, !title.isEditable {
+            if let title = peer as? NSTextField, !isTextInput(title) {
                 return inkCenterY(title, measuredHeight: title.measuredHeight(forWidth: title.bounds.width))
             }
             guard let button = peer as? MenuControl else { return nil }
@@ -997,8 +1044,12 @@ extension Companion {
             let enabled = enabled && ((view as? NSControl)?.isEnabled ?? true)
             let base = background ?? resolved(CitoPalette.surfaceBackground, in: view.effectiveAppearance)
             var surface = base
+            let tableRow = (view as? NSTableCellView)?.superview as? NSTableRowView
             let fill: NSColor?
-            if let scroll = view as? NSScrollView {
+            if let tableRow, tableRow.isSelected, tableRow.selectionHighlightStyle != .none {
+                fill = resolved(tableRow.isEmphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor,
+                                in: view.effectiveAppearance)
+            } else if let scroll = view as? NSScrollView {
                 fill = scroll.drawsBackground ? resolved(scroll.backgroundColor, in: view.effectiveAppearance) : nil
             } else {
                 fill = view.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) }
@@ -1040,10 +1091,10 @@ extension Companion {
                 contrast = ratio
                 if ratio < 3 { lowContrastLabels.append("\(name(image)): \(String(format: "%.2f", Double(ratio)))") }
             }
-            if visible, let label = view as? NSTextField, label.isEditable {
+            if visible, let label = view as? NSTextField, isTextInput(label) {
                 if label.frame.width < 48 || measureTextWidth(label.placeholderString ?? "", font:label.font ?? .systemFont(ofSize:12)) > label.frame.width - 8 { truncatedLabels.append(name(label)) }
             }
-            if visible, let label = view as? NSTextField, !label.isEditable, let cell = label.cell {
+            if visible, let label = view as? NSTextField, !isTextInput(label), let cell = label.cell {
                 let measuredHeight = label.measuredHeight(forWidth: label.bounds.width)
                 let wrapped = label.maximumNumberOfLines != 1 && cell.wraps
                 let truncated = wrapped
@@ -1066,7 +1117,7 @@ extension Companion {
             func hasJargon(_ text: String) -> Bool {
                 withoutHubSpan(text, in: view).range(of:jargonPattern,options:.regularExpression) != nil
             }
-            if visible, let label = view as? NSTextField, !label.isEditable {
+            if visible, let label = view as? NSTextField, !isTextInput(label) {
                 let id = name(label)
                 let data = isDataRow(label) && !(label.superview is MenuControl) && !id.hasPrefix("dir_user:")
                 var generatedText = label.stringValue
@@ -1100,7 +1151,7 @@ extension Companion {
                 for (source, value) in [("tooltip",view.toolTip),("accessibility label",view.accessibilityLabel())] {
                     guard let value else { continue }
                     // A data label's repeated payload follows the same provenance as its visible text.
-                    if let label = view as? NSTextField, !label.isEditable {
+                    if let label = view as? NSTextField, !isTextInput(label) {
                         if value == label.stringValue { continue }
                         // These tooltips contain only the session's projected data, not UI copy.
                         if source == "tooltip", ["session_title:", "session_detail:"].contains(where: { name(label).hasPrefix($0) }) { continue }
@@ -1393,7 +1444,7 @@ extension Companion {
                 if ["inbox_control_bar","footer","settings_footer","directory_footer"].contains(id) || stratum || ["settings_channel:","settings_hub:","settings_app:"].contains(where: { id.hasPrefix($0) }) || id == "directory_facet_bar" {
                     let barItems = edgeItems.filter { item in
                         if id == "inbox_control_bar" { return item is MenuControl }
-                        return !((item as? NSTextField)?.isEditable ?? false) && name(item) != "manual_hub_oidc" && !name(item).hasPrefix("manual_channel:") && !pairingActions.contains { $0 === item }
+                        return (item as? NSTextField).map(isTextInput) != true && name(item) != "manual_hub_oidc" && !name(item).hasPrefix("manual_channel:") && !pairingActions.contains { $0 === item }
                     }
                     if id == "inbox_control_bar", barItems.contains(where: { abs($0.frame.midY-parentBounds.midY)>1.5 }) {
                         let issue = id + ": controls are not centered in the bar"
@@ -1432,7 +1483,7 @@ extension Companion {
                         }
                     }
                     let descendants = leaves(view)
-                    let labels = descendants.compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
+                    let labels = descendants.compactMap { $0 as? NSTextField }.filter { !isTextInput($0) }
                     let controls = descendants.filter { $0 is MenuControl || $0 is NSButton || $0 is NSSegmentedControl || $0 is NSSwitch }
                     for label in labels {
                         let labelFrame = label.convert(label.bounds,to:view).insetBy(dx:0.5,dy:0.5)
@@ -1509,7 +1560,7 @@ extension Companion {
                 result["draws_background"] = scroll.drawsBackground
                 result["content_x"] = scroll.contentView.bounds.origin.x
                 result["content_y"] = scroll.contentView.bounds.origin.y
-                if name(scroll) == "active_scroll", let doc = scroll.documentView {
+                if ["active_scroll", SettingsTab.apps.scrollId].contains(name(scroll)), let doc = scroll.documentView {
                     let viewport = scroll.documentVisibleRect
                     result["fully_visible_rows"] = doc.subviews.filter { viewport.contains($0.frame) }.map(name)
                 }
@@ -1545,10 +1596,11 @@ extension Companion {
             if let cell = view as? DirectoryPeerCellView {
                 result["reuse_identifier"] = cell.identifier?.rawValue ?? ""
                 if let item = cell.activityItem { result["activity"] = ["hub": item.hub, "signal_id": item.signal_id] }
-                if let row = cell.superview as? NSTableRowView {
-                    result["selected"] = row.isSelected
-                    result["row_height"] = row.frame.height
-                }
+            }
+            if let tableRow {
+                result["selected"] = tableRow.isSelected
+                result["selection_emphasized"] = tableRow.isSelected && tableRow.isEmphasized
+                result["row_height"] = tableRow.frame.height
             }
             if let label = view as? NSTextField {
                 if ["settings_error_label", "host_hub_error", "directory_warning_label", "channel_inventory_error"].contains(name(label)) ||
@@ -1558,7 +1610,7 @@ extension Companion {
                 }
                 result["text"] = label is NSSecureTextField ? "••••" : label.stringValue
                 result["font_size"] = label.font?.pointSize
-                if label.isEditable, let cell = label.cell, let font = label.font,
+                if isTextInput(label), let cell = label.cell, let font = label.font,
                    cell.usesSingleLineMode || label.maximumNumberOfLines == 1 || !cell.wraps {
                     let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
                     let drawingHeight = cell.drawingRect(forBounds: label.bounds).height
@@ -1712,6 +1764,12 @@ extension Companion {
             ? activityFilteredItems[directorySelectedIndex] : nil
         if directoryMode == "activity" {
             selectedId = selectedActivity?.signal_id ?? ""
+        } else if directoryRows.indices.contains(directorySelectedIndex) {
+            switch directoryRows[directorySelectedIndex] {
+            case .peer(let peer): selectedId = peer.scoped_id
+            case .candidate(let c): selectedId = "candidate:\(c.hub):\(c.harness):\(c.session_id)"
+            case .sectionHeader: selectedId = ""
+            }
         } else {
             selectedId = directoryFilteredPeers.indices.contains(directorySelectedIndex)
                 ? directoryFilteredPeers[directorySelectedIndex].scoped_id : ""
@@ -1810,6 +1868,7 @@ extension Companion {
             "directory_selected_index": directorySelectedIndex, "directory_items": directoryItems,
             "directory_selection_visible": directoryTableView.map { table in directorySelectedIndex >= 0 && directorySelectedIndex < table.numberOfRows && table.visibleRect.contains(table.rect(ofRow:directorySelectedIndex)) } ?? false,
             "settings_open": settingsVisible, "settings_tab": settingsActiveTab,
+            "active_global_shortcut": activeGlobalHotKeyBinding?.title as Any? ?? NSNull(),
             "pending_hub_save": hubForm.pendingSave?.requestId ?? "",
             "hub_invite_pending": hubInvite.requestId != nil, "host_hub_port_pending": hostPort.pending,
             "pending_app_checks": pendingControls.filter { $0.value.appCheck }.keys.sorted(),

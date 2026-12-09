@@ -812,6 +812,18 @@ fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
     let _lock = serial();
     let f = Fixture::new(json!({}));
+    let mut preferences = read_json(&f.config);
+    preferences["global_shortcut"] = json!("disabled");
+    fs::write(&f.config, preferences.to_string()).unwrap();
+    assert!(
+        f.command(
+            NATIVE,
+            &["setup", "--uninstall", "--purge-data", "--dry-run"],
+            ""
+        )
+        .0
+    );
+    assert_eq!(read_json(&f.config)["global_shortcut"], "disabled");
     let marker = f.state.join("retained-data");
     fs::write(&marker, "preserve").unwrap();
     let runtime = f.state.join("runtime");
@@ -919,6 +931,10 @@ fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
         fs::write(f.state.join("oidc-token-work.json"), "cached credentials").unwrap();
         fs::create_dir(f.state.join("activity")).unwrap();
         fs::write(f.state.join("activity/history"), "local history").unwrap();
+        fs::write(f.state.join("update-check.json"), "corrupt cache").unwrap();
+        fs::write(f.state.join("update.lock"), "").unwrap();
+        fs::create_dir(f.state.join("update-work")).unwrap();
+        fs::write(f.state.join("update-work/release.dmg"), "partial").unwrap();
         let (ok, out, error) =
             f.command(NATIVE, &["setup", operation, "--purge-data", "--json"], "");
         assert!(ok, "{operation}: {out} {error}");
@@ -930,6 +946,9 @@ fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
             "hub.sqlite",
             "hub.sqlite-shm",
             "hub.sqlite-journal",
+            "update-check.json",
+            "update.lock",
+            "update-work",
             "oidc-token-work.json",
             "activity",
         ] {
@@ -952,6 +971,85 @@ fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
             assert!(!f.config.exists());
         }
     }
+}
+
+#[test]
+fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_purge() {
+    let _lock = serial();
+    for operation in ["--disconnect-all", "--uninstall"] {
+        let f = Fixture::new(json!({"global_shortcut":"disabled"}));
+        let mount = f.state.join("update-work/mount");
+        fs::create_dir_all(&mount).unwrap();
+        // A populated directory is not proof that the updater owns a mounted disk image.
+        fs::write(mount.join("keep"), b"unknown").unwrap();
+        for name in ["update-check.json", "oidc-token-work.json", "state.sqlite"] {
+            fs::write(f.state.join(name), b"obsolete").unwrap();
+        }
+        let (ok, _, error) = f.command(NATIVE, &["setup", operation, "--purge-data"], "");
+        assert!(
+            !ok && error.contains("update-work/mount"),
+            "{operation}: {error}"
+        );
+        assert_eq!(fs::read(mount.join("keep")).unwrap(), b"unknown");
+        for name in ["update-check.json", "oidc-token-work.json", "state.sqlite"] {
+            assert!(!f.state.join(name).exists(), "{operation}: {name}");
+        }
+        if operation == "--disconnect-all" {
+            assert!(read_json(&f.config).get("global_shortcut").is_none());
+        }
+    }
+}
+
+#[test]
+fn setup_open_app_restores_only_a_requested_login_item() {
+    let _lock = serial();
+    let f = Fixture::new(json!({"global_shortcut":"disabled"}));
+    let plist = cito_native::setup::launch_agent_plist_path(&f.home);
+    let setup = |flags: &[&str]| {
+        let mut args = vec!["setup"];
+        args.extend_from_slice(flags);
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(ok, "{args:?}: {out} {err}");
+    };
+    setup(&["--login-item"]);
+    let contents = fs::read(&plist).unwrap();
+    let update = cito_native::support::FileLock::acquire(&f.state.join("update.lock")).unwrap();
+    let (ok, _, error) = f.command(NATIVE, &["setup", "--disconnect-all", "--purge-data"], "");
+    assert!(!ok && error.contains("Update in progress"), "{error}");
+    for flags in [
+        &["--disconnect-all", "--purge-data", "--dry-run"][..],
+        &["--disconnect-all"],
+    ] {
+        setup(flags);
+        assert_eq!(read_json(&f.config)["global_shortcut"], "disabled");
+        assert_eq!(read_json(&f.config)["launch_at_login"], true);
+        assert_eq!(fs::read(&plist).unwrap(), contents);
+    }
+    drop(update);
+    setup(&["--disconnect-all", "--purge-data"]);
+    let config = read_json(&f.config);
+    assert!(config.get("global_shortcut").is_none() && config.get("launch_at_login").is_none());
+    assert!(!plist.exists());
+    setup(&["--login-item"]);
+    fs::remove_file(&plist).unwrap();
+    // A refused writer lock must leave the missing plist alone; restoration
+    // cannot run first and then wait for the config writer.
+    let writer = f.config.with_extension("json.lock");
+    fs::remove_file(&writer).unwrap();
+    std::os::unix::fs::symlink(&f.config, &writer).unwrap();
+    let (ok, _, err) = f.command(NATIVE, &["setup", "--open-app"], "");
+    assert!(!ok && err.contains("lock"), "{err}");
+    assert!(!plist.exists());
+    fs::remove_file(writer).unwrap();
+    setup(&["--open-app"]);
+    assert_eq!(fs::read(&plist).unwrap(), contents);
+    let modified = fs::metadata(&plist).unwrap().modified().unwrap();
+    setup(&["--open-app"]);
+    assert_eq!(fs::metadata(&plist).unwrap().modified().unwrap(), modified);
+    setup(&["--no-login-item"]);
+    assert_eq!(read_json(&f.config)["launch_at_login"], false);
+    setup(&["--open-app"]);
+    assert!(!plist.exists());
 }
 
 #[test]

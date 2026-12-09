@@ -442,7 +442,10 @@ def write_checksum(archive):
 
 def verify_checksum(archive, checksum):
     digest = archive_digest(archive)
-    if checksum.read_text().split() != [digest, archive.name]:
+    expected = f"{digest}  {ARCHIVE}\n".encode("ascii")
+    with checksum.open("rb") as stream:
+        sidecar = stream.read(len(expected) + 1)
+    if archive.name != ARCHIVE or sidecar[64:] != expected[64:] or sidecar[:64].lower() != expected[:64]:
         raise ReleaseError("Release checksum does not match the DMG bytes and filename.")
     return digest
 
@@ -456,12 +459,19 @@ def verify_team_id(artifact):
         raise ReleaseError("Signed artifact Team ID does not match APPLE_TEAM_ID.")
 
 
+def check_dmg_size(archive):
+    if archive.stat().st_size > 64 * 1024 * 1024:
+        raise ReleaseError("Release DMG exceeds the updater's 64 MiB download limit.")
+
+
 def verify_archive(archive):
+    check_dmg_size(archive)
     with tempfile.TemporaryDirectory() as directory:
         # hdiutil can reuse an attachment of the same image. A private copy also
         # binds the checksum and signature checks to the exact bytes we mount.
         image = Path(directory) / archive.name
         shutil.copyfile(archive, image)
+        check_dmg_size(image)
         digest = verify_checksum(image, archive.with_suffix(archive.suffix + ".sha256"))
         run(["/usr/bin/codesign", "--verify", "--strict", image])
         verify_team_id(image)
@@ -501,9 +511,12 @@ def create_dmg(app, archive):
         (staging / "Applications").symlink_to("/Applications")
         run(["/usr/bin/hdiutil", "create", "-srcfolder", staging, "-fs", "HFS+",
              "-format", "UDZO", "-volname", "Cito", archive])
+        check_dmg_size(archive)
 
 
 def notarize(app, archive):
+    if archive.name != ARCHIVE:
+        raise ReleaseError(f"The release archive must be named {ARCHIVE}.")
     if os.path.lexists(archive):
         raise ReleaseError("Refusing to overwrite an existing release archive.")
     expected = version()

@@ -47,7 +47,114 @@ final class DirectoryActionHitView: NSView {
     }
 }
 
-final class DirectoryPeerCellView: NSTableCellView {
+class DirectoryResultCellView: NSTableCellView {
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            guard oldValue != backgroundStyle else { return }
+            updateRowTextColors()
+            for case let control as MenuControl in subviews { control.applyVisualState() }
+        }
+    }
+
+    func rowTextColor(secondary: Bool = false) -> NSColor {
+        if backgroundStyle == .emphasized { return .alternateSelectedControlTextColor }
+        return secondary ? CitoPalette.secondaryText : .labelColor
+    }
+
+    func updateRowTextColors() {}
+}
+
+final class DirectoryCandidateCellView: DirectoryResultCellView {
+    private let titleLabel = textLabel("", .zero, size: 13, weight: .semibold)
+    private let detailLabel = textLabel("", .zero, size: 11.5, color: CitoPalette.secondaryText)
+    private let action: MenuControl?
+
+    init(_ candidate: DirectoryCandidate, visual: HarnessVisual, width: CGFloat, onListen: @escaping () -> Void,
+         onCopy: @escaping (String, MenuControl) -> Void) {
+        let session = "\(candidate.hub):\(candidate.harness):\(candidate.session_id)"
+        let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
+        if candidate.needs_reload, let command = candidate.reload_command, !command.isEmpty {
+            let pill = MenuControl(command, frame: .zero, leadingSymbol: "doc.on.doc")
+            pill.identifier = NSUserInterfaceItemIdentifier("copy_reload:\(id)")
+            pill.label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+            pill.maximumWidth = 190
+            pill.reservedTitles = [(command, "doc.on.doc"), ("✓ Copied", nil)]
+            pill.toolTip = "Copy \(command)"
+            pill.setAccessibilityLabel("Copy \(command)")
+            pill.pressed = { [weak pill] in if let pill { onCopy(command, pill) } }
+            action = pill
+        } else if candidate.ready_to_listen && !candidate.needs_reload {
+            let button = MenuControl("+ Listen", frame: .zero)
+            button.identifier = NSUserInterfaceItemIdentifier("listen_directory:\(id)")
+            button.toolTip = "Listen to this session"
+            button.pressed = onListen
+            action = button
+        } else {
+            action = nil
+        }
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 52))
+        identifier = NSUserInterfaceItemIdentifier("dir_row:candidate:\(id)")
+        let badge = roundedView(NSRect(x: 14, y: 12, width: 28, height: 28), radius: 7, color: .clear)
+        let icon = NSImageView(frame: NSRect(x: 6, y: 6, width: 16, height: 16))
+        badge.addSubview(icon)
+        configureBadge(badge, icon: icon, id: candidate.harness, iconPath: visual.iconPath, symbol: visual.symbol,
+                       title: candidate.harness_label, tint: visual.tint, inset: 6)
+        addSubview(badge)
+        titleLabel.stringValue = candidate.title.isEmpty ? candidate.harness_label : candidate.title
+        titleLabel.identifier = NSUserInterfaceItemIdentifier("dir_candidate_title:\(id)")
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.toolTip = titleLabel.stringValue
+        if candidate.needs_reload {
+            if let command = candidate.reload_command, !command.isEmpty {
+                detailLabel.stringValue = "Run \(command) in \(candidate.harness_label) before listening."
+            } else {
+                detailLabel.stringValue = "Reload \(candidate.harness_label) before listening."
+            }
+        } else {
+            let context = (candidate.repo.isEmpty ? compactHomePath(candidate.cwd) : candidate.repo) + sessionBranchSuffix(candidate.branch)
+            detailLabel.stringValue = [candidate.harness_label, context, candidate.ready_to_listen ? "" : "Not ready to listen"]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        detailLabel.identifier = NSUserInterfaceItemIdentifier("dir_candidate_detail:\(id)")
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.toolTip = detailLabel.stringValue
+        addSubview(titleLabel)
+        addSubview(detailLabel)
+        if let action {
+            addSubview(action)
+            addSubview(DirectoryActionHitView([action], frame: bounds))
+        }
+        layoutRowContents()
+        updateRowTextColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func updateRowTextColors() {
+        titleLabel.textColor = rowTextColor()
+        detailLabel.textColor = rowTextColor(secondary: true)
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if oldSize != bounds.size { layoutRowContents() }
+    }
+
+    private func layoutRowContents() {
+        var right = bounds.width - 16
+        if let action {
+            let width = action.reservedWidth
+            action.frame = NSRect(x: right - width, y: 15, width: width, height: 22)
+            action.layoutContents()
+            right = action.frame.minX - 8
+        }
+        let width = max(0, right - 52)
+        titleLabel.frame = NSRect(x: 52, y: 26, width: width, height: 18)
+        detailLabel.frame = NSRect(x: 52, y: 7, width: width, height: 16)
+    }
+}
+
+final class DirectoryPeerCellView: DirectoryResultCellView {
     let badgeView: SurfaceView
     let unreadAccentBar = roundedView(.zero, radius: 1.5, color: CitoPalette.infoText)
     let rowDivider = roundedView(.zero, radius: 0, color: .labelColor.withAppearanceAlpha(0.05))
@@ -98,6 +205,15 @@ final class DirectoryPeerCellView: NSTableCellView {
         addSubview(DirectoryActionHitView([deleteControl, msgControl, copyControl], frame: bounds))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func updateRowTextColors() {
+        let read = activityItem?.unread == false
+        line1TitleLabel.textColor = rowTextColor(secondary: read)
+        line1RepoLabel.textColor = rowTextColor(secondary: true)
+        line2UserLabel.textColor = rowTextColor()
+        line2MetaLabel.textColor = rowTextColor(secondary: activityItem?.unread != true)
+        activityHostLabel.textColor = rowTextColor(secondary: true)
+    }
 
     private static func activityMessageWidth(_ rowWidth: CGFloat) -> CGFloat { max(0, rowWidth - 68) }
 
@@ -201,9 +317,8 @@ final class DirectoryPeerCellView: NSTableCellView {
         unreadAccentBar.isHidden = true; deleteControl.isHidden = true; rowDivider.isHidden = true
         if deleteControl.pressed != nil { deleteControl.pressed = nil }
         line1TitleLabel.font = .systemFont(ofSize:13,weight:.semibold)
-        line1TitleLabel.textColor = .labelColor
         line2MetaLabel.font = .systemFont(ofSize:11.5)
-        line2MetaLabel.textColor = CitoPalette.secondaryText
+        updateRowTextColors()
         msgControl.style = .neutral; copyControl.style = .neutral
         line2MetaLabel.maximumNumberOfLines = 1
         line2MetaLabel.lineBreakMode = .byTruncatingTail
@@ -257,7 +372,6 @@ final class DirectoryPeerCellView: NSTableCellView {
         let context = (peer.repo ?? "").isEmpty ? (peer.harness == "human" ? "" : shortCwd) : peer.repo ?? ""
         let repoText = (context.isEmpty ? "" : " · \(context)") + branchSuffix
         line1RepoLabel.font = .systemFont(ofSize:11)
-        line1RepoLabel.textColor = CitoPalette.secondaryText
         line1RepoLabel.isHidden = false
         let description = displayTitle + repoText + (showHub ? peer.hub.map { " · \($0)" } ?? "" : "")
         line1TitleLabel.toolTip = description
@@ -358,7 +472,7 @@ final class DirectoryPeerCellView: NSTableCellView {
         }
         line1TitleLabel.stringValue = item.senderPrefix(showHub: showHub) + (item.target_harness == "human" ? "You" : item.target_title)
         line1TitleLabel.font = .systemFont(ofSize:12.5,weight:item.unread ? .semibold : .medium)
-        line1TitleLabel.textColor = item.unread ? .labelColor : CitoPalette.secondaryText
+        updateRowTextColors()
         line1TitleLabel.frame = NSRect(x:52,y:0,width:0,height:18)
         line1TitleLabel.lineBreakMode = .byTruncatingMiddle
         line1TitleLabel.toolTip = line1TitleLabel.stringValue
@@ -368,7 +482,6 @@ final class DirectoryPeerCellView: NSTableCellView {
         line1RepoLabel.toolTip = nil
         line1RepoLabel.setAccessibilityHelp(nil)
         line1RepoLabel.font = .systemFont(ofSize: 10.5)
-        line1RepoLabel.textColor = CitoPalette.secondaryText
         line1RepoLabel.lineBreakMode = .byTruncatingTail
         line1RepoLabel.frame = NSRect(x: 0, y: 0, width: 0, height: 18)
         line1RepoLabel.identifier = NSUserInterfaceItemIdentifier("act_time:\(identity)")
@@ -387,7 +500,6 @@ final class DirectoryPeerCellView: NSTableCellView {
         line2UserLabel.isHidden = true
         line2MetaLabel.toolTip = item.message
         line2MetaLabel.font = .systemFont(ofSize:12)
-        line2MetaLabel.textColor = item.unread ? .labelColor : CitoPalette.secondaryText
         layoutRowContents()
         msgControl.layoutContents(); copyControl.layoutContents()
         line2MetaLabel.identifier = NSUserInterfaceItemIdentifier("act_msg:\(identity)")

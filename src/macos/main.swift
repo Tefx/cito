@@ -29,6 +29,24 @@ if CommandLine.arguments.dropFirst().first == "--relocation-alert" {
 
 // Headless tests use a real private pasteboard without changing the user clipboard.
 let usesPrivatePasteboard = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1"
+// LaunchServices opens the nested app without the daemon's pipes. Route that
+// entry point through the installed outer launcher before initializing AppKit.
+if !usesPrivatePasteboard, !CommandLine.arguments.dropFirst().contains("--daemon-stdio"),
+   executable.path.hasSuffix("/Contents/Helpers/Cito.app/Contents/MacOS/cito-ui") {
+    let launcher = executable.deletingLastPathComponent()
+        .appendingPathComponent("../../../../MacOS/Cito").standardizedFileURL
+    launcher.withUnsafeFileSystemRepresentation { path in
+        guard let path else { return }
+        "setup".withCString { setup in
+            "--open-app".withCString { reopen in
+                let argv = [path, setup, reopen, nil].map { UnsafeMutablePointer(mutating: $0) }
+                _ = execv(path, argv)
+            }
+        }
+    }
+    perror("Cito could not reopen its outer application")
+    exit(EXIT_FAILURE)
+}
 let appPasteboard = usesPrivatePasteboard ? NSPasteboard.withUniqueName() : NSPasteboard.general
 atexit { if usesPrivatePasteboard { appPasteboard.releaseGlobally() } }
 

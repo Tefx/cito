@@ -1601,7 +1601,7 @@ pub fn stop_daemon(config: &NativeConfig, health: &DaemonHealth) -> Result<(), S
 
 // Only the numeric release tuple determines daemon compatibility. Validate SemVer
 // suffixes before ignoring them so a malformed health response cannot claim a release.
-fn parse_semver(version: &str) -> Option<[(usize, &str); 3]> {
+pub(crate) fn parse_semver(version: &str) -> Option<[(usize, &str); 3]> {
     let identifiers = |text: &str, prerelease: bool| {
         text.split('.').all(|id| {
             !id.is_empty()
@@ -1645,34 +1645,72 @@ pub fn daemon_version_satisfies(running: Option<&str>, required: &str) -> bool {
             .is_some_and(|(have, need)| have[0] == need[0] && have >= need)
 }
 
-/// Direct daemon entry and spawning clients use the same stale-version handover.
-/// Returns true when a current daemon is already running.
-pub fn handover_stale_daemon(config: &NativeConfig) -> Result<bool, String> {
-    if let Some(existing) = probe_daemon_health(config) {
-        if daemon_version_satisfies(existing.version.as_deref(), CITO_VERSION) {
-            return Ok(true);
-        }
+pub(super) enum DaemonAdmission {
+    Reuse,
+    Start(Option<fs::File>),
+}
+
+/// A compatible daemon may serve during staging. Every destructive handover or
+/// cold start instead holds startup admission through its spawn / owner acquisition.
+pub(super) fn handover_stale_daemon(config: &NativeConfig) -> Result<DaemonAdmission, String> {
+    let existing = probe_daemon_health(config);
+    if existing
+        .as_ref()
+        .is_some_and(|h| daemon_version_satisfies(h.version.as_deref(), CITO_VERSION))
+    {
+        return Ok(DaemonAdmission::Reuse);
+    }
+    let gate = super::updater::admit_start(&config.state_dir, CITO_VERSION)?;
+    if let Some(existing) = existing {
         if let Err(error) = stop_daemon(config, &existing) {
             // A peer can complete the handover between either health probe and SIGTERM.
             // Never signal a replacement. An empty endpoint follows the cold-start path;
             // the daemon owner lock still arbitrates who gets to start.
             return match probe_daemon_health(config) {
-                Some(h) if daemon_version_satisfies(h.version.as_deref(), CITO_VERSION) => Ok(true),
-                None => Ok(false),
+                Some(h) if daemon_version_satisfies(h.version.as_deref(), CITO_VERSION) => {
+                    Ok(DaemonAdmission::Reuse)
+                }
+                None => Ok(DaemonAdmission::Start(gate)),
                 _ => Err(error),
             };
         }
     }
-    Ok(false)
+    Ok(DaemonAdmission::Start(gate))
+}
+
+/// A long-lived child must not inherit pipes or locks from concurrent workers.
+/// Set CLOEXEC after fork so even descriptors opened during spawn are covered,
+/// without closing Rust's exec-error pipe before exec.
+pub(super) fn stdio_only_command(program: &Path) -> std::io::Result<Command> {
+    let mut cmd = Command::new(program);
+    // SAFETY: getdtablesize takes no arguments; only async-signal-safe fcntl runs after fork.
+    let limit = unsafe { libc::getdtablesize() };
+    if limit < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in 3..limit {
+                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::EBADF) {
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(cmd)
 }
 
 pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
-    if handover_stale_daemon(config)? {
+    let DaemonAdmission::Start(gate) = handover_stale_daemon(config)? else {
         return Ok(());
-    }
+    };
 
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(stable_path(&exe));
+    let mut cmd = stdio_only_command(&stable_path(&exe)).map_err(|e| e.to_string())?;
     cmd.arg("daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1696,6 +1734,7 @@ pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn daemon: {e}"))?;
+    drop(gate); // The child must independently pass direct daemon admission.
     let result = (|| {
         let mut retry = crate::support::RetryBackoff::default();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2566,7 +2605,10 @@ mod tests {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            assert_eq!(result.unwrap(), expected_current);
+            assert_eq!(
+                matches!(result.unwrap(), DaemonAdmission::Reuse),
+                expected_current
+            );
             server.join().unwrap();
             if expected_current {
                 assert!(child.try_wait().unwrap().is_none());

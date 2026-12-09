@@ -107,6 +107,23 @@ impl<'a> NodeLabels<'a> {
         }
     }
 
+    pub(super) fn directory_candidate(
+        &self,
+        row: crate::core::session_activity::LocalDirectoryCandidate<'_>,
+        user: &str,
+    ) -> Value {
+        let title = row.custom_title.as_deref().unwrap_or_else(|| {
+            if is_generic_session_label(row.title, user, &self.account_home) {
+                row.harness_label
+            } else {
+                row.title
+            }
+        });
+        json!({"harness":row.harness,"harness_label":row.harness_label,"session_id":row.session_id,"title":title,
+            "cwd":row.cwd,"repo":row.repo,"branch":row.branch,"hub":row.hub,"endpoint_pid":row.endpoint_pid,
+            "ready_to_listen":row.ready_to_listen,"needs_reload":row.needs_reload,"reload_command":row.reload_command,"last_active_ms":row.last_active_ms})
+    }
+
     fn node_presentation(&self, row: &mut Value, user: &str) {
         let title = string(row, "title");
         let displayed = self.title(row, user, row["is_self_principal"] == true);

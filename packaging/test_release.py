@@ -661,6 +661,30 @@ class ReleaseAssetTests(unittest.TestCase):
             self.fail(f"Unexpected external command: {argv}")
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
+    def test_create_and_verify_dmg_share_the_inclusive_download_limit(self):
+        limit = 64 * 1024 * 1024
+        for size in (limit, limit + 1):
+            def create(argv, **kwargs):
+                if argv[:2] == ["/usr/bin/hdiutil", "create"]:
+                    with argv[-1].open("wb") as output:
+                        output.truncate(size)
+
+            with self.subTest(size=size), patch.object(release, "run", side_effect=create):
+                if size == limit:
+                    release.create_dmg(self.app, self.archive)
+                else:
+                    with self.assertRaisesRegex(release.ReleaseError, "64 MiB"):
+                        release.create_dmg(self.app, self.archive)
+
+            self.commands.clear()
+            if size == limit:
+                digest = release.write_checksum(self.archive)
+                self.assertEqual(release.verify_archive(self.archive), digest)
+            else:
+                with self.assertRaisesRegex(release.ReleaseError, "64 MiB"):
+                    release.verify_archive(self.archive)
+                self.assertFalse(self.commands)
+
     def test_sign_submits_only_the_signed_dmg_and_checksums_after_stapling(self):
         archive = self.root / "signing" / release.ARCHIVE
         sidecar = archive.with_suffix(".dmg.sha256")
@@ -713,6 +737,8 @@ class ReleaseAssetTests(unittest.TestCase):
 
         with patch.object(release, "signing_credentials", return_value=contextlib.nullcontext((keychain, identity))), \
                 patch.object(release, "run", side_effect=sign_command), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            with self.assertRaisesRegex(release.ReleaseError, "must be named"):
+                release.notarize(self.app, archive.with_name("other.dmg"))
             release.notarize(self.app, archive)
             with self.assertRaisesRegex(release.ReleaseError, "Refusing to overwrite"):
                 release.notarize(self.app, archive)
@@ -990,7 +1016,15 @@ class ArtifactTests(unittest.TestCase):
             archive.write_bytes(b"final signed and stapled archive fixture")
             expected = hashlib.sha256(archive.read_bytes()).hexdigest()
             self.assertEqual(release.write_checksum(archive), expected)
-            self.assertEqual(archive.with_suffix(".dmg.sha256").read_text(), f"{expected}  {release.ARCHIVE}\n")
+            sidecar = archive.with_suffix(".dmg.sha256")
+            self.assertEqual(sidecar.read_text(), f"{expected}  {release.ARCHIVE}\n")
+            for separator, ending in [(" ", "\n"), ("\t", "\n"), ("  ", ""), ("  ", "\r\n"), ("  ", "\n\n")]:
+                with self.subTest(separator=separator, ending=ending):
+                    sidecar.write_bytes(f"{expected}{separator}{release.ARCHIVE}{ending}".encode())
+                    with self.assertRaisesRegex(release.ReleaseError, "checksum"):
+                        release.verify_checksum(archive, sidecar)
+            sidecar.write_bytes(f"{expected.upper()}  {release.ARCHIVE}\n".encode())
+            self.assertEqual(release.verify_checksum(archive, sidecar), expected)
 
     def test_child_failure_does_not_expose_native_diagnostics(self):
         with self.assertRaises(release.ReleaseError) as error:

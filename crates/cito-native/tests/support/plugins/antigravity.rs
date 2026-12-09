@@ -53,20 +53,10 @@ impl AntigravityMock {
                     .unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let mut words = line.split_ascii_whitespace();
-                assert_eq!(words.next(), Some("POST"));
-                let path = words.next().unwrap().to_owned();
-                assert_eq!(words.next(), Some("HTTP/1.1"));
-                let (service, method) = path.trim_start_matches('/').split_once('/').unwrap();
-                assert_eq!(
-                    service,
-                    if matches!(method, "GetConversation" | "ListConversations") {
-                        "product.v1.ConversationService"
-                    } else {
-                        "exa.language_server_pb.LanguageServerService"
-                    }
-                );
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    continue;
+                }
+                let request_line = std::mem::take(&mut line);
                 let mut headers = std::collections::BTreeMap::new();
                 loop {
                     line.clear();
@@ -77,6 +67,27 @@ impl AntigravityMock {
                     let (key, val) = line.split_once(':').unwrap();
                     headers.insert(key.to_ascii_lowercase(), val.trim().to_owned());
                 }
+                // An unrelated loopback client can still be retrying a port the OS
+                // reassigned. Reject foreign traffic without taking down the fixture.
+                if !headers.contains_key("x-codeium-csrf-token")
+                    && !headers.contains_key("x-antigravity-csrf-token")
+                {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    continue;
+                }
+                let mut words = request_line.split_ascii_whitespace();
+                assert_eq!(words.next(), Some("POST"));
+                let path = words.next().unwrap();
+                assert_eq!(words.next(), Some("HTTP/1.1"));
+                let (service, method) = path.trim_start_matches('/').split_once('/').unwrap();
+                assert_eq!(
+                    service,
+                    if matches!(method, "GetConversation" | "ListConversations") {
+                        "product.v1.ConversationService"
+                    } else {
+                        "exa.language_server_pb.LanguageServerService"
+                    }
+                );
                 assert_eq!(headers["connect-protocol-version"], "1");
                 assert_eq!(headers["x-codeium-csrf-token"], "test-token");
                 assert_eq!(headers["x-antigravity-csrf-token"], "test-token");
@@ -1410,6 +1421,7 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         }
         _ => panic!("Unexpected RPC {method}"),
     });
+    assert_eq!(http(mock.port, "/v1/rpc", Some(&json!({}))).0, 403);
     let discovery = || f.plugin(ANTIGRAVITY, json!({"op":"discover_sessions"}));
     let rows = discovery();
     let rows = rows["sessions"].as_array().unwrap();

@@ -82,6 +82,10 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         return nil
     }
 
+    func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
+        companion?.control(control, textShouldBeginEditing: fieldEditor) ?? false
+    }
+
     func controlTextDidChange(_ notification: Notification) {
         guard let selfUI = companion,
               let field = notification.object as? NSTextField, let id = field.identifier?.rawValue,
@@ -228,8 +232,12 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func updateDraft(_ value: String, channel: ChannelSetupItem, schema: ChannelFieldItem, in companion: Companion) {
-        guard currentChannel(channel.id, in: companion) != nil else { return }
+    func fieldText(channel: ChannelSetupItem, schema: ChannelFieldItem, in companion: Companion) -> String {
+        companion.settingsChannels.editors[editorKey(channel.id, in: companion)]?.drafts[companion.channelDraftKey(scope: schema.scope, key: schema.key)] ?? schema.value ?? ""
+    }
+
+    func updateDraft(_ value: String, channel: ChannelSetupItem, schema: ChannelFieldItem, in companion: Companion) {
+        guard !companion.draftEditFenceActive, currentChannel(channel.id, in: companion) != nil else { return }
         let key = editorKey(channel.id, in: companion)
         let draftKey = companion.channelDraftKey(scope: schema.scope, key: schema.key)
         companion.settingsChannels.editors[key, default: ChannelUiState()].drafts[draftKey] = value
@@ -292,7 +300,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     }
 
     private func saveAllowed(_ channel: ChannelSetupItem, scope: String, in companion: Companion) -> Bool {
-        canAct(in: companion) && (scope == "hub" ? channel.can_configure_hub == true :
+        !companion.draftEditFenceActive && canAct(in: companion) && (scope == "hub" ? channel.can_configure_hub == true :
             channel.hub_ready == true && channel.can_edit_personal == true) && candidate(channel, scope: scope, in: companion).complete
     }
 
@@ -1035,7 +1043,7 @@ extension Companion {
                 clear.style = .destructiveHover
                 clear.identifier=NSUserInterfaceItemIdentifier("clear_channel_service:\(ch.id)")
                 clear.pressed = { [weak self] in self?.emit(["op":"disconnect_human_channel","hub":renderedHub,"channel_id":chId,"reset_hub":true,"reset_user":false]) }
-                channelsView.bindAction(clear, channel: chId, operation: "disconnect_human_channel", pendingTitle: clearingTitle) { row, _ in row.can_clear_hub == true }
+                channelsView.bindAction(clear, channel: chId, operation: "disconnect_human_channel", pendingTitle: clearingTitle) { row, ui in !ui.draftEditFenceActive && row.can_clear_hub == true }
                 hubStratum.addSubview(clear)
                 if hubGatewayExpanded { gatewayLeading.append(clear) } else { gatewayTop.append(clear) }
             }
@@ -1073,7 +1081,7 @@ extension Companion {
                     let fieldId="channel_field:\(ch.id):\(f.key)"
                     let labelView=textLabel(f.label,NSRect(x:12,y:fieldY+3,width:labelW,height:15),size:11,weight:.medium)
                     labelView.toolTip=f.label; container.addSubview(labelView)
-                    let initialVal=channelUi.drafts[channelDraftKey(scope: f.scope, key: f.key)] ?? (f.value ?? "")
+                    let initialVal = channelsView.fieldText(channel: ch, schema: f, in: self)
                     if f.type == "boolean" {
                         let toggle = SettingsCheckbox(title: "", target: channelsView, action: #selector(ChannelsSettingsView.toggleBooleanField(_:)))
                         toggle.frame = NSRect(x: inputX, y: fieldY + 2, width: 22, height: 18)
@@ -1081,7 +1089,7 @@ extension Companion {
                         toggle.setAccessibilityLabel(f.label)
                         toggle.toolTip = f.help_text
                         toggle.state = initialVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true" ? .on : .off
-                        toggle.isEnabled = !inventoryStale
+                        toggle.isEnabled = !draftEditFenceActive && !inventoryStale
                         container.addSubview(toggle)
                     } else {
                         let inputField=makeEditableField(fieldId,frame:NSRect(x:inputX,y:fieldY,width:inputW,height:22),placeholder:f.type=="secret" && f.configured ? (f.configured_placeholder ?? "•••••••• (Saved — enter new value to replace)") : f.placeholder,value:initialVal,secret:f.type=="secret",accessibilityLabel:f.label)
@@ -1119,6 +1127,7 @@ extension Companion {
                     hubStratum.addSubview(save); gatewayTrailing.append(save)
                     if gatewayActive {
                         let cancel=MenuControl("Cancel",frame:NSRect(x:232,y:6,width:66,height:24))
+                        cancel.isEnabled = !draftEditFenceActive
                         cancel.identifier=NSUserInterfaceItemIdentifier("cancel_edit_hub_service:\(ch.id)")
                         cancel.pressed = { [weak self, weak channelsView] in
                             guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
@@ -1134,7 +1143,7 @@ extension Companion {
                     edit.label.font = serviceActionFont
                     edit.identifier=NSUserInterfaceItemIdentifier("edit_hub_service:\(ch.id)")
                     edit.pressed={ [weak self] in guard let self else { return }; settingsChannels.editors[channelKey, default: ChannelUiState()].editingGateway = true; rebuildSettingsPanel(revealChannel: chId) }
-                    channelsView.bindAction(edit, channel: chId) { row, _ in row.can_configure_hub == true }
+                    channelsView.bindAction(edit, channel: chId) { row, ui in !ui.draftEditFenceActive && row.can_configure_hub == true }
                     hubStratum.addSubview(edit); gatewayTop.insert(edit, at: 0)
                 }
             }
@@ -1148,8 +1157,8 @@ extension Companion {
                     self?.emit(["op":"save_hub_service","hub":renderedHub,"channel_id":chId,
                                 "inbound_mode":isOutboundOnly ? "primary" : "outbound_only"])
                 }
-                channelsView.bindAction(toggle, channel: chId, operation: "save_hub_service", pendingTitle: applyingInboundTitle) { row, _ in
-                    row.hub_ready == true && row.can_configure_hub == true && row.supports_outbound_only == true && row.inbound_mode == ch.inbound_mode
+                channelsView.bindAction(toggle, channel: chId, operation: "save_hub_service", pendingTitle: applyingInboundTitle) { row, ui in
+                    !ui.draftEditFenceActive && row.hub_ready == true && row.can_configure_hub == true && row.supports_outbound_only == true && row.inbound_mode == ch.inbound_mode
                 }
                 hubStratum.addSubview(toggle); gatewayTop.append(toggle)
             }
@@ -1162,6 +1171,7 @@ extension Companion {
                 manual.frame.size.width = min(userStratum.bounds.width - 24 - allowance, manual.reservedWidth + 8)
                 manual.label.alignment = .left; manual.layoutContents()
                 manual.style = .subtleHeader; manual.identifier=NSUserInterfaceItemIdentifier("manual_channel:\(ch.id)")
+                manual.isEnabled = !draftEditFenceActive
                 manual.pressed = { [weak self, weak channelsView] in
                     guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
                     settingsChannels.editors[channelKey, default: ChannelUiState()].manualEntry.toggle()
@@ -1253,7 +1263,7 @@ extension Companion {
                 unpair.identifier=NSUserInterfaceItemIdentifier("unpair_channel:\(ch.id)")
                 unpair.pressed = { [weak self] in self?.emit(["op":"channel_unpair","hub":renderedHub,"channel_id":chId,"reset_user":true]) }
                 unpair.isHidden = !canUnpair
-                channelsView.bindAction(unpair, channel: chId, operation: "channel_unpair", pendingTitle: "Unpairing…") { row, _ in row.can_unpair == true }
+                channelsView.bindAction(unpair, channel: chId, operation: "channel_unpair", pendingTitle: "Unpairing…") { row, ui in !ui.draftEditFenceActive && row.can_unpair == true }
                 if gatewayActive {
                     userStratum.addSubview(unpair); personalActions.append(unpair)
                 } else {
@@ -1316,7 +1326,7 @@ extension Companion {
                     settingsChannels.editors[channelKey, default: ChannelUiState()].manualEntry = true
                     rebuildSettingsPanel(revealChannel: chId, revealEditorScope: "user")
                 }
-                channelsView.bindAction(edit, channel: chId) { row, _ in row.hub_ready == true && row.can_edit_personal == true }
+                channelsView.bindAction(edit, channel: chId) { row, ui in !ui.draftEditFenceActive && row.hub_ready == true && row.can_edit_personal == true }
                 edit.isHidden = ch.can_edit_personal != true
                 userStratum.addSubview(edit)
                 testBtn.label.font = .systemFont(ofSize: 10.5)
@@ -1334,6 +1344,7 @@ extension Companion {
                 var trailing = [testBtn, saveBtn]
                 if channelUi.editingPersonal && ch.configured {
                     let cancel=MenuControl("Cancel",frame:NSRect(x:0,y:8,width:62,height:24))
+                    cancel.isEnabled = !draftEditFenceActive
                     cancel.identifier=NSUserInterfaceItemIdentifier("cancel_edit_user_channel:\(ch.id)")
                     cancel.pressed = { [weak self, weak channelsView] in
                         guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
@@ -1364,7 +1375,7 @@ extension Companion {
                                     "expected_service_identity":serviceId,"values":reuse.values,"display_label":reuse.display_label])
                     }
                     channelsView.bindAction(link, channel: chId, operation: "channel_save", pendingTitle: "Linking…") { row, companion in
-                        row.hub_ready == true && row.can_edit_personal == true && row.service_identity == serviceId && row.reusable_binding == reuse &&
+                        !companion.draftEditFenceActive && row.hub_ready == true && row.can_edit_personal == true && row.service_identity == serviceId && row.reusable_binding == reuse &&
                             companion.channelHubReadiness(reuse.source_hub) == .connected
                     }
                     userStratum.addSubview(link)

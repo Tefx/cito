@@ -289,6 +289,7 @@ journalctl -u cito-hub -n 50 --no-pager</code></pre>
 <tr><th scope="row"><code>CITO_TAILSCALE_HOST</code></th><td>Overrides advertised Tailscale host discovery for Hub invitations.</td></tr>
 <tr><th scope="row"><code>CITO_DISABLE_TAILSCALE_PROBE</code></th><td>Set <code>1</code> to skip the Tailscale CLI probe.</td></tr>
 <tr><th scope="row"><code>CITO_DISABLE_UI</code></th><td>Set <code>1</code> to suppress automatic macOS companion launch.</td></tr>
+<tr><th scope="row"><code>CITO_UPDATE_URL</code></th><td>Overrides the official latest-release redirect for updater testing. Use an HTTP loopback URL ending in <code>/releases/latest</code>; signature and checksum checks still apply.</td></tr>
 <tr><th scope="row"><code>CITO_UI_BINARY</code></th><td>Overrides the discovered macOS companion executable path.</td></tr>
 <tr><th scope="row"><code>CITO_UI_HEADLESS</code></th><td>Set <code>1</code> to use a private pasteboard in the macOS companion and skip Tailscale probing in the daemon. These behaviors remain available in release builds, but the UI oracle is compiled out. Leave unset for everyday use.</td></tr>
 <tr><th scope="row"><code>CITO_UI_FLEET_WIRE_TRACE</code></th><td>Test only. Set <code>1</code> with <code>CITO_UI_HEADLESS=1</code> to trace companion fleet and host-name projections. Compiled out of release builds.</td></tr>

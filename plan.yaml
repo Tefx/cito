@@ -61814,3 +61814,2420 @@ phases:
       0 failed, 1 ignored (`screenshot` generator)
 
       - Log `/tmp/cito-v96-gate-remediation-4-checks.log` (sha256 `46fe74e8eb9df9f449eb09bc42011858d44c8175837736a101afea86e7bd183f`).'
+- id: v97
+  name: 'V97 Directory Local Candidate Join, Default Profile-Scoped Global Shortcut,
+    Verified Self-Update & Homebrew Reopen Continuity [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: 'All v97 steps DONE; v97.verify-runtime (integration-verifier) emits validated
+    verifier.report.v2 PASS and v97.gate (gate-reviewer) emits validated gate.report.v2
+    PASS (FULL PHASE_GATE over 83990cd9b92df8e54111317759e304fd6c8521d2..HEAD) verifying
+    all M1-A, M1-B, M2-A, M2-B, M3-A, M3-B, M3-C, S1, S2, S3, Docs, Verification,
+    and Global Constraints: [M1-A] pure search primitives (DirectoryToken incl. hub:/host:/repo:/harness:/is:
+    facets, MatchTier IdentityPrefix/Context/About, boundary_prefix, about_snippet)
+    extracted to core/daemon/search.rs shared by mcp.rs::find_listeners and local
+    candidate filtering while keeping MCP cito_find and CLI cito find strictly Hub-only;
+    [M1-B] uncapped SessionActivity pre-cap filtering/ranking before <=50 Directory
+    cap (never after Menu 8-per-Hub truncation), deterministic target-Hub / All-Hubs
+    enrollment Hub resolution excluding ACTIVE sessions on target Hub, conflicting
+    hub:/harness=="human"->0, literal plugin ID "all" vs harness_mode=="all", scope=="mine"
+    inclusion, open_directory non-blocking refresh_available() vs query_directory
+    in-memory filtering with background ui_revision refresh, typed local_candidates
+    array without mutating peers/matched_count/online_count, correlated listen_session
+    response envelope {ok,hub,listener_id,public_id,scoped_id,display_address} + title
+    hygiene omitting fallback titles unless explicit rename; [M2-A/B] profile-scoped
+    tri-state global_shortcut in config.json (Default=⌃⌥K ANSI K key_code 40 controlKey|optionKey,
+    Disabled, Custom), symmetric validation/projection/set_global_shortcut, one-time
+    UserDefaults("CitoDirectoryHotKey") migration & removal on migration/GUI purge,
+    purge-data reset & Carbon unregister preserving ordinary Disconnect/--dry-run,
+    configured vs runtime registration_conflict separation, deterministic special-key
+    labels (Space/↩/⇥/⌫/⌦/arrows/F1..F20) + ANSI fallback + bare-Space rejection +
+    symmetric physical/logical ⌘K reservation + IME preedit guard & Esc/Cancel preservation;
+    [M3-A/B/C] shared setup/bundle_install.rs (Candidate staging, dest parent inode
+    lock, ditto, (dev,ino)-verified publish_app retaining displaced backup on drift,
+    TrustPolicy, clean-env standalone()), core/updater.rs (runtime codesign ownership
+    classifier with zero hardcoded Team IDs, 24h zero-quota GitHub Releases check
+    + CITO_UPDATE_URL + update-check.json swept on purge, single UpdateState enum,
+    stock-macOS 4-gate admission under update.lock with zero runtime stapler/xcrun,
+    <=64 MiB download + packaging/release.py <=64 MiB guard + exact .dmg.sha256 +
+    outer/inner codesign + Info.plist + spctl + synchronous hdiutil detach, detached
+    --apply-staged-update handover/rollback + /health version & shim verification),
+    internal --daemon-stdio & standalone cito-ui LaunchServices execv reopen, and
+    launch_at_login: Option<bool> config persistence/restore on setup --open-app;
+    [S1/S2/S3/Docs] Directory 736/560pt single scrollable table with 52pt rows & nonselectable
+    24pt section headers + + Listen / ⇧Return Listen & Message / Quick Select plain
+    Return guard / copyable reload_command pill / identity preservation across Candidate->RemotePeer
+    / <=272pt compact footer, top-of-Settings-Agent-Apps Global Shortcut above the
+    fold with 40pt banner + Menu 68pt shortcut badge & tooltip, zero steady-state
+    Menu update chrome with 32pt inline update row when available + Settings 44pt
+    footer Updates… in-window UpdateSurface.swift view with unsaved-draft restart
+    guard, updated README.md / site/docs/{guide,hosting}.html / docs/DESIGN.md & site-clipboard.mjs
+    parity; Hard Boundaries: CITO_VERSION=0.30.0 unchanged (no bump/tag), PRAGMA user_version=7
+    unchanged, zero new Cargo deps, zero Node/Python runtime deps in core/UI, zero
+    Sparkle.framework, zero floating notification popups, zero hardcoded plugin/channel
+    names or Apple Team IDs in core/ or src/macos/*.swift, English-only & vendor-neutral
+    examples, monolith guardrail respected, zero writes to ~/.cito/** / ~/.pi/** /
+    /Applications/Cito.app/**, 0 warnings across fmt/clippy/test/release build, 8/8
+    strict codesign, and 0 HeadlessOracle symbols in release bin/cito-ui-darwin-arm64.'
+  context: '[DISPATCH: sig_4357561d29aa4d8385a2b0bd5d1d96c2 — Phase v97] anchored
+    on base_commit 83990cd9b92df8e54111317759e304fd6c8521d2 (CITO_VERSION=0.30.0,
+    PRAGMA user_version=7, depends_on: [v96]; immutable completed phases v1..v96 untouched).
+    Four-wave strictly path-disjoint DAG keeping <=6 mutable production files per
+    step and monolith guardrails (new dedicated modules core/daemon/search.rs, core/setup/bundle_install.rs,
+    core/updater.rs, src/macos/UpdateSurface.swift without bloating setup.rs, http_actions.rs,
+    or Companion.swift): Wave 1 fans out 3 disjoint foundational tracks (v97.m1-search-substrate,
+    v97.m2-config-hotkey-substrate, v97.m3-bundle-install); Wave 2 fans out 2 disjoint
+    tracks (v97.m3-updater-engine, v97.m1m2-daemon-ipc-reopen keeping --daemon-stdio
+    Rust<->Swift cut-set and CITO_UPDATE_URL/hosting.html parity atomic); Wave 3 bridges
+    Rust updater daemon wiring with Swift Models.swift/Companion.swift (v97.daemon-updater-and-swift-core);
+    Wave 4 fans out 3 disjoint surface/docs tracks (v97.s1-directory-surface, v97.s2s3-settings-menu-update-ui,
+    v97.docs-and-site); Wave 5 (v97.consolidate, senior-engineer, [REQUIRES_SKILL:
+    contract-and-simplicity]) audits cross-track DSE/simplification seams, completes
+    cross-surface HeadlessOracle coverage, runs full workspace checks, and is the
+    sole step staging release binaries (bin/**, plugins/*/bin/**); terminal barrier
+    v97.verify-runtime (integration-verifier, no_repo_change, verifier.report.v2)
+    -> v97.gate (gate-reviewer, no_repo_change, gate.report.v2, FULL PHASE_GATE).
+    Non-negotiable boundaries: keep CITO_VERSION=0.30.0 (no version bump or release
+    tag), PRAGMA user_version=7 unchanged, zero new Cargo deps, zero Node/Python runtime
+    deps in core/UI, zero Sparkle.framework, zero floating notification popups, zero
+    hardcoded plugin/channel/company/hub names or Apple TeamIdentifier in core/ or
+    src/macos/*.swift, English-only & vendor-neutral examples, and zero writes to
+    ~/.cito/**, ~/.pi/**, or /Applications/Cito.app/**.'
+  depends_on:
+  - v96
+  steps:
+  - id: v97.m1-search-substrate
+    name: 'Wave 1A (M1-A + M1-B Core): Extract Pure Search Primitives to daemon/search.rs
+      & Pre-Cap Uncapped Candidate Query Engine'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/search.rs\n\
+      \    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/session_activity.rs\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/config.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/core/setup/**\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/ui_ipc.rs\n    - src/macos/**\n  \
+      \  - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  -\
+      \ **`[M1-A] [SIMPLIFY_SURFACE]` Pure Search Primitives (`crates/cito-native/src/core/daemon/search.rs`,\
+      \ `mcp.rs`, `mod.rs`)**:\n    - Declare `mod search;` in `crates/cito-native/src/core/daemon/mod.rs`\
+      \ (no other edits to `daemon/mod.rs` in Wave 1).\n    - Extract pure query tokenization\
+      \ (`DirectoryToken`, including `hub:`, `host:`, `repo:`, `harness:`, `is:` facets),\
+      \ prefix word-boundary matching (`MatchTier`: `IdentityPrefix` / `Context` /\
+      \ `About`, `boundary_prefix`), and `about_snippet` from `mcp.rs` into dedicated\
+      \ `crates/cito-native/src/core/daemon/search.rs` so `mcp.rs::find_listeners`\
+      \ and local candidate filtering share a single authoritative search implementation\
+      \ ($\\Pi_{\\downarrow}$ — delete duplicate logic from `mcp.rs`).\n    - **Strict\
+      \ MCP/CLI boundary**: MCP `cito_find` and CLI `cito find` MUST remain strictly\
+      \ Hub-only and MUST NEVER emit unjoined local candidates.\n  - **`[M1-B]` Uncapped\
+      \ Pre-Cap Local Candidate Query Engine (`crates/cito-native/src/core/session_activity.rs`)**:\n\
+      \    - Add a pure in-memory query/ranking method on `SessionActivity` that filters\
+      \ and ranks the **full uncapped** candidate cache using `daemon::search` **before**\
+      \ applying a bounded Directory presentation cap (`<= 50`), leaving Menu's 8-per-Hub\
+      \ `available_inventory` truncation intact and separate.\n    - Enforce exact\
+      \ target-Hub & facet semantics:\n      - Explicit Directory Hub `H` (or query\
+      \ containing a single enabled local `hub:<H>` token): candidate eligibility\
+      \ and enrollment target `H` exclusively; exclude sessions already `ACTIVE` on\
+      \ `H`; never redirect to another Hub.\n      - `All Hubs` (`directory_hub ==\
+      \ \"\"` and no `hub:` token): resolve deterministic enrollment Hub (`default_hub`\
+      \ if enabled, else first enabled Hub in profile order; empty if 0 Hubs enabled)\
+      \ and exclude sessions already `ACTIVE` on that target Hub.\n      - Conflicting\
+      \ `hub:` tokens (or disabled/unknown `hub:` token) or `harness == \"human\"\
+      ` (`People` facet) MUST return `0` local candidates.\n      - Keep literal plugin\
+      \ ID `\"all\"` strictly distinct from `harness_mode == \"all\"`.\n      - `scope\
+      \ == \"mine\"` MUST include local candidates.\n      - Preserve all projected\
+      \ candidate fields (`harness`, `harness_label`, `session_id`, `title`, `cwd`,\
+      \ `repo`, `branch`, `hub`, `endpoint_pid`, `ready_to_listen`, `needs_reload`,\
+      \ `reload_command`, `last_active_ms`) without mutating or coupling to `peers`/`matched_count`/`online_count`.\n\
+      \  - **Unit & Integration Regressions**:\n    - Unit tests in `search.rs`, `mcp.rs`,\
+      \ and `session_activity.rs` covering all facet tokens, `MatchTier` ordering,\
+      \ pre-cap ranking with `> 8` and `> 50` candidates proving matches past index\
+      \ 8 surface before capping at `<= 50`, target-Hub vs `All Hubs` resolution,\
+      \ conflicting `hub:`, `People` facet -> `0`, literal `\"all\"` plugin ID vs\
+      \ `harness_mode == \"all\"`, and `scope == \"mine\"`.\n    - Regression in `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`\
+      \ proving MCP `cito_find` and CLI `cito find` stay strictly Hub-only when unjoined\
+      \ local candidates exist.\n\n- **Implementation Notes (Non-Binding):**\n  -\
+      \ `mcp.rs` currently defines `MatchTier` (~line 39), `boundary_prefix` (~line\
+      \ 163), `about_snippet` (~line 170), and `find_listeners` (~line 1382).\n  -\
+      \ Keep `crates/cito-native/src/core/daemon/search.rs` zero-I/O and completely\
+      \ decoupled from concrete plugin IDs (no hardcoded plugin/channel names).\n\n\
+      - **Boundary:** Owner `software-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 1 tracks `v97.m2-config-hotkey-substrate` and\
+      \ `v97.m3-bundle-install`). Zero new Cargo deps, zero hardcoded plugin/channel\
+      \ names, English-only & vendor-neutral examples, no binary staging.\n- **Admit:**\
+      \ `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked\
+      \ -- -D warnings`, and targeted `search`, `session_activity`, `mcp`, and `daemon::mcp_and_inbox`\
+      \ tests pass with 0 warnings and 0 failures.\n- **Recovery:** Fix compiler,\
+      \ clippy, or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native search -- --test-threads=2
+      && cargo test --locked -p cito-native session_activity -- --test-threads=2 &&
+      cargo test --locked -p cito-native --test native daemon::mcp_and_inbox -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `cargo test --locked -p cito-native search -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native session_activity -- --test-threads=2`:
+      <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native daemon::mcp_and_inbox --
+      --test-threads=2`: <passed/failed>
+
+      - Confirmed MCP `cito_find` & CLI `cito find` remain Hub-only and pre-cap ranking
+      surfaces matches past Menu''s 8-per-Hub cap before applying <=50 cap.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-09T06:44:04.791838Z'
+    done_at: '2026-12-09T06:59:52.382167+00:00'
+    evidence: 'Implemented v97.m1-search-substrate (commit ebe9ebf5217f99cf3903fb1accf66ddff5fe8715,
+      merged on main): extracted pure query tokenization/MatchTier/about_snippet into
+      crates/cito-native/src/core/daemon/search.rs shared by mcp.rs::find_listeners
+      and core/session_activity.rs uncapped pre-cap candidate filtering (<=50 Directory
+      cap, target-Hub vs All-Hubs resolution, conflicting/disabled hub & People->0,
+      literal ''all'' vs harness_mode==''all'', scope==''mine''). Verified via cargo
+      fmt --all -- --check, cargo clippy --workspace --all-targets --locked -- -D
+      warnings, search (16 passed), session_activity (27 passed), and daemon::mcp_and_inbox
+      (70 passed, confirming MCP cito_find & CLI cito find remain Hub-only).'
+  - id: v97.m2-config-hotkey-substrate
+    name: 'Wave 1B (M2-A/B + M3-C Config): Tri-State Global Shortcut & launch_at_login
+      Config Schema + Layout-Aware GlobalHotKey.swift'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/config.rs\n\
+      \    - src/macos/GlobalHotKey.swift\n    - src/macos/UIPrimitives.swift\n  \
+      \  - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/core/daemon/**\n\
+      \    - src/macos/Companion.swift\n    - src/macos/SettingsAppsTab.swift\n  \
+      \  - src/macos/MenuSurface.swift\n    - src/macos/DirectorySurface.swift\n \
+      \   - src/macos/SettingsSurface.swift\n    - src/macos/main.swift\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  - **`[M2-A]`\
+      \ Profile-Scoped Tri-State `global_shortcut` & `[M3-C]` `launch_at_login` Schema\
+      \ (`crates/cito-native/src/core/config.rs`)**:\n    - Add tri-state `global_shortcut`\
+      \ configuration representation in `config.json`:\n      - Absent / `Default`\
+      \ -> ANSI `K` (`key_code: 40`, `modifiers: controlKey | optionKey` = `⌃⌥K` out-of-the-box).\n\
+      \      - `Disabled` -> explicitly cleared (`Off`, persists across restarts so\
+      \ absent vs cleared never conflate).\n      - `Custom { key_code, modifiers\
+      \ }` -> user-recorded binding.\n    - Enforce symmetric admission/validation\
+      \ on both load (`try_normalize_existing_config`) and write helpers: reject malformed\
+      \ shapes, missing modifiers, bare Space, or reserved `⌘K` (`key_code == 40 &&\
+      \ modifiers == cmdKey`), while preserving full backward compatibility for existing\
+      \ `config.json` files lacking `global_shortcut`.\n    - Add optional `launch_at_login:\
+      \ Option<bool>` persistence in `config.json` with symmetric load/write validation\
+      \ and a clean config persistence helper so both `setup.rs` (`--login-item`/`--no-login-item`,\
+      \ `--open-app` restore) and `daemon/http_actions.rs` (`set_launch_at_login`)\
+      \ share one schema authority without changing `setup::set_launch_at_login`'s\
+      \ existing signature in Wave 1.\n  - **`[M2-B]` Layout-Aware Swift Key Binding\
+      \ & Formatting (`src/macos/GlobalHotKey.swift`, `src/macos/UIPrimitives.swift`)**:\n\
+      \    - Deterministic special-key labels evaluated **before** character fallback:\
+      \ `49 -> \"Space\"` (so `⌃Space`/`⌥Space` render cleanly without trailing blank),\
+      \ `36/76 -> \"↩\"`, `48 -> \"⇥\"`, `51 -> \"⌫\"`, `117 -> \"⌦\"`, `123 -> \"\
+      ←\"`, `124 -> \"→\"`, `125 -> \"↓\"`, `126 -> \"↑\"`, and `F1..F20`.\n    -\
+      \ ANSI keyCode fallback table when IME or non-Latin keyboard layouts return\
+      \ empty or control characters for valid printable ANSI keys.\n    - Reject bare\
+      \ unmodified `Space` (as well as other unmodified keys without Command/Option/Control).\n\
+      \    - **Symmetric `⌘K` reservation**: reject **both** physical `⌘ + keyCode\
+      \ 40` AND logical character `\"k\"` (case-insensitive) with `.command` only,\
+      \ using the exact message `\"⌘K is reserved for Directory in Cito.\"`.\n   \
+      \ - Expose tri-state / default `⌃⌥K` (`keyCode: 40`, `modifiers: UInt32(controlKey\
+      \ | optionKey)`) constructors and label formatting helpers while keeping existing\
+      \ `Companion.swift` call sites compiling cleanly under `-warnings-as-errors`\
+      \ until Wave 3 wires the new tri-state flow.\n  - **Unit & Integration Regressions**:\n\
+      \    - Inline unit tests in `config.rs` and `tests/support/daemon/config_and_hubs.rs`\
+      \ covering `Default`/`Disabled`/`Custom` round-trips, invalid binding rejection,\
+      \ `launch_at_login: Option<bool>` persistence/validation, and backward compatibility\
+      \ with legacy configs.\n    - Verify Swift compilation with `-warnings-as-errors`\
+      \ via `cargo test --locked -p cito-native config`.\n\n- **Implementation Notes\
+      \ (Non-Binding):**\n  - Keep `src/macos/GlobalHotKey.swift` free of any concrete\
+      \ plugin names or hardcoded environment assumptions; reuse Carbon keyCode constants\
+      \ (`kVK_Space`, `kVK_Return`, `kVK_ANSI_KeypadEnter`, `kVK_Tab`, `kVK_Delete`,\
+      \ `kVK_ForwardDelete`, `kVK_LeftArrow`..`kVK_UpArrow`, `kVK_F1`..`kVK_F20`,\
+      \ `kVK_ANSI_K`, `controlKey`, `optionKey`, `shiftKey`, `cmdKey`).\n  - Keep\
+      \ `Companion.swift` unmodified in Wave 1 (Wave 3 updates `Companion.swift` for\
+      \ `UserDefaults` migration, conflict projection, and IME marked-text preedit\
+      \ handling).\n\n- **Boundary:** Owner `software-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from Wave 1A and 1C). Zero new Cargo deps, English-only & vendor-neutral\
+      \ examples, no binary staging.\n- **Admit:** `cargo fmt --all -- --check`, `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --locked\
+      \ -p cito-native config -- --test-threads=2`, and `cargo test --locked -p cito-native\
+      \ --test native daemon::config_and_hubs -- --test-threads=2` pass cleanly (Swift\
+      \ builds with 0 warnings).\n- **Recovery:** Fix Rust/Swift compiler, clippy,\
+      \ or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native config -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `cargo test --locked -p cito-native config -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2`: <passed/failed>
+
+      - Confirmed tri-state `global_shortcut` (Default=⌃⌥K / Disabled / Custom), `launch_at_login:
+      Option<bool>`, special-key labels, ANSI fallback, bare-Space rejection, and
+      symmetric physical/logical `⌘K` reservation.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - crates/cito-native/src/core/config.rs
+    - src/macos/GlobalHotKey.swift
+    - src/macos/UIPrimitives.swift
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-09T06:44:04.792156Z'
+    done_at: '2026-12-09T06:59:58.062951+00:00'
+    evidence: 'Implemented v97.m2-config-hotkey-substrate (commit 36d47fc6087d984a3ccb47b109bd3dc76c7b5e84,
+      cherry-picked onto main as dc07ae2c): added tri-state GlobalShortcut (Default=⌃⌥K,
+      Disabled, Custom) and launch_at_login: Option<bool> to core/config.rs with symmetric
+      load/write validation, deterministic special-key labels + ANSI fallback + bare-Space
+      & symmetric ⌘K rejection ("⌘K is reserved for Directory in Cito.") in GlobalHotKey.swift
+      & UIPrimitives.swift, and config_and_hubs regressions. Verified via cargo fmt,
+      strict clippy, Swift -warnings-as-errors typecheck, config (114 passed, 2 ignored),
+      and daemon::config_and_hubs (36 passed, 1 ignored). Note: crates/cito-native/tests/support/ui/settings_hubs.rs:218
+      asserts old ⌘K copy and is queued for the UI step.'
+  - id: v97.m3-bundle-install
+    name: 'Wave 1C (M3-A + Packaging Guard): Shared setup/bundle_install.rs Extraction,
+      Relocation Refactor & <=64 MiB DMG Gate'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/setup/bundle_install.rs\n\
+      \    - crates/cito-native/src/core/setup/relocation.rs\n    - crates/cito-native/src/core/setup.rs\n\
+      \    - packaging/release.py\n    - packaging/test_release.py\n    - crates/cito-native/tests/support/distribution.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/config.rs\n\
+      \    - crates/cito-native/src/core/daemon/**\n    - src/macos/**\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  - **`[M3-A] [SIMPLIFY_SURFACE]`\
+      \ Shared Bundle Installer Module (`crates/cito-native/src/core/setup/bundle_install.rs`,\
+      \ `relocation.rs`, `setup.rs`)**:\n    - Extract shared atomic macOS `.app`\
+      \ bundle installation primitives into dedicated `crates/cito-native/src/core/setup/bundle_install.rs`\
+      \ (declared `pub(crate) mod bundle_install;` in `setup.rs` without bloating\
+      \ `setup.rs`) for consumption by both `relocation.rs` and Wave 2's `core/updater.rs`:\n\
+      \      1. Same-volume `.Cito-<hex>.app` RAII staging (`Candidate` directory\
+      \ under destination parent with `0700` staging parent so installed app root\
+      \ preserves source permissions).\n      2. Destination parent directory inode\
+      \ locking (`lock_destination`).\n      3. Metadata/symlink/signature-preserving\
+      \ `/usr/bin/ditto` copy + symlink-safe quarantine handling.\n      4. `(dev,\
+      \ ino)`-verified `publish_app` using `RENAME_SWAP` / exclusive publish, retaining\
+      \ the displaced backup in private staging on unexpected post-check identity\
+      \ drift AND exposing a controlled rollback/displaced-backup handle so `updater.rs`\
+      \ can atomically roll back on pre-migration failure.\n      5. Explicit `TrustPolicy`\
+      \ sum type:\n         - `TrustPolicy::LocalRelocation` (existing deep strict\
+      \ `codesign --verify --deep --strict` verification for relocation), and\n  \
+      \       - `TrustPolicy::SignedRelease { team_id, bundle_id, expected_version\
+      \ }` (stock-macOS verification: `/usr/bin/codesign --verify --deep --strict`\
+      \ matching `bundle_id` and `team_id`, `Info.plist` `CFBundleShortVersionString`\
+      \ == `expected_version`, and `/usr/sbin/spctl --assess --type execute` — ZERO\
+      \ runtime `stapler`/`xcrun`, ZERO hardcoded Apple `TeamIdentifier` constants).\n\
+      \      6. Clean-env `standalone()` process launcher (`cwd=\"/\"`, `setsid`,\
+      \ close non-std FDs via `FD_CLOEXEC`, stripping `CITO_UI_BINARY` and `CITO_BUILTIN_PLUGINS_DIR`).\n\
+      \    - Refactor `crates/cito-native/src/core/setup/relocation.rs` to consume\
+      \ `bundle_install.rs` ($\\Pi_{\\downarrow}$: delete duplicated staging, lock,\
+      \ publish, `ditto`, and `standalone` helpers from `relocation.rs`).\n  - **`[M3-B]`\
+      \ Packaging `<= 64 MiB` DMG Size Guard (`packaging/release.py`, `packaging/test_release.py`)**:\n\
+      \    - Assert in `packaging/release.py` (`create_dmg` and `verify_archive`)\
+      \ that the produced/verified `.dmg` size does not exceed `64 * 1024 * 1024`\
+      \ bytes (`64 MiB`), failing closed with a clear English `ReleaseError` if exceeded\
+      \ so release artifacts always satisfy the updater's `<= 64 MiB` download cap.\n\
+      \    - Add unit tests in `packaging/test_release.py` proving both `<= 64 MiB`\
+      \ admission and `> 64 MiB` fail-closed rejection.\n  - **Unit & Integration\
+      \ Regressions**:\n    - Unit tests in `bundle_install.rs` covering `Candidate`\
+      \ RAII cleanup, `(dev, ino)` drift retention, rollback handle, `TrustPolicy`\
+      \ parsing/verification paths (including negative team-id / bundle-id / version\
+      \ mismatch checks), and clean-env stripping.\n    - Run existing `distribution`\
+      \ and `setup` tests to prove zero regressions in `relocation.rs`.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Keep `crates/cito-native/src/core/setup.rs` minimal\
+      \ in Wave 1 (only module declaration / visibility adjustments for `Candidate`\
+      \ and `publish_directory_generation` so `bundle_install.rs` owns the logic cleanly).\n\
+      \  - Do NOT add any new `CITO_*` environment variables in Wave 1 (`CITO_UPDATE_URL`\
+      \ lands in Wave 2A alongside `site/docs/hosting.html`).\n\n- **Boundary:** Owner\
+      \ `senior-engineer`; strictly within `scope.allowed_paths` (disjoint from Wave\
+      \ 1A and 1B). Keep version `0.30.0`, zero hardcoded Apple Team IDs, zero new\
+      \ Cargo deps, no binary staging.\n- **Admit:** `cargo fmt --all -- --check`,\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `python3\
+      \ packaging/release.py check`, `python3 -m unittest discover -s packaging -p\
+      \ 'test_*.py' -v`, `cargo test --locked -p cito-native setup -- --test-threads=2`,\
+      \ and `cargo test --locked -p cito-native --test native distribution -- --test-threads=2`\
+      \ pass cleanly.\n- **Recovery:** Fix compiler, clippy, Python, or test failures\
+      \ in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && python3 packaging/release.py check && python3 -m
+      unittest discover -s packaging -p 'test_*.py' -v && cargo test --locked -p cito-native
+      setup -- --test-threads=2 && cargo test --locked -p cito-native --test native
+      distribution -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `python3 packaging/release.py check`: <version output>
+
+      - `python3 -m unittest discover -s packaging -p ''test_*.py'' -v`: <passed/failed>
+
+      - `cargo test --locked -p cito-native setup -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native distribution -- --test-threads=2`:
+      <passed/failed>
+
+      - Confirmed `relocation.rs` delegates to `bundle_install.rs` (zero duplicate
+      staging/lock/publish/standalone helpers) and `packaging/release.py` enforces
+      `<= 64 MiB`.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - crates/cito-native/src/core/setup/relocation.rs
+    - crates/cito-native/src/core/setup.rs
+    - packaging/release.py
+    - packaging/test_release.py
+    - crates/cito-native/tests/support/distribution.rs
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T06:44:04.792435Z'
+    done_at: '2026-12-09T07:00:03.648100+00:00'
+    evidence: 'Implemented v97.m3-bundle-install (commit dfcac7904582e83fc66eaa597515eb0fe6a3a1a3,
+      cherry-picked onto main as 461b595c): extracted shared bundle installation primitives
+      (same-volume Candidate staging, destination parent lock, ditto copy, (dev, ino)-verified
+      publish_app + rollback handle, TrustPolicy::{LocalRelocation, SignedRelease},
+      clean-env standalone() launcher) into core/setup/bundle_install.rs and refactored
+      relocation.rs onto it; added <= 64 MiB DMG size gate in packaging/release.py
+      and unit tests in packaging/test_release.py. Verified via cargo fmt, strict
+      clippy, python3.11 packaging/release.py check (0.30.0), python3.11 unittest
+      packaging (63 passed), setup (106 passed, 1 ignored), and distribution (9 passed,
+      1 ignored).'
+  - id: v97.m3-updater-engine
+    name: 'Wave 2A (M3-B + M3-C/M2-A Setup): Stock-macOS Verified Self-Update Engine
+      (core/updater.rs), --apply-staged-update, Purge & launch_at_login Restore'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/updater.rs\n\
+      \    - crates/cito-native/src/core/mod.rs\n    - crates/cito-native/src/core/plugins.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/main.rs\n\
+      \    - site/docs/hosting.html\n    - crates/cito-native/tests/support/distribution.rs\n\
+      \    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/daemon/**\n    - src/macos/**\n    - README.md\n\
+      \    - site/docs/guide.html\n    - docs/DESIGN.md\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[M3-B]` Stock-macOS Verified Self-Update\
+      \ Engine (`crates/cito-native/src/core/updater.rs`, `core/mod.rs`, `plugins.rs`,\
+      \ `main.rs`, `site/docs/hosting.html`)**:\n    - Expose `pub(crate) fn parse_semver`\
+      \ from `crates/cito-native/src/core/plugins.rs` (single SemVer parser authority,\
+      \ zero duplication) and declare `pub mod updater;` in `crates/cito-native/src/core/mod.rs`.\n\
+      \    - **Runtime Install Ownership Classification**: classify the running bundle\
+      \ via `/usr/bin/codesign --display --verbose=4` + bundle/Homebrew Caskroom provenance\
+      \ into `InstallOwnership::{Unmanaged, HomebrewManaged, StandaloneManaged}` with\
+      \ **ZERO hardcoded Apple `TeamIdentifier` constants** (extract `<running_team_id>`\
+      \ dynamically from the currently signed running app; ad-hoc/unsigned/dev builds\
+      \ classify as `Unmanaged` and never self-install).\n    - **24h Zero-Quota Update\
+      \ Check & Single `UpdateState` Enum**:\n      - Resolve latest release version\
+      \ via GitHub Releases redirect/assets (`https://github.com/Tefx/cito/releases/latest`\
+      \ -> tag redirect + release asset URLs) with `CITO_UPDATE_URL` base override\
+      \ for hermetic loopback testing (**ZERO `api.github.com` JSON API calls**).\n\
+      \      - Document `CITO_UPDATE_URL` in `site/docs/hosting.html` (`#environment`\
+      \ client/daemon table) so `site-clipboard.mjs` production env-var parity passes\
+      \ immediately.\n      - Persist last-check metadata in `${state_dir}/update-check.json`\
+      \ with 24h throttle interval; model all update lifecycle phases in one exhaustive\
+      \ `UpdateState` sum type (no boolean flag soup).\n    - **Stock-macOS 4-Gate\
+      \ Admission under `update.lock` (ZERO runtime `stapler`/`xcrun`, ZERO `Sparkle.framework`)**:\n\
+      \      1. `parse_semver` proves `remote > CITO_VERSION`; same `MAJOR` admits\
+      \ 1-click install, while a `MAJOR` jump requires explicit confirmation.\n  \
+      \    2. Streamed download strictly capped at `<= 64 MiB` (abort immediately\
+      \ on overflow) + exact SHA-256 verification against `.dmg.sha256` sidecar (reusing\
+      \ `ureq`/`rustls`/`webpki-roots`/`sha2`, zero new Cargo deps).\n      3. Outer\
+      \ `.dmg` `/usr/bin/codesign --verify --strict` matching `<running_team_id>`.\n\
+      \      4. Private read-only `nobrowse` `hdiutil attach` + inner `Cito.app` verification\
+      \ via `bundle_install::TrustPolicy::SignedRelease { team_id: <running_team_id>,\
+      \ bundle_id: \"one.tefx.cito\", expected_version: remote_version }` (`codesign\
+      \ --verify --deep --strict`, `Info.plist` version == `remote_version`, `spctl\
+      \ --assess --type execute`), stage into destination volume via `bundle_install.rs`\
+      \ + verify + synchronous `hdiutil detach` (always detaching in cleanup without\
+      \ masking primary errors).\n    - **Detached `--apply-staged-update` Handover\
+      \ & Rollback**:\n      - Wire internal `--apply-staged-update` entrypoint (via\
+      \ `main.rs` or `setup.rs` WITHOUT adding to public `cli::USAGE` or `setup::USAGE`\
+      \ so `site-clipboard.mjs` CLI synopsis parity remains exact).\n      - Wait\
+      \ for old daemon exit, acquire `daemon.lock` + destination parent lock, swap\
+      \ via `bundle_install::publish_app` retaining displaced bundle handle, spawn\
+      \ `<target>/Contents/MacOS/Cito setup --open-app` via clean-env `standalone()`,\
+      \ verify `/health` reports `version == target_version` and runtime plugin shims\
+      \ are refreshed (preserving user `plugins/` and host hooks), and atomically\
+      \ roll back to the displaced bundle on pre-migration failure.\n  - **`[M2-A]`\
+      \ & `[M3-B]` & `[M3-C]` Setup Persistence & Purge Closure (`crates/cito-native/src/core/setup.rs`)**:\n\
+      \    - Keep `setup.rs` slim (do NOT bloat `setup.rs`; delegate update logic\
+      \ to `core/updater.rs` and install mechanics to `setup/bundle_install.rs`).\n\
+      \    - Sweep `${state_dir}/update-check.json` (and any `update.lock` / stale\
+      \ staging artifacts under state dir) during `--purge-data` / `disconnect_offline(...,\
+      \ purge_data: true)`.\n    - Ensure `--uninstall --purge-data` resets `global_shortcut`\
+      \ in `config.json` (via config purge/reset), while ordinary `Disconnect` and\
+      \ `--dry-run` leave `global_shortcut` untouched.\n    - Persist `launch_at_login:\
+      \ Option<bool>` into `config.json` when `cito setup --login-item` / `--no-login-item`\
+      \ runs, and in `cito setup --open-app` idempotently restore the LaunchAgent\
+      \ plist if `config.json` has `launch_at_login == Some(true)` and a Homebrew\
+      \ Cask upgrade removed the plist.\n  - **Hermetic Loopback & Negative-Gate Tests\
+      \ (`updater.rs`, `distribution.rs`, `discovery_and_setup.rs`)**:\n    - Loopback\
+      \ HTTP server tests covering: 24h throttle & `update-check.json` round-trip,\
+      \ same-major vs major-jump gating, negative gates (`> 64 MiB` overflow abort,\
+      \ `.dmg.sha256` mismatch, wrong/missing signature or Team ID, `Info.plist` version\
+      \ mismatch, `spctl` failure, rollback on pre-migration failure), ownership classification\
+      \ (`Unmanaged` / `HomebrewManaged` / `StandaloneManaged`), `mcp-stdio` restart\
+      \ survival across simulated daemon replacement, `--purge-data` sweeping `update-check.json`\
+      \ & resetting `global_shortcut`, and `launch_at_login` plist restoration on\
+      \ `setup --open-app`.\n\n- **Implementation Notes (Non-Binding):**\n  - Keep\
+      \ existing `setup::set_launch_at_login` signature unchanged so parallel Wave\
+      \ 2B (`daemon/http_actions.rs`) compiles without conflict; persist `launch_at_login`\
+      \ via `config.rs`'s helper in `setup.rs` (and Wave 2B calls the same `config.rs`\
+      \ helper in `set_launch_at_login` action).\n  - Run `node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ to confirm `CITO_UPDATE_URL` matches `site/docs/hosting.html` and public CLI\
+      \ `USAGE` is unchanged.\n\n- **Boundary:** Owner `senior-engineer`; strictly\
+      \ within `scope.allowed_paths` (disjoint from parallel Wave 2B `v97.m1m2-daemon-ipc-reopen`).\
+      \ Zero new Cargo deps, zero hardcoded Team IDs, zero runtime `stapler`/`xcrun`,\
+      \ zero `api.github.com` calls, zero `Sparkle.framework`, no binary staging.\n\
+      - **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `cargo test --locked -p cito-native updater -- --test-threads=2`, `cargo test\
+      \ --locked -p cito-native setup -- --test-threads=2`, `cargo test --locked -p\
+      \ cito-native --test native distribution -- --test-threads=2`, and `cargo test\
+      \ --locked -p cito-native --test native daemon::discovery_and_setup -- --test-threads=2`\
+      \ pass cleanly.\n- **Recovery:** Fix compiler, clippy, `site-clipboard.mjs`,\
+      \ or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && cargo test --locked -p cito-native updater -- --test-threads=2 && cargo test
+      --locked -p cito-native setup -- --test-threads=2 && cargo test --locked -p
+      cito-native --test native distribution -- --test-threads=2 && cargo test --locked
+      -p cito-native --test native daemon::discovery_and_setup -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: <passed/failed>
+
+      - `cargo test --locked -p cito-native updater -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native setup -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native distribution -- --test-threads=2`:
+      <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native daemon::discovery_and_setup
+      -- --test-threads=2`: <passed/failed>
+
+      - Confirmed loopback updater positive + negative gates, rollback, `mcp-stdio`
+      restart survival, `update-check.json` purge, `launch_at_login` restore, and
+      zero hardcoded Team IDs / `api.github.com` / `stapler`.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - crates/cito-native/src/core/setup/bundle_install.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/mod.rs
+    - crates/cito-native/src/main.rs
+    - site/docs/hosting.html
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v97.m2-config-hotkey-substrate
+    - v97.m3-bundle-install
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T07:00:10.532529Z'
+    done_at: '2026-12-09T07:30:18.721697+00:00'
+    evidence: 'Implemented v97.m3-updater-engine (commit 7bfb2e6373b61a7f51ab446e81d63c1bd25bbfcc,
+      cherry-picked onto main as 96b97097): added core/updater.rs with runtime codesign
+      InstallOwnership classification (Unmanaged/HomebrewManaged/StandaloneManaged,
+      zero hardcoded Team IDs), 24h GitHub Releases redirect/assets check + CITO_UPDATE_URL
+      override documented in site/docs/hosting.html, UpdateState enum, 4-gate stock-macOS
+      admission under update.lock (<=64 MiB download, SHA-256, outer DMG codesign,
+      private hdiutil mount + TrustPolicy::SignedRelease + spctl + synchronous detach),
+      detached --apply-staged-update handover with pre-migration rollback, purge sweep
+      of update-check.json & global_shortcut on uninstall purge, and launch_at_login
+      plist restore on setup --open-app. Verified via cargo fmt, strict clippy, site-clipboard.mjs
+      (31 passed), updater (6 passed), setup (107 passed, 1 ignored), distribution
+      (9 passed, 1 ignored), and daemon::discovery_and_setup (39 passed). Note: ConfigSnapshot::reset_hubs_locked
+      in config.rs retains launch_at_login/global_shortcut on disconnect-with-purge
+      and is queued for v97.consolidate.'
+  - id: v97.m1m2-daemon-ipc-reopen
+    name: 'Wave 2B (M1-B + M2-A + M3-C Daemon/Main): Directory local_candidates IPC,
+      Correlated listen_session, set_global_shortcut & --daemon-stdio Reopen Cut-Set'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/companion_projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/ui_ipc.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - src/macos/main.swift\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/support/ui/settlement.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/updater.rs\n    - crates/cito-native/src/core/setup.rs\n\
+      \    - crates/cito-native/src/core/setup/**\n    - crates/cito-native/src/core/plugins.rs\n\
+      \    - crates/cito-native/src/core/mod.rs\n    - crates/cito-native/src/main.rs\n\
+      \    - src/macos/Models.swift\n    - src/macos/Companion.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[M1-B]` Daemon Directory Local Candidate\
+      \ Projection & Correlated `listen_session` Settlement (`daemon/{http_actions,projection,companion_projection,ui_ipc,mod}.rs`)**:\n\
+      \    - Preserve `open_directory`'s initial non-blocking `refresh_available()`\
+      \ intent independently of `query_directory` coalescing so rapid keystrokes never\
+      \ drop the initial refresh.\n    - `query_directory` filters the cached `SessionActivity`\
+      \ candidate inventory in memory via Wave 1A's uncapped pre-cap engine (`<= 50`)\
+      \ with **ZERO per-keystroke plugin scans**, while background discovery completion\
+      \ advances `ui_revision` so an open Directory automatically refreshes with newly\
+      \ discovered local candidates.\n    - Project `local_candidates` as a separate\
+      \ typed array on `{\"op\": \"directory\"}` (`harness`, `harness_label`, `session_id`,\
+      \ `title`, `cwd`, `repo`, `branch`, `hub`, `endpoint_pid`, `ready_to_listen`,\
+      \ `needs_reload`, `reload_command`, `last_active_ms`) without mutating `peers`,\
+      \ `matched_count`, or `online_count`. Apply clean presentation projection in\
+      \ `companion_projection.rs` if needed without altering `peers` counts.\n   \
+      \ - **Correlated `listen_session` settlement & title hygiene**: return `{ ok:\
+      \ true, hub, listener_id, public_id, scoped_id, display_address }` in the correlated\
+      \ terminal `listen_session` response envelope alongside `request_id`. Ensure\
+      \ omitting `title` (or passing `null`/absent) on `listen_session` does NOT persist\
+      \ fallback titles into `session_custom_titles` (only explicit user renames /\
+      \ explicit `title` persist).\n  - **`[M2-A]` Daemon `global_shortcut` Projection\
+      \ & Action + `[M3-C]` `set_launch_at_login` Config Sync (`daemon/{http_actions,projection}.rs`)**:\n\
+      \    - Project `global_shortcut` (tri-state `Default` / `Disabled` / `Custom\
+      \ { key_code, modifiers }` from `config.json`) in `settings` projection and\
+      \ `ui_revision`.\n    - Expose typed daemon action `set_global_shortcut` validating\
+      \ symmetrically via `config.rs`, writing `config.json`, and returning a correlated\
+      \ receipt.\n    - Ensure `set_launch_at_login` in `http_actions.rs` also persists\
+      \ `launch_at_login: Some(enabled)` via `config.rs`'s helper so GUI toggle and\
+      \ CLI `--login-item` share one config authority.\n    - Keep `http_actions.rs`\
+      \ slim — delegate logic to `config.rs` / `session_activity.rs` / `search.rs`\
+      \ rather than adding inline sprawl.\n  - **`[M3-C]` Atomic `--daemon-stdio`\
+      \ & Standalone LaunchServices Reopen Cut-Set (`daemon/ui_ipc.rs` + `src/macos/main.swift`)**:\n\
+      \    - In `crates/cito-native/src/core/daemon/ui_ipc.rs` (`spawn_ui_binary`),\
+      \ pass internal flag `--daemon-stdio` when `cito daemon` spawns `cito-ui`.\n\
+      \    - In `src/macos/main.swift`, when `Helpers/Cito.app/Contents/MacOS/cito-ui`\
+      \ is launched directly by LaunchServices (e.g. Finder/Spotlight/Homebrew reopen)\
+      \ **without** `--daemon-stdio`, `--relocation-alert`, or `CITO_UI_HEADLESS=1`,\
+      \ `execv` the outer bundle launcher `../../../MacOS/Cito` with `[\"setup\",\
+      \ \"--open-app\"]` instead of starting Companion and exiting immediately on\
+      \ `/dev/null` stdin EOF. Preserve `--relocation-alert`, `CITO_UI_HEADLESS=1`,\
+      \ and dev/non-nested `cito-ui` invocation behavior cleanly.\n  - **Unit & Integration\
+      \ Regressions (`daemon/tests.rs`, `tests/support/ui/settlement.rs`)**:\n   \
+      \ - Daemon tests covering `open_directory` non-blocking refresh vs `query_directory`\
+      \ zero-scan in-memory filtering, background scan advancing `ui_revision`, `local_candidates`\
+      \ projection leaving `peers`/`matched_count`/`online_count` invariant, correlated\
+      \ `listen_session` response fields + omitting `title` never writing `session_custom_titles`,\
+      \ `set_global_shortcut` round-trip + validation rejection + `settings` projection,\
+      \ `set_launch_at_login` persisting to `config.json`, and `ui_ipc` passing `--daemon-stdio`\
+      \ + standalone `Helpers/Cito.app/Contents/MacOS/cito-ui` `execv` handoff probe.\n\
+      \n- **Implementation Notes (Non-Binding):**\n  - Keep `src/macos/main.swift`\
+      \ and `daemon/ui_ipc.rs` synchronized in this same step so `cito daemon` always\
+      \ passes `--daemon-stdio` and headless/UI test runners (`CITO_UI_HEADLESS=1`)\
+      \ continue working without interruption.\n  - Do NOT touch `core/updater.rs`\
+      \ or `setup.rs` in Wave 2B (Wave 3 wires `core::updater` into `daemon/{mod,http_actions,projection,ui_ipc}.rs`).\n\
+      \n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 2A `v97.m3-updater-engine`). Zero new Cargo deps,\
+      \ zero new `CITO_*` env vars, zero hardcoded plugin/channel names, English-only\
+      \ & vendor-neutral copy, no binary staging.\n- **Admit:** `cargo fmt --all --\
+      \ --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,\
+      \ `cargo test --locked -p cito-native daemon -- --test-threads=2`, and `cargo\
+      \ test --locked -p cito-native --test native ui::settlement -- --test-threads=2`\
+      \ pass cleanly.\n- **Recovery:** Fix Rust/Swift compiler, clippy, or test failures\
+      \ in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native daemon -- --test-threads=2
+      && cargo test --locked -p cito-native --test native ui::settlement -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `cargo test --locked -p cito-native daemon -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native ui::settlement -- --test-threads=2`:
+      <passed/failed>
+
+      - Confirmed `local_candidates` projection, correlated `listen_session` envelope
+      & title hygiene, `set_global_shortcut` + `set_launch_at_login` config sync,
+      `--daemon-stdio` + standalone `cito-ui` `execv` reopen.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - src/macos/main.swift
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v97.m1-search-substrate
+    - v97.m2-config-hotkey-substrate
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T07:00:10.532872Z'
+    done_at: '2026-12-09T07:30:10.554411+00:00'
+    evidence: 'Implemented v97.m1m2-daemon-ipc-reopen (commit 587882cf45cc08732af96cf928c5fbdb6ec7f1c1,
+      merged on main): decoupled open_directory''s non-blocking refresh_discovery()
+      from query_directory coalescing, projected local_candidates on directory frames
+      without altering peer counts, added ui_revision push on scan completion, returned
+      correlated listen_session receipt without creating fallback custom titles, added
+      set_global_shortcut + settings projection + set_launch_at_login config sync,
+      and passed --daemon-stdio with standalone Helpers/Cito.app/Contents/MacOS/cito-ui
+      execv outer-launcher reopen. Verified via cargo fmt, strict clippy, daemon (147
+      unit + 188 integration passed, 1 ignored), and ui::settlement (32 passed).'
+  - id: v97.daemon-updater-and-swift-core
+    name: 'Wave 3 (M3-B Daemon + Swift Core Bridge): Daemon Update State/Actions &
+      Swift Models.swift/Companion.swift Protocol Authority'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/ui_ipc.rs\n    - src/macos/Models.swift\n\
+      \    - src/macos/Companion.swift\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/support/ui/settlement.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - src/macos/DirectorySurface.swift\n    - src/macos/DirectoryCell.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - src/macos/UpdateSurface.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[M3-B]` Daemon Updater Wiring (`daemon/{mod,http_actions,projection,ui_ipc}.rs`)**:\n\
+      \    - Wire `core::updater` into `DaemonService`: non-blocking background 24h\
+      \ update check loop (throttled via `${state_dir}/update-check.json`, zero blocking\
+      \ on `/health` or accept loop, zero `api.github.com` calls), single authoritative\
+      \ `UpdateState` held on `DaemonService`.\n    - Project `update` state (`install_ownership`,\
+      \ current version, remote version, release notes URL, state/progress/error,\
+      \ major-jump flag) in `state`/`settings` frames and `ui_revision`.\n    - Expose\
+      \ typed daemon actions (`check_for_updates`, `install_update` with explicit\
+      \ major-jump confirmation support, `dismiss_update` if applicable) returning\
+      \ correlated receipts and initiating detached `--apply-staged-update` cleanly\
+      \ after staging succeeds.\n    - Ensure `setup_disconnect_all` with `purge_data:\
+      \ true` resets cached in-memory `UpdateState` and sweeps `update-check.json`\
+      \ / `global_shortcut`.\n  - **`[M1-B]` + `[M2-A/B]` + `[M3-B]` Swift Client\
+      \ Protocol & State Authority (`src/macos/Models.swift`, `src/macos/Companion.swift`)**:\n\
+      \    - Keep `Companion.swift` slim (monolith guardrail — no view layout sprawl\
+      \ inside `Companion.swift`; Wave 4 owns view layout in `DirectorySurface.swift`,\
+      \ `SettingsAppsTab.swift`, `MenuSurface.swift`, `SettingsSurface.swift`, `UpdateSurface.swift`).\n\
+      \    - **`Models.swift`**: decode `local_candidates` on `directory` frames,\
+      \ correlated `listen_session` receipt fields (`hub`, `listener_id`, `public_id`,\
+      \ `scoped_id`, `display_address`), tri-state `global_shortcut` config payload\
+      \ (`default` / `disabled` / `custom { key_code, modifiers }`), and `UpdateState`\
+      \ / `install_ownership` DTOs.\n    - **`Companion.swift` — Global Shortcut Lifecycle\
+      \ (`[M2-A]` & `[M2-B]`)**:\n      - Apply daemon-projected `global_shortcut`\
+      \ (defaulting to `⌃⌥K` when `Default`, unregistering live Carbon hotkey when\
+      \ `Disabled` or after GUI `Disconnect & Delete Data` purge).\n      - **One-time\
+      \ legacy migration**: ONLY when daemon projects `global_shortcut == Default`\
+      \ (absent in `config.json`) on initial startup AND legacy `UserDefaults(\"CitoDirectoryHotKey\"\
+      )` contains a valid decodable binding, import it into `config.json` via `set_global_shortcut`\
+      \ and remove the legacy `UserDefaults` key; ALSO remove the legacy `UserDefaults`\
+      \ key on GUI `Disconnect & Delete Data` purge.\n      - Keep configured `global_shortcut`\
+      \ strictly distinct from runtime Carbon `RegisterEventHotKey` success: on registration\
+      \ failure/conflict, keep `Default`/`Custom` persisted in config and project\
+      \ `registration_conflict` state (`\"<chord> is unavailable. Choose another shortcut.\"\
+      `) to UI.\n      - During shortcut recording: ignore IME marked-text preedit\
+      \ key events; `Esc` / `Cancel` preserves the existing binding without clearing\
+      \ or mutating config.\n      - Keep `Companion` properties/methods backwards-compatible\
+      \ with existing `SettingsAppsTab.swift` / `MenuSurface.swift` / `DirectorySurface.swift`\
+      \ call sites so Swift compiles cleanly with `-warnings-as-errors` until Wave\
+      \ 4 updates those surfaces.\n    - **`Companion.swift` — Correlated `listen_session`\
+      \ Settlement & Title Hygiene (`[M1-B]`)**:\n      - Ensure UI `listen_session`\
+      \ emissions from Directory/Menu omit `title` unless performing an explicit user\
+      \ rename (never send fallback titles into `listen_session`).\n      - Track\
+      \ correlated `listen_session` requests (for Directory `+ Listen` and `⇧Return`\
+      \ Listen & Message) by `request_id` + Directory visit/authority generation so\
+      \ Wave 4's `DirectorySurface.swift` opens `DirectoryComposerView` only when\
+      \ the correlated response settles for the still-current Directory visit/authority\
+      \ and no unsaved draft exists (never auto-sending).\n    - **`Companion.swift`\
+      \ — Update Actions & Unsaved-Draft Restart Guard (`[M3-B]` / `[S3]`)**:\n  \
+      \    - Store projected `UpdateState`, expose `checkForUpdates()`, `installUpdate(confirmMajor:)`,\
+      \ and a helper detecting unsaved Directory composer / Settings drafts so `UpdateSurface.swift`\
+      \ / `MenuSurface.swift` prompts for confirmation before restarting.\n  - **Unit\
+      \ & Integration Regressions (`daemon/tests.rs`, `tests/support/ui/settlement.rs`)**:\n\
+      \    - Test daemon update-check projection, `ui_revision` updates, `check_for_updates`\
+      \ / `install_update` receipt correlation, purge-data clearing update & shortcut\
+      \ state, and Swift companion receipt/protocol handling under `settlement.rs`.\n\
+      \n- **Implementation Notes (Non-Binding):**\n  - Keep `src/macos/Companion.swift`\
+      \ cleanly factored and strictly avoid adding view construction code there; Wave\
+      \ 4's 3 parallel tracks consume the clean state/actions established here.\n\n\
+      - **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`.\
+      \ Zero new Cargo deps, zero `Sparkle.framework`, zero floating notification\
+      \ popups, zero hardcoded plugin names or Team IDs, English-only & vendor-neutral\
+      \ copy, no binary staging.\n- **Admit:** `cargo fmt --all -- --check`, `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --locked\
+      \ -p cito-native daemon -- --test-threads=2`, and `cargo test --locked -p cito-native\
+      \ --test native ui::settlement -- --test-threads=2` pass cleanly (Swift builds\
+      \ with 0 warnings).\n- **Recovery:** Fix Rust/Swift compiler, clippy, or test\
+      \ failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native daemon -- --test-threads=2
+      && cargo test --locked -p cito-native --test native ui::settlement -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `cargo test --locked -p cito-native daemon -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native ui::settlement -- --test-threads=2`:
+      <passed/failed>
+
+      - Confirmed daemon 24h update check + `UpdateState` projection/actions, Swift
+      `Models.swift`/`Companion.swift` decoding, one-time `UserDefaults("CitoDirectoryHotKey")`
+      migration & purge cleanup, Carbon `registration_conflict` separation, IME preedit
+      guard, correlated `listen_session` settlement & title hygiene, and unsaved-draft
+      restart guard helper.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - crates/cito-native/src/core/updater.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v97.m3-updater-engine
+    - v97.m1m2-daemon-ipc-reopen
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T07:30:25.667519Z'
+    done_at: '2026-12-09T08:00:50.589637+00:00'
+    evidence: 'Implemented v97.daemon-updater-and-swift-core (commit 46fbe4af2718519d7fb0e177c1a0bd61aa74fb1d,
+      cherry-picked onto main as d00f0ffa): added DaemonUpdates + non-blocking release-updater
+      worker thread in daemon/mod.rs, check_for_updates/install_update correlated
+      actions & purge safety fences in daemon/http_actions.rs, update + global_shortcut
+      projection in daemon/projection.rs, and DirectoryCandidate + GlobalHotKey.Preference
+      + ShortcutRegistration + UpdateState + correlated listen_session settlement
+      + legacy UserDefaults migration & purge + unsaved-draft helper in src/macos/{Models,Companion}.swift.
+      Verified via cargo fmt --all -- --check, cargo clippy --workspace --all-targets
+      --locked -- -D warnings, cargo test --locked -p cito-native daemon -- --test-threads=2
+      (337 passed, 0 failed, 1 ignored historical v0.24.0 fixture), cargo test --locked
+      -p cito-native --test native ui::settlement -- --test-threads=2 (33 passed,
+      0 failed), and swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift.'
+  - id: v97.s1-directory-surface
+    name: 'Wave 4A (S1 Directory UI): Sectioned Network + Local Candidates Table,
+      Keyboard/Quick-Select/Reload Semantics & Promotion Selection Preservation'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/DirectoryCell.swift\n    - crates/cito-native/tests/support/ui/directory.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/**\n    - src/macos/Models.swift\n    - src/macos/Companion.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - src/macos/UpdateSurface.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - docs/**\n    - site/**\n    - README.md\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - **`[S1]` Directory Local Candidate Surface (`src/macos/DirectorySurface.swift`,\
+      \ `src/macos/DirectoryCell.swift`)**:\n    - Single scrollable `NSTableView`\
+      \ at `736×440 pt` (`560 pt` compact) with `52 pt` rows and nonselectable `24\
+      \ pt` section headers:\n      - `In Network` and `Available on This Mac` (or\
+      \ `Available on This Mac · <hub>` when multiple Hubs are enabled in `All Hubs`).\n\
+      \      - Omit the local section completely when `local_candidates` is empty.\n\
+      \      - When `peers` is empty but `local_candidates` is non-empty, keep local\
+      \ matches visible alongside `\"No network matches\"`.\n      - When both `peers`\
+      \ and `local_candidates` are empty, show `\"No matching sessions or people\"\
+      ` + `Reset Filters`.\n    - **Candidate Row Actions & Keyboard Semantics**:\n\
+      \      - Ready candidate row renders trailing `+ Listen` action (emitting `listen_session`\
+      \ without fallback `title`).\n      - `⇧Return` on a ready candidate runs Listen\
+      \ & Message: opens `DirectoryComposerView` **only** when the correlated `listen_session`\
+      \ settles for the still-current Directory visit/authority and no unsaved draft\
+      \ exists; **NEVER auto-sends**.\n      - Plain `Return` on a local candidate\
+      \ in `Quick Select` MUST NOT copy, enroll, or close Directory — instead show\
+      \ `\"Listen to this session before copying its address.\"`.\n      - Reload-required\
+      \ candidate renders a copyable `<reloadCommand>` pill (sourced dynamically from\
+      \ manifest `reload_command`, zero hardcoded plugin names, accessibility label\
+      \ `\"Copy <reloadCommand>\"`) + `\"Run <reloadCommand> in <App> before listening.\"\
+      `.\n    - **Navigation, Promotion Identity & Compact Footer**:\n      - Up/Down\
+      \ arrow keys skip nonselectable `24 pt` section headers cleanly.\n      - Preserve\
+      \ selection across `Candidate -> RemotePeer` promotion by `(harness, session_id)`\
+      \ identity so listening to a selected candidate keeps focus on the promoted\
+      \ network peer.\n      - Keep compact footer shortcut hints `<= 272 pt` wide\
+      \ and context-accurate per selected row kind (network peer vs ready local candidate\
+      \ vs reload-required candidate vs composer open).\n  - **Hermetic UI & HeadlessOracle\
+      \ Tests (`crates/cito-native/tests/support/ui/directory.rs`)**:\n    - Verify\
+      \ `736 pt` and `560 pt` widths in Light/Dark appearances (geometry, zero clipping,\
+      \ AA contrast, compact footer `<= 272 pt`), section-header skipping on arrow\
+      \ navigation, empty-peers-with-local-matches vs both-empty states, `+ Listen`\
+      \ title hygiene, `⇧Return` correlated Listen & Message without auto-send, `Quick\
+      \ Select` plain `Return` guard message, reload-required pill copy/accessibility\
+      \ label, and `(harness, session_id)` selection preservation across `Candidate\
+      \ -> RemotePeer` promotion.\n\n- **Implementation Notes (Non-Binding):**\n \
+      \ - Use `NSTableViewDelegate.tableView(_:heightOfRow:)` (`24 pt` for section\
+      \ headers, `52 pt` for peer/candidate rows) and `tableView(_:shouldSelectRow:)`\
+      \ returning `false` for section headers so keyboard navigation and click selection\
+      \ stay native and deterministic.\n  - Keep all labels/accessibility text English-only\
+      \ and data-driven from projected harness metadata (`reload_command`, `harness_label`).\n\
+      \n- **Boundary:** Owner `frontend-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 4 tracks `v97.s2s3-settings-menu-update-ui` and\
+      \ `v97.docs-and-site`). Zero hardcoded plugin names, English-only & vendor-neutral\
+      \ copy, no binary staging.\n- **Admit:** `cargo fmt --all -- --check`, `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test\
+      \ --locked -p cito-native --test native ui::directory -- --test-threads=2` pass\
+      \ cleanly (Swift builds with 0 warnings).\n- **Recovery:** Fix Swift `-warnings-as-errors`,\
+      \ geometry/oracle, or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --test native
+      ui::directory -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `cargo test --locked -p cito-native --test native ui::directory -- --test-threads=2`:
+      <passed/failed>
+
+      - Confirmed 736pt & 560pt geometry/contrast, 52pt rows + nonselectable 24pt
+      section headers, `+ Listen`, `⇧Return` correlated Listen & Message (no auto-send),
+      Quick Select plain `Return` guard, reload pill copy/a11y, `(harness, session_id)`
+      selection preservation, and <=272pt compact footer.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v97.daemon-updater-and-swift-core
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-09T08:01:02.085551Z'
+    done_at: '2026-12-09T08:28:49.752382+00:00'
+    evidence: Implemented Directory local candidate surface, single-table section
+      headers, promotion selection preservation, Listen & Message composer gating,
+      Quick Select guidance, and 32/32 ui::directory AppKit/HeadlessOracle tests on
+      upstream bridge 85e08f4a (plus upstream bridge commit 85e08f4a adding RemotePeer.session_id,
+      DirectoryRow, and HeadlessOracle row compatibility). Verified swiftc -typecheck
+      -warnings-as-errors, cargo fmt --all -- --check, cargo clippy --workspace --all-targets
+      --locked -- -D warnings, ui::directory 32/32 passed, and 560/736 pt Light/Dark
+      AppKit renders. Commit 78f31e09a2d5ffccd31015f797722f440a34eee4 fast-forwarded
+      onto main.
+  - id: v97.s2s3-settings-menu-update-ui
+    name: 'Wave 4B (S2 + S3 UI + Oracle): Top-of-Tab Global Shortcut, Menu Badge &
+      Inline Update Row, Settings Updates… & UpdateSurface.swift'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/SettingsAppsTab.swift\n\
+      \    - src/macos/MenuSurface.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/UpdateSurface.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/menu.rs\n    - crates/cito-native/tests/support/ui/capabilities.rs\n\
+      \    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/**\n\
+      \    - src/macos/DirectorySurface.swift\n    - src/macos/DirectoryCell.swift\n\
+      \    - src/macos/Models.swift\n    - src/macos/Companion.swift\n    - docs/**\n\
+      \    - site/**\n    - README.md\n    - bin/**\n    - plugins/*/bin/**\n```\n\
+      \n- **Binding Requirements:**\n  - **`[S2]` Settings Top-of-Tab Global Shortcut\
+      \ & Menu Directory Shortcut Badge (`src/macos/SettingsAppsTab.swift`, `src/macos/MenuSurface.swift`)**:\n\
+      \    - Place `Global Shortcut` at the **top** of `Settings → Agent Apps` (replacing\
+      \ the 1-line intro so it remains cleanly above the fold even when a `40 pt`\
+      \ error/notice banner is visible).\n    - Support all tri-state controls: `Default`\
+      \ (`⌃⌥K`), `Record…`/`Change…`, `Clear` (`Disabled` / `Off`), contextual `Reset`\
+      \ (shown/enabled when custom or disabled to restore `Default` `⌃⌥K`), and conflict\
+      \ notice `\"<chord> is unavailable. Choose another shortcut.\"` without overwriting\
+      \ saved config.\n    - Surface the active registered global chord in `MenuSurface`\
+      \ `Directory…` (`174×28 pt`, `68 pt` trailing slot): render as clean 2-line\
+      \ `13 pt` stack or non-clipping badge with tooltip `\"Search Directory (⌘K in\
+      \ Cito · <chord> anywhere)\"` (falling back cleanly when disabled or unregistered).\n\
+      \  - **`[S3]` Zero-Chrome Steady-State Menu Update Row & Settings In-Window\
+      \ Update View (`src/macos/MenuSurface.swift`, `src/macos/SettingsSurface.swift`,\
+      \ `src/macos/UpdateSurface.swift`)**:\n    - **Menu Bar (`MenuSurface.swift`)**:\
+      \ **ZERO steady-state update chrome** when up-to-date/idle/unmanaged; ONLY when\
+      \ an update is available, render one `32 pt` inline row immediately above the\
+      \ Menu footer:\n      - `Update Available (vX.Y.Z)` + `Update & Restart` for\
+      \ same-major `StandaloneManaged`, OR\n      - `Update Available (vX.Y.Z)` +\
+      \ `Update…` for `HomebrewManaged` or cross-major updates (opening the in-window\
+      \ Settings update view).\n    - **Settings Window (`SettingsSurface.swift`,\
+      \ new `src/macos/UpdateSurface.swift`)**:\n      - Keep the 3 Settings tabs\
+      \ (`Agent Apps`, `Human Channels`, `Hubs & Network`) completely unchanged.\n\
+      \      - Add a compact `Updates…` button in Settings' `44 pt` persistent footer\
+      \ (fitting cleanly alongside Launch at Login and Disconnect Agent Apps without\
+      \ clipping) that opens an in-window update view implemented in dedicated `src/macos/UpdateSurface.swift`\
+      \ (zero floating notification popups, zero `Sparkle.framework`).\n      - `UpdateSurface.swift`\
+      \ renders: installed version (`vX.Y.Z`), `Check for Updates`, `Release Notes\
+      \ ↗` link, clear state progression (checking / up to date / available / downloading\
+      \ / verifying / ready to restart / error), `Retry` and `Download Manually` on\
+      \ failure, `Update Cito with Homebrew` + copyable Cask upgrade command pill\
+      \ (`brew upgrade --cask tefx/tap/cito`) when `HomebrewManaged`, major-version\
+      \ confirmation step when `remote.major > current.major`, and confirmation prompt\
+      \ before restart whenever Directory or Settings holds an unsaved draft.\n  -\
+      \ **`HeadlessOracle` Geometry & Contrast Verification (`src/macos/HeadlessOracle.swift`,\
+      \ `tests/support/ui/{menu,capabilities,oracle_e2e}.rs`)**:\n    - Extend `HeadlessOracle.swift`\
+      \ as needed (test-only; compiled out of release binaries by `build.rs`) to exercise\
+      \ shortcut recording/modifiers/IME preedit, registration conflict, Menu `68\
+      \ pt` shortcut badge + `32 pt` update row, top-of-tab shortcut with `40 pt`\
+      \ banner, and Settings `Updates…` view states.\n    - Add Light/Dark geometry,\
+      \ AA contrast, and interaction regressions in `menu.rs`, `capabilities.rs`,\
+      \ and `oracle_e2e.rs` verifying zero clipping, zero overlap, zero steady-state\
+      \ Menu update chrome, `40 pt` banner above-the-fold visibility, and draft-confirm\
+      \ before restart.\n\n- **Implementation Notes (Non-Binding):**\n  - `crates/cito-native/build.rs`\
+      \ auto-discovers all `src/macos/*.swift` files and strips `HeadlessOracle.swift`\
+      \ on release builds, so adding `src/macos/UpdateSurface.swift` requires zero\
+      \ `build.rs` edits.\n  - Keep `MenuSurface.swift` and `SettingsSurface.swift`\
+      \ concise by placing all update sheet/panel layout and actions inside `src/macos/UpdateSurface.swift`.\n\
+      \n- **Boundary:** Owner `frontend-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 4 tracks `v97.s1-directory-surface` and `v97.docs-and-site`).\
+      \ Zero hardcoded plugin names or Team IDs, zero floating notification popups,\
+      \ English-only & vendor-neutral copy, no binary staging.\n- **Admit:** `cargo\
+      \ fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --\
+      \ -D warnings`, `cargo test --locked -p cito-native --test native ui::menu --\
+      \ --test-threads=2`, `cargo test --locked -p cito-native --test native ui::capabilities\
+      \ -- --test-threads=2`, and targeted `ui::oracle_e2e` tests pass cleanly (Swift\
+      \ builds with 0 warnings).\n- **Recovery:** Fix Swift `-warnings-as-errors`,\
+      \ geometry/contrast oracle, or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --test native
+      ui::menu -- --test-threads=2 && cargo test --locked -p cito-native --test native
+      ui::capabilities -- --test-threads=2 && cargo test --locked -p cito-native --test
+      native ui::oracle_e2e -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <PASS/FAIL>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <PASS/FAIL,
+      warnings count>
+
+      - `cargo test --locked -p cito-native --test native ui::menu -- --test-threads=2`:
+      <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native ui::capabilities -- --test-threads=2`:
+      <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native ui::oracle_e2e -- --test-threads=2`:
+      <passed/failed>
+
+      - Confirmed top-of-tab Global Shortcut above the fold with 40pt banner, Menu
+      68pt shortcut badge + tooltip, zero steady-state Menu update chrome + 32pt inline
+      update row, Settings 44pt footer `Updates…` + in-window `UpdateSurface.swift`
+      (Standalone + Homebrew + major jump + unsaved-draft guard) across Light/Dark
+      appearances.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/capabilities.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v97.daemon-updater-and-swift-core
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-09T08:01:02.085877Z'
+    done_at: '2026-12-09T08:33:43.554149+00:00'
+    evidence: 'Implemented Wave 4B (S2 + S3 UI + Oracle): moved Global Shortcut row
+      to top of Agent Apps above the fold under 40pt banner with Default/Disabled/Custom/Reset/conflict
+      display, updated Menu Directory badge (68pt activeGlobalHotKeyBinding only)
+      and tooltip, added steady-state-zero-chrome Menu inline update row, and added
+      Settings 44pt footer Updates... + UpdateSurface.swift (Standalone + Homebrew
+      + major jump + unsaved-draft confirmation + Recovery). Verified swiftc headless
+      & prod -warnings-as-errors, cargo fmt --all -- --check, cargo clippy --workspace
+      --all-targets --locked -- -D warnings, ui::menu 36/36, ui::capabilities 10/10,
+      ui::oracle_e2e 47/47 (+1 ignored screenshot generator), and Light/Dark Retina
+      screenshots. Rebased and fast-forwarded onto main. Note: legacy test ui::settings_hubs::global_shortcut_recorder_validates_cancels_changes_and_clears
+      at settings_hubs.rs:218 still asserts old reserved-Command-K copy for v97.consolidate.'
+  - id: v97.docs-and-site
+    name: 'Wave 4C (Docs + Site): Update README.md, site/docs/guide.html, docs/DESIGN.md
+      & site-clipboard.mjs Parity'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - README.md\n\
+      \    - site/docs/guide.html\n    - docs/DESIGN.md\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/**\n    - src/macos/**\n    - site/index.html\n\
+      \    - site/docs/hosting.html\n    - site/docs/architecture.html\n    - site/docs/plugins.html\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - **`[S2]` Documentation & Guide Updates (`README.md`, `site/docs/guide.html`,\
+      \ `docs/DESIGN.md`, `site-clipboard.mjs`)**:\n    - Update `README.md` and `site/docs/guide.html`\
+      \ (preserving all required anchors/IDs such as `#installation`, `#option-2-download-cito-app-for-macos`,\
+      \ page outlines, `toc-compact`/`toc-desktop`, and version `0.30.0` metadata)\
+      \ to document:\n      1. Default out-of-the-box global shortcut `⌃⌥K` (`Settings\
+      \ → Agent Apps → Global Shortcut`, custom/clear/reset, reserved `⌘K` inside\
+      \ Cito).\n      2. Directory local candidate discovery and one-step join (`In\
+      \ Network` + `Available on This Mac`, `+ Listen`, `⇧Return` Listen & Message,\
+      \ copyable reload command when needed, while keeping MCP `cito_find` / CLI `cito\
+      \ find` Hub-only).\n      3. Built-in verified `Cito.app` updates (`Settings\
+      \ → Updates…`, automatic 24h checks, stock-macOS signature/Gatekeeper verification,\
+      \ Homebrew Cask upgrade guidance, and LaunchServices reopen / Launch at Login\
+      \ continuity across upgrades).\n    - Update `docs/DESIGN.md` to record the\
+      \ authoritative Phase `v97` architecture and contracts:\n      - `M1`: shared\
+      \ `core/daemon/search.rs`, pre-cap uncapped `SessionActivity` candidate filtering\
+      \ (`<= 50`), target-Hub/`All Hubs` semantics, `local_candidates` projection,\
+      \ correlated `listen_session` envelope & title hygiene, Hub-only MCP/CLI boundary.\n\
+      \      - `M2`: profile-scoped tri-state `global_shortcut` (`Default`=`⌃⌥K` /\
+      \ `Disabled` / `Custom`), one-time `UserDefaults(\"CitoDirectoryHotKey\")` migration,\
+      \ configured vs Carbon registration conflict, layout-aware special-key formatting,\
+      \ symmetric `⌘K` reservation.\n      - `M3`: shared `core/setup/bundle_install.rs`,\
+      \ `core/updater.rs` ownership classification & 4-gate stock-macOS admission\
+      \ (`<= 64 MiB`, `.dmg.sha256`, outer/inner `codesign`, `Info.plist`, `spctl`,\
+      \ `--apply-staged-update` rollback, `CITO_UPDATE_URL`, `update-check.json` purge),\
+      \ `--daemon-stdio` & standalone `cito-ui` reopen, `launch_at_login: Option<bool>`\
+      \ config persistence/restore.\n      - `S1`–`S3`: Directory sectioned table,\
+      \ top-of-tab shortcut + Menu `68 pt` badge, zero steady-state Menu update chrome\
+      \ + `32 pt` inline row + Settings `44 pt` footer `Updates…` / `UpdateSurface.swift`.\n\
+      \    - Update `crates/cito-native/tests/support/site-clipboard.mjs` if any coupled\
+      \ guide outline/anchor/doc check requires alignment, and verify `node --test\
+      \ crates/cito-native/tests/support/site-clipboard.mjs` passes with 0 failures.\n\
+      \n- **Implementation Notes (Non-Binding):**\n  - Keep `CITO_VERSION = 0.30.0`\
+      \ everywhere — do NOT change version metadata, download URLs, or `application-version`\
+      \ meta tags.\n  - Keep `site/docs/guide.html` `toc-compact` and `toc-desktop`\
+      \ outlines in exact 1-to-1 sync with `<h2/h3 id=\"...\">` headings and ensure\
+      \ every trailing `→`/`↗` arrow in links/buttons uses `\\u00a0` (`&nbsp;`), every\
+      \ `<pre>` has `tabindex=\"0\"` and a copy button, and zero inline `style=` attributes\
+      \ exist.\n\n- **Boundary:** Owner `software-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 4 tracks `v97.s1-directory-surface` and `v97.s2s3-settings-menu-update-ui`).\
+      \ English-only & vendor-neutral examples (`personal`, `work`, `alice`, `bob`,\
+      \ `acme/service`, `https://id.example.com`), version `0.30.0` unchanged.\n-\
+      \ **Admit:** `git diff --check`, `python3 packaging/release.py check` (`0.30.0`),\
+      \ and `node --test crates/cito-native/tests/support/site-clipboard.mjs` pass\
+      \ cleanly with 0 failures.\n- **Recovery:** Fix broken anchors, outline drift,\
+      \ HTML/Markdown links, or `site-clipboard.mjs` assertions in-worktree within\
+      \ `allowed_paths`."
+    verification: git diff --check && python3 packaging/release.py check && node --test
+      crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Files modified: <list>
+
+
+      ## Verification
+
+      - `git diff --check`: <PASS/FAIL>
+
+      - `python3 packaging/release.py check`: <version output>
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: <passed/failed>
+
+      - Confirmed README.md, site/docs/guide.html, and docs/DESIGN.md accurately document
+      default `⌃⌥K`, Directory local candidate join, and verified `Cito.app` updates
+      in English with vendor-neutral examples and version `0.30.0` unchanged.
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - README.md
+    - site/docs/guide.html
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v97.daemon-updater-and-swift-core
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-09T08:01:02.086161Z'
+    done_at: '2026-12-09T08:05:37.243835+00:00'
+    evidence: 'Implemented v97.docs-and-site (commit e78a82a5c871ea23f3bf1df6465fb066b91b4319,
+      cherry-picked onto main as ed202fe0): updated README.md, site/docs/guide.html
+      (preserving anchors and synchronized toc-compact/toc-desktop outlines), and
+      docs/DESIGN.md to document default global shortcut ⌃⌥K + reserved ⌘K, Directory
+      local candidate discovery & + Listen / ⇧Return Listen & Message / Hub-only MCP
+      & CLI boundary, and verified Cito.app updates + Homebrew Cask guidance + launch_at_login
+      reopen continuity. Verified via git diff --check, python3.11 packaging/release.py
+      check (0.30.0), and node --test crates/cito-native/tests/support/site-clipboard.mjs
+      (31 passed, 0 failed).'
+  - id: v97.consolidate
+    name: 'Consolidation (v97.consolidate): Cross-Track 2D DSE/De-Bloat Sweep, Full
+      Oracle & Workspace Checks, and Release Binary Staging [REQUIRES_SKILL: contract-and-simplicity]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/search.rs\n\
+      \    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/companion_projection.rs\n    - crates/cito-native/src/core/daemon/ui_ipc.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/session_activity.rs\n\
+      \    - crates/cito-native/src/core/config.rs\n    - crates/cito-native/src/core/plugins.rs\n\
+      \    - crates/cito-native/src/core/mod.rs\n    - crates/cito-native/src/core/updater.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/core/setup/*.rs\n\
+      \    - crates/cito-native/src/main.rs\n    - packaging/release.py\n    - packaging/test_release.py\n\
+      \    - src/macos/GlobalHotKey.swift\n    - src/macos/UIPrimitives.swift\n  \
+      \  - src/macos/main.swift\n    - src/macos/Models.swift\n    - src/macos/Companion.swift\n\
+      \    - src/macos/DirectorySurface.swift\n    - src/macos/DirectoryCell.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - src/macos/UpdateSurface.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - crates/cito-native/tests/support/**\n\
+      \    - README.md\n    - site/docs/guide.html\n    - site/docs/hosting.html\n\
+      \    - docs/DESIGN.md\n    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Binding Requirements:**\n\
+      \  - **Post-Integration 2D Contract & Simplicity Sweep (`83990cd9b92df8e54111317759e304fd6c8521d2..HEAD`)**:\n\
+      \    - Audit all integrated Wave 1–4 tracks across `AGENTS.md` Laws I–III and\
+      \ `contract-and-simplicity`:\n      1. **Monolith & Surface-Economy Guardrail\
+      \ (`[SIMPLIFY_SURFACE]`)**: confirm `setup.rs`, `http_actions.rs`, and `Companion.swift`\
+      \ were not bloated and core mechanisms live cleanly in `daemon/search.rs`, `setup/bundle_install.rs`,\
+      \ `core/updater.rs`, and `src/macos/UpdateSurface.swift`. Eliminate any duplicate\
+      \ helpers, dead aliases, compatibility shims left over from Wave 1–3 sequencing,\
+      \ boolean flag soup, or unused imports ($\\Pi_{\\downarrow}$ over $\\Pi_{\\\
+      uparrow}$).\n      2. **Cross-Track Producer–Consumer Closure**:\n         -\
+      \ `daemon/search.rs` <-> `mcp.rs` (Hub-only `cito_find`/`cito find`) <-> `session_activity.rs`\
+      \ <-> `daemon/http_actions.rs` <-> `DirectorySurface.swift` (`local_candidates`,\
+      \ correlated `listen_session` settlement, title hygiene, `(harness, session_id)`\
+      \ selection promotion).\n         - `config.rs` <-> `daemon/http_actions.rs`\
+      \ <-> `setup.rs` <-> `GlobalHotKey.swift` <-> `Companion.swift` <-> `SettingsAppsTab.swift`\
+      \ / `MenuSurface.swift` (tri-state `global_shortcut`, `UserDefaults` one-time\
+      \ migration & purge removal, Carbon conflict separation, symmetric `⌘K` reservation,\
+      \ IME preedit, `68 pt` Menu badge).\n         - `bundle_install.rs` <-> `relocation.rs`\
+      \ <-> `updater.rs` <-> `packaging/release.py` (`<= 64 MiB`) <-> `daemon` <->\
+      \ `main.swift` (`--daemon-stdio` & LaunchServices reopen) <-> `MenuSurface.swift`\
+      \ / `SettingsSurface.swift` / `UpdateSurface.swift` + `launch_at_login` config\
+      \ restore.\n         - `README.md`, `site/docs/{guide,hosting}.html`, `docs/DESIGN.md`,\
+      \ and `site-clipboard.mjs` parity.\n      3. **Complete `HeadlessOracle` Cross-Surface\
+      \ Verification**: ensure hermetic tests cover ALL new states (`736 pt` & `560\
+      \ pt` Directory, top-of-tab shortcut with `40 pt` banner, Menu `68 pt` badge\
+      \ + `32 pt` update row, Settings `Updates…` view, loopback HTTP updater + negative\
+      \ gates + `mcp-stdio` restart survival + standalone `cito-ui` reopen) in Light\
+      \ and Dark appearances with zero clipping or contrast regressions.\n  - **Full\
+      \ Workspace Verification & Signed Release Binary Staging**:\n    - Run `python3\
+      \ packaging/release.py check` (confirming `0.30.0`), `/usr/bin/ruby -c packaging/homebrew/cito.rb`,\
+      \ and `python3 -m unittest discover -s packaging -p 'test_*.py' -v`.\n    -\
+      \ Run `node --test crates/cito-native/tests/support/site-clipboard.mjs`.\n \
+      \   - Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`.\n    - Run full `cargo test --workspace --locked\
+      \ -- --test-threads=2`.\n    - Run `RUSTFLAGS='-D warnings' cargo build --release\
+      \ --locked` to stage freshly signed release binaries into `bin/**` and `plugins/*/bin/**`,\
+      \ confirming `8/8` strict `codesign --verify --deep --strict`, `0` `HeadlessOracle`\
+      \ exported symbols in `bin/cito-ui-darwin-arm64`, `bin/cito --version` == `cito\
+      \ v0.30.0`, zero hardcoded plugin/channel names or Apple Team IDs in `core/`\
+      \ and `src/macos/*.swift`, and `state.rs` (`PRAGMA user_version = 7`) + `Cargo.toml`/`Cargo.lock`\
+      \ untouched.\n\n- **Implementation Notes (Non-Binding):**\n  - Preserve incremental\
+      \ `target/` during iterations and run `cargo test --workspace` with `--test-threads=2`.\n\
+      \  - This is the SOLE step in Phase `v97` permitted to stage `bin/**` and `plugins/*/bin/**`.\n\
+      \n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (`Cargo.toml`, `Cargo.lock`, `state.rs`, `plan.yaml`, `~/.cito/**`, `~/.pi/**`,\
+      \ `/Applications/Cito.app/**` blocked). Keep version `0.30.0`, `PRAGMA user_version\
+      \ = 7`, zero Git release tags.\n- **Admit:** All consolidation checks (`packaging/release.py\
+      \ check`, `ruby -c`, `unittest packaging`, `site-clipboard.mjs`, `cargo fmt`,\
+      \ `cargo clippy`, `cargo test --workspace`, `cargo build --release`, `8/8` strict\
+      \ `codesign`, `0` `HeadlessOracle` exports, `cito v0.30.0`) pass with 0 failures\
+      \ and 0 warnings.\n- **Recovery:** Remediate any cross-track seam, DSE, oracle,\
+      \ or simplification defect in-worktree within `allowed_paths` and rerun affected\
+      \ + full checks until green."
+    verification: python3 packaging/release.py check && /usr/bin/ruby -c packaging/homebrew/cito.rb
+      && python3 -m unittest discover -s packaging -p 'test_*.py' -v && node --test
+      crates/cito-native/tests/support/site-clipboard.mjs && cargo fmt --all -- --check
+      && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test
+      --workspace --locked -- --test-threads=2 && RUSTFLAGS='-D warnings' cargo build
+      --release --locked
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Staged binaries refreshed: <8/8 list>
+
+
+      ## 2D Consolidation Sweep
+
+      - Cross-track seams audited: <M1, M2, M3, S1, S2, S3, Docs>
+
+      - Simplifications / fixes applied: <list or none>
+
+      - Monolith guardrail check (`setup.rs`, `http_actions.rs`, `Companion.swift`
+      line deltas): <summary>
+
+
+      ## Verification
+
+      - `python3 packaging/release.py check`: <0.30.0>
+
+      - `/usr/bin/ruby -c packaging/homebrew/cito.rb`: <Syntax OK>
+
+      - `python3 -m unittest discover -s packaging -p ''test_*.py'' -v`: <passed/failed>
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: <passed/failed>
+
+      - `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --locked
+      -- -D warnings`: <PASS, 0 warnings>
+
+      - `cargo test --workspace --locked -- --test-threads=2`: <passed/failed/ignored>
+
+      - `RUSTFLAGS=''-D warnings'' cargo build --release --locked` + `8/8` strict
+      `codesign` + `0` `HeadlessOracle` exports + `bin/cito --version` == `cito v0.30.0`:
+      <PASS>
+
+      - Gaps: <none or concrete list>'
+    refs:
+    - crates/cito-native/src/core/daemon/search.rs
+    - crates/cito-native/src/core/setup/bundle_install.rs
+    - crates/cito-native/src/core/updater.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/GlobalHotKey.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - packaging/release.py
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v97.s1-directory-surface
+    - v97.s2s3-settings-menu-update-ui
+    - v97.docs-and-site
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T08:40:23.390407Z'
+    done_at: '2026-12-09T10:42:50.486321+00:00'
+    evidence: '## Artifact
+
+      - Commit: 8c6670118f8ce09620504a5c8736f3249b9ffc58 (fast-forwarded onto main)
+
+      - Staged binaries refreshed (8/8): bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64,
+      plugins/antigravity/bin/cito-plugin-antigravity, plugins/claude/bin/cito-claude-hook,
+      plugins/claude/bin/cito-plugin-claude, plugins/codex/bin/cito-plugin-codex,
+      plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+
+      ## 2D Consolidation Sweep
+
+      - Closed all Bucket 1 & Bucket 2 items from the 3-way 2D Discovery Pass (M1
+      exact Hub case-collision guard, harness_mode="all" vs legacy harness, pre-cap
+      custom_title projection, Human display_address; M2 purge reset of global_shortcut/launch_at_login
+      + --open-app config lock + update.lock exclusion before purge; M3 Homebrew --appdir
+      classification, handover fence, surviving-daemon Staged recovery & handover-error
+      clearing, retained DMG mount detach recovery, strict 2-space .dmg.sha256 parity;
+      Swift DirectoryCandidate last_active_ms reload fix, single-owner update error
+      routing & Retry banner clearing, table-focused Return modifier/repeat gate,
+      layout-aware GlobalHotKey labels, Menu listen_session title deletion, HeadlessOracle
+      selected-row contrast & extended Light/Dark matrix, stale legacy test cleanup,
+      plus bundle_install/updater/projection Pi_down deduplication & shutdown FD isolation
+      fix).
+
+      - Monolith guardrails vs 1148e5bd: setup.rs +42/-23, http_actions.rs +77/-18,
+      Companion.swift +63/-20; Cargo.toml, Cargo.lock, state.rs (PRAGMA user_version=7)
+      untouched.
+
+
+      ## Verification
+
+      - `python3.11 packaging/release.py check`: PASS (`0.30.0`)
+
+      - `/usr/bin/ruby -c packaging/homebrew/cito.rb`: PASS (`Syntax OK`)
+
+      - `python3.11 -m unittest discover -s packaging -p ''test_*.py'' -v`: PASS (63
+      passed)
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: PASS (31
+      passed)
+
+      - `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --locked
+      -- -D warnings`: PASS (0 warnings)
+
+      - `cargo test --workspace --locked -- --test-threads=2`: PASS (1,280 passed,
+      0 failed, 9 ignored)
+
+      - `RUSTFLAGS=''-D warnings'' cargo build --release --locked`: PASS; 8/8 strict
+      codesign verified (ad-hoc locally), `bin/cito --version` == `cito v0.30.0`,
+      0 `HeadlessOracle` symbols in `nm -gU` or `strings` of `bin/cito-ui-darwin-arm64`.'
+  - id: v97.verify-runtime
+    name: 'Verification (v97.verify-runtime): Isolated Full-Workspace, HeadlessOracle,
+      Loopback Updater, Reopen & Hard-Boundary Verification'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - Execute strictly read-only, isolated runtime verification at post-`v97.consolidate`\
+      \ `HEAD` (using isolated `/tmp` sandboxes cleaned up in `try/finally`, zero\
+      \ repository mutations) and emit a validated `verifier.report.v2` `PASS`:\n\
+      \    1. **Formatting, Diff & Lint**: `cargo fmt --all -- --check`, `git diff\
+      \ --check 83990cd9b92df8e54111317759e304fd6c8521d2..HEAD`, and `cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings`.\n    2. **Full Workspace\
+      \ & HeadlessOracle Suite**: `cargo test --workspace --locked -- --test-threads=2`\
+      \ (0 failures, 0 warnings), explicitly confirming passing tests for:\n     \
+      \  - `736 pt` & `560 pt` Directory local candidate join, section headers, `+\
+      \ Listen`, `⇧Return`, `Quick Select` guard, reload pill, and `(harness, session_id)`\
+      \ promotion;\n       - Top-of-tab `Global Shortcut` with `40 pt` banner, Menu\
+      \ `68 pt` shortcut badge, and `GlobalHotKey` special-key/ANSI/`⌘K`/IME rules;\n\
+      \       - Zero steady-state Menu update chrome, `32 pt` inline update row, and\
+      \ Settings `44 pt` footer `Updates…` / `UpdateSurface.swift` + draft restart\
+      \ guard;\n       - Loopback HTTP updater + negative gates (`> 64 MiB`, `.dmg.sha256`,\
+      \ signature/Team ID, `Info.plist`, `spctl`, rollback), `mcp-stdio` restart survival,\
+      \ standalone `cito-ui` reopen (`execv` outer `Cito setup --open-app`), and `launch_at_login`\
+      \ plist restore.\n    3. **Release Build, Signing & Symbol Hygiene**: Fresh\
+      \ isolated `RUSTFLAGS='-D warnings' cargo build --release --locked` verifying\
+      \ both fresh isolated and committed `bin/**` + `plugins/*/bin/**` binaries pass\
+      \ `8/8` strict `codesign --verify --deep --strict`, `0` `HeadlessOracle` exported\
+      \ symbols in `cito-ui`, `bin/cito --version` == `cito v0.30.0`, and clean `git\
+      \ diff --quiet HEAD -- bin/ plugins/*/bin/`.\n    4. **Packaging & Size Guard**:\
+      \ `python3 packaging/release.py check` (`0.30.0`), `/usr/bin/ruby -c packaging/homebrew/cito.rb`,\
+      \ `python3 -m unittest discover -s packaging -p 'test_*.py' -v` (confirming\
+      \ `<= 64 MiB` DMG size guard).\n    5. **Docs, Site & Env Parity**: `node --test\
+      \ crates/cito-native/tests/support/site-clipboard.mjs` confirming `CITO_UPDATE_URL`\
+      \ env parity, CLI `USAGE` parity, download anchors, guide outline, and README/docs\
+      \ links pass.\n    6. **Hard Boundaries & Hygiene Audit**: confirm `CITO_VERSION\
+      \ == 0.30.0` (no version bump, no release tag), `PRAGMA user_version == 7` (`crates/cito-native/src/core/state.rs`\
+      \ untouched), zero new Cargo deps (`Cargo.toml`/`Cargo.lock` untouched), zero\
+      \ Node/Python runtime deps in core/UI, zero `Sparkle.framework`, zero floating\
+      \ notification popups, zero hardcoded plugin/channel/company/hub names or Apple\
+      \ `TeamIdentifier` constants in `crates/cito-native/src/core/` or `src/macos/*.swift`,\
+      \ English-only & vendor-neutral examples across `83990cd9b92df8e54111317759e304fd6c8521d2..HEAD`,\
+      \ zero writes to `~/.cito/**` / `~/.pi/**` / `/Applications/Cito.app/**`, clean\
+      \ `git status --short`, and `0` lingering PIDs / leaked mounts.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Run isolated builds/sandboxes inside temporary\
+      \ directories outside the repo tree (e.g. `mktemp -d`) and clean them up in\
+      \ `try/finally`.\n  - Check `nm -gU` on `bin/cito-ui-darwin-arm64` for `HeadlessOracle`\
+      \ and `otool -L` for `Sparkle`.\n\n- **Boundary:** Owner `integration-verifier`;\
+      \ strictly read-only (`allowed_paths: []`). Zero repo mutations, zero writes\
+      \ to live `~/.cito/**`, `~/.pi/**`, or `/Applications/Cito.app/**`.\n- **Admit:**\
+      \ Validated `verifier.report.v2` `PASS` (`POSITIVE_EVIDENCE`) with witnessed\
+      \ command outputs for all 6 verification groups, zero leaked mounts, and zero\
+      \ lingering PIDs.\n- **Recovery:** Emit validated `verifier.report.v2` `FAIL`\
+      \ or `BLOCKED` with exact failing commands, outputs, and file/symbol anchors."
+    verification: Isolated verifier.report.v2 PASS covering cargo fmt/clippy/test/release,
+      8/8 codesign, 0 HeadlessOracle/Sparkle, packaging check/unittest (<=64 MiB),
+      site-clipboard.mjs, loopback updater + negative gates + mcp-stdio restart survival
+      + standalone cito-ui reopen, and hard-boundary audit
+    evidence_template: '## verifier.report.v2
+
+      - Verdict: <PASS | FAIL | BLOCKED> (`POSITIVE_EVIDENCE`)
+
+      - Report path: <path> (log `<log>`)
+
+      - 1. fmt/diff/clippy: <outputs>
+
+      - 2. cargo test --workspace (incl. HeadlessOracle states, loopback updater +
+      negative gates, mcp-stdio restart survival, standalone cito-ui reopen): <passed/failed/ignored>
+
+      - 3. isolated release build / 8/8 codesign / 0 HeadlessOracle / 0 Sparkle /
+      version 0.30.0: <outputs>
+
+      - 4. packaging check / ruby -c / unittest (incl. <=64 MiB guard): <outputs>
+
+      - 5. site-clipboard.mjs (CITO_UPDATE_URL env + CLI USAGE + docs/site links):
+      <outputs>
+
+      - 6. hard boundaries & hygiene (0.30.0, user_version=7, 0 new Cargo deps, 0
+      hardcoded plugin names/Team IDs, English-only/vendor-neutral, clean git status,
+      0 lingering PIDs/mounts): <outputs>
+
+      - Gaps: <external/non-headless limitations if any>'
+    refs:
+    - crates/cito-native/src/core/daemon/search.rs
+    - crates/cito-native/src/core/setup/bundle_install.rs
+    - crates/cito-native/src/core/updater.rs
+    - crates/cito-native/src/core/config.rs
+    - src/macos/GlobalHotKey.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - packaging/release.py
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v97.consolidate
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-09T10:43:31.212455Z'
+    done_at: '2026-12-09T11:26:56.620868+00:00'
+    evidence: '## Verifier Receipt (verifier.report.v2)
+
+      - Report path: `/tmp/cito-v97-bindings/verify-runtime.report.json` (binding
+      `/tmp/cito-v97-bindings/verify-runtime.binding.json`, `target_ref: git:d440f4a9bf22575972404aa961c9454990b2fc2c`)
+
+      - Validator: `review_report_validator.py --kind verifier --binding ...` -> `exit
+      0`, `valid: true`, `binding_checked: true`, `evidence_disposition: INCONCLUSIVE`
+      (11/12 requirements `PROVEN`, `M3-B` `UNPROVEN` solely due to hermetic external-CA
+      boundary).
+
+
+      ## Witnessed Execution Summary
+
+      - `cargo fmt --all -- --check`, `git diff --check 83990cd9b92df8e54111317759e304fd6c8521d2..HEAD`,
+      `cargo clippy --workspace --all-targets --locked -- -D warnings`: PASS (0 warnings).
+
+      - `cargo test --workspace --locked -- --test-threads=2`: PASS (`1,280 passed,
+      0 failed, 9 ignored, 0 warnings`), including `HeadlessOracle` (`736/560 pt`
+      Directory, `40 pt` shortcut banner, `68 pt` Menu badge, `32 pt` update row,
+      `44 pt` Settings footer/`UpdateSurface`), loopback HTTP updater + negative gates,
+      rollback, `Staged` recovery, and `mcp-stdio` restart survival.
+
+      - Fresh isolated release build (`RUSTFLAGS=''-D warnings'' cargo build --release
+      --locked`) + committed `bin/**` & `plugins/*/bin/**`: PASS (`8/8` strict `codesign
+      --verify --deep --strict`, `0` `HeadlessOracle` symbols via `nm -gU` / `strings`,
+      `0` `Sparkle` links via `otool -L`, `bin/cito --version` == `cito v0.30.0`,
+      clean repo tree).
+
+      - Packaging & docs: `python3.11 packaging/release.py check` (`0.30.0`), `/usr/bin/ruby
+      -c packaging/homebrew/cito.rb`, `python3.11 -m unittest discover -s packaging
+      -p ''test_*.py'' -v` (63 passed, <=64 MiB DMG + 2-space `.dmg.sha256`), `node
+      --test crates/cito-native/tests/support/site-clipboard.mjs` (31 passed).
+
+      - Live isolated reopen probe (`/tmp/larva-agent-artifacts/cito-v97-verify-runtime/reopen.json`):
+      real standalone `Contents/Helpers/Cito.app/Contents/MacOS/cito-ui` reopened
+      through outer launcher in a private sandbox (`health_version: 0.30.0`, `sqlite_user_version:
+      7`, `requested_launch_agent_restored: true`, `remaining_pids: []`, `mounts:
+      0`).
+
+      - Reconciled `M3-B` `project_harness_gap` (for `v97.gate` adjudication): `TrustPolicy::SignedRelease::verify`
+      (`crates/cito-native/src/core/setup/bundle_install.rs:107-119`) sequentially
+      checks `codesign --verify -R "=anchor apple generic ..."` then `spctl --assess
+      --type execute`. Because passing `=anchor apple generic` requires a real Apple
+      Developer ID CA-signed certificate (unavailable in hermetic sandboxes), ad-hoc
+      test fixtures fail at `codesign` before reaching `spctl` inside `stage_app`,
+      while `updater.rs:1066-1072` directly verifies `spctl --assess --type execute`
+      rejection and `bundle_install::checked` error propagation. No updater defect
+      observed.'
+  - id: v97.gate
+    name: 'Terminal Gate (v97.gate): Phase v97 FULL PHASE_GATE Audit (83990cd9..HEAD)
+      [REQUIRES_SKILL: contract-and-simplicity]'
+    status: done
+    description: "```yaml\nstep_type: gate\neffect_class: no_repo_change\nrepo_change_policy:\
+      \ no_repo_change\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n\
+      - **Binding Requirements:**\n  - Execute a strictly read-only `FULL PHASE_GATE`\
+      \ audit over `83990cd9b92df8e54111317759e304fd6c8521d2..HEAD`, consume the validated\
+      \ `v97.verify-runtime` receipt, and emit a validated `gate.report.v2` (`PASS`\
+      \ or `FAIL`) verifying complete closure of all Phase `v97` obligations and Global\
+      \ Constraints:\n    - **`M1` (`[M1-A]`, `[M1-B]`)**: pure `core/daemon/search.rs`\
+      \ shared by `mcp.rs::find_listeners` and local candidate filtering while keeping\
+      \ MCP `cito_find` and CLI `cito find` strictly Hub-only; uncapped `SessionActivity`\
+      \ pre-cap filtering/ranking before `<= 50` cap (independent of Menu 8-per-Hub\
+      \ truncation); deterministic target-Hub / `All Hubs` resolution excluding `ACTIVE`\
+      \ sessions on target Hub; conflicting `hub:` / `harness == \"human\"` -> `0`;\
+      \ literal `\"all\"` plugin ID vs `harness_mode == \"all\"`; `scope == \"mine\"\
+      ` inclusion; `open_directory` non-blocking `refresh_available()` independent\
+      \ of `query_directory` coalescing; zero per-keystroke plugin scans with background\
+      \ `ui_revision` refresh; separate typed `local_candidates` array leaving `peers`/`matched_count`/`online_count`\
+      \ intact; correlated `listen_session` envelope `{ ok, hub, listener_id, public_id,\
+      \ scoped_id, display_address }` + title hygiene omitting fallback titles unless\
+      \ explicit rename.\n    - **`M2` (`[M2-A]`, `[M2-B]`)**: profile-scoped tri-state\
+      \ `global_shortcut` in `config.json` (`Default`=`⌃⌥K` ANSI K `40` `controlKey|optionKey`\
+      \ / `Disabled` / `Custom`), symmetric validation/projection/`set_global_shortcut`,\
+      \ one-time legacy `UserDefaults(\"CitoDirectoryHotKey\")` migration & removal\
+      \ on migration/GUI purge, purge-data reset & live Carbon unregister leaving\
+      \ ordinary `Disconnect`/`--dry-run` intact, configured vs runtime `registration_conflict`\
+      \ separation, deterministic special-key labels (`Space`, `↩`, `⇥`, `⌫`, `⌦`,\
+      \ arrows, `F1..F20`) + ANSI fallback + bare-Space rejection + symmetric physical/logical\
+      \ `⌘K` reservation (`\"⌘K is reserved for Directory in Cito.\"`) + IME preedit\
+      \ guard & `Esc`/`Cancel` preservation.\n    - **`M3` (`[M3-A]`, `[M3-B]`, `[M3-C]`)**:\
+      \ shared `core/setup/bundle_install.rs` (`Candidate` staging, dest parent inode\
+      \ lock, `ditto`, `(dev, ino)`-verified `publish_app` retaining displaced backup\
+      \ on drift, `TrustPolicy`, clean-env `standalone()`) consumed by both `relocation.rs`\
+      \ and `updater.rs`; `core/updater.rs` runtime `codesign --display --verbose=4`\
+      \ ownership classifier (zero hardcoded Team IDs), 24h zero-quota GitHub Releases\
+      \ check + `CITO_UPDATE_URL` + `update-check.json` swept on purge, single `UpdateState`\
+      \ enum, stock-macOS 4-gate admission under `update.lock` (zero runtime `stapler`/`xcrun`,\
+      \ `parse_semver` `remote > CITO_VERSION`, same-major vs major confirmation,\
+      \ `<= 64 MiB` download + `packaging/release.py` guard + exact `.dmg.sha256`,\
+      \ outer `.dmg` & inner `Cito.app` `codesign` + `Info.plist` + `spctl` + synchronous\
+      \ `hdiutil detach`), detached `--apply-staged-update` handover/rollback + `/health`\
+      \ version & shim check; internal `--daemon-stdio` + standalone `cito-ui` LaunchServices\
+      \ `execv` reopen; `launch_at_login: Option<bool>` config persistence/restore\
+      \ on `setup --open-app`.\n    - **`S1`–`S3` & Docs**: Directory `736/560 pt`\
+      \ single scrollable table (`52 pt` rows, nonselectable `24 pt` section headers,\
+      \ empty-state variants, `+ Listen`, `⇧Return` correlated Listen & Message with\
+      \ zero auto-send, `Quick Select` plain `Return` guard, copyable manifest `reload_command`\
+      \ pill, `(harness, session_id)` promotion preservation, `<= 272 pt` compact\
+      \ footer); top-of-`Settings → Agent Apps` `Global Shortcut` above the fold with\
+      \ `40 pt` banner + Menu `68 pt` shortcut badge & tooltip; zero steady-state\
+      \ Menu update chrome with `32 pt` inline update row when available + Settings\
+      \ `44 pt` footer `Updates…` opening `UpdateSurface.swift` (Standalone + Homebrew\
+      \ + major jump + unsaved-draft guard); `README.md`, `site/docs/{guide,hosting}.html`,\
+      \ `docs/DESIGN.md`, and `site-clipboard.mjs` parity.\n    - **Explicit Exclusion\
+      \ (`SCOPE_BOUNDARY_CLOSE` `sig_7789140d8534443480e6cb78f534ced6`)**: Direct\
+      \ immediate-commit actions (`Join from Clipboard` / non-preview `paste_hub_invite`,\
+      \ channel `pair` / `toggle` / `test`, Hub/session toggles) do not create uncommitted\
+      \ in-memory UI text drafts and are explicitly out-of-scope for `S3` unsaved-draft\
+      \ gating.\n    - **Global Constraints & Monolith Guardrail**: `CITO_VERSION\
+      \ == 0.30.0` (no bump/tag), `PRAGMA user_version == 7` unchanged, zero new Cargo\
+      \ deps, zero Node/Python runtime deps in core/UI, zero `Sparkle.framework`,\
+      \ zero floating notification popups, zero hardcoded plugin/channel names or\
+      \ Apple Team IDs in `core/` or `src/macos/*.swift`, English-only & vendor-neutral\
+      \ examples, monolith guardrail respected (`setup.rs`, `http_actions.rs`, `Companion.swift`\
+      \ not bloated), zero writes to `~/.cito/**`, `~/.pi/**`, or `/Applications/Cito.app/**`,\
+      \ zero open `Bucket 1 [MUST_FIX]` or `Bucket 2 [SIMPLICITY / DE-BLOAT]` defects\
+      \ under `contract-and-simplicity` 4-Bucket Surface-ROI triage.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Apply `AGENTS.md` Laws I–IV and `contract-and-simplicity`\
+      \ strictly within the native execution substrate and operational envelope; do\
+      \ not invent uncontracted idealized oracles or reject fail-closed pathological\
+      \ local inputs.\n\n- **Boundary:** Owner `gate-reviewer`; strictly read-only\
+      \ (`allowed_paths: []`). Zero repo mutations.\n- **Admit:** Validated `gate.report.v2`\
+      \ `PASS` confirming zero open `Bucket 1 [MUST_FIX]` or `Bucket 2 [SIMPLICITY\
+      \ / DE-BLOAT]` defects across `83990cd9b92df8e54111317759e304fd6c8521d2..HEAD`.\n\
+      - **Recovery:** Emit validated `gate.report.v2` `FAIL` with a compact 4-column\
+      \ finding table and exact file/symbol anchors for targeted remediation."
+    verification: FULL PHASE_GATE gate.report.v2 PASS over 83990cd9b92df8e54111317759e304fd6c8521d2..HEAD
+      consuming v97.verify-runtime receipt
+    evidence_template: '## gate.report.v2
+
+      - Verdict: <PASS | FAIL> (`POSITIVE_GATE_EVIDENCE`)
+
+      - Audited Range: `83990cd9b92df8e54111317759e304fd6c8521d2..HEAD`
+
+      - Verifier Receipt Consumed: `v97.verify-runtime` (<report path & hash>)
+
+      - Obligations: `M1-A`, `M1-B`, `M2-A`, `M2-B`, `M3-A`, `M3-B`, `M3-C`, `S1`,
+      `S2`, `S3`, `Docs`, `Global Constraints` (<PROVEN / FAIL per item>)
+
+      - 4-Bucket Findings Table: <NONE or compact 4-column table>
+
+      - Coverage Receipt: <audited files, pathways/families, Uninspected Gaps: NONE>'
+    refs:
+    - crates/cito-native/src/core/daemon/search.rs
+    - crates/cito-native/src/core/setup/bundle_install.rs
+    - crates/cito-native/src/core/updater.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/GlobalHotKey.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/UpdateSurface.swift
+    - packaging/release.py
+    - README.md
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v97.verify-runtime
+    - v97.w6-gate-fixes
+    - v97.w7-gate-fixes
+    - v97.w8-gate-fixes
+    - v97.w9-gate-fixes
+    - v97.w10-gate-fixes
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-09T16:20:00.645026Z'
+    done_at: '2026-12-09T16:58:58.222656+00:00'
+    evidence: 'Gate Verdict:
+
+      - DELTA PHASE_GATE PASS at git:7368170d58851e31d7110bc6feb6c8141bceab31 (report
+      /tmp/cito-v97-bindings/gate-delta5.report.json validated: exit 0, valid=true,
+      binding_checked=true, evidence_disposition=POSITIVE_GATE_EVIDENCE)
+
+      - All 12 requirements M1-A..M3-C, S1..S3, DOCS, BOUNDARIES: PROVEN; 0 Bucket
+      1 findings, 0 Bucket 2 findings (V97-04-DELTA4-A closed via approvedRestart.willSet
+      + decideRestart + UpdateSurface pre-image sync).
+
+
+      Checks (isolated checkout & HOME at 7368170d, Python 3.11.18 first on PATH):
+
+      - cargo test --locked --test native staged_update_ -- --test-threads=1 -> 4
+      passed, 0 failed
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings -> exit 0
+
+      - cargo test --workspace --locked -- --test-threads=2 -> 1,286 passed, 0 failed,
+      9 ignored
+
+      - python3.11 packaging/release.py check -> 0.30.0; python3.11 -m unittest discover
+      -s packaging -p ''test_*.py'' -v -> 63 passed; node --test crates/cito-native/tests/support/site-clipboard.mjs
+      -> 31 passed
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked -> 0 warnings; 8/8
+      strict codesign on committed and fresh Mach-O binaries; 0 HeadlessOracle/Sparkle
+      symbols; bin/cito --version == cito v0.30.0; live daemon health 0.30.0 and SQLite
+      user_version=7.
+
+      - Carried non-blocking gap: same-team Apple-anchored Gatekeeper negative branch
+      not exercised with a credentialed fixture; no live signed update, physical IME,
+      or Carbon/Finder session run.'
+  - id: v97.w6-gate-fixes
+    name: 'Wave 6 Gate Fixes (v97.w6-gate-fixes): Remediate V97-01..V97-05, Full Verification
+      & Release Staging [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/src/core/updater.rs\n    - crates/cito-native/tests/support/**\n\
+      \    - src/macos/Models.swift\n    - src/macos/Companion.swift\n    - src/macos/UpdateSurface.swift\n\
+      \    - src/macos/DirectorySurface.swift\n    - docs/DESIGN.md\n    - bin/**\n\
+      \    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Binding Requirements (Remediate `v97.gate` `FAIL` Bucket\
+      \ 1 Findings `V97-01..V97-05` from `/tmp/cito-v97-bindings/gate.report.json`):**\n\
+      \  1. **V97-01 (`S1` — Directory Peer `session_id` Match Before Cap)**:\n  \
+      \   - Match `session_id` in the Directory peer path (`crates/cito-native/src/core/daemon/mcp.rs::find_listeners`\
+      \ when `ui_filters.is_some()`, strictly preserving MCP `cito_find` and CLI `cito\
+      \ find` semantics) **before** applying the result cap, so a nonempty session-ID\
+      \ query such as `#session-1` continues returning the promoted peer after `listen_session`\
+      \ and selection in `src/macos/DirectorySurface.swift` stays on `(harness, session_id)`.\n\
+      \     - Add a real daemon–AppKit promotion regression test exercising the same\
+      \ nonempty session-ID query (`#session-1`) both before and after Listen and\
+      \ asserting selection preservation on the promoted peer.\n  2. **V97-02 (`M2-A`\
+      \ — Partial Purge `RESET_INCOMPLETE` Committed Reset Receipt)**:\n     - On\
+      \ partial purge failure (`RESET_INCOMPLETE` after `reset_hubs_locked` has already\
+      \ committed), preserve the HTTP `400` / `RESET_INCOMPLETE` contract for `/control`,\
+      \ AND reload daemon slots + emit `committed: true` on the correlated UI `error`\
+      \ receipt (`crates/cito-native/src/core/daemon/http_actions.rs::finish_action`/`settle_action`)\
+      \ so `src/macos/Companion.swift` unregisters the Carbon global hotkey, removes\
+      \ legacy `UserDefaults(\"CitoDirectoryHotKey\")`, and resets `shortcutRegistration`\
+      \ while still surfacing the partial-failure diagnostic.\n     - Add a live purge\
+      \ failing-cleanup regression test asserting both the persisted config reset\
+      \ and the Carbon unregister + legacy `UserDefaults` key removal outcome.\n \
+      \ 3. **V97-03 (`M3-B` — Release `daemon.lock` Before Spawning Permitted Replacement)**:\n\
+      \     - In `crates/cito-native/src/core/updater.rs::mac::publish_and_start`,\
+      \ drop `daemon.lock` (`owner`) strictly **after** `publish_app`, the replacement\
+      \ `--version` check, and writing `START_VERSION`, and strictly **before** `start(app)`\
+      \ spawns the replacement, while keeping the `gate` (`dir` flock) + `START_VERSION`\
+      \ fence and pre-start rollback boundary completely intact so the permitted replacement\
+      \ acquires `daemon.lock` on its first startup without racing.\n     - Add a\
+      \ deliberately ordered helper/launcher schedule regression test verifying deterministic\
+      \ first-startup lock acquisition under the `START_VERSION` fence.\n  4. **V97-04\
+      \ & V97-05 (`S3` — Distinct `verifying` Progress State & Mid-Staging Draft Guard)**:\n\
+      \     - **V97-05 (`verifying` stage)**: Add a distinct `verifying` progress\
+      \ state across the single progress representation (no parallel flags or timer\
+      \ inference): `UpdateState.Progress.verifying` in `src/macos/Models.swift`,\
+      \ `\"Verifying update…\"` in `src/macos/UpdateSurface.swift`, and `DaemonUpdates`\
+      \ projection (`crates/cito-native/src/core/daemon/mod.rs` + `crates/cito-native/src/core/updater.rs`)\
+      \ transitioning `installing` -> `verifying` when the helper transitions past\
+      \ `download(...)` into outer `codesign` / `hdiutil` / inner `TrustPolicy` /\
+      \ `spctl` / detach, and then `staged` only after staging passes.\n     - **V97-04\
+      \ (Mid-staging draft protection)**: Protect drafts created or edited in Directory\
+      \ or Settings *during* staging (`installing`/`verifying`): require a final generation-correlated\
+      \ UI readiness/confirmation handshake (`confirm_staged_restart` or equivalent\
+      \ single-owner handshake) before the helper stops the old daemon and restarts\
+      \ — auto-proceeding on the no-draft fast path, preserving drafts and prompting/cancelling\
+      \ cleanly if drafts appeared mid-staging, and cleaning up the staged bundle\
+      \ if cancelled or if the UI generation changes. Update `docs/DESIGN.md` inbound/progress\
+      \ contract if needed.\n     - Add regression tests covering mid-staging Directory\
+      \ and Settings drafts, both update entrypoints (Menu + Settings), the `installing`\
+      \ -> `verifying` -> `staged` transition, cancellation/generation-change cleanup,\
+      \ and the no-draft fast path.\n  5. **Full Verification & Signed Release Binary\
+      \ Staging (for `v97.gate` `DELTA` resumption)**:\n     - Run and pass with zero\
+      \ failures and zero warnings:\n       - `cargo fmt --all -- --check`\n     \
+      \  - `cargo clippy --workspace --all-targets --locked -- -D warnings`\n    \
+      \   - `cargo test --workspace --locked -- --test-threads=2`\n       - `python3.11\
+      \ packaging/release.py check`\n       - `python3.11 -m unittest discover -s\
+      \ packaging -p 'test_*.py' -v`\n       - `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \       - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n     - Verify\
+      \ `8/8` strict `codesign --verify --deep --strict` on staged `bin/**` and `plugins/*/bin/**`,\
+      \ `0` `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`, `bin/cito --version`\
+      \ == `cito v0.30.0`, `CITO_VERSION == 0.30.0` unchanged (no version bump or\
+      \ tag), `PRAGMA user_version == 7` unchanged (`state.rs`, `Cargo.toml`, `Cargo.lock`\
+      \ untouched), zero writes to `~/.cito/**`, `~/.pi/**`, or `/Applications/Cito.app/**`,\
+      \ and clean worktree/repo state so `v97.gate` can resume directly in `DELTA`\
+      \ mode.\n\n- **Implementation Notes (Non-Binding):**\n  - Apply `dse-closure`\
+      \ across the 1-hop subgraph of `V97-01..V97-05` to avoid `[REPAIR_REGRESSION]`\
+      \ on complement callers (e.g., MCP/CLI `find_listeners` when `ui_filters.is_none()`,\
+      \ ordinary `/control` error envelopes, pre-start rollback on publish failure)\
+      \ and keep surface dimensionality minimal ($\\Pi_{\\downarrow}$).\n  - Preserve\
+      \ incremental `target/` during iterations and run `cargo test --workspace` with\
+      \ `--test-threads=2`.\n\n- **Boundary:** Owner `senior-engineer`; strictly within\
+      \ `scope.allowed_paths` (`plan.yaml`, `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`,\
+      \ `crates/cito-native/Cargo.toml`, `Cargo.lock`, `crates/cito-native/src/core/state.rs`\
+      \ blocked). Keep `CITO_VERSION=0.30.0`, `PRAGMA user_version=7`, zero Git release\
+      \ tags.\n- **Admit:** All five Bucket 1 findings (`V97-01..V97-05`) closed with\
+      \ discriminating regression tests, all required verification commands green\
+      \ with 0 warnings, and release binaries freshly staged (`8/8` strict `codesign`,\
+      \ `0` `HeadlessOracle` symbols).\n- **Recovery:** Diagnose and fix any remaining\
+      \ test, clippy, packaging, or staging failure inside `allowed_paths` and re-run\
+      \ verification until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- --test-threads=2
+      && python3.11 packaging/release.py check && python3.11 -m unittest discover
+      -s packaging -p 'test_*.py' -v && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && RUSTFLAGS='-D warnings' cargo build --release --locked
+    evidence_template: '## Artifact
+
+      - Commit: <sha>
+
+      - Staged binaries refreshed (8/8): <list>
+
+
+      ## Findings Closed (V97-01..V97-05)
+
+      - V97-01 (S1): <change + discriminating test>
+
+      - V97-02 (M2-A): <change + discriminating test>
+
+      - V97-03 (M3-B): <change + discriminating test>
+
+      - V97-04 & V97-05 (S3): <change + docs/DESIGN.md + discriminating tests>
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --workspace --locked -- --test-threads=2`: <result>
+
+      - `python3.11 packaging/release.py check`: <result>
+
+      - `python3.11 -m unittest discover -s packaging -p ''test_*.py'' -v`: <result>
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: <result>
+
+      - `RUSTFLAGS=''-D warnings'' cargo build --release --locked`: <result + 8/8
+      codesign + 0 HeadlessOracle + bin/cito --version>'
+    refs:
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/updater.rs
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/DirectorySurface.swift
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v97.verify-runtime
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T11:37:00.330773Z'
+    done_at: '2026-12-09T12:27:11.431516+00:00'
+    evidence: '## Artifact
+
+      - Commit: 0f2b086ce5785b54f1f3f1cbe9d369676ef63e5b (fast-forwarded onto main;
+      worktree removed; CodeGraph synced)
+
+      - Staged binaries refreshed (8/8): bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64,
+      plugins/antigravity/bin/cito-plugin-antigravity, plugins/claude/bin/cito-claude-hook,
+      plugins/claude/bin/cito-plugin-claude, plugins/codex/bin/cito-plugin-codex,
+      plugins/pi/bin/cito-plugin-pi, plugins/telegram/bin/cito-plugin-telegram
+
+
+      ## Remediations (V97-01..V97-05)
+
+      - V97-01 (S1): Included `session_id` in Directory peer search (`crates/cito-native/src/core/daemon/mcp.rs::find_listeners`
+      when `ui_filters.is_some()`), keeping MCP/CLI semantics unchanged; extended
+      real daemon-AppKit promotion tests (`directory.rs`, `oracle_e2e.rs`, `mcp_and_inbox.rs`)
+      with `#session-1` before and after Listen.
+
+      - V97-02 (M2-A): Kept HTTP 400 / `RESET_INCOMPLETE` on `/control` for partial
+      purge failures while reloading daemon slots and emitting `committed: true` on
+      the correlated UI `error` receipt (`http_actions.rs`, `Companion.swift`); added
+      live failing-cleanup purge test (`settlement.rs`) verifying persisted reset
+      + Carbon unregister + legacy UserDefaults removal.
+
+      - V97-03 (M3-B): Dropped `daemon.lock` (`owner`) in `updater.rs::mac::publish_and_start`
+      strictly after `publish_app`, `--version` check, and `START_VERSION` write and
+      strictly before `start(app)`, while keeping `gate` (`dir` flock) + `START_VERSION`
+      fence and pre-start rollback intact; added deliberately ordered schedule test
+      (`updater.rs`).
+
+      - V97-04 & V97-05 (S3): Added distinct `verifying` progress state (`Models.swift`,
+      `UpdateSurface.swift`, `daemon/mod.rs`, `updater.rs`) between download (`installing`)
+      and `staged`, and added generation-correlated `confirm_staged_restart` handover
+      gating (`daemon/mod.rs`, `http_actions.rs`, `updater.rs`, `Companion.swift`,
+      `UpdateSurface.swift`, `docs/DESIGN.md`) protecting mid-staging Directory/Settings
+      drafts (auto-confirming on no-draft fast path, prompting/cancelling cleanly
+      on drafts, and discarding staged bundle on cancel/disconnect/generation change);
+      added Rust + HeadlessOracle tests across both Menu and Settings entrypoints.
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --locked
+      -- -D warnings`: PASS (0 warnings)
+
+      - `cargo test --workspace --locked -- --test-threads=2`: PASS (1,283 passed,
+      0 failed, 9 ignored)
+
+      - `python3.11 packaging/release.py check` (`0.30.0`), `/usr/bin/ruby -c packaging/homebrew/cito.rb`,
+      `python3.11 -m unittest discover -s packaging -p ''test_*.py'' -v` (63 passed)
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs` (31 passed)
+
+      - `RUSTFLAGS=''-D warnings'' cargo build --release --locked`: PASS; 8/8 strict
+      codesign verified, `bin/cito --version` == `cito v0.30.0`, 0 `HeadlessOracle`
+      symbols in `bin/cito-ui-darwin-arm64`, PRAGMA `user_version == 7`, `Cargo.toml`/`Cargo.lock`/`state.rs`
+      untouched.'
+  - id: v97.w7-gate-fixes
+    name: 'Wave 7 Gate Fixes (v97.w7-gate-fixes): Close V97-04-DELTA Reversible Post-Decision
+      Draft-Write Fence, Full Verification & Release Staging [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/UpdateSurface.swift\n\
+      \    - src/macos/DirectorySurface.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsChannelsTab.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - docs/DESIGN.md\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n    - bin/**\n    -\
+      \ plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n  \
+      \  - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Binding Requirements (Remediate `v97.gate` DELTA `FAIL`\
+      \ Bucket 1 Finding `V97-04-DELTA` from `96a5031c` / `/tmp/cito-v97-bindings/gate-delta.report.json`):**\n\
+      \  1. **Close `V97-04-DELTA` (`S3` — Reversible Post-Decision Draft-Write Fence)**:\n\
+      \     - Once `src/macos/Companion.swift::decideRestart(confirm: true)` dispatches\
+      \ `confirm_staged_restart(confirm: true)` (covering both auto-confirm when `!hasUnsavedDrafts`\
+      \ and user `\"Update & Restart Anyway\"`), enforce a reversible draft-write\
+      \ fence across Directory & Settings editable fields, field-editor initiation,\
+      \ and draft-creating actions (`openComposer`, `openAddHub`, `editHostName`,\
+      \ `hostPort`, `settingsChannels.editors`, and `HeadlessOracle` `test_settings_input`\
+      \ / `test_composer_input` honoring `isEditable`) until handover succeeds (companion\
+      \ exits/reopens) or settles without shutdown (`confirm_staged_restart` fails,\
+      \ update transitions to `.failed`/`.idle`, or purge).\n     - Restore editing\
+      \ cleanly on failure or cancellation; never add a second unfenced draft sample.\
+      \ Update `docs/DESIGN.md` if the UI restart-fence contract needs clarification.\n\
+      \  2. **Regression Coverage (`oracle_e2e.rs`, Menu + Settings Entrypoints)**:\n\
+      \     - Extend `crates/cito-native/tests/support/ui/oracle_e2e.rs` (covering\
+      \ both Menu and Settings update entrypoints) with the ordered post-decision\
+      \ late-edit test (verifying late Directory and Settings edits are blocked once\
+      \ `confirm_staged_restart(confirm: true)` is dispatched) and failure/cancel\
+      \ re-enable verification (verifying editing is restored cleanly when handover\
+      \ fails or settles without shutdown).\n  3. **Full Verification & Signed Release\
+      \ Binary Staging (for `v97.gate` `DELTA` resumption)**:\n     - Run and pass\
+      \ with zero failures and zero warnings:\n       - `cargo fmt --all -- --check`\n\
+      \       - `cargo clippy --workspace --all-targets --locked -- -D warnings`\n\
+      \       - `cargo test --workspace --locked -- --test-threads=2`\n       - `python3.11\
+      \ packaging/release.py check`\n       - `python3.11 -m unittest discover -s\
+      \ packaging -p 'test_*.py' -v`\n       - `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \       - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n     - Verify\
+      \ `8/8` strict `codesign --verify --deep --strict` on staged `bin/**` and `plugins/*/bin/**`,\
+      \ `0` `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`, `bin/cito --version`\
+      \ == `cito v0.30.0`, `CITO_VERSION == 0.30.0` unchanged (no version bump or\
+      \ tag), `PRAGMA user_version == 7` unchanged (`state.rs`, `Cargo.toml`, `Cargo.lock`\
+      \ untouched), zero writes to `~/.cito/**`, `~/.pi/**`, or `/Applications/Cito.app/**`,\
+      \ and clean worktree/repo state.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Apply `dse-closure` across all Directory and Settings draft-entry surfaces\
+      \ and `HeadlessOracle` input hooks to close the full sibling orbit (`openComposer`,\
+      \ `openAddHub`, `editHostName`, `hostPort`, `settingsChannels.editors`, field-editor\
+      \ initiation) with a single reversible fence predicate ($\\Pi_{\\downarrow}$)\
+      \ rather than scattered ad-hoc guards.\n  - Preserve incremental `target/` during\
+      \ iterations and run `cargo test --workspace` with `--test-threads=2`.\n\n-\
+      \ **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (`plan.yaml`, `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`, `crates/cito-native/Cargo.toml`,\
+      \ `Cargo.lock`, `crates/cito-native/src/core/state.rs` blocked). Keep `CITO_VERSION=0.30.0`,\
+      \ `PRAGMA user_version=7`, zero Git release tags.\n- **Admit:** `V97-04-DELTA`\
+      \ closed across all Directory/Settings editable fields and draft-creating actions\
+      \ with Menu + Settings ordered late-edit and failure/cancel re-enable regression\
+      \ tests, all required verification commands green with 0 warnings, and release\
+      \ binaries freshly staged (`8/8` strict `codesign`, `0` `HeadlessOracle` symbols).\n\
+      - **Recovery:** Diagnose and fix any remaining test, clippy, packaging, or staging\
+      \ failure inside `allowed_paths` and re-run verification until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- --test-threads=2
+      && python3.11 packaging/release.py check && python3.11 -m unittest discover
+      -s packaging -p 'test_*.py' -v && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && RUSTFLAGS='-D warnings' cargo build --release --locked
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v97.w6-gate-fixes
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T12:51:42.403256Z'
+    done_at: '2026-12-09T13:34:10.359276+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 9e3ecfc3e879ee33c503061436ada0e186f11367 (integrated via fast-forward
+      on main; worktree removed and CodeGraph synced)
+
+
+      Verification:
+
+      - Run: cargo test --locked --test native staged_update_ -- --test-threads=1
+      -> 1 passed, 0 failed (covers Menu and Settings update entrypoints, post-decision
+      late-edit fencing across Directory composer and Settings Hubs/Channels, field
+      editor detachment, request_request consumption keeping fence armed, and failure/cancel
+      restoration)
+
+      - Run: RUSTFLAGS=''-D warnings'' cargo build --release --locked -> Finished
+      release profile (0 warnings; 8/8 strict codesign verified on committed bin/**
+      and plugins/*/bin/**; 0 HeadlessOracle/Sparkle symbols; bin/cito --version ==
+      cito v0.30.0)
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: cargo clippy --workspace --all-targets --locked -- -D warnings -> exit
+      0
+
+      - Run: cargo test --workspace --locked -- --test-threads=2 (with Python 3.11
+      on PATH) -> 1,283 passed, 0 failed, 9 ignored (/tmp/cito-v97-w7-full-py311.log)
+
+      - Run: python3.11 packaging/release.py check -> 0.30.0; python3.11 -m unittest
+      discover -s packaging -p ''test_*.py'' -v -> 63 passed, OK
+
+      - Run: node --test crates/cito-native/tests/support/site-clipboard.mjs -> 31
+      passed, 0 failed
+
+
+      Spec link:
+
+      - docs/DESIGN.md (post-approval reversible draft-write fence), V97-04-DELTA
+      closure'
+  - id: v97.w8-gate-fixes
+    name: 'Wave 8 Gate Fixes (v97.w8-gate-fixes): Close V97-04-DELTA2-A & V97-04-DELTA2-B
+      (Update-Authority Decoupling, Allowlist Edit Fence & Menu Rename Closure), Full
+      Verification & Release Staging [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/UpdateSurface.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - docs/DESIGN.md\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Binding Requirements (Tier 2 Arbitration `local:sig_7789140d8534443480e6cb78f534ced6`\
+      \ — `PIVOT_PI_DOWN` + `SCOPE_BOUNDARY_CLOSE` following `v97.gate` DELTA2 `/tmp/cito-v97-bindings/gate-delta2.report.json`,\
+      \ `V97-04-DELTA2-A` and `V97-04-DELTA2-B`):**\n  1. **Decouple update restart\
+      \ authority from Hub/channel `authority_changed` (`V97-04-DELTA2-A`)**:\n  \
+      \   - Remove `envelope.authority_changed == true` from the `approvedRestart`\
+      \ / `draftRestartRequest` reset in `src/macos/Companion.swift:1524`.\n     -\
+      \ Clear `approvedRestart` ONLY on: `purged == true`, `nextUpdate?.progress ==\
+      \ .failed || nextUpdate?.progress == .idle`, `nextUpdate?.restart_request !=\
+      \ nil && nextUpdate?.restart_request != approvedRestart`, or matching `confirm_staged_restart`\
+      \ failure/timeout.\n     - Update `docs/DESIGN.md:316` wording to: `Directory,\
+      \ Menu, and Settings drafts ... or a reset of the update state`.\n  2. **Collapse\
+      \ `control(_:textShouldBeginEditing:)` from denylist to allowlist (`V97-04-DELTA2-B`,\
+      \ `PIVOT_PI_DOWN`)**:\n     - Replace the denylist in `control(_:textShouldBeginEditing:)`\
+      \ with the allowlist `!draftEditFenceActive || control === directorySearchField`.\n\
+      \     - Gate `handleTextEditShortcut` mutating branches (`command-v`, `command-x`,\
+      \ `command-z`, `shift-command-z`) and `insertNewline` on `rename_field:` behind\
+      \ `!draftEditFenceActive`.\n  3. **Full Menu inline Rename draft closure (`MenuSurface.swift`,\
+      \ `Companion.swift`, `SettingsAppsTab.swift`, `UpdateSurface.swift`, `V97-04-DELTA2-B`)**:\n\
+      \     - Track live Menu rename draft text (`sessionRenameDraft` updated on `renameField`\
+      \ edits, cleared on cancel/commit, preserved across `menuDidClose` while `draftRestartRequest\
+      \ != nil || draftEditFenceActive`).\n     - Include unsaved rename text (`renamingSessionKey\
+      \ != nil` whose live text differs from projected listener title) in `hasUnsavedDrafts`.\n\
+      \     - Fence `rename` (`isEnabled` + `pressed`), `message` (`isEnabled`), `renameField.isEditable`,\
+      \ and `RunLoop.main.perform` focus.\n     - Update `approvedRestart.didSet`:\
+      \ `renameField?.window?.endEditing(for: nil)`, `renameField?.isEditable = !draftEditFenceActive`,\
+      \ `recordingGlobalHotKey = false`, `SettingsAppsTab.swift` `record.isEnabled\
+      \ = !draftEditFenceActive`, `rebuild(preservingEditor: !draftEditFenceActive)`,\
+      \ and `rebuildSettingsPanel(preservingEditor: false, tabs: [.apps, .hubs, .channels])`.\n\
+      \  4. **Accumulated Regression Matrix (`crates/cito-native/tests/support/ui/oracle_e2e.rs`)**:\n\
+      \     - Uncommitted Menu `renameField` text triggers draft confirmation on both\
+      \ `Update & Restart` and background `staged` arrival, and preserves/re-enables\
+      \ on cancel.\n     - After `approvedRestart`, late Menu `Rename` clicks and\
+      \ `renameField` edits/commits are blocked.\n     - An unrelated receipt with\
+      \ `authority_changed: true` while `staged/null` keeps `draftEditFenceActive\
+      \ == true` across Settings, Directory, and Menu.\n     - Terminal `.failed`/`.idle`\
+      \ or `confirm_staged_restart` error restores editing across Menu Rename, Directory,\
+      \ and Settings.\n  5. **Full Verification & Release Binary Staging**:\n    \
+      \ - Run and pass with zero failures and zero warnings:\n       - `cargo fmt\
+      \ --all -- --check`\n       - `cargo clippy --workspace --all-targets --locked\
+      \ -- -D warnings`\n       - `cargo test --workspace --locked -- --test-threads=2`\n\
+      \       - `python3.11 packaging/release.py check`\n       - `python3.11 -m unittest\
+      \ discover -s packaging -p 'test_*.py' -v`\n       - `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \       - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n     - Verify\
+      \ `8/8` strict `codesign --verify --deep --strict` on staged `bin/**` and `plugins/*/bin/**`,\
+      \ `0` `HeadlessOracle` / `Sparkle` symbols in `bin/cito-ui-darwin-arm64`, and\
+      \ `bin/cito --version` == `cito v0.30.0`.\n\n- **Explicit Scope Exclusion (`SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_7789140d8534443480e6cb78f534ced6`):**\n  - Direct immediate-commit\
+      \ actions (`Join from Clipboard` / non-preview `paste_hub_invite`, channel `pair`\
+      \ / `toggle` / `test`, Hub/session toggles) do not create uncommitted in-memory\
+      \ UI text drafts and are explicitly out-of-scope for `S3` unsaved-draft gating.\n\
+      \n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (`plan.yaml`, `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`, `crates/cito-native/Cargo.toml`,\
+      \ `Cargo.lock`, `crates/cito-native/src/core/state.rs` blocked). Keep `CITO_VERSION=0.30.0`,\
+      \ `PRAGMA user_version=7`, zero Git release tags.\n- **Admit:** `V97-04-DELTA2-A`\
+      \ and `V97-04-DELTA2-B` closed per `sig_7789140d8534443480e6cb78f534ced6` with\
+      \ full `oracle_e2e.rs` regression matrix, `docs/DESIGN.md:316` updated, all\
+      \ required verification commands green with 0 warnings, and release binaries\
+      \ freshly staged (`8/8` strict `codesign`, `0` `HeadlessOracle`/`Sparkle` symbols,\
+      \ `bin/cito --version` == `cito v0.30.0`).\n- **Recovery:** Diagnose and fix\
+      \ any remaining test, clippy, packaging, or staging failure inside `allowed_paths`\
+      \ and re-run verification until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- --test-threads=2
+      && python3.11 packaging/release.py check && python3.11 -m unittest discover
+      -s packaging -p 'test_*.py' -v && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && RUSTFLAGS='-D warnings' cargo build --release --locked
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v97.w7-gate-fixes
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T14:06:24.926075Z'
+    done_at: '2026-12-09T14:33:35.889266+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 23fa3a8a4c6e08e21f589eae634d56d18c7fa633 (fast-forward integrated
+      on main; worktree removed and CodeGraph synced)
+
+
+      Verification:
+
+      - Run: cargo test --locked --test native staged_update_ -- --test-threads=1
+      -> 2 passed, 0 failed (covers uncommitted Menu rename draft confirmation across
+      both install_update and background staged arrival, cancel preserving draft,
+      non-dirty initial rename title, post-approval Menu Rename + renameField blocking,
+      unrelated authority_changed: true negative control leaving fence armed across
+      Menu/Directory/Settings, and restoration after .failed/.idle/confirm_staged_restart
+      error)
+
+      - Run: RUSTFLAGS=''-D warnings'' cargo build --release --locked -> Finished
+      release profile (0 warnings; 8/8 strict codesign verified on committed bin/**
+      and plugins/*/bin/**; 0 HeadlessOracle/Sparkle symbols; bin/cito --version ==
+      cito v0.30.0)
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: cargo clippy --workspace --all-targets --locked -- -D warnings -> exit
+      0
+
+      - Run: cargo test --workspace --locked -- --test-threads=2 (Python 3.11 first
+      on PATH) -> 1,284 passed, 0 failed, 9 ignored (/tmp/cito-v97w8-workspace.log)
+
+      - Run: python3.11 packaging/release.py check -> 0.30.0; python3.11 -m unittest
+      discover -s packaging -p ''test_*.py'' -v -> 63 passed, OK
+
+      - Run: node --test crates/cito-native/tests/support/site-clipboard.mjs -> 31
+      passed, 0 failed
+
+
+      Spec link:
+
+      - local:sig_7789140d8534443480e6cb78f534ced6 (PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE),
+      docs/DESIGN.md:316'
+  - id: v97.w9-gate-fixes
+    name: 'Wave 9 Gate Fixes (v97.w9-gate-fixes): Close V97-04-DELTA3-A (Live IME
+      Marked-Text Draft Detection & syncLiveDraftEditors Closure), Full Verification
+      & Release Staging [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsChannelsTab.swift\n\
+      \    - src/macos/UpdateSurface.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n    - bin/**\n   \
+      \ - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Binding Requirements (Remediate `v97.gate` DELTA3 `FAIL`\
+      \ Bucket 1 Finding `V97-04-DELTA3-A` (`S3`) from `da1d3032` / `/tmp/cito-v97-bindings/gate-delta3.report.json`):**\n\
+      \  1. **Live Uncommitted & Marked-Text IME Inspection (`src/macos/Companion.swift::hasUnsavedDrafts`)**:\n\
+      \     - Inspect live uncommitted text and `(currentEditor() as? NSTextInputClient)?.hasMarkedText()\
+      \ == true` across ALL mounted draft editors: `renameField`, `composerInputField`,\
+      \ `host_name`, `host_hub_port`, `settings_hub_*`, and `channel_field:*`.\n \
+      \    - Explicitly exclude `directorySearchField` and the out-of-scope immediate-commit\
+      \ actions (`Join from Clipboard` / non-preview `paste_hub_invite`, channel `pair`\
+      \ / `toggle` / `test`, Hub/session toggles).\n  2. **Single Shared `syncLiveDraftEditors()`\
+      \ Helper (`Companion.swift`, `MenuSurface.swift`, `SettingsHubsTab.swift`, `SettingsChannelsTab.swift`,\
+      \ `UpdateSurface.swift`)**:\n     - Add a single shared `syncLiveDraftEditors()`\
+      \ helper invoked:\n       - in `showUpdates(...)` BEFORE `window.makeFirstResponder(nil)`,\n\
+      \       - in `menuDidClose(...)` when preserving rename draft, and\n       -\
+      \ in `controlTextDidEndEditing(...)`.\n     - Commit active composed text (including\
+      \ marked text) into `sessionRenameDraft`, `hostNameEditor.draft`, `hostPort.draft`,\
+      \ `hubForm`, `settingsChannels.editors`, and `composerInputField.stringValue`\
+      \ before any editor resigns or detaches, preserving it intact across prompt\
+      \ + `Cancel Update` / rejection and keeping `renameField` / Settings fields\
+      \ editable on restore.\n  3. **Native Marked-Text Oracle Coverage (`src/macos/HeadlessOracle.swift`,\
+      \ `crates/cito-native/tests/support/ui/oracle_e2e.rs`)**:\n     - Extend `oracle_e2e.rs`\
+      \ covering active `test_editor_marked` IME composition in BOTH Menu Rename (`rename_field:...`)\
+      \ and Settings Hub Name (`host_name`):\n       - verify confirmation prompt\
+      \ appears (no auto-confirm),\n       - verify composed text is preserved after\
+      \ `Cancel Update` / rejection (and fields remain editable on restore), and\n\
+      \       - verify ordinary empty / search (`directorySearchField`) / excluded\
+      \ actions still auto-confirm cleanly.\n  4. **Full Verification & Release Binary\
+      \ Staging**:\n     - Run and pass with zero failures and zero warnings:\n  \
+      \     - `cargo fmt --all -- --check`\n       - `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`\n       - `cargo test --workspace --locked -- --test-threads=2`\n\
+      \       - `python3.11 packaging/release.py check`\n       - `python3.11 -m unittest\
+      \ discover -s packaging -p 'test_*.py' -v`\n       - `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \       - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n     - Verify\
+      \ `8/8` strict `codesign --verify --deep --strict` on staged `bin/**` and `plugins/*/bin/**`,\
+      \ `0` `HeadlessOracle` / `Sparkle` symbols in `bin/cito-ui-darwin-arm64`, and\
+      \ `bin/cito --version` == `cito v0.30.0`.\n\n- **Explicit Scope Exclusion (`SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_7789140d8534443480e6cb78f534ced6`):**\n  - Direct immediate-commit\
+      \ actions (`Join from Clipboard` / non-preview `paste_hub_invite`, channel `pair`\
+      \ / `toggle` / `test`, Hub/session toggles) do not create uncommitted in-memory\
+      \ UI text drafts and are explicitly out-of-scope for `S3` unsaved-draft gating.\n\
+      \n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (`plan.yaml`, `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`, `crates/cito-native/Cargo.toml`,\
+      \ `Cargo.lock`, `crates/cito-native/src/core/state.rs` blocked). Keep `CITO_VERSION=0.30.0`,\
+      \ `PRAGMA user_version=7`, zero Git release tags.\n- **Admit:** `V97-04-DELTA3-A`\
+      \ closed across all mounted draft editors with shared `syncLiveDraftEditors()`\
+      \ and `test_editor_marked` regression tests in `oracle_e2e.rs` (Menu Rename\
+      \ + Settings `host_name` + empty/search/excluded negative controls), all required\
+      \ verification commands green with 0 warnings, and release binaries freshly\
+      \ staged (`8/8` strict `codesign`, `0` `HeadlessOracle`/`Sparkle` symbols, `bin/cito\
+      \ --version` == `cito v0.30.0`).\n- **Recovery:** Diagnose and fix any remaining\
+      \ test, clippy, packaging, or staging failure inside `allowed_paths` and re-run\
+      \ verification until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- --test-threads=2
+      && python3.11 packaging/release.py check && python3.11 -m unittest discover
+      -s packaging -p 'test_*.py' -v && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && RUSTFLAGS='-D warnings' cargo build --release --locked
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v97.w8-gate-fixes
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T14:58:36.545472Z'
+    done_at: '2026-12-09T15:26:43.594759+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 2f35debd99dfcf07cbccab6435deff6c3cf82414 (fast-forward integrated
+      on main; worktree removed and CodeGraph synced)
+
+
+      Verification:
+
+      - Run: cargo test --locked --test native staged_update_ -- --test-threads=1
+      -> 3 passed, 0 failed (covers live test_editor_marked IME composition across
+      rename_field, host_name, host_hub_port, settings_hub_name, channel_field, composer_input,
+      baseline-matching marked text, cancel/rejection preservation, and directory_search
+      negative control)
+
+      - Run: RUSTFLAGS=''-D warnings'' cargo build --release --locked -> Finished
+      release profile (0 warnings; 8/8 strict codesign verified on committed bin/**
+      and plugins/*/bin/**; 0 HeadlessOracle/Sparkle symbols; bin/cito --version ==
+      cito v0.30.0)
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: cargo clippy --workspace --all-targets --locked -- -D warnings -> exit
+      0
+
+      - Run: cargo test --workspace --locked -- --test-threads=2 (Python 3.11 first
+      on PATH) -> 1,285 passed, 0 failed, 9 ignored (/tmp/cito-w9.ROgjZO/workspace.log)
+
+      - Run: python3.11 packaging/release.py check -> 0.30.0; python3.11 -m unittest
+      discover -s packaging -p ''test_*.py'' -v -> 63 passed, OK
+
+      - Run: node --test crates/cito-native/tests/support/site-clipboard.mjs -> 31
+      passed, 0 failed
+
+
+      Spec link:
+
+      - V97-04-DELTA3-A (S3 live IME composition draft detection & preservation across
+      UpdateSurface/MenuSurface/Companion/Settings)'
+  - id: v97.w10-gate-fixes
+    name: 'Wave 10 Gate Fixes (v97.w10-gate-fixes): Close V97-04-DELTA4-A (Fence-Entry
+      Pre-Image Capture & UpdateSurface Sibling Sync), Full Verification & Release
+      Staging [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - src/macos/Companion.swift\n    - src/macos/UpdateSurface.swift\n\
+      \    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n    - bin/**\n   \
+      \ - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Binding Requirements (Tier 2 arbitration ruling `local:sig_840d001efdef462f9bf04ebbc1cfe41d`,\
+      \ `PIVOT_PI_DOWN` pre-image capture at fence entry for `V97-04-DELTA4-A` / `/tmp/cito-v97-bindings/gate-delta4.report.json`):**\n\
+      \  1. **Single Fence-Entry Chokepoint (`src/macos/Companion.swift:287-313`)**:\n\
+      \     - Add `willSet` on `approvedRestart` (`if approvedRestart == nil, newValue\
+      \ != nil { syncLiveDraftEditors() }`) so every transition into `draftEditFenceActive\
+      \ == true` captures active marked/uncommitted text across Menu Rename (`renameField`),\
+      \ Directory Composer (`composerInputField`), and Settings (`host_name`, `host_hub_port`,\
+      \ `settings_hub_*`, `channel_field:*`) while `draftEditFenceActive` is still\
+      \ `false`, strictly before `didSet` runs `endEditing(for: nil)` and `rebuild(preservingEditor:\
+      \ false)`.\n     - Also call `syncLiveDraftEditors()` at the top of `decideRestart(_:confirm:)`\
+      \ (covering `confirm == false` as well).\n  2. **Close Mounted `UpdateSurface`\
+      \ Sibling Entrypoints (`src/macos/UpdateSurface.swift`)**:\n     - Call `companion.syncLiveDraftEditors()`\
+      \ in `UpdateSurface.requestInstall(_:hasDrafts:)` and `UpdateSurface.confirmInstall()`\
+      \ before updating `confirmation` / `focusPrimary()`.\n  3. **Regression Closure\
+      \ (`crates/cito-native/tests/support/ui/oracle_e2e.rs`)**:\n     - Add the ordered\
+      \ mounted late-composition test: compose `First title` as marked text -> receive\
+      \ `staged` prompt -> compose `Second title` / `Second host` while confirmation\
+      \ is pending -> press `Update & Restart Anyway` -> assert fenced read-only fields\
+      \ show `Second title` / `Second host` -> deliver matching `confirm_staged_restart`\
+      \ rejection -> assert editability restored AND `Second title` / `Second host`\
+      \ intact.\n     - Preserve no-draft fast path and `staged`/`null` fencing behavior.\n\
+      \  4. **Full Verification & Release Binary Staging**:\n     - Run and pass with\
+      \ zero failures and zero warnings:\n       - `cargo fmt --all -- --check`\n\
+      \       - `cargo clippy --workspace --all-targets --locked -- -D warnings`\n\
+      \       - `cargo test --workspace --locked -- --test-threads=2`\n       - `python3.11\
+      \ packaging/release.py check`\n       - `python3.11 -m unittest discover -s\
+      \ packaging -p 'test_*.py' -v`\n       - `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \       - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n     - Verify\
+      \ `8/8` strict `codesign --verify --deep --strict` on staged `bin/**` and `plugins/*/bin/**`,\
+      \ `0` `HeadlessOracle` / `Sparkle` symbols in `bin/cito-ui-darwin-arm64`, and\
+      \ `bin/cito --version` == `cito v0.30.0`.\n\n- **Explicit Scope Exclusion (`SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_7789140d8534443480e6cb78f534ced6`):**\n  - Direct immediate-commit\
+      \ actions (`Join from Clipboard` / non-preview `paste_hub_invite`, channel `pair`\
+      \ / `toggle` / `test`, Hub/session toggles) do not create uncommitted in-memory\
+      \ UI text drafts and are explicitly out-of-scope for `S3` unsaved-draft gating.\n\
+      \n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (`plan.yaml`, `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`, `crates/cito-native/Cargo.toml`,\
+      \ `Cargo.lock`, `crates/cito-native/src/core/state.rs` blocked). Keep `CITO_VERSION=0.30.0`,\
+      \ `PRAGMA user_version=7`, zero Git release tags.\n- **Admit:** `V97-04-DELTA4-A`\
+      \ closed via `approvedRestart` `willSet` + `decideRestart(_:confirm:)` pre-image\
+      \ sync and `UpdateSurface` sibling sync, ordered mounted late-composition regression\
+      \ test passing in `oracle_e2e.rs` (preserving no-draft fast path and `staged`/`null`\
+      \ fencing), all required verification commands green with 0 warnings, and release\
+      \ binaries freshly staged (`8/8` strict `codesign`, `0` `HeadlessOracle`/`Sparkle`\
+      \ symbols, `bin/cito --version` == `cito v0.30.0`).\n- **Recovery:** Diagnose\
+      \ and fix any remaining test, clippy, packaging, or staging failure inside `allowed_paths`\
+      \ and re-run verification until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- --test-threads=2
+      && python3.11 packaging/release.py check && python3.11 -m unittest discover
+      -s packaging -p 'test_*.py' -v && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && RUSTFLAGS='-D warnings' cargo build --release --locked
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/UpdateSurface.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v97.w9-gate-fixes
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T15:55:15.418027Z'
+    done_at: '2026-12-09T16:19:54.447475+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 295349aae3c3f647c4ce2672d6ee478533d1e73d (fast-forward integrated
+      on main; worktree removed and CodeGraph synced)
+
+
+      Verification:
+
+      - Run: cargo test --locked --test native staged_update_ -- --test-threads=1
+      -> 4 passed, 0 failed (covers mounted post-prompt late composition Second title
+      / Second host -> Update & Restart Anyway -> fenced read-only check -> matching
+      confirm_staged_restart rejection -> restored editability & intact values, plus
+      all prior no-draft fast path and staged/null fence cases)
+
+      - Run: RUSTFLAGS=''-D warnings'' cargo build --release --locked -> Finished
+      release profile (0 warnings; 8/8 strict codesign verified on committed bin/**
+      and plugins/*/bin/**; 0 HeadlessOracle/Sparkle symbols; bin/cito --version ==
+      cito v0.30.0)
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: cargo clippy --workspace --all-targets --locked -- -D warnings -> exit
+      0
+
+      - Run: cargo test --workspace --locked -- --test-threads=2 (Python 3.11 first
+      on PATH) -> 1,286 passed, 0 failed, 9 ignored (/tmp/cito-v97w10-workspace.log)
+
+      - Run: python3.11 packaging/release.py check -> 0.30.0; python3.11 -m unittest
+      discover -s packaging -p ''test_*.py'' -v -> 63 passed, OK
+
+      - Run: node --test crates/cito-native/tests/support/site-clipboard.mjs -> 31
+      passed, 0 failed
+
+
+      Spec link:
+
+      - local:sig_840d001efdef462f9bf04ebbc1cfe41d (PIVOT_PI_DOWN pre-image capture
+      at fence entry for V97-04-DELTA4-A)'

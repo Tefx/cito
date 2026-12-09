@@ -490,6 +490,23 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         pid
     };
     let original_pid = check_generation(&f, &original, f.pid(old_daemon));
+    let client = f.spawn(
+        original
+            .join("Contents/Helpers/cito-native")
+            .to_str()
+            .unwrap(),
+        &["mcp-stdio"],
+        &[],
+    );
+    f.send(
+        client,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+    );
+    wait(|| {
+        f.frames(client)
+            .iter()
+            .any(|r| r["id"] == 1 && r["result"].is_object())
+    });
     let moved = f.dir.join("Relocated/Cito.app");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::rename(original, &moved).unwrap();
@@ -511,6 +528,17 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     assert!(ok, "In-place app rebuild failed: {out} {err}");
     check_receipt(&out, app);
     let moved_pid = check_generation(&f, app, original_pid);
+    f.send(
+        client,
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+    );
+    wait(|| {
+        f.frames(client)
+            .iter()
+            .any(|r| r["id"] == 2 && r["result"]["tools"].is_array())
+    });
+    f.eof(client);
+    wait(|| f.exited(client));
     let launcher = app.join("Contents/MacOS/Cito");
     for args in [&[][..], &["-psn_0_123"][..]] {
         let (ok, out, err) = f.command(launcher.to_str().unwrap(), args, "");

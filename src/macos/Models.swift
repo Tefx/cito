@@ -278,10 +278,90 @@ struct Candidate: Decodable, Equatable {
     var generic_title: Bool? = nil
     var title_fallback_hubs: [String]? = nil
 }
+struct DirectoryCandidate: Decodable, Equatable {
+    let harness: String, harness_label: String, session_id: String, title: String, cwd: String
+    let repo: String, branch: String, hub: String
+    let endpoint_pid: UInt64?, ready_to_listen: Bool, needs_reload: Bool
+    let reload_command: String?
+}
+
+enum DirectoryRow: Equatable {
+    case sectionHeader(id: String, title: String)
+    case peer(RemotePeer)
+    case candidate(DirectoryCandidate)
+}
+
+extension GlobalHotKey.Preference: Decodable {
+    private struct Chord: Decodable { let key_code: UInt32, modifiers: UInt32 }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let name = try? value.decode(String.self) {
+            switch name {
+            case "default": self = .default
+            case "disabled": self = .disabled
+            default: throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unknown shortcut preference")
+            }
+        } else {
+            let chord = try value.decode(Chord.self)
+            self = .custom(try .init(keyCode: chord.key_code, modifiers: chord.modifiers))
+        }
+    }
+
+    var wireValue: Any {
+        switch self {
+        case .default: return "default"
+        case .disabled: return "disabled"
+        case .custom(let binding): return ["key_code": binding.keyCode, "modifiers": binding.modifiers]
+        }
+    }
+}
+
+/// Carbon registration is process-local; a failed bind never changes the daemon preference.
+struct ShortcutRegistration {
+    private(set) var preference: GlobalHotKey.Preference?
+    private(set) var activeBinding: GlobalHotKey.Binding?
+    private(set) var conflict: String?
+
+    mutating func apply(_ next: GlobalHotKey.Preference, force: Bool = false,
+                        bind: (GlobalHotKey.Binding?) -> Bool) {
+        guard next != preference || force else { return }
+        preference = next
+        activeBinding = nil
+        _ = bind(nil)
+        if let binding = next.binding {
+            activeBinding = bind(binding) ? binding : nil
+            conflict = activeBinding == nil ? "\(binding.title) is unavailable. Choose another shortcut." : nil
+        } else {
+            conflict = nil
+        }
+    }
+
+    mutating func purge(bind: (GlobalHotKey.Binding?) -> Bool) {
+        _ = bind(nil)
+        activeBinding = nil
+        // The reset clears the persisted preference. Passive default replay
+        // must not register the shortcut again in this process.
+        preference = .default
+        conflict = nil
+    }
+}
+
+struct UpdateState: Decodable, Equatable {
+    enum Ownership: String, Decodable { case unmanaged, homebrewManaged = "homebrew_managed", standaloneManaged = "standalone_managed" }
+    enum Availability: String, Decodable { case unmanaged, unchecked, current, available, homebrewAvailable = "homebrew_available", confirmationRequired = "confirmation_required" }
+    enum Progress: String, Decodable { case idle, checking, installing, verifying, staged, failed }
+    let install_ownership: Ownership?, current_version: String, latest_version: String?, release_url: String?
+    let state: Availability, major_jump: Bool
+    var progress: Progress, error: String?
+    let restart_request: String?
+}
+
 struct RemotePeer: Decodable, Equatable {
     let hub: String?
     let listener_id: String, scoped_id: String
     let user: String, host_name: String, harness: String
+    var session_id: String? = nil
     let display_address: String
     var copy_address: String? = nil
     var directoryCopyAddress: String { copy_address ?? display_address }
@@ -500,11 +580,14 @@ struct SettingsPayload: Decodable, Equatable {
     let host_hub: HostHubSummary
     let launch_at_login: Bool
     let host_name: HostNameSettings?
+    var global_shortcut: GlobalHotKey.Preference?
+    var update: UpdateState?
 
     // The scoped inventory is reconciled separately against its own Hub cache.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.apps == rhs.apps && lhs.hubs == rhs.hubs && lhs.host_hub == rhs.host_hub &&
-            lhs.launch_at_login == rhs.launch_at_login && lhs.host_name == rhs.host_name
+            lhs.launch_at_login == rhs.launch_at_login && lhs.host_name == rhs.host_name &&
+            lhs.global_shortcut == rhs.global_shortcut && lhs.update == rhs.update
     }
 }
 // Invite ports accept both daemon numeric values and clipboard string aliases.
@@ -533,6 +616,7 @@ struct ReceiptEnvelope: Decodable {
     var action: String?
     var channel: String?
     var channel_id: String?
+    var scoped_id: String?, display_address: String?
     var ok: Bool?
     var committed: Bool?
     var authority_changed: Bool?
@@ -619,6 +703,9 @@ struct FrameProjection: Decodable {
     let hubs: [Hub]?
     let listeners: [Listener]?
     let available: [Candidate]?
+    let local_candidates: [DirectoryCandidate]?
+    let global_shortcut: GlobalHotKey.Preference?
+    let update: UpdateState?
     let fleet: [FleetEntry]?
     let directory_online_count: Int?
     let unread_count: Int?

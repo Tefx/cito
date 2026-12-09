@@ -47,6 +47,275 @@ pub(super) fn rejected_hub_action(f: &Fixture, action: &Value) -> Value {
 }
 
 #[test]
+fn nested_companion_reopens_the_outer_app_without_daemon_stdio() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let contents = f.dir.join("Installed Apps/Cito.app/Contents");
+    let helper = contents.join("Helpers/Cito.app/Contents/MacOS/cito-ui");
+    fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    fs::copy(test_ui_binary(), &helper).unwrap();
+    script(
+        &contents.join("MacOS/Cito"),
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$@\"\n",
+    );
+    f.env.remove("CITO_UI_HEADLESS");
+    let p = f.spawn(helper.to_str().unwrap(), &[], &[]);
+    f.eof(p);
+    wait(|| f.exited(p));
+    f.stop(p);
+    assert_eq!(
+        f.output(p, false),
+        format!("{}\nsetup\n--open-app\n", f.pid(p))
+    );
+}
+
+/// Exercise the pre-view Companion API directly. Link the production Swift files;
+/// only the app entry point is replaced, so no Carbon registration or visible UI is needed.
+#[test]
+fn companion_update_shortcut_and_listen_settlement() {
+    let _lock = serial();
+    let mut f = Fixture::new(
+        json!({"default_hub":"local", "launch_at_login":true, "hubs":{"local":{"url":"local://","auto_listen":false}}}),
+    );
+    f.env
+        .insert("CFFIXED_USER_HOME".into(), f.home.display().to_string());
+    let main = f.dir.join("main.swift");
+    fs::write(&main, r#"import AppKit
+let app = NSApplication.shared
+let usesPrivatePasteboard = true
+let appPasteboard = NSPasteboard.withUniqueName()
+defer { appPasteboard.releaseGlobally() }
+let c = Companion()
+func receive() { c.receive(Data(readLine()!.utf8)) }
+let defaults = UserDefaults.standard, key = "CitoDirectoryHotKey"
+let custom = try GlobalHotKey.Binding(keyCode: 1, modifiers: 4096)
+let legacy = try JSONEncoder().encode(custom)
+defaults.set(legacy, forKey: key)
+receive() // daemon startup, with default shortcut and ownership
+precondition(c.updateState?.install_ownership == .unmanaged && c.updateState?.state == .unmanaged)
+precondition(c.activeGlobalHotKeyBinding == .standard)
+c.testUnavailableGlobalHotKey = custom
+receive() // repeat projection while migration is in flight
+precondition(defaults.data(forKey: key) == legacy)
+receive() // correlated set_global_shortcut receipt
+precondition(c.globalHotKeyPreference == .custom(custom) && defaults.data(forKey: key) == nil)
+precondition(c.activeGlobalHotKeyBinding == nil && c.globalHotKeyRegistrationConflict != nil)
+c.openSettingsPanel(activate: false)
+let appsTab: NSScrollView = c.findView(in: c.settingsPanel!.contentView!, id: SettingsTab.apps.scrollId)!
+let mountedApps = appsTab.documentView!
+c.checkForUpdates()
+receive()
+precondition(c.updateState?.progress == .idle)
+c.installUpdate(version: "1.0.0", confirmMajor: true)
+receive()
+precondition(c.updateState?.progress == .failed && c.updateState?.error != nil)
+precondition(mountedApps === appsTab.documentView && appsTab.window === c.settingsPanel)
+c.settingsVisible = false
+var reg = ShortcutRegistration()
+reg.apply(.default) { _ in true }
+precondition(reg.activeBinding == .standard)
+reg.apply(.custom(custom)) { _ in false }
+precondition(reg.activeBinding == nil && reg.preference == .custom(custom) && reg.conflict == "\(custom.title) is unavailable. Choose another shortcut.")
+reg.apply(.disabled) { binding in precondition(binding == nil); return true }
+precondition(reg.conflict == nil && reg.preference == .disabled)
+var binds: [GlobalHotKey.Binding?] = []
+reg.apply(.custom(custom)) { binds.append($0); return true }
+precondition(reg.activeBinding == custom && reg.conflict == nil)
+reg.purge { binds.append($0); return true }
+precondition(reg.activeBinding == nil && reg.preference == .default)
+reg.apply(.default) { binds.append($0); return true }
+precondition(reg.activeBinding == nil && binds == [nil, custom, nil])
+let w = KeyWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+c.settingsPanel = w
+let editor = NSTextView(frame: .zero)
+w.contentView = editor
+precondition(w.makeFirstResponder(editor))
+let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+c.recordingGlobalHotKey = true
+editor.setMarkedText("a", selectedRange: NSRange(location:1,length:0), replacementRange: NSRange(location:NSNotFound,length:0))
+precondition(!c.recordGlobalHotKey(esc, in: w) && c.recordingGlobalHotKey)
+editor.unmarkText()
+precondition(c.recordGlobalHotKey(esc, in: w) && !c.recordingGlobalHotKey && c.globalHotKeyPreference == .custom(custom))
+c.settingsPanel = nil
+c.directoryVisible = true
+c.queryDirectory()
+receive() // real Directory query result
+let row = c.localCandidates.first { $0.harness == "fixture" }!
+precondition(row.ready_to_listen && row.session_id == "session-1" && !row.harness_label.isEmpty)
+c.listenToCandidate(row, compose: true)
+receive() // wrong request id
+precondition(c.composerTarget.isEmpty)
+c.hostNameEditor.draft = "edited"
+receive() // correct request, but a draft has appeared
+precondition(c.composerTarget.isEmpty)
+c.hostNameEditor.draft = nil
+c.listenToCandidate(row, compose: true)
+receive() // matching terminal receipt
+precondition(!c.composerTarget.isEmpty && !c.composerDisplayTarget.isEmpty && c.pendingComposer == nil)
+c.closeComposer()
+c.listenToCandidate(row, compose: true)
+c.endDirectoryVisit()
+receive() // old visit
+precondition(c.composerTarget.isEmpty)
+let peer = try JSONDecoder().decode(RemotePeer.self, from: Data(readLine()!.utf8))
+let legacyPeer = try JSONDecoder().decode(RemotePeer.self, from: Data(readLine()!.utf8))
+precondition(peer.session_id == row.session_id && legacyPeer.session_id == nil)
+// Exercise the legacy Menu sender, which used to include a derived title.
+c.emit(["op":"listen_session", "harness":row.harness,"session_id":row.session_id,"title":row.title])
+c.testUnavailableGlobalHotKey = nil
+c.setGlobalHotKeyBinding(custom)
+receive()
+precondition(c.activeGlobalHotKeyBinding == custom)
+defaults.set(legacy, forKey: key)
+c.recordingGlobalHotKey = true
+c.emit(["op":"setup_disconnect_all","purge_data":true])
+receive()
+precondition(defaults.data(forKey:key) == nil && c.globalHotKeyPreference == .default)
+precondition(c.activeGlobalHotKeyBinding == nil && c.globalHotKeyError == nil && !c.recordingGlobalHotKey)
+precondition([c.visibleMenuBanner, c.visibleSettingsBanner].contains { $0?.message.contains("local data purge failed") == true })
+print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observed_reset", "has_legacy_key":defaults.object(forKey:key) != nil]), as: UTF8.self))
+"#).unwrap();
+    let probe = f.dir.join("shortcut-listen-probe");
+    let mut build = f.command_builder(
+        "/usr/bin/swiftc",
+        &[
+            "-whole-module-optimization",
+            "-DCITO_HEADLESS_ORACLE",
+            "-warnings-as-errors",
+            "-target",
+            "arm64-apple-macos13.0",
+        ],
+    );
+    for path in fs::read_dir(root().join("src/macos"))
+        .unwrap()
+        .map(|p| p.unwrap().path())
+    {
+        if path.extension().is_some_and(|ext| ext == "swift")
+            && path.file_name().unwrap() != "main.swift"
+        {
+            build.arg(path);
+        }
+    }
+    let built = build.arg(main).arg("-o").arg(&probe).output().unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    f.provider("delivered");
+    f.recording_daemon();
+    f.action_ok(json!({"op":"refresh_available"}));
+    let p = f.spawn(probe.to_str().unwrap(), &[], &[]);
+    let action = |op: &str, n: usize| {
+        wait(|| {
+            assert!(!f.exited(p), "{}", f.output(p, true));
+            f.frames_for(p, op).count() >= n
+        });
+        f.frames_for(p, op).nth(n - 1).unwrap()
+    };
+    let receipt = |a: &Value| {
+        f.action_ok(a.clone());
+        let find = || {
+            ui_frames(&f).into_iter().find(|v| {
+                v["request_id"] == a["request_id"]
+                    && v["source_op"] == a["op"]
+                    && v["ok"].is_boolean()
+            })
+        };
+        wait(|| find().is_some());
+        find().unwrap()
+    };
+    wait(|| f.snapshot()["update"]["state"] == "unmanaged");
+    let snapshot = f.snapshot();
+    f.send(p, snapshot.clone());
+    f.send(p, snapshot);
+    let migrate = action("set_global_shortcut", 1);
+    assert_eq!(
+        migrate["global_shortcut"],
+        json!({"key_code":1,"modifiers":4096})
+    );
+    f.send(p, receipt(&migrate));
+    f.send(p, receipt(&action("check_for_updates", 1)));
+    let install = action("install_update", 1);
+    assert_eq!(install["confirm_major"], true);
+    f.send(p, receipt(&install));
+    let query = action("query_directory", 1);
+    let directory = f.action_ok(query);
+    assert!(
+        directory["local_candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["harness"] == "fixture"),
+        "{directory}"
+    );
+    f.send(p, directory);
+    for i in 1..=3 {
+        let a = action("listen_session", i);
+        assert!(a.get("title").is_none());
+        let settled = receipt(&a);
+        if i == 1 {
+            let mut stale = settled.clone();
+            stale["request_id"] = json!("stale");
+            f.send(p, stale);
+        }
+        f.send(p, settled);
+    }
+    let directory = f.action_ok(json!({"op":"query_directory","hub":"local"}));
+    let mut peer = directory["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["harness"] == "fixture" && p["session_id"] == "session-1")
+        .unwrap()
+        .clone();
+    f.send(p, peer.clone());
+    peer.as_object_mut().unwrap().remove("session_id");
+    f.send(p, peer);
+    assert!(action("listen_session", 4).get("title").is_none());
+    f.send(p, receipt(&action("set_global_shortcut", 2)));
+    let before = read_json(&f.config);
+    assert!(before["global_shortcut"].is_object());
+    assert_eq!(before["launch_at_login"], true);
+    let purge = action("setup_disconnect_all", 1);
+    let work = f.state.join("update-work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("retained"), "unknown file").unwrap();
+    let (status, body) = http(f.port, "/control", Some(&purge));
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("RESET_INCOMPLETE"));
+    let config = read_json(&f.config);
+    assert!(config.get("global_shortcut").is_none() && config.get("launch_at_login").is_none());
+    let frame = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|v| v["op"] == "error" && v["request_id"] == purge["request_id"])
+    };
+    wait(|| frame().is_some());
+    let frame = frame().unwrap();
+    assert_eq!(frame["committed"], true);
+    assert!(
+        frame["error"]
+            .as_str()
+            .unwrap()
+            .contains("local data purge failed"),
+        "{frame}"
+    );
+    f.send(p, frame);
+    wait(|| f.exited(p));
+    assert_eq!(
+        f.frames_for(p, "observed_reset")
+            .next()
+            .map(|v| v["has_legacy_key"].clone()),
+        Some(json!(false)),
+        "{}",
+        f.output(p, true)
+    );
+    assert_eq!(f.frames_for(p, "set_global_shortcut").count(), 2);
+    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+}
+
+#[test]
 fn directory_return_action_truth_table() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -211,12 +480,24 @@ fn all_hubs_directory_drops_replaced_authority_before_recapturing_the_viewport()
     assert_eq!(after["directory_selected_id"], other["scoped_id"]);
     assert_eq!(after["directory_hub"], "");
     assert_eq!(after.directory("directory_scroll")["content_y"], 0);
+    assert!(after.directory("dir_peer:personal:stale-0").is_null());
     send_fixture(
         &f,
         p,
         json!({"op":"directory","request_id":request["request_id"],"query":"","scope":"all","harness":"all","peers":peers}),
     );
-    assert_eq!(inspect(&f, p)["directory_selected_id"], other["scoped_id"]);
+    let after_stale_reply = inspect(&f, p);
+    assert_eq!(
+        after_stale_reply["directory_selected_id"],
+        other["scoped_id"]
+    );
+    assert_eq!(
+        after_stale_reply.directory("directory_scroll")["content_y"],
+        0
+    );
+    assert!(after_stale_reply
+        .directory("dir_peer:personal:stale-0")
+        .is_null());
     assert_eq!(latest(&f, p, "query_directory")["hub"], "");
 }
 

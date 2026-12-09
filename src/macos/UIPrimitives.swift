@@ -650,16 +650,45 @@ func makePillBadge(_ text: String, id: String, height: CGFloat = 20,
     return pill
 }
 
-private let panelShortcutKeys: [UInt16: String] = [
-    9: "v", 8: "c", 7: "x", 0: "a", 6: "z", 13: "w", 46: "m", 40: "k",
-    43: ",", 18: "1", 19: "2", 20: "3"
+private let ansiPrintableKeys: [UInt16: String] = [
+    0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c", 9: "v", 11: "b",
+    12: "q", 13: "w", 14: "e", 15: "r", 16: "y", 17: "t", 18: "1", 19: "2", 20: "3", 21: "4",
+    22: "6", 23: "5", 24: "=", 25: "9", 26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "o",
+    32: "u", 33: "[", 34: "i", 35: "p", 37: "l", 38: "j", 39: "'", 40: "k", 41: ";", 42: "\\",
+    43: ",", 44: "/", 45: "n", 46: "m", 47: ".", 50: "`"
 ]
-private let panelShortcutCharacters = Set(panelShortcutKeys.values)
+
+private let ansiKeypadKeys: [UInt16: String] = [
+    65: ".", 67: "*", 69: "+", 75: "/", 78: "-", 81: "=", 82: "0", 83: "1", 84: "2", 85: "3",
+    86: "4", 87: "5", 88: "6", 89: "7", 91: "8", 92: "9"
+]
+
+private let specialShortcutKeys: [UInt16: String] = {
+    var labels: [UInt16: String] = [
+        49: "Space", 36: "↩", 76: "↩", 48: "⇥", 51: "⌫", 117: "⌦",
+        123: "←", 124: "→", 125: "↓", 126: "↑"
+    ]
+    let functionKeys: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+    for (index, keyCode) in functionKeys.enumerated() { labels[keyCode] = "F\(index + 1)" }
+    return labels
+}()
+
+func shortcutKeyLabel(keyCode: UInt16, layoutCharacters: String?) -> String? {
+    if let label = specialShortcutKeys[keyCode] { return label }
+    if let characters = layoutCharacters?.precomposedStringWithCanonicalMapping,
+       characters.range(of: #"\A[\x21-\x7E\p{Latin}]\z"#, options: .regularExpression) != nil {
+        return characters.uppercased()
+    }
+    return (ansiPrintableKeys[keyCode] ?? ansiKeypadKeys[keyCode])?.uppercased()
+}
+
+private let panelShortcutCharacters: Set<String> = ["v", "c", "x", "a", "z", "w", "m", "k", ",", "1", "2", "3"]
 
 func panelShortcutCharacter(_ event: NSEvent) -> String? {
     let raw = event.charactersIgnoringModifiers?.lowercased()
     let character = raw == "，" ? "," : raw
-    return character.flatMap { panelShortcutCharacters.contains($0) ? $0 : nil } ?? panelShortcutKeys[event.keyCode]
+    if let character, panelShortcutCharacters.contains(character) { return character }
+    return ansiPrintableKeys[event.keyCode].flatMap { panelShortcutCharacters.contains($0) ? $0 : nil }
 }
 
 func panelShortcutKey(_ event: NSEvent, includingNative: Bool) -> String? {
@@ -1068,7 +1097,8 @@ final class MenuControl: NSControl {
     func applyVisualState(animateHover: Bool = false) {
         alphaValue = isEnabled ? 1 : 0.45
         let renderedStyle = style == .prominent && !paintsSegmentThumb ? .subtleHeader : style
-        let visual = ControlVisuals(style: renderedStyle, normal: normalColor, hovered: isHovered, pressed: isPressed)
+        let emphasized = (superview as? NSTableCellView)?.backgroundStyle == .emphasized
+        let visual = ControlVisuals(style: renderedStyle, normal: normalColor, hovered: isHovered, pressed: isPressed, emphasized: emphasized)
         let isCopied = feedbackKey.map(TransientFeedbackStore.shared.contains) == true
         label.textColor = isCopied ? CitoPalette.successText : visual.foreground
         leadingSymbolView?.contentTintColor = visual.symbol
@@ -1163,8 +1193,14 @@ private struct ControlVisuals {
     let symbol: NSColor
     let accessory: NSColor
 
-    init(style: MenuControl.Style, normal: NSColor, hovered: Bool, pressed: Bool) {
+    init(style: MenuControl.Style, normal: NSColor, hovered: Bool, pressed: Bool, emphasized: Bool) {
         let resolved = style == .destructiveHover && (hovered || pressed) ? MenuControl.Style.destructive : style
+        if emphasized && (resolved == .neutral || resolved == .destructiveHover || resolved == .subtleHeader) {
+            fill = .black.withAlphaComponent(pressed ? 0.36 : hovered ? 0.28 : 0.20)
+            border = resolved == .subtleHeader ? nil : .white.withAlphaComponent(0.18)
+            foreground = .alternateSelectedControlTextColor; symbol = foreground; accessory = foreground
+            return
+        }
         switch resolved {
         case .prominent, .destructive:
             let destructive = resolved == .destructive

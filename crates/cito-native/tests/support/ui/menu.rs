@@ -2,6 +2,146 @@ use super::settlement::latest;
 use super::*;
 
 #[test]
+fn shortcut_badge_and_available_updates_fit_the_menu_in_both_appearances() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.daemon(&[]);
+    let daemon = f.snapshot();
+    let base = &daemon["update"];
+    assert!(base["current_version"].is_string());
+    let mut frame = state();
+    frame["global_shortcut"] = daemon["global_shortcut"].clone();
+    frame["update"] = base.clone();
+    send_ui_fixture(&f, p, frame.clone());
+    let baseline = inspect(&f, p);
+    assert!(baseline.menu("menu_update_row").is_null());
+    for appearance in ["light", "dark"] {
+        let s = inspect_as(&f, p, Some(appearance));
+        let dir = s.menu("open_directory");
+        let badge = s.menu("directory_global_shortcut_badge");
+        assert_eq!(
+            [dir["width"].clone(), dir["height"].clone()],
+            [json!(174), json!(28)]
+        );
+        assert_eq!(
+            [badge["width"].clone(), badge["height"].clone()],
+            [json!(68), json!(13)]
+        );
+        assert_eq!(badge["text"], "⌃⌥K");
+        assert!(badge["contrast"].as_f64().unwrap() >= 4.5);
+        assert_eq!(
+            dir["tooltip"],
+            "Search Directory (⌘K in Cito · ⌃⌥K anywhere)"
+        );
+    }
+    for (owner, status, release, action) in [
+        ("unmanaged", "unmanaged", None, None),
+        ("standalone_managed", "unchecked", None, None),
+        ("standalone_managed", "current", Some("0.30.0"), None),
+        (
+            "standalone_managed",
+            "available",
+            Some("0.30.1"),
+            Some("Update & Restart"),
+        ),
+        (
+            "homebrew_managed",
+            "homebrew_available",
+            Some("0.30.1"),
+            Some("Update…"),
+        ),
+        (
+            "standalone_managed",
+            "confirmation_required",
+            Some("1.0.0"),
+            Some("Update…"),
+        ),
+        ("standalone_managed", "current", Some("0.30.0"), None),
+    ] {
+        frame["update"] = super::capabilities::update_fixture(base, owner, status, release);
+        send_ui_fixture(&f, p, frame.clone());
+        for appearance in ["light", "dark"] {
+            let s = inspect_as(&f, p, Some(appearance));
+            let ids = |snapshot: &Value| {
+                snapshot["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|node| node["id"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            if let Some(action) = action {
+                let ids = ids(&s);
+                let footer = ids.iter().position(|id| id == "footer").unwrap();
+                assert_eq!(ids[footer - 1], "menu_update_row");
+                assert_eq!(s.menu("menu_update_row")["height"], 32);
+                let label = s.menu("menu_update_label");
+                assert_eq!(
+                    label["text"],
+                    format!("Update Available (v{})", release.unwrap())
+                );
+                assert!(label["contrast"].as_f64().unwrap() >= 4.5);
+                assert_eq!(s.menu("menu_update_action")["text"], action);
+                if status == "available" {
+                    render_png_as(
+                        &f,
+                        p,
+                        "menu",
+                        &format!("v97_update_menu_{appearance}.png"),
+                        Some(appearance),
+                    );
+                }
+            } else {
+                assert_eq!(ids(&s), ids(&baseline));
+                assert!(s.menu("menu_update_row").is_null());
+            }
+        }
+    }
+    frame["update"] = super::capabilities::update_fixture(
+        base,
+        "standalone_managed",
+        "available",
+        Some("0.30.1"),
+    );
+    send_ui_fixture(&f, p, frame);
+    control(&f, p, "menu_update_action");
+    let install = latest(&f, p, "install_update");
+    assert_eq!(install["version"], "0.30.1");
+    assert_eq!(install["confirm_major"], false);
+    assert_eq!(inspect(&f, p)["settings_open"], false);
+
+    // A rejection without an update projection belongs to the menu only until
+    // Updates is mounted; closing it restores the still-current fallback.
+    let error = "Update could not start.";
+    f.send(p, json!({"op":"error","source_op":"install_update","request_id":install["request_id"],"error":error}));
+    assert!(nodes(&inspect(&f, p).menu("menu_error_row")["children"])
+        .iter()
+        .any(|row| row["text"] == error));
+    control(&f, p, "open_settings");
+    control(&f, p, "open_updates");
+    let mounted = inspect(&f, p);
+    assert!(mounted.menu("menu_error_row").is_null());
+    assert_eq!(mounted.settings("update_error")["text"], error);
+    control(&f, p, "close_updates");
+    assert!(inspect(&f, p).menu("menu_error_row").is_object());
+    control(&f, p, "open_updates");
+    control(&f, p, "retry_update");
+    let checking = inspect(&f, p);
+    assert_eq!(
+        checking.settings("update_status")["text"],
+        "Checking for updates…"
+    );
+    assert!(checking.settings("update_error").is_null());
+    // A successful check without a fresh projection must not resurrect the
+    // previous install diagnostic when the Updates surface closes.
+    let check = latest(&f, p, "check_for_updates");
+    f.send(p, json!({"op":"state","source_op":"check_for_updates","request_id":check["request_id"],"ok":true}));
+    assert!(inspect(&f, p).settings("update_error").is_null());
+    control(&f, p, "close_updates");
+    assert!(inspect(&f, p).menu("menu_error_row").is_null());
+}
+
+#[test]
 fn appearance_overrides_are_scoped_to_one_observation() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -191,24 +331,61 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
     let _lock = serial();
     let (f, p) = ui_fixture();
     for (raw, expected) in [
-        ("ACTIVE / UNLISTENED / DISCONNECTED_RETAINED / EXPIRED; INACTIVE / EXPIRED_UNSENT", "Active / Not listening / Temporarily offline / Offline; INACTIVE / EXPIRED_UNSENT"),
-        ("personal: fixture_plugin: Discovery rejected: 10071: Cannot scan; BADGE_ERROR: Retry (os error 13)", "Cannot scan; Retry"),
-        ("Badge rejected: 10037: Missing endpoint", "Missing endpoint"),
-        ("Refresh failed: 10059: Not available; PLUGIN_EXEC_FAILED: Retry", "Refresh failed: Not available; Retry"),
-        (r#"Discovery rejected: {"error_code":"PLUGIN_EXEC_FAILED","message":"10071: Cannot scan"}"#, "Cannot scan"),
-        (r#"{"error":{"code":"FAILED","message":"Badge rejected: Cannot scan"}}"#, "Cannot scan"),
-        (r#"{"error_code":"FAILED"}"#, "The request failed. Try again."),
+        (
+            "ACTIVE / UNLISTENED / DISCONNECTED_RETAINED / EXPIRED; INACTIVE / EXPIRED_UNSENT",
+            "Active / Not listening / Temporarily offline / Offline; INACTIVE / EXPIRED_UNSENT",
+        ),
+        (
+            "personal: fixture_plugin: Discovery rejected: 10071: Cannot scan; BADGE_ERROR: Retry (os error 13)",
+            "Cannot scan; Retry",
+        ),
+        (
+            "Badge rejected: 10037: Missing endpoint",
+            "Missing endpoint",
+        ),
+        (
+            "Refresh failed: 10059: Not available; PLUGIN_EXEC_FAILED: Retry",
+            "Refresh failed: Not available; Retry",
+        ),
+        (
+            r#"Discovery rejected: {"error_code":"PLUGIN_EXEC_FAILED","message":"10071: Cannot scan"}"#,
+            "Cannot scan",
+        ),
+        (
+            r#"{"error":{"code":"FAILED","message":"Badge rejected: Cannot scan"}}"#,
+            "Cannot scan",
+        ),
+        (
+            r#"{"error_code":"FAILED"}"#,
+            "The request failed. Try again.",
+        ),
         (r#"{"error_code": broken"#, "The request failed. Try again."),
-        ("fixture: SQLITE_CANTOPEN: cannot open", "App database is unavailable. Check the app and its data location."),
-        ("Discovery rejected: unable to open database file (SQLite 14)", "App database is unavailable. Check the app and its data location."),
-        ("fixture: sqlite3 failed", "App database is unavailable. Check the app and its data location."),
-        ("fixture: database is locked", "App database is unavailable. Check the app and its data location."),
+        (
+            "fixture: SQLITE_CANTOPEN: cannot open",
+            "App database is unavailable. Check the app and its data location.",
+        ),
+        (
+            "Discovery rejected: unable to open database file (SQLite 14)",
+            "App database is unavailable. Check the app and its data location.",
+        ),
+        (
+            "fixture: sqlite3 failed",
+            "App database is unavailable. Check the app and its data location.",
+        ),
+        (
+            "fixture: database is locked",
+            "App database is unavailable. Check the app and its data location.",
+        ),
     ] {
         let mut frame = state();
         frame["hubs"][0]["error"] = json!(raw);
         send_companion(&f, p, frame);
         let s = inspect(&f, p);
-        assert_eq!(s.menu("hub_error:personal")["text"], format!("personal · {expected}"), "{raw}");
+        assert_eq!(
+            s.menu("hub_error:personal")["text"],
+            format!("personal · {expected}"),
+            "{raw}"
+        );
     }
     let vectors: Vec<[String; 2]> =
         serde_json::from_str(include_str!("../diagnostics.json")).unwrap();
@@ -499,7 +676,10 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     );
     let meta = f.provider("delivered_unconfirmed");
     let opener = f.dir.join("browser");
-    script(&opener, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0],'code':p['nonce'][0]}),timeout=5).read()\n");
+    script(
+        &opener,
+        "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0],'code':p['nonce'][0]}),timeout=5).read()\n",
+    );
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
     cycle.until(|s| s.menu("hub:work").is_object());
     cycle.control("hub:work");
@@ -2052,14 +2232,18 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         "Start listening in Fixture"
     );
     control(&f, p, "listen:fixture:candidate");
-    wait(|| f.frames_for(p, "listen_session").next().is_some());
-    assert_eq!(
-        f.frames_for(p, "listen_session").next().unwrap()["title"],
-        "Fixture"
+    let listen = latest(&f, p, "listen_session");
+    assert_eq!(listen["harness"], "fixture");
+    assert_eq!(listen["session_id"], "candidate");
+    assert!(
+        listen.get("title").is_none(),
+        "Listen cannot author a title"
     );
     initial = state();
     initial["source_op"] = json!("listen_session");
-    initial["request_id"] = f.frames_for(p, "listen_session").next().unwrap()["request_id"].clone();
+    initial["ok"] = json!(true);
+    initial["committed"] = json!(true);
+    initial["request_id"] = listen["request_id"].clone();
     initial["available"] = json!([{"harness":"fixture","session_id":"candidate","title":"alice","custom_title":true,"cwd":"/tmp","endpoint_pid":4242}]);
     send_companion(&f, p, initial);
     let custom = inspect(&f, p);
@@ -2068,11 +2252,13 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         "alice"
     );
     control(&f, p, "listen:fixture:candidate");
-    wait(|| {
-        f.frames(p)
-            .iter()
-            .any(|v| v["op"] == "listen_session" && v["title"] == "alice")
-    });
+    let custom_listen = latest(&f, p, "listen_session");
+    assert_ne!(custom_listen["request_id"], listen["request_id"]);
+    assert_eq!(custom_listen["session_id"], "candidate");
+    assert!(
+        custom_listen.get("title").is_none(),
+        "Custom titles are also display-only"
+    );
     assert!(s["items"]
         .as_array()
         .unwrap()

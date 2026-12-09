@@ -20,13 +20,10 @@ extension Companion {
         appsView.isHidden = settingsActiveTab != "apps"
 
         let map = harnessMap
-        // The selected tab already names the section. Keep the introduction to
-        // one line so four built-in app cards and the shortcut fit together.
-        let intro = textLabel("Connect your coding apps, then choose sessions to listen.", NSRect(x:16,y:351,width:cardWidth,height:14), size:11,color:CitoPalette.secondaryText)
-        intro.autoresizingMask = [.width]
-        appsView.addSubview(intro)
+        let shortcut = makeGlobalShortcutRow(frame: NSRect(x: 16, y: 326, width: cardWidth, height: 34))
+        appsView.addSubview(shortcut)
         let cardGap: CGFloat = 5
-        var appTop = intro.frame.minY - cardGap
+        var appTop = shortcut.frame.minY - cardGap
         for app in resolvedSettingsApps {
             let surfaces = app.surfaces.flatMap { $0.isEmpty ? nil : $0 }
             let cardHeight: CGFloat = surfaces == nil ? 68 : 73
@@ -118,8 +115,6 @@ extension Companion {
             if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
             appsView.addSubview(card); appTop -= cardGap
         }
-        let shortcutHeight: CGFloat = 26
-        appsView.addSubview(makeGlobalShortcutRow(frame: NSRect(x: 16, y: min(9, appTop - shortcutHeight), width: cardWidth, height: shortcutHeight)))
         mountSettingsCards(appsView, on: scroll)
     }
 
@@ -128,10 +123,16 @@ extension Companion {
         row.autoresizingMask = [.width]
         row.identifier = NSUserInterfaceItemIdentifier("global_shortcut_row")
         let title = textLabel("Global Shortcut", NSRect(x: 0, y: 0, width: 96, height: 0), size: 11, weight: .semibold)
-        let detail = globalHotKeyError ?? (recordingGlobalHotKey ? "Press a shortcut or Esc to cancel." :
-            globalHotKeyBinding.map { "\($0.title) · Open Directory" } ?? "Open Directory from any app")
+        let preferenceText: String
+        switch globalHotKeyPreference {
+        case .default: preferenceText = "Default · \(globalHotKeyPreference.title)"
+        case .disabled: preferenceText = "Disabled · Off"
+        case .custom(let binding): preferenceText = "\(binding.title) · Open Directory"
+        }
+        let error = recordingGlobalHotKey ? globalHotKeyError : globalHotKeyRegistrationConflict
+        let detail = error ?? (recordingGlobalHotKey ? "Press a shortcut or Esc to cancel." : preferenceText)
         let summary = textLabel(detail, .zero, size: 10,
-                                color: globalHotKeyError == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
+                                color: error == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
         summary.identifier = NSUserInterfaceItemIdentifier("global_shortcut_status")
         summary.maximumNumberOfLines = 2
         summary.lineBreakMode = .byWordWrapping
@@ -141,12 +142,14 @@ extension Companion {
         let recordTitle = recordingGlobalHotKey ? "Recording…" : globalHotKeyBinding == nil ? "Record…" : "Change…"
         let record = MenuControl(recordTitle, frame: NSRect(x: 0, y: 0, width: 0, height: 24))
         record.identifier = NSUserInterfaceItemIdentifier("record_global_shortcut")
+        record.isEnabled = !draftEditFenceActive
         record.reservedTitles = recordTitles.map { ($0, nil) }
         record.setAccessibilityLabel(recordingGlobalHotKey ? "Recording Global Shortcut" : "Record Global Shortcut")
         record.toolTip = "Record a shortcut with Command, Option, or Control. Press Esc to cancel."
-        record.pressed = { [weak self] in
-            guard let self, settingsActiveTab == "apps", !recordingGlobalHotKey else { return }
+        record.pressed = { [weak self, weak record] in
+            guard let self, !draftEditFenceActive, settingsActiveTab == "apps", !recordingGlobalHotKey else { return }
             recordingGlobalHotKey = true
+            settingsPanel?.makeFirstResponder(record)
             rebuildSettingsPanel(tabs: [.apps])
         }
         let clear = MenuControl("Clear", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
@@ -155,15 +158,25 @@ extension Companion {
         clear.isEnabled = globalHotKeyBinding != nil || recordingGlobalHotKey || globalHotKeyError != nil
         clear.pressed = { [weak self] in
             guard let self else { return }
-            setGlobalHotKeyBinding(nil)
-            // Clear becomes disabled after this action; put the next action in focus.
+            clearGlobalHotKey()
             settingsPanel?.makeFirstResponder(record)
             rebuildSettingsPanel(tabs: [.apps])
         }
-        for control in [title, summary, record, clear] as [NSView] { row.addSubview(control) }
+        let reset = MenuControl("Reset", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+        reset.identifier = NSUserInterfaceItemIdentifier("reset_global_shortcut")
+        reset.setAccessibilityLabel("Reset Global Shortcut to Default")
+        reset.toolTip = "Restore the default shortcut (\(GlobalHotKey.Binding.standard.title))"
+        reset.isHidden = globalHotKeyPreference == .default
+        reset.pressed = { [weak self] in
+            guard let self else { return }
+            setGlobalHotKeyDefault()
+            settingsPanel?.makeFirstResponder(record)
+            rebuildSettingsPanel(tabs: [.apps])
+        }
+        for control in [title, summary, record, clear, reset] as [NSView] { row.addSubview(control) }
         row.layoutForWidth = { row in
             layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: row.bounds.height,
-                      leading: [title], flexible: summary, trailing: [record, clear])
+                      spacing: 6, leading: [title], flexible: summary, trailing: [record, clear, reset])
         }
         return row
     }

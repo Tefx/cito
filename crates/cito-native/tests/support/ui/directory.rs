@@ -44,6 +44,389 @@ fn register_search_peer(port: u16, suffix: &str, title: &str, repo: &str, about:
     assert_eq!((status, &receipt["ok"]), (200, &json!(true)), "{receipt}");
 }
 
+fn install_directory_provider(f: &Fixture) -> (std::path::PathBuf, Value) {
+    let plugin = install_builtin_override(
+        f,
+        "fixture",
+        json!({"id":"fixture","kind":"agent-harness","displayName":"Fixture","tier":"experimental",
+            "command":["python3","./driver.py"],"reloadCommand":"/refresh"}),
+    );
+    fs::write(plugin.join("driver.py"), include_str!("../provider.py")).unwrap();
+    let sessions = [
+        ("session-1", "Release review", false),
+        ("session-2", "Build report", false),
+        ("reload", "Reconnect workspace", true),
+        ("notes", "Archive notes", false),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (id, title, reload))| {
+        json!({
+            "harness":"fixture", "session_id":id, "title":title, "needs_reload":reload,
+            "cwd":f.home, "repo":"acme/service", "branch":"topic", "updated_at_ms":100-index
+        })
+    })
+    .collect::<Vec<_>>();
+    let options = json!({"session_id":"session-1","status":"alive","outcome":"delivered","cwd":f.home,"sessions":sessions});
+    let path = plugin.join("options.json");
+    fs::write(&path, options.to_string()).unwrap();
+    (path, options)
+}
+
+#[test]
+fn local_candidate_sections_and_actions_render_at_both_widths() {
+    let _lock = serial();
+    let hub = Fixture::new(json!({}));
+    let (_, port) = hub.hub();
+    register_search_peer(
+        port,
+        "1000000000000000",
+        "Network review",
+        "acme/service",
+        "Review the release notes",
+    );
+    register_search_peer(
+        port,
+        "2000000000000000",
+        "Network follow-up",
+        "acme/service",
+        "Check the build",
+    );
+    for (compact, width) in [(false, 736), (true, 560)] {
+        let f = Fixture::new(json!({"default_hub":"local","hubs":{
+            "local":{"url":"local://","auto_listen":false},
+            "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none","auto_listen":false}
+        }}));
+        let (options_path, mut options) = install_directory_provider(&f);
+        let mut cycle = RelayLoop::new(&f);
+        f.action_ok(json!({"op":"refresh_available"}));
+        cycle.until(|s| s.menu("header").is_object());
+        let ui = cycle.ui;
+        f.send(
+            ui,
+            json!({"op":"test_open_panel","surface":"directory","compact":compact}),
+        );
+        let ready = "listen_directory:local:fixture:session-1";
+        let reload = "copy_reload:local:fixture:reload";
+        // Keep the real human inboxes out of this mixed agent/candidate slice.
+        f.send(
+            ui,
+            json!({"op":"test_directory_query","query":"acme/service"}),
+        );
+        cycle.until(|s| s["directory_matched_count"] == 2 && s.directory(ready)["enabled"] == true);
+        for appearance in ["light", "dark"] {
+            let s = inspect_as(&f, ui, Some(appearance));
+            assert_eq!(s.directory("directory_panel")["width"], width);
+            assert_eq!(s.directory("directory_panel")["height"], 440);
+            assert_eq!(s.directory("dir_section:network")["text"], "In Network");
+            assert_eq!(
+                s.directory("dir_section:local:local")["text"],
+                "Available on This Mac · local"
+            );
+            for node in nodes(&s["directory_items"])
+                .iter()
+                .filter(|node| node["id"] == "directory_section")
+            {
+                assert_eq!(node["height"], 24, "{node}");
+            }
+            assert_eq!(s.directory(ready)["text"], "+ Listen");
+            assert_eq!(
+                s.directory("dir_row:candidate:local:fixture:session-1")["height"],
+                52
+            );
+            assert!(
+                s.directory("directory_shortcuts")["width"]
+                    .as_f64()
+                    .unwrap()
+                    <= 272.0
+            );
+        }
+        // The shared screenshot helper asserts the standard Directory width.
+        if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+            for appearance in ["light", "dark"] {
+                let path = std::path::Path::new(&dir)
+                    .join(format!("directory-candidates-{width}_{appearance}.png"));
+                f.send(ui, json!({"op":"test_render_png","surface":"directory","path":path,"appearance":appearance}));
+                wait(|| {
+                    f.output(ui, true)
+                        .contains(&format!("rendered {}", path.display()))
+                });
+            }
+        }
+        let key = |key| f.send(ui, json!({"op":"test_directory_key","key":key}));
+        // One step at either side of the local section lands directly on a result.
+        key("up");
+        assert_eq!(inspect(&f, ui)["directory_selected_index"], 1);
+        key("down");
+        let last_network = inspect(&f, ui)["directory_selected_id"].clone();
+        key("down");
+        let local = inspect(&f, ui);
+        assert_eq!(local["directory_selected_index"], 4);
+        assert_eq!(
+            local.directory("directory_shortcuts")["text"],
+            "⇧↵ Listen & Message   ⎋ Clear Search"
+        );
+        key("up");
+        assert_eq!(inspect(&f, ui)["directory_selected_id"], last_network);
+        for (query, session, action, shortcuts) in [
+            (
+                "#session-1",
+                "session-1",
+                ready,
+                "⇧↵ Listen & Message   ⎋ Clear Search",
+            ),
+            ("Reconnect", "reload", reload, "⎋ Clear Search"),
+        ] {
+            f.send(ui, json!({"op":"test_directory_query","query":query}));
+            cycle.until(|s| {
+                s.directory("dir_section:no_network_matches").is_object()
+                    && s.directory(action).is_object()
+            });
+            f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
+            f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\u{f700}","key_code":126}));
+            for appearance in ["light", "dark"] {
+                let s = inspect_unchecked(&f, ui, Some(appearance));
+                assert_eq!(s["directory_matched_count"], 0);
+                assert_eq!(s["composer_open"], false);
+                assert_eq!(
+                    s.directory("dir_section:no_network_matches")["text"],
+                    "No network matches"
+                );
+                assert_eq!(s.directory("directory_shortcuts")["text"], shortcuts);
+                let id = format!("local:fixture:{session}");
+                let row = s.directory(&format!("dir_row:candidate:{id}"));
+                assert_eq!(row["selected"], true, "{appearance}: {row}");
+                assert_eq!(row["selection_emphasized"], true, "{appearance}: {row}");
+                assert_eq!(row["background"].as_array().unwrap().len(), 4);
+                assert_eq!(s["low_contrast_labels"], json!([]), "{appearance}: {row}");
+                assert_snapshot_clean(&s);
+                for part in ["title", "detail"] {
+                    let label = s.directory(&format!("dir_candidate_{part}:{id}"));
+                    assert!(
+                        label["contrast"].as_f64().is_some_and(|value| value >= 4.5),
+                        "{appearance}: {label}"
+                    );
+                }
+                if session == "reload" {
+                    assert_eq!(
+                        s.directory(&format!("dir_candidate_detail:{id}"))["text"],
+                        "Run /refresh in Fixture before listening."
+                    );
+                    assert_eq!(s.directory(reload)["text"], "/refresh");
+                    assert_eq!(s.directory(reload)["accessibility_label"], "Copy /refresh");
+                } else {
+                    assert_eq!(s.directory(ready)["enabled"], true);
+                }
+            }
+            if session == "session-1" {
+                for focus in ["directory_search", "directory_table"] {
+                    f.send(ui, json!({"op":"test_focus_field","id":focus}));
+                    for (modifiers, repeat) in [
+                        (&["option"][..], false),
+                        (&["option", "shift"][..], false),
+                        (&["shift"][..], true),
+                    ] {
+                        f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36,"modifiers":modifiers,"repeat":repeat}));
+                        assert_eq!(
+                            inspect(&f, ui)["composer_open"],
+                            false,
+                            "{focus}: {modifiers:?}, repeat={repeat}"
+                        );
+                        assert_eq!(
+                            f.frames_for(ui, "listen_session").count(),
+                            0,
+                            "{focus}: {modifiers:?}, repeat={repeat}"
+                        );
+                    }
+                }
+            }
+        }
+        // Produce a second reply to the same query without relaying it yet. Only
+        // this candidate's recency changes, so the current view should be reused.
+        let query = latest(&f, ui, "query_directory");
+        assert_eq!(query["query"], "Reconnect");
+        let previous = cycle
+            .frames
+            .iter()
+            .rev()
+            .find(|frame| frame["op"] == "directory" && frame["request_id"] == query["request_id"])
+            .unwrap();
+        assert_eq!(previous["local_candidates"][0]["session_id"], "reload");
+        let timestamp = previous["local_candidates"][0]["last_active_ms"]
+            .as_u64()
+            .unwrap()
+            + 1;
+        options["sessions"][2]["updated_at_ms"] = json!(timestamp);
+        fs::write(&options_path, options.to_string()).unwrap();
+        f.action_ok(json!({"op":"refresh_available"}));
+        f.action_ok(query);
+        let refreshed = ui_frames(&f)
+            .into_iter()
+            .rev()
+            .find(|frame| {
+                frame["op"] == "directory" && frame["request_id"] == previous["request_id"]
+            })
+            .unwrap();
+        let mut expected = previous.clone();
+        expected["local_candidates"][0]["last_active_ms"] = json!(timestamp);
+        assert_eq!(refreshed, expected);
+
+        let reload_row = "dir_row:candidate:local:fixture:reload";
+        f.send(ui, json!({"op":"test_control","id":reload,"pointer":true}));
+        let copied = inspect(&f, ui);
+        assert_eq!(copied["clipboard"], "/refresh");
+        assert_eq!(copied.directory(reload)["text"], "✓ Copied");
+        f.send(ui, refreshed);
+        let reused = inspect(&f, ui);
+        for id in [reload_row, reload] {
+            assert_eq!(
+                copied.directory(id)["instance"],
+                reused.directory(id)["instance"],
+                "{id}"
+            );
+        }
+        assert_eq!(reused.directory(reload)["text"], "✓ Copied");
+        key("shift-return");
+        inspect(&f, ui);
+        assert_eq!(f.frames_for(ui, "listen_session").count(), 0);
+        f.send(
+            ui,
+            json!({"op":"test_directory_query","query":"no-such-match"}),
+        );
+        cycle.until(|s| s.directory("directory_reset_filters").is_object());
+        key("shift-return");
+        for appearance in ["light", "dark"] {
+            let empty = inspect_as(&f, ui, Some(appearance));
+            assert_eq!(
+                empty.directory("directory_empty_heading")["text"],
+                "No matching sessions or people"
+            );
+            assert!(empty.directory("dir_section:local:local").is_null());
+            assert!(empty.directory("dir_section:network").is_null());
+            assert_eq!(
+                empty.directory("directory_shortcuts")["text"],
+                "⎋ Clear Search"
+            );
+            assert_eq!(empty["composer_open"], false);
+        }
+        f.send(
+            ui,
+            json!({"op":"test_directory_query","query":"Network review"}),
+        );
+        let network = cycle.until(|s| {
+            s["directory_matched_count"] == 1 && s.directory("dir_section:local:local").is_null()
+        });
+        assert_eq!(
+            network.directory("dir_section:network")["text"],
+            "In Network"
+        );
+    }
+}
+
+#[test]
+fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() {
+    let _lock = serial();
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://","auto_listen":false}}}),
+    );
+    let (options_path, mut options) = install_directory_provider(&f);
+    let mut cycle = RelayLoop::new(&f);
+    f.action_ok(json!({"op":"refresh_available"}));
+    cycle.until(|s| s.menu("header").is_object());
+    let ui = cycle.ui;
+    let key = |key| f.send(ui, json!({"op":"test_directory_key","key":key}));
+    f.send(
+        ui,
+        json!({"op":"test_open_panel","surface":"directory","quick_select":true}),
+    );
+    cycle.until(|s| s.directory("dir_harness:fixture").is_object());
+    control(&f, ui, "dir_harness:fixture");
+    f.send(
+        ui,
+        json!({"op":"test_directory_query","query":"#session-1"}),
+    );
+    let ready = "listen_directory:local:fixture:session-1";
+    let local =
+        cycle.until(|s| s.directory(ready).is_object() && s["directory_selected_index"] == 2);
+    assert_eq!(
+        local.directory("dir_section:local:")["text"],
+        "Available on This Mac"
+    );
+    assert_eq!(
+        local.directory("dir_section:no_network_matches")["text"],
+        "No network matches"
+    );
+    f.send(
+        ui,
+        json!({"op":"test_clipboard","text":"Original clipboard"}),
+    );
+    key("return");
+    let guarded = inspect(&f, ui);
+    assert_eq!(guarded["directory_open"], true);
+    assert_eq!(guarded["clipboard"], "Original clipboard");
+    assert_eq!(
+        guarded.directory("directory_warning_label")["text"],
+        "Listen to this session before copying its address."
+    );
+    assert!(f.frames_for(ui, "listen_session").next().is_none());
+    assert!(f
+        .frames_for(ui, "record_directory_reference")
+        .next()
+        .is_none());
+
+    f.send(ui, json!({"op":"test_control","id":ready,"pointer":true}));
+    let listen = latest(&f, ui, "listen_session");
+    assert_eq!(listen["session_id"], "session-1");
+    assert!(listen.get("title").is_none());
+    let promoted = cycle.until(|s| {
+        s["directory_matched_count"] == 1 && !s.directory("dir_section:network").is_null()
+    });
+    assert_eq!(promoted["composer_open"], false);
+    assert_eq!(promoted["directory_selected_index"], 1);
+    assert!(promoted.directory(ready).is_null());
+    let (_, _, receipt) = cycle.results.iter().find(|(a, _, _)| a == &listen).unwrap();
+    assert_eq!(promoted["directory_selected_id"], receipt["scoped_id"]);
+    assert!(cycle.frames.iter().any(|frame| frame["op"] == "directory"
+        && frame["query"] == "#session-1"
+        && frame["peers"][0]["session_id"] == "session-1"));
+    f.send(ui, json!({"op":"test_directory_query","query":""}));
+
+    // With another network peer already selected, step to the candidate before
+    // enrollment. Keep the composer closed until the actual receipt is relayed.
+    options["session_id"] = json!("session-2");
+    fs::write(options_path, options.to_string()).unwrap();
+    cycle.until(|s| {
+        s.directory("listen_directory:local:fixture:session-2")
+            .is_object()
+    });
+    key("down");
+    key("shift-return");
+    let listen_and_message = latest(&f, ui, "listen_session");
+    assert_eq!(listen_and_message["session_id"], "session-2");
+    assert!(listen_and_message.get("title").is_none());
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    cycle.pump();
+    let (_, status, result) = cycle
+        .results
+        .iter()
+        .find(|(action, _, _)| action == &listen_and_message)
+        .unwrap();
+    assert_eq!(*status, 200, "{result}");
+    let target = result["scoped_id"].clone();
+    assert!(target.is_string(), "{result}");
+    cycle.until(|s| s["composer_open"] == true && s["directory_selected_id"] == target);
+    for appearance in ["light", "dark"] {
+        let composed = inspect_as(&f, ui, Some(appearance));
+        assert_eq!(composed["composer_target"], target);
+        assert_eq!(
+            composed.directory("directory_shortcuts")["text"],
+            "↵ Send    ⎋ Close Draft"
+        );
+        assert_eq!(composed.directory("composer_input")["text"], "");
+    }
+    assert!(f.frames_for(ui, "send_signal").next().is_none());
+}
+
 #[test]
 fn directory_search_renders_ranked_daemon_snippets_and_pasted_addresses() {
     let _lock = serial();
@@ -138,7 +521,7 @@ fn directory_search_renders_ranked_daemon_snippets_and_pasted_addresses() {
     query("archive");
     let ranked = cycle
         .until(|s| s["directory_matched_count"] == 3 && s["directory_selected_id"] == *repo_id);
-    assert_eq!(ranked["directory_selected_index"], 0);
+    assert_eq!(ranked["directory_selected_index"], 1);
     key("down");
     assert_eq!(inspect(&f, cycle.ui)["directory_selected_id"], *title_id);
 }
@@ -208,12 +591,12 @@ fn quick_select_resets_on_correlated_rank_inversion_but_not_same_selector_refres
     assert_eq!(pending.directory("directory_scroll")["content_y"], offset);
     let settled = cycle.until(|s| s["directory_matched_count"] == 2);
     assert_eq!(settled["directory_selected_id"], first);
-    assert_eq!(settled["directory_selected_index"], 0);
+    assert_eq!(settled["directory_selected_index"], 1);
     assert_eq!(settled.directory("directory_scroll")["content_y"], 0);
     key("down");
     let survivor = inspect(&f, ui);
     assert_eq!(survivor["directory_selected_id"], previous);
-    assert_eq!(survivor["directory_selected_index"], 1);
+    assert_eq!(survivor["directory_selected_index"], 2);
     assert_eq!(survivor.directory("directory_scroll")["content_y"], 0);
 }
 
@@ -1136,16 +1519,16 @@ fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
         assert_eq!(inspect(&f, p)["directory_selected_id"], item["signal_id"]);
     };
     let focus = |id| f.send(p, json!({"op":"test_focus_field","id":id}));
-    let press_return = || {
+    let press_return = |modifiers: &[&str], repeat: bool| {
         f.send(
             p,
-            json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+            json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36,"modifiers":modifiers,"repeat":repeat}),
         )
     };
 
     project(&item);
     focus("directory_search");
-    press_return();
+    press_return(&[], false);
     assert_eq!(inspect(&f, p)["composer_open"], false);
 
     item["can_reply"] = json!(true);
@@ -1153,7 +1536,7 @@ fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
     f.send(p, json!({"op":"test_directory_query","query":"Approve"}));
     for id in ["directory_search", "directory_table"] {
         focus(id);
-        press_return();
+        press_return(&[], false);
         let pending = inspect(&f, p);
         assert_eq!(pending["directory_selected_id"], "message");
         assert_eq!(pending["composer_open"], false, "{id}");
@@ -1171,7 +1554,7 @@ fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
         .unwrap()
         .iter()
         .any(|editor| editor["id"] == "directory_search" && editor["marked"] == true));
-    press_return();
+    press_return(&[], false);
     assert_eq!(inspect(&f, p)["composer_open"], false);
 
     f.send(p, json!({"op":"test_focus_field","id":"directory_table"}));
@@ -1183,7 +1566,20 @@ fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
         item["signal_id"] = json!(format!("message-{i}"));
         project(&item);
         focus(id);
-        press_return();
+        for (modifiers, repeat) in [
+            (&["option"][..], false),
+            (&["option", "shift"][..], false),
+            (&[][..], true),
+        ] {
+            press_return(modifiers, repeat);
+            assert_eq!(
+                inspect(&f, p)["composer_open"],
+                false,
+                "{id}: {modifiers:?}, repeat={repeat}"
+            );
+            assert_eq!(f.frames_for(p, "ack_signals").count(), i);
+        }
+        press_return(&[], false);
         let reply = inspect(&f, p);
         assert_eq!(reply["composer_open"], true, "{id}");
         assert_eq!(reply["composer_target"], "personal:one");
@@ -1191,7 +1587,12 @@ fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
         let acks: Vec<_> = f.frames_for(p, "ack_signals").collect();
         assert_eq!(acks.len(), i + 1);
         assert_eq!(acks[i]["signal_id"], item["signal_id"]);
-        control(&f, p, "composer_cancel");
+        focus("composer_cancel");
+        assert_eq!(inspect(&f, p).directory("composer_cancel")["focused"], true);
+        press_return(&["option", "shift"], false);
+        assert_eq!(inspect(&f, p)["composer_open"], true);
+        press_return(&[], false);
+        assert_eq!(inspect(&f, p)["composer_open"], false);
     }
 }
 

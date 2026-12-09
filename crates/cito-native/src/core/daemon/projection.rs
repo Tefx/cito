@@ -226,6 +226,14 @@ impl HubAccess {
         let order = ordered_hub_names(&hubs, raw.get("hub_order"), &self.config.default_hub);
         (order, hubs, rest.remove("host_hub").unwrap_or_default())
     }
+
+    pub(super) fn directory_enabled_hubs(&self) -> Vec<String> {
+        let (order, configured, _) = self.hub_projection_config();
+        order
+            .into_iter()
+            .filter(|name| configured[name]["enabled"] != false)
+            .collect()
+    }
 }
 
 impl DaemonService {
@@ -307,12 +315,16 @@ impl DaemonService {
             .0
     }
 
-    fn host_name_settings(&self) -> Value {
-        let raw = self.raw_config().ok();
-        host_name_status(
-            raw.as_ref().and_then(|raw| raw["host_name"].as_str()),
-            Some(&self.host_name.current()),
-        )
+    fn project_profile_settings(&self, fields: &mut Value, raw: &Value) {
+        fields["update"] = self.updates.projection();
+        fields["global_shortcut"] = raw
+            .get("global_shortcut")
+            .cloned()
+            .unwrap_or_else(|| json!("default"));
+    }
+
+    fn project_host_name(&self, raw: &Value) -> Value {
+        host_name_status(raw["host_name"].as_str(), Some(&self.host_name.current()))
     }
 
     fn app_settings_snapshot(&self) -> Vec<Value> {
@@ -576,7 +588,9 @@ impl DaemonService {
         if let Some(channels) = channels {
             settings["channels"] = json!(channels);
         }
-        settings["host_name"] = self.host_name_settings();
+        let raw = self.raw_config().unwrap_or_default();
+        self.project_profile_settings(&mut settings, &raw);
+        settings["host_name"] = self.project_host_name(&raw);
         (settings, order)
     }
 
@@ -879,6 +893,8 @@ impl DaemonService {
             })
             .collect();
         let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":inventory.rows,"discovery":discovery,"my_remote_listeners":remote,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
+        frame["update"] = settings["update"].clone();
+        frame["global_shortcut"] = settings["global_shortcut"].clone();
         frame["fleet"] = json!(fleet);
         self.project_activity_from(&mut frame, &addresses, samples)?;
         Ok(frame)
@@ -918,6 +934,48 @@ impl DaemonService {
             }
         }
         Ok(sessions)
+    }
+
+    pub(super) fn directory_local_candidates(
+        &self,
+        hub: &str,
+        query: &str,
+        harness: Option<&str>,
+    ) -> Result<Value, String> {
+        let Some(activity) = &self.session_activity else {
+            return Ok(json!([]));
+        };
+        let enabled = self.directory_enabled_hubs();
+        let folded = query.to_lowercase();
+        let tokens = super::search::directory_tokens(query, &folded, |name| {
+            super::search::enabled_hub(&enabled, name).is_some()
+        });
+        let owner = self
+            .slots
+            .get(hub)
+            .map(|s| string(&s.identity, "owner_user"))
+            .unwrap_or(&self.config.user);
+        let query = crate::core::session_activity::LocalDirectoryQuery {
+            tokens: &tokens,
+            hub,
+            harness,
+            host_id: &self.host_id,
+            host_name: &self.host_name.current(),
+            owner_user: owner,
+        };
+        let live = self.live_receivers()?;
+        let candidates = self.state.db.read(|db| {
+            activity.query_local_directory(&query, &live, |harness, session| {
+                LocalState::custom_title_on(db, harness, session)
+            })
+        })?;
+        let labels = super::companion_projection::NodeLabels::new(&self.config.home_dir);
+        Ok(Value::Array(
+            candidates
+                .into_iter()
+                .map(|row| labels.directory_candidate(row, owner))
+                .collect(),
+        ))
     }
 
     fn discovery_rows<'a, 'b>(
@@ -1442,7 +1500,7 @@ impl DaemonService {
             .iter()
             .map(|(id, entry)| (id, &entry.value))
             .collect();
-        Ok(json!({
+        let mut revision = json!({
             "inspections": inspections,
             "host_running": self.host_server.as_ref().is_some_and(HubServer::is_running),
             "inventories": inventories,
@@ -1454,16 +1512,20 @@ impl DaemonService {
                 .filter_map(|(name, hub)| hub.last_error.as_ref().map(|error| (name, error)))
                 .collect::<BTreeMap<_, _>>(),
             "host_error": self.host_hub_error.as_ref().map(super::HostHubError::message),
-            "host_name": self.host_name_settings(),
             "db_changes": changes,
             "db_data_version": external,
             "hubs": hubs,
             "default_hub": self.config.default_hub,
-            "activity_revision": self.session_activity.as_ref().map(|a| a.completion_revision()),
+            // Advance on cache installation, not the earlier worker wakeup.
+            "activity_revision": self.discovery_revision,
             "menu_open": self.menu_open,
             "directory_open": self.directory_open,
             "settings_hub": settings_hub,
-        }))
+        });
+        let raw = self.raw_config().unwrap_or_default();
+        self.project_profile_settings(&mut revision, &raw);
+        revision["host_name"] = self.project_host_name(&raw);
+        Ok(revision)
     }
 
     /// Keep the existing state wire shape while omitting histories and inventories.
@@ -1534,6 +1596,7 @@ impl DaemonService {
                 hub["needs_reload_count"] = count.clone();
             }
         }
+        self.project_profile_settings(&mut frame, &self.raw_config().unwrap_or_default());
         frame["hubs"] = json!(hubs);
         frame["hub"] = json!(self.config.default_hub);
         Ok(frame)

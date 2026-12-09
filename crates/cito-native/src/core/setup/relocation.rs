@@ -1,16 +1,20 @@
 //! Finder launch only. The source grants cleanup authority, not the destination.
 use super::{
-    acquire_daemon_owner, daemon_control_config, publish_directory_generation,
-    resolve_state_and_config_paths, Candidate, RELOCATION_LOCK,
+    acquire_daemon_owner,
+    bundle_install::{
+        checked, directory_generation, identity, lock_destination, publish_app, stage_app,
+        standalone, Generation, TrustPolicy,
+    },
+    daemon_control_config, resolve_state_and_config_paths, RELOCATION_LOCK,
 };
 use crate::{plugins, support::FileLock};
 use std::{
     env,
     ffi::{CStr, CString, OsStr},
     fs, io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 #[derive(Debug, PartialEq)]
@@ -58,25 +62,6 @@ fn origin(app: &Path, home: &Path) -> io::Result<Origin> {
     ))
 }
 
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
-    let meta = fs::symlink_metadata(path)?;
-    Ok((meta.dev(), meta.ino()))
-}
-
-type Generation = (u64, u64);
-
-fn directory_generation(target: &Path) -> io::Result<Option<Generation>> {
-    match fs::symlink_metadata(target) {
-        Ok(meta) if meta.is_dir() => Ok(Some((meta.dev(), meta.ino()))),
-        Ok(_) => Err(io::Error::other(format!(
-            "Not an application directory: {}",
-            target.display()
-        ))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 fn destination(
     system: &Path,
     home: &Path,
@@ -99,109 +84,12 @@ fn destination(
     }
 }
 
-// Each Applications directory has one Cito destination. Lock its stable inode,
-// not the replaceable app or a lock file under one particular user's profile.
-fn lock_destination(parent: &Path) -> Result<fs::File, String> {
-    let dir = fs::File::open(parent).map_err(|e| e.to_string())?;
-    dir.try_lock()
-        .map_err(|e| format!("Cannot lock {} for installation: {e}", parent.display()))?;
-    Ok(dir)
-}
-
-fn publish_app(
-    stage: Candidate,
-    target: &Path,
-    selected: Option<Generation>,
-) -> Result<(), String> {
-    let candidate = stage.0.join("Cito.app");
-    if directory_generation(target).map_err(|e| e.to_string())? != selected {
-        return Err(format!(
-            "Destination changed during installation: {}",
-            target.display()
-        ));
-    }
-    publish_directory_generation(&candidate, target, selected.is_some())?;
-    if let Some(expected) = selected {
-        finish_exchange(stage, expected)?;
-    }
-    Ok(())
-}
-
-fn finish_exchange(mut stage: Candidate, expected: Generation) -> Result<(), String> {
-    let displaced = stage.0.join("Cito.app");
-    if identity(&displaced).ok() != Some(expected) {
-        // Another writer won between the precheck and SWAP. A second swap could
-        // clobber yet another arrival. Leave the displaced object in private staging.
-        let retained = std::mem::take(&mut stage.0);
-        return Err(format!(
-            "Destination changed at publication; displaced item retained at {}",
-            retained.join("Cito.app").display()
-        ));
-    }
-    Ok(())
-}
-
 fn writable(path: &Path) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     if unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-fn checked(command: &mut Command) -> Result<(), String> {
-    let output = command.output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{}: {} ({})",
-            command.get_program().to_string_lossy(),
-            String::from_utf8_lossy(&output.stderr).trim(),
-            output.status
-        ))
-    }
-}
-
-// Finder or a shell can pass non-CLOEXEC descriptors. Mark inherited descriptors
-// close-on-exec in the child, without closing Rust's private exec-error pipe.
-fn standalone(program: &Path) -> io::Result<Command> {
-    let mut inherited = Vec::new();
-    for entry in fs::read_dir("/dev/fd")? {
-        if let Some(fd) = entry?
-            .file_name()
-            .to_str()
-            .and_then(|s| s.parse::<i32>().ok())
-            .filter(|fd| *fd > 2)
-        {
-            inherited.push(fd);
-        }
-    }
-    let mut cmd = Command::new(program);
-    cmd.current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env_remove("CITO_UI_BINARY")
-        .env_remove("CITO_BUILTIN_PLUGINS_DIR");
-    // SAFETY: fcntl and setsid are async-signal-safe; the list was built before fork.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::setsid() < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            for &fd in &inherited {
-                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
-                    let err = io::Error::last_os_error();
-                    if err.raw_os_error() != Some(libc::EBADF) {
-                        return Err(err);
-                    }
-                }
-            }
-            Ok(())
-        });
-    }
-    Ok(cmd)
 }
 
 fn unmount_after_exit(mount: &Path, id: (u64, u64)) {
@@ -307,34 +195,14 @@ pub fn handle_bundle_launch(
             return Err("Source and destination overlap".into());
         }
         let destination_lock = lock_destination(&parent)?;
-        let path = parent.join(format!(".Cito-{}", plugins::try_random_hex(12)?));
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|e| e.to_string())?;
-        // ditto preserves an existing destination directory's mode. Keep the
-        // stage private, but let ditto create the app root with its original metadata.
-        let stage = Candidate(path);
-        let candidate = stage.0.join("Cito.app");
-        checked(
-            Command::new("/usr/bin/ditto")
-                .args(["--rsrc", "--extattr", "--acl", "--qtn"])
-                .arg(&app)
-                .arg(&candidate),
-        )?;
-        checked(
-            Command::new("/usr/bin/codesign")
-                .args(["--verify", "--deep", "--strict"])
-                .arg(&candidate),
-        )?;
+        let stage = stage_app(&parent, &app, TrustPolicy::LocalRelocation)?;
         let config = daemon_control_config(&state, &config_path, &home, None)?;
         if let Some(daemon) = plugins::probe_daemon_health(&config) {
             plugins::stop_daemon(&config, &daemon)?;
         }
         {
             let _owner = acquire_daemon_owner(&state)?;
-            publish_app(stage, &target, selected)?;
+            drop(publish_app(stage, &target, selected)?);
         }
         Ok((target, config, destination_lock))
     };
@@ -370,6 +238,7 @@ const INSTALLED: &str = "Installed in Applications — please open Cito from App
 
 #[cfg(test)]
 mod tests {
+    use super::super::{publish_directory_generation, Candidate};
     use super::*;
     use std::os::unix::fs::symlink;
 
@@ -493,40 +362,5 @@ mod tests {
         fs::write(target.join("old"), "old").unwrap();
         publish_directory_generation(&stage, &target, true).unwrap();
         assert!(target.join("new").exists() && stage.join("old").exists());
-    }
-
-    #[test]
-    fn occupied_destination_is_fenced_before_and_after_exchange() {
-        let dir = sandbox();
-        let parent = &dir.0;
-        let alias = parent.join("alias");
-        symlink(parent, &alias).unwrap();
-        let _lock = lock_destination(parent).unwrap();
-        assert!(lock_destination(&alias).is_err());
-        let target = parent.join("Cito.app");
-        fs::create_dir(&target).unwrap();
-        let (_, selected) = destination(parent, parent, writable).unwrap();
-        fs::rename(&target, parent.join("original")).unwrap();
-        fs::create_dir(&target).unwrap();
-        fs::write(target.join("replacement"), "preserve").unwrap();
-        let stage = || {
-            let path = parent.join("private-stage");
-            fs::create_dir_all(path.join("Cito.app")).unwrap();
-            Candidate(path)
-        };
-        assert!(publish_app(stage(), &target, selected)
-            .unwrap_err()
-            .contains("Destination changed"));
-        assert!(target.join("replacement").exists());
-        // Model the kernel exchanging that unexpected occupant after the precheck.
-        let stage = stage();
-        let displaced = stage.0.join("Cito.app");
-        publish_directory_generation(&displaced, &target, true).unwrap();
-        let conflict = finish_exchange(stage, selected.unwrap()).unwrap_err();
-        assert!(conflict.contains(displaced.to_str().unwrap()));
-        assert_eq!(
-            fs::read_to_string(displaced.join("replacement")).unwrap(),
-            "preserve"
-        );
     }
 }

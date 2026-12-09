@@ -487,9 +487,10 @@ fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
         json!({"op":"directory","peers":[remote.clone(),peer("sibling")],"online_count":2,"matched_count":2,"warnings":[]}),
     );
     let reconfigured = inspect(&f, p);
-    let copy = reconfigured.directory("copy_dir:personal:stable");
-    assert_eq!(copy["hovered"], true);
-    assert_eq!(copy["text"], "✓ Copied");
+    let retained = reconfigured.directory("copy_dir:personal:stable");
+    assert_eq!(retained["instance"], copy["instance"]);
+    assert_eq!(retained["hovered"], true);
+    assert_eq!(retained["text"], "✓ Copied");
     f.send(p, json!({"op":"error","source_op":"query_directory","error":"Directory temporarily unavailable"}));
     let failed = inspect(&f, p);
     assert!(!failed.directory("directory_warning_label")["hidden"]

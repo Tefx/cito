@@ -7,7 +7,7 @@ use crate::plugins::resolve_package_root;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -150,7 +150,9 @@ pub(super) fn spawn_ui_binary(
     service: Arc<Mutex<DaemonService>>,
     bin: &std::path::Path,
 ) -> Option<UiChild> {
-    let mut child = Command::new(bin)
+    let mut child = crate::plugins::stdio_only_command(bin)
+        .ok()?
+        .arg("--daemon-stdio")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

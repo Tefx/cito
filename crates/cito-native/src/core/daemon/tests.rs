@@ -215,7 +215,15 @@ fn reopen_fails_when_spawned_companion_never_reads_stdin() -> Result<(), String>
         service: service.clone(),
     };
     let script = dir.join("stalled-ui");
-    fs::write(&script, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    // Model a pipe descriptor temporarily inheritable while another worker spawns codesign.
+    let (pipe, _reader) = std::os::unix::net::UnixStream::pair().unwrap();
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&pipe);
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+    fs::write(
+        &script,
+        format!("#!/bin/sh\n[ \"$#:$1\" = '1:--daemon-stdio' ] && [ ! -S /dev/fd/{fd} ] || exit 1\nexec /bin/sleep 30\n"),
+    )
+    .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     let mut ui = ui_ipc::spawn_ui_binary(service.clone(), &script).ok_or("Cannot start test UI")?;
     let result = http_actions::reopen_ui(&service, None, None, Some(Duration::from_millis(50)));
@@ -2564,8 +2572,10 @@ fn background_push_projects_current_human_channels_and_complete_ordered_hubs() -
     assert!(status.get("settings").is_none());
     for frame in [&status, &full] {
         assert!(frame.get("sessions").is_none());
+        assert!(frame.get("host_name").is_none());
         assert_eq!(channels(frame), json!(["Laptop"]));
     }
+    assert!(full["settings"]["host_name"]["effective"].is_string());
     assert_eq!(status["hubs"], full["hubs"]);
     let mut expected = full["settings"]["hubs"].as_array().unwrap()[..2].to_vec();
     for hub in &mut expected {
@@ -2688,6 +2698,501 @@ fn hub_order_actions_persist_and_rank_settings_directory_and_mcp() -> Result<(),
     assert_eq!(service.snapshot()?["hub"], "local");
     service.action(&json!({"op":"setup_disconnect_all","purge_data":true}))?;
     assert!(service.raw_config()?.get("hub_order").is_none());
+    Ok(())
+}
+
+#[test]
+fn updater_admits_off_loop_and_settles_only_the_requesting_mailbox() -> Result<(), String> {
+    let (_dir, mut s) = TestService::local()?;
+    let mailbox = Arc::new(UiMailbox::default());
+    s.set_ui(mailbox.clone());
+    for (op, progress) in [
+        ("check_for_updates", "checking"),
+        ("install_update", "installing"),
+    ] {
+        let rev = s.ui_revision(None)?;
+        let action = json!({"op":op, "version":"1.0.0", "confirm_major":true, "request_id":op});
+        let admitted = s.action(&action)?;
+        assert_eq!(admitted["accepted"], true);
+        assert_eq!(admitted["request_id"], op);
+        assert!(s.action(&action).unwrap_err().contains("in progress"));
+        let running = s.ui_revision(None)?;
+        assert_ne!(running, rev);
+        assert_eq!(running["update"]["progress"], progress);
+        assert_eq!(s.snapshot()?["update"], running["update"]);
+        assert_eq!(s.settings()["update"], running["update"]);
+        mailbox.pending.lock().unwrap().clear();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(s.updates.phase, UpdatePhase::Running { .. }) {
+            assert!(Instant::now() < deadline);
+            s.poll_updates();
+            thread::yield_now();
+        }
+        let terminal: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        assert_eq!(terminal["request_id"], op);
+        assert_eq!(terminal["source_op"], op);
+        assert_eq!(terminal["ok"], op == "check_for_updates");
+        assert_eq!(terminal["update"]["install_ownership"], "unmanaged");
+        assert_eq!(
+            terminal["update"]["error"].is_string(),
+            op == "install_update"
+        );
+        assert_eq!(terminal["update"], s.ui_revision(None)?["update"]);
+        assert_ne!(s.ui_revision(None)?["update"], running["update"]);
+    }
+    let cache = s.config.state_dir.join(updater::CACHE);
+    fs::write(&cache, "old cache").unwrap();
+    s.action(&json!({"op":"check_for_updates","request_id":"retired"}))?;
+    let replacement = Arc::new(UiMailbox::default());
+    s.set_ui(replacement.clone());
+    s.action(&json!({"op":"setup_disconnect_all", "purge_data":true}))?;
+    assert!(!cache.exists());
+    assert!(replacement.pending.lock().unwrap().iter().all(|(_, line)| {
+        serde_json::from_slice::<Value>(line).unwrap()["request_id"] != "retired"
+    }));
+    let reset = &s.settings()["update"];
+    assert_eq!(reset["progress"], "idle");
+    assert!(reset["error"].is_null() && reset["latest_version"].is_null());
+    Ok(())
+}
+
+#[test]
+fn updater_fences_cold_direct_start_before_daemon_ownership() -> Result<(), String> {
+    let (_dir, service) = TestService::local()?;
+    let config = &service.config;
+    // The endpoint is vacant but an updater owns handover. Hold daemon.lock too:
+    // direct startup must reject at admission, not enter the owner path or serve.
+    let fence = fs::File::open(&config.state_dir).unwrap();
+    fence.try_lock().unwrap();
+    let _owner = crate::setup::acquire_daemon_owner(&config.state_dir)?;
+    let error = run_daemon_inner(
+        config,
+        &service.plugins,
+        TcpListener::accept,
+        crate::support::poll_until,
+    )
+    .unwrap_err();
+    assert!(error.contains("Update handover in progress"), "{error}");
+    assert!(matches!(crate::plugins::handover_stale_daemon(config), Err(e) if e == error));
+    assert_eq!(crate::plugins::ensure_daemon(config).unwrap_err(), error);
+    drop(fence);
+    assert!(matches!(
+        crate::plugins::handover_stale_daemon(config)?,
+        crate::plugins::DaemonAdmission::Start(Some(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn staged_helper_exit_releases_update_admission_and_preserves_the_diagnostic() -> Result<(), String>
+{
+    use std::process::{Command, Stdio};
+    let (_dir, mut s) = TestService::local()?;
+    let dir = s.config.state_dir.clone();
+    let work = dir.join(updater::WORK);
+    fs::create_dir(&work).unwrap();
+    for detail in [Some("Handover identity changed"), None] {
+        let child = Command::new("/bin/sh").current_dir(&work).args(["-c", "echo staged; read detail; if [ -n \"$detail\" ]; then printf %s \"$detail\" > handover-error; fi; exit 1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (mut resume, worker) = updater::track_staged(&dir, child, || {})?;
+        s.updates.phase = UpdatePhase::Staged(worker, None);
+        assert!(s.check_update_reset().is_err());
+        assert!(s.retire_update_check().is_none());
+        s.poll_updates();
+        assert_eq!(s.updates.projection()["progress"], "staged");
+        writeln!(resume, "{}", detail.unwrap_or_default()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(s.updates.phase, UpdatePhase::Staged(..)) {
+            assert!(Instant::now() < deadline);
+            s.poll_updates();
+            thread::yield_now();
+        }
+        assert!(s.retire_update_check().is_none());
+        let update = s.updates.projection();
+        assert_eq!(update["progress"], "failed");
+        assert!(update["error"]
+            .as_str()
+            .unwrap()
+            .contains(detail.unwrap_or("helper exited")));
+        assert!(s.check_update_reset().is_ok());
+        assert!(!work.join("handover-error").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn staged_restart_requires_the_attached_generation_and_a_single_use_decision() -> Result<(), String>
+{
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    for mode in ["confirm", "cancel", "replaced", "disconnected", "headless"] {
+        let (_root, mut s) = TestService::local()?;
+        s.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
+        if mode != "headless" {
+            s.set_ui(Arc::default());
+        }
+        let generation = s.ui_generation;
+        let dir = s.config.state_dir.clone();
+        let marker = dir.join("decision");
+        let child = Command::new("/bin/sh")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "echo verifying; echo staged; read -r reply; printf %s \"$reply\" >decision",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let verifying = Arc::new(AtomicBool::new(false));
+        let transition = verifying.clone();
+        let (go, ready) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            ready.recv().unwrap();
+            let result = updater::track_staged(&dir, child, || {
+                transition.store(true, Ordering::Release);
+                tx.send(()).unwrap();
+                ready.recv().unwrap();
+            });
+            UpdateOutcome::Install(InstallOwnership::StandaloneManaged, result)
+        });
+        s.updates.phase = UpdatePhase::Running {
+            command: UpdateCommand::Install {
+                version: "0.30.1".into(),
+                confirm_major: false,
+                verifying,
+            },
+            request: Some((generation, json!("install"))),
+            worker,
+        };
+        assert_eq!(s.updates.projection()["progress"], "installing");
+        go.send(()).unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(s.updates.projection()["progress"], "verifying");
+        if mode == "replaced" {
+            s.set_ui(Arc::default());
+        }
+        go.send(()).unwrap();
+        s.finish_update();
+        let staged = s.updates.projection();
+        assert_eq!(staged["progress"], "staged");
+        if !matches!(mode, "headless" | "replaced") {
+            assert!(!marker.exists());
+            assert!(staged["restart_request"].is_string());
+            let reply = json!({"op":"confirm_staged_restart", "restart_request":staged["restart_request"], "confirm":mode == "confirm"});
+            assert!(s.confirm_staged_restart(&reply, None).is_err());
+            assert!(s
+                .confirm_staged_restart(&reply, Some(generation + 1))
+                .is_err());
+            if mode == "disconnected" {
+                s.disconnect_ui();
+            } else {
+                s.confirm_staged_restart(&reply, Some(generation))?;
+            }
+            assert!(s.confirm_staged_restart(&reply, Some(generation)).is_err());
+        } else {
+            assert!(staged["restart_request"].is_null());
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(s.updates.phase, UpdatePhase::Staged(..)) {
+            assert!(Instant::now() < deadline);
+            s.poll_updates();
+            thread::yield_now();
+        }
+        assert_eq!(
+            fs::read_to_string(marker).unwrap(),
+            if matches!(mode, "headless" | "confirm") {
+                "restart"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() -> Result<(), String>
+{
+    let mut fixture = event_tests::Fixture::new()?;
+    let s = &mut fixture.service;
+    // Warm the retained cache and its 30-second scan interval first: simply
+    // opening the surface (background demand) cannot cause the next scan.
+    s.refresh_available()?;
+    let root = s.config.config_path.parent().unwrap().to_owned();
+    let scans = || {
+        fs::read_to_string(root.join("calls.jsonl"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["request"]["op"] == "discover_sessions")
+            .count()
+    };
+    let initial_scans = scans();
+    let query = |text: &str| json!({"op":"query_directory","hub":"local","query":text});
+    let before = s.action(&query(""))?;
+    assert_eq!(before["local_candidates"][0]["session_id"], "initial");
+    fs::write(root.join("session"), "new-note").unwrap();
+    let ui = Arc::new(UiMailbox::default());
+    s.set_ui(ui.clone());
+    // Deliver the burst at UI ingress before allowing the Directory worker to
+    // take any request. Only the final Hub query (not the open) can execute.
+    s.queue_directory_request(
+        s.ui_generation,
+        &json!({"op":"open_directory","hub":"local"}),
+    );
+    for text in ["new", "new-", "new-note"] {
+        s.queue_directory_request(s.ui_generation, &query(text));
+    }
+    let (_, _, pending) = s.directory_pending.take().unwrap();
+    assert_eq!(pending, query("new-note"));
+    let empty = s.action(&pending)?;
+    assert_eq!(empty["local_candidates"], json!([]));
+    assert_eq!(
+        scans(),
+        initial_scans,
+        "Directory performed synchronous discovery"
+    );
+    let revision = s.ui_revision(None)?;
+    let activity = s.session_activity.as_ref().unwrap();
+    let observed = activity.completion_revision();
+    s.poll()?;
+    s.session_activity
+        .as_ref()
+        .unwrap()
+        .wait_for_completion(observed, Instant::now() + Duration::from_secs(3));
+    // A UI publication between worker completion and cache installation must
+    // not consume the invalidation intended for the newly installed rows.
+    s.push_ui();
+    ui.pending.lock().unwrap().clear();
+    s.poll()?;
+    assert_ne!(
+        revision["activity_revision"],
+        s.ui_revision(None)?["activity_revision"]
+    );
+    assert!(take_state_frame(&ui)["activity_hub"].is_string());
+    let after = s.action(&query("new-note"))?;
+    for key in ["peers", "shown_count", "matched_count", "online_count"] {
+        assert_eq!(empty[key], after[key], "{key}");
+    }
+    let rows = &after["local_candidates"];
+    assert_eq!(
+        rows,
+        &json!([{"harness":"agent","harness_label":"agent","session_id":"new-note","title":"Work","cwd":"/workspace","repo":"","branch":"","hub":"local","endpoint_pid":null,"ready_to_listen":true,"needs_reload":false,"reload_command":null,"last_active_ms":null}])
+    );
+    assert_eq!(s.action(&query("initial"))?["local_candidates"], json!([]));
+    s.poll()?;
+    assert_eq!(scans(), initial_scans + 1);
+    Ok(())
+}
+
+#[test]
+fn session_id_search_is_directory_only_before_and_after_registration() -> Result<(), String> {
+    let mut fixture = event_tests::Fixture::new()?;
+    let s = &mut fixture.service;
+    fs::write(
+        s.config.config_path.parent().unwrap().join("session"),
+        "session-1",
+    )
+    .unwrap();
+    s.refresh_available()?;
+    let query = json!({"op":"query_directory", "hub":"local", "query":"#session-1"});
+    let before = s.action(&query)?;
+    let candidate = &before["local_candidates"][0];
+    assert_eq!(candidate["session_id"], "session-1");
+    assert_eq!(before["peers"], json!([]));
+    let enrolled = s.listen("local", &json!({"about":"Available for review"}), candidate)?;
+    let after = s.action(&query)?;
+    assert_eq!(after["peers"][0]["scoped_id"], enrolled["listener_id"]);
+    assert_eq!(after["local_candidates"], json!([]));
+    assert_eq!(
+        s.tool(
+            "cito_find",
+            &json!({"hub":"local", "query":query["query"]}),
+            &json!({})
+        )?["matched_count"],
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn directory_routes_peers_candidates_and_listen_receipts_to_the_same_hub() -> Result<(), String> {
+    let mut fixture = event_tests::Fixture::new()?;
+    let s = &mut fixture.service;
+    let engine = TestEngine(HubEngine::open(&s.config.state_dir.join("second-hub"))?);
+    let server = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    s.mutate_config(|raw| {
+        raw["hubs"]["local"]["user"] = json!("alice");
+        raw["hubs"]["work"]["user"] = json!("alice");
+        raw["hubs"]["Work"] =
+            json!({"url":format!("http://{}", server.address),"user":"bob","autoListen":false});
+        raw["hub_order"] = json!(["local", "work", "Work"]);
+        Ok(())
+    })?;
+    for (hub, address) in [
+        ("local", "@alice"),
+        ("work", "work:@alice"),
+        ("Work", "Work:@bob"),
+    ] {
+        let receipt = s.action(&json!({"op":"listen_session","hub":hub,"harness":"human"}))?;
+        assert_eq!(receipt["display_address"], address);
+    }
+    s.refresh_available()?;
+    s.state
+        .set_custom_title("agent", "initial", "Incident notebook")?;
+    let query = |s: &mut DaemonService, hub, query| {
+        s.action(&json!({"op":"query_directory","hub":hub,"query":query}))
+    };
+    for (selection, text, route) in [
+        ("Work", "", "Work"),
+        ("", "HUB:Work", "Work"),
+        ("", "hub:work", "work"),
+        ("LOCAL", "", "local"),
+    ] {
+        let frame = query(s, selection, text)?;
+        assert_eq!(frame["peers"].as_array().unwrap().len(), 1, "{frame}");
+        assert_eq!(frame["peers"][0]["hub"], route);
+        assert_eq!(frame["local_candidates"][0]["hub"], route);
+    }
+    for (selection, text) in [("WORK", ""), ("", "hub:WORK"), ("Work", "hub:work")] {
+        let frame = query(s, selection, text)?;
+        assert_eq!(frame["peers"], json!([]));
+        assert_eq!(frame["local_candidates"], json!([]));
+    }
+    let all = query(s, "", "")?;
+    assert_eq!(all["peers"].as_array().unwrap().len(), 3);
+    assert_eq!(all["local_candidates"][0]["hub"], "local");
+    let found = s.action(&json!({"op":"query_directory","query":"hub:Work incident","harness_mode":"all","harness":"human"}))?;
+    let candidate = &found["local_candidates"][0];
+    assert_eq!(candidate["title"], "Incident notebook");
+    assert_eq!(
+        query(s, "Work", "#initial")?["local_candidates"][0],
+        *candidate
+    );
+    let listen = json!({"op":"listen_session","hub":candidate["hub"],"harness":candidate["harness"],"session_id":candidate["session_id"],"cwd":candidate["cwd"]});
+    let receipt = s.action(&listen)?;
+    assert_eq!(receipt["hub"], "Work");
+    let promoted = query(s, "Work", "#initial")?;
+    assert_eq!(promoted["peers"][0]["session_id"], candidate["session_id"]);
+    assert_eq!(promoted["peers"][0]["scoped_id"], receipt["scoped_id"]);
+    let joined = query(s, "", "hub:Work incident")?;
+    assert_eq!(joined["peers"][0]["scoped_id"], receipt["scoped_id"]);
+    assert_eq!(joined["local_candidates"], json!([]));
+    assert_eq!(
+        query(s, "", "hub:work incident")?["local_candidates"][0]["hub"],
+        "work"
+    );
+    s.mutate_config(|raw| {
+        raw["hubs"]["Work"]["enabled"] = json!(false);
+        Ok(())
+    })?;
+    assert!(s
+        .action(&listen)
+        .unwrap_err()
+        .contains("disabled hub: Work"));
+    assert_eq!(
+        query(s, "", "hub:WORK incident")?["local_candidates"][0]["hub"],
+        "work"
+    );
+    Ok(())
+}
+
+#[test]
+fn listen_session_settles_with_directory_identity_and_only_explicit_titles_persist(
+) -> Result<(), String> {
+    let mut fixture = event_tests::Fixture::new()?;
+    let s = &mut fixture.service;
+    let ui = Arc::new(UiMailbox::default());
+    s.set_ui(ui.clone());
+    for title in [None, Some(Value::Null), Some(json!("Notebook"))] {
+        let mut action = json!({"op":"listen_session","hub":"work","harness":"agent","session_id":"initial","request_id":"enroll"});
+        if let Some(t) = &title {
+            action["title"] = t.clone();
+        }
+        let response = s.action(&action)?;
+        let row = s
+            .state
+            .listener("work", string(&response, "listener_id"))?
+            .unwrap();
+        assert_eq!(response["public_id"], row["public_id"]);
+        assert_eq!(
+            response["scoped_id"],
+            s.scoped("work", string(&row, "public_id"))
+        );
+        assert_eq!(response["display_address"], s.display_address("work", &row));
+        assert_eq!(response["hub"], "work");
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["request_id"], "enroll");
+        let frames: Vec<Value> = ui
+            .pending
+            .lock()
+            .unwrap()
+            .drain(..)
+            .filter_map(|(_, bytes)| serde_json::from_slice(&bytes).ok())
+            .filter(|frame: &Value| frame["request_id"] == "enroll")
+            .collect();
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["source_op"], "listen_session");
+        for key in [
+            "ok",
+            "request_id",
+            "hub",
+            "listener_id",
+            "scoped_id",
+            "public_id",
+            "display_address",
+        ] {
+            assert_eq!(frames[0][key], response[key]);
+        }
+        assert_eq!(
+            s.state.custom_title("agent", "initial")?.as_deref(),
+            title.as_ref().and_then(Value::as_str)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shortcut_and_login_controls_publish_the_saved_preferences() -> Result<(), String> {
+    let (_dir, mut s) = TestService::local()?;
+    let ui = Arc::new(UiMailbox::default());
+    s.set_ui(ui.clone());
+    assert_eq!(s.settings()["global_shortcut"], "default");
+    for choice in [
+        json!("disabled"),
+        json!({"key_code":18,"modifiers":256}),
+        json!("default"),
+    ] {
+        s.action(
+            &json!({"op":"set_global_shortcut","global_shortcut":choice,"request_id":"shortcut"}),
+        )?;
+        let frame = take_state_frame(&ui);
+        assert_eq!(frame["request_id"], "shortcut");
+        assert_eq!(frame["ok"], true);
+        assert_eq!(frame["settings"]["global_shortcut"], choice);
+        assert_eq!(
+            s.raw_config()?.get("global_shortcut"),
+            (choice != "default").then_some(&choice)
+        );
+        assert_eq!(s.ui_revision(None)?["global_shortcut"], choice);
+    }
+    let before = fs::read(&s.config.config_path).unwrap();
+    for invalid in [
+        Value::Null,
+        json!({"key_code":40,"modifiers":256}),
+        json!(true),
+    ] {
+        assert!(s
+            .action(&json!({"op":"set_global_shortcut","global_shortcut":invalid}))
+            .is_err());
+        assert_eq!(fs::read(&s.config.config_path).unwrap(), before);
+    }
+    for enabled in [true, false] {
+        s.action(&json!({"op":"set_launch_at_login","enabled":enabled}))?;
+        assert_eq!(s.settings()["launch_at_login"], enabled);
+        assert_eq!(s.raw_config()?["launch_at_login"], enabled);
+    }
     Ok(())
 }
 
@@ -5995,18 +6500,19 @@ fn directory_literal_all_plugin_does_not_collide_with_legacy_unfiltered_harness(
         &json!({"about":"Review"}),
         &json!({"harness":"all","session_id":"review"}),
     )?;
-    for (mode, expected) in [
-        (None, vec!["all", "human"]),
-        (Some("all"), vec!["all", "human"]),
-        (Some("plugin"), vec!["all"]),
-        (Some("human"), vec!["human"]),
+    for (mode, id, expected) in [
+        (None, "all", vec!["all", "human"]),
+        (None, "human", vec!["human"]),
+        (Some("all"), "human", vec!["all", "human"]),
+        (Some("plugin"), "all", vec!["all"]),
+        (Some("human"), "all", vec!["human"]),
     ] {
-        let mut action = json!({"op":"query_directory","hub":"local","harness":"all"});
+        let mut action = json!({"op":"query_directory","hub":"local","harness":id});
         if let Some(mode) = mode {
             action["harness_mode"] = json!(mode);
         }
         let frame = service.action(&action)?;
-        assert_eq!(frame["harness"], "all");
+        assert_eq!(frame["harness"], id);
         assert_eq!(frame.get("harness_mode"), action.get("harness_mode"));
         let mut harnesses: Vec<_> = frame["peers"]
             .as_array()

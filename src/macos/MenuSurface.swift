@@ -101,6 +101,8 @@ extension Companion: NSMenuDelegate {
         }
         guard let notice = visibleMenuBanner else { return }
         let message = notice.message
+        if let op = notice.owner?.op, Self.updateOps.contains(op), !notice.advisory,
+           mountedUpdates != nil || updateState?.error == message { return }
         let label = NSTextField(wrappingLabelWithString: message)
         label.font = .systemFont(ofSize: 10)
         label.textColor = notice.advisory ? CitoPalette.warningText : CitoPalette.dangerText
@@ -151,8 +153,12 @@ extension Companion: NSMenuDelegate {
             menuDirty = true
         }
         if renamingSessionKey != nil {
-            cancelSessionRename()
-            menuDirty = true
+            if draftRestartRequest != nil || draftEditFenceActive || mountedUpdates?.isConfirmingInstall == true {
+                if let field = renameField { syncLiveDraftEditors(only: field) }
+            } else {
+                cancelSessionRename()
+                menuDirty = true
+            }
         }
         emit(["op": "close_menu"], userInitiated: false)
         MenuControl.clearHoverWhere { $0.enclosingMenuItem != nil || ($0.window !== self.directoryPanel && $0.window !== self.settingsPanel) }
@@ -179,8 +185,8 @@ extension Companion: NSMenuDelegate {
         lastStatusPresentation = (icon, unreadCount, tooltip)
         statusUpdateCount += 1
     }
-    private func cancelSessionRename() {
-        renamingSessionKey = nil
+    func cancelSessionRename() {
+        sessionRenameDraft = nil
         renameField?.window?.makeFirstResponder(nil)
         renameField?.removeFromSuperview()
         renameField = nil
@@ -227,11 +233,12 @@ extension Companion: NSMenuDelegate {
         if listener.can_rename {
             let rename = action("Rename", "rename")
             rename.toolTip = "Rename this session"
-            rename.isEnabled = renamingSessionKey != id
+            rename.isEnabled = !draftEditFenceActive && renamingSessionKey != id
             rename.pressed = { [weak self] in
-                guard let self else { return }
+                guard let self, !self.draftEditFenceActive else { return }
                 self.cancelSessionRename()
-                self.renamingSessionKey = id
+                let initial = listener.title ?? self.menuFleetTitle(listener, harnesses: self.harnessMap)
+                self.sessionRenameDraft = (id, initial, initial)
                 self.rebuild(revealSession: id)
             }
             leading.append(rename)
@@ -292,6 +299,31 @@ extension Companion: NSMenuDelegate {
         }
     }
 
+    func refreshMenuDirectoryShortcut() {
+        guard let row = cardMenu.items.first(where: { $0.view?.identifier?.rawValue == "directory_row" })?.view,
+              let control: MenuControl = findView(in: row, id: "open_directory") else { return }
+        configureDirectoryShortcutBadge(in: control)
+    }
+
+    private func configureDirectoryShortcutBadge(in control: MenuControl) {
+        let labels = control.subviews.compactMap { $0 as? NSTextField }
+        guard let online = labels.first(where: { $0.identifier?.rawValue == "directory_online_badge" }),
+              let badge = labels.first(where: { $0.identifier?.rawValue == "directory_global_shortcut_badge" }) else { return }
+        let chord = activeGlobalHotKeyBinding?.title
+        let tooltip = chord.map { "Search Directory (⌘K in Cito · \($0) anywhere)" } ?? "Search Directory (⌘K in Cito)"
+        guard control.toolTip != tooltip else { return }
+        control.toolTip = tooltip
+        control.setAccessibilityHelp(tooltip)
+        online.frame = NSRect(x: 100, y: chord == nil ? 6 : 14, width: 68, height: chord == nil ? 16 : 13)
+        badge.isHidden = chord == nil
+        badge.stringValue = chord ?? ""
+        badge.toolTip = tooltip
+        badge.font = .systemFont(ofSize: 10, weight: .medium)
+        if badge.requiredSingleLineWidth > badge.bounds.width {
+            badge.font = .systemFont(ofSize: 10 * (badge.bounds.width - 4) / badge.requiredSingleLineWidth, weight: .medium)
+        }
+    }
+
     func rebuild(preservingEditor: Bool = false, scrollerStyle: NSScroller.Style? = nil, revealSession: String? = nil) {
         updateStatusItem()
         menuDirty = true
@@ -333,7 +365,6 @@ extension Companion: NSMenuDelegate {
         let existingRenameField = renamingSessionKey == nil ? nil : renameField
         let renameEditor = existingRenameField?.currentEditor() as? NSTextView
         let renameSelection = renameEditor?.selectedRange()
-        let renameDraft = renameEditor?.string ?? existingRenameField?.stringValue
         if discardMountedMenuScroll { discardMountedMenuScroll = false } else { captureScrollOffsets() }
         let hubStripHandoff = menuHubStrip?.capture()
         let hostStripHandoff = sameHub ? menu.items.compactMap { $0.view }.lazy.compactMap {
@@ -732,10 +763,10 @@ extension Companion: NSMenuDelegate {
                 let message = MenuControl("Message this session", frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "bubble.left")
                 message.identifier = NSUserInterfaceItemIdentifier("message:\(id)")
                 message.style = .subtleHeader
-                message.isEnabled = listener.can_message
+                message.isEnabled = !draftEditFenceActive && listener.can_message
                 if !listener.can_message { message.toolTip = "Restore access to \(listener.hub) to message this session" }
                 message.pressed = { [weak self] in
-                    guard let self, self.activeUninstallAlert == nil else { return }
+                    guard let self, !self.draftEditFenceActive, self.activeUninstallAlert == nil else { return }
                     self.cardMenu.cancelTracking()
                     self.openDirectoryPanel()
                     self.openComposer(target: listener.scoped_id, hub: listener.hub, displayTarget: listener.display_address)
@@ -761,12 +792,12 @@ extension Companion: NSMenuDelegate {
             path.maximumNumberOfLines = 1; path.lineBreakMode = .byTruncatingTail; path.toolTip = tooltip
             card.addSubview(path)
 
-            if renamingSessionKey == id {
+            if let draft = sessionRenameDraft, draft.key == id {
                 let field: NSTextField
                 if let existingRenameField {
                     field = existingRenameField
                 } else {
-                    field = NSTextField(string: renameDraft ?? listener.title ?? title)
+                    field = NSTextField(string: draft.text)
                     // The title slot fits a full line, but not AppKit's bezel insets.
                     field.isBezeled = false
                     field.isBordered = false
@@ -778,14 +809,15 @@ extension Companion: NSMenuDelegate {
                     field.font = .systemFont(ofSize: 12.5)
                 }
                 field.frame = NSRect(x: titleX, y: path.frame.maxY, width: textWidth, height: 16)
+                field.isEditable = !draftEditFenceActive
                 if field.superview !== card {
-                    if let draft = renameDraft, field.stringValue != draft { field.stringValue = draft }
+                    if field.stringValue != draft.text { field.stringValue = draft.text }
                     card.addSubview(field)
                 }
                 renameField = field
                 if retainedItem == nil && (existingRenameField == nil || renameSelection != nil) {
                     RunLoop.main.perform(inModes: [.common, .eventTracking]) { [weak self, weak field] in
-                        guard let self, let field, self.renameField === field, field.currentEditor() == nil else { return }
+                        guard let self, !self.draftEditFenceActive, let field, self.renameField === field, field.currentEditor() == nil else { return }
                         field.window?.makeFirstResponder(field)
                         if let selection = renameSelection { (field.currentEditor() as? NSTextView)?.setSelectedRange(selection) }
                         else { field.selectText(nil) }
@@ -1106,7 +1138,7 @@ extension Companion: NSMenuDelegate {
                         let listenRun = { [weak self, weak listenBtn] in
                             guard let self = self else { return }
                             listenBtn?.setPending("Listening…")
-                            var action: [String: Any] = ["op": "listen_session", "harness": c.harness, "session_id": c.session_id, "cwd": c.cwd, "title": c.custom_title == true ? c.title : candidateTitle]
+                            var action: [String: Any] = ["op": "listen_session", "harness": c.harness, "session_id": c.session_id, "cwd": c.cwd]
                             if let pid = c.endpoint_pid { action["endpoint_pid"] = pid }
                             action["hub"] = targetHub
                             self.emit(action)
@@ -1122,7 +1154,7 @@ extension Companion: NSMenuDelegate {
             let dirRow = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 34))
             dirRow.addSubview(roundedView(NSRect(x: 12, y: 32, width: 356, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
             for (mode, x, title, symbol, trailing, tip) in [
-                ("directory", CGFloat(12), "Directory…", "magnifyingglass", "\(networkOnlineCount) online", "Search Network Directory (⌘K)"),
+                ("directory", CGFloat(12), "Directory…", "magnifyingglass", "\(networkOnlineCount) online", "Search Directory (⌘K in Cito)"),
                 ("activity", CGFloat(194), "Activity…", unreadCount > 0 ? "bell.badge.fill" : "clock.arrow.circlepath",
                  unreadCount > 0 ? "\(unreadCount) unread" : "History", "Open Activity Stream")
             ] {
@@ -1138,6 +1170,13 @@ extension Companion: NSMenuDelegate {
                 badge.alignment = .right; badge.lineBreakMode = .byTruncatingMiddle
                 badge.identifier = NSUserInterfaceItemIdentifier(mode == "directory" ? "directory_online_badge" : "activity_unread_badge")
                 control.addSubview(badge)
+                if mode == "directory" {
+                    let shortcut = textLabel("", NSRect(x: 100, y: 1, width: 68, height: 13), size: 10, color: CitoPalette.secondaryText)
+                    shortcut.identifier = NSUserInterfaceItemIdentifier("directory_global_shortcut_badge")
+                    shortcut.alignment = .right
+                    control.addSubview(shortcut)
+                    configureDirectoryShortcutBadge(in: control)
+                }
                 control.pressed = { [weak self, weak menu] in
                     guard let self = self else { return }
                     menu?.cancelTracking()
@@ -1148,6 +1187,26 @@ extension Companion: NSMenuDelegate {
             let entries = dirRow.subviews.filter { $0 is MenuControl }
             layoutBar(in: dirRow, y: 2, height: 28, leading: Array(entries.prefix(1)), trailing: Array(entries.suffix(1)))
             _ = host(dirRow, id: "directory_row")
+        }
+        if let candidate = UpdateCandidate(updateState) {
+            let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 32))
+            let text = "Update Available (\(candidate.versionLabel))"
+            let label = textLabel(text, NSRect(x: 0, y: 0, width: 0, height: 16), weight: .semibold)
+            label.identifier = NSUserInterfaceItemIdentifier("menu_update_label")
+            label.toolTip = text
+            let action = MenuControl(candidate.installsFromMenu ? "Update & Restart" : "Update…",
+                                     frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+            action.identifier = NSUserInterfaceItemIdentifier("menu_update_action")
+            action.style = .prominent
+            action.isEnabled = !candidate.installsFromMenu || !updateBusy
+            action.pressed = { [weak self, weak menu] in
+                self?.runMenuUpdate(candidate)
+                menu?.cancelTracking()
+            }
+            row.addSubview(label)
+            row.addSubview(action)
+            layoutBar(in: row, y: 4, height: 24, flexible: label, trailing: [action])
+            _ = host(row, id: "menu_update_row")
         }
         let footer = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 36))
         if !localFleet.isEmpty || targetHubObj?.auto_listen == true {

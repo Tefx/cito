@@ -303,6 +303,8 @@ impl ConfigSnapshot {
         config.remove("hostHub");
         config.remove("defaultScope");
         config.remove("hub_order");
+        config.remove("launch_at_login");
+        config.remove("global_shortcut");
         config.insert("default_hub".into(), json!("local"));
         config.insert("hubs".into(), json!({}));
         config.insert("host_hub".into(), json!({"enabled":false}));
@@ -345,6 +347,116 @@ pub fn validate_host_name(value: &Value) -> Result<Option<&str>, String> {
         }
     }
     Ok((!name.is_empty()).then_some(name))
+}
+
+// Carbon virtual key and modifier values shared with the macOS companion.
+const ANSI_K: u16 = 40;
+const COMMAND: u32 = 1 << 8;
+const SHIFT: u32 = 1 << 9;
+const OPTION: u32 = 1 << 11;
+const CONTROL: u32 = 1 << 12;
+const REQUIRED_SHORTCUT_MODIFIERS: u32 = COMMAND | OPTION | CONTROL;
+const SHORTCUT_MODIFIERS: u32 = REQUIRED_SHORTCUT_MODIFIERS | SHIFT;
+
+/// A missing `global_shortcut` uses the default; `"disabled"` explicitly opts out.
+/// Custom settings persist only Carbon registration coordinates, not display text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlobalShortcut {
+    #[default]
+    Default,
+    Disabled,
+    Custom {
+        key_code: u16,
+        modifiers: u32,
+    },
+}
+
+impl GlobalShortcut {
+    pub fn from_config(value: Option<&Value>) -> Result<Self, String> {
+        match value {
+            None => Ok(Self::Default),
+            Some(Value::String(state)) if state == "disabled" => Ok(Self::Disabled),
+            Some(Value::Object(binding)) if binding.len() == 2 => {
+                let key_code = binding
+                    .get("key_code")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or("INVALID_INPUT: global_shortcut key_code must be a 16-bit unsigned integer")?;
+                let modifiers = binding
+                    .get("modifiers")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("INVALID_INPUT: global_shortcut modifiers must be a 32-bit unsigned integer")?;
+                Self::validate_binding(key_code, modifiers)?;
+                Ok(Self::Custom { key_code, modifiers })
+            }
+            Some(_) => Err("INVALID_INPUT: global_shortcut must be disabled or an object with key_code and modifiers".into()),
+        }
+    }
+
+    pub fn effective_binding(self) -> Option<(u16, u32)> {
+        match self {
+            Self::Default => Some((ANSI_K, CONTROL | OPTION)),
+            Self::Disabled => None,
+            Self::Custom {
+                key_code,
+                modifiers,
+            } => Some((key_code, modifiers)),
+        }
+    }
+
+    /// Edit the candidate config before the caller's existing publication transaction.
+    pub fn write_to(self, config: &mut Map<String, Value>) -> Result<(), String> {
+        let value = match self {
+            Self::Default => {
+                config.remove("global_shortcut");
+                return Ok(());
+            }
+            Self::Disabled => json!("disabled"),
+            Self::Custom {
+                key_code,
+                modifiers,
+            } => {
+                Self::validate_binding(key_code, modifiers)?;
+                json!({"key_code": key_code, "modifiers": modifiers})
+            }
+        };
+        config.insert("global_shortcut".into(), value);
+        Ok(())
+    }
+
+    fn validate_binding(key_code: u16, modifiers: u32) -> Result<(), String> {
+        if modifiers & REQUIRED_SHORTCUT_MODIFIERS == 0 || modifiers & !SHORTCUT_MODIFIERS != 0 {
+            return Err("INVALID_INPUT: global_shortcut requires Command, Option, or Control with only supported modifiers".into());
+        }
+        if key_code == ANSI_K && modifiers == COMMAND {
+            return Err("INVALID_INPUT: ⌘K is reserved for Directory in Cito.".into());
+        }
+        Ok(())
+    }
+}
+
+pub fn read_launch_at_login(value: Option<&Value>) -> Result<Option<bool>, String> {
+    value
+        .map(|value| {
+            value
+                .as_bool()
+                .ok_or_else(|| "INVALID_INPUT: launch_at_login must be a boolean".into())
+        })
+        .transpose()
+}
+
+/// Persist the requested preference, independently of the OS login-item state.
+/// `None` removes the override. The caller owns the config publication transaction.
+pub fn write_launch_at_login(config: &mut Map<String, Value>, preference: Option<bool>) {
+    match preference {
+        Some(enabled) => {
+            config.insert("launch_at_login".into(), Value::Bool(enabled));
+        }
+        None => {
+            config.remove("launch_at_login");
+        }
+    }
 }
 
 pub fn validate_user(user: &str) -> bool {
@@ -460,6 +572,8 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
             obj.remove("host_name");
         }
     }
+    GlobalShortcut::from_config(obj.get("global_shortcut"))?;
+    read_launch_at_login(obj.get("launch_at_login"))?;
     let mut hubs = match obj.remove("hubs") {
         Some(Value::Object(hubs)) => hubs,
         Some(_) => return Err("Expected hubs object in config.json".to_string()),
@@ -1086,6 +1200,110 @@ mod tests {
             apply_host_hub_patch(&Value::Null, &json!({"trust":"trusted"})).unwrap()["trust"],
             "trusted"
         );
+    }
+
+    #[test]
+    fn global_shortcut_round_trips_without_conflating_default_and_disabled() {
+        for (shortcut, saved, binding) in [
+            (GlobalShortcut::Default, None, Some((40, 6144))),
+            (GlobalShortcut::Disabled, Some(json!("disabled")), None),
+            (
+                GlobalShortcut::Custom {
+                    key_code: 49,
+                    modifiers: CONTROL,
+                },
+                Some(json!({"key_code": 49, "modifiers": 4096})),
+                Some((49, 4096)),
+            ),
+            (
+                GlobalShortcut::Custom {
+                    key_code: ANSI_K,
+                    modifiers: COMMAND | SHIFT,
+                },
+                Some(json!({"key_code": 40, "modifiers": 768})),
+                Some((40, 768)),
+            ),
+        ] {
+            let mut config = json!({"global_shortcut":"disabled", "other":7});
+            shortcut.write_to(config.as_object_mut().unwrap()).unwrap();
+            assert_eq!(config.get("global_shortcut"), saved.as_ref());
+            let (_, _, rest) = try_normalize_existing_config(Some(&config.to_string())).unwrap();
+            assert_eq!(rest.get("global_shortcut"), saved.as_ref());
+            let reloaded = GlobalShortcut::from_config(rest.get("global_shortcut")).unwrap();
+            assert_eq!(reloaded, shortcut);
+            assert_eq!(reloaded.effective_binding(), binding);
+            assert_eq!(rest["other"], 7);
+        }
+        let (_, _, rest) = try_normalize_existing_config(Some(
+            r#"{"defaultHub":"personal","hubs":{"personal":{"natsUrl":"local://"}}}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            GlobalShortcut::from_config(rest.get("global_shortcut")),
+            Ok(GlobalShortcut::Default)
+        );
+        assert_eq!(read_launch_at_login(rest.get("launch_at_login")), Ok(None));
+    }
+
+    #[test]
+    fn global_shortcut_rejects_malformed_shapes_and_invalid_bindings() {
+        for invalid in [
+            Value::Null,
+            json!(false),
+            json!([]),
+            json!("off"),
+            json!({"key_code": 49}),
+            json!({"modifiers": CONTROL}),
+            json!({"key_code": 49, "modifiers": CONTROL, "title": "Space"}),
+            json!({"key_code": -1, "modifiers": CONTROL}),
+            json!({"key_code": 65536, "modifiers": CONTROL}),
+            json!({"key_code": 1.0, "modifiers": CONTROL}),
+            json!({"key_code": "49", "modifiers": CONTROL}),
+            json!({"key_code": 49, "modifiers": "4096"}),
+            json!({"key_code": 49, "modifiers": 1_u64 << 32}),
+        ] {
+            let raw = json!({"global_shortcut": invalid}).to_string();
+            let error = GlobalShortcut::from_config(Some(&invalid)).unwrap_err();
+            assert_eq!(try_normalize_existing_config(Some(&raw)), Err(error));
+        }
+        for (key_code, modifiers) in [(49, 0), (0, SHIFT), (49, CONTROL | 1), (ANSI_K, COMMAND)] {
+            let mut config = json!({"global_shortcut":"disabled"});
+            let old = config.clone();
+            let error = GlobalShortcut::Custom {
+                key_code,
+                modifiers,
+            }
+            .write_to(config.as_object_mut().unwrap())
+            .unwrap_err();
+            assert_eq!(config, old);
+            let raw =
+                json!({"global_shortcut":{"key_code":key_code,"modifiers":modifiers}}).to_string();
+            assert_eq!(try_normalize_existing_config(Some(&raw)), Err(error));
+        }
+    }
+
+    #[test]
+    fn launch_at_login_preserves_absence_and_explicit_booleans() {
+        let mut config = json!({"other":7});
+        for choice in [Some(true), Some(false), None] {
+            write_launch_at_login(config.as_object_mut().unwrap(), choice);
+            assert_eq!(
+                config.get("launch_at_login").cloned(),
+                choice.map(Value::Bool)
+            );
+            let (_, _, rest) = try_normalize_existing_config(Some(&config.to_string())).unwrap();
+            assert_eq!(
+                read_launch_at_login(rest.get("launch_at_login")),
+                Ok(choice)
+            );
+            assert_eq!(rest["other"], 7);
+        }
+        // The write helper accepts only Option<bool>; raw JSON readers reject all other types.
+        for invalid in [Value::Null, json!("true"), json!(1), json!([]), json!({})] {
+            let raw = json!({"launch_at_login": invalid}).to_string();
+            let error = read_launch_at_login(Some(&invalid)).unwrap_err();
+            assert_eq!(try_normalize_existing_config(Some(&raw)), Err(error));
+        }
     }
 
     #[test]

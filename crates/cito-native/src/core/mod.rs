@@ -17,3 +17,4 @@ pub mod session_activity;
 pub mod setup;
 pub mod state;
 pub mod transport;
+pub mod updater;

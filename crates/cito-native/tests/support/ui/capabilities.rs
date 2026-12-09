@@ -1,5 +1,234 @@
 use super::*;
 
+// Managed ownership and a remote release are not available to the sandboxed
+// daemon. Keep the producer's schema and installed version for these variants.
+pub(super) fn update_fixture(
+    base: &Value,
+    owner: &str,
+    state: &str,
+    release: Option<&str>,
+) -> Value {
+    let mut update = base.clone();
+    update["install_ownership"] = json!(owner);
+    update["state"] = json!(state);
+    update["progress"] = json!("idle");
+    update["error"] = Value::Null;
+    update["latest_version"] = json!(release);
+    update["release_url"] = json!(
+        release.map(|version| format!("https://github.com/Tefx/cito/releases/tag/v{version}"))
+    );
+    update["major_jump"] = json!(state == "confirmation_required");
+    update
+}
+
+#[test]
+fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() {
+    let _lock = serial();
+    let (f, ui) = ui_fixture();
+    f.daemon(&[]);
+    let project = || {
+        let mut frame = state_with_settings(settings());
+        frame["global_shortcut"] = f.snapshot()["global_shortcut"].clone();
+        send_ui_fixture(&f, ui, frame);
+        inspect(&f, ui)
+    };
+    project();
+    control(&f, ui, "open_settings");
+    let default = inspect(&f, ui);
+    assert_eq!(
+        default.settings("global_shortcut_status")["text"],
+        "Default · ⌃⌥K"
+    );
+    assert_eq!(default.settings("reset_global_shortcut")["hidden"], true);
+    assert_eq!(
+        default.menu("directory_global_shortcut_badge")["text"],
+        "⌃⌥K"
+    );
+
+    let key = |character: &str, key_code: u16, modifiers: &[&str]| {
+        f.send(ui, json!({"op":"test_key_event","surface":"settings","character":character,"key_code":key_code,"modifiers":modifiers}));
+        inspect(&f, ui)
+    };
+    control(&f, ui, "record_global_shortcut");
+    // A non-ANSI layout can put logical K on a different physical key.
+    for (character, code) in [("k", 38), ("x", 40)] {
+        let rejected = key(character, code, &["command"]);
+        assert_eq!(
+            rejected.settings("global_shortcut_status")["text"],
+            "⌘K is reserved for Directory in Cito."
+        );
+        assert_eq!(
+            rejected.settings("record_global_shortcut")["text"],
+            "Recording…"
+        );
+    }
+    assert_eq!(
+        key(" ", 49, &[]).settings("global_shortcut_status")["text"],
+        "Use a key with Command, Option, or Control."
+    );
+    let cancelled = key("\u{1b}", 53, &[]);
+    assert_eq!(
+        cancelled.settings("record_global_shortcut")["text"],
+        default.settings("record_global_shortcut")["text"]
+    );
+    assert_eq!(
+        cancelled["active_global_shortcut"],
+        default["active_global_shortcut"]
+    );
+    assert_eq!(f.frames_for(ui, "set_global_shortcut").count(), 0);
+    control(&f, ui, "record_global_shortcut");
+    f.send(ui, json!({"op":"test_key_event","surface":"settings","character":"j","key_code":38,"modifiers":["shift"]}));
+    assert_eq!(
+        inspect(&f, ui).settings("global_shortcut_status")["text"],
+        "Use a key with Command, Option, or Control."
+    );
+    assert_eq!(f.frames_for(ui, "set_global_shortcut").count(), 0);
+    f.send(ui, json!({"op":"test_key_event","surface":"settings","character":"j","key_code":38,"modifiers":["control","option"],"repeat":true}));
+    assert_eq!(
+        inspect(&f, ui).settings("record_global_shortcut")["text"],
+        "Recording…"
+    );
+    assert_eq!(f.frames_for(ui, "set_global_shortcut").count(), 0);
+    f.send(ui, json!({"op":"test_shortcut_ime","preedit":"入力"}));
+    wait(|| {
+        f.output(ui, true)
+            .contains("shortcut-ime marked=true consumed=false recording=true")
+    });
+    assert_eq!(f.frames_for(ui, "set_global_shortcut").count(), 0);
+
+    f.send(ui, json!({"op":"test_key_event","surface":"settings","character":"j","key_code":38,"modifiers":["control","option"]}));
+    let save = super::settlement::latest(&f, ui, "set_global_shortcut");
+    assert_eq!(
+        save["global_shortcut"],
+        json!({"key_code":38,"modifiers":6144})
+    );
+    assert_eq!(
+        inspect(&f, ui).settings("global_shortcut_status")["text"],
+        "Default · ⌃⌥K"
+    );
+    f.send(
+        ui,
+        json!({"op":"test_unavailable_global_shortcut","key_code":38,"carbon_modifiers":6144}),
+    );
+    f.action_ok(save.clone());
+    let conflicted = project();
+    assert_eq!(conflicted["active_global_shortcut"], Value::Null);
+    assert_eq!(
+        conflicted.settings("global_shortcut_status")["text"],
+        "⌃⌥J is unavailable. Choose another shortcut."
+    );
+    assert_eq!(
+        conflicted.menu("directory_global_shortcut_badge")["hidden"],
+        true
+    );
+    assert_eq!(
+        conflicted.menu("open_directory")["tooltip"],
+        "Search Directory (⌘K in Cito)"
+    );
+    assert_eq!(
+        conflicted.settings("reset_global_shortcut")["enabled"],
+        true
+    );
+    assert_eq!(f.snapshot()["global_shortcut"], save["global_shortcut"]);
+
+    // Drive the label resolver directly as well: a synthetic empty key event
+    // cannot override the host's actual Latin keyboard layout.
+    for (code, layout, label) in [
+        (38, Some("é"), "É"),
+        (38, Some("界"), "J"),
+        (38, None, "J"),
+        (49, None, "Space"),
+    ] {
+        let prior = f.output(ui, true).len();
+        f.send(
+            ui,
+            json!({"op":"test_shortcut_key_label","key_code":code,"layout_characters":layout}),
+        );
+        wait(|| {
+            f.output(ui, true)[prior..]
+                .lines()
+                .any(|line| line == format!("cito-ui: shortcut-key-label {code}: {label}"))
+        });
+    }
+
+    let space_and_navigation = [
+        (49, "Space"),
+        (36, "↩"),
+        (76, "↩"),
+        (48, "⇥"),
+        (51, "⌫"),
+        (117, "⌦"),
+        (123, "←"),
+        (124, "→"),
+        (125, "↓"),
+        (126, "↑"),
+    ];
+    let functions = [
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+    ];
+    let chords = space_and_navigation
+        .into_iter()
+        .map(|(code, label)| (code, label.to_owned()))
+        .chain(
+            functions
+                .into_iter()
+                .enumerate()
+                .map(|(i, code)| (code, format!("F{}", i + 1))),
+        );
+    for (code, label) in chords {
+        control(&f, ui, "record_global_shortcut");
+        // Control/dead-key events need not have printable event characters.
+        key("", code, &["control"]);
+        let action = f.frames_for(ui, "set_global_shortcut").next_back().unwrap();
+        assert_eq!(
+            action["global_shortcut"],
+            json!({"key_code":code,"modifiers":4096})
+        );
+        f.action_ok(action);
+        let committed = project();
+        assert_eq!(committed["active_global_shortcut"], format!("⌃{label}"));
+    }
+
+    control(&f, ui, "clear_global_shortcut");
+    let clear = super::settlement::latest(&f, ui, "set_global_shortcut");
+    assert_eq!(clear["global_shortcut"], "disabled");
+    f.action_ok(clear);
+    let disabled = project();
+    assert_eq!(
+        disabled.settings("global_shortcut_status")["text"],
+        "Disabled · Off"
+    );
+    assert_eq!(disabled.settings("clear_global_shortcut")["enabled"], false);
+    assert_eq!(
+        disabled.settings("record_global_shortcut")["text"],
+        "Record…"
+    );
+    assert_eq!(
+        disabled.menu("directory_global_shortcut_badge")["hidden"],
+        true
+    );
+
+    control(&f, ui, "reset_global_shortcut");
+    let reset = super::settlement::latest(&f, ui, "set_global_shortcut");
+    assert_eq!(reset["global_shortcut"], "default");
+    f.action_ok(reset);
+    assert_eq!(f.snapshot()["global_shortcut"], "default");
+    let restored = project();
+    assert_eq!(restored["active_global_shortcut"], "⌃⌥K");
+    assert_eq!(
+        restored.settings("global_shortcut_status")["text"],
+        "Default · ⌃⌥K"
+    );
+    assert_eq!(
+        restored.menu("open_directory")["tooltip"],
+        "Search Directory (⌘K in Cito · ⌃⌥K anywhere)"
+    );
+    assert_eq!(
+        restored.menu("directory_global_shortcut_badge")["text"],
+        "⌃⌥K"
+    );
+}
+
 fn channels(f: &Fixture, ui: usize, cfg: &Value) -> Value {
     f.send(ui, json!({"op":"settings","settings":cfg}));
     control(f, ui, "settings_tab:channels");

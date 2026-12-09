@@ -5086,6 +5086,45 @@ http.createServer(async(req,res)=>{
 }
 
 #[test]
+fn mcp_and_cli_find_exclude_unjoined_local_candidates() {
+    let _lock = serial();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let (ok, out, err) = f.command(NATIVE, &["status", "--json"], "");
+    assert!(ok, "{out} {err}");
+    let snapshot: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        snapshot["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["harness"] == "fixture" && row["session_id"] == "session-1" }),
+        "{snapshot}"
+    );
+    let mcp = || f.tool("cito_find", json!({"harness":"fixture"}), json!({}));
+    let cli = || {
+        let (ok, out, err) = f.command(NATIVE, &["find", "--harness", "fixture", "--json"], "");
+        assert!(ok, "{out} {err}");
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    for result in [mcp(), cli()] {
+        assert_eq!(result["listeners"], json!([]), "{result}");
+        assert_eq!(result["matched_count"], 0, "{result}");
+        assert_eq!(result["online_count"], 0, "{result}");
+        assert!(result.get("local_candidates").is_none(), "{result}");
+    }
+    f.tool("cito_listen", json!({"about":"Review notebook"}), meta);
+    for result in [mcp(), cli()] {
+        assert_eq!(result["matched_count"], 1, "{result}");
+        assert_eq!(
+            result["listeners"][0]["session_id"], "session-1",
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default() {
     let _lock = serial();
     let a = Fixture::new(json!({}));
@@ -5786,8 +5825,12 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     let remote_before = remote_peer(&f.snapshot());
     f.action_ok(json!({"op":"record_directory_reference","scoped_id":remote_before["scoped_id"]}));
     let page = f.action_ok(json!({"op":"query_directory","hub":"work","query":"other-device"}));
-    // Directory query and history must not change the unfiltered remote fleet DTO.
-    assert_eq!(page["matched_count"], 0);
+    // Session IDs are searchable in Directory. Neither a hit nor an empty
+    // result may change the unfiltered remote fleet DTO.
+    assert_eq!(page["matched_count"], 1);
+    assert_eq!(page["peers"][0]["listener_id"], remote_id);
+    let empty = f.action_ok(json!({"op":"query_directory","hub":"work","query":"no-such-session"}));
+    assert_eq!(empty["matched_count"], 0);
     let snapshot = f.snapshot();
     assert_eq!(remote_peer(&snapshot), remote_before);
     assert_eq!(snapshot["settings"]["host_hub"]["token"], token);

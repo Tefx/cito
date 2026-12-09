@@ -2,6 +2,774 @@ use super::settlement::{latest, open_settings};
 use super::*;
 
 #[test]
+fn global_shortcut_stays_above_the_fold_with_settings_banner() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let apps = cfg["apps"].as_array_mut().unwrap();
+    apps.push(json!({"id":"claude","display_name":"Claude","tier":"stable","configured":true,"status":"configured","detail":"Connected","paths":[]}));
+    for app in apps {
+        app["surfaces"] = json!("Terminal · Desktop");
+    }
+    open_settings(&f, p, &cfg, "apps");
+    assert_eq!(
+        inspect(&f, p).settings("settings_apps_tab")["scroll_required"],
+        false
+    );
+    f.send(
+        p,
+        json!({"op":"error","source_op":"hub_action","error":"Connection unavailable"}),
+    );
+    for appearance in ["light", "dark"] {
+        let s = inspect_as(&f, p, Some(appearance));
+        assert_eq!(s.settings("settings_error_banner")["height"], 40);
+        let apps = s.settings("settings_apps_tab");
+        assert_eq!(apps["scroll_required"], true);
+        assert!(apps["fully_visible_rows"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("global_shortcut_row")));
+        let shortcut = s.settings("global_shortcut_row");
+        assert!(
+            shortcut["y"].as_f64().unwrap() > s.settings("settings_app:pi")["y"].as_f64().unwrap()
+        );
+        assert!(
+            s.settings("global_shortcut_status")["contrast"]
+                .as_f64()
+                .unwrap()
+                >= 4.5
+        );
+        assert_eq!(s.settings("settings_footer")["height"], 44);
+        for id in [
+            "settings_launch_at_login",
+            "open_updates",
+            "open_uninstall_confirm",
+        ] {
+            assert_eq!(s.settings(id)["hidden"], false, "{id}");
+        }
+        render_png_as(
+            &f,
+            p,
+            "settings",
+            &format!("v97_shortcut_banner_{appearance}.png"),
+            Some(appearance),
+        );
+    }
+}
+
+#[test]
+fn updates_in_settings_settle_progress_and_confirm_major_and_unsaved_drafts() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.daemon(&[]);
+    let base = f.snapshot()["update"].clone();
+    let push = |update: &Value| {
+        let mut frame = state();
+        frame["update"] = update.clone();
+        send_ui_fixture(&f, p, frame);
+    };
+    let install_count = || f.frames_for(p, "install_update").count();
+    let variant =
+        |owner, state, release| super::capabilities::update_fixture(&base, owner, state, release);
+    let current = variant(
+        "standalone_managed",
+        "current",
+        base["current_version"].as_str(),
+    );
+    open_settings(&f, p, &settings(), "apps");
+    push(&current);
+    control(&f, p, "open_updates");
+    let mounted = inspect(&f, p);
+    assert_eq!(
+        mounted.settings("updates_installed_version")["text"],
+        format!(
+            "Installed version: v{}",
+            base["current_version"].as_str().unwrap()
+        )
+    );
+    assert_eq!(
+        mounted.settings("update_status")["text"],
+        "Cito is up to date."
+    );
+    let apps_instance = mounted.settings("settings_apps_tab")["instance"].clone();
+    assert_eq!(mounted.settings("settings_apps_tab")["hidden"], true);
+    for tab in ["apps", "channels", "hubs"] {
+        assert_eq!(
+            mounted.settings(&format!("settings_tab:{tab}"))["hidden"],
+            false
+        );
+    }
+    control(&f, p, "check_for_updates");
+    let request = latest(&f, p, "check_for_updates");
+    let mut checking = current.clone();
+    checking["progress"] = json!("checking");
+    push(&checking);
+    let busy = inspect(&f, p);
+    assert_eq!(
+        busy.settings("update_status")["text"],
+        "Checking for updates…"
+    );
+    assert_eq!(busy.settings("check_for_updates")["enabled"], false);
+    let mut failed = current.clone();
+    failed["progress"] = json!("failed");
+    failed["error"] = json!("Could not verify the latest release.");
+    f.send(p, json!({"op":"error","source_op":"check_for_updates","request_id":request["request_id"],"error":failed["error"],"update":failed}));
+    for appearance in ["light", "dark"] {
+        let s = inspect_as(&f, p, Some(appearance));
+        let error = s.settings("update_error");
+        assert_eq!(error["text"], "Could not verify the latest release.");
+        assert!(error["contrast"].as_f64().unwrap() >= 4.5);
+        assert!(s.menu("menu_error_row").is_null());
+        assert_eq!(s.settings("retry_update")["enabled"], true);
+        assert!(s.settings("download_update_manually")["tooltip"]
+            .as_str()
+            .unwrap()
+            .ends_with("Cito-macos-arm64.dmg"));
+    }
+    // Even when Updates is closed, the mirrored diagnostic belongs to its
+    // projected state and must not also become a generic menu error.
+    control(&f, p, "close_updates");
+    assert!(inspect(&f, p).menu("menu_error_row").is_null());
+    control(&f, p, "open_updates");
+    control(&f, p, "retry_update");
+    let retry = latest(&f, p, "check_for_updates");
+    assert_ne!(request["request_id"], retry["request_id"]);
+    let homebrew = variant("homebrew_managed", "homebrew_available", Some("0.30.1"));
+    let mut settle = state();
+    settle["ok"] = json!(true);
+    settle["source_op"] = retry["op"].clone();
+    settle["request_id"] = retry["request_id"].clone();
+    settle["update"] = homebrew.clone();
+    send_ui_fixture(&f, p, settle);
+    control(&f, p, "close_updates");
+    let returned = inspect(&f, p);
+    assert_eq!(
+        returned.settings("settings_apps_tab")["instance"],
+        apps_instance
+    );
+    assert_eq!(returned.settings("settings_apps_tab")["hidden"], false);
+    control(&f, p, "menu_update_action");
+    for appearance in ["light", "dark"] {
+        let s = inspect_as(&f, p, Some(appearance));
+        assert_eq!(
+            s.settings("update_homebrew_title")["text"],
+            "Update Cito with Homebrew"
+        );
+        assert!(s.settings("install_update").is_null());
+        render_png_as(
+            &f,
+            p,
+            "settings",
+            &format!("v97_updates_homebrew_{appearance}.png"),
+            Some(appearance),
+        );
+    }
+    control(&f, p, "copy_update_homebrew_command");
+    assert_eq!(
+        inspect(&f, p)["clipboard"],
+        "brew upgrade --cask tefx/tap/cito"
+    );
+    assert_eq!(install_count(), 0);
+
+    control(&f, p, "settings_tab:hubs");
+    control(&f, p, "open_add_hub");
+    super::settlement::input(&f, p, "settings_hub_url", "https://draft.example.com");
+    let draft = inspect(&f, p);
+    assert_eq!(
+        draft.settings("settings_hub_url")["text"],
+        "https://draft.example.com"
+    );
+    let same_major = variant("standalone_managed", "available", Some("0.30.1"));
+    push(&same_major);
+    control(&f, p, "menu_update_action");
+    assert!(inspect(&f, p).settings("update_confirmation")["text"]
+        .as_str()
+        .unwrap()
+        .contains("unsaved drafts"));
+    control(&f, p, "cancel_update_confirmation");
+    assert_eq!(install_count(), 0);
+
+    let major = variant("standalone_managed", "confirmation_required", Some("1.0.0"));
+    push(&major);
+    control(&f, p, "install_update");
+    assert!(inspect(&f, p).settings("update_confirmation")["text"]
+        .as_str()
+        .unwrap()
+        .contains("major update"));
+    control(&f, p, "confirm_update");
+    assert_eq!(install_count(), 0);
+    for appearance in ["light", "dark"] {
+        let s = inspect_as(&f, p, Some(appearance));
+        assert!(s.settings("update_confirmation")["text"]
+            .as_str()
+            .unwrap()
+            .contains("unsaved drafts"));
+        assert_eq!(s.settings("cancel_update_confirmation")["focused"], true);
+        render_png_as(
+            &f,
+            p,
+            "settings",
+            &format!("v97_updates_draft_confirmation_{appearance}.png"),
+            Some(appearance),
+        );
+    }
+    control(&f, p, "confirm_update");
+    let install = latest(&f, p, "install_update");
+    assert_eq!(install["version"], "1.0.0");
+    assert_eq!(install["confirm_major"], true);
+    assert_eq!(install_count(), 1);
+    assert_eq!(
+        inspect(&f, p).settings("update_status")["text"],
+        "Downloading and installing…"
+    );
+    let mut staged = major;
+    staged["progress"] = json!("verifying");
+    push(&staged);
+    let verifying = inspect(&f, p);
+    assert_eq!(
+        verifying.settings("update_status")["text"],
+        "Verifying update…"
+    );
+    assert_eq!(verifying.settings("check_for_updates")["enabled"], false);
+    staged["progress"] = json!("staged");
+    push(&staged);
+    let ready = inspect(&f, p);
+    assert_eq!(
+        ready.settings("update_status")["text"],
+        "Update staged. Cito is preparing to restart…"
+    );
+    assert_eq!(ready.settings("check_for_updates")["enabled"], false);
+    control(&f, p, "close_updates");
+    assert_eq!(
+        inspect(&f, p).settings("settings_hub_url")["text"],
+        "https://draft.example.com"
+    );
+    control(&f, p, "settings_tab:channels");
+    let channels = inspect(&f, p).settings("settings_channel_hub_bar");
+    assert_eq!(channels["hidden"], false);
+    control(&f, p, "open_updates");
+    assert_eq!(
+        inspect(&f, p).settings("settings_channel_hub_bar")["hidden"],
+        true
+    );
+    control(&f, p, "close_updates");
+    let restored = inspect(&f, p).settings("settings_channel_hub_bar");
+    assert_eq!(restored["hidden"], false);
+    assert_eq!(restored["instance"], channels["instance"]);
+}
+
+const SESSION_MORE: &str = "more:personal:repo-abcdefghijkl";
+const SESSION_RENAME: &str = "rename:personal:repo-abcdefghijkl";
+const RENAME_FIELD: &str = "rename_field:personal:repo-abcdefghijkl";
+
+#[test]
+fn staged_update_keeps_the_menu_rename_across_both_confirmation_prompts() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.daemon(&[]);
+    let mut update = super::capabilities::update_fixture(
+        &f.snapshot()["update"],
+        "standalone_managed",
+        "available",
+        Some("0.30.1"),
+    );
+    let push = |update: &Value| {
+        let mut frame = state();
+        complete_fixture_fleet(&mut frame);
+        // Fleet can project only an app title, even when the local Listener has a title.
+        frame["fleet"][0]["title"] = Value::Null;
+        frame["fleet"][0]["use_app_title"] = json!(true);
+        frame["update"] = update.clone();
+        send_ui_fixture(&f, p, frame);
+    };
+    push(&update);
+    f.send(p, json!({"op":"test_menu_open"}));
+    control(&f, p, SESSION_MORE);
+    control(&f, p, SESSION_RENAME);
+    assert_eq!(inspect(&f, p).menu(RENAME_FIELD)["text"], "Fixture");
+    // Opening Rename (or reverting an edit to the actual field seed) is not a draft.
+    super::settlement::input(&f, p, RENAME_FIELD, "temporary");
+    super::settlement::input(&f, p, RENAME_FIELD, "Fixture");
+    update["progress"] = json!("staged");
+    update["restart_request"] = json!("first");
+    push(&update);
+    assert_eq!(latest(&f, p, "confirm_staged_restart")["confirm"], true);
+    update["progress"] = json!("idle");
+    update["restart_request"] = Value::Null;
+    push(&update);
+    super::settlement::input(&f, p, RENAME_FIELD, "Keep my title");
+    control(&f, p, "menu_update_action");
+    for install in [true, false] {
+        if !install {
+            update["progress"] = json!("staged");
+            update["restart_request"] = json!("second");
+            push(&update);
+        }
+        f.send(p, json!({"op":"test_menu_close"}));
+        let prompt = inspect(&f, p);
+        assert_eq!(
+            prompt.settings("update_confirmation")["text"],
+            "You have unsaved drafts. Updating will restart Cito and may discard them."
+        );
+        assert_eq!(f.frames_for(p, "install_update").count(), 0);
+        assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 1);
+        control(&f, p, "cancel_update_confirmation");
+        control(&f, p, "close_updates");
+        f.send(p, json!({"op":"test_menu_open"}));
+        let field = inspect(&f, p).menu(RENAME_FIELD);
+        assert_eq!(field["text"], "Keep my title");
+        assert_eq!(field["editable"], true);
+    }
+    let cancelled = latest(&f, p, "confirm_staged_restart");
+    assert_eq!(cancelled["restart_request"], "second");
+    assert_eq!(cancelled["confirm"], false);
+    f.send(p, json!({"op":"test_menu_key","key":"return"}));
+    assert_eq!(latest(&f, p, "rename_session")["title"], "Keep my title");
+    assert!(inspect(&f, p).menu(RENAME_FIELD).is_null());
+}
+
+#[test]
+fn staged_update_observes_live_composition_before_editor_detachment() {
+    let _lock = serial();
+    for (field, surface, entry) in [
+        (RENAME_FIELD, "menu", "menu_update_action"),
+        (RENAME_FIELD, "menu", "staged"),
+        ("host_name", "settings", "install_update"),
+        ("host_name", "settings", "staged"),
+        ("host_name", "settings", "end_editing"),
+        ("host_name", "settings", "rejected"),
+        (RENAME_FIELD, "menu", "rejected"),
+        ("host_hub_port", "settings", "menu_update_action"),
+        ("host_hub_port", "settings", "rejected"),
+        ("settings_hub_name", "settings", "staged"),
+        ("channel_field:channel:account", "settings", "staged"),
+        ("composer_input", "directory", "rejected"),
+        ("directory_search", "directory", "staged"),
+    ] {
+        let (f, p) = ui_fixture();
+        f.daemon(&[]);
+        let mut cfg = settings();
+        cfg["host_name"] =
+            json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
+        cfg["host_hub"]["enabled"] = json!(true);
+        cfg["channels"][0]["pairing_manual_disclosure"] = json!(true);
+        open_settings(&f, p, &cfg, "hubs");
+        let mut update = super::capabilities::update_fixture(
+            &f.snapshot()["update"],
+            "standalone_managed",
+            "available",
+            Some("0.30.1"),
+        );
+        let push = |update: &Value| {
+            let mut frame = state();
+            frame["update"] = update.clone();
+            send_ui_fixture(&f, p, frame);
+        };
+        push(&update);
+        match field {
+            RENAME_FIELD => {
+                f.send(p, json!({"op":"test_menu_open"}));
+                control(&f, p, SESSION_MORE);
+                control(&f, p, SESSION_RENAME);
+            }
+            "settings_hub_name" => control(&f, p, "open_add_hub"),
+            "channel_field:channel:account" => {
+                control(&f, p, "settings_tab:channels");
+                control(&f, p, "manual_channel:channel");
+            }
+            "directory_search" | "composer_input" => {
+                f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+                if field == "composer_input" {
+                    send_fixture(
+                        &f,
+                        p,
+                        json!({"op":"directory","peers":[peer("one")],"matched_count":1,"online_count":1}),
+                    );
+                    control(&f, p, "msg_dir:personal:one");
+                }
+            }
+            _ => {}
+        }
+        // Marking the unchanged port must prompt even though the text matches its baseline.
+        let text = if field == "host_hub_port" && entry == "menu_update_action" {
+            "4291"
+        } else {
+            "Composing"
+        };
+        f.send(p, json!({"op":"test_focus_field","id":field}));
+        f.send(
+            p,
+            json!({"op":"test_editor_marked","surface":surface,"value":text}),
+        );
+        assert!(
+            inspect(&f, p)["field_editors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == field && e["attached"] == true && e["marked"] == true),
+            "{field}: marked editor not attached"
+        );
+        match entry {
+            "staged" | "rejected" | "end_editing" => {
+                if entry == "end_editing" {
+                    f.send(p, json!({"op":"test_end_editing"}));
+                }
+                update["progress"] = json!("staged");
+                update["restart_request"] = json!("restart");
+                push(&update);
+            }
+            "install_update" => {
+                control(&f, p, "open_updates");
+                control(&f, p, entry);
+            }
+            _ => control(&f, p, entry),
+        }
+        if field == "directory_search" {
+            assert_eq!(latest(&f, p, "confirm_staged_restart")["confirm"], true);
+            assert!(inspect(&f, p).settings("update_confirmation").is_null());
+            continue;
+        }
+        if surface == "menu" {
+            f.send(p, json!({"op":"test_menu_close"}));
+        }
+        let prompt = inspect(&f, p);
+        assert_eq!(
+            prompt.settings("update_confirmation")["text"],
+            "You have unsaved drafts. Updating will restart Cito and may discard them.",
+            "{field}: {entry}"
+        );
+        assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 0);
+        assert_eq!(f.frames_for(p, "install_update").count(), 0);
+        if entry == "rejected" {
+            control(&f, p, "confirm_update");
+            let decision = latest(&f, p, "confirm_staged_restart");
+            assert_eq!(decision["confirm"], true);
+            f.send(p, json!({"op":"error","source_op":decision["op"],"request_id":decision["request_id"],"error":"Restart was rejected"}));
+        } else {
+            control(&f, p, "cancel_update_confirmation");
+            if entry == "staged" {
+                assert_eq!(latest(&f, p, "confirm_staged_restart")["confirm"], false);
+            }
+        }
+        control(&f, p, "close_updates");
+        f.send(p, json!({"op":"test_end_editing"}));
+        if surface == "menu" {
+            f.send(p, json!({"op":"test_menu_open"}));
+        }
+        let restored = inspect(&f, p);
+        let control = match surface {
+            "menu" => restored.menu(field),
+            "settings" => restored.settings(field),
+            _ => restored.directory(field),
+        };
+        assert_eq!(control["text"], text, "{field}: {entry}");
+        assert_eq!(control["editable"], true, "{field}: {entry}");
+    }
+}
+
+#[test]
+fn staged_update_fences_the_latest_composition_and_restores_it_on_rejection() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.daemon(&[]);
+    let mut cfg = settings();
+    cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
+    open_settings(&f, p, &cfg, "hubs");
+    f.send(p, json!({"op":"test_menu_open"}));
+    control(&f, p, SESSION_MORE);
+    control(&f, p, SESSION_RENAME);
+    let compose = |field, surface, text| {
+        f.send(p, json!({"op":"test_focus_field","id":field}));
+        f.send(
+            p,
+            json!({"op":"test_editor_marked","surface":surface,"value":text}),
+        );
+        assert!(
+            inspect(&f, p)["field_editors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == field && e["attached"] == true && e["marked"] == true),
+            "{field}"
+        );
+    };
+    compose(RENAME_FIELD, "menu", "First title");
+    let mut frame = state();
+    frame["update"] = super::capabilities::update_fixture(
+        &f.snapshot()["update"],
+        "standalone_managed",
+        "available",
+        Some("0.30.1"),
+    );
+    frame["update"]["progress"] = json!("staged");
+    frame["update"]["restart_request"] = json!("late-edit");
+    send_ui_fixture(&f, p, frame);
+    f.send(p, json!({"op":"test_menu_close"}));
+    f.send(p, json!({"op":"test_menu_open"}));
+    let prompt = inspect(&f, p);
+    assert_eq!(
+        prompt.settings("confirm_update")["text"],
+        "Update & Restart Anyway"
+    );
+    assert_eq!(prompt.menu(RENAME_FIELD)["text"], "First title");
+    assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 0);
+
+    // Updates covers the Hubs tab. Go back to edit the host without cancelling the request.
+    control(&f, p, "close_updates");
+    compose("host_name", "settings", "Second host");
+    control(&f, p, "open_updates");
+    compose(RENAME_FIELD, "menu", "Second title");
+    control(&f, p, "confirm_update");
+    let decision = latest(&f, p, "confirm_staged_restart");
+    assert_eq!(decision["restart_request"], "late-edit");
+    assert_eq!(decision["confirm"], true);
+    for editable in [false, true] {
+        if editable {
+            f.send(p, json!({"op":"error","source_op":decision["op"],"request_id":decision["request_id"],"error":"Restart was rejected"}));
+        }
+        let view = inspect(&f, p);
+        for (field, text) in [
+            (view.menu(RENAME_FIELD), "Second title"),
+            (view.settings("host_name"), "Second host"),
+        ] {
+            assert_eq!(field["text"], text);
+            assert_eq!(field["editable"], editable);
+        }
+    }
+}
+
+#[test]
+fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
+    let _lock = serial();
+    for (entry, draft, confirm) in [
+        ("menu", "directory", false),
+        ("settings", "settings", true),
+        ("menu", "none", true),
+        ("settings", "none", true),
+    ] {
+        let (f, p) = ui_fixture();
+        f.daemon(&[]);
+        let mut update = super::capabilities::update_fixture(
+            &f.snapshot()["update"],
+            "standalone_managed",
+            "available",
+            Some("0.30.1"),
+        );
+        let push = |update: &Value| {
+            let mut frame = state();
+            frame["update"] = update.clone();
+            send_ui_fixture(&f, p, frame);
+        };
+        let mut cfg = settings();
+        cfg["host_hub"]["enabled"] = json!(true);
+        cfg["channels"][0]["pairing_manual_disclosure"] = json!(true);
+        open_settings(&f, p, &cfg, "apps");
+        push(&update);
+        if entry == "menu" {
+            control(&f, p, "menu_update_action");
+        } else {
+            control(&f, p, "open_updates");
+            control(&f, p, "install_update");
+            control(&f, p, "close_updates");
+        }
+        let install = latest(&f, p, "install_update");
+        assert_eq!(install["version"], "0.30.1");
+        update["progress"] = json!(if draft == "settings" {
+            "verifying"
+        } else {
+            "installing"
+        });
+        push(&update);
+        f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[peer("one"),peer("two")],"matched_count":2,"online_count":2}),
+        );
+        control(&f, p, "msg_dir:personal:one");
+        assert_eq!(inspect(&f, p)["composer_target"], "personal:one");
+        match draft {
+            "directory" => {
+                f.send(
+                    p,
+                    json!({"op":"test_composer_input","value":"Keep this message"}),
+                );
+                assert_eq!(
+                    inspect(&f, p).directory("composer_input")["text"],
+                    "Keep this message"
+                );
+            }
+            "settings" => {
+                control(&f, p, "settings_tab:hubs");
+                control(&f, p, "open_add_hub");
+                super::settlement::input(&f, p, "settings_hub_url", "https://draft.example.com");
+                assert_eq!(
+                    inspect(&f, p).settings("settings_hub_url")["text"],
+                    "https://draft.example.com"
+                );
+            }
+            _ => {
+                control(&f, p, "settings_tab:channels");
+                control(&f, p, "manual_channel:channel");
+                assert_eq!(
+                    inspect(&f, p).settings("channel_field:channel:account")["editable"],
+                    true
+                );
+                f.send(p, json!({"op":"test_focus_field","id":"composer_input"}));
+                f.send(
+                    p,
+                    json!({"op":"test_focus_field","id":"channel_field:channel:account"}),
+                );
+                let editing = inspect(&f, p);
+                for id in ["composer_input", "channel_field:channel:account"] {
+                    assert!(editing["field_editors"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["id"] == id && e["attached"] == true));
+                }
+            }
+        }
+        control(&f, p, SESSION_MORE);
+        assert_eq!(inspect(&f, p).menu(SESSION_RENAME)["enabled"], true);
+        if draft == "none" {
+            control(&f, p, SESSION_RENAME);
+            assert_eq!(
+                inspect(&f, p).menu(RENAME_FIELD)["text"],
+                listener()["title"]
+            );
+            f.send(p, json!({"op":"test_focus_field","id":RENAME_FIELD}));
+        }
+        update["progress"] = json!("staged");
+        update["restart_request"] = json!("final-decision");
+        let mut staged = state();
+        staged["update"] = update.clone();
+        staged["source_op"] = install["op"].clone();
+        staged["request_id"] = install["request_id"].clone();
+        staged["ok"] = json!(true);
+        send_ui_fixture(&f, p, staged);
+        let ready = inspect(&f, p);
+        if draft != "none" {
+            assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 0);
+            assert_eq!(
+                ready.settings("update_confirmation")["text"],
+                "You have unsaved drafts. Updating will restart Cito and may discard them."
+            );
+            assert_eq!(
+                ready.settings("cancel_update_confirmation")["text"],
+                "Cancel Update"
+            );
+            control(
+                &f,
+                p,
+                if confirm {
+                    "confirm_update"
+                } else {
+                    "cancel_update_confirmation"
+                },
+            );
+        }
+        let decision = latest(&f, p, "confirm_staged_restart");
+        assert_eq!(decision["restart_request"], "final-decision");
+        assert_eq!(decision["confirm"], confirm);
+        let composer_input = |value| f.send(p, json!({"op":"test_composer_input","value":value}));
+        if confirm {
+            let approved = inspect(&f, p);
+            assert_eq!(approved.directory("composer_input")["editable"], false);
+            assert_eq!(approved["field_editors"], json!([]));
+            // Consuming the request is not a terminal handover outcome.
+            update["restart_request"] = Value::Null;
+            push(&update);
+            f.send(p, json!({"op":"settings","source_op":"channel_toggle","request_id":"toggle","channel_id":"channel","hub":"personal","committed":true,"authority_changed":true}));
+            let frozen = inspect(&f, p);
+            assert_eq!(frozen.menu(SESSION_RENAME)["enabled"], false);
+            assert_eq!(frozen.settings("record_global_shortcut")["enabled"], false);
+            control(&f, p, SESSION_RENAME);
+            if draft == "none" {
+                assert_eq!(frozen.menu(RENAME_FIELD)["editable"], false);
+                f.send(p, json!({"op":"test_focus_field","id":RENAME_FIELD}));
+                super::settlement::input(&f, p, RENAME_FIELD, "Too late");
+                f.send(p, json!({"op":"test_menu_key","key":"return"}));
+                let unchanged = inspect(&f, p);
+                assert_eq!(unchanged.menu(RENAME_FIELD)["text"], listener()["title"]);
+                assert_eq!(unchanged["field_editors"], json!([]));
+                assert_eq!(f.frames_for(p, "rename_session").count(), 0);
+            } else {
+                assert!(inspect(&f, p).menu(RENAME_FIELD).is_null());
+            }
+            control(&f, p, "msg_dir:personal:two");
+            composer_input("Too late");
+            control(&f, p, "settings_tab:hubs");
+            control(&f, p, "open_add_hub");
+            super::settlement::input(&f, p, "host_hub_port", "5432");
+            let frozen = inspect(&f, p);
+            assert_eq!(frozen["composer_target"], "personal:one");
+            assert_eq!(frozen.directory("composer_input")["text"], "");
+            assert_eq!(frozen.settings("open_add_hub")["enabled"], false);
+            assert_eq!(frozen.settings("host_hub_port")["editable"], false);
+            assert_eq!(frozen.settings("host_hub_port")["text"], "4291");
+            if draft == "none" {
+                assert!(frozen.settings("add_hub_form").is_null());
+                control(&f, p, "settings_tab:channels");
+                super::settlement::input(&f, p, "channel_field:channel:account", "late-account");
+                let channels = inspect(&f, p);
+                assert_eq!(
+                    channels.settings("manual_channel:channel")["enabled"],
+                    false
+                );
+                assert_eq!(
+                    channels.settings("channel_field:channel:account")["editable"],
+                    false
+                );
+                assert_eq!(
+                    channels.settings("channel_field:channel:account")["text"],
+                    ""
+                );
+                update["progress"] = json!(if entry == "menu" { "idle" } else { "failed" });
+                push(&update);
+            } else {
+                assert_eq!(
+                    frozen.settings("settings_hub_url")["text"],
+                    "https://draft.example.com"
+                );
+                assert_eq!(frozen.settings("settings_hub_url")["editable"], false);
+                f.send(p, json!({"op":"error","source_op":decision["op"],"request_id":decision["request_id"],"error":"Restart was rejected"}));
+            }
+        } else {
+            assert_eq!(
+                inspect(&f, p).directory("composer_input")["text"],
+                "Keep this message"
+            );
+        }
+        composer_input("Editing again");
+        control(&f, p, "settings_tab:hubs");
+        if draft != "settings" {
+            control(&f, p, "open_add_hub");
+        }
+        super::settlement::input(&f, p, "settings_hub_name", "work-again");
+        let restored = inspect(&f, p);
+        assert_eq!(restored.settings("record_global_shortcut")["enabled"], true);
+        if draft != "none" {
+            assert_eq!(restored.menu(SESSION_RENAME)["enabled"], true);
+            control(&f, p, SESSION_RENAME);
+        }
+        assert_eq!(inspect(&f, p).menu(RENAME_FIELD)["editable"], true);
+        super::settlement::input(&f, p, RENAME_FIELD, "Renamed again");
+        f.send(p, json!({"op":"test_menu_key","key":"return"}));
+        assert_eq!(latest(&f, p, "rename_session")["title"], "Renamed again");
+        assert_eq!(restored.directory("composer_input")["editable"], true);
+        assert_eq!(
+            restored.directory("composer_input")["text"],
+            "Editing again"
+        );
+        assert_eq!(restored.settings("settings_hub_name")["editable"], true);
+        assert_eq!(restored.settings("settings_hub_name")["text"], "work-again");
+        assert_eq!(f.frames_for(p, "install_update").count(), 1);
+        assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 1);
+    }
+}
+
+#[test]
 fn pair_code_reveals_the_whole_card_from_either_scroll_direction() {
     assert_pair_code_reveal(
         "Send /start cito-abc123def4 to your account provider.",
@@ -867,12 +1635,13 @@ fn ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center() {
     assert_eq!(restored["y"], baseline["y"]);
     assert_eq!(restored["height"], baseline["height"]);
 
+    f.send(p, json!({"op":"test_resize_settings_scroll","width":400}));
     control(&f, p, "record_global_shortcut");
     f.send(p, json!({"op":"test_key_event","surface":"settings","character":"k","key_code":40,"modifiers":["command"]}));
     let snapshot = inspect(&f, p);
     let wrapped = snapshot.settings(id);
     assert_eq!(wrapped["height"], 26, "{wrapped}");
-    assert_eq!(snapshot.settings("global_shortcut_row")["height"], 26);
+    assert_eq!(snapshot.settings("global_shortcut_row")["height"], 34);
     assert_eq!(wrapped["maximum_lines"], 2);
     assert_eq!(wrapped["truncates_last_visible_line"], true);
     assert_eq!(wrapped["tooltip"], wrapped["text"]);
@@ -4927,7 +5696,7 @@ fn generate_site_screenshots() {
                 assert_eq!(snapshot.settings("global_shortcut_row")["hidden"], false);
                 assert_eq!(
                     snapshot.settings("global_shortcut_status")["text"],
-                    "Open Directory from any app"
+                    "Default · ⌃⌥K"
                 );
             }
             "channels" => {
@@ -4992,7 +5761,7 @@ fn directory_escape_clears_search_before_closing() {
     assert_eq!(filtered["field_editors"][0]["id"], "directory_search");
     assert_eq!(
         filtered.directory("directory_shortcuts")["text"],
-        "⇧↵ Message   ⎋ Clear Search"
+        "⎋ Clear Search"
     );
     let escape = json!({"op":"test_directory_key","key":"escape","via":"field"});
     send_ui_fixture(&f, p, escape.clone());
@@ -5000,10 +5769,7 @@ fn directory_escape_clears_search_before_closing() {
     assert_eq!(cleared["directory_open"], true);
     assert_eq!(cleared["directory_query"], "");
     assert_eq!(cleared.directory("directory_search")["text"], "");
-    assert_eq!(
-        cleared.directory("directory_shortcuts")["text"],
-        "⇧↵ Message   ⎋ Close"
-    );
+    assert_eq!(cleared.directory("directory_shortcuts")["text"], "⎋ Close");
     assert_eq!(
         cleared["field_editors"][0]["instance"],
         filtered["field_editors"][0]["instance"]
@@ -5016,7 +5782,12 @@ fn directory_escape_clears_search_before_closing() {
         p,
         json!({"op":"directory","peers":[peer("one"),peer("two")],"matched_count":2}),
     );
-    assert_eq!(inspect(&f, p)["directory_matched_count"], 2);
+    let results = inspect(&f, p);
+    assert_eq!(results["directory_matched_count"], 2);
+    assert_eq!(
+        results.directory("directory_shortcuts")["text"],
+        "⇧↵ Message   ⎋ Close"
+    );
     send_ui_fixture(&f, p, escape);
     assert_eq!(inspect(&f, p)["directory_open"], false);
     assert_eq!(f.frames_for(p, "close_directory").count(), 1);
