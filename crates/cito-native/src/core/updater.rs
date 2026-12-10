@@ -460,30 +460,52 @@ mod mac {
         target: &Path,
         deadline: std::time::Instant,
     ) -> Result<bool, String> {
-        // Image records can contain plist Data (not representable as JSON). Extract only
-        // the path and entity list from the same record; never combine two images.
+        // macOS 15 cannot extract arrays as raw; XML also preserves plist Data.
         let extract = |key: &str, format: &str| {
             let mut cmd = Command::new("/usr/bin/plutil");
-            cmd.args(["-extract", key, format, "-o", "-", "-"]);
+            cmd.args(["-extract", key, format]);
+            if format == "raw" {
+                cmd.args(["-expect", "string"]);
+            }
+            cmd.args(["-o", "-", "-"]);
             disk_command(cmd, Some(plist), deadline)
         };
-        let count = extract("images", "raw")?;
-        let count = std::str::from_utf8(&count)
+        let images = extract("images", "xml1")?;
+        // plutil has parsed and serialized the plist; inspect only its root value.
+        let root = std::str::from_utf8(&images)
             .ok()
-            .and_then(|n| n.trim_end_matches(&['\r', '\n'][..]).parse::<usize>().ok())
-            .ok_or("Invalid disk image inventory")?;
-        for i in 0..count {
-            let path = extract(&format!("images.{i}.image-path"), "raw")?;
+            .and_then(|xml| xml.split_once("<plist"))
+            .and_then(|(_, plist)| plist.split_once('>'))
+            .map(|(_, value)| value.trim_start());
+        if !root.is_some_and(|value| value.starts_with("<array>") || value.starts_with("<array/>"))
+        {
+            return Err("Invalid disk image inventory".into());
+        }
+        let extract_optional = |key: &str, format: &str| match extract(key, format) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.contains("No value at that key path") => Ok(None),
+            Err(e) => Err(e),
+        };
+        // The shared command deadline bounds the scan even for large inventories.
+        for i in 0.. {
+            if extract_optional(&format!("images.{i}"), "xml1")?.is_none() {
+                break;
+            }
+            let Some(path) = extract_optional(&format!("images.{i}.image-path"), "raw")? else {
+                continue;
+            };
             // Strip only the output terminator; whitespace can be part of the path.
             let path = path
                 .strip_suffix(b"\n")
                 .map_or(path.as_slice(), |p| p.strip_suffix(b"\r").unwrap_or(p));
             if fs::canonicalize(std::ffi::OsStr::from_bytes(path)).is_ok_and(|p| p == source) {
-                let entities: Vec<Value> = serde_json::from_slice(&extract(
-                    &format!("images.{i}.system-entities"),
-                    "json",
-                )?)
-                .map_err(|e| e.to_string())?;
+                let Some(entities) =
+                    extract_optional(&format!("images.{i}.system-entities"), "json")?
+                else {
+                    continue;
+                };
+                let entities: Vec<Value> =
+                    serde_json::from_slice(&entities).map_err(|e| e.to_string())?;
                 if entities
                     .iter()
                     .filter_map(|e| e["mount-point"].as_str())
@@ -1061,16 +1083,31 @@ mod mac {
             let record = |image: &Path, mount: &Path| {
                 format!("<dict><key>image-alias</key><data>YQ==</data><key>image-path</key><string>{}</string><key>system-entities</key><array><dict><key>mount-point</key><string>{}</string></dict></array></dict>", image.display(), mount.display())
             };
-            let plist = format!(
-                "<plist version=\"1.0\"><dict><key>images</key><array>{}{}</array></dict></plist>",
-                record(other, foreign),
-                record(ours, target)
+            let owns_mount = |images: &str| {
+                let plist = format!(
+                    "<plist version=\"1.0\"><dict><key>images</key>{images}</dict></plist>"
+                );
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                image_owns_mount(plist.as_bytes(), ours, target, deadline)
+            };
+            assert!(!owns_mount("<array/>").unwrap());
+            assert_eq!(
+                owns_mount("<dict><key>nested</key><array/></dict>").unwrap_err(),
+                "Invalid disk image inventory"
             );
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let empty = b"<plist version=\"1.0\"><dict><key>images</key><array/></dict></plist>";
-            assert!(!image_owns_mount(empty, ours, target, deadline).unwrap());
-            assert!(image_owns_mount(plist.as_bytes(), ours, target, deadline).unwrap());
-            assert!(!image_owns_mount(plist.as_bytes(), other, target, deadline).unwrap());
+            assert!(owns_mount(&format!("<array>{}</array>", record(ours, target))).unwrap());
+            assert!(owns_mount(&format!(
+                "<array><dict/><dict><key>image-path</key><string>{}</string></dict>{}</array>",
+                ours.display(),
+                record(ours, target)
+            ))
+            .unwrap());
+            assert!(!owns_mount(&format!(
+                "<array>{}{}</array>",
+                record(other, target),
+                record(ours, foreign)
+            ))
+            .unwrap());
         }
 
         #[test]
