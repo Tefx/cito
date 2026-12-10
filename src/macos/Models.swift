@@ -283,7 +283,16 @@ struct DirectoryCandidate: Decodable, Equatable {
     let harness: String, harness_label: String, session_id: String, title: String, cwd: String
     let repo: String, branch: String, hub: String
     let endpoint_pid: UInt64?, ready_to_listen: Bool, needs_reload: Bool
+    let hub_ready: Bool?, endpoint_ready: Bool?
     let reload_command: String?
+
+    var canListen: Bool { ready_to_listen && !needs_reload && endpoint_ready != false }
+
+    func blockedRoute(_ readiness: HubReadiness?) -> HubReadiness? {
+        if let readiness, readiness.recovery != nil { return readiness }
+        guard hub_ready == false else { return nil }
+        return readiness == .connecting ? .connecting : .offline(nil)
+    }
 }
 
 enum DirectoryRow: Equatable {
@@ -495,6 +504,9 @@ struct HostHubSummary: Decodable, Equatable {
     let running: Bool
     let port: Int
     let endpoint_url: String
+    var mcp_url: String? = nil
+    var tailscale_mcp_url: String? = nil
+    var lan_mcp_url: String? = nil
     var tailscale_url: String? = nil
     var tailscale_invite_command: String? = nil
     var lan_url: String? = nil
@@ -504,6 +516,9 @@ struct HostHubSummary: Decodable, Equatable {
     let auth_mode: String?
     let error: String?
     var trust: String? = nil
+}
+func nonemptyMCPURL(_ url: String?) -> String? {
+    url.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
 }
 enum HubTrust: String, CaseIterable {
     case untrusted, trusted
@@ -548,6 +563,12 @@ extension Hub {
         self.capabilities = capabilities
         self.mcp_enabled = mcp_enabled
         self.mcp_url = mcp_url
+    }
+
+    var advertisedMCPURL: String? {
+        // The daemon admits only credential-free MCP URLs from health probes.
+        guard is_builtin != true, mcp_enabled == true else { return nil }
+        return nonemptyMCPURL(mcp_url)
     }
 
     var authenticatedPrincipal: String? { principal_id.flatMap { $0.isEmpty ? nil : $0 } }

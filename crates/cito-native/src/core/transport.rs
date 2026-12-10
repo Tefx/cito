@@ -1020,6 +1020,7 @@ pub struct HubClient {
     // RPC reachability is independent of the optional event-stream hint.
     rpc_status: Arc<Mutex<RpcStatus>>,
     stream_live: Arc<AtomicBool>,
+    reconnect_revision: Arc<AtomicU64>,
     event_revision: Arc<AtomicU64>,
     event_wait: Arc<(Mutex<()>, std::sync::Condvar)>,
     local_event_wake: Arc<Mutex<Option<Arc<crate::support::WakePipe>>>>,
@@ -1065,6 +1066,7 @@ impl HubClient {
             local,
             rpc_status: Arc::new(Mutex::new(rpc_status)),
             stream_live: Arc::new(AtomicBool::new(false)),
+            reconnect_revision: Arc::default(),
             event_revision: Arc::new(AtomicU64::new(1)),
             event_wait: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
             local_event_wake: Arc::new(Mutex::new(None)),
@@ -1203,7 +1205,7 @@ impl HubClient {
         if role_denial {
             self.reject_request(bearer.as_deref(), true);
         } else if let Ok(mut state) = self.rpc_status.lock() {
-            *state = if status < 500
+            let next = if status < 500
                 && code != Some(ErrorCode::AuthUnavailable)
                 && (response["ok"] == true
                     || error["code"].is_string()
@@ -1213,6 +1215,14 @@ impl HubClient {
             } else {
                 RpcStatus::Disconnected
             };
+            if matches!(
+                (*state, next),
+                (RpcStatus::Disconnected, RpcStatus::Connected)
+            ) {
+                self.reconnect_revision.fetch_add(1, Ordering::Release);
+                super::daemon::wake_daemon();
+            }
+            *state = next;
         }
         if status != 200 || response["ok"] == false || !error.is_null() {
             let fallback = match status {
@@ -1331,6 +1341,7 @@ impl HubClient {
         self.server_clock = old.server_clock.clone();
         self.rpc_status = old.rpc_status.clone();
         self.stream_live = old.stream_live.clone();
+        self.reconnect_revision = old.reconnect_revision.clone();
         self.event_revision = old.event_revision.clone();
         self.event_wait = old.event_wait.clone();
         self.local_event_wake = old.local_event_wake.clone();
@@ -1493,6 +1504,9 @@ impl HubClient {
     }
     pub fn directory_revision(&self) -> u64 {
         self.directory_revision.load(Ordering::Acquire)
+    }
+    pub(super) fn reconnect_revision(&self) -> u64 {
+        self.reconnect_revision.load(Ordering::Acquire)
     }
     pub fn event_revision(&self) -> u64 {
         self.event_revision.load(Ordering::Acquire)
@@ -1689,6 +1703,7 @@ impl HubClient {
                     client.stream_live.store(true, Ordering::SeqCst);
                     client.accept_static_token(&bearer);
                     if reconnect {
+                        client.reconnect_revision.fetch_add(1, Ordering::Release);
                         client.mutation();
                     }
                     let mut reader = BufReader::new(body);

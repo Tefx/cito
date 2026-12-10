@@ -4392,6 +4392,144 @@ fn activity_reply_tracks_the_senders_current_scope() {
 }
 
 #[test]
+fn directory_local_candidates_keep_endpoint_readiness_when_target_hub_is_unavailable() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let token_port = port();
+    remote.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &token_port.to_string(),
+            "--data-dir",
+            remote.state.to_str().unwrap(),
+            "--auth",
+            "token",
+            "--token",
+            "expected-token",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", token_port)).is_ok());
+    let oidc_url = format!("http://127.0.0.1:{}", port());
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://","autoListen":false},
+        "work":{"url":format!("http://127.0.0.1:{token_port}"),"authMode":"token","token":"wrong-token"},
+        "personal":{"url":oidc_url,"authMode":"oidc","issuer":oidc_url,"clientId":"fixture-client"},
+        "archive":{"url":format!("http://127.0.0.1:{}", port())}
+    }}));
+    let pid = std::process::id();
+    for (harness, pid_bound, sessions) in [
+        (
+            "fixture",
+            true,
+            vec![
+                json!({"session_id":"endpoint","endpoint_pid":pid}),
+                json!({"session_id":"missing"}),
+                json!({"session_id":"reload","endpoint_pid":pid,"needs_reload":true}),
+            ],
+        ),
+        ("editor", false, vec![json!({"session_id":"session-only"})]),
+    ] {
+        let plugin = install_builtin_override(
+            &f,
+            harness,
+            json!({"id":harness,
+            "kind":"agent-harness","displayName":harness,"pidBound":pid_bound,
+            "reloadCommand":"/refresh","command":["python3","./driver.py"]}),
+        );
+        let sessions: Vec<_> = sessions
+            .into_iter()
+            .map(|mut row| {
+                row["harness"] = json!(harness);
+                row["cwd"] = json!("/workspace");
+                row
+            })
+            .collect();
+        fs::write(
+            plugin.join("options.json"),
+            json!({"session_id":sessions[0]["session_id"],"status":"alive","sessions":sessions})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(plugin.join("driver.py"), include_str!("../provider.py")).unwrap();
+    }
+    f.daemon(&[]);
+    for harness in ["fixture", "editor"] {
+        f.action_ok(json!({"op":"setup_apply","harness":harness}));
+    }
+    let query = |hub| f.action_ok(json!({"op":"query_directory","hub":hub}));
+    wait(|| query("local")["local_candidates"].as_array().unwrap().len() == 4);
+    for (hub, status, auth_reason) in [
+        ("local", "connected", Value::Null),
+        ("personal", "auth_required", json!("oidc_sign_in")),
+        ("work", "auth_required", json!("token_rejected")),
+        ("archive", "disconnected", Value::Null),
+    ] {
+        let page = query(hub);
+        assert_eq!(page["hub"], hub, "{page}");
+        let rows = page["local_candidates"].as_array().unwrap();
+        assert_eq!(rows.len(), 4, "{page}");
+        let hub_ready = status == "connected";
+        for (session_id, endpoint_pid, endpoint_ready, needs_reload) in [
+            ("endpoint", Some(pid), true, false),
+            ("missing", None, false, false),
+            ("reload", Some(pid), true, true),
+            ("session-only", None, true, false),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row["session_id"] == session_id)
+                .unwrap();
+            assert_eq!(row["hub"], hub, "{row}");
+            assert_eq!(row["hub_ready"], hub_ready, "{row}");
+            assert_eq!(row["endpoint_pid"], json!(endpoint_pid), "{row}");
+            assert_eq!(row["endpoint_ready"], endpoint_ready, "{row}");
+            assert_eq!(row["needs_reload"], needs_reload, "{row}");
+            assert_eq!(
+                row["reload_command"],
+                json!(needs_reload.then_some("/refresh")),
+                "{row}"
+            );
+            assert_eq!(
+                row["ready_to_listen"],
+                hub_ready && endpoint_ready && !needs_reload,
+                "{row}"
+            );
+        }
+        let snapshot = f.snapshot();
+        let route = snapshot["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == hub)
+            .unwrap();
+        assert_eq!(route["status"], status, "{route}");
+        assert_eq!(route["capabilities"]["auth_reason"], auth_reason, "{route}");
+    }
+    let activity = f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"local"}));
+    assert_eq!(activity["local_candidates"], json!([]));
+    let find = f.tool(
+        "cito_find",
+        json!({"hub":"local","harness":"fixture"}),
+        json!({}),
+    );
+    let (ok, output, error) = f.command(
+        NATIVE,
+        &["find", "--hub", "local", "--harness", "fixture", "--json"],
+        "",
+    );
+    assert!(ok, "{error}");
+    for result in [find, serde_json::from_str(&output).unwrap()] {
+        assert_eq!(result["listeners"], json!([]), "{result}");
+        assert!(result.get("local_candidates").is_none(), "{result}");
+    }
+}
+
+#[test]
 fn mcp_status_distinguishes_hub_auth_reasons_and_disabled_local() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));
@@ -4519,7 +4657,7 @@ r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p[
         assert_eq!(result["isError"], true, "{result}");
         let body: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(body["error"]["code"], send_code, "{body}");
+        assert_eq!(body["error"]["code"], send_code, "{name}: {body}");
     }
     let wire = status.to_string();
     for private in [

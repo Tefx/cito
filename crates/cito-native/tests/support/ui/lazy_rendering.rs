@@ -317,6 +317,53 @@ fn cold_settings_apps_wait_for_inspection_before_enabling_setup() {
 }
 
 #[test]
+fn remote_mcp_health_updates_preserve_the_mounted_apps_document_and_focus() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    super::settlement::open_settings(&f, p, &cfg, "apps");
+    f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+    let guide = "open_remote_mcp_guide";
+    f.send(p, json!({"op":"test_focus_field","id":guide}));
+    let before = inspect(&f, p);
+    assert_eq!(before.settings(guide)["focused"], true);
+    let host = "https://sharing.example.com/mcp";
+    let remote = "https://work.example.com/mcp";
+    for (running, enabled, url, expected) in [
+        (true, None, None, host),
+        (true, Some(true), Some(remote), remote),
+        (true, Some(false), Some(remote), host),
+        (false, None, None, ""),
+    ] {
+        cfg["host_hub"]["enabled"] = json!(true);
+        cfg["host_hub"]["running"] = json!(running);
+        cfg["host_hub"]["mcp_url"] = json!(host);
+        cfg["hubs"][1]["mcp_enabled"] = json!(enabled);
+        cfg["hubs"][1]["mcp_url"] = json!(url);
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        let after = inspect(&f, p);
+        assert_eq!(after.settings("remote_mcp_endpoint")["text"], expected);
+        assert_eq!(after.settings(guide)["focused"], true);
+        for id in [
+            "settings_apps_tab",
+            "global_shortcut_row",
+            "remote_mcp_connectors",
+            guide,
+        ] {
+            assert_eq!(
+                after.settings(id)["instance"],
+                before.settings(id)["instance"],
+                "{id}"
+            );
+        }
+        assert_eq!(
+            after.settings("settings_apps_tab")["content_y"],
+            before.settings("settings_apps_tab")["content_y"]
+        );
+    }
+}
+
+#[test]
 fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
     let _lock = serial();
     let (f, p) = ui_fixture();

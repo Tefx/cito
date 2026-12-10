@@ -130,6 +130,13 @@ impl PreparedHubServer {
         };
         Self::new(listener, auth)
     }
+    #[cfg(test)]
+    pub(in crate::core) fn from_listener(
+        listener: Arc<TcpListener>,
+        auth: Arc<HubAuth>,
+    ) -> Result<Self, String> {
+        Self::new(listener, auth)
+    }
     fn new(listener: Arc<TcpListener>, auth: Arc<HubAuth>) -> Result<Self, String> {
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;

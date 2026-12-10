@@ -117,6 +117,8 @@ pub(super) struct LocalDirectoryQuery<'a, 'query> {
     pub tokens: &'query [DirectoryToken<'query>],
     /// The canonical enrollment Hub, or empty if no Hub is enabled.
     pub hub: &'a str,
+    pub hub_ready: bool,
+    pub unconfigured_harnesses: HashSet<&'query str>,
     /// The resolved facet: `None` means all, `Some("human")` means People,
     /// and `Some("all")` selects the literal plugin ID `all`.
     pub harness: Option<&'query str>,
@@ -137,10 +139,19 @@ pub(super) struct LocalDirectoryCandidate<'a> {
     pub branch: &'a str,
     pub hub: &'a str,
     pub endpoint_pid: Option<u64>,
-    pub ready_to_listen: bool,
+    /// Whether the target Hub has a connected, authenticated route.
+    pub hub_ready: bool,
+    /// Whether the candidate satisfies its plugin's endpoint requirement.
+    pub endpoint_ready: bool,
     pub needs_reload: bool,
     pub reload_command: Option<&'a str>,
     pub last_active_ms: Option<u64>,
+}
+
+impl LocalDirectoryCandidate<'_> {
+    pub fn ready_to_listen(&self) -> bool {
+        self.hub_ready && self.endpoint_ready && !self.needs_reload
+    }
 }
 
 /// Call `tick` after receiver reconciliation and after admission/ack/unlisten/
@@ -426,7 +437,9 @@ impl SessionActivity {
         let mut matched = Vec::new();
         for provider in &self.discovery {
             let harness = provider.plugin.id.as_str();
-            if query.harness.is_some_and(|id| id != harness) {
+            if query.unconfigured_harnesses.contains(harness)
+                || query.harness.is_some_and(|id| id != harness)
+            {
                 continue;
             }
             for row in &provider.cached {
@@ -490,7 +503,8 @@ impl SessionActivity {
                         branch,
                         hub,
                         endpoint_pid: pid,
-                        ready_to_listen: !hub.is_empty() && !needs_reload,
+                        hub_ready: query.hub_ready,
+                        endpoint_ready: pid.is_some() || !provider.plugin.pid_bound,
                         needs_reload,
                         reload_command: provider
                             .plugin
@@ -1300,7 +1314,7 @@ print(json.dumps(response), flush=True)
             fs::write(path.join("options.json"), options.to_string()).map_err(|e| e.to_string())?;
             let mut manifest = json!({
                 "id":id,"kind":"agent","displayName":id,"sfSymbol":"bolt","tint":"blue",
-                "reloadHint":options["reloadHint"],
+                "reloadHint":options["reloadHint"],"pidBound":options["pidBound"],
                 "command":["/usr/bin/env", format!("HOME={}", self.config.home_dir.display()),
                     format!("CITO_STATE_DIR={}", self.config.state_dir.display()),
                     format!("CITO_CONFIG_PATH={}", self.config.config_path.display()),
@@ -2091,7 +2105,7 @@ print(json.dumps(response), flush=True)
         )?;
         f.provider(
             "agent",
-            json!({"sessions":[{"harness":"agent","session_id":"other","cwd":"/workspace"}]}),
+            json!({"pidBound":false,"sessions":[{"harness":"agent","session_id":"other","cwd":"/workspace"}]}),
         )?;
         let mut activity = SessionActivity::new(&f.config, &f.plugins);
         pump(&mut activity, &f, &[], |a| a.candidates().count() == 2)?;
@@ -2103,11 +2117,13 @@ print(json.dumps(response), flush=True)
             activity.query_local_directory(
                 &LocalDirectoryQuery {
                     hub,
+                    hub_ready: !hub.is_empty(),
                     tokens: &directory_tokens(query, query, |_| false),
                     harness,
                     owner_user: "alice",
                     host_name: "Studio",
                     host_id: "device-1",
+                    ..Default::default()
                 },
                 &live,
                 |_, _| Ok(None),
@@ -2116,10 +2132,13 @@ print(json.dumps(response), flush=True)
         let rows = search("personal", "", None)?;
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].harness, rows[0].hub), ("agent", "personal"));
-        assert!(rows[0].ready_to_listen);
+        assert_eq!(rows[0].endpoint_pid, None);
+        assert!(rows[0].ready_to_listen());
         let rows = search("", "", None)?;
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.hub.is_empty() && !r.ready_to_listen));
+        assert!(rows
+            .iter()
+            .all(|r| r.hub.is_empty() && !r.ready_to_listen()));
         let all_plugin = Some("all");
         assert!(search("personal", "", all_plugin)?.is_empty());
         for query in [
@@ -2152,13 +2171,33 @@ print(json.dumps(response), flush=True)
                 branch: "topic",
                 hub: "work",
                 endpoint_pid: Some(42),
-                ready_to_listen: false,
+                hub_ready: true,
+                endpoint_ready: true,
                 needs_reload: true,
                 reload_command: Some("/refresh"),
                 last_active_ms: Some(123),
             }]
         );
+        assert!(!filtered[0].ready_to_listen());
         assert_eq!(search("work", "scope:self", None)?.len(), 2);
+        let rows = activity.query_local_directory(
+            &LocalDirectoryQuery {
+                hub: "work",
+                hub_ready: true,
+                unconfigured_harnesses: HashSet::from(["all"]),
+                ..Default::default()
+            },
+            &[],
+            |harness, _| {
+                assert_eq!(
+                    harness, "agent",
+                    "Excluded rows must not reach title lookup"
+                );
+                Ok(None)
+            },
+        )?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].ready_to_listen());
         let switched =
             [json!({"harness":"all","session_id":"switched","endpoint_pid":42,"hub":"work"})];
         assert!(activity

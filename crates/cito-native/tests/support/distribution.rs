@@ -972,9 +972,9 @@ fn website_diagram_is_accessible_and_png_assets_decode() {
         ("assets/screenshots/menu-dark.png", 760, 988),
         ("assets/screenshots/directory-dark.png", 1120, 880),
         ("assets/screenshots/activity-dark.png", 1120, 880),
-        ("assets/screenshots/settings-apps-dark.png", 1040, 920),
+        ("assets/screenshots/settings-apps-dark.png", 1040, 1190),
         ("assets/screenshots/settings-channels-dark.png", 1040, 920),
-        ("assets/screenshots/settings-hubs-dark.png", 1040, 920),
+        ("assets/screenshots/settings-hubs-dark.png", 1040, 996),
     ] {
         let bytes = fs::read(site.join(path)).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");

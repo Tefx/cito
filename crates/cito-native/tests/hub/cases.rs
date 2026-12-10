@@ -5447,7 +5447,7 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
         use super::super::config::{probe_hub_health, HubProbeOutcome};
         let base = format!("http://{}", server.address);
         assert!(
-            matches!(probe_hub_health(&base, true), HubProbeOutcome::Healthy { mcp_enabled: true, mcp_url: Some(url), .. } if url == format!("https://hub.example.com{suffix}"))
+            matches!(probe_hub_health(&base, true), HubProbeOutcome::Healthy { mcp_enabled: Some(true), mcp_url: Some(url), .. } if url == format!("https://hub.example.com{suffix}"))
         );
         let path = format!("{well_known}{suffix}");
         let (status, head, _) = request(&server, "GET", &suffix, "", "");

@@ -314,7 +314,7 @@ fn queued_login_race(enabled: bool, disable: bool) -> Result<(), String> {
     let url = format!("http://{}", issuer.local_addr().unwrap());
     service.mutate_config(|raw| {
         raw["hubs"]["work"] =
-            json!({"url":url,"authMode":"oidc","issuer":url,"clientId":"first","enabled":enabled});
+            json!({"url":"http://127.0.0.1:1","authMode":"oidc","issuer":url,"clientId":"first","enabled":enabled});
         Ok(())
     })?;
     let service = Arc::new(Mutex::new(service.into_inner()));
@@ -946,6 +946,10 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let head = crate::core::http_boundary::read_head(&mut reader, 16384)
                         .map_err(|(_, e)| e)?;
+                    if head.target == "/health" {
+                        respond(&mut stream, 200, &json!({"ok":true,"auth_mode":"none"}));
+                        continue;
+                    }
                     let mut bytes = vec![0; head.length];
                     reader.read_exact(&mut bytes).unwrap();
                     let req: Value = serde_json::from_slice(&bytes).unwrap();
@@ -2036,9 +2040,11 @@ fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String
         TestDirectory(std::env::temp_dir().join(format!("cito-mcp-refresh-{}", random_uuid_v4())));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let engine = TestEngine(HubEngine::open(&dir.join("healthy"))?);
+    let sibling = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
     let config = profile_config(
         &dir,
-        json!({"hubs":{"local":{"url":"local://"},"work":{"url":endpoint,"authMode":"oidc","issuer":"http://127.0.0.1:1","clientId":"client"}}}),
+        json!({"hubs":{"local":{"url":"local://"},"personal":{"url":format!("http://{}",sibling.address)},"work":{"url":endpoint,"authMode":"oidc","issuer":"http://127.0.0.1:1","clientId":"client"}}}),
     );
     let service = Arc::new(Mutex::new(DaemonService::open(
         &config,
@@ -2070,20 +2076,42 @@ fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String
             release.recv_timeout(budget).unwrap();
             write_json(&mut socket, 200, auth.health().to_string().as_bytes()).unwrap();
         });
-        let open = scope.spawn(|| {
-            http_actions::dispatch_action(
-                &service,
-                &json!({"op":"open_settings","hub":"local"}),
-                None,
-            )
-        });
         let repoint = (|| -> Result<(), String> {
             probe_started
                 .recv_timeout(budget)
-                .map_err(|error| error.to_string())?;
-            let mut guard = service
-                .try_lock()
-                .map_err(|_| "Health probe held the service mutex")?;
+                .map_err(|e| e.to_string())?;
+            // The companion dispatches these actions serially. Both must settle
+            // while the remote still holds the first /health response.
+            for op in ["open_settings", "close_settings"] {
+                http_actions::dispatch_action(&service, &json!({"op":op,"hub":"personal"}), None)?;
+            }
+            let mut guard = service.lock().unwrap();
+            guard
+                .workers
+                .remove(&("personal".into(), HubWorker::McpHealth))
+                .unwrap()
+                .join()
+                .unwrap();
+            guard.refresh_hub_mcp_health();
+            let snapshot = guard.snapshot()?;
+            let healthy = snapshot["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|h| h["name"] == "personal")
+                .unwrap();
+            assert_eq!(
+                healthy["mcp_url"],
+                format!("http://{}/mcp", sibling.address)
+            );
+            let cold = snapshot["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|h| h["name"] == "work")
+                .unwrap();
+            assert_eq!(cold.get("mcp_enabled"), Some(&Value::Null));
+            assert_eq!(cold.get("mcp_url"), Some(&Value::Null));
             guard.mutate_config(|raw| {
                 raw["hubs"]["work"]["url"] = json!("http://127.0.0.1:1");
                 Ok(())
@@ -2092,20 +2120,31 @@ fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String
         })();
         release_probe.send(()).unwrap();
         remote.join().unwrap();
-        open.join().unwrap()?;
         repoint
     })?;
-    let guard = service.lock().unwrap();
-    let settings = guard.settings();
-    let work = settings["hubs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["name"] == "work")
-        .unwrap();
-    assert_eq!(work["url"], "http://127.0.0.1:1");
-    assert_eq!(work["mcp_enabled"], false);
-    assert_eq!(work["mcp_url"], Value::Null);
+    let mut guard = service.lock().unwrap();
+    // Settle the successful response from the retired authority before reading
+    // its successor. No observation from the replacement has been installed yet.
+    for _ in 0..2 {
+        // First discard the old success, then install the replacement's failed probe.
+        guard
+            .workers
+            .remove(&("work".into(), HubWorker::McpHealth))
+            .unwrap()
+            .join()
+            .unwrap();
+        guard.refresh_hub_mcp_health();
+        let settings = guard.settings();
+        let work = settings["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap();
+        assert_eq!(work["url"], "http://127.0.0.1:1");
+        assert_eq!(work.get("mcp_enabled"), Some(&Value::Null));
+        assert_eq!(work.get("mcp_url"), Some(&Value::Null));
+    }
     Ok(())
 }
 
@@ -3112,11 +3151,51 @@ fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() 
     let rows = &after["local_candidates"];
     assert_eq!(
         rows,
-        &json!([{"harness":"agent","harness_label":"agent","session_id":"new-note","title":"Work","cwd":"/workspace","repo":"","branch":"","hub":"local","endpoint_pid":null,"ready_to_listen":true,"needs_reload":false,"reload_command":null,"last_active_ms":null}])
+        &json!([{"harness":"agent","harness_label":"agent","session_id":"new-note","title":"Work","cwd":"/workspace","repo":"","branch":"","hub":"local","endpoint_pid":null,"hub_ready":true,"endpoint_ready":false,"ready_to_listen":false,"needs_reload":false,"reload_command":null,"last_active_ms":null}])
     );
     assert_eq!(s.action(&query("initial"))?["local_candidates"], json!([]));
     s.poll()?;
     assert_eq!(scans(), initial_scans + 1);
+    Ok(())
+}
+
+#[test]
+fn directory_and_discovery_share_setup_eligibility_for_retained_sessions() -> Result<(), String> {
+    let mut fixture = event_tests::Fixture::new()?;
+    let service = &mut fixture.service;
+    service.refresh_available()?;
+    let root = service.config.config_path.parent().unwrap().to_owned();
+    let query = json!({"op":"query_directory","hub":"local","harness":"agent"});
+    for (marker, status, visible) in [
+        (None, "ready", true),
+        (Some("unconfigured"), "not_configured", false),
+        (Some("inspect-error"), "error", true),
+    ] {
+        if let Some(marker) = marker {
+            fs::write(root.join(marker), []).unwrap();
+            service.invalidate_setup("agent");
+            settle_setup_inspections(service);
+        }
+        let snapshot = service.snapshot()?;
+        let ids = |rows: &Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["harness"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(snapshot["settings"]["apps"][0]["id"], "agent");
+        assert_eq!(snapshot["settings"]["apps"][0]["status"], status);
+        let expected = if visible {
+            vec![json!("agent")]
+        } else {
+            vec![]
+        };
+        assert_eq!(ids(&snapshot["available"]), expected, "{status}");
+        assert_eq!(ids(&snapshot["discovery"]), expected, "{status}");
+        let page = service.action(&query)?;
+        assert_eq!(ids(&page["local_candidates"]), expected, "{status}");
+    }
     Ok(())
 }
 
@@ -3877,6 +3956,19 @@ fn oidc_admission_preserves_rpc_observations_and_defers_due_workers() -> Result<
         Ok(())
     };
     check_projection(&service, "idle", false)?;
+    // Public capability discovery is independent of authenticated RPC admission.
+    let mut health = crate::core::http_boundary::accept_test_client(&listener)?;
+    health
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let request = crate::core::http_boundary::read_head(&mut BufReader::new(&health), 4096)
+        .map_err(|(_, e)| e)?;
+    assert_eq!(request.target, "/health");
+    respond(
+        &mut health,
+        200,
+        &json!({"ok":true,"auth_mode":"oidc","mcp_enabled":false}),
+    );
     let slot = service.slot("work")?.clone();
     slot.set_credentials(Some("sample-token".into()), u64::MAX);
     let denial = crate::core::http_boundary::OIDC_ROLE_DENIAL;

@@ -1,6 +1,104 @@
 import AppKit
 
+private final class RemoteMCPCard: SurfaceView {
+    static let height: CGFloat = 136
+    let endpoint = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11.5, weight: .medium)
+    let copy = makeMCPCopyControl(id: "copy_connector_mcp_url")
+    let instructions = textLabel("", .zero, size: 11, color: CitoPalette.secondaryText)
+    let configure = MenuControl("Configure Hub…", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+    let guide = MenuControl("Setup Guide ↗", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+
+    func setEndpoint(_ url: String?) {
+        let usable = url != nil
+        if endpoint.stringValue != (url ?? "") {
+            copy.clearFeedback(title: copyMCPTitle, accessibilityLabel: copyMCPTitle)
+        }
+        endpoint.stringValue = url ?? ""
+        endpoint.toolTip = url
+        endpoint.isHidden = !usable
+        copy.isHidden = !usable
+        copy.isEnabled = usable
+        instructions.stringValue = usable ? """
+            1. Add the /mcp URL as a custom HTTP MCP connector.
+            2. Sign in with OAuth on Team Sign-In Hubs or a Bearer token on Token Hubs.
+            3. Run cito_listen in the chat.
+            """ : "Remote connectors need a reachable Hub /mcp endpoint. Connect to a remote MCP-enabled Hub or share this Mac."
+        let title = usable ? "Hubs & Network…" : "Configure Hub…"
+        configure.clearFeedback(title: title, accessibilityLabel: title)
+        configure.toolTip = title
+        layoutRows()
+    }
+
+    func layoutRows() {
+        let endpointY = bounds.height - 51
+        layoutBar(in: self, insetLeft: 14, insetRight: 14, y: endpointY, height: 24, flexible: endpoint, trailing: [copy])
+        layoutBar(in: self, insetRight: 14, y: 8, height: 24, trailing: [configure, guide])
+        let width = bounds.width - 28
+        let height = instructions.measuredHeight(forWidth: width)
+        instructions.frame = NSRect(x: 14, y: endpointY + (endpoint.isHidden ? 24 : 0) - height, width: width, height: height)
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if bounds.width != oldSize.width { layoutRows() }
+    }
+}
+
 extension Companion {
+    var remoteMCPGuideDestination: URL? {
+        guard !headless else { return nil }
+        return URL(string: "https://tefx.github.io/cito/docs/guide.html#cloud-chat")
+    }
+
+    private var remoteMCPConnectorURL: String? {
+        // The Settings projection owns both the advertised endpoint and the
+        // corresponding health sample, in configured order.
+        if let url = settings?.hubs.lazy.compactMap({ hub in
+            hub.readiness == .connected ? hub.advertisedMCPURL : nil
+        }).first { return url }
+        guard let host = settings?.host_hub, host.enabled, host.running else { return nil }
+        return nonemptyMCPURL(host.mcp_url)
+    }
+
+    func refreshMountedRemoteMCPCard(in root: NSView) {
+        guard let card: RemoteMCPCard = findView(in: root, id: "remote_mcp_connectors") else { return }
+        let url = remoteMCPConnectorURL
+        guard card.endpoint.stringValue != (url ?? "") else { return }
+        let copyHadFocus = card.window?.firstResponder === card.copy
+        card.setEndpoint(url)
+        if copyHadFocus && card.copy.isHidden { card.window?.makeFirstResponder(card.configure) }
+        card.window?.recalculateKeyViewLoop()
+    }
+
+    private func makeRemoteMCPCard(frame: NSRect) -> NSView {
+        let card = RemoteMCPCard(frame: frame, radius: 10, color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
+        card.identifier = NSUserInterfaceItemIdentifier("remote_mcp_connectors")
+        card.autoresizingMask = [.width]
+        let title = textLabel("Remote MCP Connectors", NSRect(x: 14, y: frame.height - 25, width: frame.width - 28, height: 17), size: 13, weight: .semibold)
+        title.identifier = NSUserInterfaceItemIdentifier("remote_mcp_title")
+        title.autoresizingMask = [.width]
+        card.endpoint.identifier = NSUserInterfaceItemIdentifier("remote_mcp_endpoint")
+        card.endpoint.lineBreakMode = .byTruncatingMiddle
+        card.instructions.identifier = NSUserInterfaceItemIdentifier("remote_mcp_instructions")
+        card.instructions.maximumNumberOfLines = 0
+        card.instructions.lineBreakMode = .byWordWrapping
+        card.configure.identifier = NSUserInterfaceItemIdentifier("configure_remote_mcp_hub")
+        card.guide.identifier = NSUserInterfaceItemIdentifier("open_remote_mcp_guide")
+        card.guide.setAccessibilityRole(.link)
+        card.copy.pressed = { [weak self, weak card] in
+            guard let self, let url = remoteMCPConnectorURL else { return }
+            copyText(url, control: card?.copy, feedback: copiedMCPTitle)
+        }
+        card.configure.pressed = { [weak self] in self?.openSettingsPanel(tab: "hubs") }
+        card.guide.pressed = { [weak self] in
+            guard let url = self?.remoteMCPGuideDestination else { return }
+            NSWorkspace.shared.open(url)
+        }
+        for view in [title, card.endpoint, card.copy, card.instructions, card.configure, card.guide] as [NSView] { card.addSubview(view) }
+        card.setEndpoint(remoteMCPConnectorURL)
+        return card
+    }
+
     var resolvedSettingsApps: [AppSetupItem] {
         settings?.apps ?? harnesses.map { h in
             AppSetupItem(id: h.id, display_name: h.display_name, tier: h.tier,
@@ -115,6 +213,8 @@ extension Companion {
             if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
             appsView.addSubview(card); appTop -= cardGap
         }
+        appsView.addSubview(makeRemoteMCPCard(frame: NSRect(x: 16, y: appTop - RemoteMCPCard.height,
+                                                            width: cardWidth, height: RemoteMCPCard.height)))
         mountSettingsCards(appsView, on: scroll)
     }
 

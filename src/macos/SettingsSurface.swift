@@ -375,7 +375,8 @@ extension Companion {
         let replaceChrome = full && targets == allTabs
         let stripIDs = ["settings_tab_track", "channel_hub_strip", "host_hub_addr_track", "settings_hub_auth_track",
                         "host_hub_trust_track", "settings_hub_trust_track"]
-        let focusedSegment = window.firstResponder as? MenuControl
+        let focusedControl = window.firstResponder as? MenuControl
+        let focusedAppControl = focusedControl?.enclosingScrollView?.identifier?.rawValue == SettingsTab.apps.scrollId
         let handoffs = Dictionary(uniqueKeysWithValues: stripIDs.compactMap { id -> (String, SegmentedPillStrip.Handoff)? in
             let strip: SegmentedPillStrip? = findView(in: root, id: id)
             return strip.map { (id, $0.capture()) }
@@ -439,6 +440,9 @@ extension Companion {
             }
             if let style = testScrollerStyleOverride { retileSettingsScroll(scroll, style: style) }
         }
+        // Health changes already invalidate Hubs. Update the mounted Apps card
+        // without replacing its document, focus, or shortcut recording controls.
+        if !targets.contains(.apps) { refreshMountedRemoteMCPCard(in: root) }
         let chromeChanged = updateSettingsChrome(in: root)
         if !targets.isEmpty || chromeChanged { settingsRebuildCount += 1 }
         if chromeChanged {
@@ -471,9 +475,9 @@ extension Companion {
            !(id.hasPrefix("channel_field:") || id.hasPrefix("pairing_instruction:")) || previousChannelHub == renderedHub {
             window.makeFirstResponder(field)
             if let range = selectedRange, let editor = field.currentEditor() as? NSTextView { editor.setSelectedRange(range) }
-        } else if let focusedSegment, focusedSegment.window !== window,
-                  let id = focusedSegment.identifier?.rawValue,
-                  focusedSegment.segmentArrow != nil || id == "record_global_shortcut" || id == "clear_global_shortcut",
+        } else if let focusedControl, focusedControl.window !== window,
+                  let id = focusedControl.identifier?.rawValue,
+                  focusedControl.segmentArrow != nil || focusedAppControl,
                   let control: MenuControl = findView(in: root, id: id.hasPrefix("settings_tab:") ? "settings_tab:\(settingsActiveTab)" : id),
                   control.canBecomeKeyView, control.visibleRect.width > 0 {
             window.makeFirstResponder(control)

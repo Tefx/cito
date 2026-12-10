@@ -121,7 +121,8 @@ impl<'a> NodeLabels<'a> {
         });
         json!({"harness":row.harness,"harness_label":row.harness_label,"session_id":row.session_id,"title":title,
             "cwd":row.cwd,"repo":row.repo,"branch":row.branch,"hub":row.hub,"endpoint_pid":row.endpoint_pid,
-            "ready_to_listen":row.ready_to_listen,"needs_reload":row.needs_reload,"reload_command":row.reload_command,"last_active_ms":row.last_active_ms})
+            "hub_ready":row.hub_ready,"endpoint_ready":row.endpoint_ready,"ready_to_listen":row.ready_to_listen(),
+            "needs_reload":row.needs_reload,"reload_command":row.reload_command,"last_active_ms":row.last_active_ms})
     }
 
     fn node_presentation(&self, row: &mut Value, user: &str) {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::{
     auth::HubAuth,
-    hub::{HubServer, TestEngine},
+    hub::{HubServer, PreparedHubServer, TestEngine},
 };
 
 pub(super) struct Fixture {
@@ -93,11 +93,10 @@ print(json.dumps(result))
             work_engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
         fs::write(&config.config_path,json!({"hubs":{"local":{"url":"local://","autoListen":false},"work":{"url":format!("http://{}", work.address),"autoListen":false}}}).to_string()).map_err(|e|e.to_string())?;
         let mut service = DaemonService::open(&config, &plugins)?;
-        if let Some(worker) = service
-            .workers
-            .remove(&("work".into(), HubWorker::AutoHuman))
-        {
-            worker.join().unwrap();
+        for kind in [HubWorker::AutoHuman, HubWorker::McpHealth] {
+            if let Some(worker) = service.workers.remove(&("work".into(), kind)) {
+                worker.join().unwrap();
+            }
         }
         service.refresh_initial_setup_until(Instant::now() + Duration::from_secs(3));
         service.local.set_plugin_roots(&[])?;
@@ -132,6 +131,115 @@ impl Drop for Fixture {
         }
         self.service.shutdown();
     }
+}
+
+#[test]
+fn reconnect_refreshes_mcp_before_the_health_ttl_without_replacing_the_slot() -> Result<(), String>
+{
+    use crate::core::http_boundary::{accept_test_client, read_head, write_json};
+    use std::io::{BufReader, Write};
+
+    let mut f = Fixture::new()?;
+    let legacy = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+    let address = legacy.local_addr().unwrap();
+    f.service.mutate_config(|raw| {
+        raw["hubs"]["personal"] = json!({"url":format!("http://{address}")});
+        Ok(())
+    })?;
+    f.service.reload_slots()?;
+    let slot = f.service.slot("personal")?.clone();
+    // Keep the established stream open until the old capability has reached Settings.
+    let mut events = None;
+    let mut probed = false;
+    while events.is_none() || !probed {
+        let mut stream = accept_test_client(&legacy)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let request = read_head(&mut BufReader::new(&stream), 16384).map_err(|(_, e)| e)?;
+        match request.target.as_str() {
+            "/health" => {
+                write_json(
+                    &mut stream,
+                    200,
+                    br#"{"ok":true,"auth_mode":"none","mcp_enabled":false}"#,
+                )
+                .unwrap();
+                probed = true;
+            }
+            "/v1/events" => {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                events = Some(stream);
+            }
+            "/v1/rpc" => {
+                let _ = write_json(&mut stream, 503, b"{}");
+            }
+            path => panic!("unexpected request: {path}"),
+        }
+    }
+    let row = |service: &DaemonService| {
+        service.settings()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "personal")
+            .unwrap()
+            .clone()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        f.service.poll()?;
+        if row(&f.service)["mcp_enabled"] == false && slot.capabilities()["sse_live"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing legacy observation");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let health_revision = |service: &DaemonService| -> Result<Value, String> {
+        let revision = service.ui_revision(Some("personal"))?;
+        let hub = revision["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub[0] == "personal")
+            .unwrap();
+        Ok(hub.as_array().unwrap().last().unwrap().clone())
+    };
+    assert_eq!(health_revision(&f.service)?, json!([false, null]));
+    let reconnect = slot.reconnect_revision();
+    // Reconnect the client without releasing the listening socket.
+    if let Some(stream) = events {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
+    let mut upgraded = HubAuth::new("none", None, None, None)?;
+    upgraded.set_mcp_config(Some("https://hub.example.com/team"), None)?;
+    let _server =
+        PreparedHubServer::from_listener(legacy, Arc::new(upgraded))?.start(&f._work_engine);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        f.service.poll()?;
+        let hub = row(&f.service);
+        if hub["mcp_enabled"] == true {
+            assert_eq!(hub["mcp_url"], "https://hub.example.com/team/mcp");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "reconnect did not refresh Settings: {hub}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(slot.reconnect_revision() > reconnect);
+    assert!(Arc::ptr_eq(
+        &slot.closed,
+        &f.service.slot("personal")?.closed
+    ));
+    // A transport-only revision bump happens before the asynchronous probe lands.
+    assert_eq!(
+        health_revision(&f.service)?,
+        json!([true, "https://hub.example.com/team/mcp"])
+    );
+    Ok(())
 }
 
 #[test]

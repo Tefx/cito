@@ -69,11 +69,19 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
     private let detailLabel = textLabel("", .zero, size: 11.5, color: CitoPalette.secondaryText)
     private let action: MenuControl?
 
-    init(_ candidate: DirectoryCandidate, visual: HarnessVisual, width: CGFloat, onListen: @escaping () -> Void,
+    init(_ candidate: DirectoryCandidate, visual: HarnessVisual, width: CGFloat, blockedRoute: HubReadiness?,
+         onRecover: @escaping (HubReadiness.Recovery) -> Void, onListen: @escaping () -> Void,
          onCopy: @escaping (String, MenuControl) -> Void) {
         let session = "\(candidate.hub):\(candidate.harness):\(candidate.session_id)"
         let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
-        if candidate.needs_reload, let command = candidate.reload_command, !command.isEmpty {
+        if let blockedRoute {
+            let recovery = blockedRoute.recovery ?? .hubSettings
+            let button = MenuControl(recovery.title, frame: .zero)
+            button.identifier = NSUserInterfaceItemIdentifier("recover_directory:\(id)")
+            button.toolTip = candidate.hub.isEmpty ? recovery.title : "\(recovery.title) · \(candidate.hub)"
+            button.pressed = { onRecover(recovery) }
+            action = button
+        } else if candidate.needs_reload, let command = candidate.reload_command, !command.isEmpty {
             let pill = MenuControl(command, frame: .zero, leadingSymbol: "doc.on.doc")
             pill.identifier = NSUserInterfaceItemIdentifier("copy_reload:\(id)")
             pill.label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
@@ -83,7 +91,7 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
             pill.setAccessibilityLabel("Copy \(command)")
             pill.pressed = { [weak pill] in if let pill { onCopy(command, pill) } }
             action = pill
-        } else if candidate.ready_to_listen && !candidate.needs_reload {
+        } else if candidate.canListen {
             let button = MenuControl("+ Listen", frame: .zero)
             button.identifier = NSUserInterfaceItemIdentifier("listen_directory:\(id)")
             button.toolTip = "Listen to this session"
@@ -104,7 +112,9 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
         titleLabel.identifier = NSUserInterfaceItemIdentifier("dir_candidate_title:\(id)")
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.toolTip = titleLabel.stringValue
-        if candidate.needs_reload {
+        if let blockedRoute {
+            detailLabel.stringValue = [blockedRoute.availabilityLabel, candidate.hub].filter { !$0.isEmpty }.joined(separator: " · ")
+        } else if candidate.needs_reload {
             if let command = candidate.reload_command, !command.isEmpty {
                 detailLabel.stringValue = "Run \(command) in \(candidate.harness_label) before listening."
             } else {
@@ -112,7 +122,7 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
             }
         } else {
             let context = (candidate.repo.isEmpty ? compactHomePath(candidate.cwd) : candidate.repo) + sessionBranchSuffix(candidate.branch)
-            detailLabel.stringValue = [candidate.harness_label, context, candidate.ready_to_listen ? "" : "Not ready to listen"]
+            detailLabel.stringValue = [candidate.canListen ? "" : "Session endpoint not ready", candidate.harness_label, context]
                 .filter { !$0.isEmpty }.joined(separator: " · ")
         }
         detailLabel.identifier = NSUserInterfaceItemIdentifier("dir_candidate_detail:\(id)")

@@ -1,10 +1,10 @@
 import AppKit
 
-private let copyMCPTitle = "Copy MCP URL"
-private let copiedMCPTitle = "✓ MCP URL Copied"
+let copyMCPTitle = "Copy MCP URL"
+let copiedMCPTitle = "✓ MCP URL Copied"
 
-private func makeMCPCopyControl(id: String) -> MenuControl {
-    let control = MenuControl(copyMCPTitle, frame: NSRect(x: 0, y: 0, width: 0, height: 24), radius: 6)
+func makeMCPCopyControl(id: String, height: CGFloat = 24) -> MenuControl {
+    let control = MenuControl(copyMCPTitle, frame: NSRect(x: 0, y: 0, width: 0, height: height), radius: 6)
     control.identifier = NSUserInterfaceItemIdentifier(id)
     control.reservedTitles = [(copyMCPTitle, nil), (copiedMCPTitle, nil)]
     return control
@@ -314,13 +314,7 @@ extension Companion {
         let hub = hubForm.initialHub.flatMap { initial in
             settings?.hubs.first { $0.name == initial.name && initial.matches(url: $0.url, endpoint: $0.endpoint) }
         }
-        let url = hub.flatMap { hub -> String? in
-            guard hub.is_builtin != true, hub.mcp_enabled == true, let url = hub.mcp_url,
-                  !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            // The daemon admits only credential-free MCP URLs from health probes.
-            return url
-        }
-        return form.setMCPURL(url) { [weak self] url, control in
+        return form.setMCPURL(hub?.advertisedMCPURL) { [weak self] url, control in
             self?.copyText(url, control: control, feedback: copiedMCPTitle)
         }
     }
@@ -384,9 +378,13 @@ extension Companion {
         endpoint.stringValue = address; endpoint.toolTip = address
         endpoint.textColor = host.enabled ? .labelColor : CitoPalette.secondaryText
         let running = host.enabled && host.running
-        mcp.isEnabled = running
-        mcp.toolTip = running ? copyMCPTitle : "Start sharing to copy the MCP URL"
-        mcp.pressed = { [weak self, weak mcp] in self?.copyText(address + "/mcp", control: mcp, feedback: copiedMCPTitle) }
+        let url = running ? nonemptyMCPURL(selectedLan ? host.lan_mcp_url : host.tailscale_mcp_url)
+            ?? nonemptyMCPURL(host.mcp_url) : nil
+        mcp.isEnabled = url != nil
+        mcp.toolTip = url != nil ? copyMCPTitle : (running ? "No MCP URL is available" : "Start sharing to copy the MCP URL")
+        mcp.pressed = { [weak self, weak mcp] in
+            if let url { self?.copyText(url, control: mcp, feedback: copiedMCPTitle) }
+        }
         invite.isEnabled = running
         let unavailable = !running || sharingError != nil
         invite.style = unavailable ? .neutral : .prominent
@@ -1094,6 +1092,12 @@ extension Companion {
                 }
                 row.addSubview(button); orderActions.append(button)
             }
+            if let url = hub.advertisedMCPURL {
+                let copy = makeMCPCopyControl(id: "copy_hub_mcp_url:\(hubName)", height: 22)
+                copy.pressed = { [weak self, weak copy] in self?.copyText(url, control: copy, feedback: copiedMCPTitle) }
+                row.addSubview(copy)
+                orderActions.insert(copy, at: 0)
+            }
             layoutBar(in:row,y:7,height:22,trailing:orderActions)
             let subtitleWidth = (orderActions.first.map { $0.frame.minX - CitoMetrics.gap } ?? cardWidth - 14) - 28
             let subtitleHeight = max(14, measureWrappedHeight(subtitle, width: subtitleWidth - allowance, font: .systemFont(ofSize: 10.5)))
@@ -1119,7 +1123,8 @@ extension Companion {
             row.addSubview(subtitleLabel)
 
             let editTitle = readiness.recovery == .editHub ? HubReadiness.Recovery.editHub.title : "Edit"
-            let edit=MenuControl(editTitle,frame:NSRect(x:0,y:rowHeight-25,width:editTitle == "Edit" ? 52 : 0,height:22),radius:6)
+            let actionPadding: CGFloat = 7
+            let edit=MenuControl(editTitle,frame:NSRect(x:0,y:rowHeight-25,width:0,height:22),radius:6,paddingX:actionPadding)
             edit.identifier=NSUserInterfaceItemIdentifier("edit_hub:\(hub.name)")
             edit.style = .neutral
             edit.isEnabled = !draftEditFenceActive
@@ -1127,7 +1132,7 @@ extension Companion {
             row.addSubview(edit)
             let login: MenuControl?
             if let authentication = hub.authenticationAction, let action = authentication.hubAction {
-                let loginBtn = MenuControl(authentication.title, frame: NSRect(x: 0, y: 0, width: 0, height: 22), radius: 6)
+                let loginBtn = MenuControl(authentication.title, frame: NSRect(x: 0, y: 0, width: 0, height: 22), radius: 6, paddingX: actionPadding)
                 loginBtn.identifier = NSUserInterfaceItemIdentifier("login_hub:\(hubName)")
                 loginBtn.reservedTitles = ["Sign In…", "Switch Account", "Signing In…"].map { ($0, nil) }
                 if isPending("hub_action", hub: hubName) { loginBtn.setPending("Signing In…") }
@@ -1140,7 +1145,7 @@ extension Companion {
             } else { login = nil }
 
             let disableTitle = "Disable", enableTitle = "Enable", applyingHubTitle = "Applying…"
-            let toggleBtn = MenuControl(hub.enabled ? disableTitle : enableTitle, frame: NSRect(x: 0, y: rowHeight-25, width: 0, height: 22), radius: 6)
+            let toggleBtn = MenuControl(hub.enabled ? disableTitle : enableTitle, frame: NSRect(x: 0, y: rowHeight-25, width: 0, height: 22), radius: 6, paddingX: actionPadding)
             toggleBtn.reservedTitles = [disableTitle, enableTitle, applyingHubTitle].map { ($0, nil) }
             toggleBtn.identifier = NSUserInterfaceItemIdentifier("toggle_hub:\(hub.name)")
             toggleBtn.style = hub.enabled ? .neutral : .prominent
@@ -1154,7 +1159,7 @@ extension Companion {
             if !toggleBtn.isHidden { row.addSubview(toggleBtn) }
 
             if hub.is_builtin != true {
-                let removeBtn = MenuControl("Remove", frame: NSRect(x: 396, y: rowHeight-25, width: 72, height: 22), radius: 6)
+                let removeBtn = MenuControl("Remove", frame: NSRect(x: 0, y: rowHeight-25, width: 0, height: 22), radius: 6, paddingX: actionPadding)
                 removeBtn.identifier = NSUserInterfaceItemIdentifier("remove_hub:\(hub.name)")
                 removeBtn.style = .destructiveHover
                 removeBtn.reservedTitles = [("Remove", nil), ("Removing…", nil)]

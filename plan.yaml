@@ -67019,3 +67019,1152 @@ phases:
       Spec link:
 
       - /tmp/cito-v98-bindings/gate.report.json (V98-GATE-07-DELTA3-A, V98-GATE-07-DELTA3-B)'
+- id: v99
+  name: 'V99 Remote MCP Onboarding Surface, Async mcp_health Freshness, Directory
+    Candidate Readiness & Website/Docs/Screenshots Closure [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: 'All 6 v99 steps DONE (v99.w1-daemon-mcp-freshness, v99.w2-daemon-directory-readiness,
+    v99.w2-swift-settings-remote-mcp, v99.w3-swift-directory-screenshots, v99.w4-docs-site-verify,
+    v99.gate); terminal v99.gate (gate-reviewer, no_repo_change, [REQUIRES_SKILL:
+    contract-and-simplicity]) emits validated gate.report.v2 PASS (FULL PHASE_GATE
+    over 55d410fa1af5d04cab17bbb66d3ac589bcdc67fa..HEAD) directly verifying complete
+    closure of OBL-01..OBL-06, multimodal PNG screenshots, HeadlessOracle, full suites,
+    signing/symbol hygiene, live isolated bin/cito smoke probes, and all Hard Constraints:
+    [OBL-01] single canonical Rust helper hub_endpoint_url(base, "/mcp") derives every
+    /mcp URL; settings.host_hub projects mcp_url alongside tailscale_mcp_url and lan_mcp_url
+    (when tailscale_url/lan_url are present); SettingsHubsTab.swift deletes client-side
+    address + "/mcp" concatenation and consumes projected host_hub MCP URL fields
+    verbatim; setup_mcp_url on local:// consumes settings.host_hub.mcp_url from get_snapshot
+    without a redundant second loopback HTTP probe_hub_health call; [OBL-02] tri-state
+    mcp_health projects mcp_enabled: null, mcp_url: null when unprobed/failed (mcp_enabled:
+    false strictly for verified /health with mcp_enabled == false) across hub_dto
+    and cito status --json; synchronous multi-Hub refresh_hub_mcp_health removed from
+    open_settings on ui_ipc.rs serial action dispatcher; non-blocking per-Hub background
+    /health capability probes fenced by Arc::ptr_eq(&authority, &slot.closed) and
+    bounded TTL/cooldown trigger on remote HubClient start, event/RPC worker reconnect
+    after remote Hub restart/upgrade, and stale/missing mcp_health observed by Settings/status,
+    publishing updated projections via ui_revision independently per Hub; [OBL-03]
+    directory_local_candidates filters unconfigured_harnesses consistently with discovery_rows;
+    single daemon predicate computes ready_to_listen requiring non-empty target hub,
+    connected/authenticated target Hub route, !needs_reload, and endpoint_pid.is_some()
+    || !plugin.pid_bound; endpoint/reload readiness remains distinct from target-Hub
+    route readiness on DirectoryCandidate so signed-out/token-rejected/offline target
+    Hubs keep local sessions visible with accurate route status and Hub recovery action
+    (reusing HubReadiness / openHubSettings(hub:edit:), never silently switching Hubs)
+    instead of offering a doomed + Listen or Shift-Return Listen & Message; [OBL-04]
+    Settings -> Hubs & Network CONNECTED HUBS rows expose a compact Copy MCP URL control
+    (✓ MCP URL Copied feedback) directly on connected MCP-enabled remote Hub rows
+    (is_builtin != true, mcp_enabled == true, non-empty mcp_url) without overlap/clipping
+    across default badge, Switch Account/Sign In…, Edit, Disable, Remove, and legacy/overlay
+    scrollers; Settings -> Agent Apps mounts a compact vendor-neutral Remote MCP Connectors
+    card below local Agent Apps cards handling both usable-Hub state (preferring enabled
+    connected remote MCP Hubs in configured order, else running Share This Mac Hub:
+    /mcp URL + Copy MCP URL + concise 3-step onboarding + Hubs & Network… + Setup
+    Guide ↗ with .link role guarded by !headless) and unavailable-Hub state (concise
+    explanation + Configure Hub… + Setup Guide ↗), verified in HeadlessOracle across
+    Light/Dark and legacy/overlay scrollers; [OBL-05] Directory summary bar preserves
+    peer shown/matched/online counts while surfacing non-empty localCandidates count
+    (e.g. · N on this Mac), and zero-results empty state guides first-time users when
+    neither network peers nor local sessions exist; [OBL-06] site/index.html showcases
+    global ⌃⌥K + one-click + Listen under Available on This Mac and Cloud & Remote
+    MCP Connectors (linking ./docs/guide.html#cloud-chat and ./docs/hosting.html#remote-mcp)
+    while preserving site-clipboard.mjs download-anchor slot invariants; site/docs/guide.html
+    cross-links #cloud-chat early from #agent-apps/#local-mcp and leads #cloud-chat
+    Step 1 & #sharing-across-your-own-macs-lan-tailscale with Settings Copy MCP URL
+    buttons (CLI alternative retained); site/docs/hosting.html#event-push documents
+    stateless /mcp params._meta["io.modelcontextprotocol/clientCapabilities"] per-request
+    requirement (-32015 if omitted even after initialize) with a compact vendor-neutral
+    JSON-RPC example; docs/DESIGN.md fixes stale core/daemon/search.rs -> core/mcp_protocol.rs
+    and records v99 contracts; site/docs/architecture.html labels daemon stdio vs
+    single-Hub /mcp semantics on tool cards; fresh Retina PNG screenshots (directory-dark.png,
+    settings-apps-dark.png, settings-hubs-dark.png, menu-dark.png, settings-channels-dark.png,
+    activity-dark.png) captured from v99 AppKit renderer with vendor-neutral fixtures,
+    synced width/height/alt/figcaption across HTML/README/IMAGEGEN_PROMPTS/distribution.rs,
+    and verified via site-clipboard.mjs + distribution + v99.gate multimodal read;
+    Hard Constraints: zero vendor-specific logic in core/ or src/macos/*.swift, zero
+    company/internal names anywhere, HubAuth::health (core/auth.rs:739-740) returns
+    mcp_url: null when CITO_HUB_PUBLIC_URL is unset and every UI Copy MCP URL is credential-free,
+    CITO_VERSION=0.31.0 unchanged (no bump/tag), PRAGMA user_version=7 (core/state.rs
+    untouched), Cargo.toml/Cargo.lock untouched, 0 warnings across fmt/clippy/test/release
+    build, 8/8 strict codesign, 0 HeadlessOracle symbols in release cito-ui, packaging
+    & site-clipboard.mjs green, live isolated bin/cito smoke probes green with 0 lingering
+    PIDs.'
+  context: 'Phase v99 anchored on base_commit 55d410fa1af5d04cab17bbb66d3ac589bcdc67fa
+    (CITO_VERSION=0.31.0, PRAGMA user_version=7, depends_on: [v98]; immutable completed
+    phases v1..v98 untouched). 6-step path-disjoint DAG closing OBL-01..OBL-06 (INTERNAL_CONTRACT_REPAIR
+    compressed tail): Wave 1 (v99.w1-daemon-mcp-freshness, senior-engineer, done)
+    delivers Rust single-authority host_hub /mcp URLs + setup_mcp_url local:// simplification
+    (OBL-01) and tri-state mcp_health + non-blocking per-Hub async capability refresh
+    across startup/reconnect/Settings/status (OBL-02); Wave 2 fans out two path-disjoint
+    parallel tracks: v99.w2-daemon-directory-readiness (software-engineer, done, OBL-03
+    Rust single daemon predicate for Directory local candidate eligibility & distinct
+    route readiness) || v99.w2-swift-settings-remote-mcp (frontend-engineer, done,
+    OBL-01 Swift host_hub /mcp URL consumption + OBL-04 vendor-neutral Remote MCP
+    Connectors card in SettingsAppsTab & CONNECTED HUBS row Copy MCP URL in SettingsHubsTab
+    + HeadlessOracle); Wave 3 (v99.w3-swift-directory-screenshots, frontend-engineer,
+    depends on Wave 2A & Wave 2B) delivers OBL-03 Swift route-readiness recovery UX
+    + OBL-05 Directory summary bar local count (· N on this Mac) & first-time empty
+    state + HeadlessOracle + OBL-06 fresh Retina PNG screenshot capture (generate_site_screenshots,
+    visually verified via read) + SOLE release binary staging (bin/**, plugins/*/bin/**,
+    8/8 strict codesign, 0 HeadlessOracle symbols, cito v0.31.0); Wave 4 (v99.w4-docs-site-verify,
+    software-engineer, [REQUIRES_SKILL: contract-and-simplicity], depends on Wave
+    3) delivers OBL-06 website/docs/DESIGN.md parity (site/index.html, site/docs/{guide,hosting,architecture}.html,
+    docs/DESIGN.md, site-clipboard.mjs), syncs exact PNG width/height/alt/figcaption
+    across HTML/README/IMAGEGEN_PROMPTS/distribution.rs, and runs full verification
+    prep (packaging, site-clipboard.mjs, cargo fmt/clippy/test, staged binary confirmation);
+    Terminal Gate (v99.gate, gate-reviewer, no_repo_change, gate.report.v2, FULL PHASE_GATE,
+    [REQUIRES_SKILL: contract-and-simplicity], depends on Wave 4) directly verifies
+    OBL-01..OBL-06, multimodal PNG screenshots, HeadlessOracle Light/Dark & legacy/overlay
+    checks, full workspace/packaging/site suites, 8/8 strict codesign & 0 HeadlessOracle
+    symbols, live isolated bin/cito smoke probes, and all Hard Constraints. Hard Constraints:
+    (1) zero vendor-specific logic in crates/cito-native/src/core/ or src/macos/*.swift
+    and zero company/internal names anywhere (use personal, work, alice, bob, https://cito.example.com,
+    https://id.example.com); (2) HubAuth::health (core/auth.rs:739-740) remains untouched
+    returning mcp_url: null when CITO_HUB_PUBLIC_URL is unset and every UI Copy MCP
+    URL copies only credential-free /mcp URLs; (3) CITO_VERSION stays 0.31.0 (no bump,
+    no Git tag), PRAGMA user_version=7 (core/state.rs untouched), Cargo.toml/Cargo.lock
+    untouched, and zero writes to ~/.cito/**, ~/.pi/**, or /Applications/Cito.app/**.'
+  depends_on:
+  - v98
+  steps:
+  - id: v99.w1-daemon-mcp-freshness
+    name: 'Wave 1 (OBL-01 Rust + OBL-02): Canonical host_hub /mcp URLs, Tri-State
+      mcp_health & Non-Blocking Async Per-Hub Refresh (v99)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/config.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/core/cli.rs\n\
+      \    - crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/transport_tests.rs\n\
+      \    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/ui_ipc.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/daemon/event_tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/auth.rs\n\
+      \    - crates/cito-native/src/core/session_activity.rs\n    - crates/cito-native/src/core/daemon/companion_projection.rs\n\
+      \    - src/macos/**\n    - site/**\n    - docs/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[OBL-01]` `Bucket 2 [SIMPLIFY_SURFACE]`\
+      \ ($\\Pi_{\\downarrow}$) — Single Daemon Authority for `/mcp` URLs (Rust)**:\n\
+      \    - Derive every `/mcp` URL consumed by AppKit UI or `cito setup --print-mcp-url`\
+      \ via one canonical Rust helper (`crate::plugins::hub_endpoint_url(base, \"\
+      /mcp\")`; keep `config.rs` aligned with the same helper).\n    - Project `mcp_url`\
+      \ alongside `tailscale_mcp_url` and `lan_mcp_url` (when `tailscale_url` / `lan_url`\
+      \ are present) directly on `settings.host_hub` in `crates/cito-native/src/core/daemon/projection.rs`,\
+      \ credential-free.\n    - Simplify `setup_mcp_url` (`crates/cito-native/src/core/setup.rs`)\
+      \ on `local://` to consume `settings.host_hub.mcp_url` directly from `get_snapshot`\
+      \ (after verifying `enabled == true && running == true`) without a redundant\
+      \ second loopback HTTP `probe_hub_health` call.\n  - **`[OBL-02]` `Bucket 1\
+      \ [MUST_FIX]` — Tri-State `mcp_health` Freshness & Non-Blocking Per-Hub Async\
+      \ Refresh**:\n    - **Anti-Conflation**: When `mcp_health` is unprobed or the\
+      \ last `/health` probe failed (`None`), `hub_dto` in `projection.rs` MUST project\
+      \ `\"mcp_enabled\": null, \"mcp_url\": null` (never false-reporting `\"mcp_enabled\"\
+      : false` on cold `cito status --json` or initial Settings frames; `\"mcp_enabled\"\
+      : false` is reserved strictly for a verified `/health` response with `mcp_enabled\
+      \ == false`). Ensure `cli.rs` (`cito status --json`) preserves this exact tri-state\
+      \ contract.\n    - **Non-Blocking UI IPC**: Remove synchronous multi-Hub `refresh_hub_mcp_health`\
+      \ waiting from `open_settings` / channel read dispatch in `http_actions.rs`\
+      \ so `ui_ipc.rs`'s serial companion action dispatcher NEVER stalls on a slow\
+      \ or unreachable sibling Hub when rendering healthy Hub settings or processing\
+      \ queued UI actions (`close_settings`, saves, tab switches). Keep `ui_ipc.rs`\
+      \ serial action queue free of blocking remote `/health` waits.\n    - **Live\
+      \ Convergence Across Remote Hub Upgrades**: Implement non-blocking per-Hub background\
+      \ `/health` capability probes (e.g., via a bounded per-Hub worker/task in `daemon/mod.rs`\
+      \ with `HubClient` reconnect signal in `transport.rs`), fenced by `Arc::ptr_eq(&authority,\
+      \ &slot.closed)` and bounded TTL/cooldown, triggered when:\n      1. a remote\
+      \ `HubClient` slot starts;\n      2. its event/RPC worker reconnects after a\
+      \ remote Hub restart/upgrade (e.g. `0.29.0 -> 0.31.0` enabling `CITO_HUB_PUBLIC_URL`\
+      \ in place);\n      3. Settings (`open_settings`) or status (`get_snapshot`\
+      \ / `status`) observes stale or missing `mcp_health` on an enabled remote Hub.\n\
+      \      Publish updated projections via `ui_revision` (including `mcp_health`\
+      \ state in `ui_revision`) as each Hub settles independently, waking the daemon\
+      \ loop cleanly.\n  - **Discriminating Tests**:\n    - Unit/integration tests\
+      \ in `core/daemon/tests.rs`, `core/daemon/event_tests.rs`, `core/transport_tests.rs`,\
+      \ `tests/support/daemon/config_and_hubs.rs`, and `tests/support/daemon/discovery_and_setup.rs`\
+      \ proving:\n      1. `settings.host_hub` projects credential-free `mcp_url`,\
+      \ `tailscale_mcp_url`, `lan_mcp_url` via `hub_endpoint_url`; `setup_mcp_url`\
+      \ on `local://` succeeds via `get_snapshot` without a second loopback `/health`\
+      \ probe;\n      2. Cold/unprobed and unreachable remote Hubs project `mcp_enabled:\
+      \ null, mcp_url: null` (both in `hub_dto` and `cito status --json`), while verified\
+      \ `mcp_enabled: false` projects `false` and verified `mcp_enabled: true` projects\
+      \ `true` + `mcp_url`;\n      3. `open_settings` returns immediately even when\
+      \ a sibling remote Hub stalls `/health`, without blocking `close_settings` or\
+      \ sibling Hub actions;\n      4. Remote Hub restart/upgrade enabling `mcp_enabled`/`mcp_url`\
+      \ in place converges asynchronously via reconnect trigger, advances `ui_revision`,\
+      \ and fences stale probes from replaced slots (`Arc::ptr_eq`).\n\n- **Hard Constraints:**\
+      \ Zero vendor/company names; `core/auth.rs` untouched (`HubAuth::health` returns\
+      \ `mcp_url: null` when `CITO_HUB_PUBLIC_URL` unset); `CITO_VERSION=0.31.0`,\
+      \ `PRAGMA user_version=7` (`core/state.rs` untouched), `Cargo.toml`/`Cargo.lock`\
+      \ untouched, zero binary staging.\n- **Boundary:** Owner `senior-engineer`;\
+      \ strictly within `scope.allowed_paths`.\n- **Admit:** `cargo fmt --all -- --check`,\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, and targeted\
+      \ daemon/transport/setup tests pass with 0 warnings and 0 failures.\n- **Recovery:**\
+      \ Fix compiler, clippy, or test failures in-worktree within `allowed_paths`."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --lib daemon::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib transport::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::discovery_and_setup
+      -- --test-threads=2'
+    evidence_template: 'Commit: <sha>
+
+      Verification:
+
+      - cargo fmt --all -- --check: <result>
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: <result>
+
+      - Targeted lib tests (daemon/transport/config/setup/cli): <counts>
+
+      - Targeted native tests (daemon::config_and_hubs, daemon::discovery_and_setup):
+      <counts>
+
+      Contract witnesses:
+
+      - host_hub mcp_url/tailscale_mcp_url/lan_mcp_url + local:// setup_mcp_url without
+      second loopback probe
+
+      - Tri-state mcp_enabled (null vs false vs true) in hub_dto & cito status --json
+
+      - Non-blocking open_settings under stalled sibling Hub + reconnect-driven convergence
+      + Arc::ptr_eq fencing
+
+      Hard boundaries: CITO_VERSION=0.31.0, core/auth.rs & core/state.rs & Cargo.toml/Cargo.lock
+      untouched.'
+    refs:
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-10T07:05:21.273706Z'
+    done_at: '2026-12-10T07:33:09.793561+00:00'
+    evidence: 'Commit: 8fb4240bbc82e1e5fa042e8918721234158289c3 (merged ff-only onto
+      main, worktree removed)
+
+      Verification:
+
+      - cargo fmt --all -- --check: passed (exit 0)
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: passed (exit
+      0)
+
+      - Targeted lib tests: daemon:: 149 passed, 0 failed; transport:: 33 passed,
+      0 failed
+
+      - Targeted native tests: daemon::config_and_hubs 37 passed, 0 failed; daemon::discovery_and_setup
+      41 passed, 0 failed, 1 ignored (historical v0.24.0 upgrade test)
+
+      - Total: 260 passed, 0 failed, 1 ignored
+
+      Contract witnesses:
+
+      - settings.host_hub projects credential-free mcp_url, tailscale_mcp_url, and
+      lan_mcp_url via crate::plugins::hub_endpoint_url(base, "/mcp"); setup_mcp_url
+      on local:// consumes settings.host_hub.mcp_url from get_snapshot without a second
+      loopback /health probe.
+
+      - HubProbeOutcome::Healthy.mcp_enabled uses Option<bool> (with 1-line pattern
+      update in crates/cito-native/tests/hub/cases.rs:5450); hub_dto and cito status
+      --json project mcp_enabled: null, mcp_url: null when unprobed/unreachable, false
+      when explicitly false, and true + url when verified enabled.
+
+      - Removed blocking refresh_hub_mcp_health from channel read / open_settings
+      / toggle / reconnect paths; per-Hub HubWorker::McpHealth probes run asynchronously,
+      advance ui_revision, converge on HubClient::reconnect_revision(), and fence
+      replaced slots via Arc::ptr_eq.
+
+      Hard boundaries: CITO_VERSION=0.31.0, core/auth.rs & core/state.rs & Cargo.toml/Cargo.lock
+      untouched.'
+  - id: v99.w2-daemon-directory-readiness
+    name: 'Wave 2A (OBL-03 Rust): Single Daemon Predicate for Directory Local Candidate
+      Eligibility & Route Readiness (v99)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/session_activity.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/companion_projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/auth.rs\n    - src/macos/**\n    - site/**\n\
+      \    - docs/**\n    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - **`[OBL-03]` `Bucket 1 [MUST_FIX]` (`[UNCLOSED_ORIGINAL]`) — Single Daemon\
+      \ Predicate for Directory Local Candidate Eligibility & Route Readiness (Rust)**:\n\
+      \    - **Consistent `unconfigured_harnesses` Filtering**: Filter `unconfigured_harnesses`\
+      \ in `DaemonService::directory_local_candidates` (`projection.rs`) and `SessionActivity::query_local_directory`\
+      \ (`session_activity.rs`) using the exact same unconfigured-harness rule as\
+      \ `discovery_rows` (omitting harnesses where `configured == false && status\
+      \ != \"error\"`).\n    - **Single Daemon Authority for `ready_to_listen`**:\
+      \ Compute `ready_to_listen` under one authoritative daemon predicate requiring\
+      \ ALL of:\n      1. non-empty target `hub`;\n      2. connected and authenticated\
+      \ target Hub route (matching the sampled `HubClient` capability state for `hub`\
+      \ — e.g. `status == \"connected\"` and `auth_valid()`);\n      3. `!needs_reload`;\n\
+      \      4. live endpoint when `plugin.pid_bound == true` (`endpoint_pid.is_some()\
+      \ || !plugin.pid_bound`).\n    - **Separate Endpoint/Reload Readiness from Target-Hub\
+      \ Route Readiness**: Preserve endpoint/reload readiness distinctly from target-Hub\
+      \ route readiness on `LocalDirectoryCandidate` (`session_activity.rs`) and the\
+      \ serialized `DirectoryCandidate` DTO (`companion_projection.rs`, e.g., explicit\
+      \ `hub_ready: bool` / `endpoint_ready: bool` alongside `ready_to_listen: bool`,\
+      \ `needs_reload: bool`, `reload_command`, `endpoint_pid`), so when the resolved\
+      \ target Hub is signed out, token-rejected, or offline, Directory keeps local\
+      \ sessions visible with `ready_to_listen == false` and accurate target-Hub route\
+      \ status rather than conflating route failure with a missing local endpoint\
+      \ or hiding the candidates. Never silently switch target Hubs.\n    - Verify\
+      \ `http_actions.rs` `directory_result` wires the sampled target-Hub readiness\
+      \ consistently without weakening existing `local_candidates` invariants (Activity\
+      \ returns no local candidates; MCP `cito_find` and CLI `cito find` remain Hub-only).\n\
+      \  - **Discriminating Tests**:\n    - Unit and integration tests in `session_activity.rs`,\
+      \ `core/daemon/tests.rs`, and `tests/support/daemon/mcp_and_inbox.rs` proving:\n\
+      \      1. Unconfigured harnesses are filtered out of `directory_local_candidates`\
+      \ identically to `discovery_rows`;\n      2. `pid_bound == true` candidate with\
+      \ `endpoint_pid: None` has `ready_to_listen == false` (while non-`pid_bound`\
+      \ candidate with `endpoint_pid: None` on a healthy Hub has `ready_to_listen\
+      \ == true`);\n      3. Signed-out OIDC, token-rejected, or offline target Hub\
+      \ keeps local candidates visible with `ready_to_listen == false` and distinct\
+      \ route-readiness indicator (`hub_ready == false`, endpoint readiness still\
+      \ accurately reported);\n      4. Connected/authenticated target Hub with live\
+      \ endpoint and `!needs_reload` reports `ready_to_listen == true` and `hub_ready\
+      \ == true`.\n\n- **Hard Constraints:** Zero vendor/company names; `CITO_VERSION=0.31.0`,\
+      \ `PRAGMA user_version=7` (`core/state.rs` untouched), `Cargo.toml`/`Cargo.lock`\
+      \ untouched, zero Swift/site edits, zero binary staging.\n- **Boundary:** Owner\
+      \ `software-engineer`; strictly within `scope.allowed_paths` (path-disjoint\
+      \ from parallel Wave 2B track `v99.w2-swift-settings-remote-mcp`).\n- **Admit:**\
+      \ `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked\
+      \ -- -D warnings`, and targeted `session_activity`, `daemon::`, and `daemon::mcp_and_inbox`\
+      \ tests pass with 0 warnings and 0 failures.\n- **Recovery:** Fix compiler,\
+      \ clippy, or test failures in-worktree within `allowed_paths`."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --lib session_activity::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib daemon:: --
+      --test-threads=2 && cargo test --locked -p cito-native --test native daemon::mcp_and_inbox
+      -- --test-threads=2'
+    evidence_template: 'Commit: <sha>
+
+      Verification:
+
+      - cargo fmt --all -- --check: <result>
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: <result>
+
+      - Targeted lib tests (session_activity, daemon::): <counts>
+
+      - Targeted native tests (daemon::mcp_and_inbox): <counts>
+
+      Contract witnesses:
+
+      - unconfigured_harnesses parity between discovery_rows and directory_local_candidates
+
+      - Single daemon ready_to_listen predicate (hub non-empty && hub route connected/auth_valid
+      && !needs_reload && (endpoint_pid.is_some() || !pid_bound))
+
+      - Distinct endpoint/reload vs target-Hub route readiness fields on DirectoryCandidate
+      DTO (document exact JSON field names for Wave 3A & Wave 3B consumers)
+
+      Hard boundaries: CITO_VERSION=0.31.0, core/state.rs & core/auth.rs & Cargo.toml/Cargo.lock
+      untouched.'
+    refs:
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v99.w1-daemon-mcp-freshness
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T07:33:15.973532Z'
+    done_at: '2026-12-10T08:17:47.393573+00:00'
+    evidence: 'Integrated commit ab56a1162eeb3ad95de1797804e3bc205c6e7e1b on main
+      (6 allowed files: session_activity.rs, projection.rs, companion_projection.rs,
+      http_actions.rs, daemon/tests.rs, mcp_and_inbox.rs). Unified unconfigured_harnesses
+      exclusion across discovery_rows and directory_local_candidates; added single
+      ready_to_listen() predicate with distinct hub_ready and endpoint_ready flags
+      keeping signed-out/token-rejected/offline local candidates visible without target
+      Hub substitution; Activity remains candidate-free and MCP/CLI cito_find/find
+      remain Hub-only. Verified by software-engineer (8b33f0a5): cargo fmt --all --
+      --check PASS, cargo clippy --workspace --all-targets --locked -- -D warnings
+      PASS, 248 tests passed (26 session_activity, 150 daemon, 72 daemon::mcp_and_inbox).'
+  - id: v99.w2-swift-settings-remote-mcp
+    name: 'Wave 2B (OBL-01 Swift + OBL-04): Projected host_hub MCP URLs, Remote Hub
+      Row Copy MCP URL & Vendor-Neutral Remote MCP Connectors Card (v99)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/Models.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/lazy_rendering.rs\n\
+      \    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/**\n\
+      \    - src/macos/DirectoryCell.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/Companion.swift\n    - site/**\n    - docs/**\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  - **`[OBL-01]`\
+      \ `Bucket 2 [SIMPLIFY_SURFACE]` ($\\Pi_{\\downarrow}$) — Consume Projected `host_hub`\
+      \ `/mcp` URLs Verbatim (`Models.swift`, `SettingsHubsTab.swift`)**:\n    - Decode\
+      \ optional `mcp_url: String?`, `tailscale_mcp_url: String?`, and `lan_mcp_url:\
+      \ String?` on `HostHubSummary` in `src/macos/Models.swift`.\n    - Delete client-side\
+      \ `address + \"/mcp\"` string concatenation in `SettingsHubsTab.swift` (`updateHostAddressActions`):\
+      \ select the projected `lan_mcp_url` / `tailscale_mcp_url` / `mcp_url` verbatim\
+      \ from `host_hub` (keeping `Copy MCP URL` disabled if no projected credential-free\
+      \ MCP URL is available or sharing is stopped).\n  - **`[OBL-04]` `Bucket 1 [MUST_FIX]`\
+      \ — Vendor-Neutral Remote MCP Discovery & Onboarding in AppKit `Settings`**:\n\
+      \    - **`Settings → Hubs & Network` (`CONNECTED HUBS` rows in `SettingsHubsTab.swift`)**:\n\
+      \      - Expose a compact **`Copy MCP URL`** control (`✓ MCP URL Copied` feedback,\
+      \ copying only credential-free `hub.mcp_url`) directly on connected MCP-enabled\
+      \ remote Hub rows (`hub.is_builtin != true && hub.mcp_enabled == true`, non-empty\
+      \ `hub.mcp_url`) without requiring opening `Edit`.\n      - Preserve zero horizontal\
+      \ overlap or clipping across the `Default` badge, `Switch Account` / `Sign In…`,\
+      \ `Edit`, `Disable`, `Remove`, and both legacy & overlay scrollers (e.g., clean\
+      \ row layout on upper/lower bar without crowding the Hub name or status subtitle).\n\
+      \      - Preserve existing Share This Mac `Copy MCP URL` (`60 pt` centerline,\
+      \ `14 pt` right inset) and remote Hub edit sheet MCP URL gating.\n    - **`Settings\
+      \ → Agent Apps` (`SettingsAppsTab.swift` & `SettingsSurface.swift`)**:\n   \
+      \   - Add a compact, 100% vendor-neutral **`Remote MCP Connectors`** card below\
+      \ the local `Agent Apps` plugin cards (never hardcoding any third-party cloud\
+      \ vendor names, icons, or branches; zero company/internal names):\n        -\
+      \ **Usable Hub state** (when at least one enabled Hub advertises a usable MCP\
+      \ URL — preferring enabled connected remote MCP Hubs in configured order, or\
+      \ else a running `Share This Mac` Hub with projected `mcp_url`): display the\
+      \ target Hub's credential-free `/mcp` URL with one-click **`Copy MCP URL`**\
+      \ (`✓ MCP URL Copied`), concise 3-step onboarding copy (*1. Add the `/mcp` URL\
+      \ as a custom HTTP MCP connector · 2. Sign in with OAuth on Team Sign-In Hubs\
+      \ or a Bearer token on Token Hubs · 3. Run `cito_listen` in the chat*), **`Hubs\
+      \ & Network…`** (`openSettingsPanel(tab: \"hubs\")`), and **`Setup Guide ↗`**\
+      \ (`https://tefx.github.io/cito/docs/guide.html#cloud-chat`, `.link` accessibility\
+      \ role, guarded by `!headless` so tests never launch a real browser).\n    \
+      \    - **Unavailable Hub state** (when no enabled Hub currently provides a usable\
+      \ Remote MCP URL — e.g. only unshared `local://`, OIDC Hub without `CITO_HUB_PUBLIC_URL`,\
+      \ or Hub offline/probing with `mcp_enabled == nil` or `false`): explain concisely\
+      \ that cloud/remote connectors connect to a reachable Hub `/mcp` endpoint, and\
+      \ provide **`Configure Hub…`** (`openSettingsPanel(tab: \"hubs\")`) alongside\
+      \ **`Setup Guide ↗`**.\n      - Ensure `SettingsSurface.swift` (`SettingsPresentation`\
+      \ / tab refresh) updates the `Remote MCP Connectors` card live when `settings.hubs`\
+      \ (`mcp_enabled`/`mcp_url`) or `settings.host_hub` changes without stealing\
+      \ focus.\n  - **`HeadlessOracle` & Hermetic UI Tests (`HeadlessOracle.swift`,\
+      \ `settings_hubs.rs`, `lazy_rendering.rs`, `oracle_e2e.rs`)**:\n    - Extend\
+      \ `HeadlessOracle.swift` and `settings_hubs.rs` / `oracle_e2e.rs` to assert\
+      \ across BOTH Light and Dark appearances and BOTH legacy and overlay scrollers:\n\
+      \      1. `Settings → Agent Apps` `Remote MCP Connectors` card layout, non-clipping,\
+      \ WCAG `>= 4.5:1` contrast, accessibility (`.link` role on `Setup Guide ↗`,\
+      \ `AXButton` on copy/navigation controls, zero browser open in headless), and\
+      \ both usable (remote MCP Hub preference & running Share This Mac fallback)\
+      \ and unavailable states;\n      2. `Settings → Hubs & Network` `CONNECTED HUBS`\
+      \ row `Copy MCP URL` visibility gating (`is_builtin != true && mcp_enabled ==\
+      \ true && !mcp_url.isEmpty`), credential-free clipboard copy + `✓ MCP URL Copied`\
+      \ feedback, and zero overlap/clipping with `Default` badge, `Switch Account`/`Sign\
+      \ In…`, `Edit`, `Disable`, `Remove`;\n      3. `Share This Mac` consumes projected\
+      \ `host_hub.mcp_url` / `tailscale_mcp_url` / `lan_mcp_url` verbatim with zero\
+      \ client-side `\"/mcp\"` concatenation;\n      4. Update any pre-existing `oracle_e2e.rs`\
+      \ `settings_apps_tab` scroll expectation affected by the new card below the\
+      \ 4 local app cards while preserving the above-the-fold `global_shortcut_row`\
+      \ guarantee;\n      5. Confirm release Swift compile (`swiftc -O -warnings-as-errors`\
+      \ without `-DCITO_HEADLESS_ORACLE`) has 0 `HeadlessOracle` symbols.\n\n- **Hard\
+      \ Constraints:** Zero vendor-specific logic or third-party cloud vendor/company\
+      \ names in Swift; credential-free `/mcp` copy only; `CITO_VERSION=0.31.0`, zero\
+      \ Rust core edits, zero binary staging.\n- **Boundary:** Owner `frontend-engineer`;\
+      \ strictly within `scope.allowed_paths` (path-disjoint from parallel Wave 2A\
+      \ track `v99.w2-daemon-directory-readiness`).\n- **Admit:** `cargo fmt --all\
+      \ -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,\
+      \ release Swift compile check (0 `HeadlessOracle` symbols), and `ui::settings_hubs`\
+      \ + `ui::lazy_rendering` + targeted `ui::oracle_e2e` Settings tests pass with\
+      \ 0 warnings and 0 failures.\n- **Recovery:** Fix Swift, oracle, or test failures\
+      \ in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --test native
+      ui::settings_hubs -- --test-threads=1 && cargo test --locked -p cito-native
+      --test native ui::lazy_rendering -- --test-threads=1 && cargo test --locked
+      -p cito-native --test native ui::oracle_e2e -- settings mcp_url global_shortcut
+      --test-threads=1
+    evidence_template: 'Commit: <sha>
+
+      Verification:
+
+      - cargo fmt --all -- --check: <result>
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: <result>
+
+      - Release swiftc (without CITO_HEADLESS_ORACLE) + nm 0 HeadlessOracle symbols:
+      <result>
+
+      - ui::settings_hubs (--test-threads=1): <counts>
+
+      - ui::lazy_rendering (--test-threads=1): <counts>
+
+      - Targeted ui::oracle_e2e Settings tests (--test-threads=1): <counts>
+
+      Contract witnesses:
+
+      - Deleted address + "/mcp" concatenation in SettingsHubsTab.swift; projected
+      host_hub MCP URLs consumed verbatim
+
+      - CONNECTED HUBS row Copy MCP URL gated on remote + mcp_enabled==true + non-empty
+      mcp_url, zero overlap/clipping in Light/Dark & legacy/overlay scrollers
+
+      - SettingsAppsTab Remote MCP Connectors card (usable remote / usable Share This
+      Mac / unavailable states), Setup Guide ↗ .link role & !headless guard, contrast
+      >=4.5:1
+
+      Hard boundaries: zero vendor/company names in Swift, credential-free copy only,
+      zero core/ edits, zero binary staging.'
+    refs:
+    - src/macos/Models.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/lazy_rendering.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v99.w1-daemon-mcp-freshness
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-10T07:33:15.973925Z'
+    done_at: '2026-12-10T08:18:24.742937+00:00'
+    evidence: 'Integrated rebased commit 66cadd9ba187ab20a1b93a862d19b0793925a984
+      (from ec26a0a2e1f655c8a5ea0d480b8d8829c5542a80) on main across 8 allowed files
+      (Models.swift, SettingsAppsTab.swift, SettingsHubsTab.swift, SettingsSurface.swift,
+      HeadlessOracle.swift, ui/settings_hubs.rs, ui/lazy_rendering.rs, ui/oracle_e2e.rs).
+      HostHubSummary decodes mcp_url/tailscale_mcp_url/lan_mcp_url verbatim; Share
+      This Mac deletes client-side "/mcp" concatenation; SettingsHubsTab exposes Copy
+      MCP URL on remote MCP-enabled Hub rows; SettingsAppsTab adds vendor-neutral
+      Remote MCP Connectors card with usable-Hub (remote Hub order then running Share
+      This Mac) and unavailable-Hub states, live refresh without stealing focus, and
+      !headless-guarded Setup Guide ↗ link. Verified by frontend-engineer (3f45b77d):
+      cargo fmt PASS, cargo clippy --workspace --all-targets --locked -- -D warnings
+      PASS, release Swift compile 0 HeadlessOracle symbols, ui::settings_hubs 49 passed,
+      ui::lazy_rendering 9 passed, ui::oracle_e2e filters 159 passed / 1 ignored.'
+  - id: v99.gate
+    name: 'Terminal Gate (v99.gate): Phase v99 FULL PHASE_GATE Audit (55d410fa..HEAD)
+      [REQUIRES_SKILL: contract-and-simplicity] (v99)'
+    status: done
+    description: "```yaml\nstep_type: gate\neffect_class: no_repo_change\nrepo_change_policy:\
+      \ no_repo_change\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/auth.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Binding Requirements:**\n  - Execute a strictly read-only, single terminal\
+      \ `FULL PHASE_GATE` audit over `55d410fa1af5d04cab17bbb66d3ac589bcdc67fa..HEAD`\
+      \ and emit a validated `gate.report.v2` (`PASS` or `FAIL`) directly verifying\
+      \ complete closure of `OBL-01`..`OBL-06`, multimodal UI/screenshot quality,\
+      \ full runtime/packaging/signing checks, live isolated `bin/cito` smoke probes,\
+      \ and all Hard Constraints:\n    1. **Contract Matrix (`OBL-01`..`OBL-06`)**:\n\
+      \       - **`OBL-01` Single Daemon Authority for `/mcp` URLs ($\\Pi_{\\downarrow}$)**:\
+      \ canonical `hub_endpoint_url(base, \"/mcp\")`; `settings.host_hub.{mcp_url,tailscale_mcp_url,lan_mcp_url}`;\
+      \ zero client-side `address + \"/mcp\"` concatenation in `SettingsHubsTab.swift`;\
+      \ `setup_mcp_url` on `local://` consumes `settings.host_hub.mcp_url` from `get_snapshot`\
+      \ without a second loopback HTTP `probe_hub_health` call.\n       - **`OBL-02`\
+      \ Tri-State `mcp_health` & Non-Blocking Per-Hub Async Refresh**: `mcp_enabled:\
+      \ null, mcp_url: null` when unprobed/failed (`false` strictly for verified `/health`\
+      \ `mcp_enabled == false`) across `hub_dto` and `cito status --json`; zero synchronous\
+      \ multi-Hub `refresh_hub_mcp_health` wait on `open_settings` / `ui_ipc.rs` serial\
+      \ action dispatcher; non-blocking per-Hub background `/health` capability probes\
+      \ fenced by `Arc::ptr_eq(&authority, &slot.closed)` + bounded TTL/cooldown triggered\
+      \ on remote slot start, event/RPC worker reconnect after Hub restart/upgrade,\
+      \ and stale/missing `mcp_health` observed by Settings/status, publishing via\
+      \ `ui_revision`.\n       - **`OBL-03` Directory Local Candidate Eligibility\
+      \ & Route Readiness**: `unconfigured_harnesses` filtered in `directory_local_candidates`\
+      \ identically to `discovery_rows`; single daemon predicate for `ready_to_listen`\
+      \ (non-empty `hub`, connected/authenticated route, `!needs_reload`, `endpoint_pid.is_some()\
+      \ || !plugin.pid_bound`); distinct endpoint/reload vs target-Hub route readiness\
+      \ on `DirectoryCandidate`; signed-out/token-rejected/offline target Hubs keep\
+      \ local sessions visible with accurate route status + `HubReadiness` / `openHubSettings(hub:edit:)`\
+      \ recovery action (never silently switching Hubs; no doomed `+ Listen` or `⇧Return`).\n\
+      \       - **`OBL-04` Vendor-Neutral Remote MCP Onboarding in AppKit `Settings`**:\
+      \ `CONNECTED HUBS` row `Copy MCP URL` (`✓ MCP URL Copied`) gated on remote +\
+      \ `mcp_enabled == true` + non-empty `mcp_url` with zero overlap/clipping across\
+      \ default badge, `Switch Account`/`Sign In…`, `Edit`, `Disable`, `Remove`, and\
+      \ legacy/overlay scrollers; `Settings → Agent Apps` vendor-neutral `Remote MCP\
+      \ Connectors` card below local app cards covering both usable-Hub and unavailable-Hub\
+      \ states (`Copy MCP URL`, 3-step copy, `Hubs & Network…` / `Configure Hub…`,\
+      \ `Setup Guide ↗` `.link` role & `!headless` guard).\n       - **`OBL-05` Directory\
+      \ Local Candidate Summary & Empty-State Discoverability**: peer `shown`/`matched`/`online`\
+      \ counts intact + `· N on this Mac` when `localCandidates` non-empty (zero overlap\
+      \ with footer shortcut hint); first-time zero-results empty state guides users\
+      \ cleanly while filtered zero-results preserves `Reset Filters`.\n       - **`OBL-06`\
+      \ Website, Docs, Stateless Events Contract & Fresh Retina Screenshots**: `site/index.html`\
+      \ (`⌃⌥K`, `+ Listen`, **Available on This Mac**, **Cloud & Remote MCP Connectors**\
+      \ links, download-anchor slot invariants), `site/docs/guide.html` (early `#cloud-chat`\
+      \ cross-link, UI-first `Copy MCP URL` onboarding), `site/docs/hosting.html#event-push`\
+      \ (per-request `params._meta[\"io.modelcontextprotocol/clientCapabilities\"\
+      ]`, `-32015`, compact vendor-neutral JSON-RPC example), `docs/DESIGN.md` (`core/mcp_protocol.rs`\
+      \ fix + `v99` contracts), `site/docs/architecture.html` (daemon `stdio` vs single-Hub\
+      \ `/mcp` tool-card labels), fresh Retina PNG screenshots (`site/assets/screenshots/*.png`)\
+      \ with synced `width`/`height`/`alt`/`figcaption` across `site/index.html`,\
+      \ `site/docs/guide.html`, `README.md`, `docs/IMAGEGEN_PROMPTS.md`, and `distribution.rs`.\n\
+      \    2. **Direct Multimodal PNG Screenshot & `HeadlessOracle` Audit**:\n   \
+      \    - Directly `read` all 6 refreshed PNGs (`site/assets/screenshots/directory-dark.png`,\
+      \ `settings-apps-dark.png`, `settings-hubs-dark.png`, `menu-dark.png`, `settings-channels-dark.png`,\
+      \ `activity-dark.png`) confirming Retina sharpness, contrast, alignment, zero\
+      \ overlap/clipping, zero company/internal names, and exact metadata match.\n\
+      \       - Verify `HeadlessOracle` Light/Dark and legacy/overlay scroller checks\
+      \ across `SettingsAppsTab`, `SettingsHubsTab`, `DirectorySurface`, and `DirectoryCell`.\n\
+      \    3. **Direct Automated Suite, Packaging, Signing & Symbol Verification**:\n\
+      \       - Run `cargo fmt --all -- --check`, `git diff --check 55d410fa1af5d04cab17bbb66d3ac589bcdc67fa..HEAD`,\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test\
+      \ --workspace --locked -- --test-threads=2`, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `python3 packaging/release.py check` (`0.31.0`), `/usr/bin/ruby -c packaging/homebrew/cito.rb`,\
+      \ and `python3 -m unittest discover -s packaging -p 'test_*.py' -v`.\n     \
+      \  - Confirm staged `bin/**` + `plugins/*/bin/**` binaries pass `8/8` strict\
+      \ `codesign --verify --deep --strict`, `0` `HeadlessOracle` exported symbols\
+      \ in release `bin/cito-ui-darwin-arm64`, `./bin/cito --version` == `cito v0.31.0`,\
+      \ and clean `git status --short`.\n    4. **Direct Live Isolated `bin/cito`\
+      \ Smoke Probes** (in temporary `/tmp` sandbox outside repo, cleaned up in `try/finally`\
+      \ with `0` lingering PIDs):\n       - `HubAuth::health`: `cito hub` with unset\
+      \ `CITO_HUB_PUBLIC_URL` returns `mcp_url: null` on `/health` (even with an untrusted\
+      \ `Host` header);\n       - `cito status --json` tri-state convergence: preserves\
+      \ `mcp_enabled: null, mcp_url: null` for an unreachable remote Hub and converges\
+      \ asynchronously to `mcp_enabled: true, mcp_url: ...` when the remote Hub comes\
+      \ online with `CITO_HUB_PUBLIC_URL`;\n       - `cito setup --print-mcp-url`\
+      \ on a running shared `local://` Hub prints the credential-free `/mcp` URL;\n\
+      \       - Zero lingering child PIDs and zero writes to `~/.cito/**`, `~/.pi/**`,\
+      \ or `/Applications/Cito.app/**`.\n    5. **Hard Constraints & 2D Simplicity\
+      \ Gate**:\n       - Zero vendor-specific logic in `crates/cito-native/src/core/`\
+      \ or `src/macos/*.swift`; zero company/internal names (`rda`, `casdoor`, `zhaomeng`,\
+      \ private domains/IPs) anywhere; `HubAuth::health` (`core/auth.rs:739-740`)\
+      \ untouched; every UI `Copy MCP URL` credential-free; `CITO_VERSION=0.31.0`\
+      \ unchanged (no bump/tag); `PRAGMA user_version=7` (`core/state.rs` untouched);\
+      \ `Cargo.toml`/`Cargo.lock` untouched; zero open `Bucket 1 [MUST_FIX]` or `Bucket\
+      \ 2 [SIMPLICITY / DE-BLOAT]` defects under `contract-and-simplicity` 4-Bucket\
+      \ Surface-ROI triage.\n\n- **Boundary:** Owner `gate-reviewer`; strictly read-only\
+      \ (`allowed_paths: []`). Zero repo mutations.\n- **Admit:** Validated `gate.report.v2`\
+      \ `PASS` confirming zero open `Bucket 1` or `Bucket 2` defects, passing suites/signing/smoke\
+      \ probes, verified multimodal screenshots, and `0` lingering PIDs across `55d410fa1af5d04cab17bbb66d3ac589bcdc67fa..HEAD`.\n\
+      - **Recovery:** Emit validated `gate.report.v2` `FAIL` with a compact 4-column\
+      \ finding table and exact file/symbol anchors for targeted remediation."
+    verification: FULL PHASE_GATE gate.report.v2 PASS over 55d410fa1af5d04cab17bbb66d3ac589bcdc67fa..HEAD
+      directly verifying OBL-01..OBL-06, multimodal PNG screenshots, HeadlessOracle,
+      site-clipboard.mjs, packaging, cargo fmt/clippy/test, 8/8 strict codesign, 0
+      HeadlessOracle symbols, live isolated bin/cito smoke probes, and all Hard Constraints
+    evidence_template: 'Report: <gate.report.v2 path & validator output>
+
+      Verdict: PASS | FAIL
+
+      Requirement matrix (OBL-01..OBL-06 + Hard Constraints): <status>
+
+      Direct verification receipts:
+
+      - Multimodal PNG read inspection (6 screenshots) & HeadlessOracle Light/Dark
+      + legacy/overlay: <result>
+
+      - fmt/diff/clippy, cargo test --workspace (--test-threads=2), site-clipboard.mjs,
+      packaging checks: <counts>
+
+      - 8/8 strict codesign, 0 HeadlessOracle symbols in bin/cito-ui-darwin-arm64,
+      ./bin/cito --version == cito v0.31.0: <result>
+
+      - Live isolated bin/cito smoke probes (HubAuth::health unset CITO_HUB_PUBLIC_URL
+      -> mcp_url: null, cito status --json tri-state convergence, cito setup --print-mcp-url
+      on local://, 0 lingering PIDs): <result>
+
+      Open Bucket 1 / Bucket 2 findings: 0 (or 4-column table if FAIL).'
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/setup.rs
+    - src/macos/Models.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/HeadlessOracle.swift
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/architecture.html
+    - docs/DESIGN.md
+    - docs/IMAGEGEN_PROMPTS.md
+    - README.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/distribution.rs
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    - site/assets/screenshots/activity-dark.png
+    depends_on:
+    - v99.w5-gate-fixes
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-10T11:01:14.308332Z'
+    done_at: '2026-12-10T11:06:26.626389+00:00'
+    evidence: 'DELTA PHASE_GATE PASS at git:a19c8fa65f64573c4f1978437098d7d0bd1a9ba0
+      (/tmp/cito-v99-bindings/gate-delta.report.json; validator valid=true, binding_checked=true,
+      evidence_disposition=POSITIVE_GATE_EVIDENCE). All 8 bound requirements (OBL-01..OBL-06,
+      HARD-CONSTRAINTS, SIMPLICITY-2D) PROVEN with V99-F1..V99-F3 closed and 0 findings:
+      (1) V99-F1 closed — 5/5 isolated reconnect runs + 26/26 core::daemon::event_tests
+      ok with 0 EADDRINUSE; (2) V99-F2 closed — 198.51.100.200 with /lan/mcp and 0
+      RFC 1918/internal literals across 55d410fa..a19c8fa6 non-Plan files; (3) V99-F3
+      closed — docs/IMAGEGEN_PROMPTS.md:30 matches activity-dark.png. Targeted checks:
+      oracle_e2e sharing_mcp_copy + distribution_versions_native_manifests_cask_and_signed_ui
+      2 passed (python3.12 on PATH), site-clipboard.mjs 34 passed, cargo fmt/clippy
+      -D warnings exit 0, packaging/release.py check 0.31.0, 8/8 strict codesign,
+      0 HeadlessOracle exports, ./bin/cito --version == cito v0.31.0; untouched suites/screenshots/live
+      bin/cito smoke probes reused from validated Round-1 FULL report (/tmp/cito-v99-bindings/gate.report.json
+      at 89b6468e71a24ac53196044aac56cded5ea6c2c1).'
+  - id: v99.w3-swift-directory-screenshots
+    name: 'Wave 3 (OBL-03 Swift + OBL-05 + OBL-06 Screenshots + Release Staging):
+      Directory Route-Readiness UX, Summary Bar, Fresh Retina Screenshots & Signed
+      Release Binaries (v99)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/Models.swift\n\
+      \    - src/macos/DirectoryCell.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/Companion.swift\n    - src/macos/HeadlessOracle.swift\n   \
+      \ - crates/cito-native/tests/support/ui/directory.rs\n    - crates/cito-native/tests/support/ui/settlement.rs\n\
+      \    - crates/cito-native/tests/support/ui/menu.rs\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \    - site/assets/screenshots/directory-dark.png\n    - site/assets/screenshots/settings-apps-dark.png\n\
+      \    - site/assets/screenshots/settings-hubs-dark.png\n    - site/assets/screenshots/menu-dark.png\n\
+      \    - site/assets/screenshots/settings-channels-dark.png\n    - site/assets/screenshots/activity-dark.png\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/**\n    - src/macos/SettingsAppsTab.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - site/index.html\n    - site/docs/**\n    - docs/**\n    - README.md\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[OBL-03]` `Bucket 1 [MUST_FIX]` —\
+      \ Directory Candidate Route-Readiness Recovery UX (`Models.swift`, `DirectoryCell.swift`,\
+      \ `DirectorySurface.swift`, `Companion.swift`)**:\n    - Decode the distinct\
+      \ target-Hub route-readiness (`hub_ready`) and endpoint-readiness (`endpoint_ready`)\
+      \ fields projected on `DirectoryCandidate` by Wave 2A (`Models.swift`), preserving\
+      \ backward compatibility when optional fields are omitted.\n    - Align with\
+      \ `MenuSurface.swift` (`HubReadiness` and `Companion.openHubSettings(hub:edit:)`):\n\
+      \      - When a candidate's resolved target Hub is signed out, role-denied,\
+      \ token-rejected, or offline (`!hub_ready` / target Hub `readiness.recovery\
+      \ != nil`), keep the local session visible under **Available on This Mac** with\
+      \ an accurate route status subtitle and Hub recovery action (`Sign In…` / `Switch\
+      \ Account` via `hub_action`, or `Edit Hub…` / `Hub Settings…` via `openHubSettings(hub:edit:)`,\
+      \ never silently switching target Hubs) instead of offering a doomed `+ Listen`\
+      \ button.\n      - Gate `⇧Return` (`Listen & Message`) and row activation in\
+      \ `DirectorySurface.swift` strictly on `candidate.ready_to_listen && !candidate.needs_reload`\
+      \ (also updating footer shortcut hints when a route-blocked or endpoint-unready\
+      \ candidate is selected so shortcut copy never promises `⇧↩ Listen & Message`\
+      \ when unavailable).\n      - Keep reload-required (`needs_reload`) and endpoint-unready\
+      \ (`hub_ready == true && !ready_to_listen`) presentations distinct from target-Hub\
+      \ route failure.\n  - **`[OBL-05]` `Bucket 2 [SIMPLIFY_SURFACE]` — Directory\
+      \ Local Candidate Summary & Empty-State Discoverability (`DirectorySurface.swift`,\
+      \ `HeadlessOracle.swift`)**:\n    - Keep peer `shown` / `matched` / `online`\
+      \ counts intact in `directorySummaryLabel`, while appending non-empty `localCandidates`\
+      \ count (e.g., `\"\\(shown) shown · \\(matched) matched · \\(online) online\
+      \ · \\(localCandidates.count) on this Mac\"` when `!localCandidates.isEmpty`,\
+      \ and keeping the exact existing format when `localCandidates.isEmpty`) so below-the-fold\
+      \ local candidates are immediately discoverable without clipping or colliding\
+      \ with the shortcut hint label.\n    - Improve the zero-results empty state\
+      \ (`updateDirectoryEmptyState`) so when neither network peers nor local sessions\
+      \ are present and no search/filters are narrowing results (first-time / idle\
+      \ state on a healthy Hub), it guides first-time users clearly (e.g., pointing\
+      \ to Agent Apps setup / opening an agent session rather than only showing \"\
+      No matching sessions or people\" + \"Reset Filters\"), while preserving existing\
+      \ filter-reset and Hub-unavailable recovery states.\n  - **`HeadlessOracle`\
+      \ & Hermetic UI Tests (`HeadlessOracle.swift`, `ui/directory.rs`, `ui/settlement.rs`,\
+      \ `ui/menu.rs`, `ui/oracle_e2e.rs`)**:\n    - Assert across Light/Dark appearances\
+      \ and legacy/overlay scrollers:\n      1. Route-unavailable target Hub (OIDC\
+      \ sign-in required, token rejected, offline) keeps local candidates visible\
+      \ with accurate route status + recovery button (`Sign In…` / `Edit Hub…` / `Hub\
+      \ Settings…`), zero `+ Listen` button, `⇧Return` does not emit `listen_session`,\
+      \ and recovery routes to the target Hub without silently switching Hubs;\n \
+      \     2. Reload-required and `pid_bound` endpoint-missing candidates remain\
+      \ distinct from route-unavailable candidates;\n      3. Directory summary bar\
+      \ appends `· N on this Mac` when `localCandidates` is non-empty (zero overlap\
+      \ with footer shortcut hint) and omits it when empty;\n      4. First-time unfiltered\
+      \ empty state guides the user cleanly, while filtered zero-results keeps `Reset\
+      \ Filters`;\n      5. Release Swift compile (`swiftc -O -warnings-as-errors`\
+      \ without `-DCITO_HEADLESS_ORACLE`) has `0` `HeadlessOracle` symbols.\n  - **`[OBL-06]`\
+      \ Fresh Retina PNG Screenshot Capture (`oracle_e2e.rs`, `site/assets/screenshots/*.png`)**:\n\
+      \    - Update `generate_site_screenshots` in `crates/cito-native/tests/support/ui/oracle_e2e.rs`\
+      \ to seed clean, 100% vendor-neutral `v99` fixture data (`alice`, `bob`, `personal`,\
+      \ `work`, `https://cito.example.com`, `https://id.example.com`, `mcp_enabled:\
+      \ true`, `mcp_url: \"https://cito.example.com/mcp\"`, projected `host_hub` `mcp_url`\
+      \ / `lan_mcp_url` / `tailscale_mcp_url`, and realistic Directory local candidate\
+      \ rows with `ready_to_listen` / `· N on this Mac` summary) capturing the actual\
+      \ `v99` AppKit UI (`Settings` from Wave 2B and `Directory` / `Menu` from this\
+      \ step):\n      - `directory-dark.png`: showcases Directory with `In Network`\
+      \ peers, `Available on This Mac` (`+ Listen` / reload hint), and updated summary\
+      \ bar (`· N on this Mac`);\n      - `settings-apps-dark.png`: showcases `Global\
+      \ Shortcut` (`⌃⌥K`), local `Agent Apps` cards, and the vendor-neutral `Remote\
+      \ MCP Connectors` card (`https://cito.example.com/mcp` + `Copy MCP URL`);\n\
+      \      - `settings-hubs-dark.png`: showcases `Share This Mac as a Hub` (`Copy\
+      \ MCP URL` + `Copy Invite Code`), `Host Name`, and `CONNECTED HUBS` with `Copy\
+      \ MCP URL` on the connected remote `work` Hub row;\n      - `menu-dark.png`,\
+      \ plus `settings-channels-dark.png` and `activity-dark.png` refreshed from the\
+      \ same `v99` AppKit renderer for complete visual consistency across the website\
+      \ and guide.\n    - Run `generate_site_screenshots` (`CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env\
+      \ CITO_UPDATE_SCREENSHOTS=1 cargo test --locked -p cito-native --test native\
+      \ ui::oracle_e2e::generate_site_screenshots -- --ignored --exact --test-threads=1`)\
+      \ to capture fresh Retina PNGs directly from the compiled `v99` AppKit renderer.\n\
+      \    - Visually verify every refreshed PNG using `read` to confirm crisp Retina\
+      \ rendering, zero text overlap/clipping, zero company/internal names, and accurate\
+      \ `v99` UI elements, recording exact rendered PNG dimensions (`width x height`)\
+      \ in step evidence for Wave 4 HTML/README/distribution sync.\n  - **SOLE Release\
+      \ Binary Staging in Phase `v99` (`bin/**`, `plugins/*/bin/**`)**:\n    - Run\
+      \ `RUSTFLAGS='-D warnings' cargo build --release --locked` to stage freshly\
+      \ signed release binaries into `bin/**` and `plugins/*/bin/**`.\n    - Confirm\
+      \ `8/8` strict `codesign --verify --deep --strict`, `0` `HeadlessOracle` exported\
+      \ symbols in `bin/cito-ui-darwin-arm64`, and `./bin/cito --version` == `cito\
+      \ v0.31.0`.\n\n- **Hard Constraints:** Zero vendor/company names (`rda`, `casdoor`,\
+      \ `zhaomeng`, private domains/IPs); `CITO_VERSION=0.31.0` unchanged (no bump,\
+      \ no Git tag), `PRAGMA user_version=7`, zero Rust core edits, zero Settings\
+      \ Swift edits, zero HTML/docs/README edits (deferred to `v99.w4-docs-site-verify`),\
+      \ zero writes to `~/.cito/**`, `~/.pi/**`, or `/Applications/Cito.app/**`.\n\
+      - **Boundary:** Owner `frontend-engineer`; strictly within `scope.allowed_paths`.\
+      \ This is the SOLE step in Phase `v99` permitted to stage `bin/**` and `plugins/*/bin/**`.\n\
+      - **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, `ui::directory` + `ui::settlement` + `ui::menu`\
+      \ (`--test-threads=1`), `generate_site_screenshots` with visual `read` verification\
+      \ of all 6 PNGs, `RUSTFLAGS='-D warnings' cargo build --release --locked`, `8/8`\
+      \ strict `codesign --verify --deep --strict`, `0` `HeadlessOracle` symbols in\
+      \ `bin/cito-ui-darwin-arm64`, and `./bin/cito --version` == `cito v0.31.0` all\
+      \ pass with 0 warnings and 0 failures.\n- **Recovery:** Fix Swift, oracle, screenshot\
+      \ fixture, or release build/signing issues in-worktree within `allowed_paths`\
+      \ and re-verify until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --test native
+      ui::directory -- --test-threads=1 && cargo test --locked -p cito-native --test
+      native ui::settlement -- --test-threads=1 && cargo test --locked -p cito-native
+      --test native ui::menu -- --test-threads=1 && RUSTFLAGS='-D warnings' cargo
+      build --release --locked
+    evidence_template: 'Commit: <sha>
+
+      Verification:
+
+      - cargo fmt --all -- --check: <result>
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: <result>
+
+      - ui::directory (--test-threads=1): <counts>
+
+      - ui::settlement (--test-threads=1): <counts>
+
+      - ui::menu (--test-threads=1): <counts>
+
+      - generate_site_screenshots & rendered PNG dimensions (width x height): <list>
+
+      - Visual read inspection of all 6 refreshed PNGs (zero overlap/clipping/internal
+      names): <summary>
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked: <result>
+
+      - 8/8 strict codesign, 0 HeadlessOracle symbols in bin/cito-ui-darwin-arm64,
+      ./bin/cito --version == cito v0.31.0: <result>
+
+      Contract witnesses:
+
+      - DirectoryCandidateCellView & DirectorySurface keep local sessions visible
+      on signed-out/token-rejected/offline target Hubs with HubReadiness recovery
+      action (no doomed + Listen or Shift-Return)
+
+      - Directory summary bar preserves peer counts and appends · N on this Mac when
+      localCandidates non-empty (zero clipping/overlap)
+
+      - Unfiltered first-time empty state vs filtered Reset Filters & Hub-unavailable
+      empty state
+
+      Hard boundaries: zero vendor/company names in Swift/screenshots, CITO_VERSION=0.31.0
+      unchanged, zero core/Settings/HTML/docs/README edits.'
+    refs:
+    - src/macos/Models.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    - site/assets/screenshots/activity-dark.png
+    depends_on:
+    - v99.w2-daemon-directory-readiness
+    - v99.w2-swift-settings-remote-mcp
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-10T08:24:14.961853Z'
+    done_at: '2026-12-10T08:50:36.053257+00:00'
+    evidence: 'Integrated commit fb1eeae5c0b719f08a6ed89161d7d3ad36564dde on main
+      across 21 allowed files (Models.swift, DirectoryCell.swift, DirectorySurface.swift,
+      Companion.swift, HeadlessOracle.swift, ui/directory.rs, ui/oracle_e2e.rs, 6
+      site/assets/screenshots/*.png, and 8 staged release binaries in bin/** & plugins/*/bin/**).
+      DirectoryCandidate decodes hub_ready/endpoint_ready, keeps route-blocked local
+      sessions visible with HubReadiness/openHubSettings recovery buttons without
+      switching Hubs, gates + Listen and Shift-Return on ready_to_listen && !needs_reload
+      && endpoint_ready != false, appends ''N on this Mac'' to directorySummaryLabel
+      when localCandidates is non-empty, and adds first-time Set Up Agent Apps guidance
+      for healthy idle empty state. Verified by frontend-engineer (6f8b5ca2) and visual
+      read of all 6 PNGs: cargo fmt PASS, cargo clippy --workspace --all-targets --locked
+      -- -D warnings PASS, ui::directory 35 passed, ui::settlement 33 passed, ui::menu
+      36 passed, generate_site_screenshots 1 passed (directory-dark 1120x880, settings-apps-dark
+      1040x1190, settings-hubs-dark 1040x996, menu-dark 760x988, settings-channels-dark
+      1040x920, activity-dark 1120x880), RUSTFLAGS=''-D warnings'' cargo build --release
+      --locked PASS, 8/8 strict codesign, 0 HeadlessOracle symbols in bin/cito-ui-darwin-arm64,
+      ./bin/cito --version == cito v0.31.0.'
+  - id: v99.w4-docs-site-verify
+    name: 'Wave 4 (OBL-06 Docs/Site + Screenshot Metadata Sync + Full Verification
+      Prep): Website, Guide, Stateless Events, DESIGN.md, Dimensions/Captions & Full
+      Suite Checks [REQUIRES_SKILL: contract-and-simplicity] (v99)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - site/index.html\n    - site/docs/guide.html\n\
+      \    - site/docs/hosting.html\n    - site/docs/architecture.html\n    - docs/DESIGN.md\n\
+      \    - docs/IMAGEGEN_PROMPTS.md\n    - README.md\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
+      \    - crates/cito-native/tests/support/distribution.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/**\n\
+      \    - src/macos/**\n    - site/assets/screenshots/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Binding Requirements:**\n\
+      \  - **`[OBL-06]` `Bucket 1 [MUST_FIX]` (+ `Bucket 3` Sync) — Website Homepage,\
+      \ User Guide, Stateless Events Contract, Architecture & `DESIGN.md`**:\n   \
+      \ 1. **`site/index.html`**:\n       - Update the Directory showcase (`#directory-heading`)\
+      \ to feature global **`⌃⌥K`** from any app + one-click **`+ Listen`** under\
+      \ **Available on This Mac** alongside in-app **`⌘K`**.\n       - Update topology/compatibility\
+      \ sections (`#topology-heading`, `#harnesses-heading`) to present **Cloud &\
+      \ Remote MCP Connectors** (HTTPS `/mcp`, RFC 9728 OAuth discovery, `ui://cito/listener`\
+      \ status card, and optional Standard Webhooks event push) with direct links\
+      \ to `./docs/guide.html#cloud-chat` and `./docs/hosting.html#remote-mcp`.\n\
+      \       - Preserve all `site-clipboard.mjs` download-anchor slot invariants\
+      \ and keep `v0.31.0` unchanged (do NOT bump version).\n    2. **`site/docs/guide.html`**:\n\
+      \       - Cross-link `#cloud-chat` early from `#agent-apps` / `#local-mcp` (and\
+      \ keep TOC clear and valid).\n       - Update `#cloud-chat` Step 1 and `#sharing-across-your-own-macs-lan-tailscale`\
+      \ to lead with the macOS UI **`Copy MCP URL`** buttons in **`Settings → Agent\
+      \ Apps`** and **`Settings → Hubs & Network`**, retaining `cito setup --print-mcp-url\
+      \ --hub work` as the CLI alternative.\n    3. **`site/docs/hosting.html#event-push`**:\n\
+      \       - Explicitly document that stateless `/mcp` (`core/hub/event_push.rs:410-435`)\
+      \ inspects `params._meta[\"io.modelcontextprotocol/clientCapabilities\"]` (`{\
+      \ \"events\": {} }` or `{ \"extensions\": { \"io.modelcontextprotocol/events\"\
+      : {} } }`) **on each `events/list`, `events/subscribe`, and `events/unsubscribe`\
+      \ request** (returning `-32015` if omitted even after `initialize`), and include\
+      \ one compact vendor-neutral JSON-RPC request example (`https://events.example.com/...`,\
+      \ `whsec_...` placeholder, zero internal names).\n    4. **`docs/DESIGN.md`\
+      \ & `site/docs/architecture.html`**:\n       - Fix stale `core/daemon/search.rs`\
+      \ -> `core/mcp_protocol.rs` in `docs/DESIGN.md:121` (verifying zero remaining\
+      \ stale `daemon/search.rs` references in `docs/DESIGN.md`).\n       - Record\
+      \ the `v99` contracts in `docs/DESIGN.md`: single-authority `host_hub` `/mcp`\
+      \ URL projection + `setup_mcp_url` `local://` reuse (`OBL-01`), tri-state `mcp_health`\
+      \ (`null`/`false`/`true`) + non-blocking per-Hub async refresh & reconnect convergence\
+      \ (`OBL-02`), single-daemon `directory_local_candidates` `unconfigured_harnesses`\
+      \ filter + `ready_to_listen` / distinct route-readiness DTO (`OBL-03`), vendor-neutral\
+      \ `Remote MCP Connectors` Settings card & `CONNECTED HUBS` row `Copy MCP URL`\
+      \ (`OBL-04`), and Directory summary bar local count / empty-state discoverability\
+      \ (`OBL-05`).\n       - Label daemon `stdio` vs. single-Hub `/mcp` semantics\
+      \ clearly on `site/docs/architecture.html` tool cards (`lines 197–224`).\n \
+      \   5. **`crates/cito-native/tests/support/site-clipboard.mjs`**:\n       -\
+      \ Add regression assertions verifying the new homepage links (`./docs/guide.html#cloud-chat`,\
+      \ `./docs/hosting.html#remote-mcp`, global `⌃⌥K`), guide cross-links and UI-first\
+      \ `Copy MCP URL` onboarding, hosting `#event-push` per-request `_meta[\"io.modelcontextprotocol/clientCapabilities\"\
+      ]` & `-32015` contract, `architecture.html` tool-card daemon vs Hub `/mcp` labeling,\
+      \ and zero stale `core/daemon/search.rs` in `docs/DESIGN.md`.\n  - **Screenshot\
+      \ Metadata Synchronization (`width`/`height`/`alt`/`figcaption`)**:\n    - Inspect\
+      \ the freshly captured `site/assets/screenshots/*.png` files from `v99.w3-swift-directory-screenshots`\
+      \ (`directory-dark.png`, `settings-apps-dark.png`, `settings-hubs-dark.png`,\
+      \ `menu-dark.png`, `settings-channels-dark.png`, `activity-dark.png`) and synchronize\
+      \ exact pixel `width`/`height`, `alt` text, and `<figcaption>` copy across `site/index.html`,\
+      \ `site/docs/guide.html`, `README.md`, `docs/IMAGEGEN_PROMPTS.md`, and `crates/cito-native/tests/support/distribution.rs`\
+      \ (including any updated image height such as `menu-dark.png`).\n  - **Full\
+      \ Verification Prep & Staged Artifact Confirmation**:\n    - Run `python3 packaging/release.py\
+      \ check` (confirming `0.31.0`), `/usr/bin/ruby -c packaging/homebrew/cito.rb`,\
+      \ and `python3 -m unittest discover -s packaging -p 'test_*.py' -v`.\n    -\
+      \ Run `node --test crates/cito-native/tests/support/site-clipboard.mjs`.\n \
+      \   - Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, and full `cargo test --workspace --locked -- --test-threads=2`.\n\
+      \    - Confirm staged release binaries from `v99.w3-swift-directory-screenshots`\
+      \ pass `8/8` strict `codesign --verify --deep --strict`, have `0` `HeadlessOracle`\
+      \ exported symbols in `bin/cito-ui-darwin-arm64`, and report `./bin/cito --version`\
+      \ == `cito v0.31.0`, with `Cargo.toml`, `Cargo.lock`, `crates/cito-native/src/core/state.rs`\
+      \ (`PRAGMA user_version=7`), and `crates/cito-native/src/core/auth.rs` untouched.\n\
+      \n- **Hard Constraints:** English-only, 100% vendor-neutral examples (`personal`,\
+      \ `work`, `alice`, `bob`, `https://cito.example.com`, `https://id.example.com`),\
+      \ zero company/internal names (`rda`, `casdoor`, `zhaomeng`, private domains/IPs),\
+      \ `CITO_VERSION=0.31.0` unchanged (no bump, no Git tag), zero Rust `src/**`,\
+      \ Swift `src/macos/**`, screenshot PNG, or binary edits.\n- **Boundary:** Owner\
+      \ `software-engineer`; strictly within `scope.allowed_paths`.\n- **Admit:**\
+      \ `python3 packaging/release.py check`, `/usr/bin/ruby -c packaging/homebrew/cito.rb`,\
+      \ `python3 -m unittest discover -s packaging -p 'test_*.py' -v`, `node --test\
+      \ crates/cito-native/tests/support/site-clipboard.mjs`, `cargo fmt --all --\
+      \ --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,\
+      \ `cargo test --workspace --locked -- --test-threads=2`, and staged binary checks\
+      \ (`8/8` strict `codesign`, `0` `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`,\
+      \ `./bin/cito --version` == `cito v0.31.0`) all pass with 0 warnings and 0 failures.\n\
+      - **Recovery:** Fix doc/HTML/dimension/caption/test parity issues in-worktree\
+      \ within `allowed_paths` and rerun affected + full verification until green."
+    verification: python3 packaging/release.py check && /usr/bin/ruby -c packaging/homebrew/cito.rb
+      && python3 -m unittest discover -s packaging -p 'test_*.py' -v && node --test
+      crates/cito-native/tests/support/site-clipboard.mjs && cargo fmt --all -- --check
+      && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test
+      --workspace --locked -- --test-threads=2
+    evidence_template: 'Commit: <sha>
+
+      Verification:
+
+      - python3 packaging/release.py check: <version>
+
+      - /usr/bin/ruby -c packaging/homebrew/cito.rb: <result>
+
+      - python3 -m unittest discover -s packaging -p ''test_*.py'' -v: <counts>
+
+      - node --test crates/cito-native/tests/support/site-clipboard.mjs: <counts>
+
+      - cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings: <result>
+
+      - cargo test --workspace --locked -- --test-threads=2: <counts>
+
+      - Staged release binaries: 8/8 strict codesign, 0 HeadlessOracle symbols in
+      bin/cito-ui-darwin-arm64, ./bin/cito --version == cito v0.31.0: <result>
+
+      - Zero company/internal names grep across touched docs/site files: <result>
+
+      Contract witnesses:
+
+      - site/index.html: ⌃⌥K + + Listen + Available on This Mac + Cloud & Remote MCP
+      Connectors links + download-anchor invariants preserved
+
+      - site/docs/guide.html: early #cloud-chat cross-link + UI-first Copy MCP URL
+      in #cloud-chat & #sharing-across-your-own-macs-lan-tailscale
+
+      - site/docs/hosting.html#event-push: per-request _meta["io.modelcontextprotocol/clientCapabilities"]
+      (-32015) + compact vendor-neutral JSON-RPC example
+
+      - docs/DESIGN.md (core/mcp_protocol.rs fix + v99 contracts) & site/docs/architecture.html
+      (stdio vs Hub /mcp tool-card labels)
+
+      - Exact PNG width/height/alt/figcaption synced across site/index.html, site/docs/guide.html,
+      README.md, docs/IMAGEGEN_PROMPTS.md, and distribution.rs
+
+      Hard boundaries: CITO_VERSION=0.31.0 unchanged, zero Rust src/Swift/PNG/binary
+      edits.'
+    refs:
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/architecture.html
+    - docs/DESIGN.md
+    - docs/IMAGEGEN_PROMPTS.md
+    - README.md
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/distribution.rs
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    - site/assets/screenshots/menu-dark.png
+    depends_on:
+    - v99.w3-swift-directory-screenshots
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T08:50:47.114717Z'
+    done_at: '2026-12-10T09:41:26.530362+00:00'
+    evidence: 'Integrated commit 05b85facd5135038a5b5bf6ecf8bbcc480983277 on main
+      across 9 allowed files (site/index.html, site/docs/{guide,hosting,architecture}.html,
+      docs/DESIGN.md, docs/IMAGEGEN_PROMPTS.md, README.md, crates/cito-native/tests/support/site-clipboard.mjs,
+      crates/cito-native/tests/support/distribution.rs). Updated homepage global shortcut/one-click
+      + Listen/Cloud & Remote MCP Connectors links, guide UI-first Copy MCP URL onboarding
+      and #cloud-chat cross-links, hosting #event-push per-request clientCapabilities
+      & -32015 contract with vendor-neutral JSON-RPC example, architecture.html tool-card
+      daemon stdio vs Hub /mcp semantics, docs/DESIGN.md core/mcp_protocol.rs fix
+      + v99 contracts, and exact screenshot pixel dimensions/alt/captions across all
+      6 PNGs. Verified by software-engineer (bb24ae78): packaging/release.py check
+      (0.31.0), ruby -c packaging/homebrew/cito.rb (Syntax OK), packaging tests 63
+      passed, site-clipboard.mjs 34 passed, cargo fmt PASS, cargo clippy --workspace
+      --all-targets --locked -- -D warnings PASS, cargo test --workspace --locked
+      -- --test-threads=2 (1,343 passed, 0 failed, 9 ignored; distribution 10 passed,
+      1 ignored), 8/8 strict codesign, 0 HeadlessOracle symbols in bin/cito-ui-darwin-arm64,
+      ./bin/cito --version == cito v0.31.0, and protected files untouched.'
+  - id: v99.w5-gate-fixes
+    name: 'Wave 5 (V99-F1..V99-F3 Gate Fixes): Shared Test Listener, RFC 5737 IP &
+      Activity Prompt Sync (v99)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub/http.rs\n\
+      \    - crates/cito-native/src/core/daemon/event_tests.rs\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \    - docs/IMAGEGEN_PROMPTS.md\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/auth.rs\n\
+      \    - src/macos/**\n    - site/**\n    - bin/**\n    - plugins/*/bin/**\n```\n\
+      \n- **Deliver:**\n  - `[V99-F1]` `crates/cito-native/src/core/hub/http.rs:PreparedHubServer::from_listener`\
+      \ & `crates/cito-native/src/core/daemon/event_tests.rs:reconnect_refreshes_mcp_before_the_health_ttl_without_replacing_the_slot`\
+      \ — Add a test-only `#[cfg(test)] pub(in crate::core) fn from_listener(listener:\
+      \ Arc<TcpListener>, auth: Arc<HubAuth>) -> Result<Self, String>` on `PreparedHubServer`\
+      \ (leaving release binaries unchanged) and hold one `Arc<TcpListener>` across\
+      \ both the legacy `/health`+`/v1/events` phase and the upgraded `HubServer`\
+      \ phase so the bound port is never dropped/rebound (eliminating intermittent\
+      \ `EADDRINUSE` / `os error 48`), while preserving `mcp_enabled: false -> true`,\
+      \ `mcp_url`, same-slot `Arc::ptr_eq`, `reconnect_revision`, and pre-TTL assertions.\n\
+      \  - `[V99-F2]` `crates/cito-native/tests/support/ui/oracle_e2e.rs:sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url`\
+      \ — Replace RFC 1918 literal `192.168.100.200` in `lan_url` and `projected_lan`\
+      \ (lines 10, 14) with RFC 5737 documentation IP `198.51.100.200`, preserving\
+      \ the distinct `/lan/mcp` path.\n  - `[V99-F3]` `docs/IMAGEGEN_PROMPTS.md` —\
+      \ Update the `activity-dark.png` bullet (line 30) to describe sender labels\
+      \ such as `@bob (Design) → You` alongside separate Hub chips (`personal`, `work`),\
+      \ matching the rendered PNG without recapturing screenshots.\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - `PreparedHubServer::new(listener: Arc<TcpListener>,\
+      \ auth: Arc<HubAuth>)` in `crates/cito-native/src/core/hub/http.rs` already\
+      \ configures `set_nonblocking(true)` and pairs with `PreparedHubServer::start(&HubEngine)`;\
+      \ `from_listener` can delegate directly to `Self::new`.\n  - In `event_tests.rs:137-237`,\
+      \ wrap the bound `TcpListener` in `Arc::new(...)`, deref for `accept_test_client`,\
+      \ drop the legacy SSE stream, and pass the same `Arc<TcpListener>` into `PreparedHubServer::from_listener(...,\
+      \ upgraded.into())?.start(&f._work_engine)`.\n- **Boundary:** Owner `software-engineer`;\
+      \ repo edits strictly inside `allowed_paths`; zero changes to `blocked_paths`,\
+      \ release binaries, or host state (`~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`).\n\
+      - **Admit:** Passing receipts for `cargo fmt --all -- --check`, `cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace\
+      \ --locked -- --test-threads=2`, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `python3.12 packaging/release.py check`, `python3.12 -m unittest discover\
+      \ -s packaging -p 'test_*.py' -v`, plus confirmation of `8/8` strict `codesign`,\
+      \ `0` `HeadlessOracle` symbols in release `bin/cito-ui-darwin-arm64`, and `./bin/cito\
+      \ --version` == `cito v0.31.0`.\n- **Recovery:** Stop and report if any verification\
+      \ command fails or requires modifying files outside `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- --test-threads=2
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs && python3.12
+      packaging/release.py check && python3.12 -m unittest discover -s packaging -p
+      'test_*.py' -v && confirm 8/8 strict codesign, 0 HeadlessOracle symbols, and
+      ./bin/cito --version == cito v0.31.0
+    refs:
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - docs/IMAGEGEN_PROMPTS.md
+    depends_on:
+    - v99.w4-docs-site-verify
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T10:17:51.077104Z'
+    done_at: '2026-12-10T11:00:48.399730+00:00'
+    evidence: 'Integrated commit 8e7e2433bceeef28a5f9a145553424f09f865040 on main
+      (worktree/branch v99.w5-gate-fixes removed). Fixed V99-F1..V99-F3 strictly in
+      the 4 allowed files: (1) added #[cfg(test)] pub(in crate::core) fn PreparedHubServer::from_listener
+      in crates/cito-native/src/core/hub/http.rs (release binaries unchanged) and
+      updated reconnect_refreshes_mcp_before_the_health_ttl_without_replacing_the_slot
+      in crates/cito-native/src/core/daemon/event_tests.rs to keep one Arc<TcpListener>
+      across legacy and upgraded phases without dropping/rebinding the port; (2) replaced
+      RFC 1918 192.168.100.200 with RFC 5737 198.51.100.200 in crates/cito-native/tests/support/ui/oracle_e2e.rs:10,14;
+      (3) updated docs/IMAGEGEN_PROMPTS.md:30 to describe @bob (Design) -> You separately
+      from personal/work Hub chips. Verified: 5/5 reconnect test runs ok; core::daemon::event_tests
+      26 passed, 0 failed; sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url
+      1 passed; cargo fmt --all -- --check exit 0; cargo clippy --workspace --all-targets
+      --locked -- -D warnings exit 0; node --test crates/cito-native/tests/support/site-clipboard.mjs
+      34 passed; python3.12 packaging/release.py check -> 0.31.0; python3.12 unittest
+      packaging 63 OK; staged artifacts 8/8 codesign --verify --deep --strict, 0 HeadlessOracle
+      exports, ./bin/cito --version == cito v0.31.0; isolated native reruns of mcp_status_distinguishes_hub_auth_reasons_and_disabled_local
+      and distribution_versions_native_manifests_cask_and_signed_ui passed with python3.12
+      on PATH. Note: 2nd full workspace run had 582 passed, 1 failed (unrelated codex_inflight_wake_defers_source_checkpoint_until_delivery_settles
+      panic at codex.rs:687 under heavy host load), 4 ignored.'

@@ -314,7 +314,8 @@ extension Companion {
             if op == "test_render_png", let surface = object["surface"] as? String, let path = object["path"] as? String {
                 let appearance = requestedAppearance()
                 observe(in: appearance) {
-                    renderPNG(surface: surface, path: path, appearance: appearance ?? testAppearance)
+                    renderPNG(surface: surface, path: path, appearance: appearance ?? testAppearance,
+                              fitSettingsDocument: object["fit_settings_document"] as? Bool == true)
                 }
                 return true
             }
@@ -765,11 +766,39 @@ extension Companion {
     }
 
     // Headless inspection projects real AppKit objects; it does not synthesize a parallel menu model.
-    private func renderPNG(surface: String, path: String, appearance: NSAppearance?) {
+    private func renderPNG(surface: String, path: String, appearance: NSAppearance?, fitSettingsDocument: Bool) {
         var restored: [(NSMenuItem, NSView, NSView?, NSRect)] = []
         let view: NSView
         var compositeWindow: NSPanel?
-        if surface == "settings", let content = settingsInteractionWindow?.contentView { view = content }
+        var restoreSettingsViewport: (() -> Void)?
+        if surface == "settings", let window = settingsInteractionWindow, let content = window.contentView {
+            view = content
+            if fitSettingsDocument, let scroll = content.subviews.compactMap({ $0 as? NSScrollView }).first(where: { !$0.isHidden }),
+               let document = scroll.documentView {
+                let extra = ceil(document.frame.height - scroll.contentSize.height)
+                if extra > 0 {
+                    // Expand only the capture viewport; retain the real Settings document and chrome.
+                    let windowFrame = window.frame
+                    let children = content.subviews.map { ($0, $0.frame) }
+                    let origin = scroll.contentView.bounds.origin
+                    let scrollTop = scroll.frame.maxY
+                    restoreSettingsViewport = {
+                        window.setFrame(windowFrame, display: false)
+                        children.forEach { $0.0.frame = $0.1 }
+                        scroll.contentView.scroll(to: origin)
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                    }
+                    window.setContentSize(NSSize(width: content.bounds.width, height: content.bounds.height + extra))
+                    for (child, frame) in children {
+                        if child === scroll || child is NSVisualEffectView { child.frame.size.height = frame.height + extra }
+                        else if frame.minY >= scrollTop { child.frame.origin.y = frame.minY + extra }
+                    }
+                    scroll.tile()
+                    scroll.contentView.scroll(to: .zero)
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+            }
+        }
         else if surface == "directory", let content = directoryPanel?.contentView { view = content }
         else if surface == "menu" {
             let rows=cardMenu.items.filter { !$0.isHidden }
@@ -800,6 +829,7 @@ extension Companion {
                 child.removeFromSuperview(); child.frame=frame; item.view=child; parent?.addSubview(child)
             }
             compositeWindow?.contentView=nil
+            restoreSettingsViewport?()
         }
         if surface == "directory", let table = directoryTableView {
             for row in 0..<min(table.numberOfRows, 100) {
@@ -919,7 +949,7 @@ extension Companion {
             while let current = ancestor {
                 let id = current.identifier?.rawValue ?? ""
                 if id.hasPrefix("act_held:") || id.hasPrefix("candidate_hint:") { return false }
-                if id == "host_hub_endpoint" || id == "hub_mcp_url" || ["dir_row:", "msg_dir:", "copy_dir:", "act_", "session:", "candidate:", "remote:"].contains(where: { id.hasPrefix($0) }) || current is DirectoryPeerCellView { return true }
+                if ["host_hub_endpoint", "hub_mcp_url", "remote_mcp_endpoint"].contains(id) || ["dir_row:", "msg_dir:", "copy_dir:", "act_", "session:", "candidate:", "remote:"].contains(where: { id.hasPrefix($0) }) || current is DirectoryPeerCellView { return true }
                 ancestor = current.superview
             }
             return false
@@ -1137,6 +1167,9 @@ extension Companion {
                     // The issuer is server metadata, not UI copy.
                     generatedText = "OIDC · Auto-discovered"
                 }
+                if id == "remote_mcp_instructions" {
+                    generatedText = generatedText.replacingOccurrences(of: "Run cito_listen in the chat.", with: "")
+                }
                 let nonDataText = data && !id.hasPrefix("act_title:") ? "" : generatedText
                 if hasJargon(nonDataText) { jargonLeaks.append(id) }
                 if withoutHubSpan(nonDataText, in: view).range(of: rawWireTokenPattern, options: .regularExpression) != nil {
@@ -1244,7 +1277,14 @@ extension Companion {
             if visible, let scroll = view as? NSScrollView {
                 let defaultLayout: Bool
                 switch name(scroll) {
-                case "settings_apps_tab": defaultLayout = resolvedSettingsApps.count <= 4
+                case "settings_apps_tab":
+                    defaultLayout = false // The connector card follows the local app cards below the fold.
+                    if let doc = scroll.documentView, let shortcut: NSView = findView(in: doc, id: "global_shortcut_row") {
+                        let viewport = scroll.documentVisibleRect
+                        if abs(viewport.maxY - doc.bounds.maxY) < 1, !viewport.contains(shortcut.frame) {
+                            clippedViews.append(name(scroll) + ": Global Shortcut is not above the fold")
+                        }
+                    }
                 case "settings_channels_tab":
                     let mounted = scroll.documentView as? ChannelsSettingsView
                     let hub = mounted?.hub ?? effectiveChannelHub
@@ -1443,6 +1483,11 @@ extension Companion {
                             clippedViews.append(id + ": inbound trust must occupy y=78–104")
                         }
                     }
+                case "remote_mcp_connectors":
+                    checkActionRow("onboarding", items: actionItems(["configure_remote_mcp_hub", "open_remote_mcp_guide"]),
+                                   midY: 20, rightInset: 14)
+                    checkActionRow("endpoint", items: actionItems(["remote_mcp_endpoint", "copy_connector_mcp_url"]),
+                                   midY: parentBounds.height - 39, rightInset: 14)
                 case "hub_mcp_row":
                     checkActionRow("MCP URL", items: actionItems(["hub_mcp_url", "copy_remote_hub_mcp_url"]), midY: 12, rightInset: 14)
                 case "add_hub_form":
@@ -1572,7 +1617,7 @@ extension Companion {
                 result["draws_background"] = scroll.drawsBackground
                 result["content_x"] = scroll.contentView.bounds.origin.x
                 result["content_y"] = scroll.contentView.bounds.origin.y
-                if ["active_scroll", SettingsTab.apps.scrollId].contains(name(scroll)), let doc = scroll.documentView {
+                if ["active_scroll", SettingsTab.apps.scrollId, SettingsTab.hubs.scrollId].contains(name(scroll)), let doc = scroll.documentView {
                     let viewport = scroll.documentVisibleRect
                     result["fully_visible_rows"] = doc.subviews.filter { viewport.contains($0.frame) }.map(name)
                 }
@@ -1660,6 +1705,9 @@ extension Companion {
                 let cell = (control as? NSButton)?.cell
                 result["accessibility_role"] = (cell?.accessibilityRole() ?? control.accessibilityRole())?.rawValue ?? ""
                 if let value = (cell?.accessibilityValue() ?? control.accessibilityValue()) as? NSNumber { result["accessibility_value"] = value }
+                if name(control) == "open_remote_mcp_guide" {
+                    result["opens_external_url"] = remoteMCPGuideDestination != nil
+                }
                 result["can_become_key_view"] = control.canBecomeKeyView
                 result["focused"] = control.window?.firstResponder === control
                 result["accepts_first_mouse"] = control.acceptsFirstMouse(for: nil)

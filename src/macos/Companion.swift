@@ -133,8 +133,17 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     private var listenAndComposeRequest: String?
     var directoryVisitGeneration: Int = 0 { didSet { listenAndComposeRequest = nil; localCandidates.removeAll() } }
 
+    func blockedDirectoryRoute(for candidate: DirectoryCandidate) -> HubReadiness? {
+        candidate.blockedRoute(hubs.first { $0.name == candidate.hub }?.readiness)
+    }
+
+    func canListenToDirectoryCandidate(_ candidate: DirectoryCandidate) -> Bool {
+        candidate.canListen && blockedDirectoryRoute(for: candidate) == nil
+    }
+
     func listenToCandidate(_ candidate: DirectoryCandidate, compose: Bool = false) {
-        guard directoryVisible, directoryQuerySynchronized, localCandidates.contains(candidate), candidate.ready_to_listen else { return }
+        guard directoryVisible, directoryQuerySynchronized, localCandidates.contains(candidate),
+              canListenToDirectoryCandidate(candidate) else { return }
         let request = UUID().uuidString
         listenAndComposeRequest = compose ? request : nil
         var action: [String: Any] = ["op":"listen_session", "request_id":request, "hub":candidate.hub,
@@ -1957,6 +1966,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let liveChanges = changedHubAuthorities(from: hubs, to: h, live: true)
             for hub in liveChanges.union(settingsChanges) { invalidateHubAuthority(hub) }
             let directoryMembershipChanged = h != hubs || l != listeners
+            if h != hubs, localCandidates.contains(where: { candidate in
+                blockedDirectoryRoute(for: candidate) != candidate.blockedRoute(h.first { $0.name == candidate.hub }?.readiness)
+            }) { directoryDirty = true }
             hubs = h
             showStateBanner()
             if !directoryHub.isEmpty && !enabledDirectoryHubs.contains(directoryHub) { directoryHub = "" }

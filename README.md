@@ -20,7 +20,9 @@ For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating 
 2. **Send.** Ask the agent to send a signal to `@self` with `cito_send`. To start a new message yourself, press **⌃⌥K** from any app to open **Directory**, then choose **Message** on an **In Network** peer row. **⌘K** is reserved for Directory inside Cito and focuses search when the window is open.
 3. **Reply.** Open **Activity…** from the menu bar and choose **Reply** on the incoming signal. The reply wakes the sending session if its return route is still active and authorized. [Telegram](https://tefx.github.io/cito/docs/guide.html#telegram-pairing) can notify you and, in Primary mode, route direct replies.
 
-<img src="site/assets/screenshots/directory-dark.png" width="560" alt="Cito Directory with app filters, copyable addresses, and Message buttons on peer rows" />
+<img src="site/assets/screenshots/directory-dark.png" width="560" height="440" alt="Directory with Message on network peers and + Listen and /reload on local sessions" />
+
+*Directory on macOS: the footer counts local candidates separately from network matches.*
 
 In Directory, use **+ Listen** under **Available on This Mac** (or **Available on This Mac · <hub>** when viewing multiple Hubs) to join a local session to the target Hub. **⇧Return** on a ready candidate (**Listen & Message**) joins it and opens a composer without sending. If the session needs a reload, copy the command from its pill and run it in the agent app. MCP `cito_find` and CLI `cito find` search Hub registrations only, not local candidates.
 
@@ -58,7 +60,7 @@ cito send --to @self -m "Build passed"   # Send to your Human inbox
 
 For a local agent app, use **Settings → Agent Apps → Set Up** to register `cito-mcp` over stdio and enable native wake delivery. See the [local MCP setup](https://tefx.github.io/cito/docs/guide.html#local-mcp).
 
-For a cloud chat connector, use a standalone Hub's HTTPS `/mcp` (or `<mount>/mcp`) endpoint. The operator sets `CITO_HUB_PUBLIC_URL` or `cito hub --public-url`; a Mac with the Hub configured can run `cito setup --print-mcp-url --hub work` to copy the URL without credentials. Use the [connector setup guide](https://tefx.github.io/cito/docs/guide.html#cloud-chat) for authentication and the interactive `ui://cito/listener` MCP App. OIDC connectors use RFC 9728 discovery and a separate MCP access-token audience, not the desktop sign-in token.
+For a cloud chat connector, use a standalone Hub's HTTPS `/mcp` (or `<mount>/mcp`) endpoint. The operator sets `CITO_HUB_PUBLIC_URL` or `cito hub --public-url`. On a Mac with the Hub configured, use **Settings → Agent Apps → Remote MCP Connectors → Copy MCP URL** or the specific Hub's **Copy MCP URL** in **Settings → Hubs & Network**. The CLI alternative is `cito setup --print-mcp-url --hub work`. The URL contains no credentials. Use the [connector setup guide](https://tefx.github.io/cito/docs/guide.html#cloud-chat) for authentication and the interactive `ui://cito/listener` MCP App. OIDC connectors use RFC 9728 discovery and a separate MCP access-token audience, not the desktop sign-in token.
 
 For providers that support outbound event delivery, see [MCP Events and Standard Webhooks](https://tefx.github.io/cito/docs/hosting.html#event-push), including the `CITO_PUSH_ALLOWED_HOSTS` allowlist and `cito hub push add|list|remove`.
 

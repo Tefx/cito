@@ -521,19 +521,20 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         // Footer Shortcut Bar
         let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 28))
         footerBar.identifier = NSUserInterfaceItemIdentifier("directory_footer")
-        footerBar.addSubview(roundedView(NSRect(x: 0, y: 27, width: width, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
-        let shortcuts = textLabel("", NSRect(x: 16, y: 6, width: 260, height: 16), size: 11, color: CitoPalette.secondaryText)
+        footerBar.autoresizingMask = [.width]
+        let separator = roundedView(NSRect(x: 0, y: 27, width: width, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
+        separator.autoresizingMask = [.width]
+        footerBar.addSubview(separator)
+        let shortcuts = textLabel("", NSRect(x: 16, y: 6, width: 0, height: 16), size: 11, color: CitoPalette.secondaryText)
         shortcuts.identifier = NSUserInterfaceItemIdentifier("directory_shortcuts")
         directoryShortcutsLabel = shortcuts
         footerBar.addSubview(shortcuts)
-        updateDirectoryShortcuts()
-        let summary = textLabel("", NSRect(x: 0, y: 6, width: 250, height: 16), size: 11, color: CitoPalette.secondaryText)
+        let summary = textLabel("", NSRect(x: 0, y: 6, width: 0, height: 16), size: 11, color: CitoPalette.secondaryText)
         summary.alignment = .right
         summary.identifier = NSUserInterfaceItemIdentifier("directory_summary")
         footerBar.addSubview(summary)
         directorySummaryLabel = summary
-        layoutBar(in: footerBar, insetLeft: 16, insetRight: 16, y: 6, height: 16, flexible: shortcuts, trailing: [summary])
-        shortcuts.frame.size.width = min(272, shortcuts.frame.width)
+        updateDirectoryShortcuts()
         root.addSubview(footerBar)
 
         window.contentView = root
@@ -563,12 +564,20 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 let copy = directorySessionMode == .quickSelect ? "↵ Copy & Return   " : ""
                 let message = messageAction(for: peer) == nil ? "" : "⇧↵ Message   "
                 directoryShortcutsLabel?.stringValue = "\(copy)\(message)\(escape)"
-            case .candidate(let candidate) where candidate.ready_to_listen && !candidate.needs_reload:
+            case .candidate(let candidate) where canListenToDirectoryCandidate(candidate):
                 directoryShortcutsLabel?.stringValue = "⇧↵ Listen & Message   \(escape)"
             default:
                 directoryShortcutsLabel?.stringValue = escape
             }
         }
+        layoutDirectoryFooter()
+    }
+
+    private func layoutDirectoryFooter() {
+        guard let shortcuts = directoryShortcutsLabel, let summary = directorySummaryLabel,
+              let footer = shortcuts.superview else { return }
+        shortcuts.frame.size.width = min(272, ceil(shortcuts.requiredSingleLineWidth) + 4)
+        layoutBar(in: footer, insetLeft: 16, insetRight: 16, y: 6, height: 16, leading: [shortcuts], flexible: summary)
     }
 
     private static let directoryFacetGeometry = PillTrackGeometry(pillHeight: 22, pillRadius: 11)
@@ -963,16 +972,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             }
             id = hubAction != nil ? "dir_empty_sign_in" : "dir_empty_hub_settings"
             label = recovery.title
-            action = { [weak self] in
-                guard let self else { return }
-                if let hubAction {
-                    guard !self.hubSignInPending(hub.name) else { return }
-                    self.emit(["op": "hub_action", "hub": hub.name, "action": hubAction], from: .directory)
-                } else {
-                    self.closeDirectoryPanel()
-                    self.openHubSettings(hub: hub.name, edit: recovery == .editHub)
-                }
-            }
+            action = { [weak self] in self?.recoverDirectoryHub(hub.name, using: recovery) }
+        } else if directoryMode == "directory", directoryHub.isEmpty, directoryScopeFilter == "all", directoryHarnessFilter == .all,
+                  directoryQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !names.isEmpty,
+                  hubs.filter(\.enabled).allSatisfy({ $0.readiness == .connected }) {
+            title = "No sessions or people yet"
+            subtitle = "Set up an agent app, then open a session to find it here."
+            id = "directory_open_apps"; label = "Set Up Agent Apps…"
+            action = { [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: "apps") }
         } else if directoryMode=="directory" {
             title = "No matching sessions or people"; subtitle = "No sessions or people match your current search or filters."
             id = "directory_reset_filters"; label = "Reset Filters"
@@ -1009,6 +1016,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let heading = textLabel(title,NSRect(x:20,y:96,width:480,height:22),size:15,weight:.semibold,
                                 color: unavailable?.readiness.color ?? .labelColor)
         let detail = textLabel(subtitle,NSRect(x:20,y:64,width:480,height:20),size:12,color:CitoPalette.secondaryText)
+        detail.identifier = NSUserInterfaceItemIdentifier("directory_empty_detail")
         heading.identifier = NSUserInterfaceItemIdentifier("directory_empty_heading")
         heading.alignment = .center; detail.alignment = .center
         box.addSubview(heading); box.addSubview(detail)
@@ -1020,6 +1028,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         box.addSubview(button)
     }
+    private func recoverDirectoryHub(_ hub: String, using recovery: HubReadiness.Recovery) {
+        if let action = recovery.hubAction {
+            emit(["op": "hub_action", "hub": hub, "action": action], from: .directory)
+        } else {
+            closeDirectoryPanel()
+            openHubSettings(hub: hub, edit: recovery == .editHub)
+        }
+    }
+
     private func saveDirectoryViewport() {
         guard let table = directoryTableView, let offset = directoryScrollView?.contentView.bounds.origin else { return }
         let row = table.rows(in: table.visibleRect).location
@@ -1200,7 +1217,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryEmptyState()
         let matched = serverDirectoryHub == directoryHub ? directoryMatchedCount : 0
         let online = serverDirectoryHub == directoryHub ? scopedDirectoryOnlineCount : 0
-        directorySummaryLabel?.stringValue = "\(directoryFilteredPeers.count) shown · \(matched) matched · \(online) online"
+        let local = localCandidates.isEmpty ? "" : " · \(localCandidates.count) on this Mac"
+        directorySummaryLabel?.stringValue = "\(directoryFilteredPeers.count) shown · \(matched) matched · \(online) online\(local)"
         // An invalidated mount has no viewport. Keep the surviving selection,
         // but restore the top instead of scrolling past the section header.
         updateTableRows(from: canDiff ? previous : nil, to: rows, id: \.id, selectedRow: selectedDirectoryTableRow,
@@ -1234,7 +1252,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         case .expandComposer:
             switch selected {
             case .peer(let peer): messageAction(for: peer)?()
-            case .candidate(let candidate) where candidate.ready_to_listen && !candidate.needs_reload:
+            case .candidate(let candidate) where canListenToDirectoryCandidate(candidate):
                 if directoryActionNotice?.owner?.op == Self.copyCandidateNotice { clearDirectoryActionError() }
                 listenToCandidate(candidate, compose: true)
             default: break
@@ -1370,6 +1388,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             return directorySectionCell(id: id, title: title, width: width)
         case .candidate(let candidate):
             return DirectoryCandidateCellView(candidate, visual: resolveHarnessVisual(candidate.harness, harnesses: harnessMap), width: width,
+                blockedRoute: blockedDirectoryRoute(for: candidate),
+                onRecover: { [weak self] recovery in
+                    guard let self, self.directoryVisible, self.localCandidates.contains(candidate),
+                          let blocked = self.blockedDirectoryRoute(for: candidate),
+                          (blocked.recovery ?? .hubSettings) == recovery else { return }
+                    self.recoverDirectoryHub(candidate.hub, using: recovery)
+                },
                 onListen: { [weak self] in self?.listenFromDirectoryRow(candidate) },
                 onCopy: { [weak self] command, control in self?.copyText(command, control: control) })
         default: break
@@ -1421,7 +1446,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func listenFromDirectoryRow(_ candidate: DirectoryCandidate) {
-        guard directoryQuerySynchronized, let table = directoryTableView,
+        guard directoryQuerySynchronized, canListenToDirectoryCandidate(candidate), let table = directoryTableView,
               let row = directoryRows.firstIndex(of: .candidate(candidate)) else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         if directoryActionNotice?.owner?.op == Self.copyCandidateNotice { clearDirectoryActionError() }

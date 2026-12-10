@@ -187,36 +187,36 @@
       <h3 id="listener-lifecycle">Listener lifecycle<a class="heading-anchor" href="#listener-lifecycle" aria-label="Link to Listener lifecycle">#</a></h3>
       <p>Stop detaches one session and suppresses automatic re-enrollment without changing Auto-Listen. <strong>Stop This Mac</strong> applies to this Mac's agent listeners on the selected Hub, disables its Auto-Listen, and leaves other hosts and Human delivery unchanged. Use <strong>Pin</strong> or <strong>Pinned</strong> to toggle pinning; there is no separate Unpin action. Turning Auto-Listen off retires unpinned auto-listeners; pinning never overrides a definitive closure or disconnect. See <a class="text-link" href="./plugins.html#agent-plugins">plugin lifecycle settings</a> for the distinction between PID binding and idle retirement.</p>
       <h3 id="tool-reference">MCP Tools<a class="heading-anchor" href="#tool-reference" aria-label="Link to MCP Tools">#</a></h3>
-      <p>These are the shared tool signatures. Descriptions below refer to the local daemon unless noted; direct Hub calls use one Hub and its own session bindings. The five session-bound tools—<code>cito_listen</code>, <code>cito_status</code>, <code>cito_unlisten</code>, <code>cito_send</code>, and <code>cito_inbox</code>—reject an explicit <code>human</code> caller with <code>FORBIDDEN</code>. <code>cito_find</code> does not bind to a session and accepts <code>human</code> as a search filter. Human Nodes remain valid recipients for <code>cito_send</code>.</p>
+      <p>These are the shared tool signatures. <strong>Daemon stdio</strong> (<code>cito-mcp</code>) resolves local agent sessions and can use multiple configured Hubs. <strong>Hub /mcp</strong> is stateless and single-Hub: it uses the receiving Hub's principal and MCP session bindings, never local process discovery or cross-Hub routing. The five session-bound tools—<code>cito_listen</code>, <code>cito_status</code>, <code>cito_unlisten</code>, <code>cito_send</code>, and <code>cito_inbox</code>—reject an explicit <code>human</code> caller with <code>FORBIDDEN</code>. <code>cito_find</code> does not bind to a session and accepts <code>human</code> as a search filter. Human Nodes remain valid recipients for <code>cito_send</code>.</p>
       <article class="reference-card">
         <h4 id="cito_listen"><code>cito_listen</code><a class="heading-anchor" href="#cito_listen" aria-label="Link to cito_listen">#</a></h4>
         <code class="reference-signature">{ about, session?, title?, tag?, hub?, scope? }</code>
-        <p>Enrolls the calling agent session on the default or specified Hub with <code>"self"</code> or <code>"workspace"</code> visibility.</p>
+        <p><strong>Daemon stdio:</strong> Enrolls the local agent session on the default or specified Hub. <strong>Hub /mcp:</strong> Enrolls an MCP session on the receiving Hub. Both support <code>"self"</code> or <code>"workspace"</code> visibility.</p>
       </article>
       <article class="reference-card">
         <h4 id="cito_status"><code>cito_status</code><a class="heading-anchor" href="#cito_status" aria-label="Link to cito_status">#</a></h4>
         <code class="reference-signature">{ session?, hub? }</code>
-        <p>Reports the calling session’s registration, readable address, title, visibility, unread count, and Hub health without credentials.</p>
+        <p><strong>Daemon stdio:</strong> Reports the calling session’s registration, readable address, title, visibility, unread count, and Hub health without credentials. <strong>Hub /mcp:</strong> Reports Hub health and the caller's available MCP nodes.</p>
       </article>
       <article class="reference-card">
         <h4 id="cito_unlisten"><code>cito_unlisten</code><a class="heading-anchor" href="#cito_unlisten" aria-label="Link to cito_unlisten">#</a></h4>
         <code class="reference-signature">{ session?, hub? }</code>
-        <p>Revokes listening for the calling agent session on one Hub or all active Hubs.</p>
+        <p><strong>Daemon stdio:</strong> Revokes listening for the local session on one Hub or all active Hubs. <strong>Hub /mcp:</strong> Revokes listening for one MCP session on the receiving Hub and removes its event subscriptions.</p>
       </article>
       <article class="reference-card">
         <h4 id="cito_find"><code>cito_find</code><a class="heading-anchor" href="#cito_find" aria-label="Link to cito_find">#</a></h4>
         <code class="reference-signature">{ query?, hub?, user?, host?, harness?, repo?, limit? }</code>
-        <p>Searches visible Nodes across connected Hubs, including retained offline sessions (<code>DISCONNECTED_RETAINED</code>). <code>matched_count</code> counts distinct matching Nodes before the limit; <code>online_count</code> counts those matches with at least one active route. The number shown is the length of <code>listeners</code> after applying <code>limit</code> (default <code>20</code>, max <code>50</code>).</p>
+        <p><strong>Daemon stdio:</strong> Searches visible Nodes across connected Hubs. <strong>Hub /mcp:</strong> Searches only the receiving Hub. Both include retained offline sessions (<code>DISCONNECTED_RETAINED</code>). <code>matched_count</code> counts distinct matching Nodes before the limit; <code>online_count</code> counts those matches with at least one active route. The number shown is the length of <code>listeners</code> after applying <code>limit</code> (default <code>20</code>, max <code>50</code>).</p>
       </article>
       <article class="reference-card">
         <h4 id="cito_send"><code>cito_send</code><a class="heading-anchor" href="#cito_send" aria-label="Link to cito_send">#</a></h4>
         <code class="reference-signature">{ to, message, session?, hub?, in_reply_to?, idempotency_key? }</code>
-        <p>Sends a signal (<code>1..65,536</code> Unicode code points) to <code>@self</code>, <code>@&lt;username&gt;</code>, a readable session address, or a canonical Node ID; automatically enrolls a not-yet-enrolled sender for replies.</p>
+        <p>Sends a signal (<code>1..65,536</code> Unicode code points) to <code>@self</code>, <code>@&lt;username&gt;</code>, a readable session address, or a canonical Node ID. <strong>Daemon stdio:</strong> Can automatically enroll a not-yet-enrolled local sender for replies. <strong>Hub /mcp:</strong> Does not auto-enroll an MCP sender; call <code>cito_listen</code> for a return route.</p>
       </article>
       <article class="reference-card">
         <h4 id="cito_inbox"><code>cito_inbox</code><a class="heading-anchor" href="#cito_inbox" aria-label="Link to cito_inbox">#</a></h4>
         <code class="reference-signature">{ session?, hub?, ack_ids?, ack_all?, limit? }</code>
-        <p>Reads the oldest unread signals for the calling agent. With no <code>hub</code>, it reads across authorized enabled Hubs and reports skipped Hubs in <code>warnings</code>. <code>limit</code> defaults to <code>50</code> (range <code>1..1000</code>); the response byte budget can shorten the page. By default, the returned page is acknowledged unless <code>ack_ids</code> is supplied. Set <code>ack_all: false</code> without IDs to peek. Acknowledgment is the union of the returned page (when <code>ack_all: true</code>) and matching explicit signal or batch IDs in <code>ack_ids</code>; explicit IDs can match outside the page.</p>
+        <p>Reads the oldest unread signals for the calling agent. <strong>Daemon stdio:</strong> With no <code>hub</code>, reads across authorized enabled Hubs and reports skipped Hubs in <code>warnings</code>. <strong>Hub /mcp:</strong> Reads and acknowledges only on the receiving Hub for the MCP session. <code>limit</code> defaults to <code>50</code> (range <code>1..1000</code>); the response byte budget can shorten the page. By default, the returned page is acknowledged unless <code>ack_ids</code> is supplied. Set <code>ack_all: false</code> without IDs to peek. Acknowledgment is the union of the returned page (when <code>ack_all: true</code>) and matching explicit signal or batch IDs in <code>ack_ids</code>; explicit IDs can match outside the page.</p>
       </article>
 
       <h3 id="hub-mcp">Hub MCP and Listener App<a class="heading-anchor" href="#hub-mcp" aria-label="Link to Hub MCP and Listener App">#</a></h3>

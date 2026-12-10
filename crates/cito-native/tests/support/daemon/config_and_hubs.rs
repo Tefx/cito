@@ -23,21 +23,32 @@ fn opening_settings_projects_current_remote_mcp_advertisements() {
     fs::write(&f.config, config.to_string()).unwrap();
     f.daemon(&[]);
     let expect = |work_enabled, work_url| {
-        f.action_ok(json!({"op":"open_settings","hub":"local"}));
-        let snapshot = f.snapshot();
-        let hubs = snapshot["settings"]["hubs"].as_array().unwrap();
-        for (name, flag, url) in [
+        let expected = [
             ("work", work_enabled, work_url),
-            ("personal", false, Value::Null),
-        ] {
-            let row = hubs.iter().find(|row| row["name"] == name).unwrap();
-            assert_eq!(row["mcp_enabled"], flag, "{row}");
-            assert_eq!(row["mcp_url"], url, "{row}");
-        }
+            ("personal", json!(false), Value::Null),
+        ];
+        let matches = |hubs: &Value| {
+            expected.iter().all(|(name, flag, url)| {
+                hubs.as_array().unwrap().iter().any(|row| {
+                    row["name"] == *name
+                        && row.get("mcp_enabled") == Some(flag)
+                        && row.get("mcp_url") == Some(url)
+                })
+            })
+        };
+        wait(|| matches(&f.snapshot()["settings"]["hubs"]));
+        let (ok, out, err) = f.command(NATIVE, &["status", "--json"], "");
+        assert!(ok, "{err}");
+        assert!(
+            matches(&serde_json::from_str::<Value>(&out).unwrap()["hubs"]),
+            "{out}"
+        );
     };
-    expect(true, json!("https://hub.example.com/team/mcp"));
+    f.action_ok(json!({"op":"open_settings","hub":"local"}));
+    expect(json!(true), json!("https://hub.example.com/team/mcp"));
     enabled.shutdown();
-    expect(false, Value::Null);
+    f.action_ok(json!({"op":"hub_action","action":"reconnect","hub":"work"}));
+    expect(Value::Null, Value::Null);
     disabled.shutdown();
     engine.shutdown();
 }

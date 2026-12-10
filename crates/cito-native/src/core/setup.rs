@@ -1360,7 +1360,7 @@ fn setup_mcp_url(
         return Err("Hub is disabled".into());
     }
     apply_hub_url_override(hub, &default, &mut profile)?;
-    let mut endpoint = configured_hub_url(&profile).to_owned();
+    let endpoint = configured_hub_url(&profile);
     if endpoint == "local://" {
         if rest
             .get("host_hub")
@@ -1378,12 +1378,12 @@ fn setup_mcp_url(
         if host["enabled"] != true || host["running"] != true {
             return Err("Shared Hub is not running".into());
         }
-        endpoint = host["endpoint_url"]
+        return host["mcp_url"]
             .as_str()
-            .ok_or("Shared Hub endpoint is unavailable")?
-            .to_owned();
+            .map(str::to_owned)
+            .ok_or_else(|| "Shared Hub MCP URL is unavailable".into());
     }
-    let outcome = probe_hub_health(&endpoint, true);
+    let outcome = probe_hub_health(endpoint, true);
     match outcome {
         HubProbeOutcome::Unreachable(_) => Err("Hub is unreachable".into()),
         HubProbeOutcome::InvalidHubResponse(_) => {
@@ -1391,7 +1391,8 @@ fn setup_mcp_url(
         }
         HubProbeOutcome::Skipped
         | HubProbeOutcome::Healthy {
-            mcp_enabled: false, ..
+            mcp_enabled: None | Some(false),
+            ..
         } => Err("Hub does not advertise MCP support".into()),
         HubProbeOutcome::Healthy { mcp_url, .. } => {
             mcp_url.ok_or_else(|| "Hub does not advertise a usable MCP URL".into())

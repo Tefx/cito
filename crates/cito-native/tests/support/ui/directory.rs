@@ -44,12 +44,12 @@ fn register_search_peer(port: u16, suffix: &str, title: &str, repo: &str, about:
     assert_eq!((status, &receipt["ok"]), (200, &json!(true)), "{receipt}");
 }
 
-fn install_directory_provider(f: &Fixture) -> (std::path::PathBuf, Value) {
+fn install_directory_provider(f: &Fixture, pid_bound: bool) -> (std::path::PathBuf, Value) {
     let plugin = install_builtin_override(
         f,
         "fixture",
         json!({"id":"fixture","kind":"agent-harness","displayName":"Fixture","tier":"experimental",
-            "command":["python3","./driver.py"],"reloadCommand":"/refresh"}),
+            "command":["python3","./driver.py"],"pidBound":pid_bound,"reloadCommand":"/refresh"}),
     );
     fs::write(plugin.join("driver.py"), include_str!("../provider.py")).unwrap();
     let sessions = [
@@ -97,7 +97,7 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
             "local":{"url":"local://","auto_listen":false},
             "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none","auto_listen":false}
         }}));
-        let (options_path, mut options) = install_directory_provider(&f);
+        let (options_path, mut options) = install_directory_provider(&f, false);
         let mut cycle = RelayLoop::new(&f);
         f.action_ok(json!({"op":"refresh_available"}));
         cycle.until(|s| s.menu("header").is_object());
@@ -328,12 +328,308 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
 }
 
 #[test]
+fn real_daemon_pid_bound_candidate_without_an_endpoint_stays_visible() {
+    let _lock = serial();
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://","auto_listen":false}}}),
+    );
+    install_directory_provider(&f, true);
+    let mut cycle = RelayLoop::new(&f);
+    f.action_ok(json!({"op":"refresh_available"}));
+    let p = cycle.ui;
+    f.send(
+        p,
+        json!({"op":"test_open_panel","surface":"directory","compact":true}),
+    );
+    f.send(p, json!({"op":"test_directory_query","query":"#session-1"}));
+    let detail = "dir_candidate_detail:local:fixture:session-1";
+    let s = cycle.until(|s| s.directory(detail).is_object());
+    assert_eq!(
+        s.directory(detail)["text"],
+        "Session endpoint not ready · Fixture · acme/service · topic"
+    );
+    assert!(s
+        .directory("listen_directory:local:fixture:session-1")
+        .is_null());
+    assert!(s
+        .directory("recover_directory:local:fixture:session-1")
+        .is_null());
+    let receipt = cycle
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| {
+            frame["query"] == "#session-1"
+                && frame["local_candidates"][0]["session_id"] == "session-1"
+        })
+        .unwrap();
+    let row = &receipt["local_candidates"][0];
+    assert_eq!(row["hub_ready"], true);
+    assert_eq!(row["endpoint_ready"], false);
+    assert!(row["endpoint_pid"].is_null());
+    assert_eq!(row["ready_to_listen"], false);
+}
+
+#[test]
+fn local_candidates_recover_their_resolved_hub_without_listening() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["hubs"][1]["url"] = json!("https://cito.example.com");
+    let mut frame = state_with_settings(cfg);
+    frame["harnesses"][0]["pid_bound"] = json!(true);
+    let id = "work:fixture:session-1";
+    let detail = format!("dir_candidate_detail:{id}");
+    let recovery = format!("recover_directory:{id}");
+    let listen = format!("listen_directory:{id}");
+    let candidate = json!({"hub":"work","harness":"fixture","harness_label":"Fixture","session_id":"session-1",
+        "title":"Release review","cwd":"/workspace","repo":"acme/service","branch":"main",
+        "ready_to_listen":true,"needs_reload":false}); // Legacy readiness envelope.
+    let publish = |local: &Value| {
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"local_candidates":[local]}),
+        );
+    };
+    let open = |style: &str| {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        f.send(
+            p,
+            json!({"op":"test_open_panel","surface":"directory","compact":true}),
+        );
+    };
+    let key = || {
+        f.send(p, json!({"op":"test_focus_field","id":"directory_search"}));
+        f.send(p, json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36,"modifiers":["shift"]}));
+        assert_eq!(inspect(&f, p)["composer_open"], false);
+        assert_eq!(f.frames_for(p, "listen_session").count(), 0);
+    };
+    for (style, raw_style) in [("legacy", 0), ("overlay", 1)] {
+        for (status, auth, reason, subtitle, button, action) in [
+            (
+                "auth_required",
+                "oidc",
+                "oidc_sign_in",
+                "Sign-in required",
+                "Sign In…",
+                Some("login"),
+            ),
+            (
+                "auth_required",
+                "oidc",
+                "oidc_role_denied",
+                "Account lacks required role",
+                "Switch Account",
+                Some("switch_account"),
+            ),
+            (
+                "auth_required",
+                "token",
+                "token_rejected",
+                "Access token required",
+                "Edit Hub…",
+                None,
+            ),
+            (
+                "disconnected",
+                "none",
+                "",
+                "Hub unavailable",
+                "Hub Settings…",
+                None,
+            ),
+        ] {
+            let mut connected = frame.clone();
+            connected["settings"]["hubs"][1]["auth_mode"] = json!(auth);
+            connected["hubs"][1]["auth_mode"] = json!(auth);
+            send_ui_fixture(&f, p, connected.clone());
+            open(style);
+            publish(&candidate);
+            let ready = inspect(&f, p);
+            assert_eq!(ready.directory(&listen)["text"], "+ Listen");
+            assert_eq!(
+                ready.directory("directory_shortcuts")["text"],
+                "⇧↵ Listen & Message   ⎋ Close"
+            );
+            let mut blocked = connected;
+            let hub = &mut blocked["hubs"][1];
+            hub["status"] = json!(status);
+            hub["capabilities"] = json!({"auth_reason":reason});
+            send_ui_fixture(&f, p, blocked);
+            // The live Hub transition must repaint before a new Directory receipt arrives.
+            let changed = inspect(&f, p);
+            assert_eq!(changed.directory(&recovery)["text"], button);
+            key();
+            let mut unavailable = candidate.clone();
+            unavailable["hub_ready"] = json!(false);
+            unavailable["endpoint_ready"] = json!(true);
+            unavailable["ready_to_listen"] = json!(false);
+            publish(&unavailable);
+            for appearance in ["light", "dark"] {
+                let s = inspect_as(&f, p, Some(appearance));
+                assert_eq!(s.directory("directory_scroll")["scroller_style"], raw_style);
+                assert_eq!(
+                    s.directory("dir_section:local:work")["text"],
+                    "Available on This Mac · work"
+                );
+                assert_eq!(s.directory(&detail)["text"], format!("{subtitle} · work"));
+                assert_eq!(s.directory(&recovery)["text"], button);
+                assert!(s.directory(&listen).is_null());
+                assert_eq!(s.directory("directory_shortcuts")["text"], "⎋ Close");
+                let summary = s.directory("directory_summary");
+                let shortcuts = s.directory("directory_shortcuts");
+                assert_eq!(
+                    summary["text"],
+                    "0 shown · 0 matched · 0 online · 1 on this Mac"
+                );
+                assert!(
+                    shortcuts["x"].as_f64().unwrap() + shortcuts["width"].as_f64().unwrap()
+                        <= summary["x"].as_f64().unwrap()
+                );
+                assert!(
+                    summary["label_measured_width"].as_f64().unwrap()
+                        <= summary["label_width"].as_f64().unwrap()
+                );
+            }
+            key();
+            let actions = f.frames_for(p, "hub_action").count();
+            control(&f, p, &recovery);
+            let s = inspect(&f, p);
+            assert_eq!(s["directory_hub"], "");
+            assert_eq!(s.menu("header_hub_strip")["selected_id"], "hub:personal");
+            if let Some(intent) = action {
+                let request = latest(&f, p, "hub_action");
+                assert_eq!(f.frames_for(p, "hub_action").count(), actions + 1);
+                assert_eq!(request["hub"], "work");
+                assert_eq!(request["action"], intent);
+                assert_eq!(s["directory_open"], true);
+                f.send(
+                    p,
+                    json!({"op":"error","source_op":"hub_action","hub":"work",
+                    "request_id":request["request_id"],"error":"Sign-in failed"}),
+                );
+                control(&f, p, "close_directory");
+            } else {
+                assert_eq!(f.frames_for(p, "hub_action").count(), actions);
+                assert_eq!(s["directory_open"], false);
+                assert_eq!(s["settings_tab"], "hubs");
+                if auth == "token" {
+                    assert_eq!(
+                        s.settings("settings_hub_url")["text"],
+                        "https://cito.example.com"
+                    );
+                    assert_eq!(s.settings("settings_hub_token")["hidden"], false);
+                    control(&f, p, "cancel_add_hub");
+                } else {
+                    assert!(s.settings("add_hub_form").is_null());
+                    assert!(s.settings("settings_hubs_tab")["fully_visible_rows"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("settings_hub:work")));
+                }
+                control(&f, p, "close_settings");
+            }
+        }
+        send_ui_fixture(&f, p, frame.clone());
+        open(style);
+        for (hub_ready, reload, status) in [
+            (
+                true,
+                false,
+                "Session endpoint not ready · Fixture · acme/service · main",
+            ),
+            (true, true, "Run /refresh in Fixture before listening."),
+            (false, true, "Hub unavailable · work"),
+        ] {
+            let mut waiting = candidate.clone();
+            waiting["hub_ready"] = json!(hub_ready);
+            waiting["endpoint_ready"] = json!(reload);
+            waiting["ready_to_listen"] = json!(false);
+            waiting["needs_reload"] = json!(reload);
+            waiting["reload_command"] = json!(reload.then_some("/refresh"));
+            publish(&waiting);
+            for appearance in ["light", "dark"] {
+                let s = inspect_as(&f, p, Some(appearance));
+                assert_eq!(s.directory(&detail)["text"], status);
+                assert_eq!(
+                    s.directory(&format!("copy_reload:{id}"))["text"].as_str(),
+                    (hub_ready && reload).then_some("/refresh")
+                );
+                assert_eq!(
+                    s.directory(&recovery)["text"].as_str(),
+                    (!hub_ready).then_some("Hub Settings…")
+                );
+                assert!(s.directory(&listen).is_null());
+                assert_eq!(s.directory("directory_shortcuts")["text"], "⎋ Close");
+            }
+            key();
+        }
+        control(&f, p, "close_directory");
+    }
+}
+
+#[test]
+fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state_with_settings(settings()));
+    let publish = || send_fixture(&f, p, json!({"op":"directory","peers":[]}));
+    control(&f, p, "open_directory");
+    publish();
+    for style in ["legacy", "overlay"] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        for appearance in ["light", "dark"] {
+            let s = inspect_as(&f, p, Some(appearance));
+            assert_eq!(
+                s.directory("directory_empty_heading")["text"],
+                "No sessions or people yet"
+            );
+            assert_eq!(
+                s.directory("directory_empty_detail")["text"],
+                "Set up an agent app, then open a session to find it here."
+            );
+            assert_eq!(
+                s.directory("directory_open_apps")["text"],
+                "Set Up Agent Apps…"
+            );
+            assert!(s.directory("directory_reset_filters").is_null());
+            assert_eq!(
+                s.directory("directory_summary")["text"],
+                "0 shown · 0 matched · 0 online"
+            );
+        }
+        f.send(p, json!({"op":"test_directory_query","query":"missing"}));
+        publish();
+        for appearance in ["light", "dark"] {
+            let s = inspect_as(&f, p, Some(appearance));
+            assert_eq!(
+                s.directory("directory_empty_heading")["text"],
+                "No matching sessions or people"
+            );
+            assert_eq!(
+                s.directory("directory_reset_filters")["text"],
+                "Reset Filters"
+            );
+            assert!(s.directory("directory_open_apps").is_null());
+        }
+        control(&f, p, "directory_reset_filters");
+        publish();
+    }
+    control(&f, p, "directory_open_apps");
+    let s = inspect(&f, p);
+    assert_eq!(s["settings_open"], true);
+    assert_eq!(s["settings_tab"], "apps");
+    assert_eq!(s["directory_open"], false);
+}
+
+#[test]
 fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() {
     let _lock = serial();
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://","auto_listen":false}}}),
     );
-    let (options_path, mut options) = install_directory_provider(&f);
+    let (options_path, mut options) = install_directory_provider(&f, false);
     let mut cycle = RelayLoop::new(&f);
     f.action_ok(json!({"op":"refresh_available"}));
     cycle.until(|s| s.menu("header").is_object());

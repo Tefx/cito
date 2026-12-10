@@ -158,6 +158,11 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
         thread::yield_now();
     }
     assert!(client.stream_live.load(Ordering::SeqCst));
+    assert_eq!(
+        client.reconnect_revision(),
+        0,
+        "ordinary events are not reconnects"
+    );
     client.close();
     eof.recv_timeout(Duration::from_millis(200))
         .expect("close must release the active SSE socket");
@@ -1201,6 +1206,10 @@ fn https_transport_failures_mark_rpc_disconnected() {
     for op in ["fixture_short", "fixture_oversized"] {
         client.rpc("fixture_null", &json!({})).unwrap();
         assert_eq!(client.capabilities()["rpc_status"], "connected");
+        assert_eq!(
+            client.reconnect_revision(),
+            u64::from(op == "fixture_oversized")
+        );
         let error = client.rpc(op, &json!({})).unwrap_err();
         assert!(error.starts_with("HUB_UNAVAILABLE: "), "{error}");
         if op == "fixture_oversized" {
@@ -1209,6 +1218,7 @@ fn https_transport_failures_mark_rpc_disconnected() {
         assert_eq!(client.capabilities()["rpc_status"], "disconnected");
     }
     client.rpc("fixture_null", &json!({})).unwrap();
+    assert_eq!(client.reconnect_revision(), 2);
     drop(fixture);
     assert!(client
         .rpc("fixture_null", &json!({}))
@@ -1831,6 +1841,7 @@ fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
     second_live_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     client.wait_for_event(initial, Instant::now() + Duration::from_secs(2));
     assert!(client.event_revision() > initial);
+    assert_eq!(client.reconnect_revision(), 1);
     client.close();
     worker.join().unwrap();
     server.join().unwrap();

@@ -633,10 +633,63 @@ function inventoryDrift(label, documented, source) {
 }
 
 function sectionFrom(html, id) {
-  const section = html.match(new RegExp(`<h([23])\\b[^>]*\\bid="${id}"[^>]*>[\\s\\S]*?</h\\1>([\\s\\S]*?)(?=<h2\\b|</main>)`));
+  const section = html.match(new RegExp(`<h([23])\\b[^>]*\\bid="${id}"[^>]*>[\\s\\S]*?</h\\1>([\\s\\S]*?)(?=<h2\\b|<h\\1\\b|</main>)`));
   assert.ok(section, `Missing reference section #${id}`);
   return section[2];
 }
+
+test('homepage links its remote connector guides and shows both Directory shortcuts', () => {
+  const overview = new Map([...homepage.matchAll(/<section\b[^>]*aria-labelledby="([^"]+)"[^>]*>([\s\S]*?)<\/section>/g)]
+    .map(([, id, body]) => [id, body]));
+  for (const [id, href] of [['topology-heading', './docs/hosting.html#remote-mcp'], ['harnesses-heading', './docs/guide.html#cloud-chat']]) {
+    assert.ok(scanPage(overview.get(id)).links.some(link => link.attrs.href === href), `#${id}: missing ${href}`);
+  }
+  const directory = overview.get('directory-heading');
+  assert.match(directory, /<kbd>⌃⌥K<\/kbd> from any app/);
+  assert.match(directory, /<kbd>⌘K<\/kbd> inside Cito/);
+  assert.match(directory, /Available on This Mac.*<strong>\+ Listen<\/strong>/);
+});
+
+test('guide links from local setup to UI-first remote MCP onboarding', () => {
+  const guide = documents.get(guidePage);
+  for (const id of ['agent-apps', 'local-mcp']) {
+    assert.ok(scanPage(sectionFrom(guide, id)).links.some(link => link.attrs.href === '#cloud-chat'), `#${id}: missing cloud setup link`);
+  }
+  const firstStep = sectionFrom(guide, 'cloud-chat').match(/<ol>\s*<li>([\s\S]*?)<\/li>/)?.[1];
+  const sharing = sectionFrom(guide, 'sharing-across-your-own-macs-lan-tailscale');
+  for (const [id, body] of [['cloud-chat', firstStep], ['sharing-across-your-own-macs-lan-tailscale', sharing]]) {
+    assert.ok(body, `#${id}: missing copy instructions`);
+    const [ui] = decodeHtml(body).split('<code>cito setup --print-mcp-url --hub work</code>');
+    assert.notEqual(ui, decodeHtml(body), `#${id}: missing CLI alternative`);
+    assert.match(ui, /Settings → Agent Apps → Remote MCP Connectors/, id);
+    assert.match(ui, /Settings → Hubs & Network/, id);
+    assert.match(ui, /<strong>Copy MCP URL<\/strong>/, id);
+  }
+});
+
+test('hosting documents stateless Events capability negotiation and a copyable subscribe request', () => {
+  const eventPush = sectionFrom(hosting, 'event-push');
+  const capabilityKey = 'io.modelcontextprotocol/clientCapabilities';
+  const contract = decodeHtml(eventPush.match(/<p>[^\n]*stateless[^\n]*<\/p>/)?.[0] ?? '');
+  assert.ok(contract.includes(`params._meta["${capabilityKey}"]`));
+  assert.match(contract, /on each <code>events\/list<\/code>, <code>events\/subscribe<\/code>, and <code>events\/unsubscribe<\/code> request/);
+  assert.match(contract, /<code>-32015<\/code> even after <code>initialize<\/code>/);
+  for (const capability of ['{ "events": {} }', '{ "extensions": { "io.modelcontextprotocol/events": {} } }']) {
+    assert.ok(contract.includes(capability), `Missing Events capability shape ${capability}`);
+  }
+  const example = codeBlocks(eventPush).map(([, , , code]) => decodeHtml(code)).find(code => code.trimStart().startsWith('{'));
+  assert.ok(example, 'Missing JSON-RPC request example');
+  const {jsonrpc, id, method, params} = JSON.parse(example);
+  assert.equal(jsonrpc, '2.0');
+  assert.ok(id !== undefined);
+  assert.equal(method, 'events/subscribe');
+  assert.deepEqual(params._meta[capabilityKey], {events: {}});
+  assert.equal(params.name, 'cito.signal');
+  assert.ok(params.arguments.session);
+  assert.equal(params.delivery.mode, 'webhook');
+  assert.equal(new URL(params.delivery.url).origin, 'https://events.example.com');
+  assert.equal(params.delivery.secret, 'whsec_...');
+});
 
 function tableRows(table) {
   const body = table.match(/<tbody\b[^>]*>([\s\S]*?)<\/tbody>/)?.[1];
@@ -814,8 +867,9 @@ test('architecture MCP reference cards match published tool schemas', () => {
   assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length, 'Duplicate MCP tool');
   const documented = new Map();
   const reference = sectionFrom(architecture, 'mcp-tools');
-  for (const [, id, name, signature] of reference.matchAll(/<h4 id="([^"]+)"><code>([^<]+)<\/code>.*?<\/h4>\s*<code class="reference-signature">([^<]+)<\/code>/g)) {
+  for (const [, id, name, signature, description] of reference.matchAll(/<h4 id="([^"]+)"><code>([^<]+)<\/code>.*?<\/h4>\s*<code class="reference-signature">([^<]+)<\/code>([\s\S]*?)<\/article>/g)) {
     assert.equal(id, name, 'MCP tool needs a direct fragment');
+    assert.match(description, /<strong>Daemon stdio:<\/strong>[\s\S]*<strong>Hub \/mcp:<\/strong>/, `${name}: distinguish daemon and Hub semantics`);
     const parameters = decodeHtml(signature);
     assert.ok(name && !documented.has(name), `architecture.html MCP: missing or duplicate tool name ${name}`);
     const params = parameters?.match(/^\{([^}]*)\}$/)?.[1];
@@ -881,6 +935,7 @@ test('docs align on No Auth and Two-Tier Hub Trust terminology', () => {
     assert.match(text, /\b(?:HubTrust|Hub Trust)\b/, `${label}: missing HubTrust / Hub Trust documentation`);
     assert.match(text, /\buntrusted\b/i, `${label}: missing untrusted trust-tier documentation`);
   }
+  assert.doesNotMatch(design, /daemon\/search\.rs/, 'docs/DESIGN.md: discovery helpers moved to core/mcp_protocol.rs');
   assert.match(design, /\bremote_ingress\b.*\bcard_trust\b.*\bbatch_submitted\b/s,
     'docs/DESIGN.md: missing v7 additive local_signals columns');
 });

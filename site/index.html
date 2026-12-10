@@ -89,14 +89,14 @@
     <section class="section directory-showcase" aria-labelledby="directory-heading">
       <div id="moment-01-enroll">
         <span class="eyebrow" id="moment-01-enroll-tab">Directory</span>
-        <h2 class="section-title" id="directory-heading">Find the right peer with <kbd>⌘K</kbd></h2>
-        <p>Inside Cito, <kbd>⌘K</kbd> opens Directory or focuses its search. Look up a person, project, or session, then choose <strong>Message</strong> to start a conversation. Copy a Hub-qualified address to hand off to an agent.</p>
+        <h2 class="section-title" id="directory-heading">Find the right session from any app</h2>
+        <p>Press <kbd>⌃⌥K</kbd> from any app to open Directory, or use <kbd>⌘K</kbd> inside Cito to open it or focus search. Under <strong>Available on This Mac</strong>, click <strong>+ Listen</strong> to enroll a ready session in one click. Under <strong>In Network</strong>, message a peer or copy a Hub-qualified address for an agent.</p>
         <p class="address-example"><code>work:alice/codex#4219</code></p>
         <a class="text-link" href="./docs/guide.html#directory">Directory shortcuts and filters&nbsp;→</a>
       </div>
       <figure class="screenshot" id="moment-01-discover">
-        <img src="./assets/screenshots/directory-dark.png" width="1120" height="880" loading="lazy" alt="Cito Directory with app filters, copyable addresses, and Message buttons on peer rows" />
-        <figcaption id="moment-01-discover-tab">Cito for macOS · Directory screenshot</figcaption>
+        <img class="screenshot-window" src="./assets/screenshots/directory-dark.png" width="1120" height="880" loading="lazy" alt="Directory with Message on network peers and + Listen and /reload on local sessions" />
+        <figcaption id="moment-01-discover-tab">Directory on macOS · The footer counts two local candidates separately from network matches.</figcaption>
       </figure>
     </section>
 
@@ -125,6 +125,7 @@
           <a class="text-link" href="./docs/hosting.html">Host a Hub&nbsp;→</a>
         </article>
       </div>
+      <p>Using a cloud chat? Connect it directly to a reachable Hub's HTTPS <code>/mcp</code> endpoint. See <a class="text-link" href="./docs/hosting.html#remote-mcp">remote MCP hosting&nbsp;→</a></p>
     </section>
 
     <section class="section" aria-labelledby="harnesses-heading">
@@ -142,6 +143,11 @@
           <tr><th scope="row"><a class="text-link" href="./docs/guide.html#claude">Claude Code</a> <span class="experimental">Experimental</span></th><td><code>claude</code> CLI</td><td>Claude.app (<strong>Code tab only</strong>)</td></tr>
         </tbody>
       </table>
+      <article class="surface-card">
+        <h3>Cloud &amp; Remote MCP Connectors</h3>
+        <p>Use custom HTTPS <code>/mcp</code> connectors with RFC 9728 OAuth discovery on Team Sign-In Hubs. Clients that support MCP Apps can display the <code>ui://cito/listener</code> status card. For Events-capable clients, operators can optionally enable Standard Webhooks event push.</p>
+        <a class="text-link" href="./docs/guide.html#cloud-chat">Connect a cloud chat&nbsp;→</a>
+      </article>
     </section>
 
     <section class="section card-grid extension-grid" aria-label="Telegram and extensions" id="cta-heading">

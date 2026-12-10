@@ -157,25 +157,25 @@
 
       <h3 id="agent-apps">Connect an agent app<a class="heading-anchor" href="#agent-apps" aria-label="Link to Connect an agent app">#</a></h3>
       <p>In <strong>Agent Apps</strong>, choose <strong>Set Up</strong> for an installed app. Cito does not change its configuration until you choose Set Up. Run <code>/reload</code> in open Pi sessions; restart open Claude Code sessions. Use <strong>Check &amp; Repair</strong> on an existing integration.</p>
-      <p>See <a class="text-link" href="../index.html#harnesses-heading">supported terminal and desktop apps</a> and <a class="text-link" href="#generated-config">the files setup writes</a>.</p>
+      <p>See <a class="text-link" href="../index.html#harnesses-heading">supported terminal and desktop apps</a> and <a class="text-link" href="#generated-config">the files setup writes</a>. For a remote connector, see <a class="text-link" href="#cloud-chat">Connect a cloud chat</a>.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img
             class="screenshot-img screenshot-settings"
             src="../assets/screenshots/settings-apps-dark.png"
-            alt="Agent Apps settings showing supported surfaces for Pi, Codex, Antigravity, and Experimental Claude Code, with Set Up for Antigravity"
+            alt="Agent Apps settings with the global shortcut, local app setup, and Copy MCP URL on the Remote MCP Connectors card"
             width="1040"
-            height="920"
+            height="1190"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          <strong><code>Settings… (⌘,) → Agent Apps</code>:</strong> Each card lists the supported CLI and desktop surfaces. In this example, Antigravity offers <code>Set Up</code>; Pi, Codex, and Experimental Claude Code offer <code>Check &amp; Repair</code> and <code>Disconnect</code>.
+          <strong><code>Settings… (⌘,) → Agent Apps</code>:</strong> Local app cards list supported CLI and desktop surfaces. The <strong>Remote MCP Connectors</strong> card below them copies a Hub endpoint, not a local app registration.
         </figcaption>
       </figure>
 
       <h3 id="local-mcp">Local MCP setup<a class="heading-anchor" href="#local-mcp" aria-label="Link to Local MCP setup">#</a></h3>
-      <p>Prefer <strong>Settings → Agent Apps → Set Up</strong> for a supported app; it installs both the MCP registration and any app-specific wake integration. A local MCP client that supports stdio can start <code>cito-mcp</code> with no arguments, or <code>cito mcp-stdio</code>. Choose the installed executable on your PATH or its absolute path (for a DMG install, launch Cito first to stage <code>~/.cito/bin/cito-mcp</code>). A manual stdio entry does not add native wake support to an unrecognized app. See <a class="text-link" href="#generated-config">generated configuration</a> for the supported apps. Do not expose or proxy the local daemon to reach it from a cloud client.</p>
+      <p>Prefer <strong>Settings → Agent Apps → Set Up</strong> for a supported app; it installs both the MCP registration and any app-specific wake integration. A local MCP client that supports stdio can start <code>cito-mcp</code> with no arguments, or <code>cito mcp-stdio</code>. Choose the installed executable on your PATH or its absolute path (for a DMG install, launch Cito first to stage <code>~/.cito/bin/cito-mcp</code>). A manual stdio entry does not add native wake support to an unrecognized app. See <a class="text-link" href="#generated-config">generated configuration</a> for the supported apps. To connect a cloud client, <a class="text-link" href="#cloud-chat">use the Hub's remote MCP endpoint</a>; do not expose or proxy the local daemon.</p>
 
       <h3 id="updates">Keep Cito up to date<a class="heading-anchor" href="#updates" aria-label="Link to Keep Cito up to date">#</a></h3>
       <p>Cito checks for stable releases automatically every 24 hours while running. Open <strong>Settings → Updates…</strong> to see the installed version and check for an update. For a standalone install, choose to install the offered release; a new major version requires confirmation. Before replacing the app, Cito matches the download to its SHA-256 checksum and uses stock macOS tools to verify the disk image and app signatures, the app identity and version, and Gatekeeper approval.</p>
@@ -229,20 +229,21 @@
       <p>Open <strong>Directory…</strong> to find a peer or a local session by user, repository, task, or session ID. Filter by <strong>Mine</strong>, choose <strong>People</strong> for Human Nodes, or select an app for its sessions. Under <strong>In Network</strong>, use <strong>Message</strong> to open a composer for a peer, or copy the address for an agent to use. Directory shows separate peer rows per Hub. The MCP tool <code>cito_find</code> and CLI <code>cito find</code> search Hub registrations only, not local candidates; they group matching routes to the same node, with active routes first.</p>
       <p>Under <strong>Available on This Mac</strong>, choose <strong>+ Listen</strong> to join a local session to the selected Hub. On a ready candidate, <kbd>⇧Return</kbd> (<strong>Listen &amp; Message</strong>) joins it and opens a composer after enrollment succeeds, without sending. If the row shows a reload command pill, click it to copy the command and run it in the agent app before joining.</p>
       <p>When more than one Hub is enabled, Directory and Activity offer <strong>All Hubs</strong>. In Directory, <strong>Available on This Mac · &lt;hub&gt;</strong> names the one Hub the local action will join (normally your default Hub, or the enabled Hub selected by a filter such as <code>hub:work</code>). Keep the Hub prefix on copied peer addresses such as <code>work:@alice</code>.</p>
+      <p>The footer counts local candidates separately as <strong>· N on this Mac</strong>. You can still enroll a local session when there are no network matches. If the unfiltered Directory is empty and the Hubs are connected, use <strong>Set Up Agent Apps…</strong> to get started.</p>
       <p><strong>Directory search:</strong> Paste <code>@alice</code>, <code>alice/pi#8a4f</code>, <code>work:alice/codex#4219</code>, or a canonical or public listener ID to match the recipient directly, not mentions in an <code>about</code> description. For keywords, active results come before retained results. Within each group, exact and token-prefix identity matches outrank substrings in identity or workspace fields, followed by matches in descriptions. Directory shows a short snippet around a description match and uses the same recent address-copy and accepted-send history as the menu to break ties.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img
             class="screenshot-img screenshot-window"
             src="../assets/screenshots/directory-dark.png"
-            alt="Directory with app filters, a copyable address for @alice (You), and Message buttons on peer rows"
+            alt="Directory with Message on network peers and + Listen and /reload on local sessions"
             width="1120"
             height="880"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          <strong>Directory:</strong> Copy the address of the selected inbox, <strong>@alice (You)</strong>, or use <strong>Message</strong> on a peer row. Your own inbox has no <strong>Message</strong> button.
+          <strong>Directory:</strong> On <strong>personal</strong>, <strong>Design review</strong> is ready for <strong>+ Listen</strong> and <strong>Build checks</strong> needs <code>/reload</code>. The footer shows <strong>2 on this Mac</strong> separately from network matches.
         </figcaption>
       </figure>
 
@@ -308,19 +309,20 @@
         <li>To share one inbox across Macs, both must connect to the same shared or remote Hub as the same principal. On <code>none</code> and <code>token</code> Hubs, use the same configured <code>user</code> (for example, <code>alice</code>) on both Macs. Matching usernames on two separate built-in Hubs does not merge their inboxes.</li>
       </ol>
 
+      <p>For an MCP client that can reach the shared endpoint, choose <strong>Copy MCP URL</strong> next to the selected address in <strong>Settings → Hubs &amp; Network → Share This Mac as a Hub</strong>. For an already-connected remote Hub, use its <strong>Copy MCP URL</strong> in <strong>Connected Hubs</strong>. <strong>Settings → Agent Apps → Remote MCP Connectors</strong> also offers <strong>Copy MCP URL</strong> when a URL is available. For a Hub configured as <code>work</code>, the CLI alternative is <code>cito setup --print-mcp-url --hub work</code>. Use <strong>Copy Invite Code</strong> instead when joining another Mac to the Hub.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img
             class="screenshot-img screenshot-settings"
             src="../assets/screenshots/settings-hubs-dark.png"
-            alt="Hubs &amp; Network settings with sharing controls, the default personal Hub, and Switch Account on the connected work Hub"
+            alt="Hubs &amp; Network settings with Copy MCP URL in the sharing card and on the connected work Hub row"
             width="1040"
-            height="920"
+            height="996"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          <strong><code>Settings… (⌘,) → Hubs &amp; Network</code>:</strong> The Mac is sharing its default <strong>personal</strong> Hub. Use <strong>Join from Clipboard</strong> or <strong>Add Hub…</strong> to connect another Hub. The connected OIDC Hub <strong>work</strong> offers <strong>Switch Account</strong>.
+          <strong><code>Settings… (⌘,) → Hubs &amp; Network</code>:</strong> Copy the URL for this Mac's shared endpoint or for the connected <strong>work</strong> Hub. <strong>Copy Invite Code</strong> is a separate action for joining another Mac.
         </figcaption>
       </figure>
       <p>Change the sharing port with <strong>Apply</strong>; choose <strong>Access: Token</strong> or <strong>Access: No Auth</strong>, and set <strong>Inbound Trust</strong> to <strong>Untrusted</strong> (default) or <strong>Trusted</strong> for incoming HTTP signals. No Auth sharing has no authentication and binds to <code>0.0.0.0</code> by default, exposing the Hub on reachable interfaces. Use it only on a trusted private network; never publish it to the internet. Invites never carry trust—each receiving Mac decides whether a remote Hub is <strong>Untrusted</strong> or <strong>Trusted</strong>. In <strong>Settings → Hubs &amp; Network</strong>, use <strong>Enable</strong> for a disabled Hub, <strong>Sign In…</strong> when an OIDC Hub needs authentication, or <strong>Switch Account</strong> on a connected OIDC Hub. If the current account lacks a role required by the Hub, the next sign-in forces account selection. Editing a Hub URL clears its saved static token and inherited OIDC scopes unless you explicitly supply replacements. Saving or joining an enabled Hub verifies its <code>/health</code> access mode and shared access token when reachable (keeping the editor open on mismatch or rejected token) and saves with an automatic-retry warning when offline. The menu’s attention drawer offers <strong>Connect</strong> for a disconnected Hub.</p>
@@ -335,7 +337,7 @@
       <p>Run <code>cito status --hub work</code> to check a single Hub. Use <code>cito --help</code>, <code>cito -h</code>, or <code>cito help</code> for usage, or <code>cito help status</code> for that command.</p>
       <h3 id="cloud-chat">Connect a cloud chat<a class="heading-anchor" href="#cloud-chat" aria-label="Link to Connect a cloud chat">#</a></h3>
       <ol>
-        <li>Ask your Hub operator for its public HTTPS MCP URL. If the Hub is already configured on your Mac as <code>work</code>, run <code>cito setup --print-mcp-url --hub work</code>. Use the printed URL (for example, <code>https://cito.example.com/mcp</code> or <code>https://cito.example.com/work/mcp</code>), not the Hub base, a local stdio command, or a token-bearing invite.</li>
+        <li>In <strong>Settings → Agent Apps → Remote MCP Connectors</strong>, click <strong>Copy MCP URL</strong>. To pick a particular remote Hub, use <strong>Copy MCP URL</strong> on its row under <strong>Settings → Hubs &amp; Network → Connected Hubs</strong>. The CLI alternative for a Hub configured as <code>work</code> is <code>cito setup --print-mcp-url --hub work</code>. If you don't have the Hub configured, ask its operator for the URL. Use an HTTPS endpoint reachable by the connector (for example, <code>https://cito.example.com/mcp</code> or <code>https://cito.example.com/work/mcp</code>), not the Hub base, a local stdio command, or a token-bearing invite.</li>
         <li>In a chat service that supports custom remote MCP connectors, create a connector using the HTTPS URL and HTTP transport. For an OIDC Hub, select OAuth and follow the connector's sign-in flow; it must support protected-resource discovery and obtain an access token for the MCP resource, not reuse a desktop sign-in token. For a Token Hub, use the connector's secure bearer credential setting if supported. See <a class="text-link" href="./hosting.html#remote-mcp">operator setup</a> if discovery or sign-in fails.</li>
         <li>Enable the connector in a chat and call <code>cito_listen</code> (for example, with <code>about: "Build coordination"</code> and <code>session: "cloud"</code>). Use the address reported by Cito to send a test signal from another enrolled node, then use <code>cito_inbox</code> with the same session to check the message. If the client supports MCP Apps, <code>cito_listen</code> and <code>cito_status</code> can open <code>ui://cito/listener</code>, which uses read-only <code>cito_poll</code> to show listener and delivery state without acknowledging the inbox.</li>
       </ol>

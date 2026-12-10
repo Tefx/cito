@@ -246,12 +246,26 @@ fn setup_print_mcp_url_selects_a_hub_and_fails_closed() {
     let shared = port();
     config["default_hub"] = json!("local");
     config["host_hub"] =
-        json!({"enabled":true,"bind":"127.0.0.1","port":shared,"token":"fixture-token"});
+        json!({"enabled":true,"bind":"0.0.0.0","port":shared,"token":"fixture-token"});
     fs::write(&f.config, config.to_string()).unwrap();
-    f.daemon(&[]);
+    // The advertised address need not be reachable from the CLI. The IPv4-only
+    // listener cannot answer a second /health request on this IPv6 endpoint.
+    f.daemon(&[("CITO_TAILSCALE_HOST", "::1")]);
+    let host = &f.snapshot()["settings"]["host_hub"];
+    assert_eq!(host["endpoint_url"], format!("http://[::1]:{shared}"));
+    for (base, mcp) in [
+        ("endpoint_url", "mcp_url"),
+        ("tailscale_url", "tailscale_mcp_url"),
+        ("lan_url", "lan_mcp_url"),
+    ] {
+        let expected =
+            cito_native::plugins::hub_endpoint_url(host[base].as_str().unwrap(), "/mcp").unwrap();
+        assert_eq!(host[mcp], expected.as_str());
+        assert!(!expected.as_str().contains("fixture-token"));
+    }
     let (ok, out, err) = command(None);
     assert!(ok, "{err}");
-    assert_eq!(out.trim(), format!("{}/mcp", endpoint(shared)));
+    assert_eq!(out.trim(), host["mcp_url"].as_str().unwrap());
     assert!(err.is_empty(), "{err}");
     personal.shutdown();
     engine.shutdown();
@@ -359,7 +373,7 @@ fn ui_login_coalesces_by_hub_while_other_actions_settle() {
     let mut hubs = json!({"local":{"url":"local://"}});
     for (hub, listener) in &issuers {
         let issuer = format!("http://{}", listener.local_addr().unwrap());
-        hubs[*hub] = json!({"url":issuer,"issuer":issuer,"authMode":"oidc","clientId":"client"});
+        hubs[*hub] = json!({"url":format!("http://127.0.0.1:1/{hub}"),"issuer":issuer,"authMode":"oidc","clientId":"client"});
     }
     let f = Fixture::new(json!({"hubs":hubs,"default_hub":"local"}));
     let ui = f.dir.join("ui.py");

@@ -97,7 +97,91 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
         );
         assert_eq!(inspect(&f, p)["clipboard"], url);
         control(&f, p, "cancel_add_hub");
+        cfg["hubs"][1]["mcp_enabled"] = json!(false);
+        f.send(p, json!({"op":"settings","settings":cfg}));
         assert_eq!(actions(&inspect_as(&f, p, Some(appearance))), baseline);
+    }
+}
+
+#[test]
+fn connected_hub_row_mcp_copy_fits_beside_account_and_management_actions() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let url = "https://hub.example.com/team/mcp";
+    cfg["hubs"][0]["is_default"] = json!(false);
+    cfg["hubs"][0]["mcp_enabled"] = json!(true);
+    cfg["hubs"][0]["mcp_url"] = json!(url);
+    cfg["hubs"][1]["is_default"] = json!(true);
+    cfg["hubs"][1]["auth_mode"] = json!("oidc");
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
+    f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
+    control(&f, p, "settings_tab:hubs");
+    let copy_id = "copy_hub_mcp_url:work";
+    for (appearance, style) in ["light", "dark"]
+        .into_iter()
+        .flat_map(|appearance| ["legacy", "overlay"].map(|style| (appearance, style)))
+    {
+        f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        for (flag, candidate, status, title, visible) in [
+            (None, Some(url), "connecting", "Sign In…", false),
+            (Some(false), Some(url), "connected", "Switch Account", false),
+            (Some(true), None, "connected", "Switch Account", false),
+            (Some(true), Some(""), "connected", "Switch Account", false),
+            (Some(true), Some(url), "connected", "Switch Account", true),
+            (Some(true), Some(url), "auth_required", "Sign In…", true),
+        ] {
+            cfg["hubs"][1]["mcp_enabled"] = json!(flag);
+            cfg["hubs"][1]["mcp_url"] = json!(candidate);
+            cfg["hubs"][1]["status"] = json!(status);
+            cfg["hubs"][1]["can_login"] = json!(status != "connected");
+            f.send(p, json!({"op":"settings","settings":cfg}));
+            let s = inspect_as(&f, p, Some(appearance));
+            assert_eq!(
+                s.settings("settings_hubs_tab")["scroller_style"],
+                i32::from(style == "overlay")
+            );
+            assert!(s.settings("settings_hubs_tab")["fully_visible_rows"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("settings_hub:work")));
+            assert!(s.settings("copy_hub_mcp_url:personal").is_null());
+            for (id, expected) in [
+                ("login", title),
+                ("edit", "Edit"),
+                ("toggle", "Disable"),
+                ("remove", "Remove"),
+            ] {
+                assert_eq!(s.settings(&format!("{id}_hub:work"))["text"], expected);
+            }
+            assert!(s.settings("default_hub:work").is_object());
+            let hub_name = s.settings("settings_hub_name:work");
+            assert!(
+                hub_name["label_width"].as_f64().unwrap()
+                    >= hub_name["label_measured_width"].as_f64().unwrap()
+            );
+            let copy = s.settings(copy_id);
+            assert_eq!(copy.is_object(), visible);
+            if visible {
+                assert_eq!(copy["accessibility_role"], "AXButton");
+                assert_eq!(copy["accessibility_label"], "Copy MCP URL");
+                if status == "connected" {
+                    render_png_as(
+                        &f,
+                        p,
+                        "settings",
+                        &format!("mcp_hub_row_{appearance}_{style}.png"),
+                        Some(appearance),
+                    );
+                }
+                control(&f, p, copy_id);
+                let copied = inspect_as(&f, p, Some(appearance));
+                assert_eq!(copied["clipboard"], url);
+                assert_eq!(copied.settings(copy_id)["text"], "✓ MCP URL Copied");
+                assert_eq!(copied.settings(copy_id)["width"], copy["width"]);
+            }
+        }
     }
 }
 
@@ -2473,7 +2557,7 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     );
 }
 #[test]
-fn settings_four_agent_apps_fit_without_scrolling() {
+fn settings_four_agent_apps_fit_above_remote_connectors() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let apps = [
@@ -2528,8 +2612,8 @@ fn settings_four_agent_apps_fit_without_scrolling() {
         }
         for (style, style_value) in [("legacy", 0), ("overlay", 1)] {
             f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
-            // Try to scroll away from the resting position; there should be no range.
-            f.send(p, json!({"op":"test_settings_scroll","offset":100}));
+            // The connector card adds scroll range below the local App cards.
+            f.send(p, json!({"op":"test_settings_scroll","offset":1000}));
             for appearance in ["light", "dark"] {
                 let snapshot = inspect_as(&f, p, Some(appearance));
                 let panel = snapshot.settings("settings_panel");
@@ -2539,16 +2623,24 @@ fn settings_four_agent_apps_fit_without_scrolling() {
                 assert_eq!(scroll["hidden"], false);
                 assert_eq!(scroll["scroller_style"], style_value);
                 assert_eq!(scroll["content_height"], 368);
-                assert_eq!(scroll["document_height"], 368);
-                assert_eq!(scroll["content_y"], 0);
-                assert_eq!(scroll["scroll_required"], false);
+                let document_height = number(&scroll, "document_height");
+                assert!(document_height > 368.0);
+                assert_eq!(number(&scroll, "content_y"), document_height - 368.0);
+                assert_eq!(scroll["scroll_required"], true);
+                assert!(scroll["fully_visible_rows"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("global_shortcut_row")));
                 let mut previous_y = None;
                 for (id, name, tier, surfaces) in apps {
                     let card = snapshot.settings(&format!("settings_app:{id}"));
                     assert_eq!(card["hidden"], false);
                     assert_eq!(card["height"], 73);
                     let y = number(&card, "y");
-                    assert!(y >= 8.0 && top(&card) <= 368.0);
+                    assert!(
+                        y > number(&snapshot.settings("remote_mcp_connectors"), "y")
+                            && top(&card) <= document_height
+                    );
                     if let Some(previous_y) = previous_y {
                         assert_eq!(previous_y - top(&card), 5.0);
                     }
@@ -2983,6 +3075,14 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
     let mcp_url = format!("{endpoint}/mcp");
     assert_eq!(remote["mcp_enabled"], true);
     assert_eq!(remote["mcp_url"], mcp_url);
+    control(&client, ui, "copy_hub_mcp_url:remote");
+    assert_eq!(inspect(&client, ui)["clipboard"], mcp_url);
+    control(&client, ui, "settings_tab:apps");
+    assert_eq!(
+        inspect(&client, ui).settings("remote_mcp_endpoint")["text"],
+        mcp_url
+    );
+    control(&client, ui, "settings_tab:hubs");
     control(&client, ui, "edit_hub:remote");
     for appearance in ["light", "dark"] {
         let sheet = inspect_as(&client, ui, Some(appearance));

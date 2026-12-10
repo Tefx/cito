@@ -128,22 +128,40 @@ impl HubMcpHealth {
             return None;
         };
         Some(Self {
-            enabled: mcp_enabled,
+            enabled: mcp_enabled?,
             url: mcp_url,
         })
     }
 }
+
+struct McpObservation {
+    started: Instant,
+    reconnect: u64,
+    health: Option<HubMcpHealth>,
+}
+
+type McpResult = (String, Arc<AtomicBool>, McpObservation);
 
 #[derive(Default)]
 struct HubRuntime {
     control: Option<HubControl>,
     last_error: Option<(String, bool)>,
     channel_inventory: Option<Arc<ChannelInventory>>,
-    mcp_health: Option<(Instant, Option<HubMcpHealth>)>,
+    mcp_health: Option<McpObservation>,
     observations: HashMap<HubWorker, (u64, Instant)>,
 }
 
 impl HubRuntime {
+    fn record_mcp(&mut self, observation: McpObservation) {
+        if self
+            .mcp_health
+            .as_ref()
+            .is_none_or(|last| last.started <= observation.started)
+        {
+            self.mcp_health = Some(observation);
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.control.is_none()
             && self.last_error.is_none()
@@ -231,6 +249,7 @@ impl std::ops::DerefMut for DaemonService {
 enum HubWorker {
     Listener(String),
     Directory,
+    McpHealth,
     Channels,
     AutoHuman,
     AutoAgent,
@@ -399,6 +418,10 @@ pub struct DaemonService {
     last_authority_epoch: u64,
     events: Vec<thread::JoinHandle<()>>,
     workers: HashMap<HubWorkerKey, thread::JoinHandle<()>>,
+    mcp_results: (
+        std::sync::mpsc::Sender<McpResult>,
+        std::sync::mpsc::Receiver<McpResult>,
+    ),
     probes: HashMap<String, EndpointProbe>,
     session_activity: Option<super::session_activity::SessionActivity>,
     discovery_revision: u64,
@@ -800,6 +823,7 @@ impl DaemonService {
             last_authority_epoch: 0,
             events: Vec::new(),
             workers: HashMap::new(),
+            mcp_results: std::sync::mpsc::channel(),
             probes: HashMap::new(),
             session_activity: Some(super::session_activity::SessionActivity::new(
                 config, plugins,
@@ -964,66 +988,62 @@ impl DaemonService {
         }
     }
 
-    fn refresh_hub_mcp_health<'a, S: std::borrow::BorrowMut<Self>>(
-        owner: &'a Mutex<S>,
-        mut guard: std::sync::MutexGuard<'a, S>,
-        only: Option<&str>,
-    ) -> Result<std::sync::MutexGuard<'a, S>, String> {
-        let targets: Vec<_> = (*guard)
-            .borrow_mut()
-            .slots
-            .values()
-            .filter(|slot| slot.local.is_none() && only.is_none_or(|hub| slot.name == hub))
-            .map(|slot| {
-                (
-                    slot.name.clone(),
-                    string(&slot.config, "url").to_owned(),
-                    slot.closed.clone(),
-                )
-            })
-            .collect();
-        if targets.is_empty() {
-            return Ok(guard);
-        }
-        let started = Instant::now();
-        drop(guard);
-        let mut observations = Vec::new();
-        for batch in targets.chunks(4) {
-            thread::scope(|scope| {
-                let probes: Vec<_> = batch
-                    .iter()
-                    .map(|(hub, url, authority)| {
-                        scope.spawn(move || {
-                            (
-                                hub.clone(),
-                                authority.clone(),
-                                HubMcpHealth::from_probe(probe_hub_health(url, true)),
-                            )
-                        })
-                    })
-                    .collect();
-                observations.extend(probes.into_iter().map(|probe| probe.join().unwrap()));
-            });
-        }
-        let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
-        let service = (*guard).borrow_mut();
-        for (hub, authority, health) in observations {
-            if service
+    fn refresh_hub_mcp_health(&mut self) {
+        for (name, authority, observation) in self.mcp_results.1.try_iter() {
+            if self
+                .access
                 .slots
-                .get(&hub)
+                .get(&name)
                 .is_some_and(|slot| Arc::ptr_eq(&authority, &slot.closed))
             {
-                let runtime = service.hubs.entry(hub).or_default();
-                if runtime
-                    .mcp_health
-                    .as_ref()
-                    .is_none_or(|(previous, _)| *previous <= started)
-                {
-                    runtime.mcp_health = Some((started, health));
-                }
+                self.hubs.entry(name).or_default().record_mcp(observation);
             }
         }
-        Ok(guard)
+        let started = Instant::now();
+        for (name, slot) in &self.access.slots {
+            if slot.local.is_some() {
+                continue;
+            }
+            let reconnect = slot.reconnect_revision();
+            if self
+                .hubs
+                .get(name)
+                .and_then(|hub| hub.mcp_health.as_ref())
+                .is_some_and(|last| {
+                    let ttl = if last.reconnect != reconnect {
+                        1
+                    } else if last.health.is_none() {
+                        5
+                    } else {
+                        60
+                    };
+                    started.duration_since(last.started) < Duration::from_secs(ttl)
+                })
+            {
+                continue;
+            }
+            self.workers
+                .entry((name.clone(), HubWorker::McpHealth))
+                .or_insert_with(|| {
+                    let results = self.mcp_results.0.clone();
+                    let authority = slot.closed.clone();
+                    let url = string(&slot.config, "url").to_owned();
+                    let name = name.clone();
+                    thread::spawn(move || {
+                        let health = HubMcpHealth::from_probe(probe_hub_health(&url, true));
+                        let _ = results.send((
+                            name,
+                            authority,
+                            McpObservation {
+                                started,
+                                reconnect,
+                                health,
+                            },
+                        ));
+                        wake_daemon();
+                    })
+                });
+        }
     }
 
     // Reload reconciles channel activity after publishing the replacement, so a
@@ -1039,7 +1059,8 @@ impl DaemonService {
         let workers: Vec<_> = self
             .workers
             .keys()
-            .filter(|(hub, _)| hub == name)
+            // Let the bounded health request settle before starting its successor.
+            .filter(|(hub, kind)| hub == name && *kind != HubWorker::McpHealth)
             .cloned()
             .collect();
         for key in workers {
@@ -1073,6 +1094,9 @@ impl DaemonService {
 
     pub fn reload_slots(&mut self) -> Result<(), String> {
         let result = self.reload_slot_authorities();
+        if result.is_ok() && !self.closing {
+            self.refresh_hub_mcp_health();
+        }
         self.reconcile_local_channels_active();
         result
     }
@@ -2107,9 +2131,9 @@ impl DaemonService {
             .filter(|(_, worker)| worker.is_finished())
             .map(|(key, _)| key.clone())
             .collect();
-        let inventory_finished = finished
+        let projection_finished = finished
             .iter()
-            .any(|(_, kind)| *kind == HubWorker::Channels);
+            .any(|(_, kind)| matches!(kind, HubWorker::Channels | HubWorker::McpHealth));
         for key in finished {
             if let Some(worker) = self.workers.remove(&key) {
                 let _ = worker.join();
@@ -2319,7 +2343,7 @@ impl DaemonService {
             .unwrap_or(false);
         self.discovery_revision = self.discovery_revision.wrapping_add(u64::from(changed));
         self.auto_listen()?;
-        if changed || inventory_finished || self.last_ui.elapsed() >= Duration::from_secs(1) {
+        if changed || projection_finished || self.last_ui.elapsed() >= Duration::from_secs(1) {
             if self.should_poll_push_ui() {
                 self.push_ui();
             }

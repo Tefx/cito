@@ -7,9 +7,12 @@ fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url()
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let default_url = "http://127.0.0.1:4291";
-    let lan_url = "http://192.168.100.200:4291";
+    let lan_url = "http://198.51.100.200:4291";
     let tailscale_url = "http://studio-development-laptop.tail.example.net:4291";
     let copy_id = "copy_host_hub_mcp_url";
+    let projected_default = "http://127.0.0.1:4291/default/mcp";
+    let projected_lan = "http://198.51.100.200:4291/lan/mcp";
+    let projected_tailscale = "http://studio-development-laptop.tail.example.net:4291/tail/mcp";
     cfg["host_hub"] = json!({
         "enabled":true,"running":true,"port":4291,"endpoint_url":default_url,
         "token":"not-in-the-url","auth_mode":"token",
@@ -20,20 +23,29 @@ fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url()
     let right = |view: &Value| number(view, "x") + number(view, "width");
     let mid_y = |view: &Value| number(view, "y") + number(view, "height") / 2.0;
     let snapshot_for = |appearance: &str| inspect_as(&f, p, Some(appearance));
-    for appearance in ["light", "dark"] {
+    for (appearance, style) in ["light", "dark"]
+        .into_iter()
+        .flat_map(|appearance| ["legacy", "overlay"].map(|style| (appearance, style)))
+    {
         f.send(p, json!({"op":"test_appearance","appearance":appearance}));
-        for (selection, expected) in [
-            ("", default_url),
-            ("lan", lan_url),
-            ("tailscale", tailscale_url),
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        for (selection, expected, projected) in [
+            ("", default_url, projected_default),
+            ("lan", lan_url, projected_lan),
+            ("tailscale", tailscale_url, projected_tailscale),
         ] {
             let host = cfg["host_hub"].as_object_mut().unwrap();
             host.remove("lan_url");
             host.remove("tailscale_url");
+            host.remove("lan_mcp_url");
+            host.remove("tailscale_mcp_url");
+            host.insert("mcp_url".into(), json!(projected_default));
             host.insert("running".into(), json!(true));
             if !selection.is_empty() {
                 host.insert("lan_url".into(), json!(lan_url));
                 host.insert("tailscale_url".into(), json!(tailscale_url));
+                host.insert("lan_mcp_url".into(), json!(projected_lan));
+                host.insert("tailscale_mcp_url".into(), json!(projected_tailscale));
             }
             f.send(p, json!({"op":"settings","settings":cfg}));
             if !selection.is_empty() {
@@ -70,7 +82,7 @@ fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url()
                 json!({"op":"test_settings_key","key":"space","via":"responder"}),
             );
             let copied = snapshot_for(appearance);
-            assert_eq!(copied["clipboard"], format!("{expected}/mcp"));
+            assert_eq!(copied["clipboard"], projected);
             let feedback = copied.settings(copy_id);
             assert_eq!(feedback["text"], "✓ MCP URL Copied");
             assert_eq!(feedback["width"], copy["width"]);
@@ -79,7 +91,7 @@ fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url()
                     &f,
                     p,
                     "settings",
-                    &format!("mcp_share_{selection}_{appearance}.png"),
+                    &format!("mcp_share_{selection}_{appearance}_{style}.png"),
                     Some(appearance),
                 );
             }
@@ -91,6 +103,15 @@ fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url()
         control(&f, p, copy_id);
         assert_eq!(snapshot_for(appearance)["clipboard"], "sentinel");
 
+        cfg["host_hub"]["running"] = json!(true);
+        for key in ["mcp_url", "lan_mcp_url", "tailscale_mcp_url"] {
+            cfg["host_hub"].as_object_mut().unwrap().remove(key);
+        }
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        assert_eq!(snapshot_for(appearance).settings(copy_id)["enabled"], false);
+        control(&f, p, copy_id);
+        assert_eq!(snapshot_for(appearance)["clipboard"], "sentinel");
+
         cfg["hubs"][1]["mcp_enabled"] = json!(true);
         cfg["hubs"][1]["mcp_url"] = json!("https://studio-development-laptop.example.net/team/mcp");
         f.send(p, json!({"op":"settings","settings":cfg}));
@@ -99,10 +120,172 @@ fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url()
             &f,
             p,
             "settings",
-            &format!("mcp_remote_{appearance}.png"),
+            &format!("mcp_remote_{appearance}_{style}.png"),
             Some(appearance),
         );
         control(&f, p, "cancel_add_hub");
+    }
+}
+
+#[test]
+fn settings_remote_mcp_connectors_onboarding_uses_the_first_usable_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["apps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"extra","display_name":"Extra App",
+        "tier":"stable","configured":true,"status":"configured","detail":"Connected","paths":[]}));
+    let first_url = "https://first.example.com/team/mcp";
+    let second_url = "https://second.example.com/mcp";
+    let host_url = "https://shared.example.com/mcp";
+    cfg["host_hub"]["enabled"] = json!(true);
+    cfg["host_hub"]["mcp_url"] = json!(host_url);
+    cfg["hubs"][1]["auth_mode"] = json!("oidc");
+    cfg["hubs"].as_array_mut().unwrap().push(json!({"name":"second","url":"https://second.example.com",
+        "auth_mode":"token","status":"connected","enabled":true,"is_builtin":false,"mcp_url":second_url}));
+    open_settings(&f, p, &cfg, "apps");
+    for (appearance, style) in ["light", "dark"]
+        .into_iter()
+        .flat_map(|appearance| ["legacy", "overlay"].map(|style| (appearance, style)))
+    {
+        f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+        for (name, flag, url, status, second, shared, expected) in [
+            (
+                "unavailable",
+                Some(true),
+                None,
+                "connected",
+                false,
+                false,
+                None,
+            ),
+            (
+                "probing",
+                None,
+                Some(first_url),
+                "connecting",
+                false,
+                false,
+                None,
+            ),
+            (
+                "shared",
+                Some(false),
+                Some(first_url),
+                "connected",
+                false,
+                true,
+                Some(host_url),
+            ),
+            (
+                "second",
+                Some(true),
+                Some(first_url),
+                "offline",
+                true,
+                true,
+                Some(second_url),
+            ),
+            (
+                "preferred",
+                Some(true),
+                Some(first_url),
+                "connected",
+                true,
+                true,
+                Some(first_url),
+            ),
+        ] {
+            cfg["hubs"][1]["mcp_enabled"] = json!(flag);
+            cfg["hubs"][1]["mcp_url"] = json!(url);
+            cfg["hubs"][1]["status"] = json!(status);
+            cfg["hubs"][2]["mcp_enabled"] = json!(second);
+            cfg["host_hub"]["running"] = json!(shared);
+            f.send(p, json!({"op":"settings","settings":cfg}));
+            let s = inspect_as(&f, p, Some(appearance));
+            let card = s.settings("remote_mcp_connectors");
+            let title = s.settings("remote_mcp_title");
+            let instructions = s.settings("remote_mcp_instructions");
+            let copy = s.settings("copy_connector_mcp_url");
+            let endpoint = s.settings("remote_mcp_endpoint");
+            let configure = s.settings("configure_remote_mcp_hub");
+            let guide = s.settings("open_remote_mcp_guide");
+            assert_eq!(title["text"], "Remote MCP Connectors");
+            assert_eq!(
+                s.settings("settings_apps_tab")["scroller_style"],
+                i32::from(style == "overlay")
+            );
+            assert!(s.settings("settings_apps_tab")["fully_visible_rows"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("remote_mcp_connectors")));
+            assert!(
+                card["y"].as_f64().unwrap() + card["height"].as_f64().unwrap()
+                    < s.settings("settings_app:extra")["y"].as_f64().unwrap()
+            );
+            assert_eq!(configure["accessibility_role"], "AXButton");
+            assert_eq!(guide["accessibility_role"], "AXLink");
+            assert_eq!(guide["accessibility_label"], "Setup Guide ↗");
+            assert_eq!(guide["opens_external_url"], false);
+            assert_eq!(copy["hidden"], expected.is_none());
+            assert_eq!(endpoint["hidden"], expected.is_none());
+            for label in [&title, &instructions] {
+                assert!(label["contrast"].as_f64().unwrap() >= 4.5);
+            }
+            let before_guide = f.frames(p).len();
+            control(&f, p, "open_remote_mcp_guide");
+            assert_eq!(inspect(&f, p)["settings_tab"], "apps");
+            assert_eq!(f.frames(p).len(), before_guide);
+            if let Some(expected) = expected {
+                assert_eq!(endpoint["text"], expected);
+                assert_eq!(endpoint["tooltip"], expected);
+                assert_eq!(copy["accessibility_role"], "AXButton");
+                assert_eq!(configure["text"], "Hubs & Network…");
+                let steps = instructions["text"].as_str().unwrap();
+                for text in [
+                    "custom HTTP MCP connector",
+                    "OAuth on Team Sign-In Hubs",
+                    "Bearer token on Token Hubs",
+                    "Run cito_listen",
+                ] {
+                    assert!(steps.contains(text), "{steps}");
+                }
+                control(&f, p, "copy_connector_mcp_url");
+                let copied = inspect_as(&f, p, Some(appearance));
+                assert_eq!(copied["clipboard"], expected);
+                assert_eq!(
+                    copied.settings("copy_connector_mcp_url")["text"],
+                    "✓ MCP URL Copied"
+                );
+                assert_eq!(
+                    copied.settings("copy_connector_mcp_url")["width"],
+                    copy["width"]
+                );
+            } else {
+                assert_eq!(configure["text"], "Configure Hub…");
+                assert!(instructions["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("reachable Hub /mcp endpoint"));
+            }
+            if ["unavailable", "preferred"].contains(&name) {
+                render_png_as(
+                    &f,
+                    p,
+                    "settings",
+                    &format!("mcp_apps_{name}_{appearance}_{style}.png"),
+                    Some(appearance),
+                );
+                control(&f, p, "configure_remote_mcp_hub");
+                assert_eq!(inspect(&f, p)["settings_tab"], "hubs");
+                control(&f, p, "settings_tab:apps");
+                f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+            }
+        }
     }
 }
 
@@ -119,7 +302,7 @@ fn global_shortcut_stays_above_the_fold_with_settings_banner() {
     open_settings(&f, p, &cfg, "apps");
     assert_eq!(
         inspect(&f, p).settings("settings_apps_tab")["scroll_required"],
-        false
+        true
     );
     f.send(
         p,
@@ -5264,15 +5447,15 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         assert_eq!(s["settings_tab"], tab);
         if tab == "apps" {
             let scroll = s.settings("settings_apps_tab");
-            assert_eq!(scroll["document_height"], 368);
-            assert_eq!(scroll["content_height"], scroll["document_height"]);
-            assert_eq!(scroll["content_y"], 0);
+            assert_eq!(scroll["content_height"], 368);
+            assert_eq!(scroll["scroll_required"], true);
+            let visible_rows = scroll["fully_visible_rows"].as_array().unwrap();
+            assert!(visible_rows.contains(&json!("global_shortcut_row")));
+            assert!(!visible_rows.contains(&json!("remote_mcp_connectors")));
             assert_eq!(s["clipped_views"], json!([]));
             for app in apps {
                 let id = app["id"].as_str().unwrap();
-                let card = s.settings(&format!("settings_app:{id}"));
-                let y = card["y"].as_f64().unwrap();
-                assert!(y >= 0.0 && y + card["height"].as_f64().unwrap() <= 368.0);
+                assert!(visible_rows.contains(&json!(format!("settings_app:{id}"))));
                 let icon = s.settings(&format!("plugin_icon:{id}"));
                 assert_eq!(icon["tint"], json!([]));
                 assert_eq!(icon["x"], 0);
@@ -5452,14 +5635,9 @@ fn generate_site_screenshots() {
     assert_eq!(apps.len(), 4);
     // Keep these example session roles independent of display order.
     let (build, review, listening, reload) = ("antigravity", "claude", "codex", "pi");
-    let site = root().join("site");
-    let assets = site.join("assets");
-    let (output, social_card) = match std::env::var_os("CITO_SCREENSHOT_DIR") {
-        Some(dir) => {
-            let dir = std::path::absolute(dir).unwrap();
-            (dir.clone(), dir.join("og-card.png"))
-        }
-        None => (assets.join("screenshots"), assets.join("og-card.png")),
+    let output = match std::env::var_os("CITO_SCREENSHOT_DIR") {
+        Some(dir) => std::path::absolute(dir).unwrap(),
+        None => root().join("site/assets/screenshots"),
     };
     fs::create_dir_all(&output).unwrap();
     let assert_rendered = |path: &std::path::Path, width: u32, height: Option<u32>| {
@@ -5479,12 +5657,21 @@ fn generate_site_screenshots() {
         let path = output.join(format!("{name}-dark.png"));
         f.send(
             p,
-            json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark"}),
+            json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark",
+                "fit_settings_document":matches!(name, "settings-apps" | "settings-hubs")}),
         );
         let (width, height) = match surface {
             "menu" => (760, None), // Expanded native rows determine the height.
             "directory" => (1120, Some(880)),
-            "settings" => (1040, Some(920)),
+            "settings" => (
+                1040,
+                Some(match name {
+                    "settings-apps" => 1190,
+                    "settings-hubs" => 996,
+                    "settings-channels" => 920,
+                    _ => unreachable!(),
+                }),
+            ),
             _ => unreachable!(),
         };
         assert_rendered(&path, width, height);
@@ -5522,15 +5709,22 @@ fn generate_site_screenshots() {
     }
     cfg["hubs"][0]["human_state_status"] = json!("current");
     cfg["hubs"][1]["user"] = json!("bob");
-    cfg["hubs"][1]["url"] = json!("https://hub.example.com");
+    cfg["hubs"][1]["url"] = json!("https://cito.example.com");
+    cfg["hubs"][1]["mcp_enabled"] = json!(true);
+    cfg["hubs"][1]["mcp_url"] = json!("https://cito.example.com/mcp");
     cfg["hubs"][1]["auth_mode"] = json!("oidc");
     cfg["hubs"][1]["issuer"] = json!("https://id.example.com");
     cfg["hubs"][1]["client_id"] = json!("cito");
     cfg["host_hub"]["enabled"] = json!(true);
     cfg["host_hub"]["running"] = json!(true);
-    cfg["host_hub"]["endpoint_url"] = json!("http://studio.example.com:4291");
+    cfg["host_hub"]["endpoint_url"] = json!("https://mac.test");
+    cfg["host_hub"]["lan_url"] = json!("https://mac.test");
+    cfg["host_hub"]["tailscale_url"] = json!("https://mesh.test");
+    cfg["host_hub"]["mcp_url"] = json!("https://mac.test/mcp");
+    cfg["host_hub"]["lan_mcp_url"] = json!("https://mac.test/mcp");
+    cfg["host_hub"]["tailscale_mcp_url"] = json!("https://mesh.test/mcp");
     cfg["host_hub"]["invite_command"] =
-        json!("cito setup --hub personal --url http://studio.example.com:4291 --default");
+        json!("cito setup --hub personal --url https://mac.test --default");
     cfg["host_name"] = json!({
         "effective": "studio",
         "configured": "studio",
@@ -5578,7 +5772,9 @@ fn generate_site_screenshots() {
     remote_fleet["host_name"] = json!("laptop");
     remote_fleet["is_self_principal"] = json!(true);
     remote_fleet["cwd"] = json!("~/Projects/acme/service");
+    remote_fleet["about"] = Value::Null;
     frame["remote_fleet_fixture"] = json!([remote_fleet]);
+    f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
     f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
     send_companion(&f, p, frame);
     control(&f, p, "toggle_available");
@@ -5609,7 +5805,7 @@ fn generate_site_screenshots() {
 
     let peers: Vec<_> = [
         ("personal", "alice", "human", "Inbox"),
-        ("work", "carol", "human", "Inbox"),
+        ("work", "bob", "human", "Inbox"),
         ("personal", "bob", review, "Design"),
         ("work", "bob", build, "Build"),
         ("work", "alice", listening, "Release"),
@@ -5652,12 +5848,37 @@ fn generate_site_screenshots() {
         p,
         json!({"op":"test_open_panel","surface":"directory","compact":true}),
     );
+    let shown_peers = [&peers[0], &peers[2], &peers[4]];
+    let local_candidates = [(review, "design", "Design review", false), (reload, "build", "Build checks", true)]
+        .map(|(harness, session, title, needs_reload)| {
+            let label = apps.iter().find(|app| app["id"] == harness).unwrap()["display_name"].clone();
+            json!({"hub":"personal","harness":harness,"harness_label":label,"session_id":session,
+                "title":title,"cwd":"~/Projects/acme/service","repo":"acme/service","branch":"main",
+                "hub_ready":true,"endpoint_ready":true,"endpoint_pid":1,"ready_to_listen":!needs_reload,
+                "needs_reload":needs_reload,"reload_command":needs_reload.then(|| manifest(harness)["reloadCommand"].clone())})
+        });
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":peers,"matched_count":5,"online_count":5}),
+        json!({"op":"directory","peers":shown_peers,"matched_count":5,"online_count":5,"local_candidates":local_candidates}),
     );
     let directory = inspect_as(&f, p, Some("dark"));
+    assert_eq!(
+        directory.directory("directory_summary")["text"],
+        "3 shown · 5 matched · 5 online · 2 on this Mac"
+    );
+    assert_eq!(
+        directory.directory("dir_section:local:personal")["text"],
+        "Available on This Mac · personal"
+    );
+    assert_eq!(
+        directory.directory(&format!("listen_directory:personal:{review}:design@1"))["text"],
+        "+ Listen"
+    );
+    assert_eq!(
+        directory.directory(&format!("copy_reload:personal:{reload}:build@1"))["text"],
+        manifest(reload)["reloadCommand"]
+    );
     assert_eq!(directory.directory("dir_hub_filter")["text"], "All Hubs ⌄");
     assert_eq!(directory.directory("dir_harness:human")["text"], "People");
     for app in apps {
@@ -5666,7 +5887,7 @@ fn generate_site_screenshots() {
     }
     assert_eq!(directory.directory("dir_harness:pi")["text"], "Pi");
     assert!(directory.directory("directory_harness_scroll")["overflow"].is_null());
-    for row in &peers {
+    for row in shown_peers {
         assert_eq!(
             directory.directory(&format!("dir_peer:{}", row["scoped_id"].as_str().unwrap()))
                 ["hidden"],
@@ -5774,13 +5995,20 @@ fn generate_site_screenshots() {
                 false
             );
         }
-        assert_eq!(
-            snapshot.settings(&format!("settings_{tab}_tab"))["scroll_required"],
-            false,
-            "Settings {tab}"
-        );
         match tab {
             "apps" => {
+                assert_eq!(
+                    snapshot.settings("remote_mcp_title")["text"],
+                    "Remote MCP Connectors"
+                );
+                assert_eq!(
+                    snapshot.settings("remote_mcp_endpoint")["text"],
+                    "https://cito.example.com/mcp"
+                );
+                assert_eq!(
+                    snapshot.settings("copy_connector_mcp_url")["text"],
+                    "Copy MCP URL"
+                );
                 for app in apps {
                     let id = app["id"].as_str().unwrap();
                     assert_eq!(
@@ -5838,15 +6066,18 @@ fn generate_site_screenshots() {
                     assert_eq!(snapshot.settings(id)["hidden"], false);
                 }
                 assert_eq!(snapshot.settings("host_name")["text"], "studio");
+                for id in ["copy_host_hub_mcp_url", "copy_hub_mcp_url:work"] {
+                    assert_eq!(snapshot.settings(id)["text"], "Copy MCP URL");
+                }
+                assert_eq!(
+                    snapshot.settings("copy_hub_invite")["text"],
+                    "Copy Invite Code"
+                );
             }
             _ => unreachable!(),
         }
         capture("settings", &format!("settings-{tab}"));
     }
-    f.send(p, json!({"op":"test_render_social_card","path":social_card,"menu":output.join("menu-dark.png"),
-        "activity":output.join("activity-dark.png"),"logo":site.join("apple-touch-icon.png"),
-        "install_command":"brew install --cask tefx/tap/cito"}));
-    assert_rendered(&social_card, 1200, Some(630));
 }
 
 #[test]

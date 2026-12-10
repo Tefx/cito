@@ -960,7 +960,7 @@ pub enum HubProbeOutcome {
         name: Option<String>,
         auth_mode: String,
         oidc: Value,
-        mcp_enabled: bool,
+        mcp_enabled: Option<bool>,
         mcp_url: Option<String>,
     },
 }
@@ -1019,14 +1019,14 @@ pub fn probe_hub_health(base: &str, enabled: bool) -> HubProbeOutcome {
     };
     match health["auth_mode"].as_str() {
         Some(mode @ ("none" | "token" | "oidc")) if health["ok"] == true => {
-            let mcp_enabled = health["mcp_enabled"].as_bool().unwrap_or(false);
+            let mcp_enabled = health["mcp_enabled"].as_bool();
             let mcp_url = match (mcp_enabled, &health["mcp_url"]) {
-                (true, Value::Null) if mode != "oidc" => {
+                (Some(true), Value::Null) if mode != "oidc" => {
                     crate::plugins::hub_endpoint_url(base, "/mcp")
                         .ok()
                         .map(|url| url.to_string())
                 }
-                (true, Value::String(raw)) => super::http_boundary::strict_url(raw)
+                (Some(true), Value::String(raw)) => super::http_boundary::strict_url(raw)
                     .filter(|url| {
                         matches!(url.scheme(), "http" | "https")
                             && url.port() != Some(0)
@@ -1539,7 +1539,7 @@ mod tests {
             else {
                 panic!("Unexpected health outcome: {outcome:?}");
             };
-            assert_eq!(mcp_enabled, enabled.unwrap_or(false));
+            assert_eq!(mcp_enabled, enabled);
             assert_eq!(mcp_url.as_deref(), expected);
         }
     }

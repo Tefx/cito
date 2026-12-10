@@ -23,14 +23,14 @@ CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env CITO_UPDATE_SCREENSHOTS=1 
   -- ui::oracle_e2e::generate_site_screenshots --ignored --test-threads=1
 ```
 
-Inspect all six PNGs at their native sizes and keep HTML `width` and `height` in sync.
+Inspect all six PNGs at their native sizes. Use the native pixel dimensions for website `width` and `height`; CSS displays the captures at up to half that size for 2× Retina. The README Directory image uses the half-size dimensions (560 × 440). Update alternative text and captions when the visible controls or states change.
 
 - `menu-dark.png` (760 × 988): Personal and work Hub selectors, the pinned Codex session `Release review`, and `AVAILABLE ON THIS MAC` showing Pi (`Build checks` with `/reload`) and Claude Code (`Design review` with `+ Listen`). Activity shows `2 unread`.
-- `directory-dark.png` (1120 × 880): `All Nodes`, `Mine`, and `All Hubs`, with unclipped `People`, `Pi`, `Codex`, `Claude Code`, and `Antigravity` filters. Rows show readable addresses and `Message` buttons.
-- `activity-dark.png` (1120 × 880): Unread markers, complete sender labels such as `personal · @bob (Design) → You`, and visible `Reply`, `Copy`, `Read All`, and `Clear…` controls. The passive Agent → Agent row has no unread bar or `Reply` button.
-- `settings-apps-dark.png` (1040 × 920): Pi, Codex, and Claude Code are connected, with `Check & Repair` and `Disconnect`. Only Antigravity has `Set Up`, and only Claude Code is labeled `Experimental`.
+- `directory-dark.png` (1120 × 880): `All Nodes`, `Mine`, and `All Hubs`, with unclipped `People`, `Pi`, `Codex`, `Claude Code`, and `Antigravity` filters. Network rows show readable addresses and `Message` buttons. Under `Available on This Mac · personal`, `Design review` offers `+ Listen` and `Build checks` offers `/reload`. The footer shows `2 on this Mac` separately from the network counts.
+- `activity-dark.png` (1120 × 880): Unread markers, complete sender labels such as `@bob (Design) → You`, separate Hub chips (`personal`, `work`), and visible `Reply`, `Copy`, `Read All`, and `Clear…` controls. The passive Agent → Agent row has no unread bar or `Reply` button.
+- `settings-apps-dark.png` (1040 × 1190): The default global shortcut and local app controls appear above `Remote MCP Connectors`, which displays `https://cito.example.com/mcp` and `Copy MCP URL`.
 - `settings-channels-dark.png` (1040 × 920): Hub selector, Hub-scoped `Inbox · @alice` showing `Telegram · Activity`, and paired Telegram with generic bot `@example_bot` and visible `Use Outbound-Only`.
-- `settings-hubs-dark.png` (1040 × 920): Sharing controls and `Copy Invite Code`, plus `Join from Clipboard` and personal/work Hub rows with the personal Hub marked `Default`.
+- `settings-hubs-dark.png` (1040 × 996): The sharing card offers `Copy MCP URL` and `Copy Invite Code` for the selected address. The built-in `personal` Hub is marked `Default`, and the connected `work` row has its own `Copy MCP URL`.
 
 Do not generate mock UI artwork or modify labels in an image editor. Screenshot geometry, tooltips, accessibility, and contrast are checked against the rendered native view tree.
 

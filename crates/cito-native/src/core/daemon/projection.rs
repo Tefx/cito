@@ -192,6 +192,13 @@ pub(super) fn sender_display_address(
     })
 }
 
+fn unconfigured_harnesses<'a>(apps: impl IntoIterator<Item = &'a Value>) -> HashSet<&'a str> {
+    apps.into_iter()
+        .filter(|app| app["configured"] == false && app["status"] != "error")
+        .filter_map(|app| app["id"].as_str())
+        .collect()
+}
+
 pub(super) struct HubSample {
     pub(super) directory: Vec<Value>,
     capabilities: HubCapabilities,
@@ -247,6 +254,10 @@ impl DaemonService {
             .unwrap_or(&self.config.default_hub)
     }
 
+    fn mcp_health(&self, name: &str) -> Option<&super::HubMcpHealth> {
+        self.hubs.get(name)?.mcp_health.as_ref()?.health.as_ref()
+    }
+
     fn hub_dto(&self, name: &str, config: &Value, live: Option<(&HubClient, &HubSample)>) -> Value {
         let enabled = config["enabled"].as_bool().unwrap_or(true);
         let live = live.filter(|_| enabled);
@@ -266,8 +277,8 @@ impl DaemonService {
             "can_login":enabled && oidc && status != "connected",
             "error":live.filter(|(_,sample)| sample.capabilities.role_denied()).map(|_|crate::core::http_boundary::OIDC_ROLE_DENIAL).or_else(|| self.hub_error(name).filter(|_| enabled).map(|(error,_)|error.as_str()))});
         if !builtin {
-            let mcp = live.and_then(|_| self.hubs.get(name)?.mcp_health.as_ref()?.1.as_ref());
-            hub["mcp_enabled"] = json!(mcp.is_some_and(|health| health.enabled));
+            let mcp = live.and_then(|_| self.mcp_health(name));
+            hub["mcp_enabled"] = json!(mcp.map(|health| health.enabled));
             hub["mcp_url"] = json!(mcp.and_then(|health| health.url.as_deref()));
         }
         let projection = if let Some((slot, sample)) = live {
@@ -589,7 +600,13 @@ impl DaemonService {
         let lan_url = endpoint(&lan_advertised_host(string(host, "bind")));
         let tailscale_invite_command = tailscale_url.as_deref().map(invite);
         let lan_invite_command = invite(&lan_url);
-        let mut settings = json!({"apps":apps,"settings_hub":hub,"channel_inventory_error":channel_inventory_error,"hubs":hubs,"host_hub":{"enabled":host["enabled"].as_bool().unwrap_or(false),"running":running,"port":port,"endpoint_url":endpoint_url,"tailscale_url":tailscale_url,"tailscale_invite_command":tailscale_invite_command,"lan_url":lan_url,"lan_invite_command":lan_invite_command,"token":token,"invite_command":invite_command,"auth_mode":host_hub_auth_mode(host),"trust":host["trust"].as_str().unwrap_or("untrusted"),"error":self.host_hub_error.as_ref().map(super::HostHubError::message)},"launch_at_login":inspect_launch_at_login(&self.config.home_dir)});
+        let mcp = |base: &str| {
+            (host["enabled"] == true && running)
+                .then(|| crate::plugins::hub_endpoint_url(base, "/mcp").ok())
+                .flatten()
+                .map(String::from)
+        };
+        let mut settings = json!({"apps":apps,"settings_hub":hub,"channel_inventory_error":channel_inventory_error,"hubs":hubs,"host_hub":{"enabled":host["enabled"].as_bool().unwrap_or(false),"running":running,"port":port,"endpoint_url":endpoint_url,"mcp_url":mcp(&endpoint_url),"tailscale_mcp_url":tailscale_url.as_deref().and_then(mcp),"lan_mcp_url":mcp(&lan_url),"tailscale_url":tailscale_url,"tailscale_invite_command":tailscale_invite_command,"lan_url":lan_url,"lan_invite_command":lan_invite_command,"token":token,"invite_command":invite_command,"auth_mode":host_hub_auth_mode(host),"trust":host["trust"].as_str().unwrap_or("untrusted"),"error":self.host_hub_error.as_ref().map(super::HostHubError::message)},"launch_at_login":inspect_launch_at_login(&self.config.home_dir)});
         if let Some(channels) = channels {
             settings["channels"] = json!(channels);
         }
@@ -826,15 +843,7 @@ impl DaemonService {
         Ok(frame)
     }
 
-    pub(super) fn project_activity(
-        &self,
-        frame: &mut Value,
-        addresses: &HashMap<&str, Vec<Value>>,
-    ) -> Result<(), String> {
-        self.project_activity_from(frame, addresses, &self.hub_samples())
-    }
-
-    fn project_activity_from(
+    pub(super) fn project_activity_from(
         &self,
         frame: &mut Value,
         addresses: &HashMap<&str, Vec<Value>>,
@@ -944,6 +953,7 @@ impl DaemonService {
     pub(super) fn directory_local_candidates(
         &self,
         hub: &str,
+        sample: Option<&HubSample>,
         query: &str,
         harness: Option<&str>,
     ) -> Result<Value, String> {
@@ -960,9 +970,15 @@ impl DaemonService {
             .get(hub)
             .map(|s| string(&s.identity, "owner_user"))
             .unwrap_or(&self.config.user);
+        let apps = self.app_settings_snapshot();
         let query = crate::core::session_activity::LocalDirectoryQuery {
             tokens: &tokens,
             hub,
+            hub_ready: !hub.is_empty()
+                && sample.is_some_and(|s| {
+                    s.capabilities.auth_valid() && s.capabilities.status() == "connected"
+                }),
+            unconfigured_harnesses: unconfigured_harnesses(&apps),
             harness,
             host_id: &self.host_id,
             host_name: &self.host_name.current(),
@@ -988,11 +1004,7 @@ impl DaemonService {
         sessions: &'a [Value],
         apps: impl IntoIterator<Item = &'b Value>,
     ) -> Result<(AvailableInventory<'a>, Vec<Value>), String> {
-        let unconfigured_harnesses: HashSet<_> = apps
-            .into_iter()
-            .filter(|app| app["configured"] == false && app["status"] != "error")
-            .filter_map(|app| app["id"].as_str())
-            .collect();
+        let unconfigured_harnesses = unconfigured_harnesses(apps);
         let mut inventory = self
             .session_activity
             .as_ref()
@@ -1445,7 +1457,9 @@ impl DaemonService {
                     name,
                     slot.event_revision(),
                     slot.directory_revision(),
-                    slot.capabilities()
+                    slot.capabilities(),
+                    self.mcp_health(name)
+                        .map(|health| (health.enabled, &health.url))
                 ])
             })
             .collect();

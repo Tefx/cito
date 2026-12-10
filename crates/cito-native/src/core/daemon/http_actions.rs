@@ -575,12 +575,6 @@ fn dispatch_action_inner(
         ));
     }
     if let Some(kind) = channel_action_kind(action) {
-        if kind == super::channels::ChannelActionKind::Read {
-            let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
-            guard.check_action(ui_generation)?;
-            guard.reload_slots()?;
-            drop(DaemonService::refresh_hub_mcp_health(service, guard, None)?);
-        }
         return dispatch_channel_action(service, action, kind, ui_generation);
     }
     execute_action(service, action, ui_generation)
@@ -1197,13 +1191,15 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                         )
                     })
                 }) {
-                    let cached = &mut s.hubs.entry(hub.clone()).or_default().mcp_health;
-                    if cached
-                        .as_ref()
-                        .is_none_or(|(previous, _)| *previous <= probe_started)
-                    {
-                        *cached = Some((probe_started, super::HubMcpHealth::from_probe(health)));
-                    }
+                    let reconnect = s.slots[hub].reconnect_revision();
+                    s.hubs
+                        .entry(hub.clone())
+                        .or_default()
+                        .record_mcp(super::McpObservation {
+                            started: probe_started,
+                            reconnect,
+                            health: super::HubMcpHealth::from_probe(health),
+                        });
                 }
             }
             Ok(committed_projection(receipt, projected))
@@ -1496,24 +1492,7 @@ impl DaemonService {
         self.cancel_hub_interaction(hub);
         self.remove_slot(hub)?;
         self.stop_hub_recovery(hub);
-        let workers: Vec<_> = self
-            .workers
-            .keys()
-            .filter(|(name, _)| name == hub)
-            .cloned()
-            .collect();
-        for key in workers {
-            if let Some(worker) = self.workers.remove(&key) {
-                // The closed slot fences SQLite writes. Keep ownership for
-                // shutdown without waiting for registration or HTTP under service.
-                self.events.push(worker);
-            }
-        }
-        if let Some(runtime) = self.hubs.get_mut(hub) {
-            runtime.last_error = None;
-            runtime.channel_inventory = None;
-            runtime.observations.clear();
-        }
+        self.clear_hub_error(hub);
         if let Ok(mut retries) = self.ack_backoff.lock() {
             retries.retain(|key, _| {
                 serde_json::from_str::<Value>(key).is_ok_and(|value| value[0] != hub)
@@ -2143,19 +2122,6 @@ impl DaemonService {
         {
             s.emit_settings_receipt(action, &result, resolved_hub);
         }
-        let probe = match string(action, "op") {
-            "hub_action" if action["action"] == "reconnect" => action["hub"].as_str(),
-            "setup_toggle_hub" if action["enabled"] == true => action["hub"].as_str(),
-            _ => None,
-        };
-        if let Some(hub) = probe.filter(|_| result.is_ok()) {
-            // Observe the committed effective endpoint without changing save admission.
-            guard = Self::refresh_hub_mcp_health(owner, guard, Some(hub))?;
-            if (*guard).borrow_mut().ui_generation != ingress_ui {
-                return result;
-            }
-        }
-        let s = (*guard).borrow_mut();
         if action["op"] != "paste_hub_invite"
             && (action["op"] != "send_signal" || !s.composer_owns_action(action))
             && !refreshes_setup(action)
@@ -2398,13 +2364,17 @@ impl DaemonService {
         if let Some(mode @ ("all" | "human" | "plugin")) = action["harness_mode"].as_str() {
             frame["harness_mode"] = json!(mode);
         }
+        let samples = self.hub_samples();
         frame["local_candidates"] = match candidate_hub {
-            Some(target) => {
-                self.directory_local_candidates(target, string(action, "query"), harness)?
-            }
+            Some(target) => self.directory_local_candidates(
+                target,
+                samples.get(target),
+                string(action, "query"),
+                harness,
+            )?,
             None => json!([]),
         };
-        self.project_activity(&mut frame, &self.address_book())?;
+        self.project_activity_from(&mut frame, &self.address_book(), &samples)?;
         let mut projection = frame.clone();
         projection["warnings"] = json!(companion_warnings);
         projection["warning_kinds"] = Value::Object(warning_kinds);
@@ -3428,6 +3398,7 @@ impl DaemonService {
         self.slots.clear();
         for hub in self.hubs.values_mut() {
             hub.channel_inventory = None;
+            hub.mcp_health = None;
             hub.observations.clear();
         }
         self.active_settings_hub = None;

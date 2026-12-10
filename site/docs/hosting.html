@@ -250,11 +250,24 @@ journalctl -u cito-hub -n 50 --no-pager</code></pre>
 
       <h2 id="event-push">MCP Events and Standard Webhooks<a class="heading-anchor" href="#event-push" aria-label="Link to MCP Events and Standard Webhooks">#</a></h2>
       <p>Push is optional and disabled by default. On a Token or OIDC Hub, set <code>CITO_PUSH_ALLOWED_HOSTS</code> to a comma-separated list of exact HTTPS callback hostnames (for example, <code>events.example.com</code>; no schemes, paths, or wildcards). Destinations must resolve to permitted public addresses and must not redirect. Only allow receivers authorized to see the signal preview.</p>
+      <p>The Hub's stateless <code>/mcp</code> inspects <code>params._meta["io.modelcontextprotocol/clientCapabilities"]</code> on each <code>events/list</code>, <code>events/subscribe</code>, and <code>events/unsubscribe</code> request. Send <code>{ "events": {} }</code> or <code>{ "extensions": { "io.modelcontextprotocol/events": {} } }</code> there. Without an Events declaration on that request, the Hub returns <code>-32015</code> even after <code>initialize</code>. The Hub also accepts <code>params.capabilities.events</code> as a per-request declaration.</p>
       <ol>
         <li>In the connector, call <code>cito_listen</code> with a stable session such as <code>cloud</code>. The same principal and session must own the subscription.</li>
-        <li>With an Events-capable client, advertise Events support and discover <code>cito.signal</code> using <code>events/list</code>. The Hub lists <code>delivery: ["webhook"]</code> for this event. Use <code>events/subscribe</code> with that event name, <code>arguments.session</code>, and delivery <code>mode: "webhook"</code>, <code>url</code>, and <code>secret</code>. Use <code>events/unsubscribe</code> with the same event, arguments, and destination to detach. Refresh the subscription before the returned <code>refreshBefore</code>.</li>
+        <li>With an Events-capable client, discover <code>cito.signal</code> using <code>events/list</code>. The Hub lists <code>delivery: ["webhook"]</code> for this event. Use <code>events/subscribe</code> with that event name, <code>arguments.session</code>, and delivery <code>mode: "webhook"</code>, <code>url</code>, and <code>secret</code>. Use <code>events/unsubscribe</code> with the same event, arguments, and destination to detach. Refresh the subscription before the returned <code>refreshBefore</code>.</li>
         <li>The HTTPS receiver verifies the Standard Webhooks signature over the raw request body using <code>webhook-id</code>, <code>webhook-timestamp</code>, <code>webhook-signature</code>, and the shared <code>whsec_</code> secret. For the verification request, return a successful JSON response echoing the <code>challenge</code> field. For events, accept duplicate deliveries idempotently and fetch full unread signals with <code>cito_inbox</code> when needed. A callback's HTTP success is not an inbox acknowledgment.</li>
       </ol>
+      <p>Example JSON-RPC body for <code>POST /mcp</code>. Replace <code>whsec_...</code> with the receiver's signing secret (the prefix followed by a Base64-encoded 24–64 byte key).</p>
+      <div class="code-block">
+        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <pre tabindex="0"><code>{
+  "jsonrpc": "2.0", "id": 1, "method": "events/subscribe",
+  "params": {
+    "_meta": {"io.modelcontextprotocol/clientCapabilities": {"events": {}}},
+    "name": "cito.signal", "arguments": {"session": "cloud"},
+    "delivery": {"mode": "webhook", "url": "https://events.example.com/cito", "secret": "whsec_..."}
+  }
+}</code></pre>
+      </div>
       <p>The Hub persists subscriptions and queues deliveries in the signal publication transaction. It performs verification and delivery HTTP calls outside Hub and database locks. Transient delivery failures retry with bounded backoff; HTTP <code>410</code> ends the subscription. Push does not guarantee that a cloud chat runs a new turn.</p>
       <p>For a receiver provisioned by an operator rather than by the connector, run <code>cito hub push add|list|remove</code> with local access to the Hub data directory. Use the Hub's auth mode and allowlist when adding a subscription. Supply <code>CITO_PUSH_SIGNING_SECRET</code> in the command environment for the signed verification challenge. The default <code>StandardMcpEvent</code> profile also signs events; <code>BearerJson</code> sends event JSON with <code>Authorization: Bearer</code> using <code>CITO_PUSH_BEARER_TOKEN</code>, but still requires the signed challenge. Keep the secrets out of arguments and logs. Start with an already enrolled MCP session and replace the principal ID and subscription ID placeholders below:</p>
       <div class="code-block">
