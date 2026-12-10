@@ -1,18 +1,13 @@
 use super::{
-    projection::directory_identity,
-    search::{
-        about_snippet, directory_hub_constraint, directory_tokens, enabled_hub, rank_text,
-        DirectoryToken, MatchTier, NodeAddress,
-    },
-    shutdown_requested, DaemonService, HubAccess, HubWorker,
+    projection::directory_identity, shutdown_requested, DaemonService, HubAccess, HubWorker,
 };
 use crate::core::{
     cli::hub_auth_copy,
     http_boundary::{coded_error, ErrorCode},
     hub::configured_auth_mode,
     identity::{
-        canonical_node_id, hash, human_handle, iso, listener_id, normalize_slug, sanitize_message,
-        signal_reference, string, valid_raw_id, InboxAckSelector,
+        hash, iso, listener_id, normalize_slug, sanitize_message, signal_reference, string,
+        valid_raw_id, InboxAckSelector,
     },
     registration::{distinct_label, is_generic_session_label},
     state::{INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE},
@@ -25,6 +20,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::core::mcp_protocol::{
+    about_snippet, directory_hub_constraint, directory_tokens, enabled_hub, json_integer_u64,
+    rank_text, validate_tool_input, DirectoryToken, MatchTier, NodeAddress,
+};
 
 pub(super) const STALE_HUB: &str = "STALE_GENERATION: Request authority changed";
 
@@ -54,39 +54,6 @@ type DirectoryRoute<'a> = (
     &'a DirectoryCandidate,
     &'a [DirectoryCandidate],
 );
-
-impl NodeAddress<'_> {
-    fn matches(&self, row: &Value, is_self: bool) -> bool {
-        let user = string(row, "owner_user");
-        let harness = string(row, "harness");
-        let id = string(row, "listener_id");
-        match *self {
-            Self::Human(handle) => {
-                harness == "human"
-                    && if handle == "self" {
-                        is_self
-                    } else {
-                        user.to_lowercase() == handle
-                    }
-            }
-            Self::Alias(owner, app, prefix) => {
-                id.strip_prefix("c_")
-                    .is_some_and(|id| id.starts_with(prefix))
-                    && if let Some(app) = app {
-                        harness == app
-                            && (user.eq_ignore_ascii_case(owner) || normalize_slug(user) == owner)
-                    } else {
-                        harness == owner
-                            || user.eq_ignore_ascii_case(owner)
-                            || normalize_slug(user) == owner
-                    }
-            }
-            Self::Canonical(ref target) => {
-                id == target || canonical_node_id(string(row, "public_id")).as_ref() == Ok(target)
-            }
-        }
-    }
-}
 
 // An emitted 12-character legacy alias denotes the exact ID if that ID is
 // eligible in the current scope; otherwise it remains a prefix.
@@ -490,6 +457,14 @@ pub(super) fn dispatch_tool<S: std::borrow::BorrowMut<DaemonService>>(
         };
         access.caller_until(meta, name == "cito_listen", deadline)?
     };
+    // A selector is an assertion about native attribution, not another source
+    // of caller metadata. Never feed it into provider resolution.
+    if let Some(session) = args["session"].as_str() {
+        let resolved = caller.as_ref().ok_or("BINDING_REQUIRED: Caller required")?;
+        if resolved["session_id"] != session {
+            return Err("INVALID_INPUT: session does not match the resolved caller".into());
+        }
+    }
     let (access, work) = {
         let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
@@ -750,121 +725,6 @@ pub(super) fn default_session_title(
         .to_owned()
 }
 
-pub(super) fn json_integer_u64(value: &Value) -> Option<u64> {
-    if let Some(n) = value.as_u64() {
-        return (n > 0).then_some(n);
-    }
-    // JSON Schema includes integral floats. Do not round values or accept a
-    // float above the exact integer range of its representation.
-    let n = value.as_f64()?;
-    (n.is_finite() && (1.0..9_007_199_254_740_992.0).contains(&n) && n.fract() == 0.0)
-        .then_some(n as u64)
-}
-
-pub(super) fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
-    let map = args
-        .as_object()
-        .ok_or("INVALID_INPUT: Tool arguments must be an object")?;
-    let allowed: &[&str] = match name {
-        "cito_listen" => &["about", "title", "tag", "hub", "scope"],
-        "cito_status" => &["hub"],
-        "cito_unlisten" => &["hub"],
-        "cito_find" => &["query", "hub", "user", "host", "harness", "repo", "limit"],
-        "cito_send" => &["to", "hub", "message", "in_reply_to", "idempotency_key"],
-        "cito_inbox" => &["hub", "ack_ids", "ack_all", "limit"],
-        _ => return Err("INVALID_INPUT: Unknown tool".into()),
-    };
-    // Without the configured Hubs, legacy prefixes are only needed to admit
-    // overlong complete references. Explicit namespace markers never fall back.
-    let legacy_prefix_needed = |id| !valid_raw_id(id);
-    for (key, value) in map {
-        if !allowed.contains(&key.as_str()) {
-            return Err(format!("INVALID_INPUT: Unknown argument: {key}"));
-        }
-        let valid = match key.as_str() {
-            "limit" => json_integer_u64(value)
-                .is_some_and(|n| n <= if name == "cito_find" { 50 } else { 1000 }),
-            "ack_all" => value.is_boolean(),
-            "ack_ids" => value.as_array().is_some_and(|a| {
-                a.len() <= 1000
-                    && a.iter().all(|v| {
-                        v.as_str().is_some_and(|id| {
-                            InboxAckSelector::parse(id, |_| legacy_prefix_needed(id)).is_some()
-                        })
-                    })
-            }),
-            "in_reply_to" => value
-                .as_str()
-                .is_some_and(|id| signal_reference(id, |_| legacy_prefix_needed(id)).is_some()),
-            "idempotency_key" => value
-                .as_str()
-                .is_some_and(|id| valid_raw_id(id) && !id.trim().is_empty()),
-            _ => value.is_string(),
-        };
-        if !valid {
-            return Err(format!("INVALID_INPUT: Invalid argument: {key}"));
-        }
-    }
-    if name == "cito_listen"
-        && !args["about"]
-            .as_str()
-            .is_some_and(|about| !about.trim().is_empty() && about.chars().count() <= 500)
-    {
-        return Err("INVALID_INPUT: about must contain 1..500 characters".into());
-    }
-    if let Some(title) = args["title"].as_str() {
-        crate::core::registration::validate_title(title)?;
-    }
-    if let Some(scope) = args["scope"].as_str() {
-        if !matches!(scope, "self" | "workspace") {
-            return Err("INVALID_INPUT: Invalid scope".into());
-        }
-    }
-    if name == "cito_send" && (!args["to"].is_string() || !args["message"].is_string()) {
-        return Err("INVALID_INPUT: to and message are required".into());
-    }
-    if name == "cito_send" {
-        let raw = string(args, "to");
-        let (prefix, address) = raw
-            .split_once(':')
-            .map_or((None, raw), |(hub, address)| (Some(hub), address));
-        if prefix.is_some_and(|hub| !crate::plugins::validate_hub_name(hub)) {
-            return Err("INVALID_INPUT: Invalid scoped Hub".into());
-        }
-        if address.starts_with('@') {
-            if human_handle(address).is_none() || address.chars().any(char::is_whitespace) {
-                return Err("INVALID_INPUT: Invalid Human address".into());
-            }
-        } else if crate::core::identity::readable_alias(address).is_none() {
-            crate::core::identity::canonical_node_id(address)?;
-        }
-    }
-    if let Some(hub) = args["hub"].as_str() {
-        if !crate::plugins::validate_hub_name(hub) {
-            return Err("INVALID_INPUT: Invalid hub".into());
-        }
-    }
-    if let Some(harness) = args["harness"].as_str() {
-        if !crate::plugins::validate_harness_id(harness) {
-            return Err("UNSUPPORTED_HARNESS: Invalid harness".into());
-        }
-    }
-    for (key, cap) in [
-        ("tag", 64),
-        ("query", 200),
-        ("user", 64),
-        ("host", 128),
-        ("repo", 200),
-    ] {
-        if let Some(value) = args[key].as_str() {
-            if value.chars().count() > cap || key == "tag" && value.trim().is_empty() {
-                return Err(format!("INVALID_INPUT: Invalid {key} length"));
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn validate_agent_session(harness: &str, session: &str) -> Result<(), String> {
     if !crate::plugins::validate_harness_id(harness)
         || harness == "human"
@@ -873,10 +733,6 @@ pub(super) fn validate_agent_session(harness: &str, session: &str) -> Result<(),
         return Err("INVALID_INPUT: An agent session is required".into());
     }
     Ok(())
-}
-
-pub(super) fn tools_list() -> Value {
-    serde_json::from_str(include_str!("tools.json")).expect("valid bundled MCP tool schemas")
 }
 
 impl HubAccess {

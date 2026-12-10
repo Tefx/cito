@@ -35,7 +35,7 @@ Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Disconnect Agen
 | Agent app | Terminal | Desktop |
 |---|---|---|
 | Pi | `pi` CLI | — |
-| Codex | `codex` CLI | `Codex.app`, `ChatGPT.app` |
+| Codex | `codex` CLI | `Codex.app`, `ChatGPT.app` (local threads) |
 | Antigravity | `agy` CLI | `Antigravity.app` |
 | Claude Code (Experimental) | `claude` CLI | `Claude.app` **Code** tab only; no inbound wake in Chat or Cowork |
 
@@ -53,6 +53,14 @@ cito send --to @self -m "Build passed"   # Send to your Human inbox
 ```
 
 `cito help <command>` prints usage. See the [CLI and MCP reference](https://tefx.github.io/cito/docs/architecture.html#mcp-tools) for the full interfaces.
+
+## Connect over MCP
+
+For a local agent app, use **Settings → Agent Apps → Set Up** to register `cito-mcp` over stdio and enable native wake delivery. See the [local MCP setup](https://tefx.github.io/cito/docs/guide.html#local-mcp).
+
+For a cloud chat connector, use a standalone Hub's HTTPS `/mcp` (or `<mount>/mcp`) endpoint. The operator sets `CITO_HUB_PUBLIC_URL` or `cito hub --public-url`; a Mac with the Hub configured can run `cito setup --print-mcp-url --hub work` to copy the URL without credentials. Use the [connector setup guide](https://tefx.github.io/cito/docs/guide.html#cloud-chat) for authentication and the interactive `ui://cito/listener` MCP App. OIDC connectors use RFC 9728 discovery and a separate MCP access-token audience, not the desktop sign-in token.
+
+For providers that support outbound event delivery, see [MCP Events and Standard Webhooks](https://tefx.github.io/cito/docs/hosting.html#event-push), including the `CITO_PUSH_ALLOWED_HOSTS` allowlist and `cito hub push add|list|remove`.
 
 ## Documentation & Self-Hosting
 

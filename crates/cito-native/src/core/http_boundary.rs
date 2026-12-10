@@ -35,6 +35,33 @@ pub(super) fn read_head(
     if parts.len() != 3 || parts[2] != "HTTP/1.1" {
         return Err((400, "Malformed HTTP request"));
     }
+    let (path, query) = parts[1].split_once('?').unwrap_or((parts[1], ""));
+    if url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "token"
+                | "access_token"
+                | "refresh_token"
+                | "id_token"
+                | "bearer"
+                | "bearer_token"
+                | "hub_token"
+                | "client_secret"
+                | "client_assertion"
+                | "api-key"
+                | "api_key"
+                | "apikey"
+                | "authorization"
+                | "password"
+                | "credential"
+                | "code"
+                | "x-cito-token"
+        )
+    }) {
+        return Err((400, "Credentials are not allowed in the request URL"));
+    }
+    let mcp = path.ends_with("/mcp");
+    let header_limit = header_limit.min(65_536);
     let method = parts[0].to_owned();
     let target = parts[1].to_owned();
     let mut headers = HashMap::new();
@@ -43,7 +70,7 @@ pub(super) fn read_head(
         let mut line = String::new();
         let bytes = reader
             .by_ref()
-            .take(header_limit + 1)
+            .take(header_limit - size + 1)
             .read_line(&mut line)
             .map_err(|_| (400, "Invalid HTTP header"))?;
         size += bytes as u64;
@@ -59,7 +86,10 @@ pub(super) fn read_head(
         let (key, value) = line.split_once(':').ok_or((400, "Malformed HTTP header"))?;
         let key = key.trim().to_ascii_lowercase();
         if key == "transfer-encoding" {
-            return Err((400, "Transfer-Encoding is not supported"));
+            return Err((
+                if mcp { 413 } else { 400 },
+                "Transfer-Encoding is not supported",
+            ));
         }
         if headers.insert(key, value.trim().to_owned()).is_some() {
             return Err((400, "Duplicate header"));
@@ -71,6 +101,9 @@ pub(super) fn read_head(
         .transpose()
         .map_err(|_| (400, "Invalid Content-Length"))?
         .unwrap_or(0);
+    if mcp && length > 1_048_576 {
+        return Err((413, "Request body exceeds 1 MiB"));
+    }
     Ok(RequestHead {
         method,
         target,
@@ -171,7 +204,44 @@ pub(super) fn coded_error(error: &str) -> (&str, &str) {
         .unwrap_or(("INTERNAL_ERROR", error))
 }
 
-pub(super) fn write_json(stream: &mut impl Write, status: u16, body: &[u8]) -> std::io::Result<()> {
+/// Wrap a blocking connection *below* its BufReader so fragmented lines and bodies
+/// share an absolute cutoff, rather than starting a fresh timeout for each syscall.
+/// Use a separate deadline for the response on a connection that will be closed.
+pub(super) struct DeadlineStream<'a> {
+    pub stream: &'a TcpStream,
+    pub until: Instant,
+}
+
+impl DeadlineStream<'_> {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        self.until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+    }
+}
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buf)
+    }
+}
+impl Write for DeadlineStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+pub(super) fn write_json(stream: &mut TcpStream, status: u16, body: &[u8]) -> std::io::Result<()> {
+    let timeout = stream.write_timeout()?.unwrap_or(Duration::from_secs(2));
+    let mut stream = DeadlineStream {
+        stream,
+        until: Instant::now() + timeout,
+    };
     let reason = match status {
         200 => "OK",
         202 => "Accepted",
@@ -223,6 +293,21 @@ pub(super) fn finish_http(stream: &mut TcpStream) {
     }
 }
 
+/// Unlike ordinary URL navigation, security configuration must not silently
+/// repair malformed URLs or discard an empty userinfo component.
+pub(super) fn strict_url(raw: &str) -> Option<Url> {
+    let invalid = std::cell::Cell::new(false);
+    let url = Url::options()
+        .syntax_violation_callback(Some(&|_| invalid.set(true)))
+        .parse(raw)
+        .ok()?;
+    (!invalid.get()
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
 fn authority(value: &str) -> Option<Url> {
     let url = Url::parse(&format!("http://{value}")).ok()?;
     (url.username().is_empty()
@@ -234,6 +319,56 @@ fn authority(value: &str) -> Option<Url> {
     .then_some(url)
 }
 
+impl super::auth::HubAuth {
+    /// `local` should be the accepted socket's local address, not a forwarded host.
+    /// For wildcard listeners without a resolved local IP, only loopback is trusted.
+    pub fn validate_mcp_request(
+        &self,
+        local: SocketAddr,
+        method: &str,
+        headers: &HashMap<String, String>,
+    ) -> Result<(), (u16, &'static str)> {
+        let host = headers
+            .get("host")
+            .filter(|s| !s.contains(['/', '?', '#', '@', '\\']))
+            .and_then(|s| strict_url(&format!("http://{s}")))
+            .ok_or((403, "Forbidden Host"))?;
+        let local_host = host.port_or_known_default() == Some(local.port())
+            && match host.host() {
+                Some(Host::Ipv4(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
+                Some(Host::Ipv6(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
+                _ => host_matches_ip(&host, local),
+            };
+        if self.mode == "none" && !local_host {
+            return Err((403, "Forbidden Host"));
+        }
+        if let Some(origin) = headers.get("origin") {
+            let allowed = strict_url(origin).is_some_and(|url| {
+                url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && (self
+                        .mcp_url()
+                        .is_some_and(|public| url.origin() == public.origin())
+                        || local_host && url.origin() == host.origin())
+            });
+            if !allowed {
+                return Err((403, "Forbidden Origin"));
+            }
+        }
+        validate_content_type(method, headers.get("content-type").map(String::as_str))
+    }
+}
+
+fn host_matches_ip(host: &Url, local: SocketAddr) -> bool {
+    match host.host() {
+        Some(Host::Ipv4(ip)) => local.ip() == ip,
+        Some(Host::Ipv6(ip)) => local.ip() == ip,
+        Some(Host::Domain("localhost")) => local.ip().is_loopback() || local.ip().is_unspecified(),
+        _ => false,
+    }
+}
+
 pub(super) fn validate_hub(
     bound: SocketAddr,
     method: &str,
@@ -243,16 +378,7 @@ pub(super) fn validate_hub(
     authenticated: bool,
 ) -> Result<(), (u16, &'static str)> {
     let host = host.and_then(authority).ok_or((403, "Forbidden Host"))?;
-    let destination_allowed = if bound.ip().is_unspecified() {
-        true
-    } else {
-        match host.host() {
-            Some(Host::Ipv4(ip)) => bound.ip() == ip,
-            Some(Host::Ipv6(ip)) => bound.ip() == ip,
-            Some(Host::Domain(name)) => bound.ip().is_loopback() && name == "localhost",
-            None => false,
-        }
-    };
+    let destination_allowed = bound.ip().is_unspecified() || host_matches_ip(&host, bound);
     if !authenticated
         && (!destination_allowed || host.port_or_known_default() != Some(bound.port()))
     {
@@ -273,6 +399,13 @@ pub(super) fn validate_hub(
             return Err((403, "Forbidden Origin"));
         }
     }
+    validate_content_type(method, content_type)
+}
+
+fn validate_content_type(
+    method: &str,
+    content_type: Option<&str>,
+) -> Result<(), (u16, &'static str)> {
     if method == "POST"
         && !content_type.is_some_and(|value| {
             value
@@ -356,6 +489,136 @@ mod tests {
             assert_eq!(body, "{}");
         }
     }
+    #[test]
+    fn mcp_framing_rejects_query_credentials_before_headers_or_body() {
+        for key in [
+            "token",
+            "access_token",
+            "%61ccess%5Ftoken",
+            "ID_TOKEN",
+            "client_secret",
+        ] {
+            let req = format!("GET /work/mcp?view=1&{key}=private HTTP/1.1\r\n");
+            assert_eq!(
+                read_head(&mut req.as_bytes(), 65_536).err(),
+                Some((400, "Credentials are not allowed in the request URL"))
+            );
+        }
+        for path in ["/mcp", "/teams/work/mcp?view=1"] {
+            let request = |framing| format!("POST {path} HTTP/1.1\r\n{framing}\r\n\r\n");
+            for framing in ["Transfer-Encoding: chunked", "Content-Length: 1048577"] {
+                assert_eq!(
+                    read_head(&mut request(framing).as_bytes(), u64::MAX)
+                        .err()
+                        .unwrap()
+                        .0,
+                    413
+                );
+            }
+            assert_eq!(
+                read_head(&mut request("Content-Length: 1048576").as_bytes(), u64::MAX)
+                    .unwrap()
+                    .length,
+                1_048_576
+            );
+        }
+        let headers = |n| format!("GET /mcp HTTP/1.1\r\nX: {}\r\n\r\n", "x".repeat(n));
+        assert!(read_head(&mut headers(65_536 - 7).as_bytes(), u64::MAX).is_ok());
+        assert_eq!(
+            read_head(&mut headers(65_536 - 6).as_bytes(), u64::MAX)
+                .err()
+                .unwrap()
+                .0,
+            431
+        );
+    }
+
+    #[test]
+    fn mcp_origin_uses_configured_authority_even_for_preflight() {
+        let bound = "127.0.0.1:4291".parse().unwrap();
+        for mode in ["oidc", "token", "none"] {
+            let mut auth = super::super::auth::HubAuth::new(
+                mode,
+                Some("shared".into()),
+                Some("https://id.example.com".into()),
+                Some("client".into()),
+            )
+            .unwrap();
+            auth.set_mcp_config(Some("https://hub.example:8443/work"), None)
+                .unwrap();
+            for method in ["POST", "OPTIONS", "DELETE"] {
+                let mut headers = HashMap::from([
+                    ("host".into(), "127.0.0.1:4291".into()),
+                    ("content-type".into(), "application/json".into()),
+                    ("x-forwarded-host".into(), "untrusted.example".into()),
+                ]);
+                assert!(auth.validate_mcp_request(bound, method, &headers).is_ok());
+                for allowed in ["https://hub.example:8443", "http://127.0.0.1:4291"] {
+                    headers.insert("origin".into(), allowed.into());
+                    assert!(auth.validate_mcp_request(bound, method, &headers).is_ok());
+                }
+                for denied in [
+                    "https://hub.example",
+                    "https://hub.example:8443/work",
+                    "null",
+                    "https://untrusted.example",
+                    "https://@hub.example:8443",
+                ] {
+                    headers.insert("origin".into(), denied.into());
+                    assert_eq!(
+                        auth.validate_mcp_request(bound, method, &headers)
+                            .unwrap_err()
+                            .0,
+                        403
+                    );
+                }
+                headers.insert("host".into(), "untrusted.example:4291".into());
+                headers.insert("origin".into(), "http://untrusted.example:4291".into());
+                assert_eq!(
+                    auth.validate_mcp_request(bound, method, &headers)
+                        .unwrap_err()
+                        .0,
+                    403
+                );
+                headers.remove("origin");
+                assert_eq!(
+                    auth.validate_mcp_request(bound, method, &headers).is_ok(),
+                    mode != "none"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deadline_fences_buffered_reads_and_writes_even_when_socket_is_ready() {
+        use std::io::BufReader;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let mut io = DeadlineStream {
+            stream: &socket,
+            until: Instant::now() + Duration::from_secs(2),
+        };
+        client.write_all(b"GET /mcp HTTP/1.1\r\n\r\n").unwrap();
+        assert_eq!(
+            read_head(&mut BufReader::new(&mut io), 65536)
+                .unwrap()
+                .target,
+            "/mcp"
+        );
+        io.write_all(b"ok").unwrap();
+        io.until = Instant::now();
+        client.write_all(b"x").unwrap();
+        assert_eq!(
+            io.read(&mut [0]).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            io.write(b"x").unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+    }
+
     #[test]
     fn authenticated_proxy_authorities_preserve_the_browser_boundary() {
         for bound in ["127.0.0.1:4291", "0.0.0.0:4291", "[::]:4291"] {

@@ -10,6 +10,7 @@ pub mod hub_plugins;
 pub mod identity;
 pub mod lease;
 pub mod login;
+pub mod mcp_protocol;
 pub mod plugins;
 pub mod receiver;
 pub mod registration;

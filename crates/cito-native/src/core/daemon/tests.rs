@@ -1980,6 +1980,136 @@ fn hub_edit_reset_name_restores_the_advertised_name() -> Result<(), String> {
 }
 
 #[test]
+fn saving_remote_hub_observes_mcp_without_persisting_discovery() -> Result<(), String> {
+    use crate::core::auth::HubAuth;
+
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-hub-mcp-{}", random_uuid_v4())));
+    let engine = TestEngine(HubEngine::open(&dir.join("hub"))?);
+    let mut enabled = HubAuth::new("none", None, None, None)?;
+    enabled.set_mcp_config(Some("https://hub.example.com/team"), None)?;
+    let enabled = engine.start_server("127.0.0.1", 0, enabled)?;
+    let disabled = engine.start_server(
+        "127.0.0.1",
+        0,
+        HubAuth::new(
+            "oidc",
+            None,
+            Some("http://127.0.0.1:1".into()),
+            Some("client".into()),
+        )?,
+    )?;
+    let config = profile_config(&dir, json!({}));
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    for (server, edit, expected_url) in [
+        (&enabled, false, json!("https://hub.example.com/team/mcp")),
+        (&disabled, true, Value::Null),
+    ] {
+        let result = service.action(&json!({"op":"setup_save_hub","name":"work",
+            "edit":edit,"name_explicit":true,"url":format!("http://{}",server.address)}))?;
+        assert_eq!(result["committed"], true);
+        let settings = service.settings();
+        let hub = settings["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == "work")
+            .unwrap();
+        assert_eq!(hub["mcp_enabled"], !edit);
+        assert_eq!(hub["mcp_url"], expected_url);
+        let saved = service.raw_config()?;
+        assert!(saved["hubs"]["work"].get("mcp_enabled").is_none());
+        assert!(saved["hubs"]["work"].get("mcp_url").is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String> {
+    use crate::core::{
+        auth::HubAuth,
+        http_boundary::{accept_test_client, read_head, write_json},
+    };
+    use std::{io::BufReader, net::TcpListener, sync::mpsc};
+
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-mcp-refresh-{}", random_uuid_v4())));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let config = profile_config(
+        &dir,
+        json!({"hubs":{"local":{"url":"local://"},"work":{"url":endpoint,"authMode":"oidc","issuer":"http://127.0.0.1:1","clientId":"client"}}}),
+    );
+    let service = Arc::new(Mutex::new(DaemonService::open(
+        &config,
+        &test_plugins(vec![]),
+    )?));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let mut auth = HubAuth::new(
+        "oidc",
+        None,
+        Some("http://127.0.0.1:1".into()),
+        Some("client".into()),
+    )?;
+    auth.set_mcp_config(Some("https://hub.example.com/team"), None)?;
+    let (probing, probe_started) = mpsc::channel();
+    let (release_probe, release) = mpsc::channel();
+    let budget = Duration::from_secs(1);
+    thread::scope(|scope| {
+        let remote = scope.spawn(move || {
+            let mut socket = accept_test_client(&listener).unwrap();
+            socket.set_read_timeout(Some(budget)).unwrap();
+            let request = read_head(&mut BufReader::new(&socket), 4096).unwrap();
+            assert_eq!(
+                (request.method.as_str(), request.target.as_str()),
+                ("GET", "/health")
+            );
+            probing.send(()).unwrap();
+            release.recv_timeout(budget).unwrap();
+            write_json(&mut socket, 200, auth.health().to_string().as_bytes()).unwrap();
+        });
+        let open = scope.spawn(|| {
+            http_actions::dispatch_action(
+                &service,
+                &json!({"op":"open_settings","hub":"local"}),
+                None,
+            )
+        });
+        let repoint = (|| -> Result<(), String> {
+            probe_started
+                .recv_timeout(budget)
+                .map_err(|error| error.to_string())?;
+            let mut guard = service
+                .try_lock()
+                .map_err(|_| "Health probe held the service mutex")?;
+            guard.mutate_config(|raw| {
+                raw["hubs"]["work"]["url"] = json!("http://127.0.0.1:1");
+                Ok(())
+            })?;
+            guard.reload_slots()
+        })();
+        release_probe.send(()).unwrap();
+        remote.join().unwrap();
+        open.join().unwrap()?;
+        repoint
+    })?;
+    let guard = service.lock().unwrap();
+    let settings = guard.settings();
+    let work = settings["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "work")
+        .unwrap();
+    assert_eq!(work["url"], "http://127.0.0.1:1");
+    assert_eq!(work["mcp_enabled"], false);
+    assert_eq!(work["mcp_url"], Value::Null);
+    Ok(())
+}
+
+#[test]
 fn advertised_explicit_hub_names_reach_standalone_health() -> Result<(), String> {
     let dir =
         TestDirectory(std::env::temp_dir().join(format!("cito-hub-name-{}", random_uuid_v4())));
@@ -2260,7 +2390,7 @@ fn mcp_send_accepts_mixed_case_hub_prefixes_but_not_mixed_case_harnesses() {
     assert!(validate_harness_id("work-internal"));
     assert!(!validate_harness_id("Work-Internal"));
 
-    let tools = super::mcp::tools_list();
+    let tools = crate::core::mcp_protocol::tools_list();
     let schema = |name| {
         &tools["tools"]
             .as_array()
@@ -2279,8 +2409,12 @@ fn mcp_send_accepts_mixed_case_hub_prefixes_but_not_mixed_case_harnesses() {
         schema("cito_find")["harness"]["pattern"],
         "^[a-z0-9][a-z0-9_-]{0,31}$"
     );
-    let validate_to =
-        |to| super::mcp::validate_tool_input("cito_send", &json!({"to":to,"message":"hello"}));
+    let validate_to = |to| {
+        crate::core::mcp_protocol::validate_tool_input(
+            "cito_send",
+            &json!({"to":to,"message":"hello"}),
+        )
+    };
     assert!(validate_to("Work-Internal:alice/fixture#abc").is_ok());
     assert!(validate_to("Local:alice/fixture#abc").is_err());
     assert!(validate_to("Work-Internal:alice/Fixture#abc").is_err());
@@ -7667,13 +7801,20 @@ fn local_http_reuses_verified_pid_only_on_the_same_connection() -> Result<(), St
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mut previous_pid = None;
-    for scenario in ["explicit", "find", "transfer", "shared"] {
+    for scenario in [
+        "explicit",
+        "find",
+        "transfer",
+        "shared",
+        "fragmented_header",
+        "fragmented_reused_body",
+    ] {
         // A separate process is necessary: the daemon deliberately excludes its own PID.
         let mut command = std::process::Command::new("python3");
         command.args([
             "-c",
             r#"
-import http.client, json, os, sys, traceback
+import http.client, json, os, sys, time, traceback
 conn = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=5)
 conn.auto_open = False
 conn.connect()
@@ -7696,6 +7837,22 @@ def request(request_id, scenario=None):
 
 try:
     scenario = sys.argv[2]
+    if scenario.startswith('fragmented_'):
+        if scenario == 'fragmented_header':
+            prefix, fragment = b'GET /health HTTP/1.1\r\n', b'Host: '
+        else:
+            request(0)
+            # Idle wait does not consume the second frame's budget.
+            time.sleep(0.45)
+            prefix, fragment = (f'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{sys.argv[1]}\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n'.encode(), b'{')
+        conn.send(prefix)
+        time.sleep(0.25)
+        conn.send(fragment)
+        conn.sock.settimeout(0.32)
+        response = http.client.HTTPResponse(conn.sock); response.begin()
+        assert response.status == 400 and 'error' in json.load(response)
+        print(os.getpid(), flush=True)
+        sys.exit(0)
     for request_id in range(3):
         request(request_id)
     print(os.getpid(), flush=True)
@@ -7767,6 +7924,13 @@ finally:
             .map_err(|e| e.to_string())?;
         // Each trace entry includes the attribution and cumulative counts of
         // subprocess lookups and checks of an unexpired cached PID.
+        if scenario.starts_with("fragmented_") {
+            assert_eq!(
+                trace.requests.len(),
+                usize::from(scenario == "fragmented_reused_body")
+            );
+            continue;
+        }
         let fourth = match (scenario, pids.as_slice()) {
             ("transfer", [parent, child]) if parent != child => (Some(*child), 2, 3),
             ("shared", [parent, child]) if parent != child => (None, 2, 3),
@@ -8296,10 +8460,15 @@ fn mcp_positive_json_integer_limits_share_exact_numeric_admission() {
         (r#""1""#, None),
     ] {
         let value = serde_json::from_str::<Value>(wire).unwrap();
-        assert_eq!(mcp::json_integer_u64(&value), expected, "{wire}");
+        assert_eq!(
+            crate::core::mcp_protocol::json_integer_u64(&value),
+            expected,
+            "{wire}"
+        );
         for (tool, max) in [("cito_find", 50), ("cito_inbox", 1000)] {
             assert_eq!(
-                mcp::validate_tool_input(tool, &json!({"limit":value})).is_ok(),
+                crate::core::mcp_protocol::validate_tool_input(tool, &json!({"limit":value}))
+                    .is_ok(),
                 expected.is_some_and(|n| n <= max),
                 "{tool}: {wire}"
             );
@@ -8307,7 +8476,10 @@ fn mcp_positive_json_integer_limits_share_exact_numeric_admission() {
     }
     for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(serde_json::Number::from_f64(nonfinite).is_none());
-        assert_eq!(mcp::json_integer_u64(&json!(nonfinite)), None);
+        assert_eq!(
+            crate::core::mcp_protocol::json_integer_u64(&json!(nonfinite)),
+            None
+        );
     }
 }
 
@@ -8340,7 +8512,7 @@ fn mcp_signal_reference_bounds_count_utf8_bytes() {
             ),
         ] {
             assert_eq!(
-                mcp::validate_tool_input(tool, &args).is_ok(),
+                crate::core::mcp_protocol::validate_tool_input(tool, &args).is_ok(),
                 valid,
                 "{tool}: {} bytes",
                 id.len()
@@ -8348,7 +8520,7 @@ fn mcp_signal_reference_bounds_count_utf8_bytes() {
         }
         let args = json!({"to":"@self","message":"reply","idempotency_key":id});
         assert_eq!(
-            mcp::validate_tool_input("cito_send", &args).is_ok(),
+            crate::core::mcp_protocol::validate_tool_input("cito_send", &args).is_ok(),
             (1..=128).contains(&id.len())
         );
     }
@@ -8356,7 +8528,7 @@ fn mcp_signal_reference_bounds_count_utf8_bytes() {
 
 #[test]
 fn mcp_reference_schema_patterns_match_ascii_and_expose_utf8_limit() {
-    let tools = mcp::tools_list();
+    let tools = crate::core::mcp_protocol::tools_list();
     let property = |tool, key: &str| {
         &tools["tools"]
             .as_array()
@@ -8386,7 +8558,7 @@ fn mcp_reference_schema_patterns_match_ascii_and_expose_utf8_limit() {
     ];
     for (id, _, [send_ok, ack_ok]) in &probes {
         assert_eq!(
-            mcp::validate_tool_input(
+            crate::core::mcp_protocol::validate_tool_input(
                 "cito_send",
                 &json!({"to":"@self","message":"reply","in_reply_to":id})
             )
@@ -8395,7 +8567,8 @@ fn mcp_reference_schema_patterns_match_ascii_and_expose_utf8_limit() {
             "{id:?}"
         );
         assert_eq!(
-            mcp::validate_tool_input("cito_inbox", &json!({"ack_ids":[id]})).is_ok(),
+            crate::core::mcp_protocol::validate_tool_input("cito_inbox", &json!({"ack_ids":[id]}))
+                .is_ok(),
             *ack_ok,
             "{id:?}"
         );

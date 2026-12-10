@@ -1,6 +1,10 @@
 //! HTTP/SSE serving and listener lifetime for the shared engine.
 use super::*;
-use crate::core::{config::advertised_name, http_boundary::ErrorCode, login::CITO_CARD_STYLE};
+use crate::core::{
+    config::advertised_name,
+    http_boundary::{DeadlineStream, ErrorCode, RequestHead},
+    login::CITO_CARD_STYLE,
+};
 use std::io::{BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
@@ -288,6 +292,81 @@ pub(super) fn sse_wait(expires_at: Option<f64>, now: i64) -> Duration {
         .unwrap_or(30.0);
     Duration::from_secs_f64(seconds)
 }
+fn serve_mcp(
+    stream: &mut TcpStream,
+    reader: &mut impl Read,
+    engine: &HubEngine,
+    auth: &HubAuth,
+    head: &RequestHead,
+    path: &str,
+) -> Result<(), String> {
+    let boundary = auth.validate_mcp_request(
+        stream.local_addr().map_err(|e| e.to_string())?,
+        &head.method,
+        &head.headers,
+    );
+    let error = |stream: &mut TcpStream, status, message| {
+        http_json(stream, status, &json!({"error":message})).map_err(|e| e.to_string())
+    };
+    if let Err((status @ 403, message)) = boundary {
+        return error(stream, status, message);
+    }
+    if auth.mode == "oidc" && auth.mcp_url().is_none() {
+        return error(stream, 503, "MCP requires CITO_HUB_PUBLIC_URL in oidc mode");
+    }
+    let empty = |stream: &TcpStream, status: &str, headers: &str| {
+        write!(
+            DeadlineStream {
+                stream,
+                until: std::time::Instant::now() + Duration::from_secs(2)
+            },
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .map_err(|e| e.to_string())
+    };
+    if path != "/mcp" && auth.mcp_url().is_none_or(|url| path != url.path()) {
+        let Some(body) = auth.protected_resource_metadata(path) else {
+            return error(stream, 404, "Protected resource metadata not found");
+        };
+        return match head.method.as_str() {
+            "GET" => http_json(stream, 200, &body).map_err(|e| e.to_string()),
+            "OPTIONS" => empty(stream, "204 No Content", "Allow: GET, OPTIONS\r\n"),
+            _ => empty(stream, "405 Method Not Allowed", "Allow: GET, OPTIONS\r\n"),
+        };
+    }
+    if head.method == "OPTIONS" {
+        return empty(stream, "204 No Content", "Allow: POST, OPTIONS\r\n");
+    }
+    let principal = match auth.authenticate_mcp(&head.headers) {
+        Ok(principal) => principal,
+        Err(err)
+            if crate::core::http_boundary::legacy_hub_error(&err).0
+                == ErrorCode::AuthorizationViolation =>
+        {
+            return empty(
+                stream,
+                "401 Unauthorized",
+                &format!("WWW-Authenticate: {}\r\n", auth.mcp_challenge()),
+            )
+        }
+        Err(err) => return Err(err),
+    };
+    if head.method != "POST" {
+        return empty(stream, "405 Method Not Allowed", "Allow: POST, OPTIONS\r\n");
+    }
+    if let Err((status, message)) = boundary {
+        return error(stream, status, message);
+    }
+    let mut body = vec![0; head.length];
+    reader
+        .read_exact(&mut body)
+        .map_err(|_| "INVALID_INPUT: Incomplete MCP body")?;
+    match mcp::dispatch(engine, auth, &principal, &body) {
+        Some(response) => http_json(stream, 200, &response).map_err(|e| e.to_string()),
+        None => empty(stream, "202 Accepted", ""),
+    }
+}
+
 fn handle_http(
     mut stream: TcpStream,
     engine: HubEngine,
@@ -307,7 +386,11 @@ fn handle_http(
         // Darwin accept() inherits the listener's O_NONBLOCK. Client workers use
         // blocking reads with timeouts, including between fragmented headers.
         stream.set_nonblocking(false).map_err(|e| e.to_string())?;
-        let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+        let input = stream.try_clone().map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(DeadlineStream {
+            stream: &input,
+            until: std::time::Instant::now() + Duration::from_secs(10),
+        });
         let invalid = |stream: &mut TcpStream, status, message: &str| {
             http_json(stream, status, &json!({"ok":false,"error":{"code":"INVALID_INPUT","message":format!("INVALID_INPUT: {message}")}})).map_err(|e| e.to_string())
         };
@@ -315,8 +398,15 @@ fn handle_http(
             Ok(head) => head,
             Err((status, message)) => return invalid(&mut stream, status, message),
         };
+        let path = head.target.split('?').next().unwrap_or("/");
+        if path == "/mcp"
+            || auth.mcp_url().is_some_and(|url| path == url.path())
+            || path == "/.well-known/oauth-protected-resource"
+            || path.starts_with("/.well-known/oauth-protected-resource/")
+        {
+            return serve_mcp(&mut stream, &mut reader, &engine, &auth, &head, path);
+        }
         let method = head.method;
-        let path = head.target.split('?').next().unwrap_or("/").to_owned();
         let headers = head.headers;
         let length = head.length;
         if let Err((status, message)) = crate::core::http_boundary::validate_hub(

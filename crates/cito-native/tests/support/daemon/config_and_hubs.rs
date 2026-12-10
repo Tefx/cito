@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn opening_settings_projects_current_remote_mcp_advertisements() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let mut enabled = HubAuth::new("none", None, None, None).unwrap();
+    enabled
+        .set_mcp_config(Some("https://hub.example.com/team"), None)
+        .unwrap();
+    let enabled = engine.start_server("127.0.0.1", 0, enabled).unwrap();
+    let issuer = "http://127.0.0.1:1";
+    let disabled = HubAuth::new("oidc", None, Some(issuer.into()), Some("client".into())).unwrap();
+    let disabled = engine.start_server("127.0.0.1", 0, disabled).unwrap();
+    let endpoint = |port| format!("http://127.0.0.1:{port}");
+    let config = json!({"hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":endpoint(enabled.port())},
+        "personal":{"url":endpoint(disabled.port()), "authMode":"oidc", "issuer":issuer, "clientId":"client"}
+    }});
+    fs::write(&f.config, config.to_string()).unwrap();
+    f.daemon(&[]);
+    let expect = |work_enabled, work_url| {
+        f.action_ok(json!({"op":"open_settings","hub":"local"}));
+        let snapshot = f.snapshot();
+        let hubs = snapshot["settings"]["hubs"].as_array().unwrap();
+        for (name, flag, url) in [
+            ("work", work_enabled, work_url),
+            ("personal", false, Value::Null),
+        ] {
+            let row = hubs.iter().find(|row| row["name"] == name).unwrap();
+            assert_eq!(row["mcp_enabled"], flag, "{row}");
+            assert_eq!(row["mcp_url"], url, "{row}");
+        }
+    };
+    expect(true, json!("https://hub.example.com/team/mcp"));
+    enabled.shutdown();
+    expect(false, Value::Null);
+    disabled.shutdown();
+    engine.shutdown();
+}
+
+#[test]
 fn sigterm_wakes_an_active_oidc_callback_after_browser_exit() {
     use std::io::Write;
     let _lock = serial();
@@ -2334,7 +2376,7 @@ class Mount(socketserver.StreamRequestHandler):
    if line.lower().startswith(b'content-length:'):
     length = int(line.split(b':', 1)[1])
   if path.endswith(b'/health'):
-   print(json.dumps({'op':'health','path':path.decode()}), flush=True)
+   print(json.dumps({'op':'health','path':path.decode(),'authenticated':any(line.lower().startswith(b'authorization:') for line in headers)}), flush=True)
   if path == b'/team/health':
    body = json.dumps({'ok':True, 'auth_mode':'none'}).encode()
    self.wfile.write(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
@@ -2385,7 +2427,7 @@ with Server(('127.0.0.1', int(sys.argv[1])), Mount) as server:
     let binding = listener();
     assert_eq!(binding["status"], "ACTIVE");
     assert_eq!(binding["hub_url"], raw);
-    // A credential edit probes the precise saved path. Metadata edits below must not.
+    // Credential changes verify the token at the precise saved path; trust edits do not rediscover it.
     let (_, rejected) = f.action(
         json!({"op":"setup_save_hub","edit":true,"original_name":"work","token":"replacement"}),
     );
@@ -2412,10 +2454,9 @@ with Server(('127.0.0.1', int(sys.argv[1])), Mount) as server:
         assert_eq!(listener(), binding);
         assert_eq!(f.frames_for(mount, "events").count(), stream_count);
         assert_eq!(f.frames_for(mount, "health").count(), health_reads);
-        assert_eq!(
-            f.frames_for(mount, "health").last().unwrap()["path"],
-            "/team/%20/health"
-        );
+        let last_health = f.frames_for(mount, "health").last().unwrap();
+        assert_eq!(last_health["path"], "/team/%20/health");
+        assert_eq!(last_health["authenticated"], false);
     }
     let send = || {
         f.tool(

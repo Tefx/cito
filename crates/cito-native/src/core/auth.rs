@@ -112,6 +112,7 @@ pub struct OidcVerifier {
     issuer: String,
     client_id: String,
     required_roles: Vec<String>,
+    mcp_audiences: Vec<String>,
     cache: Mutex<KeyCache>,
     refreshed: Condvar,
     key_lifetime: Duration,
@@ -144,6 +145,7 @@ impl OidcVerifier {
             issuer: issuer.into(),
             client_id: client_id.into(),
             required_roles: Vec::new(),
+            mcp_audiences: Vec::new(),
             cache: Mutex::new(KeyCache::default()),
             refreshed: Condvar::new(),
             key_lifetime,
@@ -347,7 +349,17 @@ impl OidcVerifier {
     }
 
     pub fn verify(&self, token: &str) -> Result<Value, String> {
-        self.verify_inner(token, None).map(|(identity, _)| identity)
+        self.verify_inner(token, None, None)
+            .map(|(identity, _)| identity)
+    }
+
+    /// The audience set comes exclusively from operator configuration.
+    pub fn verify_mcp(&self, token: &str) -> Result<Value, String> {
+        if self.mcp_audiences.is_empty() {
+            return Err("AUTH_UNAVAILABLE: MCP requires CITO_HUB_PUBLIC_URL in oidc mode".into());
+        }
+        self.verify_inner(token, None, Some(&self.mcp_audiences))
+            .map(|(identity, _)| identity)
     }
 
     pub(super) fn verify_with_deadline(
@@ -356,7 +368,7 @@ impl OidcVerifier {
         deadline: HttpDeadline<'_>,
     ) -> Result<(Value, Value), String> {
         Self::check_deadline(Some(deadline))?;
-        let result = self.verify_inner(token, Some(deadline));
+        let result = self.verify_inner(token, Some(deadline), None);
         Self::check_deadline(Some(deadline))?;
         result
     }
@@ -365,6 +377,7 @@ impl OidcVerifier {
         &self,
         token: &str,
         deadline: Option<HttpDeadline<'_>>,
+        mcp_audiences: Option<&[String]>,
     ) -> Result<(Value, Value), String> {
         if !super::config::valid_hub_token(token) {
             return Err("AUTHORIZATION_VIOLATION: invalid bearer token".into());
@@ -376,11 +389,19 @@ impl OidcVerifier {
         let extensions: Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw_header).map_err(|_| invalid)?)
                 .map_err(|_| invalid)?;
-        if extensions.get("crit").is_some()
-            || header.typ.as_deref().is_some_and(|typ| {
+        let unsupported_type = if mcp_audiences.is_some() {
+            extensions.get("typ").is_some_and(|typ| {
+                !matches!(
+                    typ.as_str(),
+                    Some("JWT" | "jwt" | "at+jwt" | "application/at+jwt")
+                )
+            })
+        } else {
+            header.typ.as_deref().is_some_and(|typ| {
                 typ.eq_ignore_ascii_case("at+jwt") || typ.eq_ignore_ascii_case("application/at+jwt")
             })
-        {
+        };
+        if extensions.get("crit").is_some() || unsupported_type {
             return Err("AUTHORIZATION_VIOLATION: unsupported JWT header".into());
         }
         if !matches!(
@@ -406,7 +427,7 @@ impl OidcVerifier {
         let key = decoding_key(&jwk)?;
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.issuer]);
-        validation.set_audience(&[&self.client_id]);
+        validation.set_audience(mcp_audiences.unwrap_or(std::slice::from_ref(&self.client_id)));
         validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
         validation.validate_nbf = true;
         validation.leeway = 30;
@@ -424,7 +445,18 @@ impl OidcVerifier {
         let claims = decoded
             .map_err(|_| "AUTHORIZATION_VIOLATION: invalid JWT signature or claims")?
             .claims;
-        if (claims["aud"].as_array().is_some_and(|aud| aud.len() > 1)
+        if mcp_audiences.is_some() {
+            // Even a multi-audience token accepted by the desktop client must not cross over.
+            let desktop = |aud: &Value| aud.as_str() == Some(&self.client_id);
+            if claims.get("nonce").is_some()
+                || desktop(&claims["aud"])
+                || claims["aud"]
+                    .as_array()
+                    .is_some_and(|aud| aud.iter().any(desktop))
+            {
+                return Err("AUTHORIZATION_VIOLATION: desktop token not accepted for MCP".into());
+            }
+        } else if (claims["aud"].as_array().is_some_and(|aud| aud.len() > 1)
             || claims.get("azp").is_some())
             && claims["azp"].as_str() != Some(self.client_id.as_str())
         {
@@ -435,7 +467,10 @@ impl OidcVerifier {
             .map_err(|_| "AUTH_UNAVAILABLE: invalid system clock")?
             .as_secs();
         validate_token_times(&claims, now)?;
-        if claims["iat"].as_f64().is_none() {
+        if claims["iat"]
+            .as_f64()
+            .is_none_or(|iat| mcp_audiences.is_some() && iat > now as f64 + 30.0)
+        {
             return Err("AUTHORIZATION_VIOLATION: missing or invalid JWT iat".into());
         }
         if claims["iss"].as_str() != Some(self.issuer.as_str()) {
@@ -538,6 +573,7 @@ pub struct HubAuth {
     pub redirect_port: Option<u16>,
     token: Option<String>,
     verifier: Option<OidcVerifier>,
+    mcp_url: Option<url::Url>,
 }
 impl HubAuth {
     pub fn new(
@@ -574,8 +610,86 @@ impl HubAuth {
             redirect_port: None,
             token,
             verifier,
+            mcp_url: None,
         })
     }
+
+    /// Apply operator configuration atomically. Header values are not configuration inputs.
+    pub fn set_mcp_config(
+        &mut self,
+        public_url: Option<&str>,
+        audiences: Option<&str>,
+    ) -> Result<(), String> {
+        let resource = public_url.map(|raw| {
+            let mut url = super::http_boundary::strict_url(raw)
+                .filter(|url| url.scheme() == "https" && url.port() != Some(0) && url.query().is_none() && url.fragment().is_none())
+                .ok_or("INVALID_INPUT: CITO_HUB_PUBLIC_URL must be HTTPS without credentials, query or fragment")?;
+            url.set_path(&format!("{}/mcp", url.path().trim_end_matches('/')));
+            // The metadata GET line bounds even the longer OPTIONS method on the shorter MCP path.
+            if Self::metadata_path(&url).len() + "GET  HTTP/1.1\r\n".len() > 8192 {
+                return Err("INVALID_INPUT: CITO_HUB_PUBLIC_URL mount exceeds HTTP request-line limit");
+            }
+            Ok::<_, &str>(url)
+        }).transpose()?;
+        let mut extra = Vec::new();
+        if let Some(raw) = audiences {
+            if self.verifier.is_none() {
+                return Err(
+                    "INVALID_INPUT: CITO_OIDC_MCP_AUDIENCES requires oidc auth mode".into(),
+                );
+            }
+            for aud in raw.split(',').map(str::trim) {
+                if !valid_client_id(aud) {
+                    return Err("INVALID_INPUT: Invalid CITO_OIDC_MCP_AUDIENCES".into());
+                }
+                extra.push(aud.to_owned());
+            }
+        }
+        if let Some(verifier) = &mut self.verifier {
+            if let Some(url) = &resource {
+                extra.push(url.to_string());
+            }
+            if extra.contains(&verifier.client_id) {
+                return Err(
+                    "INVALID_INPUT: MCP audience must differ from CITO_OIDC_CLIENT_ID".into(),
+                );
+            }
+            verifier.mcp_audiences = if resource.is_some() {
+                extra
+            } else {
+                Vec::new()
+            };
+        }
+        self.mcp_url = resource;
+        Ok(())
+    }
+
+    pub fn mcp_url(&self) -> Option<&url::Url> {
+        self.mcp_url.as_ref()
+    }
+
+    fn metadata_path(resource: &url::Url) -> String {
+        format!("/.well-known/oauth-protected-resource{}", resource.path())
+    }
+
+    pub fn protected_resource_metadata(&self, path: &str) -> Option<Value> {
+        let resource = self.mcp_url()?;
+        let verifier = self.verifier.as_ref()?;
+        (path == Self::metadata_path(resource) || (resource.path() == "/mcp" && path == "/.well-known/oauth-protected-resource"))
+            .then(|| json!({"resource":resource.as_str(), "authorization_servers":[verifier.issuer], "bearer_methods_supported":["header"]}))
+    }
+
+    pub fn mcp_challenge(&self) -> String {
+        match (&self.verifier, self.mcp_url()) {
+            (Some(_), Some(resource)) => format!(
+                "Bearer resource_metadata=\"{}{}\"",
+                resource.origin().ascii_serialization(),
+                Self::metadata_path(resource)
+            ),
+            _ => "Bearer".into(),
+        }
+    }
+
     pub fn set_required_roles(&mut self, raw: Option<&str>) -> Result<(), String> {
         let Some(raw) = raw else {
             return Ok(());
@@ -622,6 +736,8 @@ impl HubAuth {
     }
     pub fn health(&self) -> Value {
         let mut health = json!({"ok":true,"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"auth_mode":self.mode});
+        health["mcp_enabled"] = json!(self.mode != "oidc" || self.mcp_url.is_some());
+        health["mcp_url"] = json!(self.mcp_url().map(url::Url::as_str));
         if let Some(name) = &self.name {
             health["name"] = json!(name);
         }
@@ -643,24 +759,45 @@ impl HubAuth {
         if self.mode == "none" {
             return Ok(super::identity::principal(&user));
         }
-        let bearer = headers
-            .get("authorization")
-            .and_then(|s| s.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, s)| s)
+        let bearer = Self::bearer(headers)
             .or_else(|| headers.get("x-cito-token").map(String::as_str))
             .ok_or("AUTHORIZATION_VIOLATION: bearer token required")?;
         if let Some(verifier) = &self.verifier {
             return verifier.verify(bearer);
         }
-        let a = Sha256::digest(self.token.as_deref().unwrap_or("").as_bytes());
-        let b = Sha256::digest(bearer.as_bytes());
-        let diff = a.iter().zip(b.iter()).fold(0u8, |d, (a, b)| d | (a ^ b));
-        if diff != 0 {
-            return Err("AUTHORIZATION_VIOLATION: invalid token".into());
-        }
+        self.verify_static_token(bearer)?;
         let mut principal = super::identity::principal(&user);
         principal["auth_mode"] = json!("token");
         Ok(principal)
+    }
+
+    fn bearer(headers: &HashMap<String, String>) -> Option<&str> {
+        headers
+            .get("authorization")
+            .and_then(|s| s.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token)
+    }
+
+    pub fn authenticate_mcp(&self, headers: &HashMap<String, String>) -> Result<Value, String> {
+        if self.mode == "none" {
+            return Ok(super::identity::principal("local"));
+        }
+        if let Some(verifier) = &self.verifier {
+            return verifier.verify_mcp(Self::bearer(headers).unwrap_or_default());
+        }
+        self.verify_static_token(
+            Self::bearer(headers).ok_or("AUTHORIZATION_VIOLATION: bearer token required")?,
+        )?;
+        Ok(json!({"principal_id":"token#hub", "owner_user":"local", "auth_mode":"token"}))
+    }
+
+    fn verify_static_token(&self, bearer: &str) -> Result<(), String> {
+        let a = Sha256::digest(self.token.as_deref().unwrap_or("").as_bytes());
+        let b = Sha256::digest(bearer.as_bytes());
+        if !super::mcp_protocol::constant_time_eq(&a, &b) {
+            return Err("AUTHORIZATION_VIOLATION: invalid token".into());
+        }
+        Ok(())
     }
 }

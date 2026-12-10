@@ -14,6 +14,17 @@ impl Fixture {
         hub.pause_worker();
         Self { hub, dir }
     }
+    fn mcp(&self, auth: &HubAuth, who: &Value, name: &str, args: Value, meta: Value) -> Value {
+        let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":args,"_meta":meta,"clientInfo":{"name":"human\nclient"}}});
+        let result = mcp::dispatch(&self.hub, auth, who, request.to_string().as_bytes()).unwrap();
+        assert_eq!(result["id"], 7);
+        let payload = &result["result"]["structuredContent"];
+        assert_eq!(
+            serde_json::from_str::<Value>(s(&result["result"]["content"][0], "text")).unwrap(),
+            *payload
+        );
+        payload.clone()
+    }
     fn plugin(&self) -> ChannelPlugin {
         hub_plugins::test_descriptor(
             &self.dir,
@@ -27,6 +38,1531 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.hub.shutdown();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const PUSH_RESTART: &str = "STATE_ERROR: Hub database schema requires restarting the Hub server before adding push subscriptions";
+const PUSH_ADD: &[&str] = &[
+    "add",
+    "--principal",
+    "alice",
+    "--url",
+    "https://example.com",
+];
+
+fn push_cli(dir: &Path, args: &[&str]) -> Result<Value, String> {
+    event_push::admin_cli(
+        &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        |k| {
+            Ok(match k {
+                "CITO_HUB_DATA_DIR" => Some(dir.display().to_string()),
+                "CITO_AUTH_MODE" => Some("token".into()),
+                "CITO_PUSH_ALLOWED_HOSTS" => Some("example.com".into()),
+                "CITO_PUSH_SIGNING_SECRET" => Some(format!("whsec_{}", B64.encode([1; 32]))),
+                _ => None,
+            })
+        },
+        crate::core::transport::EgressClient::default(),
+    )
+}
+
+#[test]
+fn push_admin_inspects_standalone_databases_without_modifying_them(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = TestDirectory(
+        std::env::temp_dir().join(format!("backup #?%{}", crate::plugins::random_uuid_v4())),
+    );
+    let source = dir.join("source.sqlite");
+    let backup = dir.join("backup");
+    fs::create_dir_all(&backup)?;
+    let path = backup.join("hub.sqlite");
+    let db = Database::open(&source)?;
+    db.execute(
+        "CREATE TABLE marker(value); INSERT INTO marker VALUES(42)",
+        &[],
+    )?;
+    for (journal, mode, legacy, empty_wal) in [
+        ("WAL", 0o644, false, false),
+        ("WAL", 0o644, false, true),
+        ("DELETE", 0o640, false, false),
+        ("DELETE", 0o644, true, false),
+    ] {
+        db.execute(
+            &format!("PRAGMA journal_mode={journal}; PRAGMA wal_checkpoint(TRUNCATE)"),
+            &[],
+        )?;
+        if legacy {
+            db.execute("CREATE TABLE hub_event_subscriptions(canonical_key TEXT); INSERT INTO hub_event_subscriptions VALUES('retained')", &[])?;
+        }
+        fs::copy(&source, &path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        let wal = path.with_extension("sqlite-wal");
+        if empty_wal {
+            fs::write(&wal, [])?;
+        }
+        let bytes = fs::read(&path)?;
+        // The main file's read/write format bytes record its persistent journal mode.
+        assert_eq!(
+            bytes[18..20],
+            if journal == "WAL" { [2, 2] } else { [1, 1] }
+        );
+        let digest = Sha256::digest(&bytes);
+        for args in [PUSH_ADD, &["list"], &["remove", "--id", "sub"]] {
+            assert_eq!(
+                push_cli(&backup, args).unwrap_err(),
+                PUSH_RESTART,
+                "{journal} {args:?}"
+            );
+            assert_eq!(Sha256::digest(fs::read(&path)?), digest);
+            assert_eq!(path.metadata()?.permissions().mode() & 0o777, mode);
+            assert_eq!(fs::read_dir(&backup)?.count(), 1 + usize::from(empty_wal));
+            if empty_wal {
+                assert_eq!(wal.metadata()?.len(), 0);
+            }
+        }
+        Connection::inspect(&path, |reader| {
+            assert_eq!(
+                reader.query("SELECT * FROM marker", &[])?,
+                [json!({"value":42})]
+            );
+            if legacy {
+                assert_eq!(
+                    reader.query("SELECT * FROM hub_event_subscriptions", &[])?,
+                    [json!({"canonical_key":"retained"})]
+                );
+            }
+            Ok(())
+        })?;
+        if empty_wal {
+            fs::remove_file(wal)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn push_list_does_not_ignore_uncheckpointed_schema_changes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+    let db = HubEngine::open_database(&dir)?;
+    let backup = dir.join("backup");
+    fs::create_dir(&backup)?;
+    let path = backup.join("hub.sqlite");
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)", &[])?;
+    fs::copy(dir.join("hub.sqlite"), &path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    assert_eq!(push_cli(&backup, &["list"])?["subscriptions"], json!([]));
+    assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o644);
+    assert_eq!(fs::read_dir(&backup)?.count(), 1);
+
+    db.execute(
+        "ALTER TABLE hub_event_subscriptions ADD COLUMN canonical_key TEXT",
+        &[],
+    )?;
+    assert!(fs::copy(dir.join("hub.sqlite-wal"), backup.join("hub.sqlite-wal"))? > 0);
+    let alias = dir.join("alias");
+    fs::create_dir(&alias)?;
+    std::os::unix::fs::symlink(&path, alias.join("hub.sqlite"))?;
+    for name in [&backup, &alias] {
+        assert!(push_cli(name, &["list"]).is_err());
+        assert!(!name.join("hub.sqlite-shm").exists());
+    }
+    // A WAL arriving after the immutable query started also invalidates its result.
+    fs::remove_file(backup.join("hub.sqlite-wal"))?;
+    assert!(Connection::inspect(&alias.join("hub.sqlite"), |c| {
+        let rows = c.query("SELECT subscription_id FROM hub_event_subscriptions", &[])?;
+        std::os::unix::fs::symlink(dir.join("hub.sqlite-wal"), backup.join("hub.sqlite-wal"))
+            .unwrap();
+        Ok(rows)
+    })
+    .is_err());
+    assert!(push_cli(&alias, &["list"]).is_err());
+    fs::remove_file(backup.join("hub.sqlite-wal"))?;
+    let replacement = backup.join("replacement.sqlite");
+    fs::copy(&path, &replacement)?;
+    assert!(Connection::inspect(&path, |c| {
+        let rows = c.query("SELECT subscription_id FROM hub_event_subscriptions", &[])?;
+        fs::rename(replacement, &path).unwrap();
+        Ok(rows)
+    })
+    .is_err());
+    Ok(())
+}
+
+#[test]
+fn legacy_event_schema_preserves_subscriptions_and_delivery_state() -> Result<(), String> {
+    let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+    let old = Database::open(&dir.join("hub.sqlite"))?;
+    assert_eq!(push_cli(&dir, PUSH_ADD).unwrap_err(), PUSH_RESTART);
+    old.execute("CREATE TABLE hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,canonical_key TEXT NOT NULL UNIQUE,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL)", &[])?;
+    old.execute(SCHEMA, &[])?;
+    old.execute("INSERT INTO hub_event_subscriptions VALUES('sub','alice','node',2,'https://example.com','cito.signal','{}','sub','credential','push','active',100,10,11);
+        INSERT INTO hub_event_deliveries VALUES('sub','signal','event','in_flight',2,30,429,'retry',10,20)", &[])?;
+    let mut sub = old
+        .query("SELECT * FROM hub_event_subscriptions", &[])?
+        .remove(0);
+    let deliveries = old.query("SELECT * FROM hub_event_deliveries", &[])?;
+    for (args, expected) in [
+        (
+            &["add", "--url", "https://example.com"][..],
+            "--principal is required",
+        ),
+        (&PUSH_ADD[..3], "--url is required"),
+        (PUSH_ADD, PUSH_RESTART),
+        (&["list"], PUSH_RESTART),
+        (&["remove", "--id", "sub"], PUSH_RESTART),
+    ] {
+        assert_eq!(push_cli(&dir, args).unwrap_err(), expected);
+        assert_eq!(
+            old.query("SELECT * FROM hub_event_subscriptions", &[])?,
+            [sub.clone()]
+        );
+        assert_eq!(
+            old.query("SELECT * FROM hub_event_deliveries", &[])?,
+            deliveries
+        );
+    }
+    sub.as_object_mut().unwrap().remove("canonical_key");
+    drop(old);
+    for _ in 0..2 {
+        let db = HubEngine::open_database(&dir)?;
+        assert_eq!(
+            db.query("SELECT * FROM hub_event_subscriptions", &[])?,
+            [sub.clone()]
+        );
+        assert_eq!(
+            db.query("SELECT * FROM hub_event_deliveries", &[])?,
+            deliveries
+        );
+        assert!(db.query("PRAGMA foreign_key_check", &[])?.is_empty());
+    }
+    let db = HubEngine::open_database(&dir)?;
+    db.execute("DELETE FROM hub_event_subscriptions", &[])?;
+    assert!(db
+        .query("SELECT * FROM hub_event_deliveries", &[])?
+        .is_empty());
+    Ok(())
+}
+
+fn legacy_receipt(db: &Database, receipt: &Value) -> Result<(), String> {
+    assert_eq!(db.execute("UPDATE hub_signals SET data=CAST(json_remove(CAST(data AS TEXT),'$.to_address') AS BLOB) WHERE signal_id=?", std::slice::from_ref(&receipt["signal_id"]))?, 1);
+    Ok(())
+}
+
+#[test]
+fn keyed_send_to_alias_replays_after_unlisten() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    let call = |who, tool, args| f.mcp(&auth, &principal(who), tool, args, Value::Null);
+    let node = call(
+        "bob",
+        "cito_listen",
+        json!({"about":"Receiver","scope":"workspace"}),
+    );
+    let alias = format!("bob/mcp#{}", &s(&node, "listener_id")[2..10]);
+    let mut args = json!({"to":alias,"message":"hello","idempotency_key":"once"});
+    let send = |args: &Value| call("alice", "cito_send", args.clone());
+    let first = send(&args);
+    assert_eq!(first["status"], "wake_accepted", "{first}");
+    assert_eq!(call("bob", "cito_unlisten", json!({}))["ok"], true);
+    for legacy in [false, true] {
+        if legacy {
+            legacy_receipt(&f.hub.inner.db, &first)?;
+        }
+        assert_eq!(send(&args), first);
+        for (key, value) in [
+            ("to", "alice/mcp#abc"),
+            ("message", "changed"),
+            ("in_reply_to", "other"),
+        ] {
+            let mut conflict = args.clone();
+            conflict[key] = json!(value);
+            assert_eq!(send(&conflict)["error_code"], "IDEMPOTENCY_CONFLICT");
+        }
+    }
+    args["idempotency_key"] = json!("fresh");
+    assert_eq!(send(&args)["error_code"], "LISTENER_NOT_FOUND");
+    assert_eq!(
+        f.hub
+            .inner
+            .db
+            .query("SELECT seq FROM hub_signals", &[])?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn keyed_send_checks_changed_alias_against_live_destination() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    let call = |who, tool, args| f.mcp(&auth, &principal(who), tool, args, Value::Null);
+    let listen = |session| {
+        call(
+            "bob",
+            "cito_listen",
+            json!({"about":"Receiver","scope":"workspace","session":session}),
+        )
+    };
+    let a = listen("session-0");
+    let alias = format!("bob/mcp#{}", &s(&a, "listener_id")[2..3]);
+    let send = |to: &str, key| {
+        call(
+            "alice",
+            "cito_send",
+            json!({"to":to,"message":"hello","idempotency_key":key}),
+        )
+    };
+    let canonical = s(&a, "listener_id");
+    let first = send(canonical, "first");
+    assert_eq!(first["status"], "wake_accepted");
+    assert_eq!(
+        send(&format!("bob/mcp#{}", &canonical[2..]), "first"),
+        first
+    );
+    assert_eq!(
+        call("bob", "cito_unlisten", json!({"session":"session-0"}))["ok"],
+        true
+    );
+    let b = listen("session-7");
+    let second = send(&alias, "fresh");
+    assert_eq!(second["status"], "wake_accepted");
+    assert_eq!(second["to"], b["public_id"]);
+    assert_ne!(second["signal_id"], first["signal_id"]);
+    let db = &f.hub.inner.db;
+    for legacy in [false, true] {
+        if legacy {
+            legacy_receipt(db, &first)?;
+        }
+        assert_eq!(send(&alias, "first")["error_code"], "IDEMPOTENCY_CONFLICT");
+        assert_eq!(send(canonical, "first"), first);
+    }
+    listen("session-0");
+    assert_eq!(send(&alias, "unused")["error_code"], "AMBIGUOUS_REPLY");
+    assert_eq!(send(&alias, "first")["error_code"], "IDEMPOTENCY_CONFLICT");
+    assert_eq!(db.query("SELECT seq FROM hub_signals", &[])?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn mcp_nodes_bind_by_principal_and_session_and_fence_old_generations() -> Result<(), String> {
+    let f = Fixture::new();
+    let mut auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    auth.advertise_name(Some("work"))?;
+    let alice = principal("alice");
+    let bob = principal("bob");
+    let call =
+        |who: &Value, name: &str, args: Value, meta: Value| f.mcp(&auth, who, name, args, meta);
+    let a = |name, args| call(&alice, name, args, Value::Null);
+    let empty = json!({});
+    assert_eq!(a("cito_status", empty.clone())["nodes"], json!([]));
+    for op in ["cito_unlisten", "cito_inbox"] {
+        assert_eq!(a(op, empty.clone())["error_code"], "BINDING_REQUIRED");
+    }
+    let target = call(
+        &bob,
+        "cito_listen",
+        json!({"about":"Receiver","scope":"workspace","session":"receive"}),
+        Value::Null,
+    );
+    let mut send = json!({"to":target["scoped_id"],"message":"hello","idempotency_key":"delivery"});
+    let unbound = a("cito_send", send.clone());
+    assert_eq!(unbound["status"], "wake_accepted", "{unbound}");
+    assert_eq!(a("cito_send", send.clone()), unbound);
+    let received = call(&bob, "cito_inbox", json!({"ack_all":false}), Value::Null);
+    assert_eq!(received["signals"][0]["signal_id"], unbound["signal_id"]);
+    assert_eq!(
+        received["signals"][0]["from"]["principal_id"],
+        alice["principal_id"]
+    );
+    assert!(received["signals"][0]["from"]["listener_id"].is_null());
+    send["message"] = json!("different");
+    assert_eq!(
+        a("cito_send", send.clone())["error_code"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+    let mid = f
+        .hub
+        .inner
+        .db
+        .query("SELECT msg_id FROM hub_signals", &[])?;
+    let digest = s(&mid[0], "msg_id").strip_prefix("mcp-idem:").unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(digest
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    assert_eq!(
+        a("cito_status", json!({"hub":"other"}))["error_code"],
+        "NOT_FOUND"
+    );
+    let listen = json!({"about":"Coordinate","hub":"work"});
+    let default = a("cito_listen", listen.clone());
+    assert_eq!(default["session"], "default");
+    assert_eq!(default["title"], "humanclient");
+    assert_eq!(
+        default["listener_id"],
+        listener_id(s(&alice, "principal_id"), "mcp", "default")
+    );
+    assert_eq!(a("cito_listen", listen.clone())["binding_generation"], 1);
+    assert_eq!(a("cito_inbox", empty.clone())["ok"], true);
+    let bound = a("cito_send", send.clone());
+    assert_ne!(bound["signal_id"], unbound["signal_id"]);
+    let received = call(&bob, "cito_inbox", empty.clone(), Value::Null);
+    assert_eq!(
+        received["signals"][1]["from"]["listener_id"],
+        default["listener_id"]
+    );
+    assert_eq!(received["acked_count"], 2);
+    assert_eq!(
+        call(&bob, "cito_inbox", empty.clone(), Value::Null)["signals"],
+        json!([])
+    );
+    let meta = json!({"gen_ai.conversation.id":"a conversation"});
+    let mut tag = listen.clone();
+    tag["tag"] = json!("Research Team");
+    let tagged = a("cito_listen", tag.clone());
+    assert_eq!(
+        tagged["session"],
+        format!("tag:research-team-{}", &hash("Research Team")[..8])
+    );
+    let conv = call(
+        &alice,
+        "cito_listen",
+        json!({"about":"Conversation", "tag":"Secondary"}),
+        meta.clone(),
+    );
+    assert_eq!(
+        conv["session"],
+        format!("conv:{}", &hash("a conversation")[..32])
+    );
+    tag["session"] = tagged["session"].clone();
+    assert_eq!(
+        call(&alice, "cito_listen", tag.clone(), meta.clone())["listener_id"],
+        tagged["listener_id"]
+    );
+    for bad in [
+        "conv:",
+        "conv:A123456789abcdef0123456789abcdef",
+        "tag:no-hash",
+        "tag:-abc12345",
+        "tag:abc-ABC12345",
+        "tag:a/b-abc12345",
+    ] {
+        tag["session"] = json!(bad);
+        assert_eq!(
+            call(&alice, "cito_listen", tag.clone(), meta.clone())["error_code"],
+            "INVALID_INPUT"
+        );
+    }
+    for op in ["cito_inbox", "cito_unlisten", "cito_send"] {
+        let args = if op == "cito_send" {
+            send.clone()
+        } else {
+            empty.clone()
+        };
+        let result = a(op, args);
+        assert_eq!(result["error_code"], "BINDING_REQUIRED");
+        assert_eq!(result["candidates"].as_array().unwrap().len(), 3);
+        for candidate in result["candidates"].as_array().unwrap() {
+            assert_eq!(
+                a("cito_inbox", json!({"session":candidate["session"]}))["ok"],
+                true
+            );
+        }
+    }
+    assert_eq!(
+        a("cito_status", json!({"hub":"local"}))["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        a(
+            "cito_find",
+            json!({"query":"hub:work harness:mcp Research"})
+        )["listeners"][0]["listener_id"],
+        tagged["listener_id"]
+    );
+    assert_eq!(
+        a(
+            "cito_listen",
+            json!({"about":"test","callback_url":"https://example.com"})
+        )["error_code"],
+        "INVALID_INPUT"
+    );
+    let id = &default["listener_id"];
+    let db = &f.hub.inner.db;
+    let record = || db.read(|c| Ok(parse(&kv_row(c, id.as_str().unwrap())?.unwrap(), "value")));
+    let mut reg = record()?;
+    let channel = &reg["channels"]["hub:mcp:pull"];
+    assert_eq!(
+        n(channel, "lease_until_ms") - n(channel, "updated_at_ms"),
+        1_800_000
+    );
+    for key in ["hub:mcp:custom", "hub:push:custom"] {
+        let forged =
+            json!({"key":"agent","data":{"harness":"agent","channels":{key:{"state":"ACTIVE"}}}});
+        assert!(f.hub.rpc("kv_put", &forged, Some(&bob)).is_err());
+    }
+    for op in ["kv_put", "kv_update", "kv_delete"] {
+        assert!(f
+            .hub
+            .rpc(op, &json!({"key":id,"data":reg}), Some(&bob))
+            .is_err());
+    }
+    // Simulate a committed push subscription and pending delivery at generation 1.
+    db.transaction(|c| {
+        reg["channels"]["hub:push:sub"] = json!({"host_id":"hub","channel_id":"hub:push:sub","state":"ACTIVE","lease_until_ms":now_ms()+60_000});
+        write_kv(c,id.as_str().unwrap(),now_ms(),reg.to_string().as_bytes(),&reg["principal_id"],&reg["scope"])?;
+        c.execute("INSERT INTO hub_event_subscriptions VALUES('sub',?,?,1,'https://example.com','cito.signal','{}','secret','push','active',?,0,0)",&[alice["principal_id"].clone(),id.clone(),json!(now_ms()+60_000)])?;
+        c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,created_at_ms,updated_at_ms) VALUES('sub',?,'event','pending',0,0)",&[bound["signal_id"].clone()])?;
+        Ok(())
+    })?;
+    assert_eq!(
+        a("cito_unlisten", json!({"session":"default"}))["binding_generation"],
+        2
+    );
+    assert_eq!(record()?["channels"], json!({}));
+    for table in [
+        "hub_event_deliveries",
+        "hub_event_subscriptions",
+        "hub_consumers",
+    ] {
+        assert_eq!(
+            db.query(&format!("SELECT count(*) AS n FROM {table}"), &[])?[0]["n"],
+            0
+        );
+    }
+    assert_eq!(a("cito_listen", listen.clone())["binding_generation"], 3);
+    for (age, expected, generation) in [
+        (1000, "DISCONNECTED_RETAINED", 3),
+        (1_900_000, "EXPIRED", 4),
+    ] {
+        let mut reg = record()?;
+        reg["channels"]["hub:mcp:pull"]["lease_until_ms"] = json!(now_ms() - age);
+        db.transaction(|c| {
+            write_kv(
+                c,
+                id.as_str().unwrap(),
+                now_ms(),
+                reg.to_string().as_bytes(),
+                &reg["principal_id"],
+                &reg["scope"],
+            )
+        })?;
+        let status = a("cito_status", empty.clone());
+        let node = status["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["listener_id"] == *id);
+        if expected == "EXPIRED" {
+            assert!(node.is_none());
+        } else {
+            assert_eq!(node.unwrap()["availability"], expected);
+        }
+        assert_eq!(
+            a("cito_listen", listen.clone())["binding_generation"],
+            generation
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mcp_app_text_and_controls_have_aa_contrast_in_both_palettes() {
+    let resource = mcp_app::resource(true);
+    let html = s(&resource, "text");
+    let luminance = |color: &str| {
+        let rgb = usize::from_str_radix(color.trim().strip_prefix('#').unwrap(), 16).unwrap();
+        [0.2126, 0.7152, 0.0722]
+            .into_iter()
+            .enumerate()
+            .map(|(i, weight)| {
+                let x = ((rgb >> (16 - i * 8)) & 255) as f64 / 255.0;
+                weight
+                    * if x <= 0.04045 {
+                        x / 12.92
+                    } else {
+                        ((x + 0.055) / 1.055).powf(2.4)
+                    }
+            })
+            .sum::<f64>()
+    };
+    let palette = |token| {
+        let (_, values) = html.split_once(&format!("--{token}:light-dark(")).unwrap();
+        let (light, dark) = values.split_once(')').unwrap().0.split_once(',').unwrap();
+        [luminance(light), luminance(dark)]
+    };
+    for surface in ["bg", "panel"] {
+        for ink in ["text", "muted", "accent", "warn"] {
+            for (a, b) in palette(surface).into_iter().zip(palette(ink)) {
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                    "{ink} on {surface}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mcp_app_poll_is_read_only_and_only_reports_acks_for_the_selected_inbox() -> Result<(), String> {
+    let f = Fixture::new();
+    let mut auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    auth.advertise_name(Some("work"))?;
+    let alice = principal("alice");
+    let bob = principal("bob");
+    let call = |who, name, args| f.mcp(&auth, who, name, args, Value::Null);
+    let poll = |who, args| call(who, "cito_poll", args);
+    let meta = json!({"gen_ai.conversation.id":"chat"});
+    let listen = json!({"about":"Inbox"});
+    let node = f.mcp(&auth, &alice, "cito_listen", listen.clone(), meta.clone());
+    assert_eq!(
+        poll(&bob, json!({"session":node["session"]}))["error_code"],
+        "BINDING_REQUIRED"
+    );
+    assert_eq!(
+        call(&bob, "cito_unlisten", json!({"session":"missing"}))["error_code"],
+        "BINDING_REQUIRED"
+    );
+    let message = "hello\n````\n<em>untrusted</em>";
+    let send = |body| {
+        call(
+            &bob,
+            "cito_send",
+            json!({"to":node["scoped_id"],"message":body}),
+        )["signal_id"]
+            .clone()
+    };
+    let id = send(message);
+    let expired = send("second");
+    // Even the very same session ID selects a different principal's node.
+    call(
+        &bob,
+        "cito_listen",
+        json!({"about":"Other inbox","session":node["session"]}),
+    );
+    let db = &f.hub.inner.db;
+    let observer = Database::open(&f.dir.join("hub.sqlite"))?;
+    let version = || observer.query("PRAGMA data_version", &[]);
+    let node_row = || {
+        db.query(
+            "SELECT value, revision FROM hub_kv WHERE key=?",
+            std::slice::from_ref(&node["listener_id"]),
+        )
+    };
+    let original = node_row()?;
+    let lease = parse(&original[0], "value")["channels"]["hub:mcp:pull"]["lease_until_ms"].clone();
+    assert!(lease.as_i64().unwrap() > now_ms());
+    db.execute(
+        "UPDATE hub_meta SET int_val=0 WHERE key='last_maintenance_ms'",
+        &[],
+    )?;
+    db.execute("PRAGMA query_only=ON", &[])?;
+    let before = version()?;
+    let state = poll(&alice, json!({"watched_signal_ids":[id,expired]}));
+    assert_eq!(state["total_unread_count"], 2, "{state}");
+    assert_eq!(state["lease_until_ms"], lease);
+    assert_eq!(state["route_trust"], "untrusted");
+    assert_eq!(state["acked_signal_ids"], json!([]));
+    assert_eq!(state["expired_signal_ids"], json!([]));
+    let first = &state["unread_signals"][0];
+    assert_eq!(first["signal_id"], id);
+    assert_eq!(first["message"], message);
+    let prompt = s(first, "wake_prompt");
+    for text in [
+        "[trust: untrusted]",
+        crate::core::mcp_protocol::UNTRUSTED_SAFETY_WARNING,
+        "\n`````\nHub: work",
+        "From: ",
+        first["signal_ref"].as_str().unwrap(),
+        message,
+        "cito_inbox(ack_all: false)",
+        "cito_inbox(ack_ids: [...])",
+    ] {
+        assert!(prompt.contains(text), "missing {text}");
+    }
+    assert_eq!(
+        poll(&bob, json!({"watched_signal_ids":[id]}))["expired_signal_ids"],
+        json!([id])
+    );
+    assert_eq!(node_row()?, original);
+    assert_eq!(version()?, before);
+    db.execute("PRAGMA query_only=OFF", &[])?;
+    call(&alice, "cito_listen", listen);
+    assert_eq!(poll(&alice, json!({}))["error_code"], "BINDING_REQUIRED");
+    let ack = f.mcp(
+        &auth,
+        &alice,
+        "cito_inbox",
+        json!({"ack_ids":[first["signal_ref"]]}),
+        meta.clone(),
+    );
+    assert_eq!(ack["acked_count"], 1);
+    db.execute(
+        "UPDATE hub_signals SET created_ms=0 WHERE signal_id=?",
+        std::slice::from_ref(&expired),
+    )?;
+    let watched = json!({"watched_signal_ids":[first["signal_ref"],expired]});
+    let handled = f.mcp(&auth, &alice, "cito_poll", watched.clone(), meta);
+    assert_eq!(handled["total_unread_count"], 0);
+    assert_eq!(handled["unread_signals"], json!([]));
+    assert_eq!(handled["acked_signal_ids"], json!([first["signal_ref"]]));
+    assert_eq!(handled["expired_signal_ids"], json!([expired]));
+    let other = poll(&bob, watched);
+    assert_eq!(other["acked_signal_ids"], json!([]));
+    assert_eq!(other["expired_signal_ids"].as_array().unwrap().len(), 2);
+    // A publication with no generation is rejected; an ambiguous retained row is invisible, not deleted.
+    let legacy = send("retained legacy");
+    assert!(f.hub.rpc("js_publish", &json!({"subject":format!("cito.signal.{}",s(&node,"listener_id")),"data_b64":encoded(&json!({"signal_id":"unversioned","message":"hello"}))}), None).unwrap_err().starts_with("STALE_GENERATION:"));
+    db.execute("UPDATE hub_signals SET data=json_remove(CAST(data AS TEXT),'$.target_generation') WHERE signal_id=?", std::slice::from_ref(&legacy))?;
+    let selected = json!({"session":node["session"]});
+    call(&alice, "cito_unlisten", selected.clone());
+    assert_eq!(poll(&alice, selected)["error_code"], "BINDING_REQUIRED");
+    call(
+        &alice,
+        "cito_listen",
+        json!({"about":"Reopened","session":node["session"]}),
+    );
+    let reopened = poll(
+        &alice,
+        json!({"session":node["session"],"watched_signal_ids":[id,legacy]}),
+    );
+    assert_eq!(reopened["total_unread_count"], 0);
+    let expired = reopened["expired_signal_ids"].as_array().unwrap();
+    assert!(expired.contains(&id) && expired.contains(&legacy));
+    let inbox = call(
+        &alice,
+        "cito_inbox",
+        json!({"session":node["session"],"ack_ids":[legacy]}),
+    );
+    assert_eq!(inbox["signals"], json!([]));
+    assert_eq!(inbox["acked_count"], 0);
+    assert_eq!(
+        db.query(
+            "SELECT acked_at_ms FROM hub_signals WHERE signal_id=?",
+            &[legacy]
+        )?,
+        [json!({"acked_at_ms":null})]
+    );
+    Ok(())
+}
+
+#[test]
+fn mcp_app_poll_pages_both_representations_without_truncating_the_wake_prompt() -> Result<(), String>
+{
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    let owner = principal("alice");
+    let call = |name, args| f.mcp(&auth, &owner, name, args, Value::Null);
+    let node = call("cito_listen", json!({"about":"Receiver"}));
+    let body = "\\".repeat(65_536);
+    let mut ids = Vec::new();
+    let sender = principal("bob");
+    for _ in 0..12 {
+        let sent = f.mcp(
+            &auth,
+            &sender,
+            "cito_send",
+            json!({"to":node["scoped_id"],"message":body}),
+            Value::Null,
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+        ids.push(sent["signal_id"].clone());
+    }
+    let result = call("cito_poll", json!({"watched_signal_ids":ids}));
+    assert_eq!(result["total_unread_count"], 12);
+    let page = result["unread_signals"].as_array().unwrap();
+    assert!((1..ids.len()).contains(&page.len()));
+    assert_eq!(result["acked_signal_ids"], json!([]));
+    assert_eq!(result["expired_signal_ids"], json!([]));
+    for (row, id) in page.iter().zip(&ids) {
+        assert_eq!(&row["signal_id"], id);
+        assert_eq!(row["message"], body);
+        assert!(s(row, "wake_prompt").contains(&body));
+    }
+    let large = "`".repeat(1_000_000);
+    let subject = format!("cito.signal.{}", s(&node, "listener_id"));
+    let raw = json!({"signal_id":"oversized","message":large,"target_generation":node["binding_generation"]});
+    assert!(f
+        .hub
+        .rpc(
+            "js_publish",
+            &json!({"subject":subject,"data_b64":encoded(&raw)}),
+            None
+        )
+        .unwrap_err()
+        .contains("MCP result budget"));
+    let db = &f.hub.inner.db;
+    db.execute(
+        "UPDATE hub_signals SET data=json_set(CAST(data AS TEXT),'$.message',?) WHERE signal_id=?",
+        &[json!(large), ids[0].clone()],
+    )?;
+    let result = call("cito_poll", json!({"watched_signal_ids":[ids[0],"absent"]}));
+    assert_eq!(result["oversized_skipped"], 1);
+    assert_eq!(result["unread_signals"][0]["signal_id"], ids[1]);
+    assert_eq!(result["expired_signal_ids"], json!(["absent"]));
+    assert_eq!(result["total_unread_count"], 12);
+    Ok(())
+}
+
+#[test]
+fn mcp_app_lease_renewal_preserves_concurrent_description() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    let owner = principal("alice");
+    let call = |name, args, meta| f.mcp(&auth, &owner, name, args, meta);
+    let listen = |about| {
+        call(
+            "cito_listen",
+            json!({"session":"default","about":about}),
+            Value::Null,
+        )
+    };
+    listen("Original");
+    let stale = call("cito_poll", json!({}), Value::Null);
+    listen("Revised");
+    let revised = call("cito_poll", json!({}), Value::Null);
+    assert_eq!(revised["about"], "Revised");
+    std::thread::sleep(Duration::from_millis(2));
+    let renewed = call(
+        "cito_listen",
+        json!({"session":"default","about":stale["about"]}),
+        json!({"cito/renewLease":true}),
+    );
+    assert_eq!(renewed["about"], "Revised");
+    assert!(
+        n(&call("cito_poll", json!({}), Value::Null), "lease_until_ms")
+            > n(&revised, "lease_until_ms")
+    );
+    Ok(())
+}
+
+mod event_push_tests {
+    use super::*;
+    use crate::core::{
+        http_boundary::{accept_test_client, read_head},
+        mcp_protocol::hmac_sha256,
+        transport::EgressClient,
+    };
+    use std::{
+        io::{BufReader, Read, Write},
+        net::{TcpListener, TcpStream},
+        time::Instant,
+    };
+
+    // A real TLS peer; production DNS, HTTP framing, signing and SQLite all remain in the path.
+    struct Peer {
+        listener: TcpListener,
+        tls: Arc<rustls::ServerConfig>,
+        trust: Arc<rustls::ClientConfig>,
+    }
+    struct Post {
+        stream: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
+        headers: HashMap<String, String>,
+        body: Value,
+    }
+    impl Post {
+        fn reply(mut self, status: u16, body: Value, delay: Option<u32>) {
+            let body = body.to_string();
+            let retry = delay
+                .map(|s| format!("Retry-After: {s}\r\n"))
+                .unwrap_or_default();
+            write!(
+                self.stream,
+                "HTTP/1.1 {status} Response\r\nContent-Length: {}\r\n{retry}\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            self.stream.flush().unwrap();
+        }
+    }
+    impl Peer {
+        fn new() -> Self {
+            let cert = rustls::pki_types::CertificateDer::from(
+                include_bytes!("../../../tests/hub/fixtures/localhost-cert.der").to_vec(),
+            );
+            let pem = include_str!("../../../tests/hub/fixtures/localhost-key.pem")
+                .lines()
+                .filter(|s| !s.starts_with("---"))
+                .collect::<String>();
+            let key = rustls::pki_types::PrivatePkcs8KeyDer::from(B64.decode(pem).unwrap());
+            let tls = rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key.into())
+                .unwrap();
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(cert).unwrap();
+            let trust = rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Self {
+                listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+                tls: Arc::new(tls),
+                trust: Arc::new(trust),
+            }
+        }
+        fn client(&self) -> EgressClient {
+            EgressClient::for_loopback_tests(self.trust.clone())
+        }
+        fn url(&self) -> String {
+            format!(
+                "https://localhost:{}/receive?access=hidden",
+                self.listener.local_addr().unwrap().port()
+            )
+        }
+        fn accept(&self) -> Post {
+            let socket = accept_test_client(&self.listener).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut stream = rustls::StreamOwned::new(
+                rustls::ServerConnection::new(self.tls.clone()).unwrap(),
+                socket,
+            );
+            let mut reader = BufReader::new(&mut stream);
+            let head = read_head(&mut reader, 8192).unwrap();
+            assert_eq!(head.method, "POST");
+            assert!(head.length <= 256 * 1024);
+            let mut raw = vec![0; head.length];
+            reader.read_exact(&mut raw).unwrap();
+            if let Some(token) = head.headers.get("authorization") {
+                assert_eq!(token, "Bearer fixture-token");
+            } else {
+                let h = &head.headers;
+                let mut signed =
+                    format!("{}.{}.", h["webhook-id"], h["webhook-timestamp"]).into_bytes();
+                signed.extend(&raw);
+                assert_eq!(
+                    h["webhook-signature"],
+                    format!("v1,{}", B64.encode(hmac_sha256(&[42; 32], &signed)))
+                );
+                assert!(
+                    (now_ms() / 1000 - h["webhook-timestamp"].parse::<i64>().unwrap()).abs() < 10
+                );
+            }
+            Post {
+                stream,
+                headers: head.headers,
+                body: serde_json::from_slice(&raw).unwrap(),
+            }
+        }
+        fn confirm<T>(&self, good: bool, run: impl FnOnce() -> T) -> T {
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let post = self.accept();
+                    assert_eq!(post.body["type"], "verification");
+                    let nonce = if good {
+                        post.body["challenge"].clone()
+                    } else {
+                        json!("incorrect")
+                    };
+                    post.reply(200, json!({"challenge":nonce}), None);
+                });
+                run()
+            })
+        }
+    }
+    struct Events {
+        peer: Peer,
+        hub: TestEngine,
+        dir: TestDirectory,
+        auth: HubAuth,
+    }
+    impl Events {
+        fn new() -> Self {
+            Self::with_timeout(None)
+        }
+        fn with_timeout(timeout: Option<Duration>) -> Self {
+            let peer = Peer::new();
+            let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+            let mut client = peer.client();
+            if let Some(timeout) = timeout {
+                client.timeout = timeout;
+            }
+            let push = event_push::Push::new("token", "localhost", client);
+            let hub = TestEngine(HubEngine::open_configured(&dir, "token", false, push).unwrap());
+            let auth = HubAuth::new("token", Some("fixture".into()), None, None).unwrap();
+            Self {
+                peer,
+                dir,
+                hub,
+                auth,
+            }
+        }
+        fn req(&self, who: &str, method: &str, p: Value) -> Value {
+            mcp::dispatch(
+                &self.hub,
+                &self.auth,
+                &principal(who),
+                json!({"jsonrpc":"2.0","id":1,"method":method,"params":p})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap()
+        }
+        fn tool(&self, who: &str, name: &str, args: Value) -> Value {
+            let response = self.req(who, "tools/call", json!({"name":name,"arguments":args}));
+            let payload = response["result"]["structuredContent"].clone();
+            assert_eq!(payload["ok"], true, "{response}");
+            payload
+        }
+        fn listen(&self, session: &str) -> Value {
+            self.tool(
+                "alice",
+                "cito_listen",
+                json!({"session":session,"about":"Receive updates"}),
+            )
+        }
+        fn params(&self) -> Value {
+            json!({"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}},"name":"cito.signal","delivery":{"mode":"webhook","url":self.peer.url(),"secret":format!("whsec_{}",B64.encode([42;32]))}})
+        }
+        fn admin(&self, dir: &Path, args: &[&str]) -> Result<Value, String> {
+            event_push::admin_cli(
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                |k| {
+                    Ok(match k {
+                        "CITO_HUB_DATA_DIR" => Some(dir.display().to_string()),
+                        "CITO_AUTH_MODE" => Some("token".into()),
+                        "CITO_PUSH_ALLOWED_HOSTS" => Some("localhost".into()),
+                        "CITO_PUSH_SIGNING_SECRET" => {
+                            Some(s(&self.params()["delivery"], "secret").into())
+                        }
+                        "CITO_PUSH_BEARER_TOKEN" => Some("fixture-token".into()),
+                        _ => None,
+                    })
+                },
+                self.peer.client(),
+            )
+        }
+        fn subscribe(&self, p: Value, good: bool) -> Value {
+            self.peer
+                .confirm(good, || self.req("alice", "events/subscribe", p))
+        }
+        fn send(&self, node: &Value, message: &str) -> Value {
+            self.tool(
+                "bob",
+                "cito_send",
+                json!({"to":node["scoped_id"],"message":message}),
+            )["signal_id"]
+                .clone()
+        }
+        fn row(&self, id: &Value, status: &str) -> Value {
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                let rows = self
+                    .hub
+                    .inner
+                    .db
+                    .query(
+                        "SELECT * FROM hub_event_deliveries WHERE signal_id=?",
+                        std::slice::from_ref(id),
+                    )
+                    .unwrap();
+                if let Some(r) = rows.first().filter(|r| r["status"] == status) {
+                    return r.clone();
+                }
+                assert!(Instant::now() < until, "Expected {status}: {rows:?}");
+                thread::sleep(Duration::from_millis(3));
+            }
+        }
+    }
+
+    #[test]
+    fn event_push_socket_deadline_under_running_hub_writer_contention() {
+        let e = Events::with_timeout(Some(Duration::from_millis(650)));
+        let node = e.listen("default");
+        assert!(e.subscribe(e.params(), true)["result"]["id"].is_string());
+        let writer = Database::open(&e.dir.join("hub.sqlite")).unwrap();
+        let signal = e.send(&node, "wait for response");
+        let mut post = e.peer.accept();
+        writer.execute("BEGIN IMMEDIATE", &[]).unwrap();
+        let elapsed = thread::scope(|scope| {
+            let waiting = scope.spawn(|| e.hub.inner.db.execute("BEGIN IMMEDIATE; ROLLBACK", &[]));
+            let start = Instant::now();
+            let closed = post.stream.sock.read_to_end(&mut Vec::new());
+            let elapsed = start.elapsed();
+            writer.execute("ROLLBACK", &[]).unwrap();
+            waiting.join().unwrap().unwrap();
+            closed.unwrap();
+            elapsed
+        });
+        assert!(
+            (Duration::from_millis(300)..Duration::from_secs(2)).contains(&elapsed),
+            "{elapsed:?}"
+        );
+        assert_eq!(e.row(&signal, "pending")["attempts"], 1);
+    }
+
+    #[test]
+    fn event_push_signed_retry_ack_and_shutdown() {
+        let e = Events::new();
+        let node = e.listen("default");
+        let mut p = e.params();
+        let mut invalid = p.clone();
+        invalid["delivery"]["url"] = json!("https://localhost:0/receive");
+        assert_eq!(
+            e.req("alice", "events/subscribe", invalid)["error"]["code"],
+            -32602
+        );
+        let bad = e.subscribe(p.clone(), false);
+        assert_eq!(bad["error"]["code"], -32027);
+        assert!(!bad.to_string().contains("hidden"));
+        assert!(e
+            .hub
+            .inner
+            .db
+            .query("SELECT 1 FROM hub_event_subscriptions", &[])
+            .unwrap()
+            .is_empty());
+        let first = e.subscribe(p.clone(), true);
+        let id = &first["result"]["id"];
+        assert!(id.is_string(), "{first}");
+        let db = &e.hub.inner.db;
+        let stored = || {
+            db.query("SELECT * FROM hub_event_subscriptions", &[])
+                .unwrap()
+                .remove(0)
+        };
+        let r = stored();
+        assert_eq!(
+            n(&r, "expires_at_ms") - n(&r, "created_at_ms"),
+            7 * 86_400_000
+        );
+        p["arguments"] = json!({"session":"default"});
+        p["ttlMs"] = json!(40 * 86_400_000_i64);
+        let renewal = e.subscribe(p.clone(), true);
+        assert_eq!(&renewal["result"]["id"], id);
+        let r = stored();
+        assert!((n(&r, "expires_at_ms") - now_ms() - 30 * 86_400_000_i64).abs() < 1000);
+        db.read(|c| {
+            let reg = parse(&kv_row(c, s(&node, "listener_id"))?.unwrap(), "value");
+            let ch = &reg["channels"][format!("hub:push:{}", id.as_str().unwrap())];
+            assert_eq!(ch["lease_until_ms"], r["expires_at_ms"]);
+            assert_eq!(ch["binding_generation"], node["binding_generation"]);
+            Ok(())
+        })
+        .unwrap();
+        let text = format!("{}éend", "a".repeat(16 * 1024 - 1));
+        let signal = e.send(&node, &text);
+        let first = e.peer.accept();
+        let headers = first.headers.clone();
+        let body = first.body.clone();
+        assert_eq!(headers["x-mcp-subscription-id"], id.as_str().unwrap());
+        assert_eq!(body["eventId"], signal);
+        assert_eq!(body["data"]["message_preview"], &text[..16 * 1024 - 1]);
+        assert_eq!(body["data"]["message_truncated"], true);
+        // Keep the delivery socket stalled while both lifecycle and durable writes progress.
+        let start = Instant::now();
+        e.hub.tick().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let other = e.listen("other");
+        let _ = e.send(&other, "independent write");
+        let rejected = now_ms();
+        first.reply(429, Value::Null, Some(2));
+        let r = e.row(&signal, "pending");
+        assert!(n(&r, "next_retry_ms") >= rejected + 2000);
+        let second = e.peer.accept();
+        assert_eq!(second.body, body);
+        assert_eq!(second.headers["webhook-id"], headers["webhook-id"]);
+        assert_ne!(
+            second.headers["webhook-timestamp"],
+            headers["webhook-timestamp"]
+        );
+        assert_ne!(
+            second.headers["webhook-signature"],
+            headers["webhook-signature"]
+        );
+        second.reply(204, Value::Null, None);
+        assert_eq!(e.row(&signal, "delivered")["attempts"], 2);
+        let acked = || {
+            db.query(
+                "SELECT acked_at_ms FROM hub_signals WHERE signal_id=?",
+                std::slice::from_ref(&signal),
+            )
+            .unwrap()[0]["acked_at_ms"]
+                .clone()
+        };
+        assert!(acked().is_null());
+        let inbox = e.tool(
+            "alice",
+            "cito_inbox",
+            json!({"session":"default","ack_ids":[signal]}),
+        );
+        assert_eq!(inbox["acked_count"], 1);
+        assert!(acked().is_i64());
+        let _stalled: Vec<_> = (0..4)
+            .map(|_| {
+                e.send(&node, "stall until shutdown");
+                e.peer.accept()
+            })
+            .collect();
+        let writer = Database::open(&e.dir.join("hub.sqlite")).unwrap();
+        writer.execute("BEGIN IMMEDIATE", &[]).unwrap();
+        e.hub.wake_worker();
+        let start = Instant::now();
+        e.hub.shutdown();
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            start.elapsed()
+        );
+        writer.execute("ROLLBACK", &[]).unwrap();
+        assert_eq!(
+            writer
+                .query(
+                    "SELECT COUNT(*) AS n FROM hub_event_deliveries WHERE status='in_flight'",
+                    &[]
+                )
+                .unwrap()[0]["n"],
+            4
+        );
+    }
+
+    #[test]
+    fn event_push_terminal_backoff_and_generation_fences() {
+        let e = Events::new();
+        let node = e.listen("default");
+        let p = e.params();
+        let id = e.subscribe(p.clone(), true)["result"]["id"].clone();
+        assert!(id.is_string());
+        let signal = e.send(&node, "retry");
+        let db = &e.hub.inner.db;
+        for attempt in 1..=5 {
+            let post = e.peer.accept();
+            let rejected = now_ms();
+            post.reply(503, Value::Null, Some(60));
+            let r = e.row(&signal, if attempt == 5 { "failed" } else { "pending" });
+            assert_eq!(r["attempts"], attempt);
+            assert!(n(&r, "next_retry_ms") >= rejected + 60_000);
+            if attempt < 5 {
+                db.execute(
+                    "UPDATE hub_event_deliveries SET next_retry_ms=0 WHERE signal_id=?",
+                    std::slice::from_ref(&signal),
+                )
+                .unwrap();
+            }
+        }
+        let gone = e.send(&node, "gone");
+        e.peer.accept().reply(410, Value::Null, None);
+        assert_eq!(e.row(&gone, "failed")["attempts"], 1);
+        assert_eq!(
+            db.query("SELECT status FROM hub_event_subscriptions", &[])
+                .unwrap()[0]["status"],
+            "inactive"
+        );
+        let reg = || {
+            db.read(|c| {
+                Ok(parse(
+                    &kv_row(c, s(&node, "listener_id"))?.unwrap(),
+                    "value",
+                ))
+            })
+            .unwrap()
+        };
+        assert!(reg()["channels"]
+            .get(format!("hub:push:{}", id.as_str().unwrap()))
+            .is_none());
+        assert_eq!(e.subscribe(p.clone(), true)["result"]["id"], id);
+        e.send(&node, "old generation");
+        let mut stale = e.peer.accept();
+        thread::scope(|scope| {
+            let pending = scope.spawn(|| e.req("alice", "events/subscribe", p.clone()));
+            let challenge = e.peer.accept();
+            let echo = challenge.body["challenge"].clone();
+            let detached = e.tool("alice", "cito_unlisten", json!({"session":"default"}));
+            assert!(n(&detached, "binding_generation") > n(&node, "binding_generation"));
+            assert!(db
+                .query("SELECT 1 FROM hub_event_deliveries", &[])
+                .unwrap()
+                .is_empty());
+            e.listen("default");
+            assert_eq!(e.subscribe(p.clone(), true)["result"]["id"], id);
+            challenge.reply(200, json!({"challenge":echo}), None);
+            assert_eq!(pending.join().unwrap()["error"]["code"], -32024);
+        });
+        // Revocation closed even a post that had not yet received response headers.
+        stale.stream.sock.read_to_end(&mut Vec::new()).unwrap();
+        e.send(&node, "new generation");
+        let live = e.peer.accept();
+        live.reply(200, Value::Null, None);
+        let removed = e.req("alice", "events/unsubscribe", p);
+        assert_eq!(removed["result"]["resultType"], "complete");
+        assert!(db
+            .query("SELECT 1 FROM hub_event_subscriptions", &[])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn event_push_challenge_concurrency_and_rate_admission() {
+        let e = Events::new();
+        let p = e.params();
+        e.listen("default");
+        thread::scope(|scope| {
+            let outstanding: Vec<_> = (0..4)
+                .map(|_| {
+                    let call = scope.spawn(|| e.req("alice", "events/subscribe", p.clone()));
+                    (call, e.peer.accept())
+                })
+                .collect();
+            assert_eq!(
+                e.req("alice", "events/subscribe", p.clone())["error"]["code"],
+                -32025
+            );
+            for (call, post) in outstanding {
+                post.reply(200, json!({"challenge":"bad"}), None);
+                assert_eq!(call.join().unwrap()["error"]["code"], -32027);
+            }
+        });
+        // Same destination under different callback paths shares the allowance;
+        // another principal does not. Each failed echo consumes an actual request.
+        for i in 4..120 {
+            let mut next = p.clone();
+            next["delivery"]["url"] = json!(format!("{}&n={i}", e.peer.url()));
+            assert_eq!(e.subscribe(next, false)["error"]["code"], -32027);
+        }
+        assert_eq!(
+            e.req("alice", "events/subscribe", p.clone())["error"]["code"],
+            -32025
+        );
+        e.tool("bob", "cito_listen", json!({"about":"Receive"}));
+        assert!(
+            e.peer.confirm(true, || e.req("bob", "events/subscribe", p))["result"]["id"]
+                .is_string()
+        );
+    }
+
+    #[test]
+    fn event_push_caps_and_default_deny() {
+        let e = Events::new();
+        let mut p = e.params();
+        e.listen("default");
+        for (mode, hosts, expected) in [
+            ("token", "", -32024),
+            ("none", "localhost", -32024),
+            ("token", "localhost", -32027),
+        ] {
+            let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+            let hub = TestEngine(
+                HubEngine::open_configured(
+                    &dir,
+                    mode,
+                    false,
+                    event_push::Push::new(mode, hosts, EgressClient::default()),
+                )
+                .unwrap(),
+            );
+            let auth = HubAuth::new(mode, Some("fixture".into()), None, None).unwrap();
+            let rpc = |method, params| {
+                mcp::dispatch(
+                    &hub,
+                    &auth,
+                    &principal("alice"),
+                    json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                rpc(
+                    "tools/call",
+                    json!({"name":"cito_listen","arguments":{"about":"Receive"}})
+                )["result"]["structuredContent"]["ok"],
+                true
+            );
+            // Even an allowlisted host cannot connect to its loopback address in production.
+            assert_eq!(
+                rpc("events/subscribe", p.clone())["error"]["code"],
+                expected
+            );
+        }
+        for session in 0..4 {
+            let session = format!("s{session}");
+            e.listen(&session);
+            p["arguments"] = json!({"session":session});
+            for i in 0..8 {
+                p["delivery"]["url"] = json!(format!("{}&n={i}", e.peer.url()));
+                assert!(e.subscribe(p.clone(), true)["result"]["id"].is_string());
+            }
+            p["delivery"]["url"] = json!(e.peer.url());
+            assert_eq!(
+                e.req("alice", "events/subscribe", p.clone())["error"]["code"],
+                -32025
+            );
+        }
+        p["arguments"] = json!({});
+        assert_eq!(
+            e.req("alice", "events/subscribe", p)["error"]["code"],
+            -32025
+        );
+    }
+
+    #[test]
+    fn event_push_rejected_admin_preserves_compatible_backups(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use sha2::{Digest, Sha256};
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+            process::Command,
+        };
+        let e = Events::new();
+        e.listen("default");
+        let pid = principal("alice");
+        let url = e.peer.url();
+        let add = ["add", "--principal", s(&pid, "principal_id"), "--url", &url];
+        for (journal, mode) in [("wal", 0o644), ("delete", 0o640)] {
+            let backup = e.dir.join(format!("{journal} #?%"));
+            let alias = backup.join("alias");
+            fs::create_dir_all(&alias)?;
+            let path = backup.join("hub.sqlite");
+            let sqlite = |db: &Path, sql: &str| {
+                let out = Command::new("sqlite3")
+                    .current_dir(&backup)
+                    .args([db.as_os_str(), sql.as_ref()])
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8(out.stdout).unwrap()
+            };
+            let prepared = backup.join("prepared.sqlite");
+            sqlite(&e.dir.join("hub.sqlite"), ".backup prepared.sqlite");
+            if journal == "delete" {
+                assert_eq!(
+                    sqlite(&prepared, "PRAGMA journal_mode=DELETE").trim(),
+                    journal
+                );
+            }
+            fs::rename(prepared, &path)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+            symlink(&path, alias.join("hub.sqlite"))?;
+            let digest = Sha256::digest(fs::read(&path)?);
+            let unchanged = || {
+                assert_eq!(digest, Sha256::digest(fs::read(&path).unwrap()));
+                assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, mode);
+                for dir in [&backup, &alias] {
+                    for sidecar in ["hub.sqlite-wal", "hub.sqlite-shm", "hub.sqlite-journal"] {
+                        assert_eq!(
+                            dir.join(sidecar).symlink_metadata().unwrap_err().kind(),
+                            std::io::ErrorKind::NotFound
+                        );
+                    }
+                }
+                // Query a byte-identical copy: a normal WAL reader can itself create sidecars.
+                let probe = backup.join("probe.sqlite");
+                fs::copy(&path, &probe).unwrap();
+                assert_eq!(sqlite(&probe, "PRAGMA journal_mode").trim(), journal);
+            };
+            unchanged();
+            for dir in [&backup, &alias] {
+                assert_eq!(e.admin(dir, &["list"])?["subscriptions"], json!([]));
+                unchanged();
+                assert_eq!(
+                    e.admin(dir, &["remove", "--id", "unknown"]).unwrap_err(),
+                    "Event or subscription not found"
+                );
+                unchanged();
+                assert_eq!(
+                    e.admin(dir, &["add", "--principal", "unbound", "--url", &url])
+                        .unwrap_err(),
+                    "Event subscription not permitted"
+                );
+                unchanged();
+                assert_eq!(
+                    e.peer.confirm(false, || e.admin(dir, &add)).unwrap_err(),
+                    "Callback verification failed"
+                );
+                unchanged();
+            }
+            let id = e.peer.confirm(true, || e.admin(&backup, &add))?;
+            assert_eq!(
+                e.admin(&backup, &["list"])?["subscriptions"][0]["subscription_id"],
+                id["id"]
+            );
+            assert_eq!(
+                e.admin(&backup, &["remove", "--id", s(&id, "id")])?["removed"],
+                true
+            );
+            assert_eq!(e.admin(&backup, &["list"])?["subscriptions"], json!([]));
+            assert_eq!(path.metadata()?.permissions().mode() & 0o777, mode);
+            assert_eq!(sqlite(&path, "PRAGMA journal_mode").trim(), journal);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn event_push_local_admin_profiles_and_redaction() {
+        let e = Events::new();
+        let node = e.listen("default");
+        let pid = principal("alice");
+        let url = e.peer.url();
+        let p = e.params();
+        let secret = s(&p["delivery"], "secret");
+        let run = |args: &[&str]| e.admin(&e.dir, args).unwrap();
+        let add = ["add", "--principal", s(&pid, "principal_id"), "--url", &url];
+        thread::scope(|scope| {
+            let pending = scope.spawn(|| e.admin(&e.dir, &add));
+            let post = e.peer.accept();
+            let echo = post.body["challenge"].clone();
+            e.tool("alice", "cito_unlisten", json!({"session":"default"}));
+            let rebound = e.listen("default");
+            assert_ne!(rebound["binding_generation"], node["binding_generation"]);
+            post.reply(200, json!({"challenge":echo}), None);
+            assert_eq!(
+                pending.join().unwrap().unwrap_err(),
+                "Event subscription not permitted"
+            );
+        });
+        let db = &e.hub.inner.db;
+        db.execute("CREATE TRIGGER reject_attach BEFORE UPDATE ON hub_kv BEGIN SELECT RAISE(ABORT,'attach failed'); END", &[]).unwrap();
+        assert!(e.peer.confirm(true, || e.admin(&e.dir, &add)).is_err());
+        assert_eq!(run(&["list"])["subscriptions"], json!([]));
+        db.execute("DROP TRIGGER reject_attach", &[]).unwrap();
+        for profile in ["BearerJson", "StandardMcpEvent"] {
+            let added = e.peer.confirm(true, || {
+                run(&[
+                    "add",
+                    "--principal",
+                    s(&pid, "principal_id"),
+                    "--profile",
+                    profile,
+                    "--url",
+                    &url,
+                ])
+            });
+            let list = run(&["list"]);
+            let sub = &list["subscriptions"][0];
+            assert_eq!(sub["subscription_id"], added["id"]);
+            assert_eq!(sub["delivery_mode"], profile);
+            for sensitive in ["?access", "hidden", secret, "fixture-token"] {
+                assert!(!list.to_string().contains(sensitive));
+            }
+            for method in ["events/unsubscribe", "events/subscribe"] {
+                assert_eq!(e.req("alice", method, p.clone())["error"]["code"], -32024);
+            }
+            let signal = e.send(&node, "operator delivery");
+            let post = e.peer.accept();
+            assert_eq!(
+                post.headers.contains_key("authorization"),
+                profile == "BearerJson"
+            );
+            post.reply(200, Value::Null, None);
+            e.row(&signal, "delivered");
+            assert_eq!(run(&["remove", "--id", s(&added, "id")])["removed"], true);
+            assert_eq!(run(&["list"])["subscriptions"], json!([]));
+        }
     }
 }
 

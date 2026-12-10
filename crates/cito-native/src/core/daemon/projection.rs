@@ -265,6 +265,11 @@ impl DaemonService {
             "is_default":name==self.config.default_hub,"is_builtin":builtin,"supports_workspace_scope":oidc,
             "can_login":enabled && oidc && status != "connected",
             "error":live.filter(|(_,sample)| sample.capabilities.role_denied()).map(|_|crate::core::http_boundary::OIDC_ROLE_DENIAL).or_else(|| self.hub_error(name).filter(|_| enabled).map(|(error,_)|error.as_str()))});
+        if !builtin {
+            let mcp = live.and_then(|_| self.hubs.get(name)?.mcp_health.as_ref()?.1.as_ref());
+            hub["mcp_enabled"] = json!(mcp.is_some_and(|health| health.enabled));
+            hub["mcp_url"] = json!(mcp.and_then(|health| health.url.as_deref()));
+        }
         let projection = if let Some((slot, sample)) = live {
             hub["user"] = slot.identity["owner_user"].clone();
             hub["principal_id"] = slot.identity["principal_id"].clone();
@@ -947,8 +952,8 @@ impl DaemonService {
         };
         let enabled = self.directory_enabled_hubs();
         let folded = query.to_lowercase();
-        let tokens = super::search::directory_tokens(query, &folded, |name| {
-            super::search::enabled_hub(&enabled, name).is_some()
+        let tokens = crate::core::mcp_protocol::directory_tokens(query, &folded, |name| {
+            crate::core::mcp_protocol::enabled_hub(&enabled, name).is_some()
         });
         let owner = self
             .slots

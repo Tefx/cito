@@ -3530,30 +3530,116 @@ fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
         for path in ["/ui", "/control", "/action", "/mcp"] {
             assert_eq!(http(f.port, path, Some(&v)).0, 400);
         }
-        assert_eq!(f.mcp("tools/call", v.clone())["isError"], true);
+        if v.is_array() {
+            assert_eq!(f.mcp("tools/call", v.clone())["isError"], true);
+        } else {
+            let mut frame = json!({"jsonrpc":"2.0","method":"ping","params":v});
+            for id in [None, Some(1)] {
+                if let Some(id) = id {
+                    frame["id"] = json!(id);
+                }
+                let (status, error) = http(f.port, "/mcp", Some(&frame));
+                assert_eq!(status, 400);
+                assert_eq!(error["error"]["code"], -32600);
+            }
+        }
         let result = f.tool("cito_find", json!({}), v);
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(result["listeners"], expected_listeners, "{result}");
     }
     assert_eq!(f.mcp("ping", json!({})), json!({}));
-    assert_eq!(
-        http(
-            f.port,
-            "/mcp",
-            Some(&json!({"jsonrpc":"2.0","method":"ping"}))
-        )
-        .0,
-        202
-    );
+    let notification = ureq::post(&format!("http://127.0.0.1:{}/mcp", f.port))
+        .send_json(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .unwrap();
+    assert_eq!(notification.status(), 202);
+    assert_eq!(notification.header("Content-Length"), Some("0"));
+    assert_eq!(notification.into_string().unwrap(), "");
     assert_eq!(
         http(
             f.port,
             "/mcp",
             Some(&json!({"jsonrpc":"2.0","method":"ping","id":null}))
         ),
-        (200, json!({"jsonrpc":"2.0","id":null,"result":{}}))
+        (
+            400,
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}})
+        )
     );
 }
+
+#[test]
+fn mcp_explicit_session_asserts_native_caller_instead_of_overriding_it() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let mut meta = f.provider("delivered_unconfirmed");
+    // Leave the explicit native session hint unset: the real provider must
+    // resolve the session rather than compare two client-supplied selectors.
+    meta.as_object_mut().unwrap().remove("expected_session_id");
+    f.daemon(&[]);
+    let list = f.mcp("tools/list", json!({}));
+    let args_for = |tool| match tool {
+        "cito_listen" => json!({"about":"Native receiver"}),
+        "cito_send" => json!({"to":"@self","message":"Session probe"}),
+        "cito_inbox" => json!({"ack_all":false}),
+        _ => json!({}),
+    };
+    let omitted = f.tool("cito_status", json!({}), meta.clone());
+    assert_eq!(omitted["registered"], false);
+    for tool in list["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let props = &tool["inputSchema"]["properties"];
+        if name == "cito_find" {
+            assert!(props.get("session").is_none());
+            continue;
+        }
+        assert_eq!(
+            props["session"],
+            json!({"type":"string","pattern":"^[A-Za-z0-9._:-]{1,128}$"})
+        );
+        for (selector, expected_message) in [
+            (
+                json!("another-session"),
+                "session does not match the resolved caller",
+            ),
+            (json!("bad/session"), "Invalid argument: session"),
+            (Value::Null, "Invalid argument: session"),
+        ] {
+            let mut args = args_for(name);
+            args["session"] = selector.clone();
+            let result = f.tool_result(name, args, meta.clone());
+            assert_eq!(result["isError"], true, "{name}: {selector}: {result}");
+            let body: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                body["error"]["code"], "INVALID_INPUT",
+                "{name}: {selector}: {body}"
+            );
+            assert_eq!(
+                body["error"]["message"], expected_message,
+                "{name}: {selector}: {body}"
+            );
+        }
+    }
+    assert_eq!(f.tool("cito_status", json!({}), meta.clone()), omitted);
+    for name in [
+        "cito_listen",
+        "cito_status",
+        "cito_send",
+        "cito_inbox",
+        "cito_unlisten",
+    ] {
+        let mut args = args_for(name);
+        args["session"] = json!("session-1");
+        let result = f.tool(name, args, meta.clone());
+        assert_eq!(result["ok"], true, "{name}: {result}");
+        if name == "cito_status" {
+            assert_eq!(result["registered"], true);
+            assert_eq!(f.tool(name, json!({}), meta.clone()), result);
+        }
+    }
+    assert_eq!(f.tool("cito_status", json!({}), meta)["registered"], false);
+}
+
 #[test]
 fn http_early_rejections_deliver_json_with_unread_request_bytes() {
     use std::io::{Read, Write};

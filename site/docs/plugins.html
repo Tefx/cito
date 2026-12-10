@@ -110,6 +110,7 @@
       <p>
         Cito launches agent harness and external human channel integrations as subprocesses. The native macOS companion is packaged as <code>Cito.app/Contents/Helpers/Cito.app</code>, outside plugin discovery; <code>human</code> is a reserved Node identity and cannot be used as a plugin ID. A declarative <code>plugin.json</code> supplies the executable command, UI metadata, and configuration fields. Implement the protocol in any language; no in-process adapter or external SDK package is required. Write one JSON object per line to <code>stdout</code>, read requests from <code>stdin</code>, and send diagnostic logs to <code>stderr</code>.
       </p>
+      <p>A cloud chat connector is not a subprocess plugin. It connects directly to the Hub's <a class="text-link" href="./hosting.html#remote-mcp">remote MCP endpoint</a> and may render the Hub-provided <a class="text-link" href="./architecture.html#hub-mcp">listener App</a>. <a class="text-link" href="./hosting.html#event-push">MCP Events and Standard Webhooks</a> are Hub transports, not additional plugin kinds. Local agent app integration instead registers <a class="text-link" href="./guide.html#local-mcp"><code>cito-mcp</code> over stdio</a>.</p>
 
       <h2 id="overview">1. Plugin Discovery &amp; Manifests<a class="heading-anchor" href="#overview" aria-label="Link to 1. Plugin Discovery &amp; Manifests">#</a></h2>
       <p>
@@ -209,7 +210,7 @@
           <thead><tr><th scope="col">Order</th><th scope="col">Agent app</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
           <tbody>
             <tr><td>0</td><th scope="row">Pi</th><td><code>pi</code> CLI</td><td>—</td></tr>
-            <tr><td>1</td><th scope="row">Codex</th><td><code>codex</code> CLI</td><td><code>Codex.app</code>, <code>ChatGPT.app</code></td></tr>
+            <tr><td>1</td><th scope="row">Codex</th><td><code>codex</code> CLI</td><td><code>Codex.app</code>, <code>ChatGPT.app</code> (local threads)</td></tr>
             <tr><td>2</td><th scope="row">Antigravity</th><td><code>agy</code> CLI</td><td><code>Antigravity.app</code></td></tr>
             <tr><td>3</td><th scope="row">Claude Code (Experimental)</th><td><code>claude</code> CLI</td><td><code>Claude.app</code> <strong>Code</strong> tab only; <strong>Chat</strong> and <strong>Cowork</strong> do not support inbound wake.</td></tr>
           </tbody>

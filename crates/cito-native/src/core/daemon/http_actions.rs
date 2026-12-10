@@ -3,10 +3,11 @@ use super::{
     host_hub::{
         host_hub_server_config, parse_hub_invite, prepare_host_hub_server, validate_hub_endpoints,
     },
-    mcp::{run_captured, validate_tool_input, Detaches, ToolCall},
+    mcp::{run_captured, Detaches, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
     DaemonService, HubWorker, SHUTDOWN_REQUESTED,
 };
+use crate::core::mcp_protocol::{self, validate_tool_input};
 use crate::core::{
     config::{
         apply_host_hub_patch, available_hub_name, configured_hub_url, hub_enabled,
@@ -574,6 +575,12 @@ fn dispatch_action_inner(
         ));
     }
     if let Some(kind) = channel_action_kind(action) {
+        if kind == super::channels::ChannelActionKind::Read {
+            let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
+            guard.check_action(ui_generation)?;
+            guard.reload_slots()?;
+            drop(DaemonService::refresh_hub_mcp_health(service, guard, None)?);
+        }
         return dispatch_channel_action(service, action, kind, ui_generation);
     }
     execute_action(service, action, ui_generation)
@@ -1094,6 +1101,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         // locked save rechecks the entire profile with the then-current port.
         let address = s.host_server.as_ref().map(|server| server.address);
         drop(guard);
+        let probe_started = Instant::now();
         let discovered = base.and_then(|mut base| {
             let mut patch = submitted
                 .get("config")
@@ -1160,12 +1168,12 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 invite || submitted["reset_name"] == true || (explicit_auth && !metadata_edit),
                 health,
             )
-            .map(|(config, warning)| (config, trust_choice, warning))
+            .map(|(config, warning, health)| (config, trust_choice, warning, health))
         });
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.check_action(ui)?;
-        let result = discovered.and_then(|(config, trust_choice, warning)| {
+        let result = discovered.and_then(|(config, trust_choice, warning, health)| {
             submitted["config"] = config;
             s.reload_slots()?;
             let maintenance = s.save_hub(
@@ -1179,10 +1187,26 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             if let Some(warning) = warning {
                 receipt["warning"] = json!(warning);
             }
-            Ok(committed_projection(
-                receipt,
-                maintenance.and(s.reload_slots()),
-            ))
+            let projected = maintenance.and(s.reload_slots());
+            if projected.is_ok() && !matches!(health, super::HubProbeOutcome::Skipped) {
+                if let Some(hub) = resolved.as_ref().filter(|hub| {
+                    s.slots.get(*hub).is_some_and(|slot| {
+                        same_canonical_hub_endpoint(
+                            configured_hub_url(&slot.config),
+                            configured_hub_url(&submitted["config"]),
+                        )
+                    })
+                }) {
+                    let cached = &mut s.hubs.entry(hub.clone()).or_default().mcp_health;
+                    if cached
+                        .as_ref()
+                        .is_none_or(|(previous, _)| *previous <= probe_started)
+                    {
+                        *cached = Some((probe_started, super::HubMcpHealth::from_probe(health)));
+                    }
+                }
+            }
+            Ok(committed_projection(receipt, projected))
         });
         return DaemonService::finish_action(
             owner,
@@ -2119,6 +2143,19 @@ impl DaemonService {
         {
             s.emit_settings_receipt(action, &result, resolved_hub);
         }
+        let probe = match string(action, "op") {
+            "hub_action" if action["action"] == "reconnect" => action["hub"].as_str(),
+            "setup_toggle_hub" if action["enabled"] == true => action["hub"].as_str(),
+            _ => None,
+        };
+        if let Some(hub) = probe.filter(|_| result.is_ok()) {
+            // Observe the committed effective endpoint without changing save admission.
+            guard = Self::refresh_hub_mcp_health(owner, guard, Some(hub))?;
+            if (*guard).borrow_mut().ui_generation != ingress_ui {
+                return result;
+            }
+        }
+        let s = (*guard).borrow_mut();
         if action["op"] != "paste_hub_invite"
             && (action["op"] != "send_signal" || !s.composer_owns_action(action))
             && !refreshes_setup(action)
@@ -2286,10 +2323,10 @@ impl DaemonService {
         let query = string(action, "query");
         let enabled = self.directory_enabled_hubs();
         let folded = query.to_lowercase();
-        let tokens = super::search::directory_tokens(query, &folded, |name| {
-            super::search::enabled_hub(&enabled, name).is_some()
+        let tokens = mcp_protocol::directory_tokens(query, &folded, |name| {
+            mcp_protocol::enabled_hub(&enabled, name).is_some()
         });
-        let route = super::search::directory_hub_constraint(
+        let route = mcp_protocol::directory_hub_constraint(
             &enabled,
             (!hub.is_empty()).then_some(hub),
             &tokens,
@@ -2300,7 +2337,7 @@ impl DaemonService {
         }
         let candidate_hub = route.ok().map(|target| {
             target
-                .or_else(|| super::search::enabled_hub(&enabled, &self.config.default_hub))
+                .or_else(|| mcp_protocol::enabled_hub(&enabled, &self.config.default_hub))
                 .or_else(|| enabled.first().map(String::as_str))
                 .unwrap_or_default()
                 .to_owned()

@@ -215,6 +215,7 @@ struct Hub: Decodable, Equatable {
     var authority_epoch: UInt64? = nil
     var trust: String? = nil
     private(set) var capabilities: Capabilities? = nil
+    let mcp_enabled: Bool?, mcp_url: String?
 
     var diagnostic: String? {
         error.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
@@ -245,7 +246,7 @@ struct Hub: Decodable, Equatable {
         case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch, trust, endpoint, capabilities
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch, trust, endpoint, capabilities, mcp_enabled, mcp_url
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -525,7 +526,8 @@ extension Hub {
     init(name: String, url: String, auth_mode: String, enabled: Bool, is_default: Bool,
          status: String, user: String?, error: String?, issuer: String?, client_id: String?,
          is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil, principal_id: String? = nil,
-         authority_epoch: UInt64? = nil, trust: String? = nil, endpoint: String? = nil, capabilities: Capabilities? = nil) {
+         authority_epoch: UInt64? = nil, trust: String? = nil, endpoint: String? = nil, capabilities: Capabilities? = nil,
+         mcp_enabled: Bool? = nil, mcp_url: String? = nil) {
         self.name = name
         self.wireURL = url
         self.endpoint = endpoint
@@ -544,6 +546,8 @@ extension Hub {
         self.authority_epoch = authority_epoch
         self.trust = trust
         self.capabilities = capabilities
+        self.mcp_enabled = mcp_enabled
+        self.mcp_url = mcp_url
     }
 
     var authenticatedPrincipal: String? { principal_id.flatMap { $0.isEmpty ? nil : $0 } }

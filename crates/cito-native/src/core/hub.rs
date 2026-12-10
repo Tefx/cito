@@ -10,7 +10,10 @@ use super::plugins::PluginDescriptor as ChannelPlugin;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+mod event_push;
 mod http;
+mod mcp;
+mod mcp_app;
 #[cfg(test)]
 use http::sse_wait;
 pub use http::HubServer;
@@ -47,6 +50,11 @@ CREATE TABLE IF NOT EXISTS hub_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,ts
 CREATE TABLE IF NOT EXISTS hub_channel_delivery_msgs(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,external_msg_id TEXT NOT NULL,signal_id TEXT NOT NULL,from_listener_id TEXT NOT NULL,PRIMARY KEY(plugin_id,principal_id,external_msg_id));
 CREATE TABLE IF NOT EXISTS hub_processed_replies(plugin_id TEXT NOT NULL,update_id TEXT NOT NULL,processed_at_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,update_id));
 CREATE TABLE IF NOT EXISTS hub_consumers(name TEXT PRIMARY KEY,stream TEXT NOT NULL,filter_subject TEXT,start_seq INTEGER NOT NULL,cursor_seq INTEGER NOT NULL,principal_id TEXT);
+CREATE TABLE IF NOT EXISTS hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_event_node ON hub_event_subscriptions(node_id,binding_generation);
+CREATE INDEX IF NOT EXISTS idx_event_principal ON hub_event_subscriptions(principal_id);
+CREATE TABLE IF NOT EXISTS hub_event_deliveries(subscription_id TEXT NOT NULL REFERENCES hub_event_subscriptions(subscription_id) ON DELETE CASCADE,signal_id TEXT NOT NULL,event_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_retry_ms INTEGER NOT NULL DEFAULT 0,last_status INTEGER,last_error TEXT,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(subscription_id,signal_id));
+CREATE INDEX IF NOT EXISTS idx_event_due ON hub_event_deliveries(next_retry_ms) WHERE status IN ('pending','in_flight');
 CREATE TABLE IF NOT EXISTS hub_consumer_acks(name TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(name,seq));
 ";
 
@@ -420,8 +428,9 @@ type WorkerWaitHook = Box<dyn FnOnce() + Send>;
 
 struct Inner {
     db: Database,
-    user_plugins_dir: PathBuf,
-    closed: AtomicBool,
+    push: event_push::Push,
+    data_dir: PathBuf,
+    closed: Arc<AtomicBool>,
     channels_active: AtomicBool,
     subscribers: Mutex<Vec<Subscriber>>,
     plugins: Mutex<Vec<ChannelPlugin>>,
@@ -473,6 +482,8 @@ impl HubEngine {
     fn clear_tables(db: &Database) -> Result<(), String> {
         db.transaction(|db| {
             for table in [
+                "hub_event_deliveries",
+                "hub_event_subscriptions",
                 "hub_channel_delivery_msgs",
                 "hub_channel_deliveries",
                 "hub_consumer_acks",
@@ -502,7 +513,20 @@ impl HubEngine {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
         db.transaction(|c|{
-            for stmt in SCHEMA.split(';').map(str::trim).filter(|s|!s.is_empty()){c.execute(stmt,&[])?;}
+            let migrate_events = c.query("PRAGMA table_info(hub_event_subscriptions)", &[])?.iter().any(|r| r["name"] == "canonical_key");
+            if migrate_events {
+                // Keep foreign keys enabled. Move the referencing table with its parent,
+                // then recreate both from the same definitions used for a fresh Hub.
+                c.execute("ALTER TABLE hub_event_subscriptions RENAME TO old_subscriptions;
+                    ALTER TABLE hub_event_deliveries RENAME TO old_deliveries;
+                    DROP INDEX IF EXISTS idx_event_node; DROP INDEX IF EXISTS idx_event_principal; DROP INDEX IF EXISTS idx_event_due", &[])?;
+            }
+            c.execute(SCHEMA, &[])?;
+            if migrate_events {
+                c.execute("INSERT INTO hub_event_subscriptions SELECT subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms FROM old_subscriptions;
+                    INSERT INTO hub_event_deliveries SELECT * FROM old_deliveries;
+                    DROP TABLE old_deliveries; DROP TABLE old_subscriptions", &[])?;
+            }
             for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
             for sql in ["CREATE INDEX IF NOT EXISTS idx_hub_signals_subject_seq ON hub_signals(subject,seq)","CREATE INDEX IF NOT EXISTS idx_hub_signals_signal_id ON hub_signals(signal_id)","CREATE INDEX IF NOT EXISTS idx_hub_channel_deliveries_recent ON hub_channel_deliveries(plugin_id,principal_id,delivered_ms DESC)"]{c.execute(sql,&[])?;}
             c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
@@ -548,15 +572,33 @@ impl HubEngine {
         auth_mode: &str,
         channels_active: bool,
     ) -> Result<Self, String> {
+        Self::open_configured(
+            data_dir,
+            auth_mode,
+            channels_active,
+            event_push::Push::configured(auth_mode),
+        )
+    }
+
+    fn open_configured(
+        data_dir: &Path,
+        auth_mode: &str,
+        channels_active: bool,
+        push: event_push::Push,
+    ) -> Result<Self, String> {
         if !matches!(auth_mode, "none" | "token" | "oidc") {
             return Err("INVALID_INPUT: Unknown Hub auth mode".into());
         }
         super::plugins::env_path("CITO_PLUGIN_DIR")?;
+        let db = Self::open_database(data_dir)?;
+        let closed = Arc::new(AtomicBool::new(false));
+        db.cancel_busy_on_close(closed.clone())?;
         let engine = Self {
             inner: Arc::new(Inner {
-                db: Self::open_database(data_dir)?,
-                user_plugins_dir: data_dir.join("plugins"),
-                closed: AtomicBool::new(false),
+                db,
+                push,
+                data_dir: data_dir.to_owned(),
+                closed,
                 channels_active: AtomicBool::new(channels_active),
                 subscribers: Mutex::new(Vec::new()),
                 plugins: Mutex::new(hub_plugins::discover(
@@ -603,6 +645,9 @@ impl HubEngine {
                 .tick()
                 .map_err(|err| eprintln!("cito hub: {err}"))
                 .is_err();
+            if e.inner.closed.load(Ordering::Acquire) {
+                break;
+            }
             let delay = e.worker_delay().unwrap_or(CHANNEL_RETRY_DELAY);
             #[cfg(test)]
             if failed {
@@ -631,7 +676,7 @@ impl HubEngine {
     }
     pub fn set_plugin_roots(&self, roots: &[PathBuf]) -> Result<(), String> {
         let roots: Vec<_> = roots.iter().map(|root| (root.clone(), false)).collect();
-        let plugins = hub_plugins::discover(&roots, Some(&self.inner.user_plugins_dir))?;
+        let plugins = hub_plugins::discover(&roots, Some(&self.inner.data_dir.join("plugins")))?;
         *self
             .inner
             .plugins
@@ -697,6 +742,7 @@ impl HubEngine {
                 let _ = w.join();
             }
         }
+        self.inner.push.shutdown();
     }
     #[cfg(test)]
     pub fn pause_worker(&self) {
@@ -721,13 +767,14 @@ impl HubEngine {
         }
     }
     fn worker_delay(&self) -> Result<Duration, String> {
-        self.inner.db.transaction(|c| {
+        self.inner.db.read(|c| {
             let now = now_ms();
             let maintenance = one(c, "SELECT int_val FROM hub_meta WHERE key='last_maintenance_ms'", &[])?
                 .map(|r| n(&r, "int_val") + 60_000).unwrap_or(now);
             let retry = one(c, "SELECT MIN(CASE WHEN status='in_flight' THEN delivered_ms+60001 ELSE next_retry_ms END) AS due FROM hub_channel_deliveries WHERE (status='in_flight' AND delivered_ms+60001>?) OR (status='failed' AND next_retry_ms>?)", &[json!(now),json!(now)])?
                 .and_then(|r| r["due"].as_i64()).unwrap_or(maintenance);
-            Ok(Duration::from_millis(maintenance.min(retry).saturating_sub(now).max(1) as u64))
+            let due = self.inner.push.deadline(c,now)?.unwrap_or(maintenance);
+            Ok(Duration::from_millis(maintenance.min(retry).min(due).saturating_sub(now).max(1) as u64))
         })
     }
     fn emit(&self, frame: Value) {
@@ -738,7 +785,7 @@ impl HubEngine {
                 let permitted = self
                     .inner
                     .db
-                    .transaction(|c| event_allowed(c, &frame, sub.principal.as_ref()))
+                    .read(|c| event_allowed(c, &frame, sub.principal.as_ref()))
                     .unwrap_or(false);
                 if !permitted {
                     return false;
@@ -1075,6 +1122,9 @@ impl HubEngine {
             }
             "kv_create" | "kv_update" | "kv_put" | "kv_delete" => {
                 let key = required(p, "key")?;
+                if super::lease::is_hub_mcp_channel(key) {
+                    return Err("FORBIDDEN: Reserved Hub channel".into());
+                }
                 if op != "kv_delete" && key.len() > 1024 {
                     return Err("INVALID_INPUT: Registration key exceeds 1024 bytes".into());
                 }
@@ -1111,29 +1161,38 @@ impl HubEngine {
                         "INVALID_INPUT: Registration scope must be self or workspace".into(),
                     );
                 }
-                if data["harness"] == "human"
-                    || existing
-                        .as_ref()
-                        .is_some_and(|row| parse(row, "value")["harness"] == "human")
-                {
+                let previous = existing
+                    .as_ref()
+                    .map(|row| parse(row, "value"))
+                    .unwrap_or(Value::Null);
+                if [&data, &previous].iter().any(|reg| {
+                    reg["harness"] == "mcp"
+                        || reg["channels"].as_object().is_some_and(|channels| {
+                            channels
+                                .keys()
+                                .any(|id| super::lease::is_hub_mcp_channel(id))
+                        })
+                }) {
+                    return Err(
+                        "FORBIDDEN: Hub MCP registrations require Hub MCP operations".into(),
+                    );
+                }
+                if data["harness"] == "human" || previous["harness"] == "human" {
                     return Err(
                         "FORBIDDEN: Human records require explicit Human RPC operations".into(),
                     );
                 }
                 if op != "kv_delete" {
-                    if let Some(existing) = &existing {
-                        let previous = parse(existing, "value");
-                        if ["principal_id", "harness", "session_id"]
-                            .iter()
-                            .all(|key| !s(&previous, key).is_empty())
-                            && (!principal_ids_equal(
-                                s(&previous, "principal_id"),
-                                s(&data, "principal_id"),
-                            ) || previous["harness"] != data["harness"]
-                                || previous["session_id"] != data["session_id"])
-                        {
-                            return Err("PERMISSIONS_VIOLATION: listener_id tuple collision".into());
-                        }
+                    if ["principal_id", "harness", "session_id"]
+                        .iter()
+                        .all(|key| !s(&previous, key).is_empty())
+                        && (!principal_ids_equal(
+                            s(&previous, "principal_id"),
+                            s(&data, "principal_id"),
+                        ) || previous["harness"] != data["harness"]
+                            || previous["session_id"] != data["session_id"])
+                    {
+                        return Err("PERMISSIONS_VIOLATION: listener_id tuple collision".into());
                     }
                     if oidc(caller)
                         && data["principal_id"]
@@ -1145,10 +1204,6 @@ impl HubEngine {
                 }
                 let now = now_ms();
                 // Only changed attachments renew. Unmodified siblings retain their leases.
-                let previous = existing
-                    .as_ref()
-                    .map(|row| parse(row, "value"))
-                    .unwrap_or(Value::Null);
                 let mut renewed = false;
                 if let Some(channels) = data.get_mut("channels").and_then(Value::as_object_mut) {
                     for (id, channel) in channels {
@@ -1232,6 +1287,9 @@ impl HubEngine {
                             .as_str()
                             .filter(|s| !s.trim().is_empty())
                             .ok_or("INVALID_INPUT: message ID must be a non-empty string")?;
+                        if id.starts_with("mcp-idem:") {
+                            return Err("FORBIDDEN: Reserved Hub MCP message ID".into());
+                        }
                         msg_id.get_or_insert(id);
                     }
                 }
@@ -2151,6 +2209,7 @@ impl HubEngine {
     fn tick(&self) -> Result<(), String> {
         #[cfg(test)]
         self.inner.worker_ticks.fetch_add(1, Ordering::SeqCst);
+        self.inner.push.dispatch_due(self)?;
         let _lifecycle = self
             .inner
             .lifecycle
@@ -2859,6 +2918,9 @@ fn publish_human_reply(
     };
     let host_id = p["host_id"].as_str().unwrap_or("hub");
     let host_name = p["host_name"].as_str().unwrap_or(channel);
+    if sig.starts_with("mcp-idem:") {
+        return Err("FORBIDDEN: Reserved Hub MCP message ID".into());
+    }
     let msg_id = p["msg_id"]
         .as_str()
         .map(|key| hash(&json!([pid, host_id, "human", target_id, key]).to_string()));
@@ -2976,6 +3038,13 @@ fn signal_cutoff(config: &Value, now: i64) -> i64 {
     // the largest elapsed time strictly below the nanosecond expiry.
     now.saturating_sub((age_ns - 1) / 1_000_000)
 }
+fn duplicate_cutoff(config: &Value, now: i64) -> i64 {
+    now - (config["duplicate_window"]
+        .as_i64()
+        .unwrap_or(1_800_000_000_000)
+        / 1_000_000)
+        .max(0)
+}
 fn prune(c: &Connection) -> Result<(), String> {
     let cfg = stream_config(c, SIGNALS)?;
     let now = now_ms();
@@ -2986,13 +3055,9 @@ fn prune(c: &Connection) -> Result<(), String> {
             &[json!(cutoff)],
         )?;
     }
-    let window = cfg["duplicate_window"]
-        .as_i64()
-        .unwrap_or(1_800_000_000_000)
-        / 1_000_000;
     c.execute(
         "UPDATE hub_signals SET msg_id=NULL WHERE created_ms<?",
-        &[json!(now - window.max(0))],
+        &[json!(duplicate_cutoff(&cfg, now))],
     )?;
     c.execute(
         "DELETE FROM hub_processed_replies WHERE processed_at_ms<?",
@@ -3003,6 +3068,11 @@ fn prune(c: &Connection) -> Result<(), String> {
         &[json!(now - 604_800_000)],
     )?;
     c.execute("DELETE FROM hub_channel_delivery_msgs WHERE NOT EXISTS(SELECT 1 FROM hub_channel_deliveries d WHERE d.plugin_id=hub_channel_delivery_msgs.plugin_id AND d.principal_id=hub_channel_delivery_msgs.principal_id AND d.signal_id=hub_channel_delivery_msgs.signal_id)",&[])?;
+    c.execute(
+        "DELETE FROM hub_event_subscriptions WHERE expires_at_ms<=?",
+        &[json!(now)],
+    )?;
+    c.execute("DELETE FROM hub_event_deliveries WHERE NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.signal_id=hub_event_deliveries.signal_id)", &[])?;
     c.execute("DELETE FROM hub_consumer_acks WHERE NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.seq=hub_consumer_acks.seq)",&[])?;
     c.execute(
         "DELETE FROM hub_audit_log WHERE ts_ms<?",
@@ -3120,6 +3190,11 @@ fn publish_payload(
             }
         }
     }
+    let mcp_reg = registration.as_ref().filter(|reg| reg["harness"] == "mcp");
+    if let Some(reg) = mcp_reg {
+        mcp::admit_signal(reg, data)?;
+    }
+    let mcp_target = mcp_reg.is_some();
     let signal_id = data["signal_id"].as_str();
     if let Some(id) = signal_id {
         // BEGIN IMMEDIATE serializes admission across all writers, including upgraded databases.
@@ -3132,14 +3207,10 @@ fn publish_payload(
     }
     if let Some(mid) = msg_id {
         let config = stream_config(c, SIGNALS)?;
-        let window = config["duplicate_window"]
-            .as_i64()
-            .unwrap_or(1_800_000_000_000)
-            / 1_000_000;
         // Reusing an expired idempotency key is part of this publish, not storage pruning.
         c.execute(
             "UPDATE hub_signals SET msg_id=NULL WHERE msg_id=? AND created_ms<?",
-            &[json!(mid), json!(now_ms() - window.max(0))],
+            &[json!(mid), json!(duplicate_cutoff(&config, now_ms()))],
         )?;
         if let Some(row) = one(
             c,
@@ -3151,7 +3222,7 @@ fn publish_payload(
     }
     let now = now_ms();
     // Versioned signals come from discovery and must not cross an attachment replacement.
-    if raw.is_some() && data.get("target_generation").is_some() {
+    if mcp_target || raw.is_some() && data.get("target_generation").is_some() {
         let reg = registration
             .as_mut()
             .ok_or("LISTENER_NOT_FOUND: target registration disappeared")?;
@@ -3161,12 +3232,7 @@ fn publish_payload(
         ) {
             return Err("LISTENER_NOT_FOUND: target is inactive or expired".into());
         }
-        if !data["target_generation"]
-            .as_u64()
-            .is_some_and(|generation| {
-                generation > 0 && reg["binding_generation"].as_u64() == Some(generation)
-            })
-        {
+        if !mcp_target && !mcp::matches_generation(data, reg) {
             return Err("STALE_GENERATION: target registration was replaced".into());
         }
     }
@@ -3179,6 +3245,9 @@ fn publish_payload(
     )?;
     let seq =
         one(c, "SELECT last_insert_rowid() AS seq", &[])?.unwrap_or(Value::Null)["seq"].clone();
+    if let Some(id) = signal_id.filter(|_| mcp_target) {
+        event_push::enqueue(c, target, id, &data["target_generation"], now)?;
+    }
     audit(c, principal_id(caller), "send", target, &json!({"seq":seq}))?;
     events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&bytes),"acked_at_ms":null,"remote_ingress":context.remote_ingress}));
     Ok(json!({"stream":SIGNALS,"seq":seq,"duplicate":false}))
@@ -4598,6 +4667,9 @@ fn human_operation(
             .ok_or("STATE_ERROR: Human revision exhausted")?);
     } else {
         let channel = required(p, "channel_id")?;
+        if super::lease::is_hub_mcp_channel(channel) {
+            return Err("FORBIDDEN: Reserved Hub channel".into());
+        }
         let generation = p["binding_generation"]
             .as_u64()
             .filter(|n| *n > 0 && *n <= i64::MAX as u64)
@@ -4831,6 +4903,7 @@ fn cli_setting(flag: &str) -> &str {
         "--bind" => "CITO_HUB_BIND",
         "--token" => "CITO_HUB_TOKEN",
         "--issuer" => "CITO_OIDC_ISSUER",
+        "--public-url" => "CITO_HUB_PUBLIC_URL",
         "--client-id" => "CITO_OIDC_CLIENT_ID",
         "--redirect-port" => "CITO_OIDC_REDIRECT_PORT",
         "--required-role" => "CITO_OIDC_REQUIRED_ROLE",
@@ -4869,6 +4942,12 @@ pub(super) const USAGE: &str =
     "Usage: cito hub [--name <name>] [--bind <ip>] [--port <port>] [--data-dir <path>]
                 [--auth none|token|oidc] [--token <token>]
                 [--issuer <url>] [--client-id <id>] [--redirect-port <port>] [--required-role <role>]
+                [--public-url <https-url>]
+       cito hub push add --principal <id> --url <https-url> [--session <id>] [--profile StandardMcpEvent|BearerJson] [--ttl-ms <ms>] [--data-dir <path>] [--auth token|oidc]
+       cito hub push list [--data-dir <path>]
+       cito hub push remove --id <id> [--data-dir <path>]
+Set CITO_PUSH_ALLOWED_HOSTS to comma-separated exact destination hosts (default: disabled). Add reads CITO_PUSH_SIGNING_SECRET for verification and CITO_PUSH_BEARER_TOKEN for BearerJson delivery.
+Set CITO_HUB_PUBLIC_URL for remote MCP; CITO_OIDC_MCP_AUDIENCES optionally adds comma-separated access-token audiences.
 Run a standalone Hub. By default, use port 4291 and bind unauthenticated Hubs to loopback.";
 
 pub fn run_hub_cli(args: &[String]) {
@@ -4877,7 +4956,25 @@ pub fn run_hub_cli(args: &[String]) {
         std::process::exit(1);
     }
 }
+fn cli_env(key: &str) -> Result<Option<String>, String> {
+    match std::env::var(key) {
+        Ok(raw) => Ok(Some(raw.trim().to_owned())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("INVALID_INPUT: Invalid {key}")),
+    }
+}
 fn hub_cli(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "push") {
+        println!(
+            "{}",
+            event_push::admin_cli(
+                &args[1..],
+                cli_env,
+                crate::core::transport::EgressClient::default()
+            )?
+        );
+        return Ok(());
+    }
     let opts = cli_options(args)?;
     super::plugins::env_path("CITO_PLUGIN_DIR")?;
     let value = |env: &str| opts.get(env).cloned().or_else(|| env_value(env));
@@ -4886,11 +4983,7 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
         if let Some(value) = opts.get(key) {
             return Ok(Some(value.clone()));
         }
-        match std::env::var(key) {
-            Ok(raw) => Ok(Some(raw.trim().to_owned())),
-            Err(std::env::VarError::NotPresent) => Ok(None),
-            Err(std::env::VarError::NotUnicode(_)) => Err(format!("INVALID_INPUT: Invalid {key}")),
-        }
+        cli_env(key)
     };
     let mode = policy("CITO_AUTH_MODE")?.unwrap_or_else(|| "none".into());
     let port = value("CITO_HUB_PORT")
@@ -4914,6 +5007,10 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
         value("CITO_OIDC_CLIENT_ID"),
     )?;
     auth.set_required_roles(policy("CITO_OIDC_REQUIRED_ROLE")?.as_deref())?;
+    auth.set_mcp_config(
+        policy("CITO_HUB_PUBLIC_URL")?.as_deref(),
+        policy("CITO_OIDC_MCP_AUDIENCES")?.as_deref(),
+    )?;
     auth.advertise_name(value("CITO_HUB_NAME").as_deref())?;
     auth.redirect_port =
         crate::plugins::parse_redirect_port(policy("CITO_OIDC_REDIRECT_PORT")?.as_deref())?;

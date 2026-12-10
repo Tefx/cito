@@ -2,6 +2,106 @@ use super::settlement::{input, latest, open_settings};
 use super::*;
 
 #[test]
+fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    open_settings(&f, p, &cfg, "hubs");
+    let copy_id = "copy_remote_hub_mcp_url";
+    let url = "https://hub.example.com/team/mcp";
+    let actions = |snapshot: &Value| {
+        snapshot.settings("settings_hub:work")["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|view| view["accessibility_role"] == "AXButton")
+            .map(|view| {
+                json!([
+                    view["id"],
+                    view["text"],
+                    view["enabled"],
+                    view["x"],
+                    view["y"],
+                    view["width"],
+                    view["height"]
+                ])
+            })
+            .collect::<Vec<_>>()
+    };
+    for appearance in ["light", "dark"] {
+        f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+        let baseline = actions(&inspect_as(&f, p, Some(appearance)));
+        assert_eq!(baseline.len(), 6);
+        cfg["hubs"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("mcp_enabled");
+        cfg["hubs"][1]["mcp_url"] = json!(url);
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        let rows = inspect_as(&f, p, Some(appearance));
+        assert_eq!(actions(&rows), baseline);
+        assert!(rows.settings(copy_id).is_null());
+        control(&f, p, "edit_hub:work");
+        f.send(p, json!({"op":"test_editor_marked","value":"draft"}));
+        let editors = inspect(&f, p)["field_editors"].clone();
+        assert_eq!(editors[0]["marked"], true);
+        for (flag, projected_url, visible) in [
+            (None, url, false),
+            (Some(true), url, true),
+            (Some(false), url, false),
+            (Some(true), "", false),
+            (Some(true), url, true),
+            (None, url, false),
+        ] {
+            let hub = cfg["hubs"][1].as_object_mut().unwrap();
+            hub.remove("mcp_enabled");
+            if let Some(flag) = flag {
+                hub.insert("mcp_enabled".into(), json!(flag));
+            }
+            hub.insert("mcp_url".into(), json!(projected_url));
+            f.send(p, json!({"op":"settings","settings":cfg}));
+            let sheet = inspect_as(&f, p, Some(appearance));
+            for key in [
+                "id",
+                "instance",
+                "marked",
+                "selection_location",
+                "selection_length",
+            ] {
+                assert_eq!(sheet["field_editors"][0][key], editors[0][key], "{key}");
+            }
+            assert_eq!(sheet.settings("hub_mcp_row").is_object(), visible);
+            if visible {
+                assert_eq!(sheet.settings("hub_mcp_url")["text"], url);
+                assert_eq!(sheet.settings(copy_id)["enabled"], true);
+                assert_eq!(sheet.settings(copy_id)["accessibility_role"], "AXButton");
+                assert_eq!(
+                    sheet.settings(copy_id)["accessibility_label"],
+                    "Copy MCP URL"
+                );
+                control(&f, p, copy_id);
+                assert_eq!(inspect_as(&f, p, Some(appearance))["clipboard"], url);
+            } else {
+                assert!(sheet.settings(copy_id).is_null());
+                assert!(sheet.settings("hub_mcp_url").is_null());
+            }
+        }
+        f.send(p, json!({"op":"test_end_editing"}));
+        cfg["hubs"][1]["mcp_enabled"] = json!(true);
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        f.send(p, json!({"op":"test_clipboard","text":"sentinel"}));
+        f.send(p, json!({"op":"test_focus_field","id":copy_id}));
+        f.send(
+            p,
+            json!({"op":"test_settings_key","key":"space","via":"responder"}),
+        );
+        assert_eq!(inspect(&f, p)["clipboard"], url);
+        control(&f, p, "cancel_add_hub");
+        assert_eq!(actions(&inspect_as(&f, p, Some(appearance))), baseline);
+    }
+}
+
+#[test]
 fn host_name_editor_settles_daemon_projection_and_environment_override() {
     let _lock = serial();
     for override_name in [None, Some("Travel Mac")] {
@@ -481,6 +581,9 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
         assert_eq!(config["hubs"]["work"]["token"], token);
         (receipt, row)
     };
+    // Freeze only the fixture Hub: neither SSE nor RPC can attest Bob's readiness yet.
+    let hub_pid = remote.pid(hub) as libc::pid_t;
+    assert_eq!(unsafe { libc::kill(hub_pid, libc::SIGSTOP) }, 0);
     let (swap, bob) = save("bob", "principal-swap");
     assert!(bob["principal_id"].is_string());
     assert_ne!(bob["principal_id"], alice["principal_id"]);
@@ -495,6 +598,7 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
     let fill = pending.settings(dot);
     assert_eq!(fill["background"], json!([0.61, 0.26, 0, 1]));
     assert_ne!(fill["background"], connected);
+    assert_eq!(unsafe { libc::kill(hub_pid, libc::SIGCONT) }, 0);
 
     f.send(
         cycle.ui,
@@ -2870,6 +2974,26 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
     client.send(ui, snapshot.clone());
     client.send(ui,json!({"op":"settings","ok":true,"source_op":"setup_save_hub","request_id":action["request_id"],"settings":snapshot["settings"]}));
     inspect(&client, ui);
+    let remote = snapshot["settings"]["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "remote")
+        .unwrap();
+    let mcp_url = format!("{endpoint}/mcp");
+    assert_eq!(remote["mcp_enabled"], true);
+    assert_eq!(remote["mcp_url"], mcp_url);
+    control(&client, ui, "edit_hub:remote");
+    for appearance in ["light", "dark"] {
+        let sheet = inspect_as(&client, ui, Some(appearance));
+        assert_eq!(sheet.settings("hub_mcp_url")["text"], mcp_url);
+        control(&client, ui, "copy_remote_hub_mcp_url");
+        assert_eq!(
+            inspect_as(&client, ui, Some(appearance))["clipboard"],
+            mcp_url
+        );
+    }
+    control(&client, ui, "cancel_add_hub");
     let found = client.tool(
         "cito_find",
         json!({"hub":"remote","user":"alice"}),

@@ -690,6 +690,9 @@ test('hosting environment tables match production environment reads', () => {
   // The Hub CLI resolves flags through their environment-key mapping before env_value.
   const hub = coreSource('hub.rs');
   for (const [, name] of hub.matchAll(/^\s*"--[\w-]+"\s*=>\s*"(CITO_[A-Z0-9_]+)"/gm)) expected.add(name);
+  // Follow the literal-key lookups through the standalone and push CLI helpers.
+  for (const [, name] of hub.matchAll(/\b(?:policy|value)\(\s*"(CITO_[A-Z0-9_]+)"/g)) expected.add(name);
+  for (const [, name] of coreSource('hub/event_push.rs').matchAll(/(?<![.\w])(?:env\(\s*|setting\(\s*"--[\w-]+",\s*)"(CITO_[A-Z0-9_]+)"/g)) expected.add(name);
   for (const name of internalEnv) expected.delete(name);
 
   // The dynamic family is documented once; explicit keys are only valid for
@@ -715,15 +718,14 @@ test('hosting environment tables match production environment reads', () => {
   assert.ok(tables.length, 'hosting.html #environment: missing tables');
   const documented = new Set();
   for (const [, table] of tables) {
-    const names = new Set();
-    for (const [name, description] of tableRows(table)) {
+    const rows = tableRows(table);
+    assert.ok(rows.length, 'hosting.html #environment: empty variable table');
+    for (const [name, description] of rows) {
       assert.ok(name?.startsWith('CITO_'), `hosting.html #environment: invalid variable row ${name}`);
-      assert.ok(!names.has(name), `hosting.html #environment: duplicate ${name} in one table`);
+      assert.ok(!documented.has(name), `hosting.html #environment: duplicate ${name}`);
       assert.ok(description, `hosting.html #environment: ${name} missing behavior`);
-      names.add(name);
       documented.add(name);
     }
-    assert.ok(names.size, 'hosting.html #environment: empty variable table');
   }
   const errors = inventoryDrift('hosting.html #environment', documented.difference(seedKeys), expected);
   assert.ok(!errors.length, errors.join('\n'));
@@ -769,7 +771,10 @@ test('architecture CLI synopsis flags match Rust usage', () => {
       selectorSynopsis.set(name, normalize(literal.split(/\n(?=[A-Z])/)[0].replace(/^Usage: /, '')));
     }
   }
-  for (const name of ['hub', 'setup']) expected.set(name, flags(usage(coreSource(`${name}.rs`))));
+  const hubUsage = usage(coreSource('hub.rs')).split(/\n(?=\S)/)[0].replace(/^Usage: /, '');
+  const setupUsage = usage(coreSource('setup.rs'));
+  expected.set('hub', flags(hubUsage));
+  expected.set('setup', flags(setupUsage));
   const sourceCommands = new Set([...expected.keys()].filter(key => key !== 'cito').map(key => key.split(' ')[0]));
   assert.deepEqual(inventoryDrift('cli.rs USAGE vs command usage', commands, sourceCommands), []);
 
@@ -784,7 +789,13 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   }
   const setupForms = cliReference.filter(example => example.startsWith('cito setup ')).join('\n').split('\n');
   assert.deepEqual(setupForms.filter(line => line.includes('--open-app')), ['cito setup --open-app']);
-  const setupUsage = usage(coreSource('setup.rs'));
+  const printUrlUsage = setupUsage.match(/^  (--print-mcp-url .*?)\s{2,}/m)?.[1];
+  assert.ok(printUrlUsage, 'setup.rs USAGE: missing MCP URL synopsis');
+  assert.deepEqual(setupForms.filter(line => line.includes('--print-mcp-url')), [`cito setup ${printUrlUsage}`]);
+  const hubSynopsis = hubUsage.split(/\n[ \t]*(?=cito hub)/).map(normalize);
+  const hubReference = cliReference.filter(example => example.startsWith('cito hub '))
+    .flatMap(example => example.split(/\n(?=cito hub)/)).map(normalize);
+  assert.deepEqual(hubReference, hubSynopsis, 'architecture.html #cmd-hub');
   assert.match(setupUsage, /Auth mode 'none' means No Auth\./);
   assert.match(sectionFrom(architecture, 'cli-commands'), /Auth mode <code>none<\/code> means <strong>No Auth<\/strong>/);
   const documented = synopses(cliReference.join('\n'));
@@ -841,7 +852,7 @@ test('homepage compatibility rows match bundled agent manifests', () => {
 });
 
 // This repo uses inline Markdown links, ATX headings, and occasional HTML asset links.
-const markdown = ['README.md', ...readdirSync(new URL('docs/', root)).filter(name => name.endsWith('.md')).map(name => `docs/${name}`)];
+const markdown = ['README.md', 'deploy/hub/README.md', ...readdirSync(new URL('docs/', root)).filter(name => name.endsWith('.md')).map(name => `docs/${name}`)];
 const unfenced = text => text.replace(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm, '');
 function markdownAnchors(text) {
   const ids = new Set();

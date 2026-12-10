@@ -195,6 +195,69 @@ fn cli_status_uses_daemon_auth_reason_and_lists_disabled_profiles() {
 }
 
 #[test]
+fn setup_print_mcp_url_selects_a_hub_and_fails_closed() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let mut auth = HubAuth::new("token", Some("fixture-token".into()), None, None).unwrap();
+    auth.set_mcp_config(Some("https://hub.example.com/team"), None)
+        .unwrap();
+    let work = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let issuer = "http://127.0.0.1:1";
+    let auth = HubAuth::new("oidc", None, Some(issuer.into()), Some("client".into())).unwrap();
+    let personal = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let endpoint = |port| format!("http://127.0.0.1:{port}");
+    let mut config = json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":endpoint(work.port()),"authMode":"token","token":"fixture-token"},
+        "off":{"url":endpoint(port()),"enabled":false},
+        "personal":{"url":endpoint(personal.port()),"authMode":"oidc","issuer":issuer,"clientId":"client"}
+    }});
+    fs::write(&f.config, config.to_string()).unwrap();
+    let command = |hub: Option<&str>| {
+        let mut args = vec!["setup", "--print-mcp-url"];
+        if let Some(hub) = hub {
+            args.extend(["--hub", hub]);
+        }
+        f.command(NATIVE, &args, "")
+    };
+    for hub in [None, Some("work")] {
+        let (ok, out, err) = command(hub);
+        assert!(ok, "{err}");
+        assert_eq!(out.trim(), "https://hub.example.com/team/mcp");
+        assert!(err.is_empty(), "{err}");
+    }
+    work.shutdown();
+    for (hub, message) in [
+        ("work", "Hub is unreachable"),
+        ("off", "Hub is disabled"),
+        ("personal", "Hub does not advertise MCP support"),
+        ("local", "Hub sharing is disabled"),
+    ] {
+        let (ok, out, err) = command(Some(hub));
+        assert!(
+            !ok && out.is_empty() && err.contains(message),
+            "{hub}: {out} {err}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&f.config).unwrap(), config.to_string());
+
+    let shared = port();
+    config["default_hub"] = json!("local");
+    config["host_hub"] =
+        json!({"enabled":true,"bind":"127.0.0.1","port":shared,"token":"fixture-token"});
+    fs::write(&f.config, config.to_string()).unwrap();
+    f.daemon(&[]);
+    let (ok, out, err) = command(None);
+    assert!(ok, "{err}");
+    assert_eq!(out.trim(), format!("{}/mcp", endpoint(shared)));
+    assert!(err.is_empty(), "{err}");
+    personal.shutdown();
+    engine.shutdown();
+}
+
+#[test]
 fn cli_setup_url_rejects_online_misconfiguration_but_conserves_offline_and_metadata_edits() {
     let _lock = serial();
     let f = Fixture::new(json!({}));

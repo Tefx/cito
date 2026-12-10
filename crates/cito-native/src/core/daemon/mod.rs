@@ -3,8 +3,8 @@ use self::http_actions::{handle_http, respond, InteractiveLogin};
 use self::ui_ipc::{spawn_ui, UiChild, UiLaunch, UiMailbox};
 use crate::core::{
     config::{
-        repair_default_hub, same_effective_hub_config, same_effective_hub_config_ignoring_trust,
-        ConfigSnapshot,
+        probe_hub_health, repair_default_hub, same_effective_hub_config,
+        same_effective_hub_config_ignoring_trust, ConfigSnapshot, HubProbeOutcome,
     },
     hub::HubEngine,
     identity::{effective_host_name, format_signal_reference, listener_id, os_host_name, string},
@@ -37,7 +37,6 @@ pub(crate) mod host_hub;
 mod http_actions;
 mod mcp;
 mod projection;
-pub(super) mod search;
 pub use companion_projection::project_companion_frame;
 #[cfg(test)]
 mod tests;
@@ -113,11 +112,34 @@ struct HubControl {
     discovery_stop: Arc<AtomicU64>,
 }
 
+pub(super) struct HubMcpHealth {
+    pub(super) enabled: bool,
+    pub(super) url: Option<String>,
+}
+
+impl HubMcpHealth {
+    pub(super) fn from_probe(outcome: HubProbeOutcome) -> Option<Self> {
+        let HubProbeOutcome::Healthy {
+            mcp_enabled,
+            mcp_url,
+            ..
+        } = outcome
+        else {
+            return None;
+        };
+        Some(Self {
+            enabled: mcp_enabled,
+            url: mcp_url,
+        })
+    }
+}
+
 #[derive(Default)]
 struct HubRuntime {
     control: Option<HubControl>,
     last_error: Option<(String, bool)>,
     channel_inventory: Option<Arc<ChannelInventory>>,
+    mcp_health: Option<(Instant, Option<HubMcpHealth>)>,
     observations: HashMap<HubWorker, (u64, Instant)>,
 }
 
@@ -126,6 +148,7 @@ impl HubRuntime {
         self.control.is_none()
             && self.last_error.is_none()
             && self.channel_inventory.is_none()
+            && self.mcp_health.is_none()
             && self.observations.is_empty()
     }
 }
@@ -941,6 +964,68 @@ impl DaemonService {
         }
     }
 
+    fn refresh_hub_mcp_health<'a, S: std::borrow::BorrowMut<Self>>(
+        owner: &'a Mutex<S>,
+        mut guard: std::sync::MutexGuard<'a, S>,
+        only: Option<&str>,
+    ) -> Result<std::sync::MutexGuard<'a, S>, String> {
+        let targets: Vec<_> = (*guard)
+            .borrow_mut()
+            .slots
+            .values()
+            .filter(|slot| slot.local.is_none() && only.is_none_or(|hub| slot.name == hub))
+            .map(|slot| {
+                (
+                    slot.name.clone(),
+                    string(&slot.config, "url").to_owned(),
+                    slot.closed.clone(),
+                )
+            })
+            .collect();
+        if targets.is_empty() {
+            return Ok(guard);
+        }
+        let started = Instant::now();
+        drop(guard);
+        let mut observations = Vec::new();
+        for batch in targets.chunks(4) {
+            thread::scope(|scope| {
+                let probes: Vec<_> = batch
+                    .iter()
+                    .map(|(hub, url, authority)| {
+                        scope.spawn(move || {
+                            (
+                                hub.clone(),
+                                authority.clone(),
+                                HubMcpHealth::from_probe(probe_hub_health(url, true)),
+                            )
+                        })
+                    })
+                    .collect();
+                observations.extend(probes.into_iter().map(|probe| probe.join().unwrap()));
+            });
+        }
+        let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        let service = (*guard).borrow_mut();
+        for (hub, authority, health) in observations {
+            if service
+                .slots
+                .get(&hub)
+                .is_some_and(|slot| Arc::ptr_eq(&authority, &slot.closed))
+            {
+                let runtime = service.hubs.entry(hub).or_default();
+                if runtime
+                    .mcp_health
+                    .as_ref()
+                    .is_none_or(|(previous, _)| *previous <= started)
+                {
+                    runtime.mcp_health = Some((started, health));
+                }
+            }
+        }
+        Ok(guard)
+    }
+
     // Reload reconciles channel activity after publishing the replacement, so a
     // same-engine swap does not briefly take the embedded channels offline.
     fn retire_slot(&mut self, name: &str) -> Result<(), String> {
@@ -948,6 +1033,7 @@ impl DaemonService {
         let closed = slot.as_ref().map_or(Ok(()), HubClient::close_and_drain);
         if let Some(hub) = self.hubs.get_mut(name) {
             hub.channel_inventory = None;
+            hub.mcp_health = None;
             hub.observations.clear();
         }
         let workers: Vec<_> = self

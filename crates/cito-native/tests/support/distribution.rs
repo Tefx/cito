@@ -23,6 +23,51 @@ pub(crate) fn bundled_manifests(plugins: &Path) -> Vec<(PathBuf, Value)> {
 }
 
 #[test]
+fn listener_app_fences_reordered_host_messages_and_binding_loss() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let hub = HubEngine::open(&f.dir.join("hub")).unwrap();
+    let server = hub
+        .start_server(
+            "127.0.0.1",
+            0,
+            HubAuth::new("none", None, None, None).unwrap(),
+        )
+        .unwrap();
+    // The same Hub with a different authenticated principal has no binding for this session.
+    let other = hub
+        .start_server(
+            "127.0.0.1",
+            0,
+            HubAuth::new("token", Some("fixture".into()), None, None).unwrap(),
+        )
+        .unwrap();
+    let url = format!("http://127.0.0.1:{}/mcp", server.port());
+    let resource: Value = ureq::post(&url)
+        .set("Accept", "application/json, text/event-stream")
+        .send_json(json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://cito/listener"}}))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    let file = root().join("crates/cito-native/tests/support/mcp-app.mjs");
+    let (ok, out, err) = f.command(
+        "node",
+        &[
+            file.to_str().unwrap(),
+            &url,
+            &format!("http://127.0.0.1:{}/mcp", other.port()),
+            f.dir.join("hub/hub.sqlite").to_str().unwrap(),
+        ],
+        resource["result"]["contents"][0]["text"].as_str().unwrap(),
+    );
+    other.shutdown();
+    server.shutdown();
+    hub.shutdown();
+    assert!(ok, "{out}\n{err}");
+}
+
+#[test]
 fn website_contracts_match_runtime_and_published_references() {
     let _lock = serial();
     let mut f = Fixture::new(json!({}));

@@ -5397,6 +5397,310 @@ fn accepted_http_connections_wait_for_fragmented_headers() {
     }
 }
 #[test]
+fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), String> {
+    let dir = temp();
+    let engine = test_engine(&dir);
+    let request = |server: &HubServer, method: &str, path: &str, headers: &str, body: &str| {
+        let mut client = TcpStream::connect(server.address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(client,"{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n{headers}\r\n{body}",server.address).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).unwrap();
+        let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(!head.to_ascii_lowercase().contains("mcp-session-id"));
+        (
+            head.split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u16>()
+                .unwrap(),
+            head.to_owned(),
+            body.to_owned(),
+        )
+    };
+    let well_known = "/.well-known/oauth-protected-resource";
+    let max_mount = format!(
+        "/{}",
+        "a".repeat(8192 - format!("GET {well_known}//mcp HTTP/1.1\r\n").len())
+    );
+    for mount in ["", "/space/team", &max_mount] {
+        let mut auth = HubAuth::new(
+            "oidc",
+            None,
+            Some("https://id.example.com".into()),
+            Some("desktop".into()),
+        )?;
+        if mount == max_mount {
+            assert!(auth
+                .set_mcp_config(Some(&format!("https://hub.example.com{mount}x")), None)
+                .is_err());
+        }
+        auth.set_mcp_config(
+            Some(&format!("https://hub.example.com{mount}/")),
+            Some("api"),
+        )?;
+        let server = engine.start_server("127.0.0.1", 0, auth)?;
+        let suffix = format!("{mount}/mcp");
+        use super::super::config::{probe_hub_health, HubProbeOutcome};
+        let base = format!("http://{}", server.address);
+        assert!(
+            matches!(probe_hub_health(&base, true), HubProbeOutcome::Healthy { mcp_enabled: true, mcp_url: Some(url), .. } if url == format!("https://hub.example.com{suffix}"))
+        );
+        let path = format!("{well_known}{suffix}");
+        let (status, head, _) = request(&server, "GET", &suffix, "", "");
+        assert_eq!(status, 401);
+        let metadata_url = head
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("WWW-Authenticate: Bearer resource_metadata=\"")?
+                    .strip_suffix('"')
+            })
+            .unwrap();
+        let metadata_url = url::Url::parse(metadata_url).unwrap();
+        assert_eq!(metadata_url.path(), path);
+        let (status, _, body) = request(&server, "GET", metadata_url.path(), "", "");
+        assert_eq!(status, 200);
+        let metadata: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            metadata["resource"],
+            format!("https://hub.example.com{suffix}")
+        );
+        assert_eq!(
+            metadata["authorization_servers"],
+            json!(["https://id.example.com"])
+        );
+        assert_eq!(
+            request(&server, "GET", well_known, "", "").0,
+            if mount.is_empty() { 200 } else { 404 }
+        );
+        for resource in ["/mcp", &suffix] {
+            for method in ["POST", "GET", "DELETE"] {
+                let (status, head, _) = request(&server, method, resource, "", "");
+                assert_eq!(status, 401);
+                assert!(head.contains(&format!(
+                    "WWW-Authenticate: Bearer resource_metadata=\"https://hub.example.com{path}\""
+                )));
+            }
+            for method in ["POST", "OPTIONS"] {
+                assert_eq!(
+                    request(
+                        &server,
+                        method,
+                        resource,
+                        "Origin: https://other.example.com\r\n",
+                        ""
+                    )
+                    .0,
+                    403
+                );
+            }
+            assert_eq!(
+                request(
+                    &server,
+                    "OPTIONS",
+                    resource,
+                    "Origin: https://hub.example.com\r\n",
+                    ""
+                )
+                .0,
+                204
+            );
+        }
+    }
+    let auth = HubAuth::new(
+        "oidc",
+        None,
+        Some("https://id.example.com".into()),
+        Some("desktop".into()),
+    )?;
+    let server = engine.start_server("127.0.0.1", 0, auth)?;
+    assert_eq!(request(&server, "POST", "/mcp", "", "").0, 503);
+    assert_eq!(request(&server, "POST", "/v1/rpc", "", "").0, 401);
+    assert_eq!(request(&server, "GET", "/v1/events", "", "").0, 401);
+    let mut auth = HubAuth::new("token", Some("secret".into()), None, None)?;
+    auth.set_mcp_config(Some("https://hub.example.com/space/"), None)?;
+    let server = engine.start_server("127.0.0.1", 0, auth)?;
+    let path = "/space/mcp";
+    let bearer = "Authorization: Bearer secret\r\n";
+    for method in ["GET", "DELETE"] {
+        assert_eq!(
+            request(&server, method, path, "X-Cito-Token: secret\r\n", "").0,
+            401
+        );
+        let (status, head, _) = request(&server, method, path, bearer, "");
+        assert_eq!(status, 405);
+        assert!(head.contains("Allow: POST, OPTIONS"));
+    }
+    for key in ["token", "%61ccess_token"] {
+        let (status, _, body) = request(&server, "POST", &format!("{path}?{key}=hidden"), "", "");
+        assert_eq!(status, 400);
+        assert!(!body.contains("hidden"));
+    }
+    for framing in [
+        "Transfer-Encoding: chunked\r\n",
+        "Content-Length: 1048577\r\n",
+    ] {
+        assert_eq!(request(&server, "POST", path, framing, "").0, 413);
+    }
+    let post = |body: &str| {
+        request(
+            &server,
+            "POST",
+            path,
+            &format!(
+                "{bearer}Origin: https://hub.example.com\r\nContent-Length: {}\r\n",
+                body.len()
+            ),
+            body,
+        )
+    };
+    let rpc = |body: &str| {
+        let (status, head, body) = post(body);
+        assert_eq!(status, 200);
+        assert!(head.contains("Content-Type: application/json"));
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    for (input, code) in [
+        ("[", -32700),
+        ("[]", -32600),
+        (
+            r#"{"jsonrpc":"2.0","id":null,"method":"tools/call"}"#,
+            -32600,
+        ),
+    ] {
+        assert_eq!(rpc(input)["error"]["code"], code);
+    }
+    for params in [Value::Null, json!(true), json!(17), json!("text")] {
+        let mut frame = json!({"jsonrpc":"2.0","method":"ping","params":params});
+        assert_eq!(rpc(&frame.to_string())["error"]["code"], -32600);
+        frame["id"] = json!(1);
+        assert_eq!(rpc(&frame.to_string())["error"]["code"], -32600);
+    }
+    for (version, expected) in [
+        ("2025-06-18", "2025-06-18"),
+        ("2025-11-25", "2025-11-25"),
+        ("other", "2025-11-25"),
+    ] {
+        assert_eq!(rpc(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version}}).to_string())["result"]["protocolVersion"],expected);
+    }
+    let event_rpc = |method, params: Value| {
+        rpc(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())
+    };
+    let caps = event_rpc("initialize", json!({}))["result"]["capabilities"].clone();
+    assert!(caps["events"].is_object());
+    assert!(caps["extensions"]["io.modelcontextprotocol/events"].is_object());
+    assert!(caps["resources"].is_object());
+    let unnegotiated = event_rpc("events/list", json!({}));
+    assert_eq!(unnegotiated["error"]["code"], -32015);
+    assert!(unnegotiated.get("result").is_none());
+    for negotiation in [
+        json!({"capabilities":{"events":{}}}),
+        json!({"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}}),
+    ] {
+        let list = event_rpc("events/list", negotiation)["result"].clone();
+        assert_eq!(list["events"].as_array().unwrap().len(), 1);
+        assert_eq!(list["events"][0]["name"], "cito.signal");
+        assert_eq!(list["events"][0]["delivery"], json!(["webhook"]));
+        assert_eq!(list.get("cursor"), Some(&Value::Null));
+    }
+    let inventory = event_rpc("tools/list", json!({}));
+    assert!(inventory["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| !s(t, "name").contains("push")));
+    let tools = inventory["result"]["tools"].as_array().unwrap();
+    let tool = |name| tools.iter().find(|t| t["name"] == name).unwrap();
+    let uri = "ui://cito/listener";
+    for name in ["cito_listen", "cito_status"] {
+        assert_eq!(tool(name)["_meta"]["ui"]["resourceUri"], uri);
+    }
+    assert_eq!(tool("cito_poll")["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        tool("cito_poll")["_meta"]["ui"]["visibility"],
+        json!(["app"])
+    );
+    let resource = &event_rpc("resources/list", json!({}))["result"]["resources"][0];
+    assert_eq!(resource["uri"], uri);
+    assert_eq!(resource["mimeType"], "text/html;profile=mcp-app");
+    let page =
+        &event_rpc("resources/read", json!({"uri":resource["uri"]}))["result"]["contents"][0];
+    assert_eq!(page["uri"], uri);
+    assert_eq!(page["mimeType"], resource["mimeType"]);
+    assert_eq!(
+        event_rpc("resources/read", json!({"uri":"ui://cito/missing"}))["error"]["code"],
+        -32002
+    );
+    let html = page["text"].as_str().unwrap();
+    for expected in [
+        "default-src 'none'",
+        "ui/message",
+        "Sent to chat input — confirm in host to process",
+        "Copy Wake Prompt",
+        "Copy node address",
+        "Copy signal message",
+        ":focus-visible",
+        "cito_inbox(ack_all: false)",
+        "cito_inbox(ack_ids: [...])",
+    ] {
+        assert!(html.contains(expected), "missing {expected}");
+    }
+    for forbidden in [
+        "https://",
+        "http://",
+        "<script src",
+        "<link",
+        "<img",
+        "@import",
+        "innerhtml",
+        "#ffb340",
+        "#34d399",
+    ] {
+        assert!(
+            !html.to_ascii_lowercase().contains(forbidden),
+            "unexpected {forbidden}"
+        );
+    }
+    assert_eq!(event_rpc("push/add", json!({}))["error"]["code"], -32601);
+    let mut listen = json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"cito_listen","arguments":{"about":"Receiver"}}});
+    let (status, _, body) = post(&listen.to_string());
+    assert_eq!((status, body), (202, String::new()));
+    let status=json!({"jsonrpc":"2.0","id":"status","method":"tools/call","params":{"name":"cito_status"}}).to_string();
+    assert_eq!(
+        rpc(&status)["result"]["structuredContent"]["nodes"],
+        json!([])
+    );
+    listen["id"] = json!(1);
+    let enrolled = rpc(&listen.to_string());
+    let nodes = rpc(&status);
+    for result in [&nodes["result"], &enrolled["result"]] {
+        assert_eq!(result["_meta"]["ui"]["resourceUri"], uri);
+        assert_eq!(
+            serde_json::from_str::<Value>(s(&result["content"][0], "text")).unwrap(),
+            result["structuredContent"]
+        );
+        assert!(result["structuredContent"].get("_meta").is_none());
+    }
+    assert_eq!(
+        event_rpc("tools/call", json!({"name":"cito_poll"}))["result"]["structuredContent"]
+            ["total_unread_count"],
+        0
+    );
+    assert_eq!(
+        nodes["result"]["structuredContent"]["nodes"][0]["listener_id"],
+        enrolled["result"]["structuredContent"]["listener_id"]
+    );
+    assert_eq!(
+        enrolled["result"]["structuredContent"]["listener_id"],
+        listener_id("token#hub", "mcp", "default")
+    );
+    Ok(())
+}
+
+#[test]
 fn http_browser_boundary_and_idle_sse_shutdown() {
     for bind in ["127.0.0.1", "0.0.0.0"] {
         let dir = temp();

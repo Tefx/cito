@@ -191,6 +191,224 @@ fn verifier(alg: Algorithm) -> (KeyServer, OidcVerifier, EncodingKey) {
     (server, verifier, key)
 }
 #[test]
+fn mcp_metadata_and_health_use_only_the_validated_public_endpoint() {
+    let issuer = "https://id.example.com/";
+    let mut auth = HubAuth::new(
+        "oidc",
+        None,
+        Some(issuer.into()),
+        Some("https://desktop.example/mcp".into()),
+    )
+    .unwrap();
+    assert_eq!(auth.health()["mcp_enabled"], false);
+    assert_eq!(auth.health()["mcp_url"], Value::Null);
+    assert!(auth
+        .authenticate_mcp(&HashMap::new())
+        .unwrap_err()
+        .starts_with("AUTH_UNAVAILABLE:"));
+    for mount in ["", "/teams/work", "/team%20name"] {
+        let base = format!("https://hub.example{mount}");
+        auth.set_mcp_config(Some(&format!("{base}///")), None)
+            .unwrap();
+        let resource = format!("{base}/mcp");
+        let path = format!("/.well-known/oauth-protected-resource{mount}/mcp");
+        assert_eq!(auth.health()["mcp_enabled"], true);
+        assert_eq!(auth.health()["mcp_url"], resource);
+        assert_eq!(
+            auth.protected_resource_metadata(&path),
+            Some(
+                json!({"resource":resource,"authorization_servers":[issuer],"bearer_methods_supported":["header"]})
+            )
+        );
+        assert_eq!(
+            auth.protected_resource_metadata("/.well-known/oauth-protected-resource")
+                .is_some(),
+            mount.is_empty()
+        );
+        assert_eq!(
+            auth.mcp_challenge(),
+            format!("Bearer resource_metadata=\"https://hub.example{path}\"")
+        );
+    }
+    let before = auth.health();
+    for invalid in [
+        "http://127.0.0.1",
+        "https://@hub.example",
+        "https://hub.example:0/path",
+        "https://alice:secret@hub.example",
+        "https://hub.example/?secret",
+        "https://hub.example/#secret",
+        "https://desktop.example/",
+    ] {
+        let error = auth.set_mcp_config(Some(invalid), None).unwrap_err();
+        assert!(error.starts_with("INVALID_INPUT:"));
+        assert!(!error.contains("secret"));
+    }
+    assert!(auth
+        .set_mcp_config(None, Some("api, https://desktop.example/mcp"))
+        .is_err());
+    assert_eq!(auth.health(), before);
+}
+
+#[test]
+fn mcp_verifies_access_audiences_without_accepting_desktop_identities() {
+    let (jwk, key) = key_material(Algorithm::RS256);
+    let server = key_server(json!({"keys":[jwk]}));
+    let mut auth = HubAuth::new(
+        "oidc",
+        None,
+        Some(server.issuer.clone()),
+        Some("desktop".into()),
+    )
+    .unwrap();
+    auth.set_mcp_config(Some("https://hub.example/work/"), Some("api, alternate"))
+        .unwrap();
+    auth.set_required_roles(Some("members")).unwrap();
+    let verifier = auth.verifier.as_ref().unwrap();
+    let resource = auth.mcp_url().unwrap();
+    let now = crate::plugins::now_ms() / 1000;
+    let claims = json!({"iss":server.issuer,"sub":"Subject A","aud":resource.as_str(),"exp":now+300,"iat":now,"roles":["members"]});
+    let sign = |typ: Option<&str>, claims: &Value| {
+        let mut header = Header::new(Algorithm::RS256);
+        header.typ = typ.map(str::to_owned);
+        encode(&header, claims, &key).unwrap()
+    };
+    let status = |err: String| {
+        crate::core::http_boundary::legacy_hub_error(&err)
+            .0
+            .status()
+    };
+    for typ in [
+        None,
+        Some("JWT"),
+        Some("jwt"),
+        Some("at+jwt"),
+        Some("application/at+jwt"),
+    ] {
+        let token = sign(typ, &claims);
+        let headers = HashMap::from([
+            ("authorization".into(), format!("Bearer {token}")),
+            ("x-cito-user".into(), "untrusted".into()),
+        ]);
+        let principal = auth.authenticate_mcp(&headers).unwrap();
+        assert_eq!(
+            principal["principal_id"],
+            format!("oidc:{}|Subject A", server.issuer)
+        );
+        assert_eq!(principal["owner_user"], "subject_a");
+    }
+    let mut access = claims.clone();
+    access["aud"] = json!(["other", "alternate"]);
+    assert!(verifier.verify_mcp(&sign(Some("at+jwt"), &access)).is_ok());
+    let mut desktop = claims.clone();
+    desktop["aud"] = json!("desktop");
+    assert!(verifier.verify(&sign(Some("JWT"), &desktop)).is_ok());
+    assert_eq!(
+        status(
+            verifier
+                .verify(&sign(Some("at+jwt"), &desktop))
+                .unwrap_err()
+        ),
+        401
+    );
+    assert_eq!(
+        status(
+            verifier
+                .verify_mcp(&sign(Some("other"), &claims))
+                .unwrap_err()
+        ),
+        401
+    );
+    for (field, value) in [
+        ("aud", json!("desktop")),
+        ("aud", json!("other")),
+        ("aud", json!(["api", "desktop"])),
+        ("nonce", Value::Null),
+        ("nonce", json!("desktop-nonce")),
+        ("iat", json!(now + 100)),
+        ("iss", json!("https://other.example")),
+        ("exp", json!(now - 60)),
+        ("nbf", json!(now + 100)),
+        ("sub", json!("")),
+    ] {
+        let mut invalid = claims.clone();
+        invalid[field] = value;
+        assert_eq!(
+            status(verifier.verify_mcp(&sign(None, &invalid)).unwrap_err()),
+            401,
+            "{field}"
+        );
+    }
+    let mut no_role = claims.clone();
+    no_role.as_object_mut().unwrap().remove("roles");
+    assert_eq!(
+        status(verifier.verify_mcp(&sign(None, &no_role)).unwrap_err()),
+        403
+    );
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    let token = sign(Some("at+jwt"), &claims);
+    let (message, sig) = token.rsplit_once('.').unwrap();
+    let mut sig = URL_SAFE_NO_PAD.decode(sig).unwrap();
+    sig[0] ^= 1;
+    assert_eq!(
+        status(
+            verifier
+                .verify_mcp(&format!("{message}.{}", URL_SAFE_NO_PAD.encode(sig)))
+                .unwrap_err()
+        ),
+        401
+    );
+    *server.keys.lock().unwrap() = json!({"error":"keys unavailable"});
+    let mut fresh = HubAuth::new(
+        "oidc",
+        None,
+        Some(server.issuer.clone()),
+        Some("desktop".into()),
+    )
+    .unwrap();
+    fresh
+        .set_mcp_config(Some("https://hub.example/work"), None)
+        .unwrap();
+    let err = fresh
+        .authenticate_mcp(&HashMap::from([(
+            "authorization".into(),
+            format!("Bearer {token}"),
+        )]))
+        .unwrap_err();
+    assert_eq!(err, "AUTH_UNAVAILABLE: Invalid JWKS JSON");
+    assert_eq!(status(err), 503);
+}
+
+#[test]
+fn mcp_static_and_local_credentials_cannot_select_another_user() {
+    for mode in ["none", "token"] {
+        let auth = HubAuth::new(mode, Some("secret".into()), None, None).unwrap();
+        let mut headers = HashMap::from([("authorization".into(), "Bearer secret".into())]);
+        let expected = auth.authenticate_mcp(&headers).unwrap();
+        assert_eq!(expected["owner_user"], "local");
+        assert_eq!(
+            expected["principal_id"],
+            if mode == "token" {
+                "token#hub"
+            } else {
+                "none#local"
+            }
+        );
+        headers.insert("x-cito-user".into(), "alice".into());
+        assert_eq!(auth.authenticate_mcp(&headers).unwrap(), expected);
+        assert_eq!(auth.authenticate(&headers).unwrap()["owner_user"], "alice");
+        assert_eq!(auth.health()["mcp_enabled"], true);
+        if mode == "token" {
+            headers.remove("authorization");
+            headers.insert("x-cito-token".into(), "secret".into());
+            assert!(auth.authenticate_mcp(&headers).is_err());
+            headers.insert("authorization".into(), "Bearer wrong".into());
+            assert!(auth.authenticate_mcp(&headers).is_err());
+        }
+    }
+}
+
+#[test]
 fn required_oidc_roles_validate_configuration() {
     let mut auth = HubAuth::new(
         "oidc",
@@ -944,6 +1162,7 @@ fn sse_closes_when_verified_token_reaches_expiry_even_with_validation_leeway() {
         "Clock leeway admits authentication, but must not extend SSE lifetime"
     );
     let auth = HubAuth {
+        mcp_url: None,
         name: None,
         mode: "oidc".into(),
         redirect_port: None,
@@ -1005,6 +1224,7 @@ fn sse_valid_token_stops_before_an_event_arrives_after_expiry() {
             "127.0.0.1",
             0,
             HubAuth {
+                mcp_url: None,
                 name: None,
                 mode: "oidc".into(),
                 redirect_port: None,

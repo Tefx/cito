@@ -1340,10 +1340,70 @@ fn disconnect_plugin(plugin: &PluginDescriptor, dry_run: bool) -> Result<Vec<Set
         "Disconnected integration",
     )])
 }
+fn setup_mcp_url(
+    state_dir: &Path,
+    config_path: &Path,
+    home_dir: &Path,
+    selected: Option<&str>,
+) -> Result<String, String> {
+    use super::config::{configured_hub_url, hub_enabled, probe_hub_health, HubProbeOutcome};
+    use crate::plugins::{apply_hub_url_override, probe_daemon_health};
+
+    let (default, mut hubs, rest) = read_normalized_config(config_path)?;
+    let default = env::var("CITO_HUB")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(default);
+    let hub = selected.unwrap_or(&default);
+    let mut profile = hubs.remove(hub).ok_or("Unknown Hub")?;
+    if !hub_enabled(&profile) {
+        return Err("Hub is disabled".into());
+    }
+    apply_hub_url_override(hub, &default, &mut profile)?;
+    let mut endpoint = configured_hub_url(&profile).to_owned();
+    if endpoint == "local://" {
+        if rest
+            .get("host_hub")
+            .is_none_or(|host| host["enabled"] != true)
+        {
+            return Err("Hub sharing is disabled".into());
+        }
+        let daemon = daemon_control_config(state_dir, config_path, home_dir, None)?;
+        if probe_daemon_health(&daemon).is_none() {
+            return Err("Shared Hub is not running".into());
+        }
+        let snapshot = super::cli::control_request(&daemon, &json!({"op":"get_snapshot"}))
+            .map_err(|_| "Cannot read shared Hub settings")?;
+        let host = &snapshot["settings"]["host_hub"];
+        if host["enabled"] != true || host["running"] != true {
+            return Err("Shared Hub is not running".into());
+        }
+        endpoint = host["endpoint_url"]
+            .as_str()
+            .ok_or("Shared Hub endpoint is unavailable")?
+            .to_owned();
+    }
+    let outcome = probe_hub_health(&endpoint, true);
+    match outcome {
+        HubProbeOutcome::Unreachable(_) => Err("Hub is unreachable".into()),
+        HubProbeOutcome::InvalidHubResponse(_) => {
+            Err("Hub returned an invalid health response".into())
+        }
+        HubProbeOutcome::Skipped
+        | HubProbeOutcome::Healthy {
+            mcp_enabled: false, ..
+        } => Err("Hub does not advertise MCP support".into()),
+        HubProbeOutcome::Healthy { mcp_url, .. } => {
+            mcp_url.ok_or_else(|| "Hub does not advertise a usable MCP URL".into())
+        }
+    }
+}
+
 pub(super) const USAGE: &str = "Usage: cito setup [options]
 
 Inspect or configure Cito:
   --status                         Show configuration and integration status
+  --print-mcp-url [--hub <name>]    Print the credential-free MCP URL for an enabled Hub
   --host-name <name>               Set this host's display name; pass an empty string to clear
   --url <url> [--hub <name>]        Add or update a Hub
     [--default] [--user <user>] [--auth none|token|oidc] [--token <token>]
@@ -1397,6 +1457,7 @@ pub fn run_setup_cli(args: &[String]) {
         let mut uninstall = false;
         let mut invite: Option<String> = None;
         let mut print_invite = false;
+        let mut print_mcp_url = false;
         let mut disconnect_all = false;
         let mut purge_data = false;
         let mut set_default = false;
@@ -1456,6 +1517,8 @@ pub fn run_setup_cli(args: &[String]) {
                 i = next_i;
             } else if arg == "--print-invite" {
                 print_invite = true;
+            } else if arg == "--print-mcp-url" {
+                print_mcp_url = true;
             } else if arg == "--disconnect-all" {
                 disconnect_all = true;
             } else if arg == "--purge-data" {
@@ -1591,8 +1654,8 @@ pub fn run_setup_cli(args: &[String]) {
         if hub_trust.is_some() && hub_url.is_none() && hub_name.is_none() {
             return Err("--trust requires --url or --hub <existing>".into());
         }
-        if hub_name.is_some() && hub_url.is_none() && hub_trust.is_none() {
-            return Err("--hub requires --url or --trust".into());
+        if hub_name.is_some() && hub_url.is_none() && hub_trust.is_none() && !print_mcp_url {
+            return Err("--hub requires --url, --trust or --print-mcp-url".into());
         }
         let mut host_patch = json!({});
         for (key, value) in [
@@ -1614,6 +1677,7 @@ pub fn run_setup_cli(args: &[String]) {
             build_app && !status_only,
             invite.is_some(),
             print_invite,
+            print_mcp_url,
             disconnect_all,
         ];
         let editing = hub_edit
@@ -1642,6 +1706,11 @@ pub fn run_setup_cli(args: &[String]) {
                 .any(|harness| disable_harnesses.contains(harness))
         {
             return Err("Conflicting setup operations for the same target".into());
+        }
+        if print_mcp_url {
+            let url = setup_mcp_url(&state_dir, &config_path, &home_dir, hub_name.as_deref())?;
+            println!("{url}");
+            return Ok(false);
         }
         if invite.is_some() || print_invite || disconnect_all {
             let action = if let Some(invite) = invite {
@@ -2145,7 +2214,7 @@ pub fn run_setup_cli(args: &[String]) {
                     Some(&name),
                 )?;
             }
-            let (mut entry, warning) = super::config::admit_hub_config(
+            let (mut entry, warning, _) = super::config::admit_hub_config(
                 base,
                 entry,
                 hub_auth.is_some(),

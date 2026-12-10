@@ -1,16 +1,35 @@
 use serde_json::{json, Value};
 
+pub(crate) fn is_hub_mcp_channel(id: &str) -> bool {
+    id.starts_with("hub:mcp:") || id.starts_with("hub:push:")
+}
+
+const RETENTION_MS: u64 = 1_800_000;
+
 /// Device timestamps are Hub timestamps; explicit detach remains independent of expiry.
 pub fn attachment_availability(channel: &Value, hub_now_ms: u64) -> &'static str {
     if channel["state"] != "ACTIVE" {
         return "UNLISTENED";
     }
     if channel["host_id"] == "hub" {
-        return "ACTIVE";
+        if let Some(until) = channel["lease_until_ms"].as_u64() {
+            return match hub_now_ms.saturating_sub(until) {
+                0 => "ACTIVE",
+                1..=RETENTION_MS => "DISCONNECTED_RETAINED",
+                _ => "EXPIRED",
+            };
+        }
+        // Only legacy human channels have permanent, null leases.
+        let id = channel["channel_id"].as_str().unwrap_or("");
+        return if channel["lease_until_ms"].is_null() && !is_hub_mcp_channel(id) {
+            "ACTIVE"
+        } else {
+            "EXPIRED"
+        };
     }
     match hub_now_ms.saturating_sub(channel["updated_at_ms"].as_u64().unwrap_or(0)) {
         0..60_000 => "ACTIVE",
-        60_000..=1_800_000 => "DISCONNECTED_RETAINED",
+        60_000..=RETENTION_MS => "DISCONNECTED_RETAINED",
         _ => "EXPIRED",
     }
 }
@@ -163,7 +182,14 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
         let location = if hub { "hub" } else { "device" };
         let mut attachment = json!({"channel_id":id,"location":location,"display_name":display,"availability":availability,"is_local":!hub && host==local_host});
         let identity = if hub {
-            attachment["plugin_id"] = json!(id.strip_prefix("hub:").unwrap_or(id));
+            if reg["harness"] == "human" {
+                if let Some(plugin) = id
+                    .strip_prefix("hub:")
+                    .filter(|id| crate::plugins::validate_harness_id(id))
+                {
+                    attachment["plugin_id"] = json!(plugin);
+                }
+            }
             id.as_str()
         } else {
             attachment["host_id"] = json!(host);
@@ -188,6 +214,38 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hub_leases_expire_independently_of_permanent_channel_plugins() {
+        let mut reg = json!({"harness":"human", "channels":{}});
+        for id in ["hub:mcp:pull", "hub:push:sub"] {
+            reg["channels"][id] =
+                json!({"channel_id":id,"host_id":"hub","state":"ACTIVE","lease_until_ms":50});
+        }
+        for (now, expected) in [
+            (49, "ACTIVE"),
+            (50, "ACTIVE"),
+            (51, "DISCONNECTED_RETAINED"),
+            (50 + RETENTION_MS, "DISCONNECTED_RETAINED"),
+            (51 + RETENTION_MS, "EXPIRED"),
+        ] {
+            assert_eq!(evaluate_node_lease(&reg, now), expected);
+            let projected = attachments(&reg, "local", now);
+            assert_eq!(projected.len(), if expected == "EXPIRED" { 0 } else { 2 });
+            for item in projected {
+                assert_eq!(item["availability"], expected);
+                assert!(item.get("plugin_id").is_none());
+            }
+        }
+        reg["channels"]["hub:messenger"] =
+            json!({"host_id":"hub", "state":"ACTIVE", "lease_until_ms":null});
+        reconcile_registration_state(&mut reg, 51 + RETENTION_MS);
+        assert_eq!(reg["channels"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            attachments(&reg, "local", u64::MAX)[0]["plugin_id"],
+            "messenger"
+        );
+    }
+
     #[test]
     fn explicit_empty_channels_never_use_legacy_active_summary() {
         let mut reg = json!({"harness":"human","state":"ACTIVE","channels":{

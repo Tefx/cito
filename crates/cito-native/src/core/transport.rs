@@ -4,7 +4,7 @@ use super::identity::{principal, string};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -59,12 +59,18 @@ impl HttpDeadline<'_> {
         }
     }
 
+    fn connecting(self) -> Self {
+        Self {
+            at: self.connect_at.map_or(self.at, |at| self.at.min(at)),
+            ..self
+        }
+    }
+
     fn check(self) -> io::Result<()> {
-        check_cancelled(self.cancelled)?;
         if Instant::now() >= self.at {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        Ok(())
+        check_cancelled(self.cancelled)
     }
 }
 
@@ -264,11 +270,11 @@ fn connect(address: SocketAddr, deadline: HttpDeadline<'_>) -> io::Result<TcpStr
     Ok(socket)
 }
 
-fn connect_http(url: &url::Url, mut deadline: HttpDeadline<'_>) -> io::Result<TcpStream> {
-    if let Some(connect_at) = deadline.connect_at {
-        deadline.at = deadline.at.min(connect_at);
-    }
-    let addresses = resolve(url, deadline)?;
+fn connect_http<'a>(
+    deadline: HttpDeadline<'a>,
+    lookup: impl FnOnce(HttpDeadline<'a>) -> io::Result<Vec<SocketAddr>>,
+) -> io::Result<TcpStream> {
+    let addresses = lookup(deadline)?;
     let attempt = Duration::from_millis(if addresses.len() == 1 { 1500 } else { 500 });
     let mut error = io::Error::new(io::ErrorKind::NotConnected, "HTTP address unavailable");
     for address in addresses {
@@ -305,7 +311,20 @@ struct SocketIo<'a> {
     streaming: bool,
 }
 
-impl SocketIo<'_> {
+impl<'a> SocketIo<'a> {
+    fn open(
+        deadline: HttpDeadline<'a>,
+        write_gate: Option<&'a Mutex<()>>,
+        lookup: impl FnOnce(HttpDeadline<'a>) -> io::Result<Vec<SocketAddr>>,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            socket: connect_http(deadline.connecting(), lookup)?,
+            deadline,
+            write_gate,
+            streaming: false,
+        })
+    }
+
     fn check(&self) -> io::Result<()> {
         if self.streaming {
             check_cancelled(self.deadline.cancelled)
@@ -387,6 +406,7 @@ impl HttpIo for rustls::StreamOwned<rustls::ClientConnection, SocketIo<'_>> {
 pub(super) struct HttpResponse<R> {
     pub status: u16,
     event_stream: bool,
+    retry_after: Option<String>,
     body: ResponseBody<R>,
 }
 
@@ -531,6 +551,7 @@ pub(super) fn read_response<R: Read>(stream: R) -> io::Result<HttpResponse<R>> {
     let mut length = None;
     let mut chunked = false;
     let mut event_stream = None;
+    let mut retry_after = None;
     loop {
         line.clear();
         headers.read_line(&mut line)?;
@@ -556,6 +577,8 @@ pub(super) fn read_response<R: Read>(stream: R) -> io::Result<HttpResponse<R>> {
                 return Err(invalid("Invalid Transfer-Encoding"));
             }
             chunked = true;
+        } else if name.eq_ignore_ascii_case("retry-after") {
+            retry_after = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("content-type") {
             event_stream = Some(
                 event_stream.is_none()
@@ -575,6 +598,7 @@ pub(super) fn read_response<R: Read>(stream: R) -> io::Result<HttpResponse<R>> {
     Ok(HttpResponse {
         status,
         event_stream: event_stream.unwrap_or(false),
+        retry_after,
         body: ResponseBody { reader, framing },
     })
 }
@@ -588,6 +612,19 @@ fn exchange<'a>(
     tls: &Arc<rustls::ClientConfig>,
     write_gate: Option<&'a Mutex<()>>,
 ) -> io::Result<HttpResponse<Box<dyn HttpIo + 'a>>> {
+    exchange_via(url, method, headers, body, tls, || {
+        SocketIo::open(deadline, write_gate, |d| resolve(url, d))
+    })
+}
+
+fn exchange_via<'a>(
+    url: &url::Url,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    tls: &Arc<rustls::ClientConfig>,
+    open: impl FnOnce() -> io::Result<SocketIo<'a>>,
+) -> io::Result<HttpResponse<Box<dyn HttpIo + 'a>>> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -598,7 +635,12 @@ fn exchange<'a>(
     let target = &url[url::Position::BeforePath..url::Position::AfterQuery];
     let mut request = format!("{method} {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
     for (key, value) in headers {
-        if value.bytes().any(|b| b.is_ascii_control()) {
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || value.bytes().any(|b| b.is_ascii_control())
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         use std::fmt::Write as _;
@@ -609,12 +651,8 @@ fn exchange<'a>(
         let _ = write!(request, "Content-Length: {}\r\n", body.len());
     }
     request.push_str("\r\n");
-    let mut socket = SocketIo {
-        socket: connect_http(url, deadline)?,
-        deadline,
-        write_gate,
-        streaming: false,
-    };
+    let mut socket = open()?;
+    let deadline = socket.deadline;
     let mut stream: Box<dyn HttpIo> = if url.scheme() == "https" {
         // URL hosts bracket IPv6 literals; rustls expects the unbracketed IP.
         let host = url
@@ -625,7 +663,10 @@ fn exchange<'a>(
             rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
         let mut connection =
             rustls::ClientConnection::new(tls.clone(), name).map_err(io::Error::other)?;
+        socket.deadline = deadline.connecting();
         connection.complete_io(&mut socket)?;
+        socket.check()?;
+        socket.deadline = deadline;
         Box::new(rustls::StreamOwned::new(connection, socket))
     } else {
         Box::new(socket)
@@ -637,6 +678,166 @@ fn exchange<'a>(
     }
     stream.flush()?;
     read_response(stream)
+}
+
+/// A non-2xx reply is a rejection, not a successful delivery. Never follow Location.
+#[derive(Debug)]
+pub enum EgressResponse {
+    Success(Vec<u8>),
+    Rejected {
+        status: u16,
+        retry_after: Option<String>,
+    },
+}
+
+/// For status displays only. Never feed the redacted URL back into the dialer.
+pub fn redacted_egress_url(url: &url::Url) -> String {
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return "[invalid endpoint]".into();
+    }
+    format!(
+        "{}://{}",
+        url.scheme(),
+        &url[url::Position::BeforeHost..url::Position::AfterPath]
+    )
+}
+
+/// Only ordinary globally routed unicast addresses are eligible for outbound push.
+fn public_egress_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_documentation()
+                && !matches!(
+                    ip.octets(),
+                    [0 | 224..=255, ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 88, 99, _]
+                        | [198, 18..=19, ..]
+                )
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.segments();
+            // Fail closed outside global unicast (including translation prefixes), and
+            // exclude protocol assignments, documentation, 6to4 and retired 6bone space.
+            (0x2000..=0x3fff).contains(&a)
+                && !matches!(
+                    (a, b),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x2002 | 0x3ffe, _) | (0x3fff, 0..=0xfff)
+                )
+        }
+    }
+}
+
+/// HTTPS POST transport for verification challenges and signed or bearer deliveries.
+pub struct EgressClient {
+    pub(super) timeout: Duration,
+    tls: Arc<rustls::ClientConfig>,
+    #[cfg(test)]
+    allow_loopback: bool,
+}
+
+impl Default for EgressClient {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(10),
+            tls: HTTP_TLS.clone(),
+            #[cfg(test)]
+            allow_loopback: false,
+        }
+    }
+}
+
+impl EgressClient {
+    #[cfg(test)]
+    pub(crate) fn for_loopback_tests(tls: Arc<rustls::ClientConfig>) -> Self {
+        Self {
+            tls,
+            allow_loopback: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn post(
+        &self,
+        url: &url::Url,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> io::Result<EgressResponse> {
+        self.post_with_options(url, headers, body, None, |d| resolve(url, d))
+    }
+
+    /// Like [`Self::post`], but aborts with `ConnectionAborted` when `cancelled` returns true.
+    pub fn post_cancellable(
+        &self,
+        url: &url::Url,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<EgressResponse> {
+        self.post_with_options(url, headers, body, Some(cancelled), |d| resolve(url, d))
+    }
+
+    #[cfg(test)]
+    fn post_with_lookup(
+        &self,
+        url: &url::Url,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
+    ) -> io::Result<EgressResponse> {
+        self.post_with_options(url, headers, body, None, lookup)
+    }
+
+    fn post_with_options(
+        &self,
+        url: &url::Url,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        cancelled: Option<&dyn Fn() -> bool>,
+        lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
+    ) -> io::Result<EgressResponse> {
+        let start = Instant::now();
+        let deadline = HttpDeadline {
+            at: start + self.timeout,
+            connect_at: Some(start + Duration::from_secs(5)),
+            cancelled,
+        };
+        if url.scheme() != "https" || url.port() == Some(0) || url.fragment().is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let response = exchange_via(url, "POST", headers, Some(body), &self.tls, || {
+            SocketIo::open(deadline, None, |d| {
+                let addresses = lookup(d)?;
+                for addr in &addresses {
+                    #[cfg(test)]
+                    if self.allow_loopback && addr.ip().to_canonical().is_loopback() {
+                        continue;
+                    }
+                    if !public_egress_ip(addr.ip()) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "Blocked egress address",
+                        ));
+                    }
+                }
+                Ok(addresses)
+            })
+        })?;
+        let outcome = if (200..300).contains(&response.status) {
+            EgressResponse::Success(response.read_body(64 * 1024)?)
+        } else {
+            EgressResponse::Rejected {
+                status: response.status,
+                retry_after: response.retry_after,
+            }
+        };
+        deadline.check()?;
+        Ok(outcome)
+    }
 }
 
 pub(super) fn http_request<'a>(

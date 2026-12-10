@@ -2,6 +2,111 @@ use super::settlement::{latest, open_settings};
 use super::*;
 
 #[test]
+fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let default_url = "http://127.0.0.1:4291";
+    let lan_url = "http://192.168.100.200:4291";
+    let tailscale_url = "http://studio-development-laptop.tail.example.net:4291";
+    let copy_id = "copy_host_hub_mcp_url";
+    cfg["host_hub"] = json!({
+        "enabled":true,"running":true,"port":4291,"endpoint_url":default_url,
+        "token":"not-in-the-url","auth_mode":"token",
+        "invite_command":format!("cito setup --url {default_url} --auth token --token not-in-the-url")
+    });
+    open_settings(&f, p, &cfg, "hubs");
+    let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
+    let right = |view: &Value| number(view, "x") + number(view, "width");
+    let mid_y = |view: &Value| number(view, "y") + number(view, "height") / 2.0;
+    let snapshot_for = |appearance: &str| inspect_as(&f, p, Some(appearance));
+    for appearance in ["light", "dark"] {
+        f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+        for (selection, expected) in [
+            ("", default_url),
+            ("lan", lan_url),
+            ("tailscale", tailscale_url),
+        ] {
+            let host = cfg["host_hub"].as_object_mut().unwrap();
+            host.remove("lan_url");
+            host.remove("tailscale_url");
+            host.insert("running".into(), json!(true));
+            if !selection.is_empty() {
+                host.insert("lan_url".into(), json!(lan_url));
+                host.insert("tailscale_url".into(), json!(tailscale_url));
+            }
+            f.send(p, json!({"op":"settings","settings":cfg}));
+            if !selection.is_empty() {
+                control(&f, p, &format!("host_hub_addr:{selection}"));
+            }
+            let width = if selection.is_empty() { 520 } else { 490 };
+            f.send(p, json!({"op":"test_resize_settings_scroll","width":width}));
+            let s = snapshot_for(appearance);
+            let card = s.settings("host_hub_card");
+            let endpoint = s.settings("host_hub_endpoint");
+            let copy = s.settings(copy_id);
+            let invite = s.settings("copy_hub_invite");
+            assert_eq!(endpoint["text"], expected);
+            assert_eq!(endpoint["tooltip"], expected);
+            assert_eq!(copy["text"], "Copy MCP URL");
+            assert_eq!(copy["accessibility_role"], "AXButton");
+            assert_eq!(copy["accessibility_label"], "Copy MCP URL");
+            assert_eq!(copy["enabled"], true);
+            assert_eq!(invite["text"], "Copy Invite Code");
+            assert!(right(&endpoint) < number(&copy, "x"));
+            assert!(right(&copy) < number(&invite, "x"));
+            assert_eq!(number(&card, "width") - right(&invite), 14.0);
+            for view in [&endpoint, &copy, &invite] {
+                assert_eq!(mid_y(view), 60.0);
+            }
+            assert_ne!(mid_y(&copy), mid_y(&s.settings("toggle_host_hub")));
+            assert_ne!(mid_y(&copy), mid_y(&s.settings("copy_host_hub_token")));
+            assert!(nodes(&copy["children"]).iter().any(|label| {
+                label["text"] == "Copy MCP URL" && number(label, "contrast") >= 4.5
+            }));
+            f.send(p, json!({"op":"test_focus_field","id":copy_id}));
+            f.send(
+                p,
+                json!({"op":"test_settings_key","key":"space","via":"responder"}),
+            );
+            let copied = snapshot_for(appearance);
+            assert_eq!(copied["clipboard"], format!("{expected}/mcp"));
+            let feedback = copied.settings(copy_id);
+            assert_eq!(feedback["text"], "✓ MCP URL Copied");
+            assert_eq!(feedback["width"], copy["width"]);
+            if selection != "lan" {
+                render_png_as(
+                    &f,
+                    p,
+                    "settings",
+                    &format!("mcp_share_{selection}_{appearance}.png"),
+                    Some(appearance),
+                );
+            }
+        }
+        cfg["host_hub"]["running"] = json!(false);
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        assert_eq!(snapshot_for(appearance).settings(copy_id)["enabled"], false);
+        f.send(p, json!({"op":"test_clipboard","text":"sentinel"}));
+        control(&f, p, copy_id);
+        assert_eq!(snapshot_for(appearance)["clipboard"], "sentinel");
+
+        cfg["hubs"][1]["mcp_enabled"] = json!(true);
+        cfg["hubs"][1]["mcp_url"] = json!("https://studio-development-laptop.example.net/team/mcp");
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        control(&f, p, "edit_hub:work");
+        render_png_as(
+            &f,
+            p,
+            "settings",
+            &format!("mcp_remote_{appearance}.png"),
+            Some(appearance),
+        );
+        control(&f, p, "cancel_add_hub");
+    }
+}
+
+#[test]
 fn global_shortcut_stays_above_the_fold_with_settings_banner() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -2716,6 +2821,7 @@ class Mount(socketserver.StreamRequestHandler):
                         auth='none' if not auth else 'control' if auth == [b'Bearer ' + sys.argv[4].encode()] else 'other')), flush=True)
   headers.append(b'Host: 127.0.0.1:' + backend.encode('ascii') + b'\r\n')
   with socket.create_connection(('127.0.0.1', int(backend)), timeout=5) as remote:
+   remote.settimeout(None)  # An idle SSE stream is still connected.
    remote.sendall(b' '.join((method, suffix, protocol)) + b'\r\n' + b''.join(headers) + b'\r\n' + self.rfile.read(length))
    with remote.makefile('rb', buffering=0) as source:
     try:

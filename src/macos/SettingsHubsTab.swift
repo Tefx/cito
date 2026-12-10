@@ -1,9 +1,54 @@
 import AppKit
 
+private let copyMCPTitle = "Copy MCP URL"
+private let copiedMCPTitle = "✓ MCP URL Copied"
+
+private func makeMCPCopyControl(id: String) -> MenuControl {
+    let control = MenuControl(copyMCPTitle, frame: NSRect(x: 0, y: 0, width: 0, height: 24), radius: 6)
+    control.identifier = NSUserInterfaceItemIdentifier(id)
+    control.reservedTitles = [(copyMCPTitle, nil), (copiedMCPTitle, nil)]
+    return control
+}
+
 private final class SettingsHubForm: SurfaceView {
     var settlementFocus: [String]?
     var equalColumns: (left: [NSView], right: [NSView])? { didSet { layoutEqualColumns() } }
     private var errorSlot: (label: NSTextField, midY: CGFloat, height: CGFloat)?
+    private var mcpRow: (view: NSView, url: String)?
+
+    @discardableResult
+    func setMCPURL(_ url: String?, copy: @escaping (String, MenuControl) -> Void) -> Bool {
+        guard mcpRow?.url != url else { return false }
+        let oldHeight: CGFloat = mcpRow == nil ? 0 : 32
+        mcpRow?.view.removeFromSuperview()
+        mcpRow = nil
+        if let url {
+            let row = NSView(frame: NSRect(x: 0, y: 40, width: bounds.width, height: 24))
+            row.identifier = NSUserInterfaceItemIdentifier("hub_mcp_row")
+            row.autoresizingMask = [.width]
+            let title = textLabel("MCP URL", NSRect(x: 0, y: 0, width: 52, height: 14),
+                                  size: 10, weight: .semibold, color: CitoPalette.secondaryText)
+            let label = textLabel(url, NSRect(x: 0, y: 0, width: 0, height: 16), size: 11.5, weight: .medium)
+            label.identifier = NSUserInterfaceItemIdentifier("hub_mcp_url")
+            label.lineBreakMode = .byTruncatingMiddle; label.toolTip = url
+            let control = makeMCPCopyControl(id: "copy_remote_hub_mcp_url")
+            control.pressed = { [weak control] in if let control { copy(url, control) } }
+            for view in [title, label, control] as [NSView] { row.addSubview(view) }
+            layoutBar(in: row, insetLeft: 14, insetRight: 14, y: 0, height: 24, leading: [title], flexible: label, trailing: [control])
+            mcpRow = (row, url)
+        }
+        let delta = (mcpRow == nil ? 0 : 32) - oldHeight
+        if delta != 0 {
+            // Grow below the existing fields so the live editor stays in place.
+            frame = NSRect(x: frame.minX, y: frame.minY - delta, width: frame.width, height: frame.height + delta)
+            for child in subviews where !["cancel_add_hub", "submit_add_hub"].contains(child.identifier?.rawValue ?? "") {
+                child.frame.origin.y += delta
+            }
+            errorSlot?.midY += delta
+        }
+        if let mcpRow { addSubview(mcpRow.view) }
+        return delta != 0
+    }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         super.resizeSubviews(withOldSize: oldSize)
@@ -116,7 +161,8 @@ extension Companion {
                 return Hub(name: hub.name, url: hub.url, auth_mode: hub.auth_mode, enabled: hub.enabled,
                     is_default: hub.is_default, status: readiness.status, user: hub.user, error: readiness.error, issuer: hub.issuer,
                     client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: readiness.can_login, redirect_port: hub.redirect_port,
-                    principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: readiness.capabilities)
+                    principal_id: hub.principal_id, authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: readiness.capabilities,
+                    mcp_enabled: hub.mcp_enabled, mcp_url: hub.mcp_url)
             }
         }
         return hubs.map { hub in
@@ -252,11 +298,30 @@ extension Companion {
         settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
         if let form = submit.superview as? SettingsHubForm,
            let cancel: MenuControl = findView(in: form, id: "cancel_add_hub") {
+            if updateHubFormMCPRow(form), let scroll = form.enclosingScrollView, let document = scroll.documentView {
+                preserveHubViewport(in: scroll, fitting: document)
+            }
             // Use the space beside the actions until the full layout can expand
             // without moving the clip view or detaching the field editor.
             let height: CGFloat = 26
             form.setError(hubForm.error, frame: NSRect(x: 14, y: cancel.frame.midY - height / 2,
                                                      width: cancel.frame.minX - 14 - CitoMetrics.gap, height: height), maximumLines: 2)
+        }
+    }
+
+    @discardableResult
+    private func updateHubFormMCPRow(_ form: SettingsHubForm) -> Bool {
+        let hub = hubForm.initialHub.flatMap { initial in
+            settings?.hubs.first { $0.name == initial.name && initial.matches(url: $0.url, endpoint: $0.endpoint) }
+        }
+        let url = hub.flatMap { hub -> String? in
+            guard hub.is_builtin != true, hub.mcp_enabled == true, let url = hub.mcp_url,
+                  !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            // The daemon admits only credential-free MCP URLs from health probes.
+            return url
+        }
+        return form.setMCPURL(url) { [weak self] url, control in
+            self?.copyText(url, control: control, feedback: copiedMCPTitle)
         }
     }
 
@@ -272,6 +337,12 @@ extension Companion {
         guard let root = settingsPanel?.contentView,
               let card: NSView = findView(in: root, id: "host_hub_card"),
               let toggle: MenuControl = findView(in: card, id: "toggle_host_hub") else { return }
+        if let host = settings?.host_hub,
+           let endpoint: NSTextField = findView(in: card, id: "host_hub_endpoint"),
+           let mcp: MenuControl = findView(in: card, id: "copy_host_hub_mcp_url"),
+           let invite: MenuControl = findView(in: card, id: "copy_hub_invite") {
+            updateHostAddressActions(host, endpoint: endpoint, mcp: mcp, invite: invite)
+        }
         selectMountedTrust(in: card, id: "host_hub_trust", trust: HubTrust(projected: settings?.host_hub.trust))
         let apply: MenuControl? = findView(in: card, id: "apply_host_hub_port")
         if let apply { updateHostPortApply(apply, committedPort: settings?.host_hub.port ?? 4291) }
@@ -304,6 +375,24 @@ extension Companion {
             label.autoresizingMask = [.width]
             card.addSubview(label)
         }
+    }
+
+    private func updateHostAddressActions(_ host: HostHubSummary, endpoint: NSTextField, mcp: MenuControl, invite: MenuControl) {
+        let selectedLan = hostHubAddress == "lan" || host.tailscale_url == nil
+        let address = (selectedLan ? host.lan_url : host.tailscale_url) ?? host.endpoint_url
+        let inviteCode = (selectedLan ? host.lan_invite_command : host.tailscale_invite_command) ?? host.invite_command
+        endpoint.stringValue = address; endpoint.toolTip = address
+        endpoint.textColor = host.enabled ? .labelColor : CitoPalette.secondaryText
+        let running = host.enabled && host.running
+        mcp.isEnabled = running
+        mcp.toolTip = running ? copyMCPTitle : "Start sharing to copy the MCP URL"
+        mcp.pressed = { [weak self, weak mcp] in self?.copyText(address + "/mcp", control: mcp, feedback: copiedMCPTitle) }
+        invite.isEnabled = running
+        let unavailable = !running || sharingError != nil
+        invite.style = unavailable ? .neutral : .prominent
+        invite.toolTip = !host.enabled ? "Enable sharing and apply the port before inviting other Macs"
+            : unavailable ? "Hub sharing is unavailable. This invite will work after the server recovers." : nil
+        invite.pressed = { [weak self, weak invite] in self?.copyText(inviteCode, control: invite, feedback: "✓ Invite Copied") }
     }
 
     private func updateHostPortApply(_ apply: MenuControl, committedPort: Int) {
@@ -530,7 +619,6 @@ extension Companion {
             invite_command: "cito setup --hub lan --url http://127.0.0.1:4291 --default", auth_mode: nil, error: nil
         )
         let hubError = sharingError
-        let hostingUnavailable = !hostHub.enabled || !hostHub.running || hubError != nil
         let hasAddressChoice = hostHub.tailscale_url != nil && hostHub.lan_url != nil && hostHub.tailscale_url != hostHub.lan_url
         let noticeHeight = hostError.map {
             max(18, measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 11)))
@@ -585,8 +673,6 @@ extension Companion {
 
         if hostExpanded {
         let selectedLan = hostHubAddress == "lan" || hostHub.tailscale_url == nil
-        let selectedEndpoint = (selectedLan ? hostHub.lan_url : hostHub.tailscale_url) ?? hostHub.endpoint_url
-        let selectedInvite = (selectedLan ? hostHub.lan_invite_command : hostHub.tailscale_invite_command) ?? hostHub.invite_command
         mountTrustPills(in: hostCard, id: "host_hub_trust", title: "Inbound Trust", x: 96, y: 78,
                         allowance: allowance, selected: HubTrust(projected: hostHub.trust), handoff: handoffs["host_hub_trust_track"]) { [weak self, weak hostCard] trust in
             guard let self, let hostCard else { return }
@@ -609,26 +695,19 @@ extension Companion {
                 selected: pills[selectedLan ? 1 : 0], handoff: handoffs["host_hub_addr_track"])
         }
         let authMode=hostHub.auth_mode ?? (hostHub.token.isEmpty ? "none" : "token")
-        let endpointLabel = textLabel(selectedEndpoint, NSRect(x: 14, y: 46, width: 280, height: 16),
-            size: 11.5, weight: .medium, color: hostHub.enabled ? .labelColor : CitoPalette.secondaryText)
+        let endpointLabel = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11.5, weight: .medium)
         endpointLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .medium)
-        endpointLabel.lineBreakMode = .byTruncatingMiddle; endpointLabel.toolTip = endpointLabel.stringValue
+        endpointLabel.lineBreakMode = .byTruncatingMiddle
         endpointLabel.identifier = NSUserInterfaceItemIdentifier("host_hub_endpoint")
         hostCard.addSubview(endpointLabel)
-        var inviteActions: [NSView] = []
 
+        let copyMCP = makeMCPCopyControl(id: "copy_host_hub_mcp_url")
         let copyInvite = MenuControl("Copy Invite Code", frame: NSRect(x: 0, y: 48, width: MenuControl.intrinsicWidth("Copy Invite Code", leadingSymbol:"doc.on.doc"), height: 24), leadingSymbol: "doc.on.doc", radius: 6)
         copyInvite.identifier = NSUserInterfaceItemIdentifier("copy_hub_invite")
         copyInvite.reservedTitles = [("Copy Invite Code", "doc.on.doc"), ("✓ Invite Copied", nil)]
-        copyInvite.style = hostingUnavailable ? .neutral : .prominent
-        copyInvite.isEnabled = hostHub.enabled && hostHub.running
-        if !hostHub.enabled { copyInvite.toolTip = "Enable sharing and apply the port before inviting other Macs" }
-        else if hostingUnavailable { copyInvite.toolTip = "Hub sharing is unavailable. This invite will work after the server recovers." }
-        let inviteCmd = selectedInvite
-        copyInvite.pressed = { [weak self, weak copyInvite] in
-            self?.copyText(inviteCmd, control:copyInvite, feedback:"✓ Invite Copied")
-        }
-        hostCard.addSubview(copyInvite); inviteActions.append(copyInvite)
+        let inviteActions = [copyMCP, copyInvite]
+        for control in inviteActions { hostCard.addSubview(control) }
+        updateHostAddressActions(hostHub, endpoint: endpointLabel, mcp: copyMCP, invite: copyInvite)
         let portLabel = textLabel("Port:",NSRect(x:0,y:12,width:ceil(measureTextWidth("Port:", font:.systemFont(ofSize:11))) + 4,height:15),size:11)
         let portField = makeEditableField("host_hub_port",frame:NSRect(x:0,y:12,width:58,height:24),placeholder:"Port",value:hostPort.draft ?? "\(hostHub.port)",accessibilityLabel:"Host Hub port")
         hostCard.addSubview(portLabel); hostCard.addSubview(portField)
@@ -942,6 +1021,7 @@ extension Companion {
             }
             form.addSubview(submitBtn)
             layoutBar(in: form, insetRight: 14, y: 10, height: 24, trailing: [cancelBtn,submitBtn])
+            updateHubFormMCPRow(form)
             hubsView.addSubview(form)
         } else {
             mountHubRows(resolvedSettingsHubs, in: hubsView, below: pasteBtn, allowance: allowance)
@@ -959,20 +1039,24 @@ extension Companion {
         // Refresh live readiness and its actions without remounting the host card
         // or its field editor. Pending-only repaints can wait for editing to end.
         guard hubs != rendered else { return false }
-        let origin = scroll.contentView.bounds.origin
         for row in document.subviews where row.identifier?.rawValue.hasPrefix("settings_hub:") == true {
             MenuControl.clearHoverWhere { $0.isDescendant(of: row) }
             row.removeFromSuperview()
         }
         mountHubRows(hubs, in: document, below: headerAction, allowance: settingsScrollerAllowance(scroll))
-        // Restore the viewport relative to the unchanged host card and its editor.
+        preserveHubViewport(in: scroll, fitting: document)
+        return true
+    }
+
+    private func preserveHubViewport(in scroll: NSScrollView, fitting document: NSView) {
+        // Restore the viewport relative to the unchanged host card and fields.
+        let origin = scroll.contentView.bounds.origin
         let delta = fitSettingsCards(document, minimumHeight: SettingsHubsView.minimumHeight)
         if delta != 0 {
             let maxY = max(0, document.frame.height - scroll.contentSize.height)
             scroll.contentView.scroll(to: NSPoint(x: origin.x, y: min(maxY, max(0, origin.y + delta))))
             scroll.reflectScrolledClipView(scroll.contentView)
         }
-        return true
     }
 
     private func mountHubRows(_ hubs: [Hub], in document: SettingsHubsView, below headerAction: NSView, allowance: CGFloat) {

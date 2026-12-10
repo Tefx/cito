@@ -64231,3 +64231,2791 @@ phases:
 
       - local:sig_840d001efdef462f9bf04ebbc1cfe41d (PIVOT_PI_DOWN pre-image capture
       at fence entry for V97-04-DELTA4-A)'
+- id: v98
+  name: 'V98 Hub-Hosted Remote MCP, Event Push (Standard Webhooks / MCP Events) &
+    Interactive MCP App (ui://cito/listener) [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: 'All v98 steps DONE; v98.verify-runtime (integration-verifier) and v98.verify-uiux
+    (uiux-auditor) emit validated verifier.report.v2 PASS, and v98.gate (gate-reviewer)
+    emits validated gate.report.v2 PASS (FULL PHASE_GATE over 4236197cfeddd8125bb81953a852f21c250e42ab..HEAD)
+    verifying complete closure of SM-1..SM-5, Ingress/Egress Caps, and Global Non-Negotiables:
+    [SM-1] daemon-independent core/mcp_protocol.rs shared by core/daemon/ and core/hub/
+    (zero core/hub->DaemonService/LocalState import; hub.rs and daemon/mcp.rs not
+    bloated), stateless /mcp & <mount>/mcp negotiating only 2025-06-18 & 2025-11-25
+    with zero Mcp-Session-Id, pre-auth /.well-known/oauth-protected-resource & OPTIONS
+    routing, Origin 403 validation across all modes including OPTIONS, query-credential
+    400 pre-log/pre-persist rejection, headers <=64 KiB, /mcp body <=1 MiB (413),
+    Transfer-Encoding & batch array rejection, Bearer auth before method check (401+WWW-Authenticate
+    vs 405 Allow: POST, OPTIONS), strict JSON-RPC classification (-32700/-32600/200/empty
+    202); [SM-2] validated HTTPS public_url (CITO_HUB_PUBLIC_URL/--public-url, never
+    derived from Host/forwarded headers), /health mcp_enabled & credential-free mcp_url,
+    OIDC-without-public_url fail-closed on /mcp while /v1/rpc & /v1/events stay unchanged,
+    RFC 9728 protected-resource metadata + exact resource_metadata on 401, OidcVerifier::verify_mcp
+    accepting at+jwt/JWT, rejecting OIDC nonce & desktop id_token (CITO_OIDC_MCP_AUDIENCES
+    disjoint from CITO_OIDC_CLIENT_ID), missing role 403 / outage 503 AUTH_UNAVAILABLE
+    / bad aud 401, oidc:<issuer>|<sub> verified claims only, token single-principal
+    MCP domain ignoring X-Cito-User, none-mode outbound push prohibition & strict
+    Host validation, rpc_with_caller/kv_put rejecting forged hub:mcp:*/hub:push:*
+    or cross-principal mcp Node edits; [SM-3] Remote NodeKey (principal_id,"mcp",session_id)
+    never "human", mcp-idem:<sha256_hex> replay payload parity in hub_signals.msg_id,
+    direct hub_signals query without hub_consumers, optional session ^[A-Za-z0-9._:-]{1,128}$
+    across local daemon (reject mismatch) & Hub (explicit conv:/tag:, _meta["gen_ai.conversation.id"],
+    tag/default/1-node BINDING_REQUIRED+candidates/unbound send/status, single-Hub
+    hub validation), lease::attachment_availability checking hub:mcp:pull/hub:push:*
+    integer lease_until_ms before host_id=="hub" shortcut, attachments() plugin_id
+    only for real human-channel plugins, binding_generation increment & atomic unlisten
+    cleanup + async fencing, zero outbound callback URLs in tools/call; [SM-4] MCP
+    Events events/list|subscribe|unsubscribe (capabilities.events -32015, beta -32027,
+    cito.signal, webhook, cursor:null, 7d/30d TTL), canonical subscription key, 8/Node
+    & 32/principal caps, rate-limit & challenge concurrency cap, CITO_PUSH_ALLOWED_HOSTS
+    disabled by default, synchronous Standard Webhooks challenge outside SQLite/lifecycle
+    locks using RFC 2104 HMAC-SHA256 via sha2/base64/getrandom, operator CLI cito
+    hub push add|list|remove (never in MCP tools/list), shared SSRF-hardened HTTPS
+    dialer in core/transport.rs (connect <=5s, total <=10s, response <=64 KiB, zero
+    redirects, post-DNS private/loopback/CGNAT/link-local/ULA/multicast block, direct
+    SocketAddr + rustls SNI), lock-free bounded push worker pool wired into HubEngine::tick()/worker_delay()/clear_tables()/maintain()/<200ms
+    shutdown (<=256 KiB payload, <=16 KiB UTF-8 message_preview + message_truncated,
+    stable webhook-id retries, 2xx never sets acked_at_ms, 410 terminal, 429/5xx Retry-After
+    up to 5 attempts); [SM-5] ui://cito/listener inline HTML/CSS/JS zero-external-origin
+    MCP App (text/html;profile=mcp-app, _meta.ui.resourceUri on cito_listen/cito_status),
+    SELECT-only auth-enforced cito_poll (readOnlyHint, visibility:["app"]), ui/message
+    trust/warning/fenced payload + Sent-to-chat-input retryable state (never sets
+    acked_at_ms; acked_signal_ids vs expired_signal_ids) + Copy Wake Prompt fallback,
+    Light/Dark >=4.5:1 contrast & accessibility, SettingsHubsTab.swift Copy MCP URL
+    left of Copy Invite Code (60pt centerline, 14pt right inset) + remote Hub detail
+    sheet gated on mcp_enabled:true, cito setup --print-mcp-url, plugins/codex/plugin.json
+    surfaces, README/DESIGN.md §1.2/deploy/hub/README.md/site/docs/site-clipboard.mjs
+    (31+ tests); Hard Boundaries: CITO_VERSION=0.30.0 unchanged (no bump/tag), PRAGMA
+    user_version=7 (core/state.rs untouched), Cargo.toml/Cargo.lock unchanged (zero
+    new deps), zero external broker/Node.js/bundler, zero hardcoded vendor/company
+    names in core/ or src/macos/*.swift, 0 warnings across fmt/clippy/test/release
+    build, 8/8 strict codesign, 0 HeadlessOracle symbols in release cito-ui, packaging
+    (63+) & site (31+) green.'
+  context: '[DISPATCH: local:sig_9f6fa25c6d404274a6e72b599bca4651 — Phase v98] anchored
+    on base_commit 4236197cfeddd8125bb81953a852f21c250e42ab (CITO_VERSION=0.30.0,
+    PRAGMA user_version=7, depends_on: [v97]; immutable completed phases v1..v97 untouched).
+    Multi-wave strictly path-disjoint DAG obeying Two-Regime Working-Set Decomposition
+    (<=4-6 mutable production files per step) and monolith/layer guardrails (new dedicated
+    modules core/mcp_protocol.rs, core/hub/mcp.rs, core/hub/event_push.rs, core/hub/mcp_app.rs;
+    zero core/hub/ imports of DaemonService or LocalState): Wave 1 fans out 3 disjoint
+    foundational tracks (v98.w1-mcp-protocol, v98.w1-auth-http-boundary, v98.w1-egress-dialer-and-health-probe);
+    Wave 2 fans out 2 disjoint tracks (v98.w2-hub-mcp-core, v98.w2-daemon-setup-mcp-url);
+    Wave 3 fans out 2 disjoint tracks (v98.w3-event-push, v98.w3-swift-settings-hubs);
+    Wave 4 fans out 2 disjoint tracks (v98.w4-mcp-app, v98.w4-docs-site-plugin); Wave
+    5 (v98.consolidate, senior-engineer, [REQUIRES_SKILL: contract-and-simplicity])
+    runs 2D DSE/de-bloat sweep, cross-track tracer closure, full workspace/packaging/site
+    checks, and is the SOLE step staging release binaries (bin/**, plugins/*/bin/**);
+    Wave 6 runs parallel read-only verification (v98.verify-runtime via integration-verifier
+    + v98.verify-uiux via uiux-auditor, both no_repo_change & verifier.report.v2)
+    -> terminal v98.gate (gate-reviewer, no_repo_change, gate.report.v2, FULL PHASE_GATE).
+    Global Non-Negotiables: reuse WAL hub.sqlite HubEngine (state.sqlite PRAGMA user_version=7
+    & core/state.rs untouched), zero external broker / Node.js runtime / frontend
+    bundler / new Cargo deps (Cargo.toml & Cargo.lock untouched), RFC 2104 HMAC-SHA256
+    & constant-time compare via existing sha2/base64/getrandom, rustls for outbound
+    TLS, zero OAuth AS / login HTML / DCR in cito hub, zero hardcoded vendor/company
+    names in core/ or src/macos/*.swift (document standard protocol constants vs neutral
+    internal names in docs/DESIGN.md §1.2), MCP tools/call never registers outbound
+    callback URLs, HTTP 2xx push & ui/message handoff never set hub_signals.acked_at_ms,
+    CITO_VERSION stays 0.30.0 (no version bump or release tag), and zero writes to
+    ~/.cito/**, ~/.pi/**, or /Applications/Cito.app/**.'
+  depends_on:
+  - v97
+  steps:
+  - id: v98.w1-mcp-protocol
+    name: 'Wave 1A (SM-1 + SM-3 Local): Extract Daemon-Independent core/mcp_protocol.rs,
+      HMAC-SHA256 & Local Daemon session Parity (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \    - crates/cito-native/src/core/mod.rs\n    - crates/cito-native/src/core/daemon/tools.json\n\
+      \    - crates/cito-native/src/core/daemon/search.rs\n    - crates/cito-native/src/core/daemon/mcp.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions/transport.rs\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/auth.rs\n\
+      \    - crates/cito-native/src/core/http_boundary.rs\n    - crates/cito-native/src/core/lease.rs\n\
+      \    - crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/config.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/**\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - **`[SM-1] [SIMPLIFY_SURFACE]` Daemon-Independent `crates/cito-native/src/core/mcp_protocol.rs`\
+      \ (`core/mod.rs`)**:\n    - Declare `pub mod mcp_protocol;` in `crates/cito-native/src/core/mod.rs`\
+      \ (no other edits to `core/mod.rs`).\n    - Extract and centralize pure daemon-independent\
+      \ MCP protocol primitives so both `core/daemon/` and `core/hub/` share a single\
+      \ authority without any `core/hub/ -> core/daemon/` import or `DaemonService`/`LocalState`\
+      \ dependency:\n      1. **Strict JSON-RPC 2.0 Envelope Classifier**: classify\
+      \ raw body bytes strictly before side effects: malformed JSON -> `-32700` Parse\
+      \ error; invalid envelope, `id: null`, batch array, or client response object\
+      \ (`result`/`error` without `method`) -> `-32600` Invalid Request; valid request\
+      \ (`string`/`integer` `id` with string `method`) -> `Request`; valid notification\
+      \ without `id` -> `Notification` (HTTP `202` empty).\n      2. **Base `tools.json`\
+      \ Schema + Hub Overlay**: load bundled `tools.json` and provide a pure Hub overlay\
+      \ helper (adding `_meta.ui.resourceUri = \"ui://cito/listener\"` on `cito_listen`\
+      \ & `cito_status`, and Hub-only `cito_poll(session?, watched_signal_ids?)` with\
+      \ `annotations.readOnlyHint = true` and `_meta.ui.visibility = [\"app\"]`).\n\
+      \      3. **Shared Input Validation & Response Budget**: validate optional `session`\
+      \ (`^[A-Za-z0-9._:-]{1,128}$`), `cito_send.message` (`1..=65,536` Unicode code\
+      \ points), `hub`, `to`, `in_reply_to`, `idempotency_key`; provide a shared combined\
+      \ response-budget helper for Hub `/mcp` (`structuredContent` + serialized text\
+      \ `content`).\n      4. **Shared `NodeAddress` / `DirectoryToken` / `MatchTier`\
+      \ / `about_snippet` ($\\Pi_{\\downarrow}$)**: move pure address/token/ranking\
+      \ primitives from `core/daemon/search.rs` into `core/mcp_protocol.rs` and re-export/delegate\
+      \ in `core/daemon/search.rs` (deleting duplicate logic so `core/hub/mcp.rs`\
+      \ never imports `core/daemon/`).\n      5. **Shared Wake-Card Text & Trust Formatting**:\
+      \ centralize `[trust: trusted|untrusted]`, untrusted safety warning, and fenced\
+      \ inert payload formatting shared by daemon wake cards, Hub `/mcp`, and MCP\
+      \ App prompts.\n      6. **RFC 2104 HMAC-SHA256 & Constant-Time Comparison**:\
+      \ implement pure `hmac_sha256` and `constant_time_eq` using existing `sha2::Sha256`,\
+      \ `base64`, and `getrandom` crates (zero new Cargo dependencies).\n  - **`[SM-1\
+      \ + SM-3]` Local Daemon `/mcp` & `tools.json` Alignment (`daemon/tools.json`,\
+      \ `daemon/mcp.rs`, `daemon/http_actions/transport.rs`)**:\n    - Add optional\
+      \ `session` (`^[A-Za-z0-9._:-]{1,128}$`) to `cito_listen`, `cito_unlisten`,\
+      \ `cito_status`, `cito_send`, and `cito_inbox` in `crates/cito-native/src/core/daemon/tools.json`\
+      \ (do NOT add `cito_poll` to `daemon/tools.json`; `cito_poll` is Hub-only via\
+      \ Hub overlay).\n    - Delegate JSON-RPC envelope classification in `daemon/http_actions/transport.rs`\
+      \ and shared validation/formatting in `daemon/mcp.rs` to `core/mcp_protocol.rs`\
+      \ without bloating `daemon/mcp.rs`.\n    - On local daemon `/mcp`: omitted `session`\
+      \ preserves native caller attribution; explicit `session` validates format,\
+      \ runs native session resolution, and rejects with `INVALID_INPUT` if it differs\
+      \ from the caller's resolved session ID.\n  - **Minimal Tracer & Unit Tests**:\n\
+      \    - Unit tests in `core/mcp_protocol.rs` covering JSON-RPC classification\
+      \ (`-32700`, `-32600` for batch/`id:null`/client response, valid `Request`,\
+      \ valid `Notification`), RFC 4231 HMAC-SHA256 test vectors + constant-time eq,\
+      \ `session` regex edges, `1..=65,536` code points, Hub `tools/list` overlay,\
+      \ combined budget, and `NodeAddress`/`DirectoryToken` parity.\n    - Regression\
+      \ tests in `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs` proving\
+      \ local daemon `/mcp` preserves omitted `session`, accepts matching explicit\
+      \ `session`, and rejects mismatched/invalid `session`.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Keep `core/mcp_protocol.rs` pure/zero-I/O with\
+      \ zero concrete vendor/agent/channel strings.\n  - Note: `tests/support/site-clipboard.mjs`\
+      \ checks `daemon/tools.json` against `site/docs/architecture.html`; Wave 4 (`v98.w4-docs-site-plugin`)\
+      \ updates the docs before full workspace consolidation.\n\n- **Boundary:** Owner\
+      \ `software-engineer`; strictly within `scope.allowed_paths` (disjoint from\
+      \ parallel Wave 1 tracks `v98.w1-auth-http-boundary` and `v98.w1-egress-dialer-and-health-probe`).\
+      \ Zero new Cargo deps, zero binary staging, `CITO_VERSION=0.30.0`, `core/state.rs`\
+      \ untouched.\n- **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings`, and targeted `mcp_protocol`, `search`,\
+      \ `daemon::mcp_and_inbox` tests pass with 0 warnings and 0 failures.\n- **Recovery:**\
+      \ Fix compiler, clippy, or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native mcp_protocol --
+      --test-threads=2 && cargo test --locked -p cito-native search -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::mcp_and_inbox --
+      --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native mcp_protocol -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native search -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native daemon::mcp_and_inbox --
+      --test-threads=2`: <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/mod.rs
+    - crates/cito-native/src/core/daemon/tools.json
+    - crates/cito-native/src/core/daemon/search.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-09T17:09:36.583666Z'
+    done_at: '2026-12-09T17:25:45.758647+00:00'
+    evidence: 'Artifact:
+
+      - Commit: b528231b904ce0e788a88f94f125775eb4a1ef7d (rebased from 7f1289da2e5a112cd7e3d0693c490c317b66c648
+      onto 195277502ab366b7e96cdb1d565176cb3cd478e3, fast-forward integrated on main;
+      worktree removed)
+
+
+      Verification:
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets --locked --
+      -D warnings -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native mcp_protocol --
+      --test-threads=2 -> 7 passed, 0 failed (re-verified post-rebase)
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native search -- --test-threads=2
+      -> 12 passed (lib), 7 passed (native), 0 failed
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --test native daemon::mcp_and_inbox
+      -- --test-threads=2 -> 71 passed, 0 failed (local session parity + empty 202
+      notification)
+
+
+      Spec link:
+
+      - SM-1 + SM-3 local daemon/shared protocol parity (core/mcp_protocol.rs, daemon/tools.json,
+      daemon/mcp.rs, daemon/search.rs, daemon/http_actions/transport.rs)'
+  - id: v98.w1-auth-http-boundary
+    name: 'Wave 1B (SM-2 + SM-3 Lease): public_url, RFC 9728, verify_mcp, HTTP Origin/Query
+      Boundary & MCP Lease Ordering (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/auth.rs\n\
+      \    - crates/cito-native/src/core/http_boundary.rs\n    - crates/cito-native/src/core/lease.rs\n\
+      \    - crates/cito-native/tests/hub/auth_cases.rs\n  blocked_paths:\n    - plan.yaml\n\
+      \    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/mod.rs\n\
+      \    - crates/cito-native/src/core/mcp_protocol.rs\n    - crates/cito-native/src/core/transport.rs\n\
+      \    - crates/cito-native/src/core/config.rs\n    - crates/cito-native/src/core/daemon/**\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/**\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - **`[SM-2]` `public_url`, RFC 9728 Metadata, `OidcVerifier::verify_mcp`\
+      \ & Trust Domains (`crates/cito-native/src/core/auth.rs`)**:\n    - Support\
+      \ optional validated HTTPS `public_url` (`CITO_HUB_PUBLIC_URL` / `--public-url`):\
+      \ reject non-HTTPS, userinfo, query, or fragment; normalize path mount (`<origin><mount>`\
+      \ with no trailing slash). NEVER derive OAuth `resource`, RFC 9728 metadata,\
+      \ or expected `aud` from untrusted `Host` or forwarding headers.\n    - Expose\
+      \ `mcp_enabled: bool` and credential-free `mcp_url: Option<String>` on `HubAuth::health()`.\
+      \ In OIDC mode without `public_url`, `mcp_enabled == false` and `mcp_url ==\
+      \ None`.\n    - Provide RFC 9728 Protected Resource Metadata builder: canonical\
+      \ `resource` is `<origin><mount>/mcp`, served at `/.well-known/oauth-protected-resource<mount>/mcp`\
+      \ (plus root alias `/.well-known/oauth-protected-resource` when mount is empty),\
+      \ returning `{ resource, authorization_servers: [<exact CITO_OIDC_ISSUER>],\
+      \ bearer_methods_supported: [\"header\"] }`, and matching `WWW-Authenticate:\
+      \ Bearer resource_metadata=\"...\"` header value on `401`.\n    - Keep legacy\
+      \ `OidcVerifier::verify` unchanged for desktop `id_token` (`aud == client_id`,\
+      \ rejects `at+jwt`).\n    - Add `OidcVerifier::verify_mcp` sharing JWKS signature/cache,\
+      \ `iss`, `exp`/`nbf`/`iat`, `sub`, and `CITO_OIDC_REQUIRED_ROLE`: missing role\
+      \ -> `403`, auth/JWKS outage -> `503 AUTH_UNAVAILABLE`, invalid signature/claims/wrong\
+      \ `aud` -> `401`. Accept JOSE `typ` `None`, `JWT`, `jwt`, `at+jwt`, `application/at+jwt`;\
+      \ reject tokens containing an OIDC `nonce`; `aud` must match canonical MCP `resource`\
+      \ or an explicit `CITO_OIDC_MCP_AUDIENCES` entry. Config validation MUST reject\
+      \ any overlap between `CITO_OIDC_MCP_AUDIENCES` (or canonical MCP `resource`)\
+      \ and `CITO_OIDC_CLIENT_ID` so desktop `id_token`s cannot cross over.\n    -\
+      \ Derive OIDC principal strictly as `oidc:<issuer>|<sub>` and username solely\
+      \ from verified claims (`preferred_username`/`email` or sanitized `sub`), never\
+      \ user-writable `hub_kv`.\n    - Add `HubAuth::authenticate_mcp`: in `token`\
+      \ mode, all static Bearers share one trust domain, ignore client `X-Cito-User`,\
+      \ and bind to the Hub's single token principal; in `none` mode, enforce local\
+      \ single-principal policy without enabling outbound push.\n  - **`[SM-1 + SM-2]`\
+      \ HTTP Boundary Ingress Guards (`crates/cito-native/src/core/http_boundary.rs`)**:\n\
+      \    - Preserve strict `validate_hub` on `/v1/rpc` and `/v1/events`.\n    -\
+      \ Add query-credential detection rejecting URLs carrying credential query parameters\
+      \ (`token`, `access_token`, etc.) with `400` BEFORE persisting or logging the\
+      \ request target.\n    - Add `/mcp` & `OPTIONS` `Origin` validation across ALL\
+      \ auth modes: reject non-allowlisted cross-origin browser `Origin` with `403`;\
+      \ allow absent `Origin` (native/cloud) and same-origin HTTPS proxy matching\
+      \ configured `public_url`. In `none` mode, enforce strict `Host` validation.\n\
+      \    - Enforce headers `<= 64 KiB`, `/mcp` body `<= 1 MiB` (`413`), reject `Transfer-Encoding`\
+      \ on `/mcp`, and support bounded total read/write deadlines.\n  - **`[SM-3]`\
+      \ Lease Availability & Attachment Projection Ordering (`crates/cito-native/src/core/lease.rs`)**:\n\
+      \    - In `attachment_availability`: evaluate `hub:mcp:pull` / `hub:push:<sub_id>`\
+      \ carrying integer `lease_until_ms` BEFORE the legacy `host_id == \"hub\"` null-lease\
+      \ permanent human-channel shortcut (`hub_now_ms <= lease_until_ms` -> `ACTIVE`,\
+      \ else retained/expired per lease rule).\n    - In `attachments()`: emit `plugin_id`\
+      \ ONLY for real external human-channel plugin attachments (never for `hub:mcp:*`\
+      \ or `hub:push:*`).\n  - **Minimal Tracer & Unit Tests**:\n    - Extend `crates/cito-native/tests/hub/auth_cases.rs`\
+      \ with real JWKS `OidcVerifier::verify_mcp` tests proving: `at+jwt` + `aud ==\
+      \ <origin><mount>/mcp` and `CITO_OIDC_MCP_AUDIENCES` pass; desktop `id_token`\
+      \ (`aud == client_id` or `nonce` present) is rejected (`401`); config rejects\
+      \ `CITO_OIDC_MCP_AUDIENCES` overlapping `CITO_OIDC_CLIENT_ID`; missing role\
+      \ -> `403`; JWKS outage -> `503 AUTH_UNAVAILABLE`; RFC 9728 metadata + `health()`\
+      \ `mcp_enabled`/`mcp_url`; `token` mode ignores `X-Cito-User`.\n    - Unit tests\
+      \ in `http_boundary.rs` (query credentials `400`, `Origin` `403` incl. `OPTIONS`,\
+      \ `public_url` match, `Transfer-Encoding` rejection, `1 MiB` cap) and `lease.rs`\
+      \ (`hub:mcp:pull` / `hub:push:*` `lease_until_ms` expiry & `attachments()` `plugin_id`\
+      \ exclusion).\n\n- **Implementation Notes (Non-Binding):**\n  - Do NOT build\
+      \ any OAuth Authorization Server, login HTML, or DCR inside `auth.rs`.\n  -\
+      \ Keep `crates/cito-native/src/core/auth.rs` free of concrete agent/channel/vendor\
+      \ names.\n\n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 1 tracks `v98.w1-mcp-protocol` and `v98.w1-egress-dialer-and-health-probe`).\
+      \ Zero new Cargo deps, zero binary staging, `CITO_VERSION=0.30.0`, `core/state.rs`\
+      \ untouched.\n- **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings`, and targeted `auth`, `http_boundary`,\
+      \ and `lease` tests pass with 0 warnings and 0 failures.\n- **Recovery:** Fix\
+      \ compiler, clippy, or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native auth -- --test-threads=2
+      && cargo test --locked -p cito-native http_boundary -- --test-threads=2 && cargo
+      test --locked -p cito-native lease -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native auth -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native http_boundary -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native lease -- --test-threads=2`: <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T17:09:36.584012Z'
+    done_at: '2026-12-09T17:28:15.929212+00:00'
+    evidence: 'Artifact:
+
+      - Commit: e121a04607743f83a88ff41ca39ef77af0c22f8d (rebased from 6c414b83b8811215ba2f5a7a19ad66c27b4d1c15
+      onto 97e7cab7, fast-forward integrated on main; worktree removed; CodeGraph
+      synced)
+
+
+      Verification:
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets --locked --
+      -D warnings -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native auth -- --test-threads=2
+      -> 68 passed, 0 failed (re-verified post-rebase: 46 lib + 1 telegram + 21 native)
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native http_boundary --
+      --test-threads=2 -> 7 passed, 0 failed (re-verified post-rebase: query-credential
+      400, Origin 403 incl. OPTIONS, 1 MiB / Transfer-Encoding 413, DeadlineStream)
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native lease -- --test-threads=2
+      -> 23 passed, 0 failed, 1 ignored (re-verified post-rebase: 20 lib + 3 native
+      + 1 v0.24.0 tag ignored; hub:mcp:pull/hub:push:* lease_until_ms expiry & plugin_id
+      exclusion)
+
+
+      Spec link:
+
+      - SM-1 + SM-2 + SM-3 (core/auth.rs, core/http_boundary.rs, core/lease.rs, tests/hub/auth_cases.rs)'
+  - id: v98.w1-egress-dialer-and-health-probe
+    name: 'Wave 1C (SM-4 + SM-5 Probe): SSRF-Hardened Outbound HTTPS Dialer (transport.rs)
+      & Shared /health MCP Discovery (config.rs) (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/transport.rs\n\
+      \    - crates/cito-native/src/core/transport_tests.rs\n    - crates/cito-native/src/core/config.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/mod.rs\n\
+      \    - crates/cito-native/src/core/mcp_protocol.rs\n    - crates/cito-native/src/core/auth.rs\n\
+      \    - crates/cito-native/src/core/http_boundary.rs\n    - crates/cito-native/src/core/lease.rs\n\
+      \    - crates/cito-native/src/core/daemon/**\n    - crates/cito-native/src/core/hub.rs\n\
+      \    - crates/cito-native/src/core/hub/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[SM-4]` Shared SSRF-Hardened Outbound\
+      \ HTTPS Dialer (`crates/cito-native/src/core/transport.rs`)**:\n    - Implement\
+      \ one shared deadline-bound outbound HTTPS POST dialer/client reusable by Standard\
+      \ Webhooks verification challenges, `StandardMcpEvent`, and `BearerJson` push\
+      \ deliveries:\n      - Enforce HTTPS scheme only, no userinfo, no fragment,\
+      \ and zero HTTP redirects (treat `3xx` as non-2xx failure without following\
+      \ `Location`).\n      - Enforce bounded deadlines: connect `<= 5s`, total request/response\
+      \ timeout `<= 10s`, response body cap `<= 64 KiB`.\n      - Resolve DNS and\
+      \ validate EVERY candidate `IpAddr` AFTER DNS resolution and BEFORE TCP connect,\
+      \ blocking: IPv4/IPv6 loopback, RFC1918 private ranges (`10.0.0.0/8`, `172.16.0.0/12`,\
+      \ `192.168.0.0/16`), CGNAT (`100.64.0.0/10`), link-local / cloud metadata (`169.254.0.0/16`,\
+      \ `fe80::/10`), IPv6 unique-local (`fc00::/7`), unspecified (`0.0.0.0/8`, `::`),\
+      \ broadcast, multicast, benchmarking/documentation/reserved ranges, and IPv4-mapped\
+      \ IPv6 addresses (`::ffff:0:0/96`) mapped into any blocked IPv4 range!\n   \
+      \   - Allow loopback ONLY under an explicit non-default test configuration struct/flag\
+      \ (never enabled in production defaults).\n      - Connect TCP directly to the\
+      \ validated `SocketAddr` (eliminating DNS rebinding TOCTOU between check and\
+      \ connect) while preserving the original URL hostname for `rustls` SNI and certificate\
+      \ verification (reusing existing `HTTP_TLS` / `rustls::ClientConfig`, with optional\
+      \ test TLS config injection for hermetic loopback HTTPS tests).\n      - Provide\
+      \ URL redaction helper stripping query parameters and credentials for status/error\
+      \ DTOs.\n  - **`[SM-5]` Shared `/health` MCP Discovery Extension (`crates/cito-native/src/core/config.rs`)**:\n\
+      \    - Extend `HubProbeOutcome::Healthy` in `probe_hub_health` to parse optional\
+      \ `mcp_enabled: bool` (default `false`) and validated credential-free `mcp_url:\
+      \ Option<String>` (present only when `mcp_enabled == true`) from Hub `/health`\
+      \ responses without adding a duplicate `/health` client ($\\Pi_{\\downarrow}$).\n\
+      \  - **Minimal Tracer & Unit Tests**:\n    - Extend `crates/cito-native/src/core/transport_tests.rs`\
+      \ with exhaustive SSRF IP blocking tests (loopback, RFC1918, CGNAT `100.64.0.1`,\
+      \ metadata `169.254.169.254`, IPv4-mapped IPv6 `::ffff:127.0.0.1` / `::ffff:169.254.169.254`,\
+      \ ULA `fd00::1`, link-local `fe80::1`, multicast, unspecified), URL userinfo/fragment/http\
+      \ rejection, zero-redirect enforcement, `<= 64 KiB` response cap, connect-time\
+      \ direct-`SocketAddr` dial + SNI check, and query redaction.\n    - Unit tests\
+      \ in `core/config.rs` verifying `probe_hub_health` parses `mcp_enabled: true`\
+      \ + credential-free `mcp_url` and ignores/suppresses `mcp_url` when `mcp_enabled`\
+      \ is false/absent or contains credentials.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Reuse existing `SocketIo`, `HttpDeadline`, `HTTP_TLS`, and `rustls` machinery\
+      \ in `crates/cito-native/src/core/transport.rs`.\n  - Keep zero new Cargo dependencies\
+      \ (`Cargo.toml` and `Cargo.lock` untouched).\n\n- **Boundary:** Owner `senior-engineer`;\
+      \ strictly within `scope.allowed_paths` (disjoint from parallel Wave 1 tracks\
+      \ `v98.w1-mcp-protocol` and `v98.w1-auth-http-boundary`). Zero new Cargo deps,\
+      \ zero binary staging, `CITO_VERSION=0.30.0`, `core/state.rs` untouched.\n-\
+      \ **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, and targeted `transport` and `config` tests pass\
+      \ with 0 warnings and 0 failures.\n- **Recovery:** Fix compiler, clippy, or\
+      \ test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native transport -- --test-threads=2
+      && cargo test --locked -p cito-native config -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native transport -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native config -- --test-threads=2`: <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/core/config.rs
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T17:09:36.584296Z'
+    done_at: '2026-12-09T17:23:36.267899+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 195277502ab366b7e96cdb1d565176cb3cd478e3 (fast-forward integrated
+      on main; worktree removed)
+
+
+      Verification:
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets --locked --
+      -D warnings -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native transport -- --test-threads=2
+      -> 48 passed, 0 failed (SSRF IPv4/IPv6 + IPv4-mapped IPv6 blocking, URL admission/query
+      redaction, connect-time candidate validation, pinned SocketAddr + original SNI
+      + 307 no-redirect + 429 Retry-After + 64 KiB body cap)
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native config -- --test-threads=2
+      -> 115 passed, 0 failed, 2 ignored (probe_hub_health mcp_enabled/mcp_url discovery
+      + credential/non-enabled suppression)
+
+
+      Spec link:
+
+      - SM-4 SSRF-hardened outbound HTTPS dialer (core/transport.rs) and SM-5 /health
+      MCP discovery (core/config.rs)'
+  - id: v98.w2-hub-mcp-core
+    name: 'Wave 2A (SM-1..SM-3 Hub): Stateless /mcp HTTP, RFC 9728, Hub MCP Session/Lease/Idempotency
+      Engine & Guarded hub_kv (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub/mcp.rs\n\
+      \    - crates/cito-native/src/core/hub/http.rs\n    - crates/cito-native/src/core/hub.rs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/tests/hub/cases.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/daemon/**\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - src/macos/**\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  - **`[SM-1 +\
+      \ SM-2]` Hub Stateless Streamable HTTP `/mcp` & RFC 9728 Routing (`crates/cito-native/src/core/hub/http.rs`,\
+      \ `core/hub.rs`)**:\n    - Serve `/mcp` and `<mount>/mcp` (when `public_url`\
+      \ has a normalized path mount) on `HubServer`, negotiating ONLY `2025-06-18`\
+      \ and `2025-11-25` (echo if matched, else `2025-11-25`). NEVER emit `Mcp-Session-Id`;\
+      \ HTTP disconnect never destroys durable Nodes.\n    - Route `GET /.well-known/oauth-protected-resource`\
+      \ (including RFC 9728 path-suffixed `/.well-known/oauth-protected-resource<mount>/mcp`\
+      \ and root alias when mount is empty) and `OPTIONS` BEFORE `auth.authenticate`.\n\
+      \    - Reject URL query credentials (`token`, `access_token`, etc.) with `400`\
+      \ BEFORE persisting or logging the request target.\n    - Validate any provided\
+      \ `Origin` across ALL modes including `OPTIONS`: reject non-allowlisted cross-origin\
+      \ browser `Origin` with `403`; allow absent `Origin` and same-origin HTTPS proxy\
+      \ matching `public_url`. Preserve strict `validate_hub` on `/v1/rpc` and `/v1/events`.\n\
+      \    - In OIDC mode without `public_url`, `/mcp` fails closed (`404`/`503` diagnostic\
+      \ JSON) while legacy `/v1/rpc` and `/v1/events` stay unchanged.\n    - On `/mcp`,\
+      \ run Bearer auth (`auth.authenticate_mcp`) BEFORE method filtering: unauthenticated\
+      \ `POST`/`GET`/`DELETE` -> `401` + `WWW-Authenticate` (with exact RFC 9728 `resource_metadata`\
+      \ in OIDC mode); authenticated `GET`/`DELETE` -> `405` with `Allow: POST, OPTIONS`.\n\
+      \    - Reject `Transfer-Encoding` and bodies `> 1 MiB` (`413`); classify JSON-RPC\
+      \ via `core::mcp_protocol` strictly before side effects (`-32700`, `-32600`,\
+      \ `200 application/json`, empty `202` for valid notification without `id`).\n\
+      \  - **`[SM-2 + SM-3]` `hub.sqlite` Additive Event Tables, Guarded `kv_put`\
+      \ & Hub CLI (`crates/cito-native/src/core/hub.rs`)**:\n    - Declare `mod mcp;`\
+      \ in `core/hub.rs` (`core/hub/` MUST NOT import `DaemonService` or `LocalState`,\
+      \ and keep `hub.rs` lean by placing MCP handler logic in `core/hub/mcp.rs`).\n\
+      \    - Add additive WAL `hub.sqlite` tables `hub_event_subscriptions` and `hub_event_deliveries`\
+      \ (neutral names; `state.sqlite` `PRAGMA user_version=7` untouched) and include\
+      \ both tables in `clear_tables()` and 60s `maintain()` pruning.\n    - Guard\
+      \ `HubEngine::rpc_with_caller` / `kv_put` so callers CANNOT forge or mutate\
+      \ Hub-owned `hub:mcp:*` / `hub:push:*` channel keys or another principal's `\"\
+      mcp\"` Node state.\n    - Wire `--public-url` / `CITO_HUB_PUBLIC_URL` and `CITO_OIDC_MCP_AUDIENCES`\
+      \ in `hub_cli` and `hub::USAGE`.\n  - **`[SM-3]` Remote MCP Node Engine (`crates/cito-native/src/core/hub/mcp.rs`)**:\n\
+      \    - Derive remote NodeKey strictly as `(principal_id, \"mcp\", session_id)`\
+      \ (NEVER `harness == \"human\"`); sanitize `clientInfo.name` for display only.\n\
+      \    - Implement Hub MCP tools (`cito_status`, `cito_listen`, `cito_unlisten`,\
+      \ `cito_find`, `cito_send`, `cito_inbox`) delegating schemas/validation/ranking/budget\
+      \ to `core::mcp_protocol`:\n      - `cito_send.idempotency_key`: hash `(principal_id,\
+      \ sender_node_id_or_unbound, idempotency_key)` into `mcp-idem:<sha256_hex>`\
+      \ stored in `hub_signals.msg_id` with replay payload parity verification.\n\
+      \      - Direct `hub_signals` queries by `subject = cito.signal.<node_id>` without\
+      \ creating `hub_consumers` rows per call.\n      - Exact `session` selection:\
+      \ explicit valid `session` wins (`conv:` strictly `conv:<32-lower-hex>`, `tag:`\
+      \ strictly `tag:<slug>-<8-lower-hex>`, invalid formats fail closed without fallback);\
+      \ else non-empty `params._meta[\"gen_ai.conversation.id\"]` -> `conv:<32-lower-hex\
+      \ sha256>`; else `listen` with `tag` -> `tag:<slug_up_to_48>-<8_hex_sha256(raw_tag)>`,\
+      \ `listen` without `tag` -> `\"default\"`, `inbox`/`unlisten` auto-bind ONLY\
+      \ if caller has exactly 1 active or retained MCP Node else `BINDING_REQUIRED`\
+      \ (with round-trippable `candidates` when `> 1`), `send` binds if 1 / sends\
+      \ as authenticated unbound principal if 0 / returns `BINDING_REQUIRED` if `>\
+      \ 1`, `status` returns Hub health/trust and all caller active/retained MCP Nodes\
+      \ (empty if 0).\n      - Explicit `hub` on single Hub must be `\"local\"` or\
+      \ server's configured Hub name/alias, else `NOT_FOUND`.\n      - `cito_listen`\
+      \ activating an un-listened/expired Node increments `binding_generation` and\
+      \ creates/renews `channels[\"hub:mcp:pull\"]` (`lease_until_ms = hub_now_ms\
+      \ + 1_800_000`); `listen`, `inbox`, and `send` refresh it.\n      - `cito_unlisten`\
+      \ increments `binding_generation` and atomically removes/deactivates all `hub:mcp:*`,\
+      \ `hub:push:*` attachments and `hub_event_subscriptions` rows for that Node.\n\
+      \      - Enforce combined response budget (`structuredContent` + serialized\
+      \ text `content`) and guarantee MCP `tools/call` arguments NEVER register outbound\
+      \ callback URLs.\n  - **Real End-to-End Hub `/mcp` Tracer & Integration Tests**:\n\
+      \    - Extend `crates/cito-native/src/core/hub/regression_tests.rs` and `crates/cito-native/tests/hub/cases.rs`\
+      \ covering: RFC 9728 metadata + mounted `<mount>/mcp` + OIDC-without-`public_url`\
+      \ fail-closed; `verify_mcp` rejecting desktop `id_token`; `401` before `405`;\
+      \ `Origin` `403` on `POST` & `OPTIONS`; query-credential `400`; `Transfer-Encoding`\
+      \ & `> 1 MiB` `413`; JSON-RPC `-32700`/`-32600`/`200`/`202`; full `session`\
+      \ matrix (`conv:`, `tag:`, `_meta`, `BINDING_REQUIRED` + `candidates`, unbound\
+      \ `send`, single-Hub `hub` rejection); `mcp-idem:` replay parity; `hub_consumers`\
+      \ row count == 0; `binding_generation` increment & atomic `unlisten` cleanup;\
+      \ `kv_put` forgery rejection.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Keep `core/hub/http.rs` routing clean so Wave 3 (`v98.w3-event-push`) can\
+      \ plug in `events/*` and Wave 4 (`v98.w4-mcp-app`) can plug in `resources/*`\
+      \ and `cito_poll` without restructuring `handle_http`.\n\n- **Boundary:** Owner\
+      \ `senior-engineer`; strictly within `scope.allowed_paths` (disjoint from parallel\
+      \ Wave 2 track `v98.w2-daemon-setup-mcp-url`). Zero new Cargo deps, zero binary\
+      \ staging, `CITO_VERSION=0.30.0`, `core/state.rs` untouched.\n- **Admit:** `cargo\
+      \ fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --\
+      \ -D warnings`, and hub unit/integration suites pass with 0 warnings and 0 failures.\n\
+      - **Recovery:** Fix compiler, clippy, or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native hub -- --test-threads=2
+      && cargo test --locked -p cito-native --test native hub -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native hub -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native hub -- --test-threads=2`:
+      <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v98.w1-mcp-protocol
+    - v98.w1-auth-http-boundary
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T17:28:21.673418Z'
+    done_at: '2026-12-09T17:58:23.176246+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 52d8d8a3b1f66d16b453becf1c7372f413ccf98e (rebased from b4c1ac2ef36def7fcd395aa549357be2a208530f
+      onto 9d96cacb02dd104c19b8014a6780ce548cd36f6d, fast-forward integrated on main;
+      worktree removed; CodeGraph synced)
+
+
+      Verification:
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets --locked --
+      -D warnings -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native hub -- --test-threads=2
+      -> 233 passed (lib), 166 passed (native), 0 failed (/tmp/cito-v98w2-hub.log)
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --lib core::hub::
+      -- --test-threads=2 -> 135 passed, 0 failed (re-verified post-rebase)
+
+      - Run: cargo test --locked -p cito-native core::auth::tests::mcp_verifies_access_audiences_without_accepting_desktop_identities
+      -> passed
+
+
+      Spec link:
+
+      - SM-1..SM-3 Hub stateless /mcp HTTP, RFC 9728, Remote NodeKey/session selection,
+      mcp-idem: parity, hub_consumers-free inbox, hub_event_* tables, binding_generation
+      & guarded kv_put (core/hub/mcp.rs, core/hub/http.rs, core/hub.rs)'
+  - id: v98.w2-daemon-setup-mcp-url
+    name: 'Wave 2B (SM-5 Daemon/CLI): Remote Hub /health MCP URL Projection & cito
+      setup --print-mcp-url (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/hub.rs\n\
+      \    - crates/cito-native/src/core/hub/**\n    - src/macos/**\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  - **`[SM-5]`\
+      \ Remote Hub MCP Discovery Projection (`daemon/mod.rs`, `daemon/projection.rs`,\
+      \ `daemon/http_actions.rs`)**:\n    - Store per-Hub observed `/health` MCP metadata\
+      \ (`mcp_enabled: bool`, credential-free `mcp_url: Option<String>`) inside the\
+      \ daemon's cohesive per-Hub runtime state, refreshed off-mutex via `config::probe_hub_health`\
+      \ when `open_settings` or remote Hub add/edit/probe runs (never blocking `/health`\
+      \ or holding the global daemon mutex across network I/O, and never leaking credentials\
+      \ or synthesizing `mcp_url` when `/health` does not advertise `mcp_enabled:\
+      \ true`).\n    - Project `mcp_enabled` and `mcp_url` onto remote Hub DTOs in\
+      \ `daemon/projection.rs` (`hub_dto` / `settings_for_hub`) ONLY when `/health`\
+      \ advertised `mcp_enabled: true` (omitting or `null` otherwise). Keep Share\
+      \ This Mac `host_hub` projection intact so Swift can derive credential-free\
+      \ `<selected_endpoint>/mcp` cleanly when host hub is running.\n  - **`[SM-5]`\
+      \ Setup CLI `--print-mcp-url` (`crates/cito-native/src/core/setup.rs`)**:\n\
+      \    - Implement `cito setup --print-mcp-url [--hub <name>]` (allowing `--hub\
+      \ <name>` with `--print-mcp-url`, defaulting to the configured default Hub or\
+      \ local shared Hub as applicable):\n      - Probe `/health` via `config::probe_hub_health`\
+      \ (or local host hub when targeting the shared local Hub) and print the credential-free\
+      \ MCP URL ONLY when `/health` advertises `mcp_enabled: true`.\n      - Fail\
+      \ closed with a clear English diagnostic (non-zero exit) when the Hub is disabled,\
+      \ unreachable, or does not advertise `mcp_enabled: true` (e.g., OIDC Hub without\
+      \ `public_url` or unshared local Hub).\n      - Update `setup::USAGE` with `--print-mcp-url\
+      \ [--hub <name>]` cleanly (keeping `setup.rs` lean and maintaining `--open-app`\
+      \ and `Auth mode 'none' means No Auth.` lines expected by `site-clipboard.mjs`).\n\
+      \  - **Regressions**:\n    - Unit & integration tests in `daemon/tests.rs`,\
+      \ `tests/support/daemon/config_and_hubs.rs`, and `tests/support/daemon/discovery_and_setup.rs`\
+      \ verifying: remote Hub DTO exposes `mcp_url` ONLY when `/health` returns `mcp_enabled:\
+      \ true`; `cito setup --print-mcp-url [--hub <name>]` prints credential-free\
+      \ URL on `mcp_enabled: true` and fails cleanly on `mcp_enabled: false` / disabled\
+      \ / unreachable Hubs.\n\n- **Implementation Notes (Non-Binding):**\n  - Reuse\
+      \ `core/config.rs::probe_hub_health` directly; do NOT add a duplicate HTTP client\
+      \ or `/health` parser.\n  - Keep `daemon/http_actions.rs` minimal—do not bloat\
+      \ it.\n\n- **Boundary:** Owner `software-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 2 track `v98.w2-hub-mcp-core`). Zero new Cargo\
+      \ deps, zero binary staging, `CITO_VERSION=0.30.0`, `core/state.rs` untouched.\n\
+      - **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, and targeted daemon/setup tests pass with 0 warnings\
+      \ and 0 failures.\n- **Recovery:** Fix compiler, clippy, or test failures in-worktree\
+      \ within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native setup -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::discovery_and_setup
+      -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native setup -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native daemon::discovery_and_setup
+      -- --test-threads=2`: <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v98.w1-auth-http-boundary
+    - v98.w1-egress-dialer-and-health-probe
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-09T17:28:21.673765Z'
+    done_at: '2026-12-09T17:45:51.443718+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 42bb09deec05f9e9468cef2d566307cd2672df72 (fast-forward integrated
+      on main; worktree removed; CodeGraph synced)
+
+
+      Verification:
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets --locked --
+      -D warnings -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native setup -- --test-threads=2
+      -> 45 passed (lib), 64 passed (integration), 1 ignored
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2 -> 37 passed, 0 failed, 1 ignored
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --test native daemon::discovery_and_setup
+      -- --test-threads=2 -> 41 passed, 0 failed, 0 ignored
+
+
+      Spec link:
+
+      - SM-5 remote Hub /health MCP URL projection and cito setup --print-mcp-url
+      [--hub <name>] (core/daemon/mod.rs, projection.rs, http_actions.rs, core/setup.rs)'
+  - id: v98.w3-event-push
+    name: 'Wave 3A (SM-4 Event Push): Standard Webhooks Challenge, MCP Events, Lock-Free
+      Push Worker Pool & Admin CLI (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub/event_push.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/http.rs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/tests/hub/cases.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/daemon/**\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - src/macos/**\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  - **`[SM-4]`\
+      \ Event Push Engine (`crates/cito-native/src/core/hub/event_push.rs`, `core/hub.rs`,\
+      \ `core/hub/http.rs`)**:\n    - Declare `mod event_push;` in `core/hub.rs`.\
+      \ Use neutral internal names (`event_push`, `hub_event_subscriptions`, `hub_event_deliveries`)\
+      \ while conforming strictly to standard wire constants (`webhook-id`, `webhook-timestamp`,\
+      \ `webhook-signature`, `whsec_`, MCP Events `delivery: [\"webhook\"]`).\n  \
+      \  - **Standard MCP Events on `/mcp`**:\n      - Wire `events/list`, `events/subscribe`,\
+      \ and `events/unsubscribe` in `core/hub/http.rs`, supporting `capabilities.events`\
+      \ (`-32015` on negotiation error) and `io.modelcontextprotocol/events` beta\
+      \ (`-32027`).\n      - Advertise single event `cito.signal`, `delivery: [\"\
+      webhook\"]`, `cursor: null`, default TTL `7d`, max `30d`.\n      - Canonical\
+      \ subscription key `(principal_id, callback_url, \"cito.signal\", canonical_arguments)`\
+      \ with omitted `arguments.session` normalized to `\"default\"`.\n      - Enforce\
+      \ active subscription caps: max `8` per Node, max `32` per principal; rate-limit\
+      \ by `(principal_id, destination_host)` and cap challenge concurrency.\n   \
+      \   - Require HTTPS matching `CITO_PUSH_ALLOWED_HOSTS` (empty allowlist disabled\
+      \ by default); forbid all outbound event subscriptions in `auth_mode == \"none\"\
+      `; redact URL query strings and signing secrets in all status/error DTOs.\n\
+      \      - Before activation, run synchronous Standard Webhooks verification challenge\
+      \ **outside SQLite and lifecycle locks** using the shared SSRF-hardened dialer\
+      \ (`core/transport.rs`): `{\"type\":\"verification\",\"challenge\":\"...\"}`\
+      \ with `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<b64>`, `X-MCP-Subscription-Id`,\
+      \ verifying challenge echo in constant time (`core/mcp_protocol.rs`).\n    \
+      \  - Register/renew `channels[\"hub:push:<sub_id>\"]` with integer `lease_until_ms`\
+      \ fenced by `(node_id, binding_generation)`.\n    - **Operator Local Admin CLI\
+      \ (`cito hub push add|list|remove`)**:\n      - Wire `cito hub push add|list|remove`\
+      \ in `core/hub.rs` (`hub_cli` & `USAGE`, plus `CITO_PUSH_ALLOWED_HOSTS` env\
+      \ handling) operating directly on `${data_dir}/hub.sqlite` ONLY — NEVER exposed\
+      \ in MCP `tools/list` or to regular agent Bearer tokens. Support `StandardMcpEvent`\
+      \ and `BearerJson` delivery profiles through the same SSRF-hardened HTTPS dialer.\n\
+      \    - **Lock-Free Delivery Worker Pool & Engine Integration (`core/hub.rs`,\
+      \ `core/hub/event_push.rs`)**:\n      - `HubEngine::tick()` reserves pending\
+      \ `(subscription_id, signal_id)` via a short SQLite transaction and dispatches\
+      \ outbound network work to a bounded worker pool holding NEITHER the SQLite\
+      \ lock NOR `self.inner.lifecycle`.\n      - `HubEngine::worker_delay()` schedules\
+      \ `hub_event_deliveries.next_retry_ms` independently of `channels_active` (zero\
+      \ busy-wait; event-driven wakeup on signal publish/subscription/retry).\n  \
+      \    - Ensure `< 200ms` graceful shutdown wakeup of all event push workers.\n\
+      \      - Enforce payload caps: event payload `<= 256 KiB`, `message_preview`\
+      \ `<= 16 KiB` truncated strictly on a UTF-8 scalar boundary with `message_truncated:\
+      \ true`.\n      - Preserve `eventId` / `webhook-id` across retries for `(subscription_id,\
+      \ signal_id)` while generating a fresh `webhook-timestamp` and `webhook-signature`.\n\
+      \      - HTTP `2xx` marks `hub_event_deliveries` as `delivered` and MUST NEVER\
+      \ set `hub_signals.acked_at_ms`; HTTP `410` is non-retryable terminal (deactivating\
+      \ subscription); HTTP `429` / `5xx` / timeout use exponential backoff honoring\
+      \ `Retry-After`, up to `5` attempts within signal TTL; fence all async completions/renewals\
+      \ with `(node_id, binding_generation)`.\n  - **Real Tracer & Integration Tests**:\n\
+      \    - Extend `core/hub/regression_tests.rs` and `tests/hub/cases.rs` proving:\
+      \ Standard Webhooks challenge verification (success & bad echo rejection); signed\
+      \ lock-free push delivery verifying `hub_signals.acked_at_ms IS NULL` after\
+      \ `2xx` until explicit `cito_inbox` ACK; UTF-8 multi-byte boundary `16 KiB`\
+      \ `message_preview` truncation (`message_truncated: true`) & `<= 256 KiB` payload\
+      \ cap; retry preserving `webhook-id` with fresh signature; `410` terminal deactivation;\
+      \ `429` `Retry-After` backoff & 5-attempt cap; `unlisten` `binding_generation`\
+      \ fencing halting in-flight/queued deliveries; `8`/Node & `32`/principal caps;\
+      \ `CITO_PUSH_ALLOWED_HOSTS` default-deny & `none`-mode prohibition; connect-time\
+      \ SSRF blocking; `< 200ms` shutdown wakeup; `cito hub push add|list|remove`\
+      \ CLI round-trip & absence from MCP `tools/list`.\n\n- **Implementation Notes\
+      \ (Non-Binding):**\n  - Use explicit non-default loopback test config on the\
+      \ shared `core/transport.rs` dialer for hermetic local TLS tests while testing\
+      \ default-config loopback rejection separately.\n  - Ensure `hub_signals` writes\
+      \ remain unblocked while slow/stalled webhook endpoints are in flight.\n\n-\
+      \ **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 3 track `v98.w3-swift-settings-hubs`). Zero new\
+      \ Cargo deps, zero binary staging, `CITO_VERSION=0.30.0`, `core/state.rs` untouched.\n\
+      - **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, and targeted `event_push` & `hub` suites pass with\
+      \ 0 warnings and 0 failures.\n- **Recovery:** Fix compiler, clippy, or test\
+      \ failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native event_push --
+      --test-threads=2 && cargo test --locked -p cito-native hub -- --test-threads=2
+      && cargo test --locked -p cito-native --test native hub -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native event_push -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native hub -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native hub -- --test-threads=2`:
+      <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v98.w2-hub-mcp-core
+    - v98.w1-egress-dialer-and-health-probe
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T17:58:29.063407Z'
+    done_at: '2026-12-09T18:26:18.631161+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 9c2841fdff7b68962fe6641ba30e2367b1efa130 (rebased from 9729a5b2ff66aa16b6fa47b09c0dfe4e383fce14
+      onto d79dfc0987ff97a88b6e3182c3049a9a0e9b1ef8, fast-forward integrated on main;
+      worktree removed; CodeGraph synced)
+
+
+      Verification:
+
+      - Run: cargo fmt --all -- --check -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets --locked --
+      -D warnings -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native event_push -- --test-threads=2
+      -> 5 passed, 0 failed (/tmp/cito-w3-gate-final.log)
+
+      - Run (post-rebase): CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --lib
+      core::hub:: -- --test-threads=2 -> 140 passed, 0 failed
+
+      - Run (post-rebase): CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --test
+      native standalone_ -- --test-threads=2 -> 5 passed, 0 failed
+
+      - Run (post-rebase): CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --test
+      native hub_http_errors -- --test-threads=2 -> 1 passed, 0 failed
+
+      - Run: production binary `cito hub push list` smoke test returned `{"subscriptions":[]}`
+      and rejected blank `CITO_HUB_DATA_DIR` without creating a database.
+
+
+      Spec link:
+
+      - SM-4 MCP Events (/mcp events/list, events/subscribe, events/unsubscribe, capabilities.events
+      -32015, io.modelcontextprotocol/events -32027), Standard Webhooks verification
+      challenge + signed lock-free push worker pool + EgressClient::post_cancellable
+      <200ms shutdown, UTF-8 16 KiB preview truncation, 410 deactivation, 429 Retry-After,
+      unlisten generation fencing, 8/Node & 32/principal caps, CITO_PUSH_ALLOWED_HOSTS
+      default-deny, cito hub push add|list|remove admin CLI (core/hub/event_push.rs,
+      core/hub.rs, core/hub/http.rs)'
+  - id: v98.w3-swift-settings-hubs
+    name: 'Wave 3B (SM-5 Swift UI + Oracle): SettingsHubsTab Copy MCP URL (60pt/14pt),
+      Remote Hub Sheet MCP URL & HeadlessOracle (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - src/macos/Models.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[SM-5]` Swift Hub Model Projection\
+      \ (`src/macos/Models.swift`)**:\n    - Decode optional `mcp_enabled: Bool?`\
+      \ and `mcp_url: String?` on `Hub` (preserving backward compatibility when omitted).\n\
+      \  - **`[SM-5]` Share This Mac & Remote Hub Detail Sheet MCP URL (`src/macos/SettingsHubsTab.swift`)**:\n\
+      \    - In the **Share This Mac** expanded address row (`layoutBar(..., y: 48,\
+      \ height: 24, ...)`):\n      - Place a **`Copy MCP URL`** control to the **LEFT**\
+      \ of **`Copy Invite Code`** in `inviteActions` (NEVER in the top toggle bar\
+      \ or the port/token row).\n      - Active (`isEnabled == true`) ONLY when `hostHub.enabled\
+      \ && hostHub.running`, copying credential-free `<selected_endpoint>/mcp` (with\
+      \ stable reserved width for copied feedback, e.g., `✓ MCP URL Copied` / `✓ Copied`).\n\
+      \      - Preserve exact geometry invariants: `60 pt` centerline (`y: 48, height:\
+      \ 24`) and `14 pt` right inset, zero clipping/overlap with `endpointLabel` across\
+      \ LAN/Tailscale/default widths.\n    - Leave the **remote Hub list action bar**\
+      \ completely unchanged.\n    - In the **Hub detail/editor sheet** (`hubForm.isOpen`\
+      \ when editing an existing remote Hub): expose the credential-free remote **MCP\
+      \ URL** (with copy control) **ONLY** when the Hub's `/health` projection advertises\
+      \ `mcp_enabled == true` and a non-empty `mcp_url`; omit it completely otherwise.\n\
+      \    - Zero hardcoded agent/channel/company names; English-only copy; Light\
+      \ and Dark appearance contrast `>= 4.5:1`.\n  - **`[SM-5]` `HeadlessOracle`\
+      \ & Hermetic UI Tests (`src/macos/HeadlessOracle.swift`, `tests/support/ui/settings_hubs.rs`,\
+      \ `tests/support/ui/oracle_e2e.rs`)**:\n    - Extend `HeadlessOracle.swift`\
+      \ and `settings_hubs.rs` / `oracle_e2e.rs` to assert in BOTH Light and Dark\
+      \ appearances:\n      - `Copy MCP URL` sits strictly to the left of `Copy Invite\
+      \ Code` on the `60 pt` centerline with `14 pt` right inset and zero overlap;\
+      \ absent from top toggle bar & port/token row; enabled when running and copies\
+      \ `<selected_endpoint>/mcp` (credential-free); disabled when stopped.\n    \
+      \  - Remote Hub list action bar is unchanged; remote Hub edit sheet shows &\
+      \ copies `mcp_url` ONLY when `mcp_enabled: true` and hides it when `mcp_enabled:\
+      \ false`/absent.\n      - Zero `HeadlessOracle` symbol leakage in release Swift\
+      \ compilation (`#if CITO_HEADLESS_ORACLE` guard preserved).\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - `SettingsHubsTab.swift` currently builds `inviteActions`\
+      \ around lines 612–664 (`layoutBar(in:hostCard,insetLeft:14,insetRight:14,y:48,height:24,flexible:endpointLabel,trailing:inviteActions)`).\n\
+      \  - Run `cargo test --locked -p cito-native --test native ui::settings_hubs`\
+      \ to verify both Swift compilation and HeadlessOracle geometry/contrast end-to-end.\n\
+      \n- **Boundary:** Owner `frontend-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 3 track `v98.w3-event-push`). Zero Rust core\
+      \ edits, zero binary staging, `CITO_VERSION=0.30.0`.\n- **Admit:** `cargo fmt\
+      \ --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D\
+      \ warnings`, and `ui::settings_hubs` + `ui::oracle_e2e` pass in Light and Dark\
+      \ appearances with 0 warnings and 0 failures.\n- **Recovery:** Fix Swift, oracle,\
+      \ or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --test native
+      ui::settings_hubs -- --test-threads=1 && cargo test --locked -p cito-native
+      --test native ui::oracle_e2e -- --test-threads=1
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native --test native ui::settings_hubs -- --test-threads=1`:
+      <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native ui::oracle_e2e -- --test-threads=1`:
+      <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - src/macos/Models.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v98.w2-daemon-setup-mcp-url
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-09T17:46:03.988868Z'
+    done_at: '2026-12-09T18:19:57.775092+00:00'
+    evidence: 'Artifact:
+
+      - Commit: d79dfc0987ff97a88b6e3182c3049a9a0e9b1ef8 (rebased from 08a74eafce0d23a58d85249ed5b041b436029a55
+      onto 73059542a07912f5ef004ba48bb58f11f4526a85, fast-forward integrated on main;
+      worktree removed)
+
+
+      Verification:
+
+      - Run: CARGO_BUILD_JOBS=2 cargo fmt --all -- --check -> exit 0
+
+      - Run: CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets --locked --
+      -D warnings -> exit 0
+
+      - Run: swiftc -O -warnings-as-errors (without CITO_HEADLESS_ORACLE) + nm check
+      -> 0 HeadlessOracle symbols
+
+      - Run (post-rebase): CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native --test
+      native -- sharing_mcp_copy remote_mcp_url mcp_url -- --test-threads=1 -> 3 passed,
+      0 failed
+
+      - Run (pre-rebase): ui::settings_hubs -> 47 passed, 1 failed (pre-existing base
+      9d96cacb regression: real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal,
+      caused by 42bb09de''s synchronous refresh_hub_mcp_health); ui::oracle_e2e ->
+      51 passed, 1 failed, 1 ignored (pre-existing base 9d96cacb regression: edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint).
+      Both pre-existing base daemon regressions outside this step''s allowed_paths
+      are carried into v98.consolidate.
+
+
+      Spec link:
+
+      - Share This Mac Copy MCP URL (midY=60, rightInset=14), remote Hub editor MCP
+      URL row gated by mcp_enabled+mcp_url, HeadlessOracle geometry checks, Light/Dark
+      PNGs inspected (src/macos/SettingsHubsTab.swift, src/macos/HeadlessOracle.swift,
+      src/macos/Models.swift)'
+  - id: v98.w4-mcp-app
+    name: 'Wave 4A (SM-5 MCP App): Interactive ui://cito/listener App, SELECT-Only
+      cito_poll & 3-State Delivery Lifecycle (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub/mcp_app.rs\n\
+      \    - crates/cito-native/src/core/hub/mcp.rs\n    - crates/cito-native/src/core/hub/http.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/regression_tests.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n  blocked_paths:\n    - plan.yaml\n\
+      \    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/daemon/**\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - src/macos/**\n    - plugins/**\n\
+      \    - docs/**\n    - site/**\n    - README.md\n    - deploy/**\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n  - **`[SM-5]`\
+      \ Interactive MCP App `ui://cito/listener` (`crates/cito-native/src/core/hub/mcp_app.rs`,\
+      \ `hub/mcp.rs`, `hub/http.rs`, `hub.rs`)**:\n    - Declare `mod mcp_app;` in\
+      \ `core/hub.rs`.\n    - **Resource & Tool Metadata Wiring**:\n      - Hub `tools/list`\
+      \ attaches `_meta.ui.resourceUri = \"ui://cito/listener\"` on `cito_listen`\
+      \ and `cito_status` definitions AND result metadata; text-only MCP clients still\
+      \ receive clean JSON text in `content`.\n      - Wire `resources/list` and `resources/read`\
+      \ on Hub `/mcp` serving `ui://cito/listener` with MIME `text/html;profile=mcp-app`\
+      \ containing a self-contained, zero-external-origin, zero-bundler inline HTML/CSS/JS\
+      \ application (no external `<script>`, `<link>`, `<img src=\"http...\">`, `@import`,\
+      \ or CDN fonts).\n    - **Strictly SELECT-Only `cito_poll(session?, watched_signal_ids?)`**:\n\
+      \      - Advertised on Hub `tools/list` with `annotations.readOnlyHint = true`\
+      \ and `_meta.ui.visibility = [\"app\"]`.\n      - Enforces full server-side\
+      \ principal and session authorization (identical session selection & `BINDING_REQUIRED`\
+      \ semantics to SM-3).\n      - Strictly `SELECT`-only against `hub.sqlite` (**ZERO\
+      \ SQLite writes** — must NEVER bump `lease_until_ms`, mutate `hub_kv`, create\
+      \ `hub_consumers`, or set `hub_signals.acked_at_ms`).\n      - Returns `{ unread_signals,\
+      \ total_unread_count, acked_signal_ids, expired_signal_ids, lease_until_ms,\
+      \ route_trust }`.\n      - Provide explicit user-click lease renewal path in\
+      \ the App (invoking `cito_listen` / renewal action only on explicit user click,\
+      \ NEVER silently inside `cito_poll`).\n    - **Conversation Handoff & 3-State\
+      \ Lifecycle**:\n      - `Deliver to Conversation` sends `ui/message` containing\
+      \ source metadata, per-signal `[trust: trusted|untrusted]`, untrusted safety\
+      \ warning (when untrusted), fenced inert payload (using `core/mcp_protocol.rs`\
+      \ formatting), `signal/<hub>:<id>`, and explicit instructions to read truncated\
+      \ bodies via `cito_inbox(ack_all: false)` and ACK after handling via `cito_inbox(ack_ids:\
+      \ [...])`.\n      - Successful `ui/message` displays `\"Sent to chat input —\
+      \ confirm in host to process\"` and remains retryable; `ui/message` NEVER sets\
+      \ `hub_signals.acked_at_ms`.\n      - Items leave the view ONLY when `cito_poll`\
+      \ observes their ID in `acked_signal_ids`, rendered distinctly from `expired_signal_ids`.\n\
+      \      - When the host rejects or lacks `ui/message`, offer **`Copy Wake Prompt`**\
+      \ copying the full untruncated payload.\n    - **Accessibility & Visual Design\
+      \ Tokens**:\n      - Paired Light and Dark CSS custom-property tokens with `>=\
+      \ 4.5:1` WCAG AA contrast for all text/badges/controls (NEVER raw `#FFB340`\
+      \ or `#34D399` on light backgrounds).\n      - Distinct accessible names (`Copy\
+      \ node address` vs `Copy signal message`), visible keyboard focus rings (`:focus-visible`),\
+      \ narrow-width wrapping with zero horizontal overflow, and internal vertical\
+      \ scrolling under constrained iframe height.\n      - English-only UI copy,\
+      \ zero vendor/company names, zero HTML injection (escape all untrusted signal\
+      \ fields via DOM `textContent`, never `innerHTML`).\n  - **Real Tracer & Integration\
+      \ Tests**:\n    - Extend `core/hub/regression_tests.rs` and `tests/hub/cases.rs`\
+      \ verifying:\n      - Hub `tools/list` includes `_meta.ui.resourceUri = \"ui://cito/listener\"\
+      ` on `cito_listen`/`cito_status` and `cito_poll` with `readOnlyHint: true` +\
+      \ `visibility: [\"app\"]`; `resources/read(\"ui://cito/listener\")` returns\
+      \ `text/html;profile=mcp-app` with zero external URLs/origins.\n      - `cito_poll`\
+      \ performs ZERO SQLite writes (verified via SQLite `PRAGMA data_version` / read-only\
+      \ connection / `hub_kv` revision & `lease_until_ms` unchanged), enforces cross-principal\
+      \ isolation, and accurately transitions signals across unread -> `acked_signal_ids`\
+      \ vs `expired_signal_ids`.\n      - App HTML/JS contract tests verifying `Sent\
+      \ to chat input — confirm in host to process`, `Copy Wake Prompt` fallback,\
+      \ `Copy node address` vs `Copy signal message` labels, Light/Dark token contrast\
+      \ values (no raw `#FFB340`/`#34D399` on light), and `cito_inbox(ack_all: false)`\
+      \ / `cito_inbox(ack_ids: [...])` prompt instructions.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Keep HTML/CSS/JS clean and modular inside `core/hub/mcp_app.rs`\
+      \ (zero frontend build step, zero Node.js dependency at runtime).\n\n- **Boundary:**\
+      \ Owner `senior-engineer`; strictly within `scope.allowed_paths` (disjoint from\
+      \ parallel Wave 4 track `v98.w4-docs-site-plugin`). Zero new Cargo deps, zero\
+      \ binary staging, `CITO_VERSION=0.30.0`, `core/state.rs` untouched.\n- **Admit:**\
+      \ `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked\
+      \ -- -D warnings`, and `mcp_app` & `hub` tests pass with 0 warnings and 0 failures.\n\
+      - **Recovery:** Fix compiler, clippy, or test failures in-worktree within `allowed_paths`."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native mcp_app -- --test-threads=2
+      && cargo test --locked -p cito-native hub -- --test-threads=2 && cargo test
+      --locked -p cito-native --test native hub -- --test-threads=2
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --locked -p cito-native mcp_app -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native hub -- --test-threads=2`: <passed/failed>
+
+      - `cargo test --locked -p cito-native --test native hub -- --test-threads=2`:
+      <passed/failed>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v98.w3-event-push
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T18:26:30.925159Z'
+    done_at: '2026-12-09T18:44:39.732856+00:00'
+    evidence: 'Artifact:
+
+      - Rebased and fast-forward integrated on main as e37989670a92df0dc6444f57678f45ee0117e5e1
+      (worktree removed)
+
+
+      Verification:
+
+      - Worker checks (/tmp/cito-w4-checks.6Rqe1a/): cargo fmt --all -- --check, cargo
+      clippy --workspace --all-targets -- -D warnings, mcp_app (3 passed), core::hub::
+      (143 passed), standalone_ (5 passed), hub_http_errors (1 passed), plus Playwright
+      headless Chromium sandboxed 180x160 iframe E2E verification
+
+      - Post-rebase verification on e37989670a92df0dc6444f57678f45ee0117e5e1: cargo
+      test --locked --lib mcp_app -- --test-threads=2 -> 3 passed, 0 failed
+
+
+      Spec link:
+
+      - ui://cito/listener MCP App resource (core/hub/mcp_app.rs) and capabilities/tool
+      _meta.ui.resourceUri on cito_listen/cito_status
+
+      - SELECT-only cito_poll(session?, watched_signal_ids?) with SQLite read-only
+      verification, principal isolation, adaptive fencing, light/dark contrast, ui/message
+      vs Copy Wake Prompt, and BINDING_REQUIRED on unknown cito_unlisten session'
+  - id: v98.w4-docs-site-plugin
+    name: 'Wave 4B (SM-5 Docs/Site/Plugin): Codex Surfaces, DESIGN.md §1.2 Neutral
+      Protocol Rule, README/deploy/site Docs & site-clipboard Parity (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\nscope:\n  allowed_paths:\n    - plugins/codex/plugin.json\n\
+      \    - README.md\n    - docs/DESIGN.md\n    - deploy/hub/README.md\n    - site/index.html\n\
+      \    - site/docs/architecture.html\n    - site/docs/guide.html\n    - site/docs/hosting.html\n\
+      \    - site/docs/plugins.html\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/**\n    - src/macos/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Binding Requirements:**\n  - **`[SM-5]` Codex Plugin Surfaces (`plugins/codex/plugin.json`,\
+      \ `site/index.html`)**:\n    - Update `plugins/codex/plugin.json` `surfaces`\
+      \ to `\"codex CLI · Codex.app · ChatGPT.app (local threads)\"` (do NOT bump\
+      \ `version` from `\"0.30.0\"`).\n    - Update the matching Codex compatibility\
+      \ row in `site/index.html` so `site-clipboard.mjs` (`homepage compatibility\
+      \ rows match bundled agent manifests`) stays in exact 1-to-1 sync.\n  - **`[SM-5]`\
+      \ Neutral Naming Governance & Architecture Specification (`docs/DESIGN.md`)**:\n\
+      \    - Explicitly document in `docs/DESIGN.md` §1.2 that standard protocol wire\
+      \ constants (`webhook-id`, `webhook-timestamp`, `webhook-signature`, `whsec_`,\
+      \ MCP Events `delivery: [\"webhook\"]`) are permitted at protocol boundaries,\
+      \ while internal modules, tables, and types MUST use neutral names (`event_push`,\
+      \ `hub_event_subscriptions`, `hub_event_deliveries`).\n    - Document Hub-hosted\
+      \ remote `/mcp`, `CITO_HUB_PUBLIC_URL`, RFC 9728 protected-resource metadata\
+      \ & `verify_mcp` OIDC audience isolation (`CITO_OIDC_MCP_AUDIENCES`), `CITO_PUSH_ALLOWED_HOSTS`,\
+      \ Standard Webhooks / MCP Events lock-free push, `cito hub push`, `cito setup\
+      \ --print-mcp-url`, and the `ui://cito/listener` interactive MCP App.\n  - **`[SM-5]`\
+      \ Product Docs & Site Reference Parity (`README.md`, `deploy/hub/README.md`,\
+      \ `site/docs/{architecture,guide,hosting,plugins}.html`, `site-clipboard.mjs`)**:\n\
+      \    - Update `README.md`, `deploy/hub/README.md` (without duplicating the environment\
+      \ variable table per `site-clipboard.mjs`), and `site/docs/` (English-only,\
+      \ vendor-neutral examples: `personal`, `work`, `cloud`, `alice`, `bob`, `acme/service`,\
+      \ `https://id.example.com`) covering:\n      - Hub `/mcp` & `<mount>/mcp`, `CITO_HUB_PUBLIC_URL`\
+      \ / `--public-url`, RFC 9728 OIDC audience (`CITO_OIDC_MCP_AUDIENCES`), `CITO_PUSH_ALLOWED_HOSTS`,\
+      \ cloud chat connector setup, MCP Events, Standard Webhooks, `cito hub push\
+      \ add|list|remove`, `cito setup --print-mcp-url`, `ui://cito/listener`, and\
+      \ local MCP setup.\n    - Keep `site/docs/hosting.html` `#environment` tables\
+      \ in exact 1-to-1 sync with ALL production `CITO_*` env reads (`CITO_HUB_PUBLIC_URL`,\
+      \ `CITO_OIDC_MCP_AUDIENCES`, `CITO_PUSH_ALLOWED_HOSTS`, etc.).\n    - Keep `site/docs/architecture.html`\
+      \ `#cli-commands` in exact sync with Rust `hub::USAGE` and `setup::USAGE`, and\
+      \ `#mcp-tools` reference cards in exact sync with `daemon/tools.json` (adding\
+      \ `session?` to `cito_status`, `cito_listen`, `cito_unlisten`, `cito_send`,\
+      \ `cito_inbox`; document Hub-only `cito_poll` cleanly outside the `daemon/tools.json`\
+      \ reference-signature loop or extend `site-clipboard.mjs` parity cleanly).\n\
+      \    - Keep/extend `crates/cito-native/tests/support/site-clipboard.mjs` (`31+`\
+      \ tests passing), preserving `application-version` `0.30.0` across all pages\
+      \ and zero broken links/fragments.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Check `crates/cito-native/tests/support/site-clipboard.mjs` lines 670–888\
+      \ to verify every automated parity invariant before finishing.\n  - Keep `deploy/hub/README.md`\
+      \ concise and link to `hosting.html#environment` rather than adding an env-var\
+      \ table.\n\n- **Boundary:** Owner `software-engineer`; strictly within `scope.allowed_paths`\
+      \ (disjoint from parallel Wave 4 track `v98.w4-mcp-app`). Zero Rust/Swift edits,\
+      \ zero binary staging, `CITO_VERSION=0.30.0` unchanged.\n- **Admit:** `node\
+      \ --test crates/cito-native/tests/support/site-clipboard.mjs` (`31+` passed,\
+      \ 0 failed) and `python3 packaging/release.py check` (`0.30.0`) pass cleanly.\n\
+      - **Recovery:** Fix doc/HTML/parity mismatches in-worktree within `allowed_paths`\
+      \ and re-run `site-clipboard.mjs`."
+    verification: node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 packaging/release.py check
+    evidence_template: '## Artifact
+
+      - Commit SHA & changed files
+
+
+      ## Verification
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: <passed/failed
+      (31+)>
+
+      - `python3 packaging/release.py check`: <result (0.30.0)>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - plugins/codex/plugin.json
+    - README.md
+    - docs/DESIGN.md
+    - deploy/hub/README.md
+    - site/index.html
+    - site/docs/architecture.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v98.w3-event-push
+    - v98.w2-daemon-setup-mcp-url
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-09T18:26:30.925505Z'
+    done_at: '2026-12-09T18:33:26.962521+00:00'
+    evidence: 'Artifact:
+
+      - Commit: dc1c584ff27958822c9149ee609271f181d60423 (fast-forward integrated
+      on main; worktree removed)
+
+
+      Verification:
+
+      - Run: PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" node --test crates/cito-native/tests/support/site-clipboard.mjs
+      -> 31 passed, 0 failed
+
+      - Run: PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" python3 packaging/release.py
+      check -> 0.30.0
+
+      - Run: git diff --check -> exit 0
+
+
+      Spec link:
+
+      - Codex surfaces updated to "codex CLI · Codex.app · ChatGPT.app (local threads)"
+      across plugins/codex/plugin.json, site/index.html, README.md, site/docs/plugins.html
+
+      - docs/DESIGN.md §1.2 documents neutral internal naming governance with standard
+      wire-constant protocol boundary exception, plus Hub /mcp, RFC 9728, verify_mcp,
+      event push, and ui://cito/listener
+
+      - site/docs/{architecture,guide,hosting}.html, deploy/hub/README.md, and site-clipboard.mjs
+      parity checks updated and passing 31/31'
+  - id: v98.consolidate
+    name: 'Wave 5 Consolidation (v98.consolidate): Cross-Track 2D DSE/De-Bloat Sweep,
+      Full Workspace Checks & Release Binary Staging [REQUIRES_SKILL: contract-and-simplicity]
+      (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/mod.rs\n    - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \    - crates/cito-native/src/core/auth.rs\n    - crates/cito-native/src/core/http_boundary.rs\n\
+      \    - crates/cito-native/src/core/lease.rs\n    - crates/cito-native/src/core/transport.rs\n\
+      \    - crates/cito-native/src/core/transport_tests.rs\n    - crates/cito-native/src/core/config.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/core/hub.rs\n\
+      \    - crates/cito-native/src/core/hub/**\n    - crates/cito-native/src/core/daemon/**\n\
+      \    - crates/cito-native/tests/**\n    - src/macos/Models.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - plugins/codex/plugin.json\n   \
+      \ - README.md\n    - docs/DESIGN.md\n    - deploy/hub/README.md\n    - site/**\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n```\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\n- **Binding Requirements:**\n  - **Post-Integration\
+      \ 2D Contract & Simplicity Sweep (`4236197cfeddd8125bb81953a852f21c250e42ab..HEAD`)**:\n\
+      \    - Audit all integrated Wave 1–4 tracks across `AGENTS.md` Laws I–III and\
+      \ `contract-and-simplicity`:\n      1. **Layer Isolation, Monolith & Neutral\
+      \ Naming Guardrails (`[SIMPLIFY_SURFACE]`)**:\n         - Verify ZERO imports\
+      \ of `DaemonService` or `LocalState` inside `crates/cito-native/src/core/hub/**`.\n\
+      \         - Verify `core/hub.rs` and `core/daemon/mcp.rs` were NOT bloated and\
+      \ shared logic lives cleanly in `core/mcp_protocol.rs`, `core/hub/mcp.rs`, `core/hub/event_push.rs`,\
+      \ and `core/hub/mcp_app.rs` ($\\Pi_{\\downarrow}$: delete any duplicate helpers,\
+      \ dead aliases, or transitional shims).\n         - Verify zero hardcoded concrete\
+      \ agent/channel/company names in `crates/cito-native/src/core/` or `src/macos/*.swift`\
+      \ (confirming only documented §1.2 standard protocol wire constants appear at\
+      \ protocol boundaries, while internal modules/tables/types remain strictly neutral).\n\
+      \      2. **Cross-Track Producer–Consumer Closure**:\n         - SM-1 + SM-2:\
+      \ `mcp_protocol.rs` <-> `http_boundary.rs` <-> `auth.rs` <-> `hub/http.rs` (RFC\
+      \ 9728, `verify_mcp` rejecting desktop `id_token`, `401` before `405`, `Origin`\
+      \ `403`, query-credential `400`, `Transfer-Encoding` / `> 1 MiB` `413`, OIDC-without-`public_url`\
+      \ fail-closed).\n         - SM-3: `lease.rs` <-> `hub/mcp.rs` <-> `daemon/mcp.rs`\
+      \ (Remote NodeKey `(principal_id,\"mcp\",session_id)`, `session` matrix, `mcp-idem:`\
+      \ parity, `hub_consumers`-free inbox, `binding_generation` fencing, `kv_put`\
+      \ forgery guard, zero outbound URLs in `tools/call`).\n         - SM-4: `transport.rs`\
+      \ <-> `hub/event_push.rs` <-> `hub.rs` (connect-time SSRF blocking, Standard\
+      \ Webhooks challenge + lock-free signed push leaving `acked_at_ms IS NULL` until\
+      \ explicit `cito_inbox` ACK, `410` terminal, `429` `Retry-After`, `< 200ms`\
+      \ shutdown, `cito hub push add|list|remove`).\n         - SM-5: `hub/mcp_app.rs`\
+      \ (SELECT-only `cito_poll` 3-state transitions, `ui/message` vs `Copy Wake Prompt`,\
+      \ Light/Dark `>= 4.5:1` contrast & accessibility) <-> `config.rs`/`daemon/projection.rs`/`setup.rs`\
+      \ (`--print-mcp-url`) <-> `SettingsHubsTab.swift` (`60 pt` centerline, `14 pt`\
+      \ right inset, remote Hub sheet gating) <-> `HeadlessOracle.swift` <-> `plugins/codex/plugin.json`\
+      \ <-> `README.md`/`DESIGN.md`/`deploy/hub/README.md`/`site/docs/`/`site-clipboard.mjs`.\n\
+      \  - **Full Workspace Verification & Signed Release Binary Staging (SOLE Binary-Staging\
+      \ Step in `v98`)**:\n    - Run `python3 packaging/release.py check` (confirming\
+      \ `0.30.0`), `/usr/bin/ruby -c packaging/homebrew/cito.rb`, and `python3 -m\
+      \ unittest discover -s packaging -p 'test_*.py' -v` (`63+` passing).\n    -\
+      \ Run `node --test crates/cito-native/tests/support/site-clipboard.mjs` (`31+`\
+      \ passing).\n    - Run `cargo fmt --all -- --check` and `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings`.\n    - Run full `cargo test --workspace\
+      \ --locked -- --test-threads=2`.\n    - Run `RUSTFLAGS='-D warnings' cargo build\
+      \ --release --locked` to stage freshly signed release binaries into `bin/**`\
+      \ and `plugins/*/bin/**`, confirming `8/8` strict `codesign --verify --deep\
+      \ --strict`, `0` `HeadlessOracle` exported symbols in `bin/cito-ui-darwin-arm64`,\
+      \ `bin/cito --version` == `cito v0.30.0`, and `Cargo.toml`, `Cargo.lock`, and\
+      \ `crates/cito-native/src/core/state.rs` (`PRAGMA user_version=7`) untouched.\n\
+      \n- **Implementation Notes (Non-Binding):**\n  - Preserve incremental `target/`\
+      \ during iterations and run `cargo test --workspace` with `--test-threads=2`.\n\
+      \  - This is the SOLE step in Phase `v98` permitted to stage `bin/**` and `plugins/*/bin/**`.\n\
+      \n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`\
+      \ (`Cargo.toml`, `Cargo.lock`, `core/state.rs`, `plan.yaml`, `~/.cito/**`, `~/.pi/**`,\
+      \ `/Applications/Cito.app/**` blocked). Keep `CITO_VERSION=0.30.0`, `PRAGMA\
+      \ user_version=7`, zero Git release tags.\n- **Admit:** All consolidation checks\
+      \ (`packaging/release.py check`, `ruby -c`, `unittest packaging` `63+`, `site-clipboard.mjs`\
+      \ `31+`, `cargo fmt`, `cargo clippy`, `cargo test --workspace`, `cargo build\
+      \ --release`, `8/8` strict `codesign`, `0` `HeadlessOracle` exports, `cito v0.30.0`)\
+      \ pass with 0 warnings and 0 failures.\n- **Recovery:** Remediate any cross-track\
+      \ seam, DSE, oracle, or simplification defect in-worktree within `allowed_paths`\
+      \ and rerun affected + full checks until green."
+    verification: python3 packaging/release.py check && /usr/bin/ruby -c packaging/homebrew/cito.rb
+      && python3 -m unittest discover -s packaging -p 'test_*.py' -v && node --test
+      crates/cito-native/tests/support/site-clipboard.mjs && cargo fmt --all -- --check
+      && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test
+      --workspace --locked -- --test-threads=2 && RUSTFLAGS='-D warnings' cargo build
+      --release --locked
+    evidence_template: '## Artifact
+
+      - Commit SHA & refreshed staged binaries (8/8)
+
+
+      ## 2D Consolidation Sweep
+
+      - Layer/monolith/neutral-naming check & closed Bucket 1/2 items
+
+
+      ## Verification
+
+      - `python3 packaging/release.py check`: <result (0.30.0)>
+
+      - `/usr/bin/ruby -c packaging/homebrew/cito.rb`: <result>
+
+      - `python3 -m unittest discover -s packaging -p ''test_*.py'' -v`: <passed (63+)>
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: <passed
+      (31+)>
+
+      - `cargo fmt --all -- --check`: <result>
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <result>
+
+      - `cargo test --workspace --locked -- --test-threads=2`: <passed/failed>
+
+      - `RUSTFLAGS=''-D warnings'' cargo build --release --locked`: <result; 8/8 strict
+      codesign; 0 HeadlessOracle exports; bin/cito --version == cito v0.30.0>
+
+
+      ## Gaps
+
+      - <NONE or exact gap>'
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/setup.rs
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v98.w4-mcp-app
+    - v98.w4-docs-site-plugin
+    - v98.w3-swift-settings-hubs
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T18:55:55.709972Z'
+    done_at: '2026-12-09T20:13:19.398193+00:00'
+    evidence: '## Artifact
+
+      - Commit `64061539adf5528b3d1daa9518758670be1a9f94` (fast-forward integrated
+      onto main; worktree removed)
+
+      - Refreshed 8/8 signed Mach-O release binaries (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,
+      `plugins/claude/bin/{cito-claude-hook,cito-plugin-claude}`, `plugins/codex/bin/cito-plugin-codex`,
+      `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`),
+      plus packaged candidate `Cito.app` strict-signed (`bin/cito` and `bin/cito-mcp`
+      are shell launchers)
+
+
+      ## 2D Consolidation Sweep
+
+      - Layer isolation & neutral naming verified: zero `DaemonService`/`LocalState`
+      imports in `core/hub/**`, zero hardcoded vendor/agent/channel names in `core/`
+      or `src/macos/*.swift`, `Cargo.toml`/`Cargo.lock`/`core/state.rs` (`PRAGMA user_version=7`)
+      untouched.
+
+      - Closed Bucket 1 items A1–A8: daemon `/mcp` 413 `"Request body exceeds 1 MiB"`,
+      immediate `emit_settings_receipt` + skipping redundant `/health` probe on unchanged-endpoint
+      saves + bounded concurrent `open_settings` probing + deterministic `settings_hubs.rs`
+      authority barrier, fail-closed remote `mcp_url` on rejected non-null advertisements,
+      positive matching `target_generation` required for `"mcp"` publish/pull/push,
+      retained oversized row isolation in `cito_poll`, `mcp_app.rs` `selectionSeq`
+      `A->B->A` fencing + `BINDING_REQUIRED` stale-card lock + `about`-preserving
+      lease renewal, and `<200ms` push shutdown under contended SQLite WAL writer
+      locks.
+
+      - Closed Bucket 2 items B1–B9: deleted `daemon/search.rs` + `daemon/mcp.rs`
+      shims, inverted `mcp::dispatch` -> `event_push::dispatch_request` (single JSON-RPC
+      parse), deduplicated `constant_time_eq`, `read_node`, `is_hub_mcp_channel`,
+      `strict_url`, tightened `cito_poll` schema `maxItems: 1000`, and asserted `AXButton`
+      role/name/keyboard activation for copy controls.
+
+
+      ## Verification
+
+      - `python3 packaging/release.py check`: `0.30.0`
+
+      - `/usr/bin/ruby -c packaging/homebrew/cito.rb`: `Syntax OK`
+
+      - `python3 -m unittest discover -s packaging -p ''test_*.py'' -v`: `Ran 63 tests
+      in 18.208s` (`OK`)
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: `31 passed,
+      0 failed`
+
+      - `cargo fmt --all -- --check`: exit 0
+
+      - `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 0
+
+      - `cargo test --workspace --locked -- --test-threads=2`: lib `691 passed; 0
+      failed; 5 ignored`, native `576 passed; 0 failed; 4 ignored` (full log `/tmp/cito-v98-final-suite.log`)
+
+      - `RUSTFLAGS=''-D warnings'' cargo build --release --locked`: Finished in 1m
+      11s; 8/8 strict `codesign --verify --deep --strict`; 0 `HeadlessOracle` exported
+      symbols in `bin/cito-ui-darwin-arm64`; `./bin/cito --version` == `cito v0.30.0`
+
+
+      ## Gaps
+
+      - None (literal `v98.consolidate` note `C9` path list names `bin/cito`, `bin/cito-mcp`,
+      `bin/Cito.app` which are shell launchers / packaged-zip bundle rather than direct
+      staged Mach-O binaries; all 8/8 staged Mach-O binaries and extracted `Cito.app`
+      pass strict `codesign`)'
+  - id: v98.verify-runtime
+    name: 'Wave 6A Verification (v98.verify-runtime): Isolated Full-Workspace, Live
+      /mcp & Push Smoke, Release Signing & Hard-Boundary Verification (v98)'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - Execute strictly read-only, isolated runtime verification at post-`v98.w6-repair`\
+      \ `HEAD` (using temporary sandboxes outside the repo cleaned up in `try/finally`,\
+      \ zero repository mutations) and emit a validated `verifier.report.v2` `PASS`:\n\
+      \    1. **Formatting, Diff & Lint**: `cargo fmt --all -- --check`, `git diff\
+      \ --check 4236197cfeddd8125bb81953a852f21c250e42ab..HEAD`, and `cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings`.\n    2. **Full Workspace\
+      \ Test Suite**: `cargo test --workspace --locked -- --test-threads=2` (0 failures,\
+      \ 0 warnings), explicitly confirming passing tests for:\n       - RFC 9728 metadata\
+      \ + mounted `<mount>/mcp` + `verify_mcp` rejecting desktop `id_token` & OIDC\
+      \ `nonce` + `401` before `405` + `Origin` `403` + query-credential `400`;\n\
+      \       - Connect-time DNS/IP SSRF blocking (loopback, RFC1918, CGNAT, `169.254.169.254`,\
+      \ IPv4-mapped IPv6, ULA, multicast, zero redirects, direct `SocketAddr` + SNI);\n\
+      \       - Standard Webhooks challenge + signed lock-free push delivery leaving\
+      \ `hub_signals.acked_at_ms IS NULL` until explicit `cito_inbox` ACK + `410`\
+      \ terminal + `429` `Retry-After` + `< 200ms` shutdown;\n       - Remote NodeKey\
+      \ `(principal_id,\"mcp\",session_id)`, `session` selection matrix + `BINDING_REQUIRED`,\
+      \ `mcp-idem:` parity, `hub_consumers`-free inbox, `binding_generation` unlisten\
+      \ fencing, `kv_put` forgery guard;\n       - SELECT-only `cito_poll` 3-state\
+      \ transitions (`unread` -> `acked_signal_ids` vs `expired_signal_ids`) and `ui://cito/listener`\
+      \ resource serving;\n       - `HeadlessOracle` `SettingsHubsTab.swift` `Copy\
+      \ MCP URL` (`60 pt` centerline, `14 pt` right inset) & remote Hub detail sheet\
+      \ MCP URL gating.\n    3. **Live Isolated Binary Smoke Probes**: using the staged\
+      \ `bin/cito` in an isolated `/tmp` sandbox (`CITO_STATE_DIR` / `CITO_HUB_DATA_DIR`),\
+      \ run live probes of `cito hub` (`/health` `mcp_enabled`/`mcp_url`, `/mcp` `initialize`/`tools/list`/`resources/read`/`cito_listen`/`cito_send`/`cito_poll`/`cito_inbox`/`cito_unlisten`,\
+      \ `401` before `405`, `Origin` `403`, query-credential `400`), `cito hub push\
+      \ add|list|remove`, and `cito setup --print-mcp-url`, cleaning up all child\
+      \ PIDs & temp dirs.\n    4. **Release Build, Signing & Symbol Hygiene**: Fresh\
+      \ isolated `RUSTFLAGS='-D warnings' cargo build --release --locked` verifying\
+      \ committed and fresh `bin/**` + `plugins/*/bin/**` binaries pass `8/8` strict\
+      \ `codesign --verify --deep --strict`, `0` `HeadlessOracle` exported symbols\
+      \ in `bin/cito-ui-darwin-arm64`, `bin/cito --version` == `cito v0.30.0`, and\
+      \ clean `git status --short`.\n    5. **Packaging & Site/Docs Parity**: `python3\
+      \ packaging/release.py check` (`0.30.0`), `/usr/bin/ruby -c packaging/homebrew/cito.rb`,\
+      \ `python3 -m unittest discover -s packaging -p 'test_*.py' -v` (`63+`), and\
+      \ `node --test crates/cito-native/tests/support/site-clipboard.mjs` (`31+`).\n\
+      \    6. **Hard Boundaries Audit**: confirm `CITO_VERSION == 0.30.0` (no bump/tag),\
+      \ `PRAGMA user_version == 7` (`core/state.rs` untouched), `Cargo.toml`/`Cargo.lock`\
+      \ untouched (zero new deps), zero Node.js runtime/bundler/external broker in\
+      \ core/hub/UI, zero `core/hub/ -> DaemonService/LocalState` imports, zero hardcoded\
+      \ vendor/company names in `core/` or `src/macos/*.swift`, English-only & vendor-neutral\
+      \ examples, zero writes to `~/.cito/**` / `~/.pi/**` / `/Applications/Cito.app/**`,\
+      \ and `0` lingering PIDs.\n\n- **Scope Clarifications / Caller Authority Exclusions:**\n\
+      \  - **HOLD (`Tailscale` pill in `src/macos/SettingsHubsTab.swift:687`)**: `\"\
+      Tailscale\"` is an authorized, pre-existing product-spec VPN/mesh feature (`docs/DESIGN.md:52`,\
+      \ `README.md:84`, `site/docs/guide.html:303`), distinct from concrete Agent\
+      \ App / Human Channel integrations and company/internal names; keep `\"Tailscale\"\
+      ` unchanged.\n  - **Live `cito hub push add` loopback boundary**: Staged production\
+      \ `cito hub push add` is expected to fail closed on loopback URLs (non-default\
+      \ test config only allows loopback); live staged smoke proves fail-closed loopback\
+      \ rejection + seeded `list`/`remove` + `/mcp` + `setup --print-mcp-url`, while\
+      \ positive challenge + HMAC-SHA256 delivery + `add/list/remove` is proven in\
+      \ `cargo test --workspace`.\n  - **macOS `sandbox-exec` `/bin/ps` boundary**:\
+      \ `sandbox-exec` denies setuid `/bin/ps` required by `distribution::finder_setup_relocation_hands_off_only_to_the_installed_bundle`;\
+      \ hermeticity without protected external writes is established by running an\
+      \ isolated Git archive in `mktemp -d` with isolated `HOME`/`TMPDIR`/`CITO_STATE_DIR`\
+      \ (`bin/cito-test-runner`), clean `git status`, `0` lingering PIDs, and pre/post\
+      \ `stat` checks on `~/.cito`, `~/.pi`, and `/Applications/Cito.app`.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Run isolated builds/probes in `mktemp -d` outside\
+      \ the repository and clean up in `try/finally`.\n\n- **Boundary:** Owner `integration-verifier`;\
+      \ strictly read-only (`allowed_paths: []`). Zero repo mutations.\n- **Admit:**\
+      \ Validated `verifier.report.v2` `PASS` with witnessed command outputs for all\
+      \ 6 verification groups and zero lingering PIDs.\n- **Recovery:** Emit validated\
+      \ `verifier.report.v2` `FAIL` or `BLOCKED` with exact failing commands, outputs,\
+      \ and file/symbol anchors."
+    verification: Isolated verifier.report.v2 PASS covering fmt/clippy/test/release,
+      8/8 codesign, 0 HeadlessOracle, packaging (63+), site-clipboard.mjs (31+), live
+      isolated Hub /mcp + push CLI + setup --print-mcp-url smoke, and hard-boundary
+      audit
+    evidence_template: '## Verifier Receipt (verifier.report.v2)
+
+      - Report path, target_ref, validator exit status (`valid: true, binding_checked:
+      true`)
+
+
+      ## Witnessed Execution Summary
+
+      - fmt/diff/clippy: <result>
+
+      - cargo test --workspace: <passed/failed>
+
+      - Live isolated binary probes (cito hub /mcp, push CLI, setup --print-mcp-url):
+      <result>
+
+      - Fresh + committed release build / 8/8 codesign / 0 HeadlessOracle / cito v0.30.0:
+      <result>
+
+      - Packaging (63+) & site-clipboard.mjs (31+): <result>
+
+      - Hard boundaries & 0 lingering PIDs: <result>'
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/setup.rs
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v98.w6-repair
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-09T21:45:20.882747Z'
+    done_at: '2026-12-09T22:19:13.434022+00:00'
+    evidence: 'Validated verifier.report.v2 PASS at git:e84a95674251f94cac422a1ba042fe9900371d13
+      (/tmp/cito-v98-bindings/verify-runtime.report.json; validator valid:true, binding_checked:true,
+      evidence_disposition:POSITIVE_EVIDENCE, 6/6 PROVEN). Witnessed: cargo fmt --check,
+      git diff --check, and cargo clippy --workspace --all-targets --locked -- -D
+      warnings exited 0; isolated full cargo test --workspace --locked -- --test-threads=2
+      passed 1,325/0 failed/9 ignored/0 warnings (including ui::directory, ui::oracle_e2e,
+      distribution::listener_app_fences_reordered_host_messages_and_binding_loss,
+      and finder relocation); direct Node mcp-app.mjs 1/1; staged Hub live /health,
+      /mcp, setup --print-mcp-url, 401-before-405, Origin 403, query-cred 400, loopback
+      push add fail-closed (0 TCP connects), seeded push list/remove passed; fresh
+      isolated RUSTFLAGS=''-D warnings'' cargo build --release --locked passed; 8/8
+      committed & fresh strict codesign passed; 0 HeadlessOracle exports; cito v0.30.0;
+      packaging/release.py check (0.30.0), ruby -c, 63/63 packaging, 31/31 site-clipboard.mjs
+      passed; protected-root stat unchanged, clean git status, 0 lingering PIDs.'
+  - id: v98.verify-uiux
+    name: 'Wave 6B Verification (v98.verify-uiux): Multimodal & Contract UI/UX Audit
+      of ui://cito/listener & SettingsHubsTab.swift (v98)'
+    status: done
+    description: "```yaml\nstep_type: verification\neffect_class: no_repo_change\n\
+      repo_change_policy: no_repo_change\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n\n- **Binding Requirements:**\n\
+      \  - Execute strictly read-only UI/UX, design-token, accessibility, and surface-state\
+      \ verification at post-`v98.w6-repair` `HEAD` and emit a validated `verifier.report.v2`\
+      \ `PASS` across BOTH Phase `v98` interactive surfaces:\n    1. **Interactive\
+      \ MCP App (`ui://cito/listener` in `crates/cito-native/src/core/hub/mcp_app.rs`)**:\n\
+      \       - Verify zero external origins/assets (self-contained inline HTML/CSS/JS,\
+      \ MIME `text/html;profile=mcp-app`) and zero HTML injection (DOM text-safe rendering).\n\
+      \       - Verify paired Light and Dark appearance tokens meet `>= 4.5:1` WCAG\
+      \ AA contrast across all foreground/background/badge/button pairs, with ZERO\
+      \ raw `#FFB340` or `#34D399` on light backgrounds.\n       - Verify distinct\
+      \ accessible names (`Copy node address` vs `Copy signal message`), visible keyboard\
+      \ focus rings (`:focus-visible`), narrow-width text wrapping with zero horizontal\
+      \ overflow, and internal vertical scroll under constrained iframe height.\n\
+      \       - Verify exact 3-state delivery & poll UX: `Deliver to Conversation`\
+      \ sends `ui/message` with source metadata, `[trust: trusted|untrusted]`, untrusted\
+      \ warning, fenced inert payload, `signal/<hub>:<id>`, and explicit `cito_inbox(ack_all:\
+      \ false)` / `cito_inbox(ack_ids: [...])` instructions; successful `ui/message`\
+      \ displays `\"Sent to chat input — confirm in host to process\"` and stays retryable;\
+      \ items leave view ONLY on `acked_signal_ids` (visually distinct from `expired_signal_ids`);\
+      \ host rejection/absence of `ui/message` offers **`Copy Wake Prompt`** copying\
+      \ the full untruncated payload; explicit user-click lease renewal when needed\
+      \ (zero silent poll mutation).\n    2. **macOS Settings Companion (`src/macos/SettingsHubsTab.swift`\
+      \ & `src/macos/HeadlessOracle.swift`)**:\n       - Verify Share This Mac expanded\
+      \ address row places **`Copy MCP URL`** to the LEFT of **`Copy Invite Code`**\
+      \ on the `60 pt` centerline with `14 pt` right inset, active when host hub is\
+      \ running (copying credential-free `<selected_endpoint>/mcp`), disabled when\
+      \ stopped, and absent from the top toggle bar and port/token row.\n       -\
+      \ Verify remote Hub list action bar is unchanged, and remote Hub detail/editor\
+      \ sheet exposes MCP URL ONLY when `/health` advertises `mcp_enabled: true`.\n\
+      \       - Verify Light and Dark contrast, geometry, truncation/wrapping, and\
+      \ English-only vendor-neutral copy across both surfaces.\n\n- **Scope Clarifications\
+      \ / Caller Authority Exclusions:**\n  - **HOLD (`Tailscale` pill in `src/macos/SettingsHubsTab.swift:687`)**:\
+      \ `\"Tailscale\"` is an authorized, pre-existing product-spec VPN/mesh feature\
+      \ (`docs/DESIGN.md:52`, `README.md:84`, `site/docs/guide.html:303`), distinct\
+      \ from concrete Agent App / Human Channel integrations and company/internal\
+      \ names; keep `\"Tailscale\"` unchanged.\n  - **Live `cito hub push add` loopback\
+      \ boundary**: Staged production `cito hub push add` is expected to fail closed\
+      \ on loopback URLs (non-default test config only allows loopback); live staged\
+      \ smoke proves fail-closed loopback rejection + seeded `list`/`remove` + `/mcp`\
+      \ + `setup --print-mcp-url`, while positive challenge + HMAC-SHA256 delivery\
+      \ + `add/list/remove` is proven in `cargo test --workspace`.\n  - **macOS `sandbox-exec`\
+      \ `/bin/ps` boundary**: `sandbox-exec` denies setuid `/bin/ps` required by `distribution::finder_setup_relocation_hands_off_only_to_the_installed_bundle`;\
+      \ hermeticity without protected external writes is established by running an\
+      \ isolated Git archive in `mktemp -d` with isolated `HOME`/`TMPDIR`/`CITO_STATE_DIR`\
+      \ (`bin/cito-test-runner`), clean `git status`, `0` lingering PIDs, and pre/post\
+      \ `stat` checks on `~/.cito`, `~/.pi`, and `/Applications/Cito.app`.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Inspect rendered HTML/CSS/JS behavior (via headless\
+      \ browser or DOM/contrast evaluation if available, plus `HeadlessOracle` outputs\
+      \ for `SettingsHubsTab.swift`) without modifying any repository files.\n\n-\
+      \ **Boundary:** Owner `uiux-auditor`; strictly read-only (`allowed_paths: []`).\
+      \ Zero repo mutations.\n- **Admit:** Validated `verifier.report.v2` `PASS` confirming\
+      \ Light/Dark `>= 4.5:1` contrast, accessibility, geometry (`60 pt` / `14 pt`),\
+      \ and 3-state UX closure across `ui://cito/listener` and `SettingsHubsTab.swift`.\n\
+      - **Recovery:** Emit validated `verifier.report.v2` `FAIL` with exact contrast/geometry/accessibility\
+      \ counterexamples and file/symbol anchors."
+    verification: Read-only verifier.report.v2 PASS covering ui://cito/listener (Light/Dark
+      >=4.5:1 contrast, a11y, constrained scroll, 3-state delivery/fallback) and SettingsHubsTab.swift
+      (60pt/14pt geometry, remote Hub sheet gating, Light/Dark contrast)
+    evidence_template: '## Verifier Receipt (verifier.report.v2)
+
+      - Report path, target_ref, validator exit status (`valid: true, binding_checked:
+      true`)
+
+
+      ## UI/UX & Accessibility Audit Summary
+
+      - `ui://cito/listener` Light/Dark contrast (`>= 4.5:1`), zero raw `#FFB340`/`#34D399`
+      on light, accessible names, focus rings, narrow/constrained scroll, 3-state
+      transitions & fallback: <result>
+
+      - `SettingsHubsTab.swift` Share This Mac `Copy MCP URL` (`60 pt` centerline,
+      `14 pt` right inset, left of `Copy Invite Code`, absent from top/port rows)
+      & remote Hub detail sheet conditional gating (Light/Dark): <result>'
+    refs:
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    depends_on:
+    - v98.w6-repair
+    agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-09T21:45:20.883087Z'
+    done_at: '2026-12-09T22:19:18.979531+00:00'
+    evidence: 'Validated verifier.report.v2 PASS at git:e84a95674251f94cac422a1ba042fe9900371d13
+      (/tmp/cito-v98-bindings/verify-uiux.report.json; validator valid:true, binding_checked:true,
+      evidence_disposition:POSITIVE_EVIDENCE, 6/6 PROVEN). Witnessed: live Hub + Chromium
+      recovery proved BINDING_REQUIRED -> same-binding relisten removes acked card,
+      keeps expired card visible & disabled ("Expired — not confirmed as handled"),
+      restores only confirmed unread card, fences late ui/message replies and omitted
+      unread pages, and clears cards on listener switch, binding_generation change,
+      or teardown; Chromium 180x160 zero horizontal overflow, internal vertical scroll,
+      3 distinct copy accessible names, 3px keyboard focus ring, min contrast 7.28:1
+      light / 9.28:1 dark, zero external iframe requests; Swift sources unchanged
+      with 5 targeted AppKit tests + 1 standalone Node test confirming 60pt centerline,
+      14pt right inset, keyboard activation, remote editor mcp_enabled gating, and
+      Tailscale HOLD unchanged.'
+  - id: v98.gate
+    name: 'Wave 7 Terminal Gate (v98.gate): Phase v98 FULL PHASE_GATE Audit (4236197c..HEAD)
+      [REQUIRES_SKILL: contract-and-simplicity] (v98)'
+    status: done
+    description: "```yaml\nstep_type: gate\neffect_class: no_repo_change\nrepo_change_policy:\
+      \ no_repo_change\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - bin/**\n\
+      \    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n\
+      - **Binding Requirements:**\n  - Execute a strictly read-only `FULL PHASE_GATE`\
+      \ audit over `4236197cfeddd8125bb81953a852f21c250e42ab..HEAD`, consume both\
+      \ validated `v98.verify-runtime` and `v98.verify-uiux` receipts, and emit a\
+      \ validated `gate.report.v2` (`PASS` or `FAIL`) verifying complete closure of\
+      \ all Phase `v98` obligations and Global Non-Negotiables:\n    - **Ingress/Egress\
+      \ Caps & Rejection Rules**: headers `<= 64 KiB`, `/mcp` body `<= 1 MiB` (`413`),\
+      \ single JSON-RPC 2.0 object only (reject batch arrays & `Transfer-Encoding`),\
+      \ bounded deadlines, query-credential `400` pre-log/pre-persist, `session` `^[A-Za-z0-9._:-]{1,128}$`,\
+      \ `cito_send.message` `1..=65,536` Unicode code points, combined Hub `/mcp`\
+      \ response budget, active push caps (`8`/Node, `32`/principal, rate-limit, challenge\
+      \ concurrency), outbound connect `<= 5s` / total `<= 10s` / response `<= 64\
+      \ KiB` / event payload `<= 256 KiB` / UTF-8 scalar-boundary `16 KiB` `message_preview`\
+      \ + `message_truncated: true`.\n    - **`SM-1` Shared MCP Protocol & Hub Routing**:\
+      \ daemon-independent `core/mcp_protocol.rs` shared by `core/daemon/` and `core/hub/`\
+      \ (zero `core/hub/ -> DaemonService/LocalState` imports; `hub.rs` & `daemon/mcp.rs`\
+      \ not bloated); stateless `/mcp` & `<mount>/mcp` negotiating ONLY `2025-06-18`\
+      \ & `2025-11-25` (zero `Mcp-Session-Id`); pre-auth RFC 9728 & `OPTIONS` routing;\
+      \ `Origin` `403` across all modes incl. `OPTIONS`; Bearer auth BEFORE `405`\
+      \ method check; strict JSON-RPC classification (`-32700`/`-32600`/`200`/empty\
+      \ `202`).\n    - **`SM-2` `public_url`, RFC 9728, `verify_mcp` & Trust Domains**:\
+      \ validated HTTPS `public_url` (never from `Host`/forwarding headers); `/health`\
+      \ `mcp_enabled` & credential-free `mcp_url`; OIDC-without-`public_url` fail-closed\
+      \ on `/mcp` while `/v1/rpc` & `/v1/events` stay unchanged; RFC 9728 metadata\
+      \ + exact `resource_metadata` on `401`; `OidcVerifier::verify_mcp` accepting\
+      \ `at+jwt`/JWT, rejecting OIDC `nonce` & desktop `id_token`, `CITO_OIDC_MCP_AUDIENCES`\
+      \ disjoint from `CITO_OIDC_CLIENT_ID`, `403` role / `503 AUTH_UNAVAILABLE` /\
+      \ `401` aud; `oidc:<issuer>|<sub>` verified claims only; `token` single-principal\
+      \ domain ignoring `X-Cito-User`; `none` mode outbound push forbidden & strict\
+      \ `Host`; `rpc_with_caller`/`kv_put` rejecting forged `hub:mcp:*`/`hub:push:*`\
+      \ or cross-principal `\"mcp\"` Nodes.\n    - **`SM-3` Node Key, Session Selection,\
+      \ Idempotency & Lease Fencing**: `(principal_id, \"mcp\", session_id)` never\
+      \ `\"human\"`; `mcp-idem:<sha256_hex>` replay parity in `hub_signals.msg_id`;\
+      \ direct `hub_signals` query without `hub_consumers`; local daemon vs Hub `session`\
+      \ matrix (`conv:`, `tag:`, `_meta`, `BINDING_REQUIRED` + `candidates`, unbound\
+      \ `send`, single-Hub `hub` validation); `lease::attachment_availability` checking\
+      \ `hub:mcp:pull`/`hub:push:*` integer `lease_until_ms` BEFORE `host_id == \"\
+      hub\"` shortcut; `attachments()` `plugin_id` only for real external human-channel\
+      \ plugins; `binding_generation` increment, atomic `unlisten` cleanup, and async\
+      \ fencing; zero outbound callback URLs in `tools/call`.\n    - **`SM-4` Event\
+      \ Push**: MCP Events `events/list|subscribe|unsubscribe` (`capabilities.events`\
+      \ `-32015`, beta `-32027`, `cito.signal`, `webhook`, `cursor: null`, `7d`/`30d`\
+      \ TTL), canonical subscription key, synchronous Standard Webhooks challenge\
+      \ outside SQLite/lifecycle locks using RFC 2104 HMAC-SHA256 (`sha2`/`base64`/`getrandom`),\
+      \ `CITO_PUSH_ALLOWED_HOSTS` default-deny, query/secret redaction, operator CLI\
+      \ `cito hub push add|list|remove` (never in MCP `tools/list`), shared SSRF-hardened\
+      \ HTTPS dialer (`transport.rs`), lock-free bounded worker pool wired into `HubEngine::tick()`/`worker_delay()`/`clear_tables()`/`maintain()`/`<\
+      \ 200ms` shutdown, stable `webhook-id` retries, `2xx` NEVER setting `acked_at_ms`,\
+      \ `410` terminal, `429`/`5xx` `Retry-After` up to 5 attempts.\n    - **`SM-5`\
+      \ Interactive MCP App, macOS UI, CLI, Plugin & Docs**: `ui://cito/listener`\
+      \ inline HTML/CSS/JS (`text/html;profile=mcp-app`, `_meta.ui.resourceUri` on\
+      \ `cito_listen`/`cito_status`), SELECT-only auth-enforced `cito_poll`, `ui/message`\
+      \ trust/warning/fenced payload + retryable `Sent to chat input — confirm in\
+      \ host to process` (never setting `acked_at_ms`; `acked_signal_ids` vs `expired_signal_ids`)\
+      \ + `Copy Wake Prompt` fallback, Light/Dark `>= 4.5:1` contrast & accessibility;\
+      \ `SettingsHubsTab.swift` `Copy MCP URL` left of `Copy Invite Code` (`60 pt`\
+      \ centerline, `14 pt` right inset) + remote Hub detail sheet gated on `mcp_enabled:\
+      \ true`; `cito setup --print-mcp-url`; `plugins/codex/plugin.json` surfaces;\
+      \ `README.md`, `docs/DESIGN.md` §1.2, `deploy/hub/README.md`, `site/docs/`,\
+      \ and `site-clipboard.mjs` (`31+`) parity.\n    - **Global Non-Negotiables**:\
+      \ `CITO_VERSION == 0.30.0` (no bump/tag), `PRAGMA user_version == 7` (`core/state.rs`\
+      \ untouched), `Cargo.toml`/`Cargo.lock` untouched (zero new deps), zero external\
+      \ broker/Node.js runtime/bundler, zero hardcoded vendor/company names in `core/`\
+      \ or `src/macos/*.swift`, zero OAuth AS/login HTML/DCR in `cito hub`, 0 warnings\
+      \ across `fmt`/`clippy`/`test`/`release`, `8/8` strict `codesign`, `0` `HeadlessOracle`\
+      \ symbols in release `cito-ui`, zero open `Bucket 1 [MUST_FIX]` or `Bucket 2\
+      \ [SIMPLICITY / DE-BLOAT]` defects under `contract-and-simplicity` 4-Bucket\
+      \ Surface-ROI triage.\n\n- **Scope Clarifications / Caller Authority Exclusions:**\n\
+      \  - **HOLD (`Tailscale` pill in `src/macos/SettingsHubsTab.swift:687`)**: `\"\
+      Tailscale\"` is an authorized, pre-existing product-spec VPN/mesh feature (`docs/DESIGN.md:52`,\
+      \ `README.md:84`, `site/docs/guide.html:303`), distinct from concrete Agent\
+      \ App / Human Channel integrations and company/internal names; keep `\"Tailscale\"\
+      ` unchanged.\n  - **Live `cito hub push add` loopback boundary**: Staged production\
+      \ `cito hub push add` is expected to fail closed on loopback URLs (non-default\
+      \ test config only allows loopback); live staged smoke proves fail-closed loopback\
+      \ rejection + seeded `list`/`remove` + `/mcp` + `setup --print-mcp-url`, while\
+      \ positive challenge + HMAC-SHA256 delivery + `add/list/remove` is proven in\
+      \ `cargo test --workspace`.\n  - **macOS `sandbox-exec` `/bin/ps` boundary**:\
+      \ `sandbox-exec` denies setuid `/bin/ps` required by `distribution::finder_setup_relocation_hands_off_only_to_the_installed_bundle`;\
+      \ hermeticity without protected external writes is established by running an\
+      \ isolated Git archive in `mktemp -d` with isolated `HOME`/`TMPDIR`/`CITO_STATE_DIR`\
+      \ (`bin/cito-test-runner`), clean `git status`, `0` lingering PIDs, and pre/post\
+      \ `stat` checks on `~/.cito`, `~/.pi`, and `/Applications/Cito.app`.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Apply `AGENTS.md` Laws I–IV and `contract-and-simplicity`\
+      \ strictly within the native execution substrate and operational envelope.\n\
+      \n- **Boundary:** Owner `gate-reviewer`; strictly read-only (`allowed_paths:\
+      \ []`). Zero repo mutations.\n- **Admit:** Validated `gate.report.v2` `PASS`\
+      \ confirming zero open `Bucket 1 [MUST_FIX]` or `Bucket 2 [SIMPLICITY / DE-BLOAT]`\
+      \ defects across `4236197cfeddd8125bb81953a852f21c250e42ab..HEAD`.\n- **Recovery:**\
+      \ Emit validated `gate.report.v2` `FAIL` with a compact 4-column finding table\
+      \ and exact file/symbol anchors for targeted remediation."
+    verification: FULL PHASE_GATE gate.report.v2 PASS over 4236197cfeddd8125bb81953a852f21c250e42ab..HEAD
+      consuming v98.verify-runtime and v98.verify-uiux receipts
+    evidence_template: '## Gate Verdict (gate.report.v2)
+
+      - Report path, target_ref, validator exit status (`valid: true, binding_checked:
+      true`)
+
+      - Requirement matrix (SM-1..SM-5, Caps, Non-Negotiables) & Bucket 1/2 count
+      (`0`)
+
+
+      ## Witnessed Receipts Consumed
+
+      - `v98.verify-runtime` receipt summary
+
+      - `v98.verify-uiux` receipt summary'
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/setup.rs
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - plugins/codex/plugin.json
+    - README.md
+    - docs/DESIGN.md
+    - deploy/hub/README.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v98.w10-repair
+    - v98.w9-repair
+    - v98.w8-repair
+    - v98.w7-repair
+    - v98.verify-runtime
+    - v98.verify-uiux
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-10T03:51:04.854318Z'
+    done_at: '2026-12-10T04:01:56.953369+00:00'
+    evidence: '## Gate Verdict (gate.report.v2)
+
+      - Report path: `/tmp/cito-v98-bindings/gate.report.json` (`review_mode: "DELTA"`,
+      `target_ref: "git:210bba748474810b748dc27924bc8bc2a0b9bfb3"`, resumed `gate-reviewer`
+      `753c4500`)
+
+      - Validator receipt: `review_report_validator.py --kind gate --binding /tmp/cito-v98-bindings/gate.binding.json
+      /tmp/cito-v98-bindings/gate.report.json` -> `{"valid":true,"binding_checked":true,"kind":"gate","schema_version":"gate.report.v2","evidence_disposition":"POSITIVE_GATE_EVIDENCE","errors":[]}`
+      (`exit 0`)
+
+      - Requirement matrix (7/7 `PROVEN`): `V98-CAPS-INGRESS-EGRESS` (`PROVEN`), `V98-SM1-SHARED-MCP-ROUTING`
+      (`PROVEN`), `V98-SM2-PUBLIC-URL-RFC9728-AUTH` (`PROVEN`), `V98-SM3-NODE-SESSION-IDEM-LEASE`
+      (`PROVEN`), `V98-SM4-EVENT-PUSH-SSRF` (`PROVEN`), `V98-SM5-MCP-APP-UI-CLI-DOCS`
+      (`PROVEN`), `V98-NON-NEGOTIABLES` (`PROVEN`); `0` Bucket 1 / Bucket 2 findings.
+
+      - Independent Gate checks at `210bba74`: `cargo fmt --all -- --check`, `git
+      diff --check 4236197c..HEAD`, `cargo clippy --workspace --all-targets --locked
+      -- -D warnings`, `hub::regression_tests` (`35/35`), live staged `bin/cito` probes
+      on compatible WAL (`0644`) and DELETE (`0640`) backups + symlinked `hub.sqlite`
+      WAL-only refusal/recovery, `mcp-app.mjs` against staged `10,918`-byte `resources/read`
+      HTML + two live Hub authorities, `8/8` strict `codesign`, `0` `HeadlessOracle`
+      exports, `./bin/cito --version == cito v0.30.0`, `packaging/release.py check`,
+      `ruby -c`, `63/63` packaging, `31/31` site-clipboard, plus product-identical
+      `7c122923` full workspace receipt (`1,332 passed, 0 failed, 9 ignored`, Python
+      `3.11.18`, `--test-threads=2`).
+
+
+      ## Witnessed Receipts Consumed
+
+      - `v98.verify-runtime` (`36a2ed5f`): `/tmp/cito-v98-bindings/verify-runtime.report.json`
+      (`POSITIVE_EVIDENCE`, 6/6 `PROVEN` at `e84a9567`, `binding_checked: true`).
+
+      - `v98.verify-uiux` (`b3297cd2`): `/tmp/cito-v98-bindings/verify-uiux.report.json`
+      (`POSITIVE_EVIDENCE`, `V98-UIUX-MCP-APP-DESKTOP-SURFACE` `PROVEN` at `e84a9567`,
+      `binding_checked: true`).'
+  - id: v98.w6-repair
+    name: 'Wave 6 Repair (v98.w6-repair): Listener App Reconnect Card Preservation,
+      Parallel Test Stability & Binary Re-Staging [REQUIRES_SKILL: dse-closure] (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/tests/support/mcp-app.mjs\n\
+      \    - crates/cito-native/tests/support/distribution.rs\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n    - bin/**\n    -\
+      \ plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n  \
+      \  - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - src/macos/SettingsHubsTab.swift\n\
+      ```\n[REQUIRES_SKILL: dse-closure]\n\n- **Deliver:**\n  1. **`ui://cito/listener`\
+      \ binding-recovery card preservation (`crates/cito-native/src/core/hub/mcp_app.rs`)**:\n\
+      \     - Remove the pre-settlement `if (connection === 'unbound') { items.clear();\
+      \ el('signals').replaceChildren(); }` wipe in `refresh()` so retained cards\
+      \ survive `BINDING_REQUIRED` -> reconnect.\n     - Apply `p.acked_signal_ids`\
+      \ (remove acknowledged cards) and `p.expired_signal_ids` (mark `item.expired\
+      \ = true; item.deliver.disabled = true; item.state.textContent = 'Expired —\
+      \ not confirmed as handled'`) to the retained `items` map before rendering `p.unread_signals`.\n\
+      \     - In `showSignal(signal)`, when an existing non-expired card matches `signal.seq`,\
+      \ restore `previous.deliver.disabled = !canMessage` so active unread cards become\
+      \ deliverable again on reconnect, while expired or stale cards remain disabled.\n\
+      \     - Extend `crates/cito-native/tests/support/mcp-app.mjs` and `crates/cito-native/tests/support/distribution.rs`\
+      \ (`listener_app_...`) to prove full `BINDING_REQUIRED` -> same-session reconnect\
+      \ recovery across all 3 outcomes: expired watched card remains visible with\
+      \ `'Expired — not confirmed as handled'` and disabled delivery; active unread\
+      \ card remains visible with re-enabled delivery; acknowledged card is removed.\n\
+      \  2. **Full-suite test stability under parallel load (`--test-threads=2`)**:\n\
+      \     - `crates/cito-native/tests/support/ui/oracle_e2e.rs` (`recording_hub_mounts`):\
+      \ immediately call `remote.settimeout(None)` after `socket.create_connection(('127.0.0.1',\
+      \ int(backend)), timeout=5)` so idle SSE `/v1/events` streams are not dropped\
+      \ after 5s under CPU load (`edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint`).\n\
+      \     - `crates/cito-native/tests/support/ui/directory.rs` (`local_candidate_sections_and_actions_render_at_both_widths`):\
+      \ poll `refresh_available` + `query` within `wait(...)` until `last_active_ms\
+      \ == timestamp` (respecting `DaemonService::refresh_available`'s intentional\
+      \ 1.5s responsiveness budget while eliminating CPU-load flakes), then assert\
+      \ `refreshed == expected`.\n  3. **Re-stage binaries & full verification**:\n\
+      \     - Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, `RUSTFLAGS='-D warnings' cargo build --release --locked`\
+      \ (staging updated `bin/**` + `plugins/*/bin/**`), `cargo test --workspace --locked\
+      \ -- --test-threads=2`, and `node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs`\
+      \ (feeding shipped HTML on stdin).\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Keep `src/macos/SettingsHubsTab.swift` untouched (`\"Tailscale\"` is an\
+      \ intentional HOLD).\n  - Preserve `CITO_VERSION == 0.30.0`, `PRAGMA user_version\
+      \ == 7`, and untouched `Cargo.toml`/`Cargo.lock`.\n\n- **Boundary:** Owner `senior-engineer`;\
+      \ repo mutations strictly bounded to `scope.allowed_paths`; zero writes to `scope.blocked_paths`\
+      \ or external host state (`~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`).\n\
+      - **Admit:** All 3 deliverables verified with green `cargo fmt --all -- --check`,\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTFLAGS='-D\
+      \ warnings' cargo build --release --locked` (updated `bin/**` + `plugins/*/bin/**`),\
+      \ `cargo test --workspace --locked -- --test-threads=2`, and `node --test --test-isolation=none\
+      \ crates/cito-native/tests/support/mcp-app.mjs` fed shipped HTML on stdin.\n\
+      - **Recovery:** On failure or out-of-scope conflict, preserve diagnostics, leave\
+      \ protected paths untouched, and report `BLOCKED` or `FAIL` with exact command/test\
+      \ receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && RUSTFLAGS='-D warnings' cargo build --release --locked
+      && cargo test --workspace --locked -- --test-threads=2 && node --test --test-isolation=none
+      crates/cito-native/tests/support/mcp-app.mjs (with shipped HTML on stdin)
+    refs:
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v98.consolidate
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T21:18:22.305417Z'
+    done_at: '2026-12-09T21:45:09.198850+00:00'
+    evidence: 'Completed v98.w6-repair (commit c4f88370246f6a99c1139853f32e1a2a01416f51,
+      fast-forwarded to main, worktree removed, CodeGraph synced):
+
+      1. crates/cito-native/src/core/hub/mcp_app.rs: Replaced binary expired flag
+      with explicit status state machine (''unread'' | ''unconfirmed'' | ''expired'')
+      + sending lock and updateDelivery(item); removed items.clear() on unbound recovery
+      so same-listener/same-binding_generation recovery preserves prior cards, disables
+      delivery across BINDING_REQUIRED/unconfirmed/omitted recovery pages, keeps expired
+      cards visible & disabled with "Expired — not confirmed as handled", removes
+      only acked_signal_ids, and re-enables only confirmed unread cards while continuing
+      to clear on listener/generation switch or ui/resource-teardown.
+
+      2. crates/cito-native/tests/support/distribution.rs & mcp-app.mjs: Added real
+      Hub + Node VM test proving all three outcomes after BINDING_REQUIRED -> same-session
+      cito_listen -> cito_poll (expired retained disabled, unread restored, ACK removed),
+      late delivery reply fencing, in-flight send locking, and clearing on cito_unlisten/new
+      generation or teardown.
+
+      3. crates/cito-native/tests/support/ui/directory.rs & oracle_e2e.rs: Removed
+      test-side races without altering daemon 1.5s budget or weakening assertions
+      (wait() for updated_at_ms on refresh_available in directory.rs; remote.settimeout(None)
+      after 5s connect timeout in oracle_e2e.rs SSE proxy).
+
+      4. Verification: cargo fmt --all -- --check passed; cargo clippy --workspace
+      --all-targets --locked -- -D warnings passed; RUSTFLAGS=''-D warnings'' cargo
+      build --release --locked passed (8/8 binaries re-staged); codesign --verify
+      --deep --strict passed on all 8 staged binaries; nm -gU bin/cito-ui-darwin-arm64
+      showed 0 HeadlessOracle exports; ./bin/cito --version printed "cito v0.30.0";
+      cargo test --workspace --locked -- --test-threads=2 passed (1,325 passed, 0
+      failed, 9 ignored, 0 warnings); node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs
+      passed (1/1).'
+  - id: v98.w7-repair
+    name: 'Wave 7 Repair (v98.w7-repair): Close 6 Gate Bucket-1 Defects & Canonical-Key
+      Bucket-2 Dedup + Re-Stage Binaries [REQUIRES_SKILL: dse-closure] (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions/transport.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \    - crates/cito-native/src/core/auth.rs\n    - crates/cito-native/src/core/transport.rs\n\
+      \    - crates/cito-native/src/core/transport_tests.rs\n    - crates/cito-native/src/core/database.rs\n\
+      \    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/mcp.rs\n\
+      \    - crates/cito-native/src/core/hub/event_push.rs\n    - crates/cito-native/src/core/hub/mcp_app.rs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/tests/hub/auth_cases.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - crates/cito-native/tests/support/distribution.rs\n\
+      \    - crates/cito-native/tests/support/mcp-app.mjs\n    - bin/**\n    - plugins/*/bin/**\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - src/macos/**\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Binding Requirements (apply `dse-closure` across all siblings,\
+      \ shared helpers, and consumers for all 7 validated `v98.gate` findings from\
+      \ `/tmp/cito-v98-bindings/gate.report.json`):**\n  1. **`V98-GATE-01` (`crates/cito-native/src/core/daemon/http_actions/transport.rs:248-360`)**:\n\
+      \     - Wrap the daemon HTTP socket beneath `BufReader` in `http_boundary::DeadlineStream`\
+      \ per request so fragmented legal-size headers and bodies settle within a bounded\
+      \ absolute frame deadline (matching `crates/cito-native/src/core/hub/http.rs`\
+      \ without regressing bounded keep-alive reuse or `PEER_PID_TTL` idle wait; keep\
+      \ idle reuse and per-frame read budgets distinct).\n     - Add discriminating\
+      \ regression tests covering fragmented slow reads on both first and reused keep-alive\
+      \ connections.\n  2. **`V98-GATE-02` (`crates/cito-native/src/core/mcp_protocol.rs:42-64`)**:\n\
+      \     - Reject any present non-structured `params` member (anything other than\
+      \ JSON Object or Array, including `null`, `bool`, number, and string) with `-32600`\
+      \ (`RpcError::InvalidRequest`) BEFORE dispatching requests or classifying notifications\
+      \ in `classify_json_rpc`, while keeping omitted `params` and valid notifications\
+      \ admitted.\n     - Add regression tests covering both daemon `/mcp` and Hub\
+      \ `/mcp` (both request IDs -> `-32600` and no-ID notifications -> `-32600`,\
+      \ not `202`, preserving each surface's existing HTTP status conventions).\n\
+      \  3. **`V98-GATE-03` (`crates/cito-native/src/core/auth.rs:618-660` -> `crates/cito-native/src/core/config.rs:1019-1044`)**:\n\
+      \     - Reject `port() == Some(0)` in `HubAuth::set_mcp_config` (and audit sibling\
+      \ `event_push::SubscriptionKey::parse` / `strict_url` boundary if applicable\
+      \ without blocking valid ephemeral local bind ports), so `/health` never advertises\
+      \ a `:0` `mcp_url` rejected by `probe_hub_health`.\n     - Add a same-producer\
+      \ `/health` -> `probe_hub_health` round-trip test and an invalid `:0` configured-port\
+      \ rejection test.\n  4. **`V98-GATE-04` (`crates/cito-native/src/core/hub/mcp.rs:388-417,488-582`)**:\n\
+      \     - For keyed `cito_send` (`idempotency_key`), resolve matching committed\
+      \ `hub_signals` receipts (within the duplicate window, verifying sender, body,\
+      \ reply ref, and destination parity against the target registration even when\
+      \ unlistened) BEFORE filtering out unlistened readable aliases via `visit_directory`.\n\
+      \     - Unmatched/new sends still require an active/eligible destination (`LISTENER_NOT_FOUND`),\
+      \ and mismatched payloads, destinations, or principals still fail closed with\
+      \ `IDEMPOTENCY_CONFLICT`.\n     - Add a pre/post-unlisten keyed replay test\
+      \ paired with a fresh-key negative control on a readable alias.\n  5. **`V98-GATE-05`\
+      \ (`crates/cito-native/src/core/hub/event_push.rs:586-645`, `crates/cito-native/src/core/transport.rs:69-80,305-380,793-839`,\
+      \ `crates/cito-native/src/core/database.rs`)**:\n     - Remove blocking `Database::read`\
+      \ (which shares the writer `Mutex<Connection>` and can stall up to ~5s behind\
+      \ WAL `busy_handler` contention) from `HttpDeadline` / push `cancelled` checks,\
+      \ and check the wall-clock deadline (`Instant::now() >= self.at`) independently\
+      \ so `5s` connect and `10s` total outbound caps remain authoritative under WAL\
+      \ contention while preserving generation, unlisten, and cross-connection cancellation\
+      \ fences.\n     - Add a running-Hub WAL-contention deadline oracle distinct\
+      \ from shutdown.\n  6. **`V98-GATE-06` (`crates/cito-native/src/core/hub/mcp_app.rs:75-78,145-191`)**:\n\
+      \     - Fence `copy(text)` async `navigator.clipboard.writeText` rejection/completion\
+      \ by active selection (`selectionSeq`) and `ready` so late rejection from session\
+      \ A cannot repopulate/focus session B's manual-copy control or overwrite its\
+      \ notice.\n     - Fence `ui/initialize` `.then`/`.catch` on an App-lifetime\
+      \ `disposed` flag set by `ui/resource-teardown` so late initialize cannot set\
+      \ `ready = true`, emit `ui/notifications/initialized`, or install `setInterval(refresh,\
+      \ 5000)` after teardown.\n     - Extend `crates/cito-native/tests/support/mcp-app.mjs`\
+      \ (and any coupled Rust fixture in `tests/support/distribution.rs` if applicable)\
+      \ to assert both races.\n  7. **`V98-GATE-07` (`crates/cito-native/src/core/hub.rs:53-56`,\
+      \ `crates/cito-native/src/core/hub/event_push.rs:367`)**:\n     - Eliminate\
+      \ the redundant `canonical_key TEXT NOT NULL UNIQUE` column/index from `hub_event_subscriptions`\
+      \ (using `subscription_id TEXT PRIMARY KEY` as sole persisted identity per canonical\
+      \ subscription tuple), including a clean startup migration for any already-created\
+      \ `hub.sqlite` files that still contain `canonical_key`.\n     - Add a DB compatibility\
+      \ test opening an existing schema containing `canonical_key` and migrating cleanly\
+      \ while preserving stable subscription IDs and reads.\n  8. **Re-Staging & Full\
+      \ Verification**:\n     - Rebuild and re-stage all 8 binaries (`bin/**`, `plugins/*/bin/**`).\n\
+      \     - Verify all gates with zero warnings:\n       - `cargo fmt --all -- --check`\n\
+      \       - `cargo clippy --workspace --all-targets --locked -- -D warnings`\n\
+      \       - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n       -\
+      \ `8/8` strict `codesign --verify --deep --strict` on staged binaries\n    \
+      \   - `0` `HeadlessOracle` exports in `bin/cito-ui-darwin-arm64` (`nm -gU`)\n\
+      \       - `./bin/cito --version` == `cito v0.30.0`\n       - `cargo test --workspace\
+      \ --locked -- --test-threads=2`\n       - `node --test --test-isolation=none\
+      \ crates/cito-native/tests/support/mcp-app.mjs` (fed shipped HTML on stdin)\n\
+      \       - `python3 packaging/release.py check`\n       - `ruby -c packaging/homebrew/cito.rb`\n\
+      \       - `python3 -m unittest discover -s packaging` (63+ tests)\n       -\
+      \ `node --test crates/cito-native/tests/support/site-clipboard.mjs` (31+ tests)\n\
+      \     - Commit cleanly with zero untracked scratch.\n\n- **Implementation Notes\
+      \ (Non-Binding):**\n  - Preserve `CITO_VERSION == 0.30.0` (no bump/tag), `PRAGMA\
+      \ user_version == 7` (`crates/cito-native/src/core/state.rs` untouched), untouched\
+      \ `Cargo.toml`/`Cargo.lock` (zero new dependencies), and untouched `src/macos/**`.\n\
+      \  - Apply `dse-closure`: check sibling call sites and consumers for each finding\
+      \ before editing so no secondary copies or unclosed arms remain.\n\n- **Boundary:**\
+      \ Owner `senior-engineer`; repo mutations strictly bounded to `scope.allowed_paths`;\
+      \ zero writes to `scope.blocked_paths` or external host state (`~/.cito/**`,\
+      \ `~/.pi/**`, `/Applications/Cito.app/**`).\n- **Admit:** All 7 gate findings\
+      \ (`V98-GATE-01`..`V98-GATE-07`) closed with discriminating regression tests,\
+      \ all 8 binaries rebuilt/re-staged/strictly signed (`0` `HeadlessOracle` exports,\
+      \ `cito v0.30.0`), and all required fmt/clippy/build/test/mcp-app/packaging/homebrew/site-clipboard\
+      \ checks green with a clean commit and zero untracked scratch.\n- **Recovery:**\
+      \ On failure or out-of-scope conflict, preserve diagnostics, leave protected\
+      \ paths untouched, and report `BLOCKED` or `FAIL` with exact command/test receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && RUSTFLAGS='-D warnings' cargo build --release --locked
+      && codesign --verify --deep --strict (8/8 binaries) && nm -gU bin/cito-ui-darwin-arm64
+      (0 HeadlessOracle) && ./bin/cito --version == "cito v0.30.0" && cargo test --workspace
+      --locked -- --test-threads=2 && node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs
+      && python3 packaging/release.py check && ruby -c packaging/homebrew/cito.rb
+      && packaging unittest (63+) && site-clipboard.mjs (31+)
+    evidence_template: 'Commit SHA: <sha>
+
+      Findings closed (files + discriminating regression tests):
+
+      - V98-GATE-01 (daemon DeadlineStream): <changes + test names/results>
+
+      - V98-GATE-02 (mcp_protocol non-structured params -32600): <changes + test names/results>
+
+      - V98-GATE-03 (auth port 0 rejection & health round-trip): <changes + test names/results>
+
+      - V98-GATE-04 (keyed cito_send replay after alias unlisten): <changes + test
+      names/results>
+
+      - V98-GATE-05 (non-blocking WAL-contention HTTP deadline/cancel): <changes +
+      test names/results>
+
+      - V98-GATE-06 (mcp_app copy selectionSeq & initialize disposed fences): <changes
+      + test names/results>
+
+      - V98-GATE-07 (remove canonical_key + hub.sqlite migration): <changes + test
+      names/results>
+
+      Verification receipts:
+
+      - cargo fmt --all -- --check: <PASS/FAIL>
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: <PASS/FAIL>
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked (8/8 staged): <PASS/FAIL>
+
+      - codesign --verify --deep --strict (8/8): <PASS/FAIL>
+
+      - nm -gU bin/cito-ui-darwin-arm64 HeadlessOracle count: <0>
+
+      - ./bin/cito --version: <cito v0.30.0>
+
+      - cargo test --workspace --locked -- --test-threads=2: <passed/failed/ignored>
+
+      - node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs:
+      <passed/failed>
+
+      - python3 packaging/release.py check: <PASS/FAIL>
+
+      - ruby -c packaging/homebrew/cito.rb: <PASS/FAIL>
+
+      - packaging unittest: <count + PASS/FAIL>
+
+      - site-clipboard.mjs: <count + PASS/FAIL>
+
+      - git status clean / zero scratch: <confirmed>'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/core/database.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    depends_on:
+    - v98.verify-runtime
+    - v98.verify-uiux
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T22:28:34.787262Z'
+    done_at: '2026-12-09T23:23:18.547917+00:00'
+    evidence: 'Commit SHA: 0eda64e17684f5d6fc7a38310386aa2a74931348 (fast-forwarded
+      to main, worktree removed, CodeGraph synced)
+
+      Findings closed (files + discriminating regression tests):
+
+      - V98-GATE-01 (daemon DeadlineStream): Wrapped daemon HTTP BufReader in http_boundary::DeadlineStream
+      with per-frame FRAME_TIMEOUT (5s prod / 400ms test) distinct from PEER_PID_TTL
+      keep-alive idle wait (crates/cito-native/src/core/daemon/http_actions/transport.rs);
+      local_http_reuses_verified_pid_only_on_the_same_connection passed fragmented_header
+      and fragmented_reused_body.
+
+      - V98-GATE-02 (mcp_protocol non-structured params -32600): Rejected present
+      non-object/non-array params in classify_json_rpc before dispatch or notification
+      classification (crates/cito-native/src/core/mcp_protocol.rs); mcp_http_initialize_tool_schemas_and_malformed_boundaries
+      and http_mcp_stateless_mount_and_protected_resource_admission passed null/bool/number/string
+      params with and without request ID.
+
+      - V98-GATE-03 (auth port 0 rejection & health round-trip): Rejected url.port()
+      == Some(0) in HubAuth::set_mcp_config, event_push::SubscriptionKey::parse, and
+      EgressClient::post_with_options (auth.rs, event_push.rs, transport.rs); mcp_metadata_and_health_use_only_the_validated_public_endpoint
+      and http_mcp_stateless_mount_and_protected_resource_admission (real /health
+      -> probe_hub_health round-trip) passed.
+
+      - V98-GATE-04 (keyed cito_send replay after alias unlisten): Resolved committed
+      hub_signals receipts within duplicate_cutoff (verifying subject/registration
+      match, sender, body, reply ref) before visit_directory liveness filtering (hub/mcp.rs,
+      shared duplicate_cutoff in hub.rs); keyed_send_to_alias_replays_after_unlisten
+      passed pre/post-unlisten replay, fresh-key LISTENER_NOT_FOUND, and IDEMPOTENCY_CONFLICT
+      negative controls.
+
+      - V98-GATE-05 (non-blocking WAL-contention HTTP deadline/cancel): Added Connection::open_readonly
+      (zero busy timeout) for lock-free WAL snapshot cancellation in event_push::post_event
+      and checked Instant::now() >= self.at first in HttpDeadline::check (database.rs,
+      hub/event_push.rs, transport.rs); event_push_socket_deadline_under_running_hub_writer_contention
+      passed under active external WAL writer contention without Hub shutdown.
+
+      - V98-GATE-06 (mcp_app copy selectionSeq & initialize disposed fences): Fenced
+      copy(text) completion/rejection by ready && seq === selectionSeq and fenced
+      ui/initialize .then/.catch by disposed set on ui/resource-teardown (hub/mcp_app.rs);
+      mcp-app.mjs passed both late clipboard outcomes across selection switches and
+      both late initialize outcomes after teardown.
+
+      - V98-GATE-07 (remove canonical_key + hub.sqlite migration): Removed redundant
+      canonical_key column/UNIQUE index from SCHEMA and subscribe INSERT, added table-rebuild
+      migration preserving hub_event_deliveries & foreign keys in HubEngine::open_database,
+      and routed admin_cli add through open_database (hub.rs, event_push.rs); legacy_event_schema_preserves_subscriptions_and_delivery_state
+      passed across two opens + PRAGMA foreign_key_check + cascade delete.
+
+      Verification receipts:
+
+      - cargo fmt --all -- --check: PASS
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: PASS (0 warnings)
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked: PASS (0 warnings;
+      all 8 binaries re-staged)
+
+      - codesign --verify --deep --strict: 8/8 staged binaries PASS
+
+      - nm -gU bin/cito-ui-darwin-arm64; ./bin/cito --version: 0 HeadlessOracle exports;
+      cito v0.30.0
+
+      - cargo test --workspace --locked -- --test-threads=2: 1,328 passed, 0 failed,
+      9 ignored, 0 warnings
+
+      - node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs
+      (shipped HTML from staged release Hub): 1/1 PASS
+
+      - python3 packaging/release.py check: 0.30.0; /usr/bin/ruby -c packaging/homebrew/cito.rb:
+      Syntax OK; python3 -m unittest discover -s packaging (Python 3.11.18): 63/63
+      PASS; site-clipboard.mjs: 31/31 PASS.'
+  - id: v98.w8-repair
+    name: 'Wave 8 Repair (v98.w8-repair): Close 4 Gate DELTA Boundary Defects + Re-Stage
+      Binaries [REQUIRES_SKILL: dse-closure] (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/auth.rs\n    - crates/cito-native/src/core/hub/mcp.rs\n\
+      \    - crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/src/core/hub/event_push.rs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/tests/hub/auth_cases.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - crates/cito-native/tests/support/mcp-app.mjs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - src/macos/**\n\
+      ```\n[REQUIRES_SKILL: dse-closure]\n\n- **Binding Requirements (close all 4\
+      \ DELTA findings from `/tmp/cito-v98-bindings/gate.report.json`, applying `dse-closure`\
+      \ across sibling handlers, shared helpers, and consumers):**\n  1. **`V98-GATE-03-DELTA`\
+      \ (`crates/cito-native/src/core/auth.rs:618-688` -> `core/http_boundary.rs:18-34`)**:\n\
+      \     - In `HubAuth::set_mcp_config`, verify that the generated `/mcp` target\
+      \ AND RFC 9728 `/.well-known/oauth-protected-resource<mount>/mcp` request line\
+      \ (`\"GET \" + metadata_path + \" HTTP/1.1\\r\\n\"` <= 8,192 bytes, matching\
+      \ `http_boundary::read_head`) fit within the HTTP request-line limit; otherwise\
+      \ fail config admission before starting the Hub.\n     - Add regression tests\
+      \ verifying boundary-length mounts (rejected when metadata request line exceeds\
+      \ 8,192 bytes, and accepted max-boundary mounts successfully round-trip the\
+      \ exact `WWW-Authenticate` `resource_metadata` path to HTTP 200 metadata).\n\
+      \  2. **`V98-GATE-04-DELTA` (`crates/cito-native/src/core/hub/mcp.rs:494-570`)**:\n\
+      \     - Persist the original normalized destination address (`to_address`) in\
+      \ the committed signal JSON alongside the resolved target ID (`subject`). On\
+      \ keyed `cito_send` replay (`idempotency_key`):\n       - If the incoming normalized\
+      \ address matches `stored[\"to_address\"]` (and sender, body, reply ref, and\
+      \ target registration scope match), replay the committed receipt even after\
+      \ recipient unlisten;\n       - If the caller changed `to` (or for legacy rows\
+      \ lacking `to_address`), require the incoming address to resolve unambiguously\
+      \ via the live destination lookup (`Canonical` or live `visit_directory`) to\
+      \ the exact same `stored_target_id` — returning `IDEMPOTENCY_CONFLICT` if it\
+      \ resolves to a different node (e.g. B after A unlistens), is ambiguous, or\
+      \ fails to resolve, while never inserting a second signal.\n     - Add a regression\
+      \ test replicating the exact counterexample: A and B share an abbreviated alias,\
+      \ keyed send to canonical A succeeds, A unlistens so alias resolves to B with\
+      \ a fresh key, and reusing A's key with that alias returns `IDEMPOTENCY_CONFLICT`\
+      \ (never A's receipt or a second signal), while retrying with canonical A still\
+      \ replays A's receipt.\n  3. **`V98-GATE-06-DELTA` (`crates/cito-native/src/core/hub/mcp_app.rs:75-79,111-116,146-159`)**:\n\
+      \     - Fence `copy(text)` by BOTH active selection (`selectionSeq`) AND a monotonically\
+      \ incremented per-copy intent counter (`copySeq`), so an older clipboard completion/rejection\
+      \ within the same selection cannot overwrite the newer action's manual-copy\
+      \ text, notice, or focus.\n     - Extend `crates/cito-native/tests/support/mcp-app.mjs`\
+      \ to test clicking two different copy buttons on the same card (`Copy Wake Prompt`\
+      \ then `Copy signal message`), rejecting the second promise first and the first\
+      \ promise second, verifying the newer signal text stays intact and the stale\
+      \ rejection does not overwrite or steal focus.\n  4. **`V98-GATE-07-DELTA` (`crates/cito-native/src/core/hub/event_push.rs:706-807`)**:\n\
+      \     - In `event_push::admin_cli`, validate ALL required flags and policy inputs\
+      \ (`--principal`, `--url`, `--profile`, `--ttl-ms`, `SubscriptionKey::parse`,\
+      \ `CITO_PUSH_SIGNING_SECRET`, `CITO_PUSH_ALLOWED_HOSTS` / `push.permits`) BEFORE\
+      \ opening `hub.sqlite`, and open `Database::open(&path)` (NEVER invoking `HubEngine::open_database(&dir)`\
+      \ destructive schema migration from the sidecar CLI).\n     - If `hub_event_subscriptions`\
+      \ is missing or still contains `canonical_key` (unmigrated live older Hub DB),\
+      \ fail closed BEFORE any schema or table mutation with an explicit upgrade/restart\
+      \ error (`STATE_ERROR: Hub database schema requires restarting the Hub server\
+      \ before adding push subscriptions`), keeping startup migration in `HubEngine::open_database`\
+      \ intact.\n     - Add regression tests proving invalid `cito hub push add` (e.g.\
+      \ missing `--principal` or `--url`) against a legacy `canonical_key` DB leaves\
+      \ `canonical_key` and rows untouched, and valid `add` against a legacy DB without\
+      \ Hub restart fails cleanly without mutating the schema.\n  5. **Re-Staging\
+      \ & Full Verification**:\n     - Rebuild and re-stage all 8 binaries (`bin/**`,\
+      \ `plugins/*/bin/**`).\n     - Verify all gates with zero warnings:\n      \
+      \ - `cargo fmt --all -- --check`\n       - `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`\n       - `RUSTFLAGS='-D warnings' cargo build --release\
+      \ --locked`\n       - `8/8` strict `codesign --verify --deep --strict` on staged\
+      \ binaries\n       - `0` `HeadlessOracle` exports in `bin/cito-ui-darwin-arm64`\
+      \ (`nm -gU`)\n       - `./bin/cito --version` == `cito v0.30.0`\n       - `cargo\
+      \ test --workspace --locked -- --test-threads=2`\n       - `node --test --test-isolation=none\
+      \ crates/cito-native/tests/support/mcp-app.mjs` (staged Hub `resources/read`\
+      \ HTML)\n       - `python3 packaging/release.py check`\n       - `ruby -c packaging/homebrew/cito.rb`\n\
+      \       - `python3 -m unittest discover -s packaging`\n       - `node --test\
+      \ crates/cito-native/tests/support/site-clipboard.mjs`\n     - Commit cleanly\
+      \ with zero untracked scratch.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Preserve `CITO_VERSION == 0.30.0` (no bump/tag), `PRAGMA user_version ==\
+      \ 7` (`crates/cito-native/src/core/state.rs` untouched), untouched `Cargo.toml`/`Cargo.lock`\
+      \ (zero new dependencies), and untouched `src/macos/**`.\n  - Apply `dse-closure`:\
+      \ verify sibling callers/consumers of each touched boundary without expanding\
+      \ beyond `scope.allowed_paths`.\n\n- **Boundary:** Owner `senior-engineer`;\
+      \ repo mutations strictly bounded to `scope.allowed_paths`; zero writes to `scope.blocked_paths`\
+      \ or external host state (`~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`).\n\
+      - **Admit:** All 4 DELTA findings (`V98-GATE-03-DELTA`, `V98-GATE-04-DELTA`,\
+      \ `V98-GATE-06-DELTA`, `V98-GATE-07-DELTA`) closed with discriminating regression\
+      \ tests, all 8 binaries rebuilt/re-staged/strictly signed (`0` `HeadlessOracle`\
+      \ exports, `cito v0.30.0`), and all required fmt/clippy/build/test/mcp-app/packaging/homebrew/site-clipboard\
+      \ checks green with a clean commit and zero untracked scratch.\n- **Recovery:**\
+      \ On failure or out-of-scope conflict, preserve diagnostics, leave protected\
+      \ paths untouched, and report `BLOCKED` or `FAIL` with exact command/test receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && RUSTFLAGS='-D warnings' cargo build --release --locked
+      && codesign --verify --deep --strict (8/8 binaries) && nm -gU bin/cito-ui-darwin-arm64
+      (0 HeadlessOracle) && ./bin/cito --version == "cito v0.30.0" && cargo test --workspace
+      --locked -- --test-threads=2 && node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs
+      && python3 packaging/release.py check && ruby -c packaging/homebrew/cito.rb
+      && python3 -m unittest discover -s packaging && node --test crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: Commit SHA + per-finding fix & regression test names (V98-GATE-03-DELTA,
+      V98-GATE-04-DELTA, V98-GATE-06-DELTA, V98-GATE-07-DELTA) + receipts for fmt,
+      clippy, release build, 8/8 codesign, 0 HeadlessOracle exports, ./bin/cito --version
+      == cito v0.30.0, cargo test, mcp-app.mjs (staged Hub HTML), packaging/release.py
+      check, ruby -c, packaging unittest, and site-clipboard.mjs
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    depends_on:
+    - v98.w7-repair
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-09T23:32:47.822638Z'
+    done_at: '2026-12-10T00:25:16.430804+00:00'
+    evidence: 'Commit SHA: 215a0e3d088d60d97c7a5569f4a4a998495f74d5 (fast-forwarded
+      to main, worktree removed, CodeGraph synced)
+
+      Findings closed:
+
+      - V98-GATE-03-DELTA (crates/cito-native/src/core/auth.rs, tests/hub/cases.rs):
+      Enforced Self::metadata_path(&url).len() + "GET  HTTP/1.1\r\n".len() <= 8192
+      in HubAuth::set_mcp_config; verified exact 8,192-byte request-line mount returns
+      401 with WWW-Authenticate resource_metadata round-tripping to HTTP 200 metadata,
+      and +1 byte mount is rejected at config admission.
+
+      - V98-GATE-04-DELTA (crates/cito-native/src/core/hub/mcp.rs, hub/regression_tests.rs):
+      Persisted normalized to_address in signal JSON; keyed send replays after unlisten
+      when stored["to_address"] == to, and when to changed (or legacy rows lack to_address)
+      requires unambiguous live resolution to the exact committed target ID; verified
+      keyed_send_checks_changed_alias_against_live_destination (A+B shared alias,
+      A unlistens, fresh alias hits B, reusing A''s key with alias returns IDEMPOTENCY_CONFLICT,
+      retrying canonical A replays A''s receipt, legacy rows without to_address also
+      covered).
+
+      - V98-GATE-06-DELTA (crates/cito-native/src/core/hub/mcp_app.rs, tests/support/mcp-app.mjs):
+      Fenced copy(text) completion/rejection by ready && seq === selectionSeq && intent
+      === copySeq; extended mcp-app.mjs for reversed same-card copy completions (Copy
+      Wake Prompt then Copy signal message) preserving newer text, notice, and focus.
+
+      - V98-GATE-07-DELTA (crates/cito-native/src/core/hub/event_push.rs, hub/regression_tests.rs):
+      Extracted validate_delivery + SubscriptionKey::parse before Database::open(&path)
+      in admin_cli (never calling HubEngine::open_database DDL from CLI), and rejected
+      missing or canonical_key legacy tables with STATE_ERROR without schema/row mutation;
+      verified invalid and valid add against legacy canonical_key DB preserve schema
+      and rows while Hub startup migration still succeeds.
+
+      Verification receipts:
+
+      - cargo fmt --all -- --check: PASS
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: PASS (0 warnings)
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked: PASS (0 warnings;
+      8/8 binaries re-staged)
+
+      - codesign --verify --deep --strict: 8/8 staged binaries PASS
+
+      - nm -gU bin/cito-ui-darwin-arm64; ./bin/cito --version: 0 HeadlessOracle exports;
+      cito v0.30.0
+
+      - cargo test --workspace --locked -- --test-threads=2: 1,329 passed, 0 failed,
+      9 ignored, 0 warnings
+
+      - node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs
+      (10,859-byte listener HTML from staged Hub HTTP 200): 1/1 PASS
+
+      - python3 packaging/release.py check: 0.30.0; /usr/bin/ruby -c packaging/homebrew/cito.rb:
+      Syntax OK; packaging unittest: 63/63 PASS; site-clipboard.mjs: 31/31 PASS.'
+  - id: v98.w9-repair
+    name: 'Wave 9 Repair (v98.w9-repair): Close 3 Gate DELTA2 Boundary Defects + Re-Stage
+      Binaries [REQUIRES_SKILL: dse-closure] (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/database.rs\n    - crates/cito-native/src/core/hub/mcp.rs\n\
+      \    - crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/src/core/hub/event_push.rs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/tests/support/mcp-app.mjs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - src/macos/**\n\
+      ```\n[REQUIRES_SKILL: dse-closure]\n\n- **Binding Requirements (close all 3\
+      \ `DELTA2` Bucket 1 defects from `/tmp/cito-v98-bindings/gate.report.json`,\
+      \ applying `dse-closure` across sibling handlers, shared helpers, and consumers):**\n\
+      \  1. **`V98-GATE-04-DELTA2` (`crates/cito-native/src/core/hub/mcp.rs:508-562`,\
+      \ `crates/cito-native/src/core/hub/regression_tests.rs`)**:\n     - For legacy\
+      \ `hub_signals` rows lacking `to_address` (`stored[\"to_address\"].is_null()`),\
+      \ identical alias replay after recipient unlisten currently returns `IDEMPOTENCY_CONFLICT`\
+      \ because `None` falls directly into live `visit_directory`.\n     - Preserve\
+      \ prior-binary alias receipt continuity when the recipient unlisted and no other\
+      \ live node matches that alias: when `stored[\"to_address\"].is_null()`, if\
+      \ live `visit_directory` finds no conflicting live node (`listener_id != id`,\
+      \ returning `IDEMPOTENCY_CONFLICT` if a different live node such as B matches\
+      \ that alias after A unlistens or if multiple live nodes match), fall back to\
+      \ `registration(id)` and verify `address.matches(&reg, principal_matches(s(&reg,\
+      \ \"principal_id\"), principal))` holds before returning the committed receipt.\n\
+      \     - Keep canonical A replay returning A's receipt, return `IDEMPOTENCY_CONFLICT`\
+      \ when a different live node matches the alias (e.g., B after A unlistens),\
+      \ and never publish a second signal.\n     - Add discriminating regression tests\
+      \ in `crates/cito-native/src/core/hub/regression_tests.rs` covering legacy (`to_address`-absent)\
+      \ alias replay after recipient unlisten when unambiguous (replays prior receipt\
+      \ without publishing a second signal) and when another live node B matches that\
+      \ alias after A unlistens (returns `IDEMPOTENCY_CONFLICT` while canonical A\
+      \ still replays A's receipt).\n  2. **`V98-GATE-06-DELTA2` (`crates/cito-native/src/core/hub/mcp_app.rs:75-80`,\
+      \ `crates/cito-native/tests/support/mcp-app.mjs`)**:\n     - In `copy(text)`,\
+      \ when an earlier copy fails (showing `#manual` with `#copyText` populated)\
+      \ and a subsequent copy in the same selection succeeds, hide `#manual` (`el('manual').hidden\
+      \ = true`) and clear `el('copyText').value = ''` alongside `notify('Copied')`,\
+      \ so stale manual-copy text is never left visible next to `\"Copied\"`.\n  \
+      \   - Ensure focus is not stolen on copy success, while a newer denial still\
+      \ presents its own text and focuses/selects `#copyText`.\n     - Add a denied-then-success\
+      \ distinct-payload regression test in `crates/cito-native/tests/support/mcp-app.mjs`\
+      \ within the same visible selection (verifying `#manual.hidden === true`, `#copyText.value\
+      \ === ''`, notice is `'Copied'`, and focus is not stolen), alongside existing\
+      \ reversed-order completion and selection/teardown tests.\n  3. **`V98-GATE-07-DELTA2`\
+      \ (`crates/cito-native/src/core/database.rs`, `crates/cito-native/src/core/hub/event_push.rs:731-831`,\
+      \ `crates/cito-native/src/core/hub/regression_tests.rs`)**:\n     - Calling\
+      \ `Database::open(&path)` before schema inspection executes `PRAGMA journal_mode=WAL`\
+      \ and `set_permissions(0o600)`, mutating file permissions (`0644 -> 0600`) and\
+      \ journal mode (`DELETE -> WAL` + file digest change) on rejected pre-v98 backups,\
+      \ missing-table DBs, and `canonical_key` DBs before returning `STATE_ERROR`.\n\
+      \     - Inspect schema read-only first using `Connection::open_readonly`, falling\
+      \ back to `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI` with `mode=ro&immutable=1`\
+      \ ONLY when `open_readonly` fails due to missing `-shm` AND `-wal` is absent\
+      \ or 0 bytes (so standalone `sqlite3 .backup` WAL files are read without creating\
+      \ `-wal`/`-shm` or mutating permissions/journal mode).\n     - Keep `list` strictly\
+      \ read-only (never opening via `Database::open` or mutating permissions/journal\
+      \ mode), and fail closed before `Database::open(&path)` with `STATE_ERROR: Hub\
+      \ database schema requires restarting the Hub server before adding push subscriptions`\
+      \ whenever `hub_event_subscriptions` is missing or still contains `canonical_key`.\
+      \ Audit sibling `admin_cli` actions (`list`, `remove`, `add`) under `dse-closure`\
+      \ so rejected/read-only invocations never mutate durable DB bytes, journal mode,\
+      \ or permissions.\n     - Add regression tests in `crates/cito-native/src/core/hub/regression_tests.rs`\
+      \ exercising: (a) an authentic missing-table `0644` WAL backup (`sqlite3 .backup`\
+      \ / standalone WAL without `-shm`), (b) a `0640` rollback-journal (`DELETE`\
+      \ mode) missing-table DB, and (c) a legacy `canonical_key` DB — asserting exact\
+      \ file permissions, journal mode, file SHA-256 bytes, and row parity remain\
+      \ completely untouched on rejection (and on `list`).\n  4. **Re-Staging & Full\
+      \ Verification**:\n     - Rebuild and re-stage all 8 binaries (`bin/**`, `plugins/*/bin/**`).\n\
+      \     - Verify all gates with zero warnings:\n       - `cargo fmt --all -- --check`\n\
+      \       - `cargo clippy --workspace --all-targets --locked -- -D warnings`\n\
+      \       - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n       -\
+      \ `8/8` strict `codesign --verify --deep --strict` on staged binaries\n    \
+      \   - `0` `HeadlessOracle` exports in `bin/cito-ui-darwin-arm64` (`nm -gU`)\n\
+      \       - `./bin/cito --version` == `cito v0.30.0`\n       - `cargo test --workspace\
+      \ --locked -- --test-threads=2`\n       - `node --test --test-isolation=none\
+      \ crates/cito-native/tests/support/mcp-app.mjs`\n       - `python3 packaging/release.py\
+      \ check`\n       - `ruby -c packaging/homebrew/cito.rb`\n       - `python3 -m\
+      \ unittest discover -s packaging`\n       - `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \     - Commit cleanly with zero untracked scratch.\n\n- **Implementation Notes\
+      \ (Non-Binding):**\n  - Preserve `CITO_VERSION == 0.30.0` (no bump/tag), `PRAGMA\
+      \ user_version == 7` (`crates/cito-native/src/core/state.rs` untouched), untouched\
+      \ `Cargo.toml`/`Cargo.lock` (zero new dependencies), and untouched `src/macos/**`.\n\
+      \  - Apply `dse-closure`: verify sibling callers/consumers of each touched boundary\
+      \ without expanding beyond `scope.allowed_paths`.\n\n- **Boundary:** Owner `senior-engineer`;\
+      \ repo mutations strictly bounded to `scope.allowed_paths`; zero writes to `scope.blocked_paths`\
+      \ or external host state (`~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`).\n\
+      - **Admit:** All 3 `DELTA2` findings (`V98-GATE-04-DELTA2`, `V98-GATE-06-DELTA2`,\
+      \ `V98-GATE-07-DELTA2`) closed with discriminating regression tests, all 8 binaries\
+      \ rebuilt/re-staged/strictly signed (`0` `HeadlessOracle` exports, `cito v0.30.0`),\
+      \ and all required fmt/clippy/build/test/mcp-app/packaging/homebrew/site-clipboard\
+      \ checks green with a clean commit and zero untracked scratch.\n- **Recovery:**\
+      \ On failure or out-of-scope conflict, preserve diagnostics, leave protected\
+      \ paths untouched, and report `BLOCKED` or `FAIL` with exact command/test receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && RUSTFLAGS='-D warnings' cargo build --release --locked
+      && codesign --verify --deep --strict (8/8 binaries) && nm -gU bin/cito-ui-darwin-arm64
+      (0 HeadlessOracle) && ./bin/cito --version == "cito v0.30.0" && cargo test --workspace
+      --locked -- --test-threads=2 && node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs
+      && python3 packaging/release.py check && ruby -c packaging/homebrew/cito.rb
+      && python3 -m unittest discover -s packaging && node --test crates/cito-native/tests/support/site-clipboard.mjs
+    refs:
+    - crates/cito-native/src/core/database.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    depends_on:
+    - v98.w8-repair
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-10T00:42:36.747538Z'
+    done_at: '2026-12-10T02:03:04.301281+00:00'
+    evidence: 'Commit SHA: 3ec5a611bd2d3d694fd8f19ced5fac77b59814f7 (fast-forwarded
+      to main, worktree removed, CodeGraph synced)
+
+      Findings closed:
+
+      - V98-GATE-04-DELTA2 (crates/cito-native/src/core/hub/mcp.rs, hub/regression_tests.rs):
+      For legacy hub_signals rows lacking to_address, non-canonical keyed replay checks
+      resolve(CONFLICT)? first and only falls back to registration(id)?.filter(matches)
+      when no live node matches that alias (preserving prior-binary alias replay after
+      unlisten/upgrade without publishing a second signal, while returning IDEMPOTENCY_CONFLICT
+      if another live node such as B claims the alias, and replaying canonical A).
+      Verified both in regression_tests and via cross-version staged 75e83778 -> 3ec5a611
+      Hub DB replay probe.
+
+      - V98-GATE-06-DELTA2 (crates/cito-native/src/core/hub/mcp_app.rs, tests/support/mcp-app.mjs):
+      On clipboard.writeText success within the current selection/copy intent, copy(text)
+      hides #manual (el(''manual'').hidden = true), clears #copyText (el(''copyText'').value
+      = ''''), and sets notice ''Copied'' without stealing focus. Extended mcp-app.mjs
+      with denied-then-success distinct-payload test alongside reversed-order completion
+      and selection/teardown checks.
+
+      - V98-GATE-07-DELTA2 (crates/cito-native/src/core/database.rs, crates/cito-native/src/core/hub/event_push.rs,
+      hub/regression_tests.rs): Added Connection::open_readonly (mode=ro&readonly_shm=1)
+      + Connection::inspect (falling back to mode=ro&immutable=1 only on SQLITE_CANTOPEN
+      when -shm is absent, -wal is absent/0-byte, and header format bytes == [2,2])
+      + Database::open_existing; admin_cli runs inspect() read-only before Database::open_existing
+      (and keeps list strictly read-only on inspect()), rejecting missing/canonical_key
+      tables with STATE_ERROR without altering permissions, journal mode, SHA-256
+      bytes, or sidecars. Verified against real pre-v98 sqlite3 .backup (0644 WAL),
+      0640 DELETE-mode DB, legacy canonical_key DB, and nonempty WAL DB.
+
+      Verification receipts:
+
+      - cargo fmt --all -- --check: PASS
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: PASS (0 warnings)
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked: PASS (0 warnings;
+      8/8 binaries re-staged)
+
+      - codesign --verify --deep --strict: 8/8 staged binaries PASS
+
+      - nm -gU bin/cito-ui-darwin-arm64; ./bin/cito --version: 0 HeadlessOracle exports;
+      cito v0.30.0
+
+      - cargo test --workspace --locked -- --test-threads=2 (Python 3.11.18): 1,331
+      passed, 0 failed, 9 ignored, 0 warnings
+
+      - node --test --test-isolation=none crates/cito-native/tests/support/mcp-app.mjs
+      (10,918-byte HTML from staged Hub resources/read): 1/1 PASS
+
+      - python3 packaging/release.py check: 0.30.0; /usr/bin/ruby -c packaging/homebrew/cito.rb:
+      Syntax OK; packaging unittest: 63/63 PASS; site-clipboard.mjs: 31/31 PASS.'
+  - id: v98.w10-repair
+    name: 'Wave 10 Repair (v98.w10-repair): Close 2 Gate DELTA3 SQLite Admission &
+      Symlink Defects + Re-Stage Binaries [REQUIRES_SKILL: dse-closure] (v98)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/database.rs\n    - crates/cito-native/src/core/hub/event_push.rs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - bin/**\n \
+      \   - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - crates/cito-native/src/core/state.rs\n    - src/macos/**\n\
+      ```\n[REQUIRES_SKILL: dse-closure]\n\n- **Binding Requirements (close both `DELTA3`\
+      \ Bucket 1 SQLite defects from `/tmp/cito-v98-bindings/gate.report.json`, applying\
+      \ `dse-closure` across sibling handlers, shared helpers, and consumers):**\n\
+      \  1. **`V98-GATE-07-DELTA3-A` (`crates/cito-native/src/core/hub/event_push.rs:778-839`,\
+      \ `crates/cito-native/src/core/database.rs:293-308`, `crates/cito-native/src/core/hub/regression_tests.rs`)**:\n\
+      \     - `Database::open_existing` currently shares `open_writer` (which runs\
+      \ `PRAGMA journal_mode=WAL` and `set_permissions(0o600)`), AND `event_push::admin_cli`\
+      \ opens `writer()` before checking whether `remove --id` exists or whether `add`'s\
+      \ `key.admit` + webhook challenge pass. On a compatible `0644` SQLite backup,\
+      \ `push remove --id unknown` and `push add` for an unbound principal each exited\
+      \ 1 after changing file mode to `0600`.\n     - In `Database::open_existing`,\
+      \ do NOT run `PRAGMA journal_mode=WAL` or `set_permissions(0o600)` (run only\
+      \ `PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`), keeping Hub startup\
+      \ `Database::open` journal/permission normalization separate.\n     - In `event_push::admin_cli`\
+      \ (`remove` and `add`), perform read-only preflight admission on `inspect()`\
+      \ BEFORE opening `Database::open_existing`:\n       - `remove`: check `SELECT\
+      \ subscription_id ...` on the read-only `inspect()` connection; if missing,\
+      \ return `Error::Unknown` without opening a writer; only when found open `Database::open_existing`\
+      \ for the atomic `remove` transaction.\n       - `add`: run `key.admit(&reader,\
+      \ profile)` on the read-only `inspect()` connection AND run the challenge slot\
+      \ / `rate_delay` / `signed_post` challenge BEFORE calling `Database::open_existing`\
+      \ for the atomic commit transaction (`subscribe` re-verifying `key.admit`, `generation`,\
+      \ and `old == prior` inside `db.transaction`).\n     - Verify in `crates/cito-native/src/core/hub/regression_tests.rs`\
+      \ that `push remove --id unknown`, `push add` with an unbound principal, and\
+      \ `push add` failing challenge against BOTH a compatible `0644` standalone WAL\
+      \ backup (`sqlite3 .backup`) AND a compatible `0640` `DELETE`-mode DB leave\
+      \ file bytes, SHA-256, mode, journal mode, and sidecars completely untouched\
+      \ (while successful `add`/`remove` continue using existing transactional existence,\
+      \ generation, and authorization fences).\n  2. **`V98-GATE-07-DELTA3-B` (`crates/cito-native/src/core/database.rs:70-112`,\
+      \ `crates/cito-native/src/core/hub/event_push.rs:768-807`, `crates/cito-native/src/core/hub/regression_tests.rs`)**:\n\
+      \     - `Connection::inspect(path)` currently checks `-wal`/`-shm` sidecars\
+      \ using the caller-spelled `path`, whereas SQLite resolves final-component/parent\
+      \ symlinks to the real file; a `hub.sqlite` symlink pointing to a real DB with\
+      \ an uncheckpointed `-wal` and missing `-shm` bypassed the `-wal` check and\
+      \ returned a false `{subscriptions: []}` via `mode=ro&immutable=1`.\n     -\
+      \ Canonicalize `path` first (`let resolved = std::fs::canonicalize(path)`) and\
+      \ resolve/open `&resolved` for both `open_readonly` and `immutable=1`, checking\
+      \ `-shm` / `-wal` sidecars on `&resolved`, verifying `resolved` is a regular\
+      \ file, and verifying snapshot stability (matching `(dev, ino, len, modified)`\
+      \ and absent `-shm` / absent-or-empty `-wal` both before `immutable=1` open\
+      \ AND after the read completes — e.g., returning/using an explicit consistency-checked\
+      \ inspect helper so a snapshot cannot silently change under `immutable=1`).\
+      \ Keep `Connection::open_readonly` on live snapshots for the cancellation reader\
+      \ (`post_event`).\n     - Verify in `crates/cito-native/src/core/hub/regression_tests.rs`\
+      \ that a `hub.sqlite` symlink pointing to a DB with a committed uncheckpointed\
+      \ `-wal` and missing `-shm` refuses inspection (never returning `{subscriptions:\
+      \ []}`), while a symlink pointing to an actual standalone `sqlite3 .backup`\
+      \ (`0644`, no `-wal`/`-shm`) still inspects cleanly without mutating bytes,\
+      \ mode, or sidecars.\n  3. **Re-Staging & Full Verification**:\n     - Rebuild\
+      \ and re-stage all 8 binaries (`bin/**`, `plugins/*/bin/**`).\n     - Verify\
+      \ all gates with zero warnings:\n       - `cargo fmt --all -- --check`\n   \
+      \    - `cargo clippy --workspace --all-targets --locked -- -D warnings`\n  \
+      \     - `RUSTFLAGS='-D warnings' cargo build --release --locked`\n       - `8/8`\
+      \ strict `codesign --verify --deep --strict` on staged binaries\n       - `0`\
+      \ `HeadlessOracle` exports in `bin/cito-ui-darwin-arm64` (`nm -gU`)\n      \
+      \ - `./bin/cito --version` == `cito v0.30.0`\n       - `cargo test --workspace\
+      \ --locked -- --test-threads=2` (with Python 3.11)\n       - `node --test --test-isolation=none\
+      \ crates/cito-native/tests/support/mcp-app.mjs`\n       - `python3 packaging/release.py\
+      \ check`\n       - `ruby -c packaging/homebrew/cito.rb`\n       - `python3 -m\
+      \ unittest discover -s packaging`\n       - `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \     - Commit cleanly with zero untracked scratch.\n\n- **Implementation Notes\
+      \ (Non-Binding):**\n  - Preserve `CITO_VERSION == 0.30.0` (no bump/tag), `PRAGMA\
+      \ user_version == 7` (`crates/cito-native/src/core/state.rs` untouched), untouched\
+      \ `Cargo.toml`/`Cargo.lock` (zero new dependencies), and untouched `src/macos/**`.\n\
+      \  - Apply `dse-closure`: audit all sibling callers/consumers of `Database::open_existing`,\
+      \ `Connection::inspect`, `Connection::open_readonly`, `subscribe`, `remove`,\
+      \ and `admin_cli` without expanding beyond `scope.allowed_paths`.\n\n- **Boundary:**\
+      \ Owner `senior-engineer`; repo mutations strictly bounded to `scope.allowed_paths`;\
+      \ zero writes to `scope.blocked_paths` or external host state (`~/.cito/**`,\
+      \ `~/.pi/**`, `/Applications/Cito.app/**`).\n- **Admit:** Both `DELTA3` findings\
+      \ (`V98-GATE-07-DELTA3-A`, `V98-GATE-07-DELTA3-B`) closed with discriminating\
+      \ regression tests, all 8 binaries rebuilt/re-staged/strictly signed (`0` `HeadlessOracle`\
+      \ exports, `cito v0.30.0`), and all required fmt/clippy/build/test/mcp-app/packaging/homebrew/site-clipboard\
+      \ checks green with a clean commit and zero untracked scratch.\n- **Recovery:**\
+      \ On failure or out-of-scope conflict, preserve diagnostics, leave protected\
+      \ paths untouched, and report `BLOCKED` or `FAIL` with exact command/test receipts."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && RUSTFLAGS='-D warnings' cargo build --release --locked
+      && codesign --verify --deep --strict (8/8 binaries) && nm -gU bin/cito-ui-darwin-arm64
+      (0 HeadlessOracle) && ./bin/cito --version == "cito v0.30.0" && cargo test --workspace
+      --locked -- --test-threads=2 (Python 3.11) && node --test --test-isolation=none
+      crates/cito-native/tests/support/mcp-app.mjs && python3 packaging/release.py
+      check && ruby -c packaging/homebrew/cito.rb && python3 -m unittest discover
+      -s packaging && node --test crates/cito-native/tests/support/site-clipboard.mjs
+    refs:
+    - crates/cito-native/src/core/database.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/src/core/hub.rs
+    depends_on:
+    - v98.w9-repair
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-10T02:12:57.964669Z'
+    done_at: '2026-12-10T03:50:52.637353+00:00'
+    evidence: 'Artifact:
+
+      - Rebased & fast-forwarded commit on main: c5b9dbdf0ba745e0f6c78892df6880ddd4f2d264
+      (exact non-plan.yaml tree parity with pre-rebase candidate 7c122923f3e63e10edba23ad2a39f06ba574f01b;
+      CodeGraph synced; worktree .vectl/worktrees/v98.w10-repair removed, +~2.14 GiB
+      free).
+
+
+      Implementation & Closure:
+
+      - V98-GATE-07-DELTA3-A (crates/cito-native/src/core/database.rs, crates/cito-native/src/core/hub/event_push.rs,
+      regression_tests.rs): Separated Database::open_existing from Hub startup WAL/chmod
+      normalization (open_existing only sets busy_timeout=5000 and foreign_keys=ON),
+      and updated admin_cli remove/add to run read-only Connection::inspect preflight
+      checks (subscription lookup for remove; key.admit + webhook challenge for add)
+      before ever opening Database::open_existing. Rejected remove/add against both
+      0644 WAL backups and 0640 DELETE databases (plus symlinked aliases) preserve
+      file bytes (SHA-256), mode, journal mode, and sidecars, while successful mutations
+      keep transactional existence, generation, and authorization fences.
+
+      - V98-GATE-07-DELTA3-B (crates/cito-native/src/core/database.rs, crates/cito-native/src/core/hub/event_push.rs,
+      regression_tests.rs): Updated Connection::inspect to canonicalize the path first,
+      verify regular-file identity (dev, ino, len, modified), check -wal/-shm sidecars
+      and format bytes [18..20] == [2,2] on the canonical target before immutable=1
+      open, after PRAGMA schema_version, and after completing the read-only query,
+      rejecting symlinked or concurrently modified uncheckpointed WAL snapshots while
+      keeping open_readonly live for cancellation readers and standalone backup reads
+      working.
+
+
+      Verification (run by senior-engineer on 7c122923f3e63e10edba23ad2a39f06ba574f01b):
+
+      - cargo fmt --check & cargo clippy --workspace --all-targets --locked -- -D
+      warnings: PASS (exit 0)
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked: PASS; 8/8 strict
+      codesign; 0 HeadlessOracle exports; ./bin/cito --version == cito v0.30.0
+
+      - cargo test --workspace --locked -- --test-threads=2 (Python 3.11.18): PASS
+      (1,332 passed, 0 failed, 9 ignored across lib 698/0/5, native 576/0/4, plugins/main
+      58/0/0)
+
+      - Staged MCP App: mcp-app.mjs PASS (10,918-byte resources/read HTML, two live
+      Hub authorities) + headless Chromium PASS
+
+      - Packaging & site: packaging/release.py check (0.30.0), ruby -c packaging/homebrew/cito.rb
+      (Syntax OK), 63/63 packaging tests, 31/31 site-clipboard tests
+
+
+      Spec link:
+
+      - /tmp/cito-v98-bindings/gate.report.json (V98-GATE-07-DELTA3-A, V98-GATE-07-DELTA3-B)'

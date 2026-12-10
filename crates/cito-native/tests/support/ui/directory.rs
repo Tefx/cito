@@ -258,15 +258,19 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
             + 1;
         options["sessions"][2]["updated_at_ms"] = json!(timestamp);
         fs::write(&options_path, options.to_string()).unwrap();
-        f.action_ok(json!({"op":"refresh_available"}));
-        f.action_ok(query);
-        let refreshed = ui_frames(&f)
-            .into_iter()
-            .rev()
-            .find(|frame| {
-                frame["op"] == "directory" && frame["request_id"] == previous["request_id"]
-            })
-            .unwrap();
+        let mut refreshed = Value::Null;
+        wait(|| {
+            f.action_ok(json!({"op":"refresh_available"}));
+            f.action_ok(query.clone());
+            refreshed = ui_frames(&f)
+                .into_iter()
+                .rev()
+                .find(|frame| {
+                    frame["op"] == "directory" && frame["request_id"] == previous["request_id"]
+                })
+                .unwrap();
+            refreshed["local_candidates"][0]["last_active_ms"] == timestamp
+        });
         let mut expected = previous.clone();
         expected["local_candidates"][0]["last_active_ms"] = json!(timestamp);
         assert_eq!(refreshed, expected);

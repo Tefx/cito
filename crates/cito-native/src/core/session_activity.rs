@@ -1,7 +1,7 @@
 //! Cached discovery and serialized, endpoint-local badge effects. No worker owns a DB lock.
 use super::{
-    daemon::search::{rank_text, DirectoryToken, MatchTier},
     identity::{normalize_hub_name, normalize_slug, string},
+    mcp_protocol::{rank_text, DirectoryToken, MatchTier},
     registration::is_generic_session_label,
     state::LocalState,
 };
@@ -2026,7 +2026,7 @@ print(json.dumps(response), flush=True)
 
     #[test]
     fn directory_search_ranks_the_full_cache_before_its_own_cap() -> Result<(), String> {
-        use super::super::daemon::search::directory_tokens;
+        use super::super::mcp_protocol::directory_tokens;
 
         let mut f = Fixture::new()?;
         let mut sessions: Vec<_> = (0..60)
@@ -2078,7 +2078,7 @@ print(json.dumps(response), flush=True)
     #[test]
     fn directory_search_filters_local_facets_and_receivers_on_the_target_hub() -> Result<(), String>
     {
-        use super::super::daemon::search::directory_tokens;
+        use super::super::mcp_protocol::directory_tokens;
 
         let mut f = Fixture::new()?;
         f.provider(

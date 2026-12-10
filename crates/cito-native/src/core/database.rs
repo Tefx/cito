@@ -11,6 +11,7 @@ use crate::support::sqlite::*;
 extern "C" {
     fn sqlite3_close_v2(db: *mut libc::c_void) -> i32;
     fn sqlite3_errmsg(db: *mut libc::c_void) -> *const libc::c_char;
+    fn sqlite3_extended_errcode(db: *mut libc::c_void) -> i32;
     fn sqlite3_bind_null(stmt: *mut libc::c_void, index: i32) -> i32;
     fn sqlite3_bind_int64(stmt: *mut libc::c_void, index: i32, value: i64) -> i32;
     fn sqlite3_bind_double(stmt: *mut libc::c_void, index: i32, value: f64) -> i32;
@@ -23,9 +24,10 @@ extern "C" {
 
 pub struct Connection {
     raw: *mut libc::c_void,
+    // Own the context of SQLite's busy callback until after sqlite3_close_v2.
+    closing: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
-// SAFETY: Database exclusively owns Connection behind a Mutex, no pointers escape it;
-// SQLite is opened FULLMUTEX and all prepared statements are finalized before unlocking.
+// SAFETY: owned FULLMUTEX handle; no SQLite pointers escape a method call.
 unsafe impl Send for Connection {}
 impl Drop for Connection {
     fn drop(&mut self) {
@@ -47,6 +49,97 @@ impl Drop for Statement {
     }
 }
 impl Connection {
+    fn open(path: &Path, flags: i32) -> Result<Self, String> {
+        let filename = CString::new(path.as_os_str().as_encoded_bytes())
+            .map_err(|_| "SQLite path contains NUL".to_string())?;
+        let mut raw = ptr::null_mut();
+        // SAFETY: filename and out-pointer are valid; FULLMUTEX permits cross-thread ownership.
+        let status = unsafe {
+            sqlite3_open_v2(filename.as_ptr(), &mut raw, flags | 0x00010000, ptr::null())
+        };
+        if raw.is_null() {
+            return Err("Cannot allocate SQLite connection".into());
+        }
+        let conn = Self { raw, closing: None };
+        if status != 0 {
+            return Err(conn.error());
+        }
+        Ok(conn)
+    }
+    /// Independent WAL snapshot per statement, with SQLite's default zero busy timeout.
+    pub(super) fn open_readonly(path: &Path) -> Result<Self, String> {
+        // Do not initialize a missing shared-memory file while opening a WAL reader.
+        Self::readonly_uri(path, "mode=ro&readonly_shm=1")
+    }
+    fn readonly_uri(path: &Path, query: &str) -> Result<Self, String> {
+        let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let mut uri = url::Url::from_file_path(absolute).map_err(|_| "Invalid SQLite path")?;
+        uri.set_query(Some(query));
+        Self::open(Path::new(uri.as_str()), 0x00000001 | 0x00000040)
+    }
+    pub(super) fn inspect<T>(
+        path: &Path,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        use std::fs::{canonicalize, symlink_metadata, File};
+        use std::os::unix::fs::{FileExt, MetadataExt};
+
+        let resolved = canonicalize(path).map_err(|e| e.to_string())?;
+        let identity = || {
+            let m = symlink_metadata(&resolved).map_err(|e| e.to_string())?;
+            if !m.is_file() {
+                return Err("Expected a regular SQLite database".to_string());
+            }
+            Ok((
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.modified().map_err(|e| e.to_string())?,
+            ))
+        };
+        let initial = identity()?;
+        let reader = Self::open_readonly(&resolved)?;
+        // SQLite defers opening the WAL index until the first schema read.
+        if let Err(error) = reader.execute("PRAGMA schema_version", &[]) {
+            // SAFETY: reader owns the handle that just reported this error.
+            let cant_open = unsafe { sqlite3_extended_errcode(reader.raw) == 14 }; // SQLITE_CANTOPEN
+            if !cant_open {
+                return Err(error);
+            }
+            drop(reader);
+            // Only a standalone WAL-format backup may bypass SQLite's WAL index.
+            let mut format = [0; 2];
+            File::open(&resolved)
+                .and_then(|f| f.read_exact_at(&mut format, 18))
+                .map_err(|e| e.to_string())?;
+            if format != [2, 2] {
+                return Err(error);
+            }
+            let check = || {
+                for suffix in ["-wal", "-shm"] {
+                    let mut name = resolved.as_os_str().to_owned();
+                    name.push(suffix);
+                    match symlink_metadata(name) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                        Ok(m) if suffix == "-wal" && m.is_file() && m.len() == 0 => (),
+                        _ => return Err(error.clone()),
+                    }
+                }
+                if identity()? != initial {
+                    return Err("SQLite backup changed during inspection".into());
+                }
+                Ok(())
+            };
+            check()?;
+            let snapshot = Self::readonly_uri(&resolved, "mode=ro&immutable=1")?;
+            snapshot.execute("PRAGMA schema_version", &[])?;
+            check()?;
+            let result = action(&snapshot)?;
+            check()?;
+            return Ok(result);
+        }
+        action(&reader)
+    }
     fn error(&self) -> String {
         // SAFETY: errmsg is a SQLite-owned NUL-terminated string valid until next operation.
         unsafe {
@@ -225,36 +318,45 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let filename = CString::new(path.as_os_str().as_encoded_bytes())
-            .map_err(|_| "SQLite path contains NUL".to_string())?;
-        let mut raw = ptr::null_mut();
-        // SAFETY: filename and out-pointer are valid. FULLMUTEX permits serialized cross-thread ownership.
-        let status = unsafe {
-            sqlite3_open_v2(
-                filename.as_ptr(),
-                &mut raw,
-                0x00000002 | 0x00000004 | 0x00010000,
-                ptr::null(),
-            )
-        };
-        if raw.is_null() {
-            return Err("Cannot allocate SQLite connection".into());
-        }
-        let conn = Connection { raw };
-        if status != 0 {
-            return Err(conn.error());
-        }
-        let db = Self {
-            connection: Arc::new(Mutex::new(Some(conn))),
-            committed: Arc::new(Mutex::new(None)),
-        };
-        db.execute(
-            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;",
-            &[],
-        )?;
+        let db = Self::open_writer(path, 0x00000002 | 0x00000004)?;
+        db.execute("PRAGMA journal_mode=WAL", &[])?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
         Ok(db)
+    }
+    pub(super) fn open_existing(path: &Path) -> Result<Self, String> {
+        Self::open_writer(path, 0x00000002)
+    }
+    fn open_writer(path: &Path, flags: i32) -> Result<Self, String> {
+        let conn = Connection::open(path, flags)?;
+        conn.execute("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;", &[])?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(Some(conn))),
+            committed: Arc::new(Mutex::new(None)),
+        })
+    }
+    /// Preserve normal writer backoff, but let a closing Hub cancel even a BEGIN already waiting on another connection.
+    pub(super) fn cancel_busy_on_close(
+        &self,
+        closing: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" fn wait(ctx: *mut libc::c_void, previous: i32) -> i32 {
+            // SAFETY: the owning Connection retains the Arc while the callback is installed.
+            if previous >= 500 || unsafe { &*ctx.cast::<AtomicBool>() }.load(Ordering::Acquire) {
+                return 0;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            1
+        }
+        let mut guard = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
+        let conn = guard.as_mut().ok_or("Database closed")?;
+        let ctx = Arc::as_ptr(&closing).cast_mut().cast();
+        if unsafe { sqlite3_busy_handler(conn.raw, Some(wait), ctx) } != 0 {
+            return Err(conn.error());
+        }
+        conn.closing = Some(closing);
+        Ok(())
     }
     /// Revoke every clone of this database before replacing its on-disk files.
     pub(super) fn close(&self) -> Result<(), String> {

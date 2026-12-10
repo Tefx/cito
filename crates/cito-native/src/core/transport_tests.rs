@@ -523,6 +523,246 @@ fn loopback_tls() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
     (Arc::new(server), Arc::new(tls))
 }
 #[test]
+fn egress_blocks_non_public_addresses_in_both_ip_families() {
+    for ip in [
+        "0.0.0.0",
+        "0.1.2.3",
+        "10.255.255.255",
+        "100.64.0.1",
+        "100.127.255.255",
+        "127.0.0.1",
+        "169.254.169.254",
+        "172.16.0.0",
+        "172.31.255.255",
+        "192.168.0.1",
+        "192.0.0.1",
+        "192.0.2.1",
+        "192.88.99.1",
+        "198.18.0.1",
+        "198.19.255.255",
+        "198.51.100.1",
+        "203.0.113.1",
+        "224.0.0.1",
+        "239.255.255.255",
+        "240.0.0.1",
+        "255.255.255.255",
+        "::",
+        "::1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "64:ff9b::1",
+        "fc00::1",
+        "fd00::1",
+        "fe80::1",
+        "febf::1",
+        "fec0::1",
+        "ff02::1",
+        "2001:2::1",
+        "2001:db8::1",
+        "2002::1",
+        "3ffe::1",
+        "3fff:fff::1",
+    ] {
+        let ip = ip.parse().unwrap();
+        assert!(!public_egress_ip(ip), "{ip}");
+        if let IpAddr::V4(v4) = ip {
+            assert!(!public_egress_ip(v4.to_ipv6_mapped().into()), "mapped {ip}");
+        }
+    }
+    for ip in [
+        "100.63.255.255",
+        "100.128.0.0",
+        "172.15.255.255",
+        "172.32.0.0",
+        "2001:4860::1",
+        "::ffff:8.8.8.8",
+    ] {
+        assert!(public_egress_ip(ip.parse().unwrap()), "{ip}");
+    }
+}
+
+#[test]
+fn egress_url_admission_and_status_redaction() {
+    let client = EgressClient::default();
+    for raw in [
+        "http://hub.example.com/path",
+        "https://user@hub.example.com/",
+        "https://:secret@hub.example.com/",
+        "https://hub.example.com/#hidden",
+    ] {
+        let url = url::Url::parse(raw).unwrap();
+        assert_eq!(
+            client
+                .post_with_lookup(&url, &[], b"", |_| panic!("resolved invalid URL"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let url =
+        url::Url::parse("https://user:secret@[::1]:9443/path?token=private#fragment").unwrap();
+    assert_eq!(redacted_egress_url(&url), "https://[::1]:9443/path");
+    let local = url::Url::parse("https://[::ffff:127.0.0.1]/").unwrap();
+    assert_eq!(
+        client.post(&local, &[], b"").unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn egress_validates_all_candidates_before_opening_any_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first = listener.local_addr().unwrap();
+    let (_, tls) = loopback_tls();
+    let client = EgressClient::for_loopback_tests(tls);
+    let url = url::Url::parse("https://localhost/").unwrap();
+    let error = client
+        .post_with_lookup(&url, &[], b"", |_| {
+            Ok(vec![first, "169.254.169.254:443".parse().unwrap()])
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn egress_posts_to_pinned_socket_with_original_sni_and_never_redirects() {
+    use crate::core::http_boundary::{accept_test_client, read_head};
+    let (config, tls) = loopback_tls();
+    let client = EgressClient::for_loopback_tests(tls);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let redirect = TcpListener::bind("127.0.0.1:0").unwrap();
+    let location = format!(
+        "https://localhost:{}/other",
+        redirect.local_addr().unwrap().port()
+    );
+    // The URL port deliberately differs from the resolved socket: resolving again
+    // cannot reach this server. The fixture certificate covers localhost, not its IP.
+    let authority = format!("localhost:{}", redirect.local_addr().unwrap().port());
+    let url = url::Url::parse(&format!("https://{authority}/path?key=example")).unwrap();
+    let server = thread::spawn(move || {
+        for status in [200, 307, 429, 201] {
+            let socket = accept_test_client(&listener).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut tls = rustls::StreamOwned::new(
+                rustls::ServerConnection::new(config.clone()).unwrap(),
+                socket,
+            );
+            let mut reader = BufReader::new(&mut tls);
+            let head = read_head(&mut reader, 4096).unwrap();
+            assert_eq!(head.method, "POST");
+            assert_eq!(head.target, "/path?key=example");
+            assert_eq!(head.headers["host"], authority);
+            assert_eq!(head.headers["content-type"], "application/json");
+            let mut body = vec![0; head.length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(body, b"{}");
+            assert_eq!(tls.conn.server_name(), Some("localhost"));
+            match status {
+                307 => write!(
+                    tls,
+                    "HTTP/1.1 307 Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+                )
+                .unwrap(),
+                429 => tls
+                    .write_all(
+                        b"HTTP/1.1 429 Limited\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .unwrap(),
+                _ => {
+                    // Chunked framing tests the decoded byte cap, not just Content-Length.
+                    write!(
+                        tls,
+                        "HTTP/1.1 {status} OK\r\nTransfer-Encoding: chunked\r\n\r\n10000\r\n"
+                    )
+                    .unwrap();
+                    tls.write_all(&[b'x'; 65_536]).unwrap();
+                    tls.write_all(if status == 200 {
+                        b"\r\n0\r\n\r\n"
+                    } else {
+                        b"\r\n1\r\ny\r\n0\r\n\r\n"
+                    })
+                    .unwrap();
+                }
+            }
+            tls.flush().unwrap();
+        }
+    });
+    let post = || {
+        client.post_with_lookup(
+            &url,
+            &[("Content-Type", "application/json")],
+            b"{}",
+            |deadline| {
+                assert!(deadline.at <= Instant::now() + Duration::from_secs(5));
+                Ok(vec![address])
+            },
+        )
+    };
+    assert!(matches!(post().unwrap(), EgressResponse::Success(body) if body == vec![b'x'; 65_536]));
+    assert!(matches!(
+        post().unwrap(),
+        EgressResponse::Rejected { status: 307, .. }
+    ));
+    redirect.set_nonblocking(true).unwrap();
+    assert_eq!(
+        redirect.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(
+        matches!(post().unwrap(), EgressResponse::Rejected { status: 429, retry_after: Some(delay) } if delay == "2")
+    );
+    assert_eq!(post().unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+    server.join().unwrap();
+}
+
+#[test]
+fn egress_cancellable_post_aborts_stalled_tls_handshake() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = url::Url::parse(&format!("https://{}/", listener.local_addr().unwrap())).unwrap();
+    let (_, tls) = loopback_tls();
+    let client = EgressClient::for_loopback_tests(tls);
+    let cancelled = AtomicBool::new(false);
+    let (sent, received) = mpsc::channel();
+
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let result =
+                client.post_cancellable(&url, &[], b"", &|| cancelled.load(Ordering::Relaxed));
+            sent.send(result).unwrap();
+        });
+
+        let mut peer = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut hello = [0; 6];
+        peer.read_exact(&mut hello).unwrap();
+        assert_eq!(hello[0], 22, "expected a TLS handshake record");
+        assert_eq!(hello[5], 1, "expected ClientHello");
+
+        // Keep the socket open without replying so only cancellation can end the wait.
+        let budget = Duration::from_millis(200);
+        let start = Instant::now();
+        cancelled.store(true, Ordering::Relaxed);
+        let result = received.recv_timeout(budget);
+        let elapsed = start.elapsed();
+        drop(peer);
+
+        let error = result
+            .expect("POST did not abort within 200ms")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(elapsed < budget, "cancellation took {elapsed:?}");
+    });
+}
+
+#[test]
 fn https_events_require_a_trusted_certificate_for_the_requested_host() {
     let (server_config, fixture_trust) = loopback_tls();
     // The fixture certificate is self-signed and covers localhost, not the IP literal.

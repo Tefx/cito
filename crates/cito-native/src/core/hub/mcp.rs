@@ -1,0 +1,730 @@
+//! Stateless MCP requests operate on durable Hub nodes, not transport sessions.
+use super::*;
+use crate::core::{http_boundary::coded_error, identity, mcp_protocol as protocol};
+use std::collections::{BTreeMap, BTreeSet};
+
+const PULL: &str = "hub:mcp:pull";
+const LEASE_MS: i64 = 1_800_000;
+const RESULT_BUDGET: usize = MAX_RPC_BYTES - 1_048_576;
+// Leave space for session metadata (including the escaped description) and the result envelope.
+const POLL_PAGE_BUDGET: usize = RESULT_BUDGET - 16384;
+
+pub(super) fn admit_signal(reg: &Value, data: &Value) -> Result<(), String> {
+    if !matches_generation(data, reg) {
+        return Err("STALE_GENERATION: target registration was replaced".into());
+    }
+    // The Hub's advertised name is at most 32 ASCII bytes. Reserve that scope and the largest row coordinates.
+    let row = json!({"signal_id":data["signal_id"],"created_ms":i64::MAX,"seq":i64::MAX});
+    let item = mcp_app::signal(&"h".repeat(32), s(reg, "session_id"), &row, data);
+    protocol::budgeted_tool_result(item, POLL_PAGE_BUDGET)
+        .map(|_| ())
+        .ok_or_else(|| "INVALID_INPUT: Signal exceeds MCP result budget".into())
+}
+
+pub(super) fn matches_generation(data: &Value, reg: &Value) -> bool {
+    data["target_generation"]
+        .as_u64()
+        .is_some_and(|g| g > 0 && reg["binding_generation"].as_u64() == Some(g))
+}
+
+pub(super) fn dispatch(
+    engine: &HubEngine,
+    auth: &HubAuth,
+    principal: &Value,
+    body: &[u8],
+) -> Option<Value> {
+    let (id, method, params) = match protocol::classify_json_rpc(body) {
+        Err(err) => return Some(err.response()),
+        Ok(protocol::RpcEnvelope::Notification) => return None,
+        Ok(protocol::RpcEnvelope::Request { id, method, params }) => (id, method, params),
+    };
+    let mut result = match method.as_str() {
+        "initialize" => json!({
+            "protocolVersion": if params["protocolVersion"] == "2025-06-18" { "2025-06-18" } else { "2025-11-25" },
+            "capabilities": {"tools": {}, "resources": {}, "events": {}, "extensions":{event_push::EXT:{}}},
+            "serverInfo": {"name": "cito-hub", "version": crate::plugins::CITO_VERSION}
+        }),
+        "events/list" | "events/subscribe" | "events/unsubscribe" | "server/discover" => return Some(event_push::dispatch_request(engine, auth, principal, id, &method, &params)),
+        "ping" => json!({}),
+        "tools/list" => protocol::hub_tools_list(),
+        "resources/list" => json!({"resources":[mcp_app::resource(false)]}),
+        "resources/read" if params["uri"] == protocol::LISTENER_RESOURCE_URI => json!({"contents":[mcp_app::resource(true)]}),
+        "resources/read" => return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32002,"message":"Resource not found"}})),
+        "tools/call" => tool_call(engine,auth,principal,&params).unwrap_or_else(|err| {
+            let (code,message) = coded_error(&err);
+            let message = if matches!(code,"INTERNAL_ERROR"|"STATE_ERROR") {"Hub internal error"} else {message.trim()};
+            tool_result(json!({"ok":false,"error_code":code,"message":message})).unwrap_or_else(|_| json!({"isError":true,"content":[{"type":"text","text":"Response exceeds budget"}]}))
+        }),
+        _ => return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})),
+    };
+    if method == "tools/call"
+        && matches!(params["name"].as_str(), Some("cito_listen" | "cito_status"))
+    {
+        result["_meta"]["ui"]["resourceUri"] = json!(protocol::LISTENER_RESOURCE_URI);
+    }
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+fn tool_result(payload: Value) -> Result<Value, String> {
+    let error = payload["ok"] == false;
+    let mut result = protocol::budgeted_tool_result(payload, RESULT_BUDGET)
+        .ok_or("RESOURCE_LIMIT: MCP result exceeds response budget")?;
+    result["isError"] = json!(error);
+    Ok(result)
+}
+
+fn lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn session(name: &str, args: &Value, meta: &Value) -> Result<Option<String>, String> {
+    if let Some(id) = args["session"].as_str() {
+        let valid = if let Some(suffix) = id.strip_prefix("conv:") {
+            lower_hex(suffix, 32)
+        } else if let Some(suffix) = id.strip_prefix("tag:") {
+            suffix.rsplit_once('-').is_some_and(|(slug, h)| {
+                (1..=48).contains(&slug.len())
+                    && slug.split('-').all(|word| {
+                        !word.is_empty()
+                            && word
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    })
+                    && lower_hex(h, 8)
+            })
+        } else {
+            true
+        };
+        return valid
+            .then(|| Some(id.to_owned()))
+            .ok_or_else(|| "INVALID_INPUT: Invalid reserved session ID".into());
+    }
+    if let Some(id) = meta["gen_ai.conversation.id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Ok(Some(format!("conv:{}", &hash(id)[..32])));
+    }
+    Ok((name == "cito_listen").then(|| {
+        args["tag"].as_str().map_or_else(
+            || "default".into(),
+            |tag| {
+                let mut slug = String::new();
+                for b in tag.bytes() {
+                    if b.is_ascii_alphanumeric() {
+                        slug.push(b.to_ascii_lowercase() as char);
+                    } else if !slug.is_empty() && !slug.ends_with('-') {
+                        slug.push('-');
+                    }
+                    if slug.len() == 48 {
+                        break;
+                    }
+                }
+                let slug = slug.trim_end_matches('-');
+                format!(
+                    "tag:{}-{}",
+                    if slug.is_empty() { "tag" } else { slug },
+                    &hash(tag)[..8]
+                )
+            },
+        )
+    }))
+}
+
+fn require_hub(requested: Option<&str>, hub: &str) -> Result<(), String> {
+    if requested.is_some_and(|name| name != "local" && name != hub) {
+        Err("NOT_FOUND: Unknown Hub".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn available(state: &str) -> bool {
+    matches!(state, "ACTIVE" | "DISCONNECTED_RETAINED")
+}
+
+fn projection(reg: &Value, hub: &str, now: i64) -> Value {
+    let mut row = json!({"hub":hub,"trust":"untrusted","session":reg["session_id"],"scoped_id":format!("{hub}:{}",s(reg,"listener_id")),"availability":evaluate_node_lease(reg,now as u64)});
+    for key in [
+        "listener_id",
+        "public_id",
+        "harness",
+        "session_id",
+        "title",
+        "tag",
+        "about",
+        "owner_user",
+        "scope",
+        "binding_generation",
+    ] {
+        row[key] = reg[key].clone();
+    }
+    row
+}
+
+fn own_nodes(c: &Connection, principal: &Value, hub: &str, now: i64) -> Result<Vec<Value>, String> {
+    let mut nodes = Vec::new();
+    let mut size = 0;
+    c.query_while(
+        "SELECT key,CAST(value AS TEXT) AS value FROM hub_kv WHERE principal_id=? ORDER BY key",
+        std::slice::from_ref(&principal["principal_id"]),
+        |row| {
+            let mut reg = parse(&row, "value");
+            if reg["harness"] == "mcp"
+                && reg["principal_id"] == principal["principal_id"]
+                && reg["listener_id"] == row["key"]
+                && available(authoritative_lease(&mut reg, now as u64))
+            {
+                let node = projection(&reg, hub, now);
+                size += node.to_string().len();
+                if size > RESULT_BUDGET {
+                    return Err("RESOURCE_LIMIT: Too many MCP nodes to list".into());
+                }
+                nodes.push(node);
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(nodes)
+}
+
+fn tool_call(
+    engine: &HubEngine,
+    auth: &HubAuth,
+    principal: &Value,
+    params: &Value,
+) -> Result<Value, String> {
+    if engine.inner.closed.load(Ordering::SeqCst) {
+        return Err("UNAVAILABLE: Hub is closing".into());
+    }
+    let name = required(params, "name")?;
+    let empty = json!({});
+    let args = params.get("arguments").unwrap_or(&empty);
+    let poll = name == "cito_poll";
+    if poll {
+        if !args.as_object().is_some_and(|map| {
+            map.keys()
+                .all(|k| matches!(k.as_str(), "session" | "watched_signal_ids"))
+        }) || args
+            .get("session")
+            .is_some_and(|v| !v.as_str().is_some_and(protocol::valid_session_id))
+        {
+            return Err("INVALID_INPUT: Invalid poll arguments".into());
+        }
+    } else {
+        protocol::validate_tool_input(name, args)?;
+    }
+    let health = auth.health();
+    let hub = health["name"].as_str().unwrap_or("local");
+    require_hub(args["hub"].as_str(), hub)?;
+    let requested = session(name, args, &params["_meta"])?;
+    let mut events = Vec::new();
+    let watched = watched_signals(args, hub)?;
+    let run = |c: &Connection| {
+        let now = now_ms();
+        if name == "cito_find" {
+            return tool_result(find(c, principal, hub, args, now)?);
+        }
+        let mut selected = requested;
+        if selected.is_none() || name == "cito_status" {
+            let nodes = own_nodes(c, principal, hub, now)?;
+            if name == "cito_status" {
+                return tool_result(
+                    json!({"ok":true,"hub":hub,"health":health,"trust":"untrusted","session":selected,"nodes":nodes}),
+                );
+            }
+            match nodes.as_slice() {
+                [node] => selected = node["session"].as_str().map(str::to_owned),
+                [] if name == "cito_send" => (),
+                _ => {
+                    return tool_result(
+                        json!({"ok":false,"error_code":"BINDING_REQUIRED","message":"Select an active session or call cito_listen","candidates":nodes}),
+                    )
+                }
+            }
+        }
+        if poll {
+            let session = selected
+                .as_deref()
+                .ok_or("BINDING_REQUIRED: Select a session")?;
+            let (_, mut reg) = read_node(c, required(principal, "principal_id")?, session)?;
+            if !available(authoritative_lease(&mut reg, now as u64)) {
+                return Err("BINDING_REQUIRED: Call cito_listen for this session first".into());
+            }
+            return tool_result(poll_inbox(c, hub, &reg, watched, now)?);
+        }
+        let reg = match selected {
+            Some(session) => {
+                update_node(c, principal, &session, params, &auth.mode, now, &mut events)?
+            }
+            None => Value::Null,
+        };
+        let payload = match name {
+            "cito_listen" | "cito_unlisten" => {
+                let mut r = projection(&reg, hub, now);
+                r["ok"] = json!(true);
+                r
+            }
+            "cito_send" => send(c, principal, hub, args, &reg, now, &mut events)?,
+            "cito_inbox" => inbox(c, principal, hub, args, &reg, now, &mut events)?,
+            _ => return Err("INVALID_INPUT: Unknown tool".into()),
+        };
+        tool_result(payload)
+    };
+    let result = if poll {
+        engine.inner.db.read(run)
+    } else {
+        engine.inner.db.transaction(|c| {
+            maintain(c)?;
+            run(c)
+        })
+    }?;
+    for event in events {
+        engine.emit(event);
+    }
+    Ok(result)
+}
+
+pub(super) fn read_node(
+    c: &Connection,
+    pid: &str,
+    session: &str,
+) -> Result<(String, Value), String> {
+    let id = listener_id(pid, "mcp", session);
+    let reg = match kv_row(c, &id)? {
+        Some(row) => {
+            let reg = parse(&row, "value");
+            if row["principal_id"] != pid
+                || reg["principal_id"] != pid
+                || reg["harness"] != "mcp"
+                || reg["session_id"] != session
+                || reg["listener_id"] != id
+            {
+                return Err("FORBIDDEN: Node identity mismatch".into());
+            }
+            reg
+        }
+        None => Value::Null,
+    };
+    Ok((id, reg))
+}
+
+fn update_node(
+    c: &Connection,
+    principal: &Value,
+    session: &str,
+    params: &Value,
+    mode: &str,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let (id, mut reg) = read_node(c, required(principal, "principal_id")?, session)?;
+    let args = &params["arguments"];
+    let former_scope = reg["scope"].clone();
+    let live = available(authoritative_lease(&mut reg, now as u64));
+    let detach = params["name"] == "cito_unlisten";
+    // The App renews only the lease. An intervening description edit must win even after its last poll.
+    if params["name"] == "cito_listen" && params["_meta"]["cito/renewLease"] != true {
+        if reg.is_null() {
+            let display = identity::sanitize_single_line_text(s(&params["clientInfo"], "name"));
+            let title: String = display.trim().chars().take(128).collect();
+            reg = json!({
+                "listener_id": id, "public_id": identity::public_listener_id(s(principal,"owner_user"), &id),
+                "principal_id": principal["principal_id"], "owner_user": principal["owner_user"], "harness": "mcp", "session_id": session,
+                "channels": {}, "scope": default_registration_scope(mode), "title": if title.is_empty() {"MCP"} else {&title},
+                "host_id": "hub", "host_name": "Hub", "remote_ingress": true
+            });
+        }
+        for key in ["scope", "about", "tag", "title"] {
+            if let Some(value) = args.get(key) {
+                reg[key] = value.clone();
+            }
+        }
+        if args.get("scope").is_some() {
+            reg["scope_explicit"] = json!(true);
+        }
+    } else if reg.is_null() || !live && !detach {
+        return Err("BINDING_REQUIRED: Call cito_listen for this session first".into());
+    }
+    if !live || detach {
+        reg["binding_generation"] = json!(n(&reg, "binding_generation")
+            .checked_add(1)
+            .ok_or("STATE_ERROR: Node generation exhausted")?);
+        reg["channels"]
+            .as_object_mut()
+            .ok_or("STATE_ERROR: Invalid MCP channels")?
+            .retain(|key, _| !crate::core::lease::is_hub_mcp_channel(key));
+        c.execute(
+            "DELETE FROM hub_event_subscriptions WHERE node_id=?",
+            &[json!(id)],
+        )?;
+    }
+    reg["updated_at_ms"] = json!(now);
+    if !detach {
+        reg["channels"][PULL] = json!({
+            "channel_id": PULL, "host_id": "hub", "display_name": "MCP", "kind": "mcp", "remote_ingress": true,
+            "delivery_mode": "pull", "state": "ACTIVE", "lease_until_ms": now + LEASE_MS,
+            "updated_at_ms": now, "binding_generation": reg["binding_generation"]
+        });
+    }
+    crate::core::lease::reconcile_registration_state(&mut reg, now as u64);
+    events.push(write_kv(
+        c,
+        &id,
+        now,
+        reg.to_string().as_bytes(),
+        &reg["principal_id"],
+        &reg["scope"],
+    )?);
+    if former_scope == "workspace" && reg["scope"] == "self" {
+        events.push(json!({"type":"kv"}));
+    }
+    Ok(reg)
+}
+
+// Use the authoritative row key and scope, not client-supplied routing metadata.
+fn readable_registration(row: &Value, principal: &Value) -> Option<Value> {
+    let id = s(row, "key");
+    if identity::canonical_node_id(id).is_err()
+        || row["scope"] == "self" && !principal_matches(s(row, "principal_id"), principal)
+    {
+        return None;
+    }
+    let mut reg = parse(row, "value");
+    if !reg.is_object() {
+        return None;
+    }
+    reg["listener_id"] = json!(id);
+    reg["principal_id"] = row["principal_id"].clone();
+    reg["public_id"] = json!(identity::public_listener_id(s(&reg, "owner_user"), id));
+    Some(reg)
+}
+
+fn visit_directory(
+    c: &Connection,
+    principal: &Value,
+    now: i64,
+    mut visit: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    c.query_while(
+        "SELECT key,scope,principal_id,CAST(value AS TEXT) AS value FROM hub_kv ORDER BY key",
+        &[],
+        |row| {
+            if let Some(mut reg) = readable_registration(&row, principal) {
+                if available(authoritative_lease(&mut reg, now as u64)) {
+                    visit(reg)?;
+                }
+            }
+            Ok(true)
+        },
+    )
+}
+
+fn find(
+    c: &Connection,
+    principal: &Value,
+    hub: &str,
+    args: &Value,
+    now: i64,
+) -> Result<Value, String> {
+    let query = s(args, "query");
+    let folded = query.to_lowercase();
+    let tokens = protocol::directory_tokens(query, &folded, |h| require_hub(Some(h), hub).is_ok());
+    for token in &tokens {
+        require_hub(token.hub(), hub)?;
+    }
+    let terms = tokens.iter().filter_map(|t| t.text()).collect::<Vec<_>>();
+    let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(20) as usize;
+    let mut hits = BTreeMap::new();
+    visit_directory(c, principal, now, |reg| {
+        let host = |term: &str| {
+            [s(&reg, "host_id"), s(&reg, "host_name")]
+                .iter()
+                .any(|s| s.to_lowercase().contains(&term.to_lowercase()))
+        };
+        if args["harness"]
+            .as_str()
+            .is_some_and(|h| reg["harness"] != h)
+            || args["host"].as_str().is_some_and(|h| !host(h))
+            || [("owner_user", "user"), ("repo", "repo")]
+                .iter()
+                .any(|(field, param)| {
+                    args[*param]
+                        .as_str()
+                        .is_some_and(|v| !s(&reg, field).to_lowercase().contains(&v.to_lowercase()))
+                })
+            || !tokens.iter().all(|t| {
+                t.matches_facets(
+                    |a| a.matches(&reg, principal_matches(s(&reg, "principal_id"), principal)),
+                    host,
+                    |f| s(&reg, f),
+                )
+            })
+        {
+            return Ok(());
+        }
+        if let Some((tier, _)) = protocol::rank_text(
+            &terms,
+            [
+                s(&reg, "title"),
+                s(&reg, "tag"),
+                s(&reg, "owner_user"),
+                s(&reg, "harness"),
+            ],
+            [s(&reg, "listener_id"), s(&reg, "public_id")],
+            [s(&reg, "repo"), s(&reg, "branch"), s(&reg, "session_id")],
+            s(&reg, "about"),
+            host,
+        ) {
+            hits.insert(
+                (tier, s(&reg, "listener_id").to_owned()),
+                projection(&reg, hub, now),
+            );
+            if hits.len() > limit {
+                hits.pop_last();
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"ok":true,"listeners":hits.into_values().collect::<Vec<_>>()}))
+}
+
+fn send(
+    c: &Connection,
+    principal: &Value,
+    hub: &str,
+    args: &Value,
+    reg: &Value,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let to = s(args, "to");
+    let (prefix, to) = to
+        .split_once(':')
+        .map_or((None, to), |(h, to)| (Some(h), to));
+    require_hub(prefix, hub)?;
+    let address =
+        protocol::NodeAddress::parse(to).ok_or("INVALID_INPUT: Invalid target address")?;
+    let registration = |id: &str| -> Result<Option<Value>, String> {
+        Ok(kv_row(c, id)?.and_then(|row| readable_registration(&row, principal)))
+    };
+    let matches =
+        |r: &Value| address.matches(r, principal_matches(s(r, "principal_id"), principal));
+    let resolve = |ambiguous: &str| {
+        if let protocol::NodeAddress::Canonical(id) = &address {
+            return registration(id);
+        }
+        let mut found = None;
+        visit_directory(c, principal, now, |row| {
+            if matches(&row) && found.replace(row).is_some() {
+                return Err(ambiguous.into());
+            }
+            Ok(())
+        })?;
+        Ok(found)
+    };
+    let message = identity::sanitize_message(s(args, "message"))?;
+    let reply = args["in_reply_to"]
+        .as_str()
+        .map(|raw| {
+            let (h, id) = identity::signal_reference(raw, |h| require_hub(Some(h), hub).is_ok())
+                .ok_or("INVALID_INPUT: Invalid reply reference")?;
+            require_hub(h, hub)?;
+            Ok::<_, String>(id)
+        })
+        .transpose()?;
+    let mid = args["idempotency_key"].as_str().map(|key| {
+        format!(
+            "mcp-idem:{}",
+            hash(&json!([principal["principal_id"], reg["listener_id"], key]).to_string())
+        )
+    });
+    let receipt = |id: &Value, seq: &Value, target: &Value| json!({"ok":true,"status":"wake_accepted","signal_id":id,"seq":seq,"to":target["public_id"]});
+    const CONFLICT: &str = "IDEMPOTENCY_CONFLICT: Key previously used for another publication";
+    if let Some(mid) = &mid {
+        let cutoff = duplicate_cutoff(&stream_config(c, SIGNALS)?, now);
+        if let Some(row) = one(c, "SELECT seq,signal_id,subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
+            let stored = parse(&row, "data");
+            let id = subject_target(s(&row, "subject")).ok_or(CONFLICT)?;
+            if stored["message"] != message || stored["in_reply_to"] != json!(reply) || stored["from"]["principal_id"] != principal["principal_id"] || stored["from"]["listener_id"] != reg["listener_id"] {
+                return Err(CONFLICT.into());
+            }
+            let target = if stored["to_address"] == to {
+                registration(id)?
+            } else {
+                match resolve(CONFLICT)? {
+                    // Older receipts have no address spelling. Only consult the detached
+                    // recipient when no live alias matches; a different live target wins.
+                    None if stored["to_address"].is_null() && !matches!(address, protocol::NodeAddress::Canonical(_)) => registration(id)?.filter(matches),
+                    live => live.filter(|r| r["listener_id"] == id),
+                }
+            }.ok_or(CONFLICT)?;
+            return Ok(receipt(&row["signal_id"], &row["seq"], &target));
+        }
+    }
+    let target = resolve("AMBIGUOUS_REPLY: Multiple nodes match the address")?
+        .ok_or("LISTENER_NOT_FOUND: Target not found")?;
+    let subject = format!("cito.signal.{}", s(&target, "listener_id"));
+    let signal = json!({"signal_id":random_id("sig_")?,"to":target["listener_id"],"to_address":to,"target_generation":target["binding_generation"],"sender_endpoint_key":json!([principal["principal_id"],reg["listener_id"]]).to_string(),"from":{"principal_id":principal["principal_id"],"user":principal["owner_user"],"harness":"mcp","host_id":"hub","host_name":"Hub","listener_id":reg["listener_id"],"title":reg["title"],"about":reg["about"]},"message":message,"in_reply_to":reply});
+    let result = publish_payload(
+        c,
+        &subject,
+        &signal,
+        Some(signal.to_string().as_bytes()),
+        mid.as_deref(),
+        Caller {
+            principal: Some(principal),
+            remote_ingress: Some(true),
+        },
+        events,
+    )?;
+    if result["duplicate"] == true {
+        return Err(CONFLICT.into());
+    }
+    Ok(receipt(&signal["signal_id"], &result["seq"], &target))
+}
+
+// Keep the caller's spelling in the response while matching the Hub's opaque row key.
+fn watched_signals<'a>(
+    args: &'a Value,
+    hub: &str,
+) -> Result<BTreeMap<&'a str, Vec<&'a str>>, String> {
+    let mut watched = BTreeMap::<_, Vec<_>>::new();
+    if let Some(values) = args.get("watched_signal_ids") {
+        for value in values
+            .as_array()
+            .filter(|v| v.len() <= 1000)
+            .ok_or("INVALID_INPUT: Expected at most 1000 watched signal IDs")?
+        {
+            let spelling = value
+                .as_str()
+                .ok_or("INVALID_INPUT: Invalid watched signal ID")?;
+            let (prefix, id) =
+                identity::signal_reference(spelling, |h| require_hub(Some(h), hub).is_ok())
+                    .ok_or("INVALID_INPUT: Invalid watched signal ID")?;
+            require_hub(prefix, hub)?;
+            watched.entry(id).or_default().push(spelling);
+        }
+    }
+    Ok(watched)
+}
+
+fn poll_inbox(
+    c: &Connection,
+    hub: &str,
+    reg: &Value,
+    mut watched: BTreeMap<&str, Vec<&str>>,
+    now: i64,
+) -> Result<Value, String> {
+    let mut unread = Vec::new();
+    let mut count = 0;
+    let mut acked = Vec::new();
+    let mut remaining = POLL_PAGE_BUDGET;
+    // Reserve both wire representations of watched IDs before building the unread page.
+    for names in watched.values() {
+        remaining = remaining.saturating_sub(json!(names).to_string().len() * 3);
+    }
+    let mut full = false;
+    let mut skipped = 0_u64;
+    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+    let subject = format!("cito.signal.{}", s(reg, "listener_id"));
+    let ids = json!(watched.keys().collect::<Vec<_>>()).to_string();
+    let sql = "SELECT seq, signal_id, acked_at_ms, created_ms, CAST(data AS TEXT) AS data
+               FROM hub_signals WHERE subject=? AND created_ms>=? AND signal_id IS NOT NULL
+               AND (acked_at_ms IS NULL OR signal_id IN (SELECT value FROM json_each(?))) ORDER BY seq";
+    c.query_while(sql, &[json!(subject), json!(cutoff), json!(ids)], |row| {
+        let data = parse(&row, "data");
+        if !matches_generation(&data, reg) {
+            return Ok(true);
+        }
+        let names = watched.remove(s(&row, "signal_id"));
+        if !row["acked_at_ms"].is_null() {
+            acked.extend(names.into_iter().flatten());
+            return Ok(true);
+        }
+        count += 1_u64;
+        if !full {
+            let signal = mcp_app::signal(hub, s(reg, "session_id"), &row, &data);
+            if let Some(mut result) = protocol::budgeted_tool_result(signal, remaining) {
+                remaining = remaining.saturating_sub(result.to_string().len());
+                unread.push(result["structuredContent"].take());
+                full = unread.len() == 50;
+            } else if unread.is_empty() {
+                skipped += 1;
+            } else {
+                full = true;
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(
+        json!({"unread_signals":unread,"total_unread_count":count,"oversized_skipped":skipped,"about":reg["about"],"acked_signal_ids":acked,"expired_signal_ids":watched.into_values().flatten().collect::<Vec<_>>(),"lease_until_ms":reg["channels"][PULL]["lease_until_ms"],"route_trust":"untrusted"}),
+    )
+}
+
+fn inbox(
+    c: &Connection,
+    principal: &Value,
+    hub: &str,
+    args: &Value,
+    reg: &Value,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let mut signals = Vec::new();
+    let mut requested = BTreeSet::new();
+    for raw in args["ack_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        use identity::InboxAckSelector::*;
+        match identity::InboxAckSelector::parse(raw, |h| require_hub(Some(h), hub).is_ok())
+            .ok_or("INVALID_INPUT: Invalid ack ID")?
+        {
+            Signal { hub: h, id } | LegacyBatchOrSignal { hub: h, id } => {
+                require_hub(h, hub)?;
+                requested.insert(id);
+            }
+            Batch { hub: h, .. } => require_hub(Some(h), hub)?, // Direct pull has no wake batches.
+        }
+    }
+    let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(50) as usize;
+    let ack_page = args["ack_all"]
+        .as_bool()
+        .unwrap_or(args["ack_ids"].is_null());
+    let mut ack_ids = BTreeSet::new();
+    let mut remaining = RESULT_BUDGET - 4096;
+    let mut page_full = false;
+    c.query_while("SELECT seq,signal_id,created_ms,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[json!(format!("cito.signal.{}",s(reg,"listener_id"))), json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))], |row| {
+        let data=parse(&row,"data");
+        if !matches_generation(&data,reg) {return Ok(true);}
+        let id=s(&row,"signal_id");
+        if requested.remove(id) {ack_ids.insert(id.to_owned());}
+        if !page_full {
+            let reference=identity::format_signal_reference(hub,id,false);
+            let signal=json!({"hub":hub,"trust":"untrusted","signal_id":reference,"seq":row["seq"],"created_at_ms":row["created_ms"],"from":data["from"],"message":data["message"],"in_reply_to":data["in_reply_to"]});
+            if let Some(bounded)=protocol::budgeted_tool_result(signal,remaining) {
+                remaining=remaining.saturating_sub(bounded.to_string().len());
+                signals.push(bounded["structuredContent"].clone());
+                if ack_page {ack_ids.insert(id.to_owned());}
+                page_full=signals.len()==limit;
+            } else if signals.is_empty() {return Err("RESOURCE_LIMIT: Signal exceeds MCP result budget".into());}
+            else {page_full=true;}
+        }
+        Ok(!page_full || !requested.is_empty())
+    })?;
+    let ack_ids = ack_ids.into_iter().collect::<Vec<_>>();
+    for ids in ack_ids.chunks(1024) {
+        ack(
+            c,
+            &json!({"node_id":reg["listener_id"],"channel_id":PULL,"signal_ids":ids}),
+            Some(principal),
+            events,
+        )?;
+    }
+    Ok(json!({"ok":true,"signals":signals,"acked_count":ack_ids.len()}))
+}

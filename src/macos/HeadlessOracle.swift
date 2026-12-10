@@ -919,7 +919,7 @@ extension Companion {
             while let current = ancestor {
                 let id = current.identifier?.rawValue ?? ""
                 if id.hasPrefix("act_held:") || id.hasPrefix("candidate_hint:") { return false }
-                if id == "host_hub_endpoint" || ["dir_row:", "msg_dir:", "copy_dir:", "act_", "session:", "candidate:", "remote:"].contains(where: { id.hasPrefix($0) }) || current is DirectoryPeerCellView { return true }
+                if id == "host_hub_endpoint" || id == "hub_mcp_url" || ["dir_row:", "msg_dir:", "copy_dir:", "act_", "session:", "candidate:", "remote:"].contains(where: { id.hasPrefix($0) }) || current is DirectoryPeerCellView { return true }
                 ancestor = current.superview
             }
             return false
@@ -1425,7 +1425,17 @@ extension Companion {
                     let port = actionItems(["host_hub_port", "apply_host_hub_port", "copy_host_hub_token", "toggle_host_hub_auth"])
                     checkActionRow("sharing", items: actionItems(["host_hub_title", "host_hub_status", "toggle_host_hub"]),
                                    midY: port.isEmpty ? 23 : parentBounds.height - 22, rightInset: 14)
-                    checkActionRow("invite", items: actionItems(["host_hub_endpoint", "copy_hub_invite"]), midY: 60, rightInset: 14)
+                    let address = actionItems(["host_hub_endpoint", "copy_host_hub_mcp_url", "copy_hub_invite"])
+                    checkActionRow("invite", items: address, midY: 60, rightInset: 14)
+                    if !port.isEmpty || !address.isEmpty {
+                        let ordered = ["host_hub_endpoint", "copy_host_hub_mcp_url", "copy_hub_invite"].compactMap { item in
+                            address.first { name($0) == item }
+                        }
+                        if ordered.count != 3 || ordered.contains(where: { $0.frame.isEmpty || !parentBounds.contains($0.frame) }) ||
+                            zip(ordered, ordered.dropFirst()).contains(where: { $0.frame.maxX >= $1.frame.minX }) {
+                            clippedViews.append(id + ": expected address, Copy MCP URL, and Copy Invite Code in that order")
+                        }
+                    }
                     checkActionRow("port", items: port, midY: 24, rightInset: 14)
                     if !port.isEmpty {
                         let trust = actionItems(["host_hub_trust_track"]).first
@@ -1433,6 +1443,8 @@ extension Companion {
                             clippedViews.append(id + ": inbound trust must occupy y=78–104")
                         }
                     }
+                case "hub_mcp_row":
+                    checkActionRow("MCP URL", items: actionItems(["hub_mcp_url", "copy_remote_hub_mcp_url"]), midY: 12, rightInset: 14)
                 case "add_hub_form":
                     checkActionRow("submit", items: actionItems(["cancel_add_hub", "submit_add_hub"]), midY: 22, rightInset: 14)
                 default: break

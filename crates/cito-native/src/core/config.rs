@@ -882,7 +882,7 @@ pub(super) fn admit_hub_config(
     explicit_auth: bool,
     rediscover: bool,
     health: Option<HubProbeOutcome>,
-) -> Result<(Value, Option<&'static str>), String> {
+) -> Result<(Value, Option<&'static str>, HubProbeOutcome), String> {
     validate_hub_draft(&mut config)?;
     let url = configured_hub_url(&config);
     let mut base = base.clone();
@@ -903,7 +903,7 @@ pub(super) fn admit_hub_config(
         .iter()
         .all(|key| base.get(*key) == config.get(*key))
     {
-        return Ok((config, None));
+        return Ok((config, None, HubProbeOutcome::Skipped));
     }
     let health = if hub_enabled(&config) {
         health.unwrap_or_else(|| probe_hub_health(url, true))
@@ -936,7 +936,7 @@ pub(super) fn admit_hub_config(
         }
     }
     let config = apply_hub_auth(config, &health)?;
-    if let HubProbeOutcome::Healthy { auth_mode, .. } = health {
+    if let HubProbeOutcome::Healthy { auth_mode, .. } = &health {
         if auth_mode == "token" && config["authMode"] == "token" {
             warning = probe_shared_token(
                 configured_hub_url(&config),
@@ -944,7 +944,7 @@ pub(super) fn admit_hub_config(
             )?;
         }
     }
-    Ok((config, warning))
+    Ok((config, warning, health))
 }
 
 pub(super) fn advertised_name(health: &Value) -> Option<&str> {
@@ -952,7 +952,7 @@ pub(super) fn advertised_name(health: &Value) -> Option<&str> {
 }
 
 #[derive(Debug)]
-pub(super) enum HubProbeOutcome {
+pub enum HubProbeOutcome {
     Skipped,
     Unreachable(String),
     InvalidHubResponse(String),
@@ -960,6 +960,8 @@ pub(super) enum HubProbeOutcome {
         name: Option<String>,
         auth_mode: String,
         oidc: Value,
+        mcp_enabled: bool,
+        mcp_url: Option<String>,
     },
 }
 
@@ -981,12 +983,12 @@ fn probe_deadline() -> super::transport::HttpDeadline<'static> {
     }
 }
 
-pub(super) fn probe_hub_health(url: &str, enabled: bool) -> HubProbeOutcome {
+pub fn probe_hub_health(base: &str, enabled: bool) -> HubProbeOutcome {
     use super::transport::{http_request, HTTP_TLS};
-    if !enabled || url == "local://" {
+    if !enabled || base == "local://" {
         return HubProbeOutcome::Skipped;
     }
-    let url = match crate::plugins::hub_endpoint_url(url, "/health") {
+    let url = match crate::plugins::hub_endpoint_url(base, "/health") {
         Ok(url) => url,
         Err(error) => return HubProbeOutcome::InvalidHubResponse(error),
     };
@@ -1017,7 +1019,26 @@ pub(super) fn probe_hub_health(url: &str, enabled: bool) -> HubProbeOutcome {
     };
     match health["auth_mode"].as_str() {
         Some(mode @ ("none" | "token" | "oidc")) if health["ok"] == true => {
+            let mcp_enabled = health["mcp_enabled"].as_bool().unwrap_or(false);
+            let mcp_url = match (mcp_enabled, &health["mcp_url"]) {
+                (true, Value::Null) if mode != "oidc" => {
+                    crate::plugins::hub_endpoint_url(base, "/mcp")
+                        .ok()
+                        .map(|url| url.to_string())
+                }
+                (true, Value::String(raw)) => super::http_boundary::strict_url(raw)
+                    .filter(|url| {
+                        matches!(url.scheme(), "http" | "https")
+                            && url.port() != Some(0)
+                            && url.query().is_none()
+                            && url.fragment().is_none()
+                    })
+                    .map(|_| raw.clone()),
+                _ => None,
+            };
             HubProbeOutcome::Healthy {
+                mcp_enabled,
+                mcp_url,
                 name: advertised_name(&health).map(str::to_owned),
                 auth_mode: mode.into(),
                 oidc: health["oidc"].take(),
@@ -1465,6 +1486,61 @@ mod tests {
         );
         for port in [json!(-1), json!(65536), json!("4280")] {
             assert!(discover_hub_config(json!({"url":"local://","redirectPort":port})).is_err());
+        }
+    }
+
+    #[test]
+    fn discovery_exposes_only_enabled_credential_free_mcp_endpoints() {
+        use crate::core::http_boundary::{accept_test_client, read_head, write_json};
+        use std::{io::BufReader, net::TcpListener};
+        const MCP: &str = "https://hub.example.com/team/mcp";
+        for (enabled, advertised, expected) in [
+            (Some(true), json!(MCP), Some(MCP)),
+            (Some(false), json!(MCP), None),
+            (None, json!(MCP), None),
+            (
+                Some(true),
+                json!("https://user:secret@hub.example.com/mcp"),
+                None,
+            ),
+            (
+                Some(true),
+                json!("https://hub.example.com/mcp?token=secret"),
+                None,
+            ),
+            (Some(true), json!("local://"), None),
+            (Some(true), json!("/mcp"), None),
+            (Some(true), json!("https:/hub.example.com/mcp"), None),
+            (Some(true), json!("https://@hub.example.com/mcp"), None),
+            (Some(true), json!(false), None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let hub = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let mut socket = accept_test_client(&listener).unwrap();
+                let request = read_head(&mut BufReader::new(&socket), 4096).unwrap();
+                assert_eq!(
+                    (request.method.as_str(), request.target.as_str()),
+                    ("GET", "/health")
+                );
+                let mut body = json!({"ok":true,"auth_mode":"none","mcp_url":advertised});
+                if let Some(flag) = enabled {
+                    body["mcp_enabled"] = json!(flag);
+                }
+                write_json(&mut socket, 200, body.to_string().as_bytes()).unwrap();
+            });
+            let outcome = probe_hub_health(&hub, true);
+            server.join().unwrap();
+            let HubProbeOutcome::Healthy {
+                mcp_enabled,
+                mcp_url,
+                ..
+            } = outcome
+            else {
+                panic!("Unexpected health outcome: {outcome:?}");
+            };
+            assert_eq!(mcp_enabled, enabled.unwrap_or(false));
+            assert_eq!(mcp_url.as_deref(), expected);
         }
     }
 
