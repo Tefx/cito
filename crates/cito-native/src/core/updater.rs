@@ -454,63 +454,90 @@ mod mac {
         }
     }
 
+    // plutil has already parsed and serialized the plist. Unwrap only its root value.
+    fn plist_root(xml: &[u8]) -> Option<&str> {
+        let (_, plist) = std::str::from_utf8(xml).ok()?.split_once("<plist")?;
+        let (_, root) = plist.split_once('>')?;
+        Some(root.trim_end().strip_suffix("</plist>")?.trim())
+    }
+
+    fn plist_string(xml: &[u8]) -> Option<String> {
+        let root = plist_root(xml)?;
+        if root == "<string/>" {
+            return Some(String::new());
+        }
+        let mut rest = root.strip_prefix("<string>")?.strip_suffix("</string>")?;
+        let mut decoded = String::with_capacity(rest.len());
+        // Read references from the original text, never from the decoded output.
+        while let Some((text, reference)) = rest.split_once('&') {
+            decoded.push_str(text);
+            let (entity, tail) = reference.split_once(';')?;
+            decoded.push(match entity {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "apos" => '\'',
+                "quot" => '"',
+                _ => {
+                    let number = entity.strip_prefix('#')?;
+                    let (digits, radix) =
+                        number.strip_prefix('x').map_or((number, 10), |n| (n, 16));
+                    if !digits.chars().all(|c| c.is_digit(radix)) {
+                        return None;
+                    }
+                    char::from_u32(u32::from_str_radix(digits, radix).ok()?)?
+                }
+            });
+            rest = tail;
+        }
+        decoded.push_str(rest);
+        Some(decoded)
+    }
+
     fn image_owns_mount(
         plist: &[u8],
         source: &Path,
         target: &Path,
         deadline: std::time::Instant,
     ) -> Result<bool, String> {
-        // macOS 15 cannot extract arrays as raw; XML also preserves plist Data.
-        let extract = |key: &str, format: &str| {
+        // xml1 supports both collections and strings on older macOS versions.
+        let extract = |key: &str| {
             let mut cmd = Command::new("/usr/bin/plutil");
-            cmd.args(["-extract", key, format]);
-            if format == "raw" {
-                cmd.args(["-expect", "string"]);
-            }
-            cmd.args(["-o", "-", "-"]);
+            cmd.args(["-extract", key, "xml1", "-o", "-", "-"]);
             disk_command(cmd, Some(plist), deadline)
         };
-        let images = extract("images", "xml1")?;
-        // plutil has parsed and serialized the plist; inspect only its root value.
-        let root = std::str::from_utf8(&images)
-            .ok()
-            .and_then(|xml| xml.split_once("<plist"))
-            .and_then(|(_, plist)| plist.split_once('>'))
-            .map(|(_, value)| value.trim_start());
-        if !root.is_some_and(|value| value.starts_with("<array>") || value.starts_with("<array/>"))
+        let images = extract("images")?;
+        if !plist_root(&images)
+            .is_some_and(|root| root.starts_with("<array>") || root == "<array/>")
         {
             return Err("Invalid disk image inventory".into());
         }
-        let extract_optional = |key: &str, format: &str| match extract(key, format) {
+        let extract_optional = |key: &str| match extract(key) {
             Ok(value) => Ok(Some(value)),
             Err(e) if e.contains("No value at that key path") => Ok(None),
             Err(e) => Err(e),
         };
+        let path_matches = |key: &str, expected: &Path| -> Result<bool, String> {
+            let path = extract_optional(key)?.as_deref().and_then(plist_string);
+            Ok(path.is_some_and(|path| {
+                fs::canonicalize(Path::new(&path)).is_ok_and(|p| p == expected)
+            }))
+        };
         // The shared command deadline bounds the scan even for large inventories.
         for i in 0.. {
-            if extract_optional(&format!("images.{i}"), "xml1")?.is_none() {
+            let image = format!("images.{i}");
+            if extract_optional(&image)?.is_none() {
                 break;
             }
-            let Some(path) = extract_optional(&format!("images.{i}.image-path"), "raw")? else {
+            if !path_matches(&format!("{image}.image-path"), source)? {
                 continue;
-            };
-            // Strip only the output terminator; whitespace can be part of the path.
-            let path = path
-                .strip_suffix(b"\n")
-                .map_or(path.as_slice(), |p| p.strip_suffix(b"\r").unwrap_or(p));
-            if fs::canonicalize(std::ffi::OsStr::from_bytes(path)).is_ok_and(|p| p == source) {
-                let Some(entities) =
-                    extract_optional(&format!("images.{i}.system-entities"), "json")?
-                else {
-                    continue;
-                };
-                let entities: Vec<Value> =
-                    serde_json::from_slice(&entities).map_err(|e| e.to_string())?;
-                if entities
-                    .iter()
-                    .filter_map(|e| e["mount-point"].as_str())
-                    .any(|s| fs::canonicalize(s).is_ok_and(|p| p == target))
-                {
+            }
+            for j in 0.. {
+                let entity = format!("{image}.system-entities.{j}");
+                if extract_optional(&entity)?.is_none() {
+                    break;
+                }
+                if path_matches(&format!("{entity}.mount-point"), target)? {
                     return Ok(true);
                 }
             }
@@ -1072,16 +1099,44 @@ mod mac {
         }
 
         #[test]
+        fn plist_string_decodes_references_once_and_preserves_path_whitespace() {
+            let decode = |root: &str| {
+                plist_string(format!("<plist version=\"1.0\">\n{root}\n</plist>\n").as_bytes())
+            };
+            assert_eq!(
+                decode("<string> &amp;lt;&lt;&gt;&apos;&quot;&#38;&#x1f600; </string>").as_deref(),
+                Some(" &lt;<>'\"&😀 ")
+            );
+            assert_eq!(decode("<string/>").as_deref(), Some(""));
+            for root in [
+                "<array/>",
+                "<string>&bogus;</string>",
+                "<string>&#xD800;</string>",
+            ] {
+                assert_eq!(decode(root), None);
+            }
+        }
+
+        #[test]
         fn recovery_matches_the_image_and_mount_in_the_same_disk_record() {
             let root = sandbox();
-            let paths = ["ours.dmg ", "other.dmg", "ours", "other"].map(|p| {
+            let paths = ["ours &amp; '<.dmg ", "other.dmg", "ours &lt; '> ", "other"].map(|p| {
                 let p = root.join(p);
                 fs::create_dir(&p).unwrap();
                 p.canonicalize().unwrap()
             });
             let [ours, other, target, foreign] = &paths;
+            let escape = |path: &Path| {
+                path.to_str()
+                    .unwrap()
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('\'', "&apos;")
+                    .replace('"', "&quot;")
+            };
             let record = |image: &Path, mount: &Path| {
-                format!("<dict><key>image-alias</key><data>YQ==</data><key>image-path</key><string>{}</string><key>system-entities</key><array><dict><key>mount-point</key><string>{}</string></dict></array></dict>", image.display(), mount.display())
+                format!("<dict><key>image-alias</key><data>YQ==</data><key>image-path</key><string>{}</string><key>system-entities</key><array><dict/><dict><key>mount-point</key><data>YQ==</data></dict><dict><key>mount-point</key><string>{}</string></dict></array></dict>", escape(image), escape(mount))
             };
             let owns_mount = |images: &str| {
                 let plist = format!(
@@ -1097,8 +1152,8 @@ mod mac {
             );
             assert!(owns_mount(&format!("<array>{}</array>", record(ours, target))).unwrap());
             assert!(owns_mount(&format!(
-                "<array><dict/><dict><key>image-path</key><string>{}</string></dict>{}</array>",
-                ours.display(),
+                "<array><dict/><dict><key>image-path</key><data>YQ==</data></dict><dict><key>image-path</key><string>{}</string></dict>{}</array>",
+                escape(ours),
                 record(ours, target)
             ))
             .unwrap());
