@@ -9,7 +9,7 @@ Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.30.0
+# -> cito v0.31.0
 ```
 
 For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating from the old formula, run `brew uninstall --formula tefx/tap/cito` before installing the cask.

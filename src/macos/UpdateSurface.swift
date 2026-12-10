@@ -146,6 +146,18 @@ final class UpdateSurface: NSView {
         focusPrimary()
     }
 
+    private static func validatedReleaseURL(_ raw: String?) -> URL {
+        guard let raw, let url = URL(string: raw),
+              url.scheme == "https",
+              url.host == Self.releases.host,
+              url.path.hasPrefix(Self.releases.path + "/"),
+              url.user == nil,
+              url.password == nil else {
+            return Self.releases
+        }
+        return url
+    }
+
     func refresh() {
         guard let companion, !bounds.isEmpty else { return }
         let state = companion.updateState
@@ -184,10 +196,7 @@ final class UpdateSurface: NSView {
         layoutBar(in: self, insetLeft: inset, insetRight: inset, y: top - 38, height: 24, flexible: title, trailing: [back])
         _ = label(installed, "updates_installed_version", down: 47, height: 16, color: CitoPalette.secondaryText)
 
-        let release = state?.release_url.flatMap(URL.init(string:)).flatMap { url in
-            url.scheme == "https" && url.host == Self.releases.host && url.path.hasPrefix(Self.releases.path + "/")
-                && url.user == nil && url.password == nil ? url : nil
-        } ?? Self.releases
+        let release: URL = Self.validatedReleaseURL(state?.release_url)
         let checkForUpdates = { [weak self, weak companion] in
             guard let companion, !companion.updateBusy else { return }
             companion.checkForUpdates()
