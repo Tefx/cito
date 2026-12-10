@@ -439,11 +439,18 @@ mod mac {
         if out.status.success() {
             Ok(out.stdout)
         } else {
-            Err(format!(
-                "{}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stderr = stderr.trim();
+            if !stderr.is_empty() {
+                return Err(format!("{}: {stderr}", out.status));
+            }
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stdout = stdout.trim();
+            Err(if stdout.is_empty() {
+                out.status.to_string()
+            } else {
+                format!("{}: {stdout}", out.status)
+            })
         }
     }
 
@@ -457,17 +464,21 @@ mod mac {
         // the path and entity list from the same record; never combine two images.
         let extract = |key: &str, format: &str| {
             let mut cmd = Command::new("/usr/bin/plutil");
-            cmd.args(["-extract", key, format, "-n", "-o", "-", "-"]);
+            cmd.args(["-extract", key, format, "-o", "-", "-"]);
             disk_command(cmd, Some(plist), deadline)
         };
         let count = extract("images", "raw")?;
         let count = std::str::from_utf8(&count)
             .ok()
-            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| n.trim_end_matches(&['\r', '\n'][..]).parse::<usize>().ok())
             .ok_or("Invalid disk image inventory")?;
         for i in 0..count {
             let path = extract(&format!("images.{i}.image-path"), "raw")?;
-            if fs::canonicalize(std::ffi::OsStr::from_bytes(&path)).is_ok_and(|p| p == source) {
+            // Strip only the output terminator; whitespace can be part of the path.
+            let path = path
+                .strip_suffix(b"\n")
+                .map_or(path.as_slice(), |p| p.strip_suffix(b"\r").unwrap_or(p));
+            if fs::canonicalize(std::ffi::OsStr::from_bytes(path)).is_ok_and(|p| p == source) {
                 let entities: Vec<Value> = serde_json::from_slice(&extract(
                     &format!("images.{i}.system-entities"),
                     "json",
@@ -1020,9 +1031,28 @@ mod mac {
         }
 
         #[test]
+        fn disk_command_reports_stdout_when_stderr_is_blank() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            for (stderr, expected) in [(" \n", "stdout detail"), ("stderr detail", "stderr detail")]
+            {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args([
+                    "-c",
+                    "printf 'stdout detail\\n'; printf '%s' \"$1\" >&2; exit 1",
+                    "sh",
+                    stderr,
+                ]);
+                assert_eq!(
+                    disk_command(cmd, None, deadline).unwrap_err(),
+                    format!("exit status: 1: {expected}")
+                );
+            }
+        }
+
+        #[test]
         fn recovery_matches_the_image_and_mount_in_the_same_disk_record() {
             let root = sandbox();
-            let paths = ["ours.dmg", "other.dmg", "ours", "other"].map(|p| {
+            let paths = ["ours.dmg ", "other.dmg", "ours", "other"].map(|p| {
                 let p = root.join(p);
                 fs::create_dir(&p).unwrap();
                 p.canonicalize().unwrap()
@@ -1037,6 +1067,8 @@ mod mac {
                 record(ours, target)
             );
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let empty = b"<plist version=\"1.0\"><dict><key>images</key><array/></dict></plist>";
+            assert!(!image_owns_mount(empty, ours, target, deadline).unwrap());
             assert!(image_owns_mount(plist.as_bytes(), ours, target, deadline).unwrap());
             assert!(!image_owns_mount(plist.as_bytes(), other, target, deadline).unwrap());
         }
