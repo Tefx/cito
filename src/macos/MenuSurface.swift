@@ -383,11 +383,9 @@ extension Companion: NSMenuDelegate {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
-            if let style = scrollerStyle ?? testScrollerStyleOverride {
-                scroll.scrollerStyle = style
-                // Rows are measured against the viewport before the document is mounted.
-                scroll.tile()
-            }
+            if let style = scrollerStyle ?? testScrollerStyleOverride { scroll.scrollerStyle = style }
+            // Rows are measured against the viewport before the document is mounted.
+            scroll.tile()
             return scroll
         }
         func host(_ view: NSView, id: String) -> NSMenuItem {

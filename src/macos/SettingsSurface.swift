@@ -273,11 +273,9 @@ extension Companion {
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         root.addSubview(scroll)
-        if let style = testScrollerStyleOverride {
-            scroll.scrollerStyle = style
-            // Tab builders measure contentSize before mounting their documents.
-            scroll.tile()
-        }
+        if let style = testScrollerStyleOverride { scroll.scrollerStyle = style }
+        // Tab builders measure contentSize before mounting their documents.
+        scroll.tile()
         return scroll
     }
 
@@ -300,7 +298,7 @@ extension Companion {
         scroll.isHidden = content.isHidden
         content.isHidden = false
         scroll.documentView = content
-        if let style = testScrollerStyleOverride { retileSettingsScroll(scroll, style: style) }
+        retileSettingsScroll(scroll, style: testScrollerStyleOverride ?? scroll.scrollerStyle)
         let top = max(0, content.frame.height - scroll.contentSize.height)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: top - min(top, settingsScrollOffsets[settingsScrollKey(for: content)] ?? 0)))
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -438,7 +436,7 @@ extension Companion {
             case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub)
             case .hubs: buildHubsTab(in: scroll, handoffs: handoffs)
             }
-            if let style = testScrollerStyleOverride { retileSettingsScroll(scroll, style: style) }
+            retileSettingsScroll(scroll, style: testScrollerStyleOverride ?? scroll.scrollerStyle)
         }
         // Health changes already invalidate Hubs. Update the mounted Apps card
         // without replacing its document, focus, or shortcut recording controls.

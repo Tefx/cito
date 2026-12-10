@@ -28,9 +28,22 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
             })
             .collect::<Vec<_>>()
     };
-    for appearance in ["light", "dark"] {
+    for (style, appearance) in [None, Some("legacy"), Some("overlay")]
+        .into_iter()
+        .flat_map(|style| ["light", "dark"].map(|appearance| (style, appearance)))
+    {
         f.send(p, json!({"op":"test_appearance","appearance":appearance}));
-        let baseline = actions(&inspect_as(&f, p, Some(appearance)));
+        if let Some(style) = style {
+            f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        }
+        let snapshot = inspect_as(&f, p, Some(appearance));
+        if let Some(style) = style {
+            assert_eq!(
+                snapshot.settings("settings_hubs_tab")["scroller_style"],
+                i32::from(style == "overlay")
+            );
+        }
+        let baseline = actions(&snapshot);
         assert_eq!(baseline.len(), 6);
         cfg["hubs"][1]
             .as_object_mut()
@@ -39,7 +52,7 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
         cfg["hubs"][1]["mcp_url"] = json!(url);
         f.send(p, json!({"op":"settings","settings":cfg}));
         let rows = inspect_as(&f, p, Some(appearance));
-        assert_eq!(actions(&rows), baseline);
+        assert_eq!(actions(&rows), baseline, "{style:?}, {appearance}");
         assert!(rows.settings(copy_id).is_null());
         control(&f, p, "edit_hub:work");
         f.send(p, json!({"op":"test_editor_marked","value":"draft"}));
@@ -181,6 +194,33 @@ fn connected_hub_row_mcp_copy_fits_beside_account_and_management_actions() {
                 assert_eq!(copied.settings(copy_id)["text"], "✓ MCP URL Copied");
                 assert_eq!(copied.settings(copy_id)["width"], copy["width"]);
             }
+        }
+    }
+
+    // Retiling narrows both mounted rows without remounting their actions.
+    // Together the rows include Copy MCP URL, Set Default, and Sign In.
+    let wide = inspect(&f, p);
+    f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
+    let narrow = inspect(&f, p);
+    assert_eq!(narrow.settings("settings_hubs_tab")["scroller_style"], 0);
+    for hub in ["personal", "work"] {
+        let id = format!("settings_hub:{hub}");
+        let wide_row = wide.settings(&id);
+        let narrow_row = narrow.settings(&id);
+        let shrink = wide_row["width"].as_f64().unwrap() - narrow_row["width"].as_f64().unwrap();
+        assert!(shrink > 0.0);
+        for action in wide_row["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|view| view["accessibility_role"] == "AXButton")
+        {
+            let id = action["id"].as_str().unwrap();
+            let resized = narrow.settings(id);
+            assert_eq!(resized["instance"], action["instance"], "{id}");
+            assert_eq!(resized["width"], action["width"], "{id}");
+            let shift = action["x"].as_f64().unwrap() - resized["x"].as_f64().unwrap();
+            assert!((shift - shrink).abs() < 0.5, "{id}: {shift} != {shrink}");
         }
     }
 }
