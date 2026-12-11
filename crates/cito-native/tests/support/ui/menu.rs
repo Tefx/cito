@@ -200,7 +200,7 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                         assert!(resting.menu(&format!("{action}:{id}")).is_null());
                     }
                     let marker = resting.menu(&format!("session_pinned:{id}"));
-                    assert_eq!(marker.is_null(), mode != "manual");
+                    assert_eq!(marker.is_null(), !hub_auto || mode != "manual");
                     if !marker.is_null() {
                         assert_eq!(marker["width"], 10);
                         assert_eq!(marker["height"], 10);
@@ -211,6 +211,23 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                     assert_eq!(s.menu(&format!("session_card:{id}"))["height"], 70);
                     assert_eq!(s.menu(&format!("session_actions_divider:{id}"))["y"], 27);
                     let pin = s.menu(&format!("pin:{id}"));
+                    assert_eq!(pin.is_null(), !hub_auto);
+                    let message = s.menu(&format!("message:{id}"));
+                    assert_eq!(message["text"], "Message");
+                    for (action, text) in
+                        [("rename", "Rename"), ("scope", "Only Me"), ("stop", "Stop")]
+                    {
+                        let button = s.menu(&format!("{action}:{id}"));
+                        assert_eq!(button["text"], text);
+                        assert_eq!(button["y"], message["y"]);
+                    }
+                    let title = s.menu(&format!("session_title:{id}"));
+                    assert!(title["width"].as_f64().unwrap() >= 195.0, "{title}");
+                    if !hub_auto {
+                        control(&f, p, &format!("more:{id}"));
+                        assert_eq!(inspect(&f, p).menu(&format!("session:{id}"))["height"], 46);
+                        continue;
+                    }
                     assert_eq!(pin["text"], if mode == "auto" { "Pin" } else { "Pinned" });
                     assert_eq!(pin["height"], 16);
                     assert_eq!(
@@ -235,15 +252,7 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                     } else {
                         "endpoint is available; no idle timeout applies"
                     }));
-                    let title = s.menu(&format!("session_title:{id}"));
-                    assert!(title["width"].as_f64().unwrap() >= 195.0, "{title}");
-                    for (action, text) in
-                        [("rename", "Rename"), ("scope", "Only Me"), ("stop", "Stop")]
-                    {
-                        let button = s.menu(&format!("{action}:{id}"));
-                        assert_eq!(button["text"], text);
-                        assert_eq!(button["y"], pin["y"]);
-                    }
+                    assert_eq!(pin["y"], message["y"]);
                     control(&f, p, &format!("pin:{id}"));
                     control(&f, p, &format!("more:{id}"));
                     assert_eq!(inspect(&f, p).menu(&format!("session:{id}"))["height"], 46);
@@ -332,8 +341,8 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
     let (f, p) = ui_fixture();
     for (raw, expected) in [
         (
-            "ACTIVE / UNLISTENED / DISCONNECTED_RETAINED / EXPIRED; INACTIVE / EXPIRED_UNSENT",
-            "Active / Not listening / Temporarily offline / Offline; INACTIVE / EXPIRED_UNSENT",
+            "ACTIVE / UNLISTENED / DISCONNECTED_RETAINED / EXPIRED; INACTIVE / UNEXPIRED",
+            "Active / Not listening / Temporarily offline / Offline; INACTIVE / UNEXPIRED",
         ),
         (
             "personal: fixture_plugin: Discovery rejected: 10071: Cannot scan; BADGE_ERROR: Retry (os error 13)",
@@ -954,7 +963,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     assert!(resting_height >= 48.0);
     let ready = l.until(|s| s.settings("toggle_inbox")["enabled"] == true);
     let pause = ready.settings("toggle_inbox");
-    assert_eq!(pause["text"], "Pause");
+    assert_eq!(pause["text"], "Pause Inbox");
     assert_eq!(
         pause["tooltip"],
         "Pause inbox alerts on local across all devices and external channels"
@@ -963,7 +972,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     l.control("toggle_inbox");
     l.until(|s| s.settings("toggle_inbox")["enabled"] == true);
     l.control("toggle_inbox");
-    let s = l.until(|s| s.settings("toggle_inbox")["text"] == "Pause");
+    let s = l.until(|s| s.settings("toggle_inbox")["text"] == "Pause Inbox");
     assert_eq!(s.settings(row_id)["height"], resting_height);
     assert!(nodes(&s["settings_items"])
         .iter()
@@ -975,15 +984,15 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     f.action_ok(json!({"op":"setup_save_hub","name":"archive","name_explicit":true,"url":"https://hub.example.com","auth_mode":"none","enabled":false}));
     l.control("open_settings");
     l.control("settings_tab:hubs");
-    let s = l.until(|s| !s.settings("settings_hub:archive").is_null());
-    assert!(s.settings("toggle_hub:local").is_null());
-    assert_eq!(s.settings("toggle_hub:archive")["text"], "Enable");
-    assert!(s.menu("hub:archive").is_null());
-    let edit = s.settings("edit_hub:local");
-    assert_eq!(
-        edit["x"].as_f64().unwrap() + edit["width"].as_f64().unwrap(),
-        s.settings("settings_hub:local")["width"].as_f64().unwrap() - 12.0
-    );
+    l.until(|s| !s.settings("settings_hub:archive").is_null());
+    l.control("hub_options:archive");
+    let archive = inspect(&f, l.ui);
+    assert_eq!(archive.settings("toggle_hub:archive")["text"], "Enable");
+    assert!(archive.menu("hub:archive").is_null());
+    l.control("hub_options:local");
+    let local = inspect(&f, l.ui);
+    assert!(local.settings("toggle_hub:local").is_null());
+    assert_eq!(local.settings("edit_hub:local")["x"], 12);
     l.control("edit_hub:local");
     assert_eq!(inspect(&f, l.ui).settings("submit_add_hub")["text"], "Save");
     l.control("cancel_add_hub");
@@ -1038,11 +1047,10 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     l.control("open_settings");
     l.control("settings_tab:channels");
     l.control("toggle_inbox");
-    let paused = l.until(|s| s.settings("toggle_inbox")["text"] == "Resume");
-    assert_eq!(
-        paused.menu("inbox_paused_notice")["text"],
-        "Inbox paused · Resume in Settings…"
-    );
+    let paused = l.until(|s| s.settings("toggle_inbox")["text"] == "Resume Inbox");
+    assert_eq!(paused.menu("inbox_paused_notice")["text"], "Inbox paused");
+    assert_eq!(paused.menu("resume_inbox")["text"], "Resume");
+    assert_eq!(paused.menu("resume_inbox")["enabled"], true);
     let snapshot = f.snapshot();
     assert_eq!(snapshot["hubs"][0]["human_paused"], true);
     assert_eq!(snapshot["hubs"][0]["human_about"], "Release approvals");
@@ -1050,11 +1058,12 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     l.control("settings_tab:channels");
     let paused_settings = l.until(|s| !s.settings("inbox_control_bar").is_null());
     assert_eq!(paused_settings["low_contrast_labels"], json!([]));
-    l.control("toggle_inbox");
+    l.control("resume_inbox");
     let resumed = l.until(|s| {
         let toggle = s.settings("toggle_inbox");
-        toggle["text"] == "Pause" && toggle["enabled"] == true
+        toggle["text"] == "Pause Inbox" && toggle["enabled"] == true
     });
+    assert!(resumed.menu("inbox_paused_notice").is_null());
     assert_eq!(resumed.settings(row_id)["height"], resting_height);
     l.control("close_settings");
     assert_eq!(f.snapshot()["hubs"][0]["human_about"], "Release approvals");
@@ -1787,6 +1796,51 @@ fn hub_drawer_wraps_status_when_packed_actions_need_the_width() {
 }
 
 #[test]
+fn available_menu_counts_full_daemon_inventory_before_preview() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let (_, port) = remote.hub();
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://","auto_listen":false},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"auto_listen":false}
+    }}));
+    let caller = f.provider("delivered");
+    let mut ui = ClosedLoop::new(&f);
+    ui.send_command(json!({"op":"test_menu_open"}));
+    let check = |ui: &mut ClosedLoop, total: usize| {
+        let header = format!("AVAILABLE ON THIS MAC · {total}");
+        let snapshot = ui.until(|s| s.menu("toggle_available")["text"] == header);
+        let overflow = snapshot.menu("show_all_available");
+        if total > 8 {
+            assert_eq!(overflow["text"], format!("Show all {total} in Directory…"));
+        } else {
+            assert!(overflow.is_null());
+        }
+    };
+    for total in [8, 60, 0, 9] {
+        let sessions: Vec<_> = (1..=total).map(|i| json!({"harness":"fixture","session_id":format!("session-{i}"),"title":format!("Review {i}"),"cwd":f.home})).collect();
+        fs::write(f.state.join("plugins/fixture/options.json"), json!({"session_id":"session-1","status":"alive","outcome":"delivered","sessions":sessions}).to_string()).unwrap();
+        f.action_ok(json!({"op":"refresh_available"}));
+        check(&mut ui, total);
+        let frame = f.snapshot();
+        assert_eq!(frame["available"].as_array().unwrap().len(), total.min(8));
+        assert!(frame["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["available_count"] == total));
+    }
+    f.tool(
+        "cito_listen",
+        json!({"hub":"local","about":"Review"}),
+        caller,
+    );
+    check(&mut ui, 8);
+    ui.control("hub:work");
+    check(&mut ui, 9);
+}
+
+#[test]
 fn appkit_available_scroll_restores_each_hubs_own_viewport() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -1825,7 +1879,11 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
         assert_eq!(snapshot.menu("available_scroll")["content_y"], offset);
         assert_eq!(
             snapshot.menu("toggle_available")["text"],
-            "AVAILABLE ON THIS MAC · 8"
+            "AVAILABLE ON THIS MAC · 9"
+        );
+        assert_eq!(
+            snapshot.menu("show_all_available")["text"],
+            "Show all 9 in Directory…"
         );
         let hub = if harness == "fixture" {
             "personal"
@@ -1869,28 +1927,22 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         "AVAILABLE ON THIS MAC · 0"
     );
     control(&f, p, "target_hub:work");
-    let collapsed = inspect(&f, p);
-    assert_eq!(collapsed.menu("available_header")["height"], 26);
+    let expanded = inspect(&f, p);
+    assert_eq!(expanded.menu("available_header")["height"], 26);
     assert_eq!(
-        collapsed.menu("toggle_available")["text"],
+        expanded.menu("toggle_available")["text"],
         "AVAILABLE ON THIS MAC · 5"
     );
-    assert_eq!(
-        collapsed.menu("toggle_available")["symbol"],
-        "chevron.right"
-    );
+    assert_eq!(expanded.menu("toggle_available")["symbol"], "chevron.down");
+    assert!(expanded.menu("empty_listen_guidance").is_object());
+    assert!(expanded.menu("empty_open_setup").is_null());
     for id in [
         "available_scroll",
         "toggle_group:fixture",
         "listen:fixture:candidate-0",
     ] {
-        assert!(collapsed.menu(id).is_null(), "{id}");
+        assert!(expanded.menu(id).is_object(), "{id}");
     }
-    control(&f, p, "toggle_available");
-    assert_eq!(
-        inspect(&f, p).menu("toggle_available")["symbol"],
-        "chevron.down"
-    );
     for (style, native_style) in [("legacy", 0), ("overlay", 1)] {
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
         let snapshot = inspect(&f, p);
@@ -1945,7 +1997,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert_eq!(listening_header(&s), "LISTENING SESSIONS");
     assert_eq!(s["available_count"], 5);
     assert_eq!(s.menu("hub:work")["text"], "work");
-    assert_eq!(s.menu("toggle_auto_listen")["text"], "Auto-Listen");
+    assert_eq!(s.menu("toggle_auto_listen")["text"], "Auto-Listen: Off");
     control(&f, p, "toggle_auto_listen");
     wait(|| {
         f.frames(p)
@@ -1975,7 +2027,9 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         assert!((background[3].as_f64().unwrap() - 0.06).abs() < 0.001);
     }
     control(&f, p, "target_hub:personal");
+    control(&f, p, "toggle_available");
     assert!(!inspect(&f, p).menu("available_empty_target").is_null());
+    control(&f, p, "toggle_available");
     f.send(
         p,
         json!({"op":"error","source_op":"hub_action","error":"OIDC cancelled"}),
@@ -1997,13 +2051,11 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         .menu("session:personal:repo-abcdefghijkl")
         .is_null());
     let original_available = frame["available"].clone();
-    control(&f, p, "toggle_available");
-    let collapsed = inspect(&f, p);
-    assert!(collapsed.menu("available_scroll").is_null());
-    assert!(collapsed.menu("auto_listen_reload_status").is_null());
-    let auto_before = collapsed.menu("toggle_auto_listen");
-    assert_eq!(auto_before["text"], "Auto-Listen");
-    // Auto-Listen explains reload blockers without opening the disclosure.
+    let available = inspect(&f, p);
+    assert!(available.menu("auto_listen_reload_status").is_null());
+    let auto_before = available.menu("toggle_auto_listen");
+    assert_eq!(auto_before["text"], "Auto-Listen: Off");
+    // The auto-expanded inventory and the Auto-Listen notice agree on reload blockers.
     frame["hubs"][1]["auto_listen"] = json!(true);
     frame["available"] = json!([
         {"harness":"fixture","session_id":"reload","title":"Reload","cwd":"/tmp","endpoint_pid":4242,"needs_reload":true,"reload_command":"/refresh"}
@@ -2013,7 +2065,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         let s = inspect_as(&f, p, Some(appearance));
         let toggle = s.menu("toggle_available");
         let auto_after = s.menu("toggle_auto_listen");
-        assert_eq!(toggle["symbol"], "chevron.right");
+        assert_eq!(toggle["symbol"], "chevron.down");
         assert_eq!(auto_after["text"], "Auto-Listen: On");
         assert_eq!(auto_after["width"], auto_before["width"]);
         assert_eq!(auto_after["x"], auto_before["x"]);
@@ -2033,7 +2085,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         }
         assert_eq!(s["clipped_views"], json!([]), "{appearance}");
         assert_eq!(s["overlapping_siblings"], json!([]), "{appearance}");
-        assert!(s.menu("reload:fixture:reload").is_null());
+        assert_eq!(s.menu("reload:fixture:reload")["text"], "/refresh");
         let banner = s.menu("auto_listen_reload_status");
         assert_eq!(banner["hidden"], false);
         assert!(nodes(&banner["children"]).iter().any(
@@ -2161,11 +2213,13 @@ fn available_preview_interleaves_after_scoping_and_routes_empty_channels_to_that
     assert!(preview.menu("candidate:second:second").is_object());
     assert_eq!(preview.menu("listen:fixture:session-1")["enabled"], true);
     frame["hubs"][1]["status"] = json!("disconnected");
-    send_ui_fixture(&f, p, frame);
+    send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         inspect(&f, p).menu("listen:fixture:session-1")["enabled"],
         false
     );
+    frame["available"] = json!([]);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "empty_open_channels");
     inspect(&f, p);
     assert_eq!(latest(&f, p, "open_settings")["hub"], "work");
@@ -2748,7 +2802,7 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
 }
 
 #[test]
-fn stop_all_disables_auto_listen_even_without_agent_sessions() {
+fn stop_this_mac_requires_local_agent_sessions_and_names_its_hub() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -2757,8 +2811,20 @@ fn stop_all_disables_auto_listen_even_without_agent_sessions() {
     send_ui_fixture(&f, p, frame.clone());
     assert!(inspect(&f, p).menu("stop_all").is_null());
     control(&f, p, "hub:work");
+    let available = inspect(&f, p);
+    assert!(available.menu("stop_all").is_null());
+    assert_eq!(
+        available.menu("toggle_auto_listen")["text"],
+        "Auto-Listen: On"
+    );
+    let mut local = listener();
+    local["hub"] = json!("work");
+    local["scoped_id"] = json!("work:repo-abcdefghijkl");
+    local["display_address"] = json!("work:alice/fixture#abcd");
+    frame["listeners"] = json!([local]);
+    send_ui_fixture(&f, p, frame.clone());
     let enabled = inspect(&f, p);
-    assert_eq!(enabled.menu("stop_all")["text"], "Stop This Mac");
+    assert_eq!(enabled.menu("stop_all")["text"], "Stop This Mac · work");
     assert_eq!(enabled.menu("stop_all")["enabled"], true);
     assert_eq!(
         enabled.menu("stop_all")["tooltip"],
@@ -2768,6 +2834,7 @@ fn stop_all_disables_auto_listen_even_without_agent_sessions() {
     let action = latest(&f, p, "unlisten_all");
     assert_eq!(action["hub"], "work");
     frame["hubs"][1]["auto_listen"] = json!(false);
+    frame["listeners"] = json!([]);
     frame["source_op"] = json!("unlisten_all");
     frame["request_id"] = action["request_id"].clone();
     frame["ok"] = json!(true);
@@ -2799,8 +2866,13 @@ fn status_only_frame_uses_live_non_first_default_hub_without_refreshed_settings(
     control(&f, p, "settings_tab:hubs");
     let hubs_tab = inspect(&f, p);
     assert!(!hubs_tab.settings("default_hub:work").is_null());
-    assert!(hubs_tab.settings("set_default_hub:work").is_null());
-    assert!(!hubs_tab.settings("set_default_hub:personal").is_null());
+    assert!(hubs_tab.settings("set_default_hub:personal").is_null());
+    control(&f, p, "hub_options:work");
+    assert!(inspect(&f, p).settings("set_default_hub:work").is_null());
+    control(&f, p, "hub_options:personal");
+    assert!(!inspect(&f, p)
+        .settings("set_default_hub:personal")
+        .is_null());
     control(&f, p, "close_settings");
 
     // Stale settings with personal as default must not override live status-only hubs.

@@ -907,6 +907,58 @@ impl HubEngine {
             | "human_inbox_update" => {
                 human_operation(c, op, p, context, self.inner.default_human_scope, events)
             }
+            "mcp_set_scope" => {
+                let caller = caller.ok_or("FORBIDDEN: Authenticated principal required")?;
+                let key = required(p, "key")?;
+                let scope = required(p, "scope")?;
+                if !matches!(scope, "self" | "workspace") {
+                    return Err("INVALID_INPUT: Invalid scope".into());
+                }
+                let row =
+                    kv_row(c, key)?.ok_or("LISTENER_NOT_FOUND: Session is no longer listening")?;
+                let mut reg = parse(&row, "value");
+                if reg["harness"] != "mcp" {
+                    return Err("FORBIDDEN: Expected a Hub MCP listener".into());
+                }
+                if !owns_principal(s(&row, "principal_id"), Some(caller))
+                    || !owns_principal(s(&reg, "principal_id"), Some(caller))
+                {
+                    return Err("FORBIDDEN: Listener belongs to another principal".into());
+                }
+                if row["revision"]
+                    .as_u64()
+                    .is_none_or(|revision| p["revision"].as_u64() != Some(revision))
+                {
+                    return Err(format!(
+                        "{}: wrong last sequence",
+                        super::http_boundary::ErrorCode::KvRevisionConflict.wire()
+                    ));
+                }
+                let visibility_drop = reg["scope"] == "workspace" && scope == "self";
+                reg["scope"] = json!(scope);
+                reg["scope_explicit"] = json!(true);
+                let event = write_kv(
+                    c,
+                    key,
+                    now_ms(),
+                    reg.to_string().as_bytes(),
+                    &reg["principal_id"],
+                    &reg["scope"],
+                )?;
+                let revision = event["revision"].clone();
+                audit(
+                    c,
+                    principal_id(Some(caller)),
+                    op,
+                    key,
+                    &json!({"revision":revision,"scope":scope}),
+                )?;
+                events.push(event);
+                if visibility_drop {
+                    events.push(json!({"type":"kv"}));
+                }
+                Ok(json!({"ok":true,"revision":revision,"scope":scope}))
+            }
             "stream_info" => stream_info(c, required(p, "stream")?),
             "stream_add" | "stream_update" => {
                 admin(caller)?;
@@ -1454,9 +1506,14 @@ impl HubEngine {
                     &[],
                 )?
                 .unwrap_or(Value::Null);
-                Ok(
-                    json!({"streams":streams["n"],"consumers":consumers["n"],"memory":0,"storage":0}),
-                )
+                let mut info = json!({"streams":streams["n"],"consumers":consumers["n"],"memory":0,"storage":0});
+                if let Some(p) = caller {
+                    merge(
+                        &mut info,
+                        &super::auth::account_status(p, admin(caller).is_ok()),
+                    );
+                }
+                Ok(info)
             }
             _ => Err(format!("INVALID_INPUT: Unknown hub RPC op: {op}")),
         }?;
@@ -1511,6 +1568,15 @@ impl HubEngine {
                     retire_service_warnings(c, &plugin.id)?;
                 }
                 let candidates = save_channel_service(c, &plugin, &cfg)?;
+                if let Some(raw) = plugin
+                    .channel
+                    .inbound_mode_env
+                    .as_deref()
+                    .and_then(env_value)
+                {
+                    let mode = validate_inbound_mode(&plugin, Some(&raw))?;
+                    save_inbound_mode(c, &plugin.id, mode)?;
+                }
                 fenced.push((plugin.id, candidates));
             }
             for (id, candidates) in fenced {
@@ -1735,13 +1801,7 @@ impl HubEngine {
         if op == "human_channels_configure" {
             let mode = p
                 .get("inbound_mode")
-                .map(|mode| match mode.as_str() {
-                    Some("primary") => Ok("primary"),
-                    Some("outbound_only") if plugin.channel.supports_outbound_only => {
-                        Ok("outbound_only")
-                    }
-                    _ => Err("INVALID_INPUT: Unsupported inbound_mode"),
-                })
+                .map(|mode| validate_inbound_mode(&plugin, mode.as_str()))
                 .transpose()?;
             let display_label = p
                 .get("display_label")
@@ -1900,16 +1960,7 @@ impl HubEngine {
                 }
                 if let Some(mode) = mode {
                     save_service(c, id, &cfg)?;
-                    let (_, mut state) = service(c, id)?;
-                    state["inbound_mode"] = json!(mode);
-                    if mode == "outbound_only" {
-                        if let Some(fields) = state.as_object_mut() {
-                            fields.remove("poll_error");
-                            fields.remove("process_retry_at_ms");
-                        }
-                        c.execute("UPDATE hub_pairing_codes SET consumed_ms=? WHERE plugin_id=? AND consumed_ms IS NULL", &[json!(now_ms()), json!(id)])?;
-                    }
-                    write_service_state(c, id, &state)?;
+                    save_inbound_mode(c, id, mode)?;
                 }
                 if reset_user || p["cancel_pair"] == true { cancel_pair(c, id, pid)?; }
                 if let Some((binding_pid, old, config)) = destination_edit {
@@ -2087,8 +2138,9 @@ impl HubEngine {
         let is_admin = admin(Some(caller)).is_ok();
         self.inner.db.transaction(|c| {
             let inbox_paused = find_human(c,caller)?.1.is_some_and(|reg| reg["human_paused"] == true);
+            let account = super::auth::account_status(caller,is_admin);
             let mut channels=Vec::new();
-            let mut bytes = PAGE_OVERHEAD;
+            let mut bytes = PAGE_OVERHEAD + account.to_string().len();
             let pid = s(caller,"principal_id");
             for plugin in plugins {
                 let (cfg,health) = service(c,&plugin.id)?;
@@ -2100,7 +2152,8 @@ impl HubEngine {
                 let can_edit_personal=plugin.fields.iter().any(|f|s(f,"scope")=="user");
                 let pairing_supported=plugin.channel.pairing["supported"]==true;
                 let mode=inbound_mode(&health);
-                let pairing_enabled=pairing_supported && mode != "outbound_only";
+                let outbound_only=mode == "outbound_only";
+                let pairing_enabled=pairing_supported && !outbound_only;
                 let hub_ready=ready(&plugin,&cfg,"hub");
                 let user_ready=ready(&plugin,&user,"user");
                 let enabled=!binding.is_null() && n(&binding,"enabled")==1 && user_ready;
@@ -2117,8 +2170,9 @@ impl HubEngine {
                     "pairing_pending"=>"Pairing in progress · Send the pairing command below to finish linking".into(),
                     "hub_ready" if pairing_enabled=>"Service ready · Pair your account with one click".into(),
                     "hub_ready"=>"Service ready · Enter your personal destination fields below".into(),
-                    _ if !can_configure_hub=>"Shared service credentials must be configured by the Hub administrator".into(),
-                    _=>"Configure service credentials and pair your account".into(),
+                    _ if !can_configure_hub=>"Not yet enabled by Hub administrator".into(),
+                    _ if pairing_enabled=>"Configure service credentials and pair your account".into(),
+                    _=>"Configure service credentials and enter your destination".into(),
                 };
                 let mut warning = false;
                 let mut error_origin: Option<&str> = None;
@@ -2152,9 +2206,10 @@ impl HubEngine {
                 if let Some(since) = health["delivery_unverified_since_ms"].as_i64().filter(|_| enabled && hub_ready) {
                     if n(&binding,"delivery_verified_ms") < since {
                         delivery_unverified = true;
-                        let guide = s(&plugin.channel.pairing,"deliveryVerificationHelpText");
+                        let guide = s(&plugin.channel.pairing,if outbound_only {"outboundOnlyDeliveryVerificationHelpText"} else {"deliveryVerificationHelpText"});
                         let label = health["service_label"].as_str().unwrap_or("the new service");
-                        let guidance = format!("Delivery unverified for {label}. {guide}");
+                        let mut guidance = format!("Delivery unverified for {label}.");
+                        if !guide.is_empty() { guidance.push(' '); guidance.push_str(guide); }
                         if warning { detail.push(' '); detail.push_str(&guidance); } else { detail = guidance; }
                         warning = true;
                         error_origin = Some("user");
@@ -2168,8 +2223,9 @@ impl HubEngine {
                     let hidden=hub && !is_admin;
                     let redacted=hidden || is_secret;
                     let value=if redacted || val.is_null() { String::new() } else { val.as_str().map(str::to_owned).unwrap_or_else(||val.to_string()) };
+                    let placeholder=outbound_only.then(|| f["outboundOnlyPlaceholder"].as_str()).flatten().unwrap_or_else(|| s(f,"placeholder"));
                     json!({"key":f["key"],"scope":f["scope"],"label":f["label"],"type":f["type"],"required":f["required"].as_bool().unwrap_or(false),
-                        "placeholder":f["placeholder"].as_str().unwrap_or(""),"configured_placeholder":f["configuredPlaceholder"].as_str().unwrap_or(if is_secret{"•••••••• (Saved — enter new value to replace)"}else{s(f,"placeholder")}),
+                        "placeholder":placeholder,"configured_placeholder":f["configuredPlaceholder"].as_str().unwrap_or(if is_secret{"•••••••• (Saved — enter new value to replace)"}else{placeholder}),
                         "help_text":f["helpText"].as_str(),"value":value,"configured":configured(val),"hidden":hidden,"redacted":redacted})
                 }).collect::<Vec<_>>();
                 let mut channel = json!({"id":plugin.id,"display_name":plugin.display_name,
@@ -2178,13 +2234,13 @@ impl HubEngine {
                     "can_clear_hub":can_configure_hub&&hub_configured_any,"can_edit_personal":can_edit_personal,
                     "can_pair":pairing_enabled&&(hub_ready||can_configure_hub),
                     "supports_outbound_only":plugin.channel.supports_outbound_only,
-                    "inbound_mode":mode,"service_label":health["service_label"],"service_identity":public_service_identity(&plugin,&cfg),
+                    "inbound_mode":(is_admin || hub_ready).then_some(mode),"service_label":hub_ready.then_some(&health["service_label"]),"service_identity":public_service_identity(&plugin,&cfg),
                     "can_test":((hub_ready&&user_ready)||can_edit_personal)&&(hub_ready||can_configure_hub),
                     "can_unpair":user_ready||!pair.is_null(),"error_origin":error_origin,
                     "enabled":enabled,"configured":hub_ready&&user_ready,"inbox_paused":inbox_paused,"delivery_enabled":enabled&&hub_ready&&user_ready&&!inbox_paused,"status":status,"detail":detail,"display_label":binding["display_label"],
                     "hub_provided":hub_ready&&has_hub_service,
-                    "setup_guide":plugin.channel.setup_guide,
-                    "pairing_help_text":plugin.channel.pairing["helpText"].as_str(),
+                    "setup_guide":plugin.channel.setup_guide,"setup_guide_url":plugin.channel.setup_guide_url,
+                    "pairing_help_text":plugin.channel.pairing[if outbound_only {"outboundOnlyHelpText"} else {"helpText"}].as_str(),
                     "pairing_supported":pairing_supported,
                     "pairing_action_label":plugin.channel.pairing["actionLabel"].as_str().unwrap_or("Pair Account…"),
                     "warning":warning,"delivery_unverified":delivery_unverified,"pairing_manual_disclosure":plugin.channel.pairing["manualDisclosure"]==true,"pairing_open_url_label":plugin.channel.pairing["openUrlLabel"],"pairing_pending":!pair.is_null(),"pairing_code":pair["code"],"pairing_instruction":pair["instruction"],"pairing_command":pair["pairing_command"],"pairing_url":pair["pairing_url"],"bot_username":pair["bot_username"],"fields":fs});
@@ -2203,7 +2259,7 @@ impl HubEngine {
                 }
                 channels.push(channel);
             }
-            Ok(json!({"channels":channels}))
+            Ok(json!({"channels":channels,"account":account}))
         })
     }
     fn tick(&self) -> Result<(), String> {
@@ -3562,6 +3618,34 @@ fn record_processed_reply(c: &Connection, id: &str, update: &str) -> Result<(), 
     Ok(())
 }
 
+fn validate_inbound_mode(
+    plugin: &ChannelPlugin,
+    raw: Option<&str>,
+) -> Result<&'static str, String> {
+    match raw {
+        Some("primary") => Ok("primary"),
+        Some("outbound_only") if plugin.channel.supports_outbound_only => Ok("outbound_only"),
+        _ => Err("INVALID_INPUT: Unsupported inbound_mode".into()),
+    }
+}
+
+// The caller saves the service row in this same transaction before setting its mode.
+fn save_inbound_mode(c: &Connection, id: &str, mode: &str) -> Result<(), String> {
+    let (_, mut state) = service(c, id)?;
+    state["inbound_mode"] = json!(mode);
+    if mode == "outbound_only" {
+        if let Some(fields) = state.as_object_mut() {
+            fields.remove("poll_error");
+            fields.remove("process_retry_at_ms");
+        }
+        c.execute(
+            "UPDATE hub_pairing_codes SET consumed_ms=? WHERE plugin_id=? AND consumed_ms IS NULL",
+            &[json!(now_ms()), json!(id)],
+        )?;
+    }
+    write_service_state(c, id, &state)
+}
+
 fn inbound_mode(state: &Value) -> &str {
     state["inbound_mode"].as_str().unwrap_or("primary")
 }
@@ -3622,7 +3706,12 @@ fn save_channel_service(
     let (changed, candidates) = save_service_state(c, &plugin.id, cfg, change)?;
     if changed
         && matches!(change, ServiceChange::Identity)
-        && !s(&plugin.channel.pairing, "deliveryVerificationHelpText").is_empty()
+        && [
+            "deliveryVerificationHelpText",
+            "outboundOnlyDeliveryVerificationHelpText",
+        ]
+        .iter()
+        .any(|key| !s(&plugin.channel.pairing, key).is_empty())
         && ready(plugin, &old, "hub")
         && ready(plugin, cfg, "hub")
     {
@@ -4213,10 +4302,10 @@ mod resilience_tests {
         assert_eq!(channel["can_configure_hub"], false);
         assert_eq!(channel["can_pair"], false);
         assert_eq!(channel["error_origin"], Value::Null);
-        assert_eq!(
-            channel["detail"],
-            "Shared service credentials must be configured by the Hub administrator"
-        );
+        assert_eq!(channel["detail"], "Not yet enabled by Hub administrator");
+        assert_eq!(channel["hub_ready"], false);
+        assert!(channel["service_label"].is_null());
+        assert!(channel["inbound_mode"].is_null());
         let admin = json!({"principal_id":"none#alice","owner_user":"alice"});
         assert_eq!(
             hub.channel_list(&admin).unwrap()["channels"][0]["can_configure_hub"],

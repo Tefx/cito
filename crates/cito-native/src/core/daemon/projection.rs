@@ -76,6 +76,8 @@ const ACTIVITY_FIELDS: &[&str] = &[
     "message",
     "held_reason",
     "in_reply_to",
+    "reply_preview",
+    "outbound",
     "created_at",
     "state",
     "acknowledged_at_ms",
@@ -90,6 +92,15 @@ const ACTIVITY_FIELDS: &[&str] = &[
     "for_me",
     "can_reply",
 ];
+fn message_preview(message: &str) -> Option<String> {
+    const LIMIT: usize = 512;
+    (message.len() > LIMIT).then(|| {
+        format!(
+            "{}…",
+            &message[..message.floor_char_boundary(LIMIT - '…'.len_utf8())]
+        )
+    })
+}
 fn plugin_icon_path(plugin: &PluginDescriptor) -> Option<String> {
     let path = std::path::absolute(plugin.plugin_dir.join("icon.png")).ok()?;
     if !path.is_file() {
@@ -284,6 +295,33 @@ impl DaemonService {
         let projection = if let Some((slot, sample)) = live {
             hub["user"] = slot.identity["owner_user"].clone();
             hub["principal_id"] = slot.identity["principal_id"].clone();
+            hub["sub"] = slot.identity["sub"].clone();
+            if sample.capabilities.auth_valid() {
+                let account = if let Some(engine) = &slot.local {
+                    engine
+                        .rpc("account_info", &json!({}), Some(&slot.identity))
+                        .ok()
+                } else {
+                    self.hubs
+                        .get(name)
+                        .and_then(|runtime| runtime.channel_inventory.as_ref())
+                        .filter(|entry| entry.identity == remote_channels_identity(slot))
+                        .and_then(|entry| {
+                            entry.cached.lock().ok().and_then(|cached| {
+                                cached
+                                    .current_for(slot)
+                                    .then(|| cached.value["account"].clone())
+                            })
+                        })
+                };
+                let account = account
+                    .as_ref()
+                    .filter(|account| account["principal_id"].is_string())
+                    .unwrap_or(&slot.identity);
+                for key in ["principal_id", "sub", "can_configure_hub"] {
+                    hub[key] = account[key].clone();
+                }
+            }
             hub["capabilities"] = sample.capabilities.into_json();
             let record = sample.directory.iter().find(|row| {
                 row["harness"] == "human"
@@ -344,6 +382,13 @@ impl DaemonService {
     }
 
     fn app_settings_snapshot(&self) -> Vec<Value> {
+        let reload: HashSet<String> = self
+            .session_activity
+            .iter()
+            .flat_map(|a| a.candidates())
+            .filter(|r| r["needs_reload"] == true)
+            .map(|r| string(&r, "harness").to_owned())
+            .collect();
         self.plugins
             .agent_plugins()
             .into_iter()
@@ -358,7 +403,7 @@ impl DaemonService {
                         let (status, detail) = if repair {
                             ("repair_needed", "Staged Cito files missing — click Repair to restore")
                         } else if *configured_in_host {
-                            ("ready", p.post_setup_hint.as_deref().unwrap_or_default())
+                            ("ready", if reload.contains(&p.id) { p.reload_hint.as_deref().or(p.post_setup_hint.as_deref()).unwrap_or("Restart the app to finish setup") } else { "Connected" })
                         } else if *installed {
                             ("not_configured", "Click Set Up to connect")
                         } else {
@@ -368,7 +413,7 @@ impl DaemonService {
                     }
                 };
                 json!({"id":p.id,"display_name":p.display_name,"tier":p.tier,"surfaces":p.surfaces,
-                    "installed":installed,"configured":configured,"paths":paths,"status":status,"detail":detail})
+                    "installed":installed,"configured":configured,"paths":paths,"status":status,"detail":detail,"needs_reload":reload.contains(&p.id)})
             })
             .collect()
     }
@@ -653,13 +698,19 @@ impl DaemonService {
                 let hub = string(&row, "hub").to_owned();
                 let hub = hub.as_str();
                 let peers = addresses.get(hub).map(Vec::as_slice).unwrap_or_default();
-                let target = self
+                let outbound = row["outbound"] == 1;
+                let target = if outbound {
+                    row["from_harness"] = json!("human");
+                    row["from_title"] = json!("You");
+                    json!({"owner_user":row["target_user"],"harness":row["target_harness"],"title":row["target_title"],"listener_id":row["listener_id"],"public_id":row["target_public_id"]})
+                } else { self
                     .state
                     .listener(hub, string(&row, "listener_id"))
                     .ok()
                     .flatten()
-                    .unwrap_or(Value::Null);
-                let for_me = target["harness"] == "human";
+                    .unwrap_or(Value::Null) };
+                row["outbound"] = json!(outbound);
+                let for_me = !outbound && target["harness"] == "human";
                 row["unread"] = json!(for_me && row["acknowledged_at_ms"].is_null());
                 row["target_harness"] = json!(string(&target, "harness"));
                 row["target_title"] = json!(string(&target, "title"));
@@ -703,16 +754,15 @@ impl DaemonService {
                     string(&row, "from_harness"),
                     peers
                 ));
-                // Activity pages show previews; copy reads the canonical stored message.
-                const PREVIEW_BYTES: usize = 512;
-                let message = string(&row, "message");
-                let preview = (message.len() > PREVIEW_BYTES).then(|| {
-                    let mut end = PREVIEW_BYTES - '…'.len_utf8();
-                    while !message.is_char_boundary(end) {
-                        end -= 1;
+                if row["in_reply_to"].is_string() {
+                    if let Ok(parent) = self.state.activity_message(hub, &row["in_reply_to"], None) {
+                        if crate::plugins::same_canonical_hub_endpoint(string(&row,"hub_url"),string(&parent,"hub_url")) && principal_ids_equal(string(&row,"principal_id"), string(&parent,"principal_id")) {
+                            let body = string(&parent,"message");
+                            row["reply_preview"] = json!(message_preview(body).unwrap_or_else(|| body.to_owned()));
+                        }
                     }
-                    format!("{}…", &message[..end])
-                });
+                }
+                let preview = message_preview(string(&row, "message"));
                 row["message_truncated"] = json!(preview.is_some());
                 if let Some(preview) = preview {
                     row["message"] = json!(preview);
@@ -860,7 +910,7 @@ impl DaemonService {
         {
             (page.total, page.unread)
         } else {
-            self.state.activity_counts()?
+            self.state.scoped_activity_counts(&self.activity_hub)?
         };
         frame["activity"] = json!(self.activity_dto_from(page.rows, addresses, samples));
         frame["activity_total"] = json!(page.total);
@@ -901,8 +951,9 @@ impl DaemonService {
             .filter(|hub| self.slots.contains_key(string(hub, "name")))
             .cloned()
             .map(|mut hub| {
-                hub["needs_reload_count"] =
-                    json!(inventory.needs_reload_count(string(&hub, "name")));
+                let counts = inventory.counts(string(&hub, "name"));
+                hub["available_count"] = json!(counts.available);
+                hub["needs_reload_count"] = json!(counts.needs_reload);
                 hub
             })
             .collect();
@@ -952,51 +1003,59 @@ impl DaemonService {
 
     pub(super) fn directory_local_candidates(
         &self,
-        hub: &str,
-        sample: Option<&HubSample>,
+        hubs: &[String],
+        samples: &HashMap<&str, HubSample>,
         query: &str,
         harness: Option<&str>,
     ) -> Result<Value, String> {
         let Some(activity) = &self.session_activity else {
             return Ok(json!([]));
         };
+        if hubs.is_empty() {
+            return Ok(json!([]));
+        }
         let enabled = self.directory_enabled_hubs();
         let folded = query.to_lowercase();
         let tokens = crate::core::mcp_protocol::directory_tokens(query, &folded, |name| {
             crate::core::mcp_protocol::enabled_hub(&enabled, name).is_some()
         });
-        let owner = self
-            .slots
-            .get(hub)
-            .map(|s| string(&s.identity, "owner_user"))
-            .unwrap_or(&self.config.user);
         let apps = self.app_settings_snapshot();
-        let query = crate::core::session_activity::LocalDirectoryQuery {
-            tokens: &tokens,
-            hub,
-            hub_ready: !hub.is_empty()
-                && sample.is_some_and(|s| {
-                    s.capabilities.auth_valid() && s.capabilities.status() == "connected"
-                }),
-            unconfigured_harnesses: unconfigured_harnesses(&apps),
-            harness,
-            host_id: &self.host_id,
-            host_name: &self.host_name.current(),
-            owner_user: owner,
-        };
+        let unconfigured = unconfigured_harnesses(&apps);
         let live = self.live_receivers()?;
-        let candidates = self.state.db.read(|db| {
-            activity.query_local_directory(&query, &live, |harness, session| {
-                LocalState::custom_title_on(db, harness, session)
-            })
-        })?;
+        let host_name = self.host_name.current();
         let labels = super::companion_projection::NodeLabels::new(&self.config.home_dir);
-        Ok(Value::Array(
-            candidates
-                .into_iter()
-                .map(|row| labels.directory_candidate(row, owner))
-                .collect(),
-        ))
+        self.state.db.read(|db| {
+            let mut rows = Vec::new();
+            for hub in hubs {
+                let owner = self
+                    .slots
+                    .get(hub)
+                    .map(|s| string(&s.identity, "owner_user"))
+                    .unwrap_or(&self.config.user);
+                let query = crate::core::session_activity::LocalDirectoryQuery {
+                    tokens: &tokens,
+                    hub,
+                    hub_ready: samples.get(hub.as_str()).is_some_and(|s| {
+                        s.capabilities.auth_valid() && s.capabilities.status() == "connected"
+                    }),
+                    unconfigured_harnesses: unconfigured.clone(),
+                    harness,
+                    host_id: &self.host_id,
+                    host_name: &host_name,
+                    owner_user: owner,
+                };
+                let candidates =
+                    activity.query_local_directory(&query, &live, |harness, session| {
+                        LocalState::custom_title_on(db, harness, session)
+                    })?;
+                rows.extend(
+                    candidates
+                        .into_iter()
+                        .map(|row| labels.directory_candidate(row, owner)),
+                );
+            }
+            Ok(Value::Array(rows))
+        })
     }
 
     fn discovery_rows<'a, 'b>(
@@ -1397,8 +1456,20 @@ impl super::HubAccess {
             .listener(string(row, "hub"), string(row, "listener_id"))
             .ok()
             .flatten()
-            .is_some_and(|listener| listener["status"] == "ACTIVE");
-        let local_controls = own && local && row["harness"] != "human";
+            .filter(|listener| {
+                listener["status"] == "ACTIVE"
+                    && slot.is_some_and(|s| {
+                        s.matches_endpoint(string(listener, "hub_url"))
+                            && crate::core::auth::principal_matches(
+                                string(listener, "principal_id"),
+                                &s.identity,
+                            )
+                    })
+            });
+        if let Some(listener) = &local {
+            row["listen_mode"] = listener["listen_mode"].clone();
+        }
+        let local_controls = own && local.is_some() && row["harness"] != "human";
         row["is_self_principal"] = json!(own);
         row["can_set_scope"] = json!(
             own && capabilities.auth_valid()
@@ -1579,7 +1650,7 @@ impl DaemonService {
         } else {
             None
         };
-        let (total, unread) = self.state.activity_counts()?;
+        let (total, unread) = self.state.scoped_activity_counts(&self.activity_hub)?;
         frame["unread_count"] = json!(unread);
         frame["activity_has_any"] = json!(total > 0);
         frame["status"] = json!(if sessions.is_empty() {
@@ -1603,16 +1674,21 @@ impl DaemonService {
         for hub in &mut hubs {
             let name = string(hub, "name");
             if let Some(inventory) = &inventory {
-                hub["needs_reload_count"] = json!(inventory.needs_reload_count(name));
-            } else if let Some(count) = frame["hubs"]
+                let counts = inventory.counts(name);
+                hub["available_count"] = json!(counts.available);
+                hub["needs_reload_count"] = json!(counts.needs_reload);
+            } else if let Some(cached) = frame["hubs"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .find(|cached| cached["name"] == name)
-                .and_then(|cached| cached.get("needs_reload_count"))
             {
-                // Keep the count and its cached available slice on the same revision.
-                hub["needs_reload_count"] = count.clone();
+                // Keep both counts on the revision of the cached preview.
+                for field in ["available_count", "needs_reload_count"] {
+                    if let Some(count) = cached.get(field) {
+                        hub[field] = count.clone();
+                    }
+                }
             }
         }
         self.project_profile_settings(&mut frame, &self.raw_config().unwrap_or_default());

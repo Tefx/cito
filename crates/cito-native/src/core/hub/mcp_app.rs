@@ -51,16 +51,19 @@ small,#summary { color:var(--muted); } .badge { font-weight:600; color:var(--war
 textarea { display:block; width:100%; } [hidden] { display:none !important; }
 </style></head><body><main>
 <h1>Listener inbox</h1><label>Session <select id="sessions" disabled><option>Select a session</option></select></label>
-<p id="address"></p><div class="actions"><button id="copyNode" disabled>Copy node address</button><button id="renew" disabled>Renew lease</button></div>
+<p id="address"></p><div class="actions"><button id="copyNode" disabled>Copy node address</button></div>
 <p id="summary">Connecting to host…</p><p id="notice" role="status"></p>
 <label id="manual" hidden>Copy the selected text<textarea id="copyText" rows="4" readonly></textarea></label>
 <section id="signals" aria-label="Signals"></section>
-<details><summary>How delivery works</summary><p>Sending to chat does not acknowledge a signal. Read truncated bodies with <code>cito_inbox(ack_all: false)</code>. After handling, use <code>cito_inbox(ack_ids: [...])</code> with the signal reference.</p></details></main>
+<details><summary>How delivery works</summary><p>Sending puts a prompt in your chat input. Review it and confirm in your chat, or choose Copy Prompt for Chat and paste it yourself. Sending does not mark the signal as handled. Ask your chat to acknowledge it after handling it.</p></details></main>
 <script>
 'use strict';
 const el = id => document.getElementById(id);
-let nextId = 0, origin = '*', timer, ready = false, disposed = false, canMessage = false, node = null, selectionSeq = 0, copySeq = 0, polling = null, connection = '';
+let nextId = 0, origin = '*', timer, host = {kind:'starting'}, copySeq = 0;
+let binding = {kind:'none'};
 const pending = new Map(), items = new Map();
+const renewWithinMs = 5 * 60 * 1000;
+const promptGuard = trust => trust === 'trusted' ? 'Prompt Guard: Trusted (Unfenced)' : 'Prompt Guard: Protected (Fenced)';
 function post(frame) { window.parent.postMessage({jsonrpc:'2.0', ...frame}, origin); }
 function request(method, params) {
   return new Promise((resolve,reject) => {
@@ -71,10 +74,10 @@ function request(method, params) {
   });
 }
 function notify(text) { el('notice').textContent = text; }
-function transition(state, text) { if (connection !== state) { connection = state; notify(text); } }
+function clearCopy() { copySeq++; el('manual').hidden = true; el('copyText').value = ''; }
 async function copy(text) {
-  const seq = selectionSeq, intent = ++copySeq;
-  const current = () => ready && seq === selectionSeq && intent === copySeq;
+  const intent = ++copySeq;
+  const current = () => host.kind === 'ready' && intent === copySeq;
   try { await navigator.clipboard.writeText(text); if (current()) { el('manual').hidden = true; el('copyText').value = ''; notify('Copied'); } }
   catch { if (!current()) return; el('copyText').value = text; el('manual').hidden = false; el('copyText').focus(); el('copyText').select(); notify('Use your system copy command.'); }
 }
@@ -82,99 +85,119 @@ function element(tag, text, parent) {
   const child = document.createElement(tag); child.textContent = text; parent.append(child); return child;
 }
 function button(label, parent, action) { const b = element('button',label,parent); b.onclick = action; return b; }
+const deliveryText = {
+  unread:'Unread', sending:'Sending to chat input…', sent:'Sent to chat input — confirm in your chat',
+  failed:'Host could not deliver. Try again or copy the prompt for chat.', expired:'Expired — not confirmed as handled',
+};
 function updateDelivery(item) {
-  item.deliver.disabled = item.status !== 'unread' || item.sending || !canMessage || !ready || connection === 'unbound';
+  item.state.textContent = deliveryText[item.delivery];
+  item.deliver.textContent = item.delivery === 'sent' || item.delivery === 'failed' ? 'Send Again' : 'Send to Chat';
+  item.deliver.disabled = binding.kind !== 'selected' || binding.connection !== 'online' || !host.canMessage
+    || item.delivery === 'sending' || item.delivery === 'expired';
 }
 function showSignal(signal) {
   const ref = signal.signal_ref;
   const previous = items.get(ref);
-  if (previous && previous.seq === signal.seq) {
-    if (previous.status !== 'expired') previous.status = 'unread';
-    updateDelivery(previous); return;
-  }
+  if (previous?.seq === signal.seq) return;
   if (previous) previous.card.remove();
   const card = element('article','',el('signals'));
   element('h2',signal.from?.title || signal.from?.user || 'Incoming signal',card);
-  element('small',ref+' · '+signal.trust,card);
-  const state = element('p','Unread',card); state.className = 'badge'; state.setAttribute('role','status');
+  element('small',promptGuard(signal.trust),card);
+  const state = element('p','',card); state.className = 'badge'; state.setAttribute('role','status');
   element('pre',signal.message,card).tabIndex = 0;
   const actions = element('div','',card); actions.className = 'actions';
-  const item = {card,state,seq:signal.seq,status:'unread',sending:false}; items.set(ref,item);
-  item.deliver = button('Deliver to Conversation',actions,async () => {
-    item.sending = true; updateDelivery(item);
+  const item = {card,state,seq:signal.seq,delivery:'unread'}; items.set(ref,item);
+  item.deliver = button('',actions,async () => {
+    if (item.deliver.disabled) return;
+    item.delivery = 'sending'; updateDelivery(item);
+    let delivery;
     try {
       await request('ui/message',{role:'user',content:[{type:'text',text:signal.wake_prompt}]});
-      if (item.status !== 'expired') state.textContent = 'Sent to chat input — confirm in host to process';
-    } catch { if (item.status !== 'expired') state.textContent = 'Host could not deliver. Copy the wake prompt to continue.'; }
-    finally { item.sending = false; updateDelivery(item); }
+      delivery = 'sent';
+    } catch { delivery = 'failed'; }
+    if (items.get(ref) === item && item.delivery === 'sending') {
+      item.delivery = delivery; updateDelivery(item);
+    }
   });
-  updateDelivery(item);
-  button('Copy Wake Prompt',actions,() => copy(signal.wake_prompt));
+  button('Copy Prompt for Chat',actions,() => copy(signal.wake_prompt));
   button('Copy signal message',actions,() => copy(signal.message));
 }
+function pickerOptions(nodes) {
+  const picker = el('sessions');
+  picker.replaceChildren(new Option('Select a session',''));
+  nodes.forEach(n => picker.add(new Option(n.title ? n.title+' — '+n.session : n.session,n.session)));
+  picker.disabled = !nodes.length; picker.value = '';
+  picker.onchange = nodes.length ? () => select(nodes.find(n => n.session === picker.value)) : null;
+}
+function showAddress(target) {
+  el('address').textContent = target?.display_address || '';
+  el('copyNode').disabled = !target?.display_address;
+}
 async function refresh() {
-  const target = node, seq = selectionSeq;
-  if (!ready || !target || polling === seq) return;
-  polling = seq;
+  const current = binding;
+  if (host.kind !== 'ready' || current.kind !== 'selected' || current.inFlight) return;
+  const {target} = current;
+  current.inFlight = true;
   try {
-    const watched = [...items].filter(([,item]) => item.status !== 'expired').map(([ref]) => ref);
-    const result = await request('tools/call',{name:'cito_poll',arguments:{session:target.session,watched_signal_ids:watched}});
-    if (!ready || seq !== selectionSeq) return;
+    const watched = [...items].filter(([,item]) => item.delivery !== 'expired').map(([ref]) => ref);
+    const args = {session:target.session};
+    const meta = {'cito/bindingGeneration':target.binding_generation};
+    const result = await request('tools/call',{name:'cito_poll',arguments:{...args,watched_signal_ids:watched},_meta:meta});
+    if (binding !== current) return;
     const p = result.structuredContent;
-    target.about = p.about;
-    transition('connected', 'Connected to '+target.session);
+    let leaseUntil = p.lease_until_ms;
+    if (Number.isSafeInteger(target.binding_generation) && leaseUntil && leaseUntil - p.server_time_ms <= renewWithinMs) {
+      // The listen schema requires a description; lease-only requests never write it.
+      const renewed = await request('tools/call',{name:'cito_listen',arguments:{...args,about:p.about || 'Listener inbox'},_meta:{...meta,'cito/renewLease':true}});
+      if (binding !== current) return;
+      leaseUntil = renewed.structuredContent.lease_until_ms;
+    }
+    if (current.connection !== 'online') notify('Connected to '+(target.display_address || target.session));
+    current.connection = 'online';
     for (const ref of p.acked_signal_ids) {
-      const item = items.get(ref); if (item) { item.card.remove(); items.delete(ref); notify('Acknowledged: '+ref); }
+      const item = items.get(ref); if (item) { item.card.remove(); items.delete(ref); notify('Signal acknowledged'); }
     }
     for (const ref of p.expired_signal_ids) {
-      const item = items.get(ref); if (item) { item.status = 'expired'; updateDelivery(item); item.state.textContent = 'Expired — not confirmed as handled'; }
+      const item = items.get(ref); if (item) item.delivery = 'expired';
     }
     p.unread_signals.forEach(showSignal);
-    const lease = p.lease_until_ms ? new Date(p.lease_until_ms).toLocaleString() : 'Not active';
-    el('summary').textContent = p.total_unread_count+' unread · Route: '+p.route_trust+' · Lease until: '+lease+(p.oversized_skipped ? ' · Oversized signals omitted: '+p.oversized_skipped+'. Read with cito_inbox(ack_all: false).' : '');
+    const lease = leaseUntil ? new Date(leaseUntil).toLocaleString() : 'Not active';
+    el('summary').textContent = p.total_unread_count+' unread · '+promptGuard(p.route_trust)+' · Lease until: '+lease+(p.oversized_skipped ? ' · Oversized signals omitted: '+p.oversized_skipped+'. Ask your chat to read the inbox.' : '');
+    items.forEach(updateDelivery);
   } catch (e) {
-    if (!ready || seq !== selectionSeq) return;
+    if (binding !== current) return;
     if (e.code === 'BINDING_REQUIRED') {
-      const message = 'Listener binding lost. Call cito_listen to reconnect.';
-      transition('unbound', message); el('summary').textContent = message;
-      for (const item of items.values()) {
-        if (item.status !== 'expired') item.status = 'unconfirmed';
-        updateDelivery(item);
-      }
-    } else { el('summary').textContent = e.message; if (connection !== 'unbound') transition('offline', e.message); }
-  } finally { if (polling === seq) polling = null; }
+      binding = {kind:'lost',target}; pickerOptions([]); showAddress(null); clearCopy();
+      notify('Listener binding lost. Run cito_listen in your chat to reconnect.');
+      el('summary').textContent = 'No active binding';
+    } else {
+      if (current.connection !== 'offline') notify('Inbox unavailable. Retrying automatically.');
+      current.connection = 'offline'; el('summary').textContent = e.message;
+    }
+    items.forEach(updateDelivery);
+  } finally { current.inFlight = false; }
 }
 function select(target) {
-  selectionSeq++;
-  if (!target || node?.listener_id !== target.listener_id || node?.binding_generation !== target.binding_generation) {
-    connection = '';
-    items.clear(); el('signals').replaceChildren(); notify(''); el('manual').hidden = true; el('copyText').value = '';
+  clearCopy(); notify('');
+  if (!target || binding.target?.listener_id !== target.listener_id || binding.target?.binding_generation !== target.binding_generation) {
+    items.clear(); el('signals').replaceChildren();
   }
-  node = target || null;
-  el('address').textContent = node?.scoped_id || '';
-  el('copyNode').disabled = !node; el('renew').disabled = !node;
-  el('summary').textContent = node ? 'Checking inbox…' : 'Select a listener session, or call cito_listen to create one.';
+  binding = target ? {kind:'selected',target,connection:'checking'} : {kind:'none'};
+  items.forEach(updateDelivery);
+  showAddress(target);
+  el('summary').textContent = target ? 'Checking inbox…' : 'Select a listener session, or run cito_listen in your chat to create one.';
   refresh();
 }
 function bind(result) {
   const payload = result.structuredContent;
-  if (!payload || !payload.ok) { select(null); notify(payload?.message || 'No listener result'); return; }
-  const nodes = payload.nodes || [payload];
-  const picker = el('sessions'); picker.replaceChildren(new Option('Select a session',''));
-  nodes.forEach(n => picker.add(new Option(n.session,n.session)));
-  picker.disabled = !nodes.length;
-  picker.value = payload.session || (nodes.length === 1 ? nodes[0].session : '');
-  picker.onchange = () => select(nodes.find(n => n.session === picker.value)); picker.onchange();
+  const nodes = payload?.ok ? payload.nodes || [payload] : [];
+  pickerOptions(nodes);
+  const target = nodes.find(n => n.session === payload.session) ?? (nodes.length === 1 ? nodes[0] : null);
+  if (target) el('sessions').value = target.session;
+  select(target);
+  if (!payload?.ok) notify(payload?.message || 'No listener result');
 }
-el('copyNode').onclick = () => { if (node) copy(node.scoped_id); };
-el('renew').onclick = async () => {
-  const target = node, seq = selectionSeq; if (!ready || !target) return; el('renew').disabled = true;
-  try {
-    await request('tools/call',{name:'cito_listen',arguments:{session:target.session,about:target.about},_meta:{'cito/renewLease':true}});
-    if (ready && seq === selectionSeq) { notify('Lease renewed'); refresh(); }
-  } catch (e) { if (ready && seq === selectionSeq) notify(e.message); }
-  finally { if (ready && seq === selectionSeq) el('renew').disabled = false; }
-};
+el('copyNode').onclick = () => { if (binding.kind === 'selected' && binding.target.display_address) copy(binding.target.display_address); };
 function theme(ctx) { if (ctx?.theme === 'light' || ctx?.theme === 'dark') document.documentElement.style.colorScheme = ctx.theme; }
 window.addEventListener('message', e => {
   const f = e.data;
@@ -182,14 +205,14 @@ window.addEventListener('message', e => {
   if (!f.method && pending.has(f.id)) {
     if (origin === '*' && e.origin !== 'null') origin = e.origin;
     pending.get(f.id)(f); pending.delete(f.id);
-  } else if (ready && f.method === 'ui/notifications/tool-result') bind(f.params);
-  else if (ready && f.method === 'ui/notifications/host-context-changed') theme(f.params);
-  else if (f.method === 'ui/resource-teardown') { disposed = true; ready = false; select(null); clearInterval(timer); post({id:f.id,result:{}}); }
+  } else if (host.kind === 'ready' && f.method === 'ui/notifications/tool-result') bind(f.params);
+  else if (host.kind === 'ready' && f.method === 'ui/notifications/host-context-changed') theme(f.params);
+  else if (f.method === 'ui/resource-teardown') { host = {kind:'closed'}; pickerOptions([]); select(null); clearInterval(timer); post({id:f.id,result:{}}); }
 });
-request('ui/initialize',{appInfo:{name:'Listener inbox',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(host => {
-  if (disposed) return;
-  ready = true; canMessage = !!host.hostCapabilities?.message; theme(host.hostContext);
+request('ui/initialize',{appInfo:{name:'Listener inbox',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result => {
+  if (host.kind === 'closed') return;
+  host = {kind:'ready',canMessage:!!result.hostCapabilities?.message}; theme(result.hostContext);
   el('summary').textContent = 'Waiting for listener result…';
   post({method:'ui/notifications/initialized',params:{}}); timer = setInterval(refresh,5000);
-}).catch(e => { if (!disposed) el('summary').textContent = e.message; });
+}).catch(e => { if (host.kind !== 'closed') el('summary').textContent = e.message; });
 </script></body></html>"##;

@@ -28,7 +28,8 @@ interface SessionEntry {
 }
 interface SessionState {
   sessionId?: string; cwd: string; sessionName: string; about: string; aboutVersion?: number;
-  activeBadge?: string; commandGen: number; context?: BridgeContext;
+  // Strings are also the saved in-process shape from older extensions.
+  activeBadge?: string | { text: string; unreadCount: number }; commandGen: number; context?: BridgeContext;
   commands: Map<string, Promise<void>>;
   renderBadge?: () => void;
 }
@@ -60,21 +61,27 @@ export interface BridgeAPI {
 }
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
-// The package extension keeps rendering free of host-package imports.
+// Prefer Pi's public TUI width primitive. Standalone Node and older hosts
+// without the module still load without any installed packages.
+const tui = await import("@earendil-works/pi-tui").catch(() => import("@mariozechner/pi-tui").catch(() => undefined));
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-function columns(value: string): number {
-  if (/^[\p{Mark}\u200d\ufe0f]*$/u.test(value)) return 0;
-  return /[\p{Emoji_Presentation}\u1100-\u115f\u2329\u232a\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]/u.test(value)
-    || value.includes("\ufe0f") ? 2 : 1;
-}
+const columns = tui?.visibleWidth ?? ((cluster: string): number => {
+  if (/^\p{RGI_Emoji}$/v.test(cluster)) return 2;
+  // ECMA-402 segments graphemes but does not expose terminal cell width.
+  // Budget two cells per potentially spacing non-ASCII scalar, not per cluster.
+  return [...cluster].reduce((width, ch) => width + (
+    /[\p{Nonspacing_Mark}\p{Enclosing_Mark}\p{Default_Ignorable_Code_Point}]/u.test(ch) ? 0 : /^[\x20-\x7e]$/.test(ch) ? 1 : 2
+  ), 0);
+});
 function wrapLine(value: string, width: number): { text: string; width: number }[] {
   const lines: { text: string; width: number }[] = [];
   let line = "", used = 0;
   for (const { segment } of graphemes.segment(value)) {
-    const size = columns(segment);
+    const measured = columns(segment);
+    const text = measured > width ? "?" : segment;
+    const size = measured > width ? 1 : measured;
     if (used + size > width && line) { lines.push({ text: line, width: used }); line = ""; used = 0; }
-    if (size > width) continue;
-    line += segment; used += size;
+    line += text; used += size;
   }
   lines.push({ text: line, width: used });
   return lines;
@@ -146,13 +153,13 @@ function cardLines(content: unknown): string[] {
 const notificationRenderer: NotificationRenderer = (message, options, theme) => ({
   render(width) {
     if (width < 1) return [];
-    const pad = Math.min(Math.max(0, Math.floor(options.outputPad ?? 0)), Math.floor((width - 1) / 2));
+    const pad = Math.min(Math.max(0, Math.floor(options.outputPad ?? 0)), Math.max(0, Math.floor((width - 2) / 2)));
     const inner = width - 2 * pad;
     const lines = cardLines(message.content);
     while (lines.at(-1) === "") lines.pop();
     const padding = theme.bg("customMessageBg", " ".repeat(width));
     const body = lines.flatMap((line, index) => {
-      const bar = index > 0 && inner >= 3;
+      const bar = index > 0 && inner >= 4;
       return wrapLine(line, inner - (bar ? 2 : 0)).map(part => {
         const styled = index === 0 ? theme.fg("accent", theme.bold(part.text)) : part.text;
         const prefix = bar ? theme.fg("borderAccent", "│ ") : "";
@@ -178,6 +185,17 @@ function object(value: unknown): Record<string, unknown> | undefined {
 function trustLabel(trust: unknown): string {
   return trust === "trusted" || trust === "untrusted" ? ` [trust: ${trust}]` : "";
 }
+function receiptWarnings(receipt: Record<string, unknown>): Set<string> {
+  const warnings = new Set<string>();
+  for (const warning of Array.isArray(receipt.warnings) ? receipt.warnings : []) {
+    const row = object(warning);
+    if (typeof warning === "string" && warning) warnings.add(warning);
+    else if (typeof row?.message === "string") warnings.add(`${typeof row.hub === "string" ? `${row.hub}: ` : ""}${row.message}`);
+  }
+  if (!warnings.size && typeof receipt.warning === "string" && receipt.warning) warnings.add(receipt.warning);
+  if (typeof receipt.maintenance_warning === "string" && receipt.maintenance_warning) warnings.add(receipt.maintenance_warning);
+  return warnings;
+}
 function toolSummary(body: string): string {
   const receipt = object(JSON.parse(body));
   if (!receipt || receipt.ok === false || receipt.error) return body;
@@ -198,12 +216,7 @@ function toolSummary(body: string): string {
       })]
     : typeof receipt.registered === "boolean" ? [`${receipt.registered ? "Listening" : "Not listening"} · ${receipt.unread_count ?? 0} unread`, ...addresses([{ display_address: receipt.display_address ?? receipt.listener_id }])]
     : [receipt.signal_id ?? receipt.display_address ?? receipt.listener_id ?? receipt.status].flatMap(value => typeof value === "string" ? [value + trustLabel(receipt.trust)] : []);
-  const warnings = new Set<string>();
-  for (const warning of [receipt.warning, receipt.maintenance_warning, ...(Array.isArray(receipt.warnings) ? receipt.warnings : [])]) {
-    const row = object(warning);
-    if (typeof warning === "string" && warning) warnings.add(warning);
-    else if (typeof row?.message === "string") warnings.add(`${typeof row.hub === "string" ? `${row.hub}: ` : ""}${row.message}`);
-  }
+  const warnings = receiptWarnings(receipt);
   for (const hub of Array.isArray(receipt.hubs) ? receipt.hubs : []) {
     const row = object(hub);
     if (typeof row?.name !== "string") continue;
@@ -214,11 +227,14 @@ function toolSummary(body: string): string {
     }
     if (trust) summary.push(`${row.name}${trust}`);
     if (row.status === "auth_required") {
-      const guidance = row.auth_mode === "token"
-        ? "Check or replace the shared access token in Cito Settings → Hubs & Network."
-        : row.auth_mode === "oidc"
-        ? "Sign in required. Choose Sign In… or Switch Account in Cito."
-        : "Authentication required. Check Cito Settings → Hubs & Network.";
+      // New daemons pair the reason with safe, actionable copy (not a remote diagnostic).
+      const guidance = typeof row.auth_reason === "string" && typeof row.error === "string" && row.error
+        ? row.error
+        : row.auth_mode === "token"
+          ? "Check or replace the shared access token in Cito Settings → Hubs & Network."
+          : row.auth_mode === "oidc"
+            ? "Sign in required. Choose Sign In… or Switch Account in Cito."
+            : "Authentication required. Check Cito Settings → Hubs & Network.";
       warnings.add(`${row.name}: ${guidance}`);
     } else if (row.status === "disconnected") {
       warnings.add(`${row.name}: Disconnected`);
@@ -416,9 +432,10 @@ export default function citoBridge(pi: BridgeAPI): void {
     const ctx = session.context;
     if (!ctx) return;
     let status: string | undefined;
-    if (session.activeBadge) {
+    const badge = session.activeBadge;
+    if (badge) {
       // Project the display without rewriting the badge used by daemon reconciliation.
-      const unread = Number(/\((\d+)\)\s*$/.exec(session.activeBadge)?.[1] ?? 0);
+      const unread = typeof badge === "string" ? Number(/\((\d+)\)\s*$/.exec(badge)?.[1] ?? 0) : badge.unreadCount;
       const raw = unread > 0 ? `💬 ${unread > 99 ? "99+" : String(unread)}` : "💬";
       const tone = unread > 0 ? "accent" : "dim";
       status = ctx.ui.theme ? ctx.ui.theme.fg(tone, raw) : raw;
@@ -441,13 +458,20 @@ export default function citoBridge(pi: BridgeAPI): void {
     if (req.op !== "identify" && req.op !== "status" && req.op !== "deliver") return { ok: false, error: "INVALID_REQUEST" };
     const currentId = session.sessionId;
     if (!currentId) return { ok: false, error: "SESSION_NOT_READY" };
-    if (req.op === "identify") return { ok: true, endpoint_pid: process.pid, pi_pid: process.pid,
-      session_id: currentId, session_name: session.sessionName, cwd: session.cwd, about: session.about,
-      about_version: session.aboutVersion ?? null, badge: session.activeBadge ?? null, updated_at_ms: lastActiveMs };
+    if (req.op === "identify") {
+      const badge = session.activeBadge;
+      return { ok: true, endpoint_pid: process.pid, pi_pid: process.pid,
+        session_id: currentId, session_name: session.sessionName, cwd: session.cwd, about: session.about,
+        about_version: session.aboutVersion ?? null, badge: typeof badge === "object" ? badge.text : badge ?? null,
+        ...(typeof badge === "object" ? { unread_count: badge.unreadCount } : {}), updated_at_ms: lastActiveMs };
+    }
     if (req.session_id !== currentId) return { ok: false, error: "SESSION_MISMATCH" };
     if (req.op === "status") {
-      if (req.badge != null && typeof req.badge !== "string") return { ok: false, error: "INVALID_REQUEST" };
-      session.activeBadge = typeof req.badge === "string" ? req.badge : undefined;
+      const { badge, unread_count: count } = req;
+      if (badge != null && typeof badge !== "string" || count != null && (
+        typeof badge !== "string" || typeof count !== "number" || !Number.isInteger(count) || count < 0
+      )) return { ok: false, error: "INVALID_REQUEST" };
+      session.activeBadge = typeof badge !== "string" ? undefined : typeof count === "number" ? { text: badge, unreadCount: count } : badge;
       renderBadge();
       return { ok: true };
     }
@@ -713,6 +737,7 @@ export default function citoBridge(pi: BridgeAPI): void {
     const about = rest || session.about || "Pi session";
     const scope = sub ? scopes.get(sub) : undefined;
     let stop = sub === "off";
+    const warnings = new Set<string>();
     try {
       if (!sub) {
         // The badge aggregates Hubs. Query the daemon's default registration instead.
@@ -724,6 +749,7 @@ export default function citoBridge(pi: BridgeAPI): void {
         }
         targetHub = defaultHub;
         stop = status.registered;
+        for (const warning of receiptWarnings(status)) warnings.add(warning);
       }
       const hubArgs = targetHub ? { hub: targetHub } : {};
       const payload = stop
@@ -734,16 +760,16 @@ export default function citoBridge(pi: BridgeAPI): void {
       if (!stop) {
         session.activeBadge ??= "Cito";
         ui?.notify?.(`Cito listening as ${String(payload.display_address ?? payload.listener_id)} (${String(payload.scope)})${trustLabel(payload.trust)}`, "info");
-      } else if (targetHub) {
-        ui?.notify?.(`Cito stopped listening on ${targetHub}`, "info");
       } else {
-        session.activeBadge = undefined;
-        ui?.notify?.("Cito stopped listening", "info");
+        if (!targetHub) session.activeBadge = undefined;
+        ui?.notify?.(targetHub ? `Cito stopped listening on ${targetHub}` : "Cito stopped listening", "info");
       }
+      for (const warning of receiptWarnings(payload)) warnings.add(warning);
     } catch (error) {
       if (!isCurrent()) return;
       session.context?.ui.notify?.(error instanceof Error ? error.message : String(error), "error");
     }
+    for (const warning of warnings) session.context?.ui.notify?.(warning, "warning");
     session.renderBadge?.();
   }
   pi.on("session_info_changed", (_event, ctx) => { lastActiveMs = Date.now(); update(ctx); });

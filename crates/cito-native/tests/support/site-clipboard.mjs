@@ -13,16 +13,19 @@ const source = readFileSync(new URL('scripts/hero-preview.js', site), 'utf8');
 
 const installCommand = 'brew install --cask tefx/tap/cito';
 function fixture(writeText, {visible = installCommand, block = null} = {}) {
-  const badge = {textContent: 'Copy', setAttribute() {}};
+  const badge = {textContent: 'Copy'};
+  const mounted = [];
+  const after = element => mounted.push(element);
   let click, now = 0, nextTimer = 0;
   const timers = new Map();
   const button = {
     disabled: false,
     querySelector: selector => ({'[data-copy-badge]': badge, code: visible === null ? null : {textContent: visible}})[selector],
-    hasAttribute: name => name === 'data-copy-code' && block !== null,
+    parentElement: {after},
     closest: selector => {
       assert.equal(selector, '.code-block');
-      return {querySelector: selector => {
+      if (block === null) return null;
+      return {append: after, querySelector: selector => {
         assert.equal(selector, 'pre code');
         return {textContent: block};
       }};
@@ -34,12 +37,17 @@ function fixture(writeText, {visible = installCommand, block = null} = {}) {
     '[data-copy-code]': block !== null
   };
   runInNewContext(source, {
-    document: {querySelectorAll: selector => selector.split(/,\s*/).some(part => matches[part]) ? [button] : []},
+    document: {
+      querySelectorAll: selector => selector.split(/,\s*/).some(part => matches[part]) ? [button] : [],
+      createElement: tag => ({tag, textContent: '', attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }}),
+    },
     navigator: {clipboard: writeText ? {writeText} : undefined},
     setTimeout: (callback, delay) => { timers.set(++nextTimer, {at: now + delay, callback}); return nextTimer; },
     clearTimeout: timer => timers.delete(timer)
   });
-  return {badge, button, click: () => click(), advance(ms) {
+  assert.equal(mounted.length, 1, 'Mount the live region before the first action');
+  const [status] = mounted;
+  return {badge, button, status, mounted, click: () => click(), advance(ms) {
     now += ms;
     for (const [id, timer] of timers) if (timer.at <= now) {
       timers.delete(id);
@@ -51,6 +59,8 @@ test('install clipboard copies visible code and handles pending and failed copie
   let resolve;
   const writes = [];
   const f = fixture(command => { writes.push(command); return new Promise(r => { resolve = r; }); });
+  assert.equal(f.status.textContent, '');
+  assert.deepEqual(f.status.attributes, {'aria-live': 'polite', 'aria-atomic': 'true'});
   const pending = f.click();
   assert.equal(f.badge.textContent, 'Copy');
   assert.equal(f.button.disabled, true);
@@ -68,13 +78,20 @@ test('install clipboard copies visible code and handles pending and failed copie
   const retry = fixture(async () => { if (++attempt === 1) throw Error('Permission denied'); });
   await retry.click();
   assert.equal(retry.badge.textContent, 'Copy failed');
+  assert.equal(retry.status.textContent, 'Select the text and copy it manually.');
   assert.equal(retry.button.disabled, false);
   await retry.click();
   assert.equal(retry.badge.textContent, 'Copied ✓');
+  assert.equal(retry.status.textContent, 'Copied to clipboard.');
+  assert.deepEqual(retry.mounted, [retry.status]);
   const missing = fixture();
   await missing.click();
   assert.equal(missing.badge.textContent, 'Copy failed');
   assert.equal(missing.button.disabled, false);
+  missing.advance(2000);
+  assert.equal(missing.badge.textContent, 'Copy');
+  assert.equal(missing.status.textContent, 'Select the text and copy it manually.');
+  assert.deepEqual(missing.mounted, [missing.status]);
 });
 
 const pages = readdirSync(site, {recursive: true}).filter(name => name.endsWith('.html')).sort();
@@ -331,6 +348,9 @@ test('quoted and inert markup does not change active links, labels, or nested he
 
 test('all published pages carry the canonical URL, social metadata, and static release footer', () => {
   const card = new URL('assets/og-card.png', publishedSite).href;
+  const manifest = readFileSync(new URL('crates/cito-native/Cargo.toml', root), 'utf8');
+  const releaseVersion = manifest.match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m)?.[1];
+  assert.ok(releaseVersion, 'Missing native release version');
   for (const [page, html] of documents) {
     const {meta, links} = publishedPages.get(page);
     const metadata = new Map(meta.map(({name, property, content}) => [property ?? name, content]));
@@ -345,7 +365,8 @@ test('all published pages carry the canonical URL, social metadata, and static r
       assert.equal(metadata.get(`twitter:${key}`), metadata.get(`og:${key}`), page);
     }
     const version = metadata.get('application-version');
-    assert.ok(readme.includes(`# -> cito v${version}`), page);
+    assert.equal(version, releaseVersion, page);
+    assert.ok(readme.includes(`# -> cito v${releaseVersion}`), page);
     assert.match(html, new RegExp(`<footer\\b[^>]*>\\s*<strong>Cito v${version.replaceAll('.', '\\.')}</strong>`), page);
     assert.doesNotMatch(html, /<[a-z][^>]*\sstyle\s*=/i, page);
   }
@@ -480,6 +501,13 @@ for (const command of ['cito hub --port', 'docker compose -f deploy/hub/docker-c
 test('hosting examples agree on OIDC callback and guard the SQLite backup source', () => {
   const oidc = hostingExamples.join('\n').match(/(?:^|\n).*\bcito hub .* --auth oidc [^\n]+/)?.[0];
   assert.ok(oidc, 'Missing standalone OIDC command');
+  const subjectList = sectionFrom(hosting, 'oidc').match(/<code>CITO_OIDC_ADMIN_USERS=([^<]+)<\/code>/)?.[1];
+  const subjects = subjectList?.split(',') ?? [];
+  assert.equal(new Set(subjects).size, 2, 'Example must demonstrate two distinct subjects');
+  for (const subject of subjects) assert.match(subject, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/);
+  assert.ok(subjects.includes(oidc.match(/CITO_OIDC_ADMIN_USERS=(\S+)/)?.[1]), 'Standalone example uses a documented subject');
+  assert.match(sectionFrom(hosting, 'oidc'), /matches the verified OIDC <code>sub<\/code> claim exactly/);
+  assert.match(sectionFrom(hosting, 'oidc'), /Restart the Hub service/);
   const [, client] = oidc.match(/--client-id\s+(\S+)/) ?? [];
   const [, port] = oidc.match(/--redirect-port\s+(\d+)/) ?? [];
   assert.ok(client, 'OIDC command needs a client ID');
@@ -492,6 +520,19 @@ test('hosting examples agree on OIDC callback and guard the SQLite backup source
   assert.equal(settings?.redirectPort, Number(port));
   const backup = hostingExamples.find(example => example.includes('.backup '));
   assert.match(backup ?? '', /^test -s (\S+) &&\n\s+sqlite3 'file:\1\?mode=rw' .*\.backup /);
+});
+
+test('shared bot instructions distinguish roles, testing, and manifest-driven bootstrap', () => {
+  const telegram = manifests.find(manifest => manifest.id === 'telegram');
+  assert.ok(telegram?.supportsOutboundOnly && telegram.inboundModeEnv);
+  const design = readFileSync(new URL('../docs/DESIGN.md', site), 'utf8');
+  for (const doc of [sectionFrom(documents.get(guidePage), 'telegram-pairing'), sectionFrom(hosting, 'telegram'), deployment, design]) {
+    const prose = decodeHtml(doc);
+    assert.ok(prose.includes('Replies & Alerts (Primary)'));
+    assert.ok(prose.includes('Alerts Only (Shared Bot)'));
+    assert.ok(prose.includes('Send Test'));
+    assert.ok(prose.includes(`${telegram.inboundModeEnv}=outbound_only`));
+  }
 });
 
 test('homepage install buttons copy the canonical Homebrew command', async () => {
@@ -537,6 +578,7 @@ test('code clipboard preserves whitespace and settles pending copies and badge t
   assert.equal(codeRetry.button.disabled, false);
   codeRetry.advance(2000);
   assert.equal(codeRetry.badge.textContent, 'Copy');
+  assert.equal(codeRetry.status.textContent, 'Select the text and copy it manually.');
 });
 
 test('responsive topology reserves each SVG aspect ratio and exposes accessible labels', () => {
@@ -576,11 +618,16 @@ test('first-signal stages have native controls and reachable panels without Java
   const controls = [...homepage.matchAll(/<input\b([^>]*)>/g)].map(([, markup]) => attributes(markup));
   const steps = controls.filter(control => control.type === 'radio' && control.name === 'first-signal');
   assert.equal(steps.length, 3);
-  for (const {id, 'aria-controls': panel} of steps) {
-    assert.match(homepage, new RegExp(`<label for="${id}">[^<]+</label>`));
+  const intents = ['Ask for input', 'Read the message', 'Send a reply'];
+  for (const [index, {id, 'aria-controls': panel}] of steps.entries()) {
+    assert.ok(homepage.includes(`<label for="${id}">${index + 1}. ${intents[index]}</label>`));
     assert.ok(anchorIds.get('index.html').has(panel));
     assert.match(css, new RegExp(`#${id}:checked\\s*~\\s*#${panel}[^{}]*[\\s\\S]*?\\{\\s*visibility: visible;`));
   }
+  const stepper = homepage.match(/<fieldset\b[^>]*class="walkthrough"[^>]*>([\s\S]*?)<\/fieldset>/)?.[1];
+  assert.ok(stepper?.includes('Your first signal'));
+  assert.doesNotMatch(stepper, /cito_send|@self|return route|Primary/);
+  assert.match(stepper, /href="\.\/docs\/guide\.html#first-signal"/);
   assert.doesNotMatch(css, /(?:html|body)\s*\{[^}]*overflow(?:-x)?:\s*(?:hidden|clip)/, 'Do not hide page overflow');
 });
 
@@ -612,13 +659,21 @@ test('docs expose complete page outlines at all widths and honor legacy fragment
 });
 
 test('published screenshots expose alternative text and reserve their natural aspect ratio', () => {
-  for (const [page, html] of documents) {
+  let directory;
+  for (const [page, html] of [...documents, ['../README.md', readme]]) {
     for (const [, markup] of html.matchAll(/<img\b([^>]*src="[^" ]*\/screenshots\/[^" ]+"[^>]*)>/g)) {
       const {src, alt, width, height} = attributes(markup);
       assert.ok(alt?.trim(), `${page}: missing alternative text for ${src}`);
       const png = readFileSync(new URL(src, new URL(page, site)));
-      assert.equal(Number(width), png.readUInt32BE(16));
-      assert.equal(Number(height), png.readUInt32BE(20));
+      assert.equal(Number(width) * 2, png.readUInt32BE(16), src);
+      assert.equal(Number(height) * 2, png.readUInt32BE(20), src);
+      if (src.endsWith('/directory-dark.png')) {
+        const caption = html.slice(html.indexOf(markup) + markup.length)
+          .match(/^>\s*(?:<\/div>\s*)?(?:<figcaption[^>]*>\s*([^<]+)<\/figcaption>|\*([^*]+)\*)/)?.slice(1).find(Boolean)?.trim();
+        assert.ok(caption, `${page}: missing Directory caption`);
+        directory ??= {alt, caption};
+        assert.deepEqual({alt, caption}, directory, page);
+      }
     }
   }
 });
@@ -721,7 +776,8 @@ const internalEnv = new Set([
 ]);
 
 test('hosting environment tables match production environment reads', () => {
-  const expected = new Set(manifests.map(manifest => manifest.channelEnv).filter(name => name?.startsWith('CITO_')));
+  const expected = new Set(manifests.flatMap(({channelEnv, inboundModeEnv}) => [channelEnv, inboundModeEnv])
+    .filter(name => name?.startsWith('CITO_')));
   for (const dir of ['crates/', 'plugins/', 'src/macos/']) {
     const tree = new URL(dir, root);
     const files = readdirSync(tree, {recursive: true}).filter(file =>

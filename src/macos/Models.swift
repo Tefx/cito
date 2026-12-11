@@ -1,5 +1,46 @@
 import AppKit
 
+// Additive projection fields must not invalidate the enclosing frame when
+// talking to an older peer or when an optional field has the wrong shape.
+@propertyWrapper
+struct OptionalProjection<Value: Decodable & Equatable>: Decodable, Equatable {
+    var wrappedValue: Value? = nil
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        wrappedValue = try? decoder.singleValueContainer().decode(Value.self)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode<T>(_ type: OptionalProjection<T>.Type, forKey key: Key) throws -> OptionalProjection<T> {
+        try decodeIfPresent(type, forKey: key) ?? .init()
+    }
+}
+
+enum DirectoryMode: String { case directory, activity }
+enum DirectoryScopeFilter: String { case all, mine }
+enum ActivityFilter: String { case me, all, unread }
+enum HubFormAuthMode: String { case auto, none, token, oidc }
+
+struct ComposerDraft {
+    let target: String, hub: String, replySignalId: String?
+    var displayTarget: String
+    let acknowledgeReply: Bool
+    var authority: Hub?
+    var idempotencyKey = UUID().uuidString
+    var error = ""
+}
+
+enum ComposerState {
+    case closed, open(ComposerDraft)
+
+    var draft: ComposerDraft? {
+        get { if case .open(let draft) = self { return draft }; return nil }
+        set { self = newValue.map(Self.open) ?? .closed }
+    }
+}
+
 struct HarnessMeta: Decodable, Equatable {
     let id: String
     let display_name: String
@@ -201,6 +242,7 @@ struct Hub: Decodable, Equatable {
     var human_can_set_scope: Bool? = nil
     var human_control_revision: Int? = nil
     var human_availability: String? = nil
+    var available_count: Int? = nil
     var needs_reload_count: Int? = nil
     var human_scope: String? = nil
     var human_state_status: String? = nil
@@ -211,14 +253,16 @@ struct Hub: Decodable, Equatable {
     var issuer: String? = nil
     var client_id: String? = nil
     var redirect_port: Int? = nil
-    var principal_id: String? = nil
+    @OptionalProjection var principal_id: String?
+    @OptionalProjection var sub: String?
+    @OptionalProjection var can_configure_hub: Bool?
     var authority_epoch: UInt64? = nil
     var trust: String? = nil
     private(set) var capabilities: Capabilities? = nil
     let mcp_enabled: Bool?, mcp_url: String?
 
     var diagnostic: String? {
-        error.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        error.map { $0.trimmedWhitespace }.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     var readiness: HubReadiness {
@@ -245,8 +289,8 @@ struct Hub: Decodable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
-             needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, authority_epoch, trust, endpoint, capabilities, mcp_enabled, mcp_url
+             available_count, needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, sub, can_configure_hub, authority_epoch, trust, endpoint, capabilities, mcp_enabled, mcp_url
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -363,7 +407,7 @@ struct UpdateState: Decodable, Equatable {
     enum Progress: String, Decodable { case idle, checking, installing, verifying, staged, failed }
     let install_ownership: Ownership?, current_version: String, latest_version: String?, release_url: String?
     let state: Availability, major_jump: Bool
-    var progress: Progress, error: String?
+    let progress: Progress, error: String?
     let restart_request: String?
 }
 
@@ -379,6 +423,12 @@ struct RemotePeer: Decodable, Equatable {
     var custom_title: Bool? = nil
     let cwd: String?, repo: String?, branch: String?
     let is_self_principal: Bool?
+    @OptionalProjection var listen_mode: String?
+    @OptionalProjection var scope: String?
+    @OptionalProjection var can_set_scope: Bool?
+    @OptionalProjection var can_pin: Bool?
+    @OptionalProjection var can_rename: Bool?
+    @OptionalProjection var can_stop: Bool?
     var attachments: [ChannelAttachment]? = nil
     var display_title: String? = nil
     var use_app_title: Bool? = nil
@@ -414,15 +464,20 @@ struct ActivityItem: Decodable, Equatable {
     let from_harness: String?
     let from_scoped_id: String?
     let from_display_address: String?
-    let message_truncated: Bool?
+    var message_truncated: Bool?
     let target_harness: String
     let target_title: String
-    let message: String
+    var message: String
     let held_reason: String?
     let created_at: String
     var unread: Bool
     var can_reply: Bool? = nil
     var display_from_title: String? = nil
+    @OptionalProjection var in_reply_to: String?
+    @OptionalProjection var reply_preview: String?
+    @OptionalProjection var target_display_address: String?
+    @OptionalProjection var target_scoped_id: String?
+    @OptionalProjection var outbound: Bool?
 }
 struct ChannelFieldItem: Decodable, Equatable {
     let key: String
@@ -465,8 +520,11 @@ struct ChannelSetupItem: Decodable, Equatable {
     var warning: Bool? = nil
     var inbox_paused: Bool? = nil
     let fields: [ChannelFieldItem]
-    let setup_guide: [String]?
-    let pairing_help_text: String?
+    @OptionalProjection var setup_guide: [String]?
+    @OptionalProjection private var setup_guide_url: String?
+    var setupGuideUrl: String? { safeHTTPSURL(setup_guide_url)?.absoluteString }
+    @OptionalProjection var inbound_mode_env: String?
+    @OptionalProjection var pairing_help_text: String?
     var has_hub_service: Bool? = nil
     var hub_ready: Bool? = nil
     var can_configure_hub: Bool? = nil
@@ -477,7 +535,7 @@ struct ChannelSetupItem: Decodable, Equatable {
     var can_unpair: Bool? = nil
     var error_origin: String? = nil
     var supports_outbound_only: Bool? = nil
-    var inbound_mode: String? = nil
+    @OptionalProjection var inbound_mode: String?
     var service_label: String? = nil
     var service_identity: String? = nil
     var service_save_label: String? = nil
@@ -518,17 +576,17 @@ struct HostHubSummary: Decodable, Equatable {
     var trust: String? = nil
 }
 func nonemptyMCPURL(_ url: String?) -> String? {
-    url.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    url.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
 }
 enum HubTrust: String, CaseIterable {
     case untrusted, trusted
 
     init(projected: String?) { self = projected == "trusted" ? .trusted : .untrusted }
-    var title: String { self == .trusted ? "Trusted" : "Untrusted" }
+    var title: String { self == .trusted ? "Trusted (Unfenced)" : "Protected (Fenced)" }
 }
 struct HubFormProfile: Equatable {
     var name: String
-    let url: String, endpoint: String?, auth: String, user: String, issuer: String, clientId: String, redirectPort: String
+    let url: String, endpoint: String?, auth: HubFormAuthMode, user: String, issuer: String, clientId: String, redirectPort: String
     let trust: HubTrust
 
     func matches(url: String, endpoint: String?) -> Bool {
@@ -541,7 +599,8 @@ extension Hub {
     init(name: String, url: String, auth_mode: String, enabled: Bool, is_default: Bool,
          status: String, user: String?, error: String?, issuer: String?, client_id: String?,
          is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil, principal_id: String? = nil,
-         authority_epoch: UInt64? = nil, trust: String? = nil, endpoint: String? = nil, capabilities: Capabilities? = nil,
+         sub: String? = nil, can_configure_hub: Bool? = nil, authority_epoch: UInt64? = nil,
+         trust: String? = nil, endpoint: String? = nil, capabilities: Capabilities? = nil,
          mcp_enabled: Bool? = nil, mcp_url: String? = nil) {
         self.name = name
         self.wireURL = url
@@ -557,12 +616,14 @@ extension Hub {
         self.is_builtin = is_builtin
         self.can_login = can_login
         self.redirect_port = redirect_port
-        self.principal_id = principal_id
         self.authority_epoch = authority_epoch
         self.trust = trust
         self.capabilities = capabilities
         self.mcp_enabled = mcp_enabled
         self.mcp_url = mcp_url
+        self.principal_id = principal_id
+        self.sub = sub
+        self.can_configure_hub = can_configure_hub
     }
 
     var advertisedMCPURL: String? {
@@ -581,7 +642,7 @@ extension Hub {
         return principal != nil || user == other.user
     }
     var formProfile: HubFormProfile {
-        HubFormProfile(name: name, url: url, endpoint: endpoint, auth: auth_mode, user: user ?? "",
+        HubFormProfile(name: name, url: url, endpoint: endpoint, auth: HubFormAuthMode(rawValue: auth_mode) ?? .none, user: user ?? "",
                        issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "",
                        trust: HubTrust(projected: trust))
     }
@@ -605,7 +666,7 @@ struct SettingsPayload: Decodable, Equatable {
     let host_hub: HostHubSummary
     let launch_at_login: Bool
     let host_name: HostNameSettings?
-    var global_shortcut: GlobalHotKey.Preference?
+    @OptionalProjection var global_shortcut: GlobalHotKey.Preference?
     var update: UpdateState?
 
     // The scoped inventory is reconciled separately against its own Hub cache.
@@ -650,7 +711,7 @@ struct ReceiptEnvelope: Decodable {
     var maintenance_warning: String?
 
     var channelTestWarning: String? {
-        [maintenance_warning, warning].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        [maintenance_warning, warning].compactMap { $0?.trimmedWhitespace }.first { !$0.isEmpty }
     }
     var operation: String? { source_op ?? action }
     var failed: Bool { op == "error" || ok == false }
@@ -729,7 +790,7 @@ struct FrameProjection: Decodable {
     let listeners: [Listener]?
     let available: [Candidate]?
     let local_candidates: [DirectoryCandidate]?
-    let global_shortcut: GlobalHotKey.Preference?
+    @OptionalProjection var global_shortcut: GlobalHotKey.Preference?
     let update: UpdateState?
     let fleet: [FleetEntry]?
     let directory_online_count: Int?
@@ -753,6 +814,7 @@ struct FrameProjection: Decodable {
     let activity_query: String?
     let activity_snapshot: String?
     let message: String?
+    @OptionalProjection var signal_id: String?
 }
 
 /// Main-run-loop authority for short-lived feedback, independent of mounted views.

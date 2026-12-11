@@ -857,6 +857,33 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
             "#FFB340",
         ),
         (
+            "state=expected&error=temporarily_unavailable&error_description=untrusted-description",
+            502,
+            "Sign-In Unavailable",
+            "The identity provider could not complete sign-in",
+            "contact your Hub administrator",
+            "#BD1A24",
+            "#FF706B",
+        ),
+        (
+            "state=expected&code=ok&error=access_denied",
+            400,
+            "Invalid Callback",
+            "Sign-in link is no longer valid",
+            "Invalid callback",
+            "#BD1A24",
+            "#FF706B",
+        ),
+        (
+            "state=expected",
+            400,
+            "Invalid Callback",
+            "Sign-in link is no longer valid",
+            "Invalid callback",
+            "#BD1A24",
+            "#FF706B",
+        ),
+        (
             "state=stale&code=ok",
             400,
             "Invalid Callback",
@@ -931,6 +958,16 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
                 assert_eq!(outcome.unwrap().as_deref(), Some("ok"));
             }
             "Sign-In Cancelled" => assert!(outcome.unwrap_err().contains("cancelled")),
+            "Sign-In Unavailable" => {
+                assert!(!body.contains("untrusted-description"));
+                assert_eq!(
+                    outcome.unwrap_err(),
+                    "AUTH_UNAVAILABLE: The identity provider could not complete sign-in"
+                );
+            }
+            _ if query.starts_with("state=expected") => {
+                assert!(outcome.unwrap_err().starts_with("INVALID_INPUT:"))
+            }
             _ => assert_eq!(outcome.unwrap(), None),
         }
     }

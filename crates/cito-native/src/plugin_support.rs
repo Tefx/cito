@@ -1138,10 +1138,11 @@ pub fn update_badge(
     if clearing && !path.exists() {
         return Ok(json!({"ok":true}));
     }
-    match socket_call(
-        path,
-        &json!({"op":"status","session_id":session,"badge":req["badge"]}),
-    ) {
+    let mut frame = json!({"op":"status","session_id":session,"badge":req["badge"]});
+    if let Some(count) = req.get("unread_count") {
+        frame["unread_count"] = count.clone();
+    }
+    match socket_call(path, &frame) {
         Ok(reply) if clearing && reply["error"] == "SESSION_MISMATCH" => Ok(json!({"ok":true})),
         Err(_) if clearing && !process_command(pid).is_ok_and(|command| matches(&command)) => {
             let _ = fs::remove_file(path);

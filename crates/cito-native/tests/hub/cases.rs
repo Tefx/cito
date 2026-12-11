@@ -1539,6 +1539,10 @@ fn destination_replacement_isolates_prefixes_fences_late_results_and_preserves_u
 fn channel_worker_quiesces_and_resumes_without_reconfiguring() {
     let dir = temp();
     let root = fixture(&dir);
+    let path = root.join("fixture/plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["supportsOutboundOnly"] = json!(true);
+    std::fs::write(path, manifest.to_string()).unwrap();
     let hub = test_engine(&dir);
     hub.set_plugin_roots(std::slice::from_ref(&root)).unwrap();
     let owner = principal("alice");
@@ -1559,11 +1563,19 @@ fn channel_worker_quiesces_and_resumes_without_reconfiguring() {
     };
     hub.rpc(
         "human_channels_configure",
-        &json!({"plugin_id":"fixture","hub_config":{"credential":"saved"}}),
+        &json!({"plugin_id":"fixture","hub_config":{"credential":"saved"},"inbound_mode":"outbound_only"}),
         Some(&owner),
     )
     .unwrap();
     assert_eq!(test().unwrap()["ok"], true);
+    let frames = std::fs::read_to_string(root.join("fixture/frames.jsonl")).unwrap();
+    let first = frames
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|frame| frame["op"] == "configure")
+        .unwrap();
+    assert_eq!(first["inbound_mode"], "outbound_only");
+    assert_eq!(first["hub_config"]["credential"], "saved");
     assert_eq!(count("configure"), 1);
     hub.set_channels_active(false);
     wait_for(|| count("shutdown") == 1);
@@ -1582,6 +1594,9 @@ fn outbound_only_keeps_delivery_and_identity_while_fencing_pairing() {
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     manifest["supportsOutboundOnly"] = json!(true);
     manifest["serviceIdentity"] = json!({"field":"credential","separator":":"});
+    manifest["fields"][1]["placeholder"] = json!("Pair or enter a destination");
+    manifest["fields"][1]["outboundOnlyPlaceholder"] = json!("Enter a destination");
+    manifest["pairing"]["outboundOnlyHelpText"] = json!("Link an existing account");
     std::fs::write(path, manifest.to_string()).unwrap();
     let hub = test_engine(&dir);
     hub.set_plugin_roots(std::slice::from_ref(&root)).unwrap();
@@ -1627,6 +1642,15 @@ fn outbound_only_keeps_delivery_and_identity_while_fencing_pairing() {
     assert_eq!(channel["inbound_mode"], "outbound_only");
     assert_eq!(channel["service_identity"], "123");
     assert_eq!(channel["service_label"], "fixture-account");
+    let member = &hub
+        .rpc("human_channels_list", &json!({}), Some(&remote))
+        .unwrap()["channels"][0];
+    assert_eq!(member["service_label"], "fixture-account");
+    assert_eq!(member["inbound_mode"], "outbound_only");
+    assert_eq!(member["can_configure_hub"], false);
+    assert_eq!(member["fields"][0]["value"], "");
+    assert_eq!(member["fields"][1]["placeholder"], "Enter a destination");
+    assert_eq!(member["pairing_help_text"], "Link an existing account");
     assert_eq!(channel["pairing_pending"], false);
     assert_eq!(channel["can_pair"], false);
     assert_eq!(channel["warning"], false);
@@ -3192,6 +3216,23 @@ fn oidc_admin_can_edit_redacted_service_fields() {
     e.set_plugin_roots(&[root]).unwrap();
     let admin = json!({"principal_id":"oidc:https://id.example.com|lifecycle-admin","owner_user":"alice","sub":"lifecycle-admin","oidc":true});
     let collision = json!({"principal_id":"oidc:https://id.example.com|guest","owner_user":"lifecycle-admin","sub":"guest","oidc":true});
+    for (caller, expected) in [(&admin, true), (&collision, false)] {
+        let account = e
+            .rpc(
+                "account_info",
+                &json!({"sub":"lifecycle-admin"}),
+                Some(caller),
+            )
+            .unwrap();
+        assert_eq!(account["sub"], caller["sub"]);
+        assert_eq!(account["can_configure_hub"], expected);
+        let inventory = e
+            .rpc("human_channels_list", &json!({}), Some(caller))
+            .unwrap();
+        for key in ["principal_id", "sub", "can_configure_hub"] {
+            assert_eq!(inventory["account"][key], account[key]);
+        }
+    }
     assert!(e
         .rpc(
             "human_channels_configure",
@@ -3442,6 +3483,8 @@ fn bot_switch_marks_delivery_unverified_until_current_destination_settles() {
     manifest["serviceIdentity"] = json!({"field":"credential","separator":":"});
     manifest["pairing"]["deliveryVerificationHelpText"] =
         json!("Send /start to the bot or re-pair your account to verify delivery.");
+    manifest["pairing"]["outboundOnlyDeliveryVerificationHelpText"] =
+        json!("Choose Send Test to verify delivery.");
     manifest["supportsOutboundOnly"] = json!(true);
     std::fs::write(path, manifest.to_string()).unwrap();
     let e = test_engine(&dir);
@@ -3486,8 +3529,11 @@ fn bot_switch_marks_delivery_unverified_until_current_destination_settles() {
         &json!({"plugin_id":"fixture","hub_config":{"credential":"3:outbound"},"inbound_mode":"outbound_only"}),
         Some(&owner),
     ).unwrap();
-    assert_eq!(inventory()["inbound_mode"], "outbound_only");
-    assert_eq!(inventory()["delivery_unverified"], true);
+    let outbound = inventory();
+    assert_eq!(outbound["inbound_mode"], "outbound_only");
+    assert_eq!(outbound["delivery_unverified"], true);
+    assert!(s(&outbound, "detail").contains("Send Test"));
+    assert!(!s(&outbound, "detail").contains("/start"));
     assert_eq!(
         e.rpc(
             "human_channels_test",
@@ -5397,6 +5443,126 @@ fn accepted_http_connections_wait_for_fragmented_headers() {
     }
 }
 #[test]
+fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String> {
+    let dir = temp();
+    let engine = TestEngine(HubEngine::open_with_auth_mode(&dir, "oidc")?);
+    let issuer = "https://id.example.com";
+    let auth = HubAuth::new("oidc", None, Some(issuer.into()), Some("desktop".into()))?;
+    let owner =
+        json!({"principal_id":format!("oidc:{issuer}|alice"),"owner_user":"alice","oidc":true});
+    let peer = json!({"principal_id":format!("oidc:{issuer}|bob"),"owner_user":"bob","oidc":true});
+    let enrolled = mcp::dispatch(
+        &engine,
+        &auth,
+        &owner,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_listen","arguments":{"about":"Review requests","title":"Reviewer"}}}).to_string().as_bytes(),
+    )
+    .unwrap();
+    let node = &enrolled["result"]["structuredContent"];
+    assert_eq!(node["ok"], true, "{enrolled}");
+    let key = &node["listener_id"];
+    let get = |caller| engine.rpc("kv_get", &json!({"key":key}), Some(caller));
+    let stored_record = |wire: &Value| -> Value {
+        serde_json::from_slice(&B64.decode(s(wire, "value_b64")).unwrap()).unwrap()
+    };
+    let initial = get(&owner)?;
+    let mut expected = stored_record(&initial);
+    assert_eq!(expected["scope"], "self");
+    let human = engine.rpc(
+        "human_inbox_update",
+        &json!({"expected_control_revision":1}),
+        Some(&owner),
+    )?;
+    let observer = engine.subscribe(Some(peer.clone()))?;
+    let set = |request: &Value, caller| engine.rpc("mcp_set_scope", request, caller);
+    let widen = json!({"key":key,"scope":"workspace","revision":initial["revision"]});
+    assert_eq!(
+        set(&widen, None).unwrap_err(),
+        "FORBIDDEN: Authenticated principal required"
+    );
+    assert!(set(&json!({"key":key,"scope":true}), Some(&owner))
+        .unwrap_err()
+        .starts_with("INVALID_INPUT:"));
+    assert_eq!(
+        set(&json!({"key":"missing","scope":"self"}), Some(&owner)).unwrap_err(),
+        "LISTENER_NOT_FOUND: Session is no longer listening"
+    );
+    assert_eq!(
+        set(
+            &json!({"key":human["record"]["listener_id"],"scope":"self"}),
+            Some(&owner)
+        )
+        .unwrap_err(),
+        "FORBIDDEN: Expected a Hub MCP listener"
+    );
+    assert_eq!(get(&peer)?, json!({"forbidden_scope":true}));
+
+    let widened = set(&widen, Some(&owner))?;
+    let visible = get(&peer)?;
+    assert_eq!(
+        widened,
+        json!({"ok":true,"scope":"workspace","revision":visible["revision"]})
+    );
+    assert_ne!(visible["revision"], initial["revision"]);
+    expected["scope"] = json!("workspace");
+    expected["scope_explicit"] = json!(true);
+    assert_eq!(stored_record(&visible), expected);
+    assert_eq!(
+        observer.try_recv().unwrap()["revision"],
+        visible["revision"]
+    );
+
+    let narrow = json!({"key":key,"scope":"self","revision":visible["revision"]});
+    assert!(set(&narrow, Some(&peer))
+        .unwrap_err()
+        .starts_with("FORBIDDEN:"));
+    for stale in [initial["revision"].clone(), Value::Null] {
+        assert_eq!(
+            set(
+                &json!({"key":key,"scope":"self","revision":stale}),
+                Some(&owner)
+            )
+            .unwrap_err(),
+            "10071: wrong last sequence"
+        );
+    }
+    assert_eq!(
+        engine
+            .rpc(
+                "kv_update",
+                &json!({"key":key,"revision":visible["revision"],"data":expected}),
+                Some(&owner)
+            )
+            .unwrap_err(),
+        "FORBIDDEN: Hub MCP registrations require Hub MCP operations"
+    );
+    let still_visible = get(&peer)?;
+    assert_eq!(still_visible["revision"], visible["revision"]);
+    assert_eq!(stored_record(&still_visible), expected);
+    assert!(matches!(
+        observer.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+
+    let narrowed = set(&narrow, Some(&owner))?;
+    let private = get(&owner)?;
+    assert_eq!(
+        narrowed,
+        json!({"ok":true,"scope":"self","revision":private["revision"]})
+    );
+    assert_ne!(private["revision"], visible["revision"]);
+    expected["scope"] = json!("self");
+    assert_eq!(stored_record(&private), expected);
+    assert_eq!(get(&peer)?, json!({"forbidden_scope":true}));
+    assert_eq!(observer.try_recv().unwrap(), json!({"type":"kv"}));
+    assert!(matches!(
+        observer.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    Ok(())
+}
+
+#[test]
 fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), String> {
     let dir = temp();
     let engine = test_engine(&dir);
@@ -5638,13 +5804,13 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
     for expected in [
         "default-src 'none'",
         "ui/message",
-        "Sent to chat input — confirm in host to process",
-        "Copy Wake Prompt",
+        "Sent to chat input — confirm in your chat",
+        "Copy Prompt for Chat",
         "Copy node address",
         "Copy signal message",
         ":focus-visible",
-        "cito_inbox(ack_all: false)",
-        "cito_inbox(ack_ids: [...])",
+        "Ask your chat to read the inbox.",
+        "Ask your chat to acknowledge it after handling it.",
     ] {
         assert!(html.contains(expected), "missing {expected}");
     }

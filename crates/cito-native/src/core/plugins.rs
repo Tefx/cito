@@ -112,7 +112,9 @@ pub struct ChannelCapabilities {
     pub supports_outbound_only: bool,
     pub pairing: Value,
     pub service_identity: Value,
-    pub setup_guide: Value,
+    pub setup_guide: Option<Vec<String>>,
+    pub setup_guide_url: Option<String>,
+    pub inbound_mode_env: Option<String>,
     pub service_actions: ServiceActionLabels,
 }
 
@@ -636,6 +638,27 @@ pub(super) fn reserved_cli_flag(flag: &str) -> bool {
     )
 }
 
+fn env_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+        && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+}
+
+fn optional_text<'a>(object: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    object
+        .get(key)
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| format!("Invalid {key}"))
+        })
+        .transpose()
+}
+
 pub(super) fn parse_manifest(
     dir: &Path,
     is_builtin: bool,
@@ -754,6 +777,36 @@ pub(super) fn parse_manifest(
         .cloned()
         .unwrap_or_default();
 
+    for field in &fields {
+        optional_text(field, "outboundOnlyPlaceholder")?;
+    }
+    for key in [
+        "outboundOnlyHelpText",
+        "outboundOnlyDeliveryVerificationHelpText",
+    ] {
+        optional_text(&manifest["pairing"], key)?;
+    }
+    let setup_guide: Option<Vec<String>> =
+        serde_json::from_value(manifest["setupGuide"].clone())
+            .map_err(|_| "Invalid setupGuide: expected an array of steps")?;
+    if setup_guide
+        .iter()
+        .flatten()
+        .any(|step| step.trim().is_empty())
+    {
+        return Err("Invalid setupGuide: empty step".into());
+    }
+    let setup_guide_url = optional_text(manifest, "setupGuideUrl")?;
+    if setup_guide_url.is_some_and(|raw| {
+        super::http_boundary::strict_url(raw).is_none_or(|url| url.scheme() != "https")
+    }) {
+        return Err("Invalid setupGuideUrl: expected HTTPS without credentials".into());
+    }
+    let inbound_mode_env = optional_text(manifest, "inboundModeEnv")?;
+    if inbound_mode_env.is_some_and(|name| !env_identifier(name)) {
+        return Err("Invalid inboundModeEnv".into());
+    }
+
     Ok(PluginDescriptor {
         id,
         kind,
@@ -827,13 +880,7 @@ pub(super) fn parse_manifest(
                     .iter()
                     .map(|item| {
                         item.as_str()
-                            .filter(|name| {
-                                let mut bytes = name.bytes();
-                                bytes
-                                    .next()
-                                    .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
-                                    && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
-                            })
+                            .filter(|name| env_identifier(name))
                             .map(str::to_owned)
                             .ok_or("Invalid callerEnv name")
                     })
@@ -857,7 +904,9 @@ pub(super) fn parse_manifest(
             supports_outbound_only: manifest["supportsOutboundOnly"] == true,
             pairing: manifest["pairing"].clone(),
             service_identity: manifest["serviceIdentity"].clone(),
-            setup_guide: manifest["setupGuide"].clone(),
+            setup_guide,
+            setup_guide_url: setup_guide_url.map(str::to_owned),
+            inbound_mode_env: inbound_mode_env.map(str::to_owned),
             service_actions: ServiceActionLabels {
                 save: manifest["serviceActions"]["save"]
                     .as_str()

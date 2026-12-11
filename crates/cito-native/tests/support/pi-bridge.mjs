@@ -9,10 +9,12 @@ import {syncBuiltinESMExports} from 'node:module';
 import {createConnection} from 'node:net';
 import {createServer} from 'node:http';
 import {appendFileSync, mkdirSync, writeFileSync, existsSync, statSync, unlinkSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
 import {join} from 'node:path';
 import bridge from '../../../../plugins/pi/cito-bridge.ts';
 test('real Pi host, socket repair, and shutdown', async t => {
+const [pluginBin, daemonStatusPath] = process.argv.slice(2);
 const root=fs.mkdtempSync(join(process.env.TMPDIR || '/tmp','ct-pi-'));
 t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
 const state=join(root,'state'), path=join(state,'sockets',`pi-pid-${process.pid}.sock`);
@@ -58,18 +60,23 @@ async function waitForSocket() {
 const legacyAddress='alice-very-long-project-abcdefgh1234';
 const statusReceipt=registered=>({ok:true,registered,hubs:[{name:'personal',is_default:false},{name:'work',is_default:true}]});
 const rpcReply=payload=>JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify(payload)}]}});
-let defaultRegistered=false;
+let defaultRegistered=false, commandWarnings=false;
 const server=createServer(async(req,res)=>{
  let body='';for await(const chunk of req)body+=chunk;
  const call=JSON.parse(body);calls.push(call);
  if(holdHttp){held.push(res);heldArrival?.();return;}
  if(stallHttp)return;
  const {name,arguments:args}=call.params;
- res.end(rpcReply(name==='cito_status' ? statusReceipt(defaultRegistered) : name==='cito_unlisten' ? {ok:true,removed:1} : {
+ const receipt = name==='cito_status' ? statusReceipt(defaultRegistered) : name==='cito_unlisten' ? {ok:true,removed:1} : {
   ok:true,listener_id:legacyAddress,scope:args.scope??'workspace',
   display_address:args.about==='Review'?'work:alice/pi#review':undefined,
   trust:args.about==='Review'?'untrusted':undefined,
- }));
+ };
+ if(commandWarnings) {
+  if(name==='cito_status') receipt.warnings = [{hub:'personal',message:'Hub unavailable'}];
+  else Object.assign(receipt,{warnings:['Some changes need attention'],maintenance_warning:'Session history unavailable'});
+ }
+ res.end(rpcReply(receipt));
 });
 const originalWatch=fs.watch;
 let muteDirectory=false;
@@ -162,6 +169,23 @@ try {
  await checkBadge('Cito · alice (99)','💬 99');
  await checkBadge('Cito · alice (120)','💬 99+');
  await checkBadge('Cito · alice (121)');
+ const structuredBadge = async (badge, unread_count) => {
+  if(!pluginBin) return request({op:'status',session_id:session,badge,unread_count});
+  const child = promisify(execFile)(pluginBin,[],{timeout:2500});
+  child.child.stdin.end(JSON.stringify({op:'update_badge',state_dir:state,endpoint_pid:process.pid,session_id:session,badge,unread_count})+'\n');
+  return JSON.parse((await child).stdout);
+ };
+ for(const [count,expected] of [[0,'💬'],[7,'💬 7'],[100,'💬 99+']]) {
+  assert.deepEqual(await structuredBadge('Cito · alice (2)',count),{ok:true});
+  assert.equal(badges.at(-1),expected);
+  const observed = await request({op:'identify'});
+  assert.equal(observed.badge,'Cito · alice (2)');
+  assert.equal(observed.unread_count,count);
+ }
+ for(const invalid of [-1,1.5,'9']) {
+  assert.equal((await structuredBadge('Invalid',invalid)).error,'INVALID_REQUEST');
+  assert.equal((await request({op:'identify'})).unread_count,100);
+ }
  await checkBadge('',undefined);
  await checkBadge(null);
  context.ui.theme={fg:(c,t)=>`[${c}:${t}]`};
@@ -227,6 +251,10 @@ try {
  assert.match(retained,/Showing 2 of 3 listeners · 0 online[\s\S]*work:@alice[\s\S]*cloud:bob\/agent#test/);
  const status=renderTool('status',{registered:true,unread_count:2,display_address:'work:alice/agent#review',hubs:[
   {name:'work',status:'auth_required',auth_mode:'oidc',is_default:true},
+  {name:'studio',status:'auth_required',auth_mode:'oidc',auth_reason:'oidc_role_denied',
+   error:'Account lacks the required Hub role. Choose Switch Account in Cito.'},
+  {name:'personal',status:'auth_required',auth_mode:'oidc',auth_reason:'oidc_sign_in',
+   error:'Sign-in required. Sign in to this Hub in Cito.'},
   {name:'shared',status:'auth_required',auth_mode:'token',error:'bearer token required'},
   {name:'legacy',status:'auth_required'},
   {name:'cloud',status:'disconnected'},
@@ -236,6 +264,13 @@ try {
  ]});
  assert.match(status,/Listening · 2 unread[\s\S]*work:alice\/agent#review/);
  assert.match(status,/Warning: work: Sign in required\. Choose Sign In… or Switch Account in Cito\./);
+ assert.match(status,/Warning: studio: Account lacks the required Hub role\. Choose Switch Account in Cito\./);
+ assert.match(status,/Warning: personal: Sign-in required\. Sign in to this Hub in Cito\./);
+ if(daemonStatusPath) {
+  const actual = JSON.parse(fs.readFileSync(daemonStatusPath,'utf8'));
+  const work = actual.hubs.find(row=>row.name==='work');
+  assert(renderTool('status',actual).includes(`Warning: work: ${work.error}`));
+ }
  assert.match(status,/Warning: shared: Check or replace the shared access token in Cito Settings → Hubs & Network\./);
  assert.match(status,/Warning: legacy: Authentication required\./);
  assert.match(status,/Warning: cloud: Disconnected/);
@@ -263,8 +298,19 @@ try {
  assert.match(renderTool('find',{listeners:[]}),/0 listeners · 0 online/);
  assert.equal(renderTool('inbox',{...inbox,replay_gap_detected:true}),renderedInbox);
  assert.equal(toolRenderer('mcp__other__cito_send',()=> 'fallback'),'fallback');
- const narrow=renderer({content:'\u4e2d👩‍💻é'.repeat(8)},{expanded:false,outputPad:4},plain);
- for(let width=1;width<=12;width++)for(const line of narrow.render(width)){const cells=Array.from(line.replaceAll('\u4e2d','XX').replaceAll('👩‍💻','XX').replaceAll('é','e')).length;assert(cells<=width,`width ${width}: ${line}`);}
+ // Use independent known cell widths, including clusters with multiple spacing scalars.
+ const clusters = new Map([['\u4e2d',2],['𠀀',2],['👩‍💻',2],['🇫🇷',2],['é',1],['क्ष',2],['กำ',2]]);
+ const mixed = [...clusters.keys()].join('').repeat(8);
+ const narrow = renderer({content:'Cito\n'+mixed},{expanded:false,outputPad:4},plain);
+ for(let width=1;width<=24;width++) {
+  for(let line of narrow.render(width)) {
+   for(const [cluster,cells] of clusters) line = line.replaceAll(cluster,'X'.repeat(cells));
+   assert(!/[^\x20-\x7e│]/.test(line),`Broken grapheme at width ${width}: ${line}`);
+   assert(line.length<=width,`width ${width}: ${line}`);
+  }
+ }
+ const widest = narrow.render(24).slice(2,-1).map(line=>line.trim().replace(/^│ /,'')).join('');
+ assert.equal(widest,mixed);
  let c=0;const theme={fg:(_n,t)=>{c++;return t},bg:(_n,t)=>t,bold:t=>t};const card=renderer({content:[{type:'text',text:'hello café 👩‍💻 é'}]},{expanded:false},theme);assert(card.render(12).some(s=>s.includes('hello')));assert.deepEqual(card.render(0),[]);const before=c;card.invalidate();card.render(10);assert(c>before);
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;writeFileSync(join(state,'config.json'),JSON.stringify({daemonPort:1}));process.env.CITO_DAEMON_PORT='\u0085+'+port+'\t ';
  for(const arg of ['on --hub Work Review','team --hub=Work Pair','only-me --hub Work Private','everyone --hub=Work Shared','off --hub Work']) {
@@ -294,6 +340,15 @@ try {
  ]);
  assert.deepEqual(notices.at(-1),{s:'Cito stopped listening on work',t:'info'});
  assert.equal((await request({op:'identify'})).badge,'Cito · Personal (2)');
+ commandWarnings=true;
+ for(const arg of ['', 'on', 'off']) {
+  const before=notices.length;
+  await command.handler(arg,context);
+  assert.deepEqual(notices.slice(before).filter(n=>n.t==='warning').map(n=>n.s),[
+   ...(arg ? [] : ['personal: Hub unavailable']), 'Some changes need attention','Session history unavailable',
+  ]);
+ }
+ commandWarnings=false;
  process.env.CITO_CONFIG_PATH='~/bridge-config.json';
  writeFileSync(join(process.env.HOME,'bridge-config.json'),JSON.stringify({daemonPort:port}));
  const beforePortChecks=calls.length;

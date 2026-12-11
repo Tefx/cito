@@ -68168,3 +68168,1887 @@ phases:
       and distribution_versions_native_manifests_cask_and_signed_ui passed with python3.12
       on PATH. Note: 2nd full workspace run had 582 passed, 1 failed (unrelated codex_inflight_wake_defers_source_checkpoint_until_delivery_settles
       panic at codex.rs:687 under heavy host load), 4 ignored.'
+- id: v100
+  name: 'V100 0.32.0 Release Candidate: Shared Mechanisms (SM-1..SM-3), 36-Item Full-Stack
+    UX & Surface Closure (#01-#36), Fresh Retina Screenshots & Signed Binary Staging
+    (NO GIT TAG) [REQUIRES_SKILL: contract-and-simplicity]'
+  status: done
+  gate: 'All 11 v100 steps DONE (v100.w1a-core-hub-plugins-auth, v100.w1b-mcp-app-and-pi-bridge,
+    v100.w2-state-daemon-projection, v100.w2b-hub-mcp-set-scope, v100.w3-swift-foundation-and-chrome,
+    v100.w4a-swift-menu-directory-activity, v100.w4b-swift-settings-hubs-channels,
+    v100.w5-oracle-version-screenshots-staging, v100.w6-site-docs-release-prep, v100.w7-gate-f1-f2-remediation,
+    v100.gate); terminal v100.gate (gate-reviewer, no_repo_change, [REQUIRES_SKILL:
+    contract-and-simplicity]) emits validated gate.report.v2 PASS (DELTA/cumulative
+    PHASE_GATE over e143571558f6bb0757a67cece3fc77d05f05bfc5..HEAD) verifying F1/F2
+    closure and all 43 requirements PROVEN (SM-1..SM-3, all 36 obligations #01-#36,
+    all 3 Non-Negotiable Architectural Guardrails, 0.32.0 version candidate consistency,
+    all 6 refreshed dark Retina screenshots synced, HeadlessOracle Light/Dark & legacy/overlay
+    checks with all 4 blind spots #32 closed, passing suites, 8/8 strict codesign
+    + 0 HeadlessOracle symbols + ./bin/cito --version == cito v0.32.0, live isolated
+    bin/cito smoke probes with 0 lingering PIDs, and strict exclusion compliance:
+    NO git tag v0.32.0, NO GitHub Release, NO Homebrew tap push, NO host ~/.cito/**,
+    ~/.pi/**, /Applications/Cito.app/**, or remote server modifications).'
+  context: 'Phase v100 anchored on base_commit e143571558f6bb0757a67cece3fc77d05f05bfc5
+    (v0.31.1 -> 0.32.0 release candidate; PRAGMA user_version=7 preserved; depends_on:
+    [v99]; immutable completed phases v1..v99 untouched). 11-step path-disjoint DAG
+    (10 implementation + 1 terminal DELTA/cumulative PHASE_GATE) closing SM-1..SM-3
+    and all 36 obligations (#01-#36): Wave 1 fans out two 100% file-disjoint backend
+    tracks — v100.w1a-core-hub-plugins-auth (senior-engineer: SM-2 plugins/hub/cli,
+    #09 cli, #20 auth/hub/cli, #22 OIDC callback, #24 plugin manifest setupGuide/setupGuideUrl,
+    #25 non-admin channel visibility + Telegram manifest, #26 atomic inbound_mode
+    save & env bootstrap, #30 relocation.rs, #35 Telegram setupGuide) || v100.w1b-mcp-app-and-pi-bridge
+    (software-engineer: #33 ui://cito/listener orthogonal state machine & auto-renew,
+    #34 plugins/pi/cito-bridge.ts host width/wrapping, structured unread_count, Switch
+    Account guidance & warnings); Wave 2 (v100.w2-state-daemon-projection, senior-engineer,
+    depends on w1a + w1b) closes SM-3 and all Daemon/State/Projection halves (#03,
+    #04, #06, #08, #09, #11 additive local_outbound_activity under user_version=7,
+    #12, #16, #18, #19, #20, #22, #24, #25, #26, #28); Wave 2B || Wave 3 fan out file-disjointly
+    after w2 — v100.w2b-hub-mcp-set-scope (software-engineer, depends on w2: dedicated
+    Hub RPC mcp_set_scope & daemon set_scope routing for own cloud MCP listeners #04
+    while preserving kv_update MCP protection) || v100.w3-swift-foundation-and-chrome
+    (frontend-engineer, depends on w2: SM-1 AppKit typed enums, unified request_id
+    receipt+error settlement, ComposerState, shared controls/tokens/URL opener, UpdateSurface
+    & RelocationAlert #02, #05, #08, #10, #13, #14, #18, #24, #27, #29, #30, #31,
+    #36 with compile-clean call-site adaptation); Wave 4 fans out two 100% file-disjoint
+    AppKit surface tracks — v100.w4a-swift-menu-directory-activity (frontend-engineer,
+    depends on w3 + w2b: Domain A #01-#08, Domain B #10-#13, plus Menu/Directory parts
+    of #14, #17, #20, #29, #36) || v100.w4b-swift-settings-hubs-channels (frontend-engineer,
+    depends on w3: Domain C #14-#21, Domain D #23-#26, plus Settings parts of #03,
+    #28, #29, #30, #31, #35, #36); Wave 5 (v100.w5-oracle-version-screenshots-staging,
+    frontend-engineer, depends on w4a + w4b) closes HeadlessOracle blind spots (#01,
+    #07, #09, #32), bumps Rust/plugin/marketplace manifests to 0.32.0, captures &
+    visually verifies all 6 fresh dark Retina PNG screenshots (1472x880px directory-dark.png
+    & activity-dark.png, menu-dark.png with ⌃⌥K), and performs 0.32.0 signed release
+    binary staging; Wave 6 (v100.w6-site-docs-release-prep, software-engineer, depends
+    on w5) closes #35, #36 hero-preview.js, #20 hosting.html OIDC sub examples, updates
+    docs/DESIGN.md, docs/FEEDBACK.md, docs/IMAGEGEN_PROMPTS.md, deploy/hub/README.md,
+    bumps site/**/*.html + README.md to 0.32.0, syncs screenshot dimensions/alt/captions
+    & distribution.rs + site-clipboard.mjs, and runs full pre-gate verification; Wave
+    7 (v100.w7-gate-f1-f2-remediation, senior-engineer, depends on w6, [REQUIRES_SKILL:
+    dse-closure]) resolves the two Bucket 1 gate contradictions F1 (SM-3, #08, #11,
+    #12 Hub-authority outbound activity isolation across all readers/mutators + authority
+    sync & activity_epoch rotation) and F2 (#05 unclipped per-Hub available_count
+    projected before 8-row preview truncation & consumed by MenuSurface + real daemon-to-UI
+    test) and restages signed 0.32.0 binaries; Terminal Gate (v100.gate, gate-reviewer,
+    no_repo_change, depends on w7, DELTA/cumulative PHASE_GATE gate.report.v2) independently
+    verifies F1/F2 closure and closes the 7 prior UNPROVEN checks so all 43 requirements
+    reach PROVEN over e1435715..HEAD. Non-Negotiable Guardrails: (1) zero integration-specific
+    logic or company/internal strings in crates/cito-native/src/core/** or src/macos/*.swift;
+    (2) PRAGMA user_version = 7 preserved with additive local_outbound_activity and
+    untouched local_signals CHECK constraints; (3) Hub wire values unchanged (reframe
+    labels only in UI). Scope Exclusions: NO git tag v0.32.0, NO GitHub Release, NO
+    Homebrew tap push, NO writes to ~/.cito/**, ~/.pi/**, /Applications/Cito.app/**,
+    or remote servers.'
+  depends_on:
+  - v99
+  steps:
+  - id: v100.w1a-core-hub-plugins-auth
+    name: 'Wave 1A (SM-2 Core/Hub/Plugins/CLI + #09, #20, #22, #24, #25, #26, #30,
+      #35): Declarative Plugin Metadata, Atomic Inbound Mode, OIDC Callback & Relocation
+      Path'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/plugins.rs\n   \
+      \ - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/auth.rs\n\
+      \    - crates/cito-native/src/core/login.rs\n    - crates/cito-native/src/core/cli.rs\n\
+      \    - crates/cito-native/src/core/setup/relocation.rs\n    - plugins/telegram/plugin.json\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/tests/hub/auth_cases.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - crates/cito-native/tests/hub/hub_plugin_cases.rs\n\
+      \    - crates/cito-native/tests/hub/login_cases.rs\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/**\n\
+      \    - crates/cito-native/src/core/daemon/**\n    - crates/cito-native/src/core/hub/mcp.rs\n\
+      \    - crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/src/core/session_activity.rs\n\
+      \    - crates/cito-native/src/plugin_support.rs\n    - plugins/pi/**\n    -\
+      \ src/macos/**\n    - site/**\n    - docs/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Binding Requirements (`SM-2`\
+      \ Core/Hub/Plugins/CLI + `#09`, `#20`, `#22`, `#24`, `#25`, `#26`, `#30`, `#35`):**\n\
+      \  - **`SM-2` + `#24` (`Bucket 2 [SIMPLIFY_SURFACE]`) — Declarative Plugin Metadata\
+      \ Validation (`core/plugins.rs:115,860`, `plugins/telegram/plugin.json`)**:\n\
+      \    - Validate optional `setupGuide: [String]` (array of non-empty strings),\
+      \ optional HTTPS-only `setupGuideUrl: String` (rejecting non-HTTPS schemes,\
+      \ credentials, or malformed URLs in strict manifest loading while staying cleanly\
+      \ optional), `inboundModeEnv: String` (valid env var identifier), and mode-aware\
+      \ pairing copy/placeholders in `plugin.json` without hardcoding any integration-specific\
+      \ strings in `core/`.\n  - **`#25` (`Bucket 1 [MUST_FIX]`) — Non-Admin Channel\
+      \ Visibility & Mode-Accurate Pairing Metadata (`core/hub.rs:2113,2169`, `plugins/telegram/plugin.json:33-49`)**:\n\
+      \    - Expose read-only `service_label` and `inbound_mode` (including `outbound_only`)\
+      \ to non-admin users when a Hub channel service is configured, while distinguishing\
+      \ unconfigured (`gatewayActive == false`) cleanly so UI differentiates loading\
+      \ vs no-plugins vs `\"Not yet enabled by Hub administrator\"`.\n    - Declare\
+      \ mode-accurate pairing hints/placeholders in `plugins/telegram/plugin.json`\
+      \ (both `Primary` and `Outbound Only` copy/placeholders) so `Outbound Only`\
+      \ never instructs users to send `/start` or mislabels unpaired state.\n  - **`SM-2`\
+      \ + `#26` (`Bucket 1 [MUST_FIX]`) — Atomic `inbound_mode` Save & Env-Var Bootstrap\
+      \ (`core/hub.rs:1475,1708`, `plugins/telegram/plugin.json`)**:\n    - Support\
+      \ atomic `inbound_mode` (`\"primary\" | \"outbound_only\"`) persisted in the\
+      \ same transaction on initial channel credential (`hub_config`) save so a secondary\
+      \ Hub sharing a bot never starts a transient `Primary` poller (`409 Conflict`).\n\
+      \    - In `HubEngine::seed_environment` (`core/hub.rs:1475`), read manifest-declared\
+      \ `inboundModeEnv` (declared as `\"CITO_TELEGRAM_INBOUND_MODE\"` in `plugins/telegram/plugin.json`)\
+      \ during initial env-var bootstrap and persist validated `\"primary\" | \"outbound_only\"\
+      ` atomically with seeded hub credentials (zero hardcoded `\"CITO_TELEGRAM_*\"\
+      ` or `\"telegram\"` in `core/`).\n  - **`SM-2` + `#09` (`Bucket 1 [MUST_FIX]`)\
+      \ — Bare `ErrorCode` Presentation Fallback (`core/cli.rs:431,491`)**:\n    -\
+      \ Add fallback mapping for bare colon-less `ErrorCode` tokens (e.g., `LISTENER_NOT_FOUND`,\
+      \ `AUTH_REQUIRED`, etc.) in `error_code_copy` / `format_presentation_error`\
+      \ so raw uppercase wire codes never leak to user-facing CLI or companion output.\n\
+      \  - **`#20` (`Bucket 1 [MUST_FIX]`) — Authenticated Hub `principal_id` / OIDC\
+      \ `sub` & Admin Capability (`core/auth.rs:506`, `core/hub.rs:330`, `core/cli.rs:778`)**:\n\
+      \    - Ensure Hub auth/status/capabilities expose authenticated `principal_id`,\
+      \ OIDC `sub`, and `can_configure_hub` / admin capability status cleanly without\
+      \ changing Hub wire auth semantics; display authenticated `principal_id` / OIDC\
+      \ `sub` and admin capability status in human-readable `cito status` (`core/cli.rs:778`).\n\
+      \  - **`SM-3` + `#22` (`Bucket 1 [MUST_FIX]`) — OIDC Callback Error Classification\
+      \ (`core/login.rs:770,829-896`)**:\n    - In `login.rs` callback handling, distinguish\
+      \ `error=access_denied` (cancelled/denied by user) from IdP server/configuration\
+      \ errors (`temporarily_unavailable`, `server_error`, etc., never echoing raw\
+      \ untrusted `error_description`) and missing-parameter/malformed callbacks in\
+      \ both browser HTML response and daemon error code/copy.\n  - **`#30` (`Bucket\
+      \ 1 [MUST_FIX]`) — Relocation Installed Path & Permission-Only Drag Copy (`core/setup/relocation.rs:224`)**:\n\
+      \    - Pass the actual installed destination path (`/Applications/Cito.app`\
+      \ vs `~/Applications/Cito.app`) to `RelocationAlert`, and emit drag-to-authenticate\
+      \ copy only on permission failure rather than generic relocation failure.\n\
+      \  - **`#35` (`Bucket 1 [MUST_FIX]`, Telegram Manifest Half) — Declarative `setupGuide`\
+      \ & `setupGuideUrl` (`plugins/telegram/plugin.json`)**:\n    - Populate concise\
+      \ declarative `setupGuide` steps and optional HTTPS `setupGuideUrl` in `plugins/telegram/plugin.json`\
+      \ matching the unified multi-Hub shared Bot (`Primary` + `Outbound Only` + `Send\
+      \ Test`) flow.\n\n- **Hard Constraints:**\n  - Guardrail 1: ZERO `\"telegram\"\
+      `, `\"pi\"`, `\"codex\"`, `\"claude\"`, `\"antigravity\"`, `\"/start\"`, `\"\
+      CITO_TELEGRAM_*\"`, or internal company/user/domain strings in `crates/cito-native/src/core/**`.\n\
+      \  - Guardrail 3: Hub wire values (`HubTrust`, `scope`, `inbound_mode`: `\"\
+      primary\" | \"outbound_only\"`) unchanged on the wire.\n  - Keep `plugins/telegram/plugin.json`\
+      \ version at `\"0.31.1\"` in Wave 1 (version bump to `0.32.0` occurs centrally\
+      \ in Wave 5).\n  - Do NOT touch `core/state.rs`, `core/daemon/**`, `core/hub/mcp*.rs`,\
+      \ `src/macos/**`, `site/**`, `bin/**`, or `Cargo.toml`.\n\n- **Boundary:** Owner\
+      \ `senior-engineer`; strictly within `scope.allowed_paths`; 100% file-disjoint\
+      \ from parallel `v100.w1b-mcp-app-and-pi-bridge`.\n- **Admit:** Targeted hub/auth/login/plugin/cli/relocation\
+      \ unit & integration tests pass with 0 warnings (`cargo fmt --all -- --check`,\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test\
+      \ --locked -p cito-native --lib core::plugins core::hub core::auth core::login\
+      \ core::cli core::setup::relocation`, `cargo test --locked -p cito-native --test\
+      \ native hub::`).\n- **Recovery:** Fix contract/test issues in-worktree within\
+      \ `allowed_paths` and rerun targeted checks until green."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --lib core::plugins
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub --
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::login --
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::cli -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::setup::relocation -- --test-threads=2
+      && cargo test --locked -p cito-native --test native hub:: -- --test-threads=2'
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Guardrail 1 check (`rg` for hardcoded integration/internal strings\
+      \ in `crates/cito-native/src/core/`): <0 matches>\n- Commands & outputs:\n \
+      \ - `cargo fmt --all -- --check`: <exit code>\n  - `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings`: <exit code>\n  - Targeted unit + integration\
+      \ tests (`plugins`, `hub`, `auth`, `login`, `cli`, `relocation`, `hub::*`):\
+      \ <pass counts>\n- Obligations verified: SM-2 (core/hub/cli), #09 (cli), #20\
+      \ (auth/hub/cli), #22 (login), #24 (plugins), #25 (hub + telegram manifest),\
+      \ #26 (hub + telegram manifest), #30 (relocation), #35 (telegram manifest)."
+    refs:
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/setup/relocation.rs
+    - plugins/telegram/plugin.json
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/hub/hub_plugin_cases.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-10T18:23:12.376088Z'
+    done_at: '2026-12-10T18:49:52.359264+00:00'
+    evidence: 'Integrated v100.w1a-core-hub-plugins-auth (commit 3d81267947bcb6663143ebe9a4312d101514907f;
+      ff-merged on main). Delivered SM-2/core/plugins/hub/auth/login/cli/relocation
+      and plugins/telegram/plugin.json (#09, #20, #22, #24, #25, #26, #30, #35) within
+      allowed_paths with zero integration-specific strings in core/ and Telegram manifest
+      still at 0.31.1. Verified cargo fmt --all -- --check, cargo clippy --workspace
+      --all-targets --locked -- -D warnings, git diff --check, core::plugins (25),
+      core::hub (161+2 ignored), core::login (24+1 ignored), core::cli (20), core::setup::relocation
+      (3), core::auth (23), and native bootstrap/remote-inventory (2). Gaps noted
+      for downstream Wave 2/3: daemon projection forwarding of principal_id/sub/can_configure_hub
+      and Swift RelocationAlert dialog text alignment.'
+  - id: v100.w1b-mcp-app-and-pi-bridge
+    name: 'Wave 1B (#33 Cloud MCP App & #34 Pi Bridge): ui://cito/listener Orthogonal
+      State Machine, Pi Host Width/Wrapping, Structured Badge Unread & Status Warnings'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub/mcp.rs\n   \
+      \ - crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/tests/support/mcp-app.mjs\n\
+      \    - plugins/pi/cito-bridge.ts\n    - crates/cito-native/src/core/session_activity.rs\n\
+      \    - crates/cito-native/src/plugin_support.rs\n    - crates/cito-native/src/core/daemon/mcp.rs\n\
+      \    - crates/cito-native/tests/support/pi-bridge.mjs\n    - crates/cito-native/tests/support/plugins/mod.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/core/plugins.rs\n    - crates/cito-native/src/core/hub.rs\n\
+      \    - crates/cito-native/src/core/auth.rs\n    - crates/cito-native/src/core/login.rs\n\
+      \    - crates/cito-native/src/core/cli.rs\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/state/**\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - plugins/telegram/**\n    - src/macos/**\n    - site/**\n    - docs/**\n\
+      \    - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Binding Requirements (`#33` Cloud MCP App & `#34` Pi Host Extension +\
+      \ Daemon Badge/Status):**\n  - **`#33` (`Bucket 2 + Bucket 1`) — Cloud MCP App\
+      \ `ui://cito/listener` (`core/hub/mcp_app.rs:37-185`, `core/hub/mcp.rs:310`,\
+      \ `tests/support/mcp-app.mjs`)**:\n    - Refactor `ui://cito/listener` into\
+      \ an orthogonal delivery / offline / binding state machine (eliminating flag\
+      \ soup and stale `<select>` residue).\n    - Auto-renew active bindings while\
+      \ the card is open instead of exposing a manual `Renew lease` button (or disable\
+      \ renewal and clear stale `<select>` options cleanly on `BINDING_REQUIRED` /\
+      \ failed session switch).\n    - Persist post-click `\"Sent to chat input\"\
+      ` delivery state across polling refreshes with an explicit `\"Send Again\"`\
+      \ affordance.\n    - Project and display human-readable `display_address` and\
+      \ `Prompt Guard` presentation status (`Protected (Fenced)` / `Trusted (Unfenced)`)\
+      \ instead of raw `scoped_id` or `Route: untrusted` (keeping Hub wire `route_trust`\
+      \ / `HubTrust` values unchanged per Guardrail 3).\n    - Replace raw LLM `cito_inbox(...)`\
+      \ tool-call instructions with concise human-facing guidance (`Copy Prompt for\
+      \ Chat`).\n    - Update `crates/cito-native/tests/support/mcp-app.mjs` to lock\
+      \ the orthogonal state machine, auto-renew / `BINDING_REQUIRED` cleanup, `\"\
+      Sent to chat input\"` + `\"Send Again\"` persistence, `display_address` + `Prompt\
+      \ Guard` labels, and `Copy Prompt for Chat`.\n  - **`#34` (`Bucket 2 + Bucket\
+      \ 1`) — Pi Extension `cito-bridge.ts`, Badge Frames & Daemon Status Guidance\
+      \ (`plugins/pi/cito-bridge.ts:64,146,181,216,257,415,729`, `core/session_activity.rs:1120`,\
+      \ `plugin_support.rs:1130`, `daemon/mcp.rs:991,1725`, `tests/support/pi-bridge.mjs`)**:\n\
+      \    - Replace the bespoke Unicode width table in `plugins/pi/cito-bridge.ts`\
+      \ ($\\Pi_\\downarrow$) with host width/wrapping primitives (or standard `Intl.Segmenter`/host\
+      \ helper) so multi-script grapheme clusters (CJK, emoji ZWJ, combining marks)\
+      \ never overflow container width.\n    - Include structured integer `unread_count`\
+      \ alongside `text` in badge frames emitted by `core/session_activity.rs:1120`\
+      \ / `plugin_support.rs:1130` and consume `unread_count` in `plugins/pi/cito-bridge.ts`\
+      \ while retaining suffix parsing fallback for older frames.\n    - Preserve\
+      \ daemon `Switch Account` / auth-reason guidance in collapsed `cito_status`\
+      \ (`daemon/mcp.rs:991,1725` + `cito-bridge.ts`).\n    - Surface `warnings` /\
+      \ `maintenance_warning` in `/cito` command output in `plugins/pi/cito-bridge.ts`.\n\
+      \    - Extend `crates/cito-native/tests/support/pi-bridge.mjs` and Rust tests\
+      \ covering multi-script grapheme wrapping, structured `unread_count` + legacy\
+      \ suffix fallback, `Switch Account`/auth-reason preservation, and `/cito` warning\
+      \ output.\n\n- **Hard Constraints:**\n  - Guardrail 1: Zero integration-specific\
+      \ logic or company/internal strings in `crates/cito-native/src/core/**` (Pi-specific\
+      \ code belongs only in `plugins/pi/cito-bridge.ts`).\n  - Guardrail 3: Keep\
+      \ Hub wire `HubTrust` (`\"untrusted\" | \"trusted\"`) unchanged; reframe `Prompt\
+      \ Guard` only in UI presentation.\n  - Zero npm dependencies added to `plugins/pi/cito-bridge.ts`\
+      \ (must run under dependency-free Node type stripping).\n  - Do NOT touch `Cargo.toml`,\
+      \ `plugins/pi/package.json`, `plugins/pi/plugin.json`, `core/hub.rs`, `core/plugins.rs`,\
+      \ `core/state.rs`, `core/daemon/http_actions.rs`, `src/macos/**`, `site/**`,\
+      \ or `bin/**`.\n\n- **Boundary:** Owner `software-engineer`; strictly within\
+      \ `scope.allowed_paths`; 100% file-disjoint from parallel `v100.w1a-core-hub-plugins-auth`.\n\
+      - **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, `node --test crates/cito-native/tests/support/pi-bridge.mjs`,\
+      \ `cargo test --locked -p cito-native --test native support::distribution::mcp_app`\
+      \ (or `mcp-app.mjs` via Rust test), and targeted `session_activity` / `daemon::mcp`\
+      \ / `hub::mcp` tests all pass with 0 warnings.\n- **Recovery:** Fix Rust/TS/test\
+      \ issues in-worktree within `allowed_paths` and rerun targeted checks until\
+      \ green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && node --test crates/cito-native/tests/support/pi-bridge.mjs
+      && cargo test --locked -p cito-native --lib core::session_activity -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::hub::mcp -- --test-threads=2
+      && cargo test --locked -p cito-native --test native distribution::mcp_app --
+      --test-threads=1
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Commands & outputs:\n  - `cargo fmt --all -- --check`: <exit code>\n\
+      \  - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <exit\
+      \ code>\n  - `node --test crates/cito-native/tests/support/pi-bridge.mjs`: <pass\
+      \ counts>\n  - `mcp-app.mjs` / `hub::mcp` / `session_activity` / `daemon::mcp`\
+      \ tests: <pass counts>\n- Obligations verified: #33 (ui://cito/listener state\
+      \ machine, auto-renew, Sent to chat input/Send Again, display_address & Prompt\
+      \ Guard, Copy Prompt for Chat), #34 (cito-bridge.ts host width/wrapping, structured\
+      \ unread_count + fallback, Switch Account guidance, /cito warnings)."
+    refs:
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T18:23:12.376484Z'
+    done_at: '2026-12-10T18:50:05.228347+00:00'
+    evidence: 'Integrated v100.w1b-mcp-app-and-pi-bridge (worktree commit 46253b81271339577bcccfa1f52196374c384ab2,
+      rebased cleanly onto w1a as 58fbc0a719b3d965271cbd2d9be4b931e74caed8). Delivered
+      #33 (ui://cito/listener orthogonal state machine, auto-renew, persistent Sent/Send
+      Again, display_address & Prompt Guard labels, Copy Prompt for Chat + mcp-app.mjs)
+      and #34 (cito-bridge.ts host width/wrapping + grapheme fallback, structured
+      unread_count + legacy fallback, Switch Account guidance, /cito warnings + pi-bridge.mjs
+      + session_activity/plugin_support/daemon::mcp). Verified cargo fmt, workspace
+      clippy -D warnings, pi-bridge.mjs (1), session_activity (26), daemon::mcp (2),
+      Hub App regressions (4), listener_app/pi-bridge/daemon-auth integration tests.
+      Gap flagged: crates/cito-native/tests/hub/cases.rs:5649 (outside w1b allowed_paths)
+      still asserts obsolete Copy Wake Prompt and cito_inbox(...) strings replaced
+      by #33.'
+  - id: v100.w2-state-daemon-projection
+    name: 'Wave 2 (SM-3 State/Daemon/Projection + #03, #04, #06, #08, #09, #11, #12,
+      #16, #18-#20, #22, #24-#26, #28): Additive Outbound Activity (v7), All-Hubs
+      Candidates, OIDC Fencing & Full Projections'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    -\
+      \ crates/cito-native/src/core/state/activity.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \    - crates/cito-native/src/core/setup.rs\n    - crates/cito-native/src/core/daemon/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/companion_projection.rs\n    - crates/cito-native/src/core/daemon/channels.rs\n\
+      \    - crates/cito-native/src/core/daemon/mcp.rs\n    - crates/cito-native/src/core/daemon/ui_ipc.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/daemon/event_tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - crates/cito-native/tests/hub/cases.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - src/macos/**\n    - site/**\n    - docs/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Binding Requirements (`SM-3`\
+      \ + All Daemon/State/Projection Halves of `#03`, `#04`, `#06`, `#08`, `#09`,\
+      \ `#11`, `#12`, `#16`, `#18`, `#19`, `#20`, `#22`, `#24`, `#25`, `#26`, `#28`\
+      \ + `#33` Static HTML Test Sync):**\n  - **`SM-3` + `#03` (`Bucket 2 [SIMPLIFY_SURFACE]`)\
+      \ — Session Auto-Listen & Pin Lifecycle (`daemon/http_actions.rs:3167,3269`,\
+      \ `daemon/mod.rs:2693`)**:\n    - `set_listen_mode(\"auto\")` when `autoListen\
+      \ != true` MUST NOT retire an active listener.\n    - `set_auto_listen_locked(true)`\
+      \ MUST NOT wipe explicit per-session `user_stopped = 1` (cleared strictly by\
+      \ explicit per-session `+ Listen`).\n  - **`#04` (`Bucket 1 [MUST_FIX]`) — Directory\
+      \ Peer Control Parity & Cloud MCP `set_scope` (`daemon/projection.rs:1407`,\
+      \ `daemon/http_actions.rs:1419`)**:\n    - Project `listen_mode`, `scope`, `can_set_scope`,\
+      \ `can_pin`, `can_rename`, `can_stop` cleanly on Directory remote/local peer\
+      \ rows.\n    - Allow `set_scope` on own cloud `mcp` listeners (`harness == \"\
+      mcp\"`) as well as local listeners.\n  - **`SM-3` + `#06` (`Bucket 1 [MUST_FIX]`)\
+      \ — All-Hubs Multi-Hub `local_candidates` Projection (`daemon/http_actions.rs:2137`)**:\n\
+      \    - In `prepare_directory_call` when `hub == \"\"` (`All Hubs`), project\
+      \ `local_candidates` across **all enabled Hubs** where the local session is\
+      \ not already listening on that Hub, rather than collapsing to `default_hub`\
+      \ alone.\n  - **`#08` (`Bucket 1 [MUST_FIX]`) — Hub-Scoped `activity_has_any`\
+      \ & Query Warning Projection (`daemon/http_actions.rs:2332`, `daemon/projection.rs:846`)**:\n\
+      \    - Scope `activity_has_any` to the selected `directoryHub` so `For Me` /\
+      \ `Unread` empty state only offers `Show All Activity` when that Hub actually\
+      \ has non-`For Me` rows.\n    - Ensure Directory query warnings/errors remain\
+      \ cleanly separated from action errors for the companion UI.\n  - **`SM-2` +\
+      \ `#09` (`Bucket 1 [MUST_FIX]`) — Structured Expired Listener Error (`daemon/http_actions.rs:1425`)**:\n\
+      \    - Return `LISTENER_NOT_FOUND: Session is no longer listening` when `kv_get`\
+      \ misses in `hub_control`.\n  - **`SM-3` + `#11` & `#12` (`Bucket 1 [MUST_FIX]`,\
+      \ Guardrail 2 `PRAGMA user_version = 7`) — Additive `local_outbound_activity`,\
+      \ Reply Context, Full-Body Read & Clear Semantics (`core/state.rs`, `core/state/activity.rs:239`,\
+      \ `daemon/projection.rs:65,705`, `daemon/http_actions.rs`, `daemon/mcp.rs`,\
+      \ `core/setup.rs`)**:\n    - **Guardrail 2:** Keep `PRAGMA user_version = 7`\
+      \ in `core/state.rs` so downgrade/rolling-upgrade never hits `\"Unsupported\
+      \ state schema version\"`. Add additive `local_outbound_activity` table (and\
+      \ any needed additive columns/indexes) checked in `schema_complete`, leaving\
+      \ `local_signals` `state` CHECK constraints untouched. Ensure `local_outbound_activity`\
+      \ is cleaned in `purge_hub_state`, `clear_activity_history`, and `--purge-data`.\n\
+      \    - Record local Human-originated sends in `local_outbound_activity` when\
+      \ target is not already a local listener on the same `(hub_url, principal_id)`\
+      \ (`You → <target>`, `unread = false`, `can_reply = false`).\n    - Project\
+      \ `in_reply_to`, optional local parent `reply_preview`, `target_display_address`,\
+      \ `target_scoped_id`, and `read_activity_message` (or full-body fetch action)\
+      \ for in-app expansion (`Show More` / `Show Less`) without mutating clipboard.\n\
+      \    - Keep `clear_activity_history` acknowledging unread Human items in cleared\
+      \ scope so hidden rows never strand ghost unread badges (`#12`).\n  - **`#16`,\
+      \ `#18`, `#19` (`Bucket 2 + Bucket 1`) — Invite Review, `expected_url` Verification\
+      \ & Hub Removal (`daemon/http_actions.rs:150,772,1076,1504,1734,2713`)**:\n\
+      \    - Support `paste_hub_invite` with `parse_only: true` cleanly returning\
+      \ parsed name, URL, auth mode, `Prompt Guard`/trust, and whether an enabled\
+      \ remote default Hub already exists (without mutating config or hijacking `default_hub`)\
+      \ (`#16`).\n    - Verify `expected_url` before network probing on non-builtin\
+      \ Hub edits (`setup_save_hub`, even when `urlChanged == true`) (`#18`).\n  \
+      \  - Clean `local_outbound_activity` in `purge_hub_state` and keep single-enabled-Hub\
+      \ removal guards consistent (`#19`).\n  - **`SM-3` + `#20`, `#22` (`Bucket 1\
+      \ [MUST_FIX]`) — Identity/Admin Projection & OIDC Generation Isolation (`daemon/projection.rs:270`,\
+      \ `daemon/companion_projection.rs`, `daemon/http_actions.rs:375,728,1811,2243`)**:\n\
+      \    - Project authenticated Hub `principal_id`, OIDC `sub`, and `can_configure_hub`\
+      \ / admin capability status cleanly into Settings and status frames (`#20`).\n\
+      \    - Fence `record_hub_result` by captured `LoginRequest` config authority\
+      \ so superseded OIDC logins never stain a retargeted Hub (`#22`).\n  - **`#24`,\
+      \ `#25`, `#26`, `#28` — Channel & Harness Reload Projection (`daemon/channels.rs`,\
+      \ `daemon/projection.rs:346`)**:\n    - Project `setup_guide`, `setup_guide_url`,\
+      \ `service_label`, `inbound_mode`, and mode-aware pairing metadata through daemon\
+      \ channel/settings frames cleanly, forwarding `inbound_mode` atomically on initial\
+      \ credential save (`#24`, `#25`, `#26`).\n    - Project per-harness `needs_reload`\
+      \ status cleanly so `Settings → Agent Apps` shows `/reload`/restart hints only\
+      \ post-setup or while `needs_reload` sessions exist for that harness (`#28`).\n\
+      \  - **`#33` Static HTML Copy Assertion Sync (`crates/cito-native/tests/hub/cases.rs:5649`)**:\n\
+      \    - Update the static HTML copy assertions in `crates/cito-native/tests/hub/cases.rs`\
+      \ (around line 5649, exposed after `w1b` landed `#33`) to match `mcp_app.rs`'s\
+      \ new human-facing copy (`Sent to chat input — confirm in your chat`, `Copy\
+      \ Prompt for Chat`, and human-facing acknowledgement guidance instead of obsolete\
+      \ `Copy Wake Prompt` and literal `cito_inbox(...)`).\n\n- **Hard Constraints:**\n\
+      \  - Guardrail 1: Zero integration-specific logic or company/internal strings\
+      \ in `crates/cito-native/src/core/**`.\n  - Guardrail 2: `PRAGMA user_version\
+      \ = 7` MUST remain `7`; `local_signals` `state` CHECK constraints MUST remain\
+      \ untouched; legacy v7 DBs without `local_outbound_activity` MUST seamlessly\
+      \ run additive migration via `schema_complete` and remain readable by prior\
+      \ v7 builds.\n  - Guardrail 3: Keep Hub wire values (`HubTrust`, `scope`, `inbound_mode`)\
+      \ unchanged.\n\n- **Boundary:** Owner `senior-engineer`; strictly within `scope.allowed_paths`.\n\
+      - **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, and Rust state + daemon + mcp unit/integration tests\
+      \ (`core::state`, `core::daemon`, `mcp`, `daemon::*`) pass with 0 warnings and\
+      \ 0 failures.\n- **Recovery:** Fix Rust state/daemon/projection/test issues\
+      \ in-worktree within `allowed_paths` and rerun checks until green."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --lib core::state
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib mcp -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon:: -- --test-threads=2'
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Guardrail 2 check (`PRAGMA user_version = 7`, `schema_complete`\
+      \ includes `local_outbound_activity`, `local_signals` CHECK untouched, cleaned\
+      \ in `purge_hub_state` / `clear_activity_history` / `--purge-data`): <proof>\n\
+      - Commands & outputs:\n  - `cargo fmt --all -- --check`: <exit code>\n  - `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`: <exit code>\n \
+      \ - `core::state` + `core::daemon` + `daemon::*` tests: <pass counts>\n- Obligations\
+      \ verified: SM-3, #03, #04, #06, #08, #09, #11, #12, #16, #18, #19, #20, #22,\
+      \ #24, #25, #26, #28 (backend/state/daemon halves)."
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v100.w1a-core-hub-plugins-auth
+    - v100.w1b-mcp-app-and-pi-bridge
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-10T18:52:17.628066Z'
+    done_at: '2026-12-10T19:44:16.098147+00:00'
+    evidence: 'Integrated v100.w2-state-daemon-projection (commit 3e2cf2d1de5712230bdefc6aad6ff2c9777a31e0;
+      ff-merged on main). Delivered SM-3, PRAGMA user_version=7 additive local_outbound_activity
+      (with purge_hub_state/clear_activity_history/--purge-data cleanup and v7 upgrade
+      continuity), All-Hubs local_candidates, scoped activity_has_any, LISTENER_NOT_FOUND,
+      OIDC login config fencing, principal_id/sub/can_configure_hub & needs_reload
+      projections, paste_hub_invite parse_only & expected_url verification, and cases.rs:5649
+      #33 static HTML sync. Verified cargo fmt, clippy -D warnings, core::state (53/53),
+      core::daemon (151/151), lib mcp (35/35), native daemon (171 passed/1 ignored),
+      distribution on Python 3.12. Deferred cloud mcp set_scope to v100.w2b-hub-mcp-set-scope
+      per verified core/hub.rs kv_update guard; noted out-of-scope UI tests tests/support/ui/directory.rs:276
+      (Wave 4A) and tests/support/ui/oracle_e2e.rs:1794 (Wave 5).'
+  - id: v100.w3-swift-foundation-and-chrome
+    name: 'Wave 3 (SM-1 AppKit Foundation & Chrome + #10, #13, #14, #18, #24, #27,
+      #29-#31, #36): Typed State Enums, Unified Receipt Settlement, ComposerState,
+      UpdateSurface & RelocationAlert'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - src/macos/Models.swift\n    - src/macos/PaletteAndMetrics.swift\n\
+      \    - src/macos/UIPrimitives.swift\n    - src/macos/Companion.swift\n    -\
+      \ src/macos/GlobalHotKey.swift\n    - src/macos/RelocationAlert.swift\n    -\
+      \ src/macos/UpdateSurface.swift\n    - src/macos/MenuSurface.swift\n    - src/macos/DirectoryCell.swift\n\
+      \    - src/macos/DirectorySurface.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - src/macos/SettingsChannelsTab.swift\n    - crates/cito-native/tests/support/ui/settlement.rs\n\
+      \    - crates/cito-native/tests/support/ui/lazy_rendering.rs\n    - crates/cito-native/tests/support/ui/render_stability.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/**\n    - src/macos/HeadlessOracle.swift\n   \
+      \ - crates/cito-native/tests/support/ui/oracle_e2e.rs\n    - site/**\n    -\
+      \ docs/**\n    - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Binding Requirements (`SM-1` AppKit Typed State, Receipt Settlement, Shared\
+      \ Controls & Chrome — `#02`, `#04`, `#05`, `#08`, `#10`, `#11`, `#13`, `#14`,\
+      \ `#18`, `#20`, `#21`, `#24`, `#27`, `#29`, `#30`, `#31`, `#36`):**\n  - **`SM-1`\
+      \ Typed State Enums & Model Decoders (`Models.swift`, `Companion.swift`)**:\n\
+      \    - Replace stringly-typed state with exhaustive Swift enums: `SettingsTab`,\
+      \ `DirectoryMode`, `DirectoryScopeFilter`, `ActivityFilter`, `HubFormAuthMode`,\
+      \ `BannerScope`.\n    - Collapse scattered Composer fields into single `enum\
+      \ ComposerState` (`.closed | .open(ComposerDraft)`) decoupled from `pendingComposer`\
+      \ (`#10`).\n    - Decode all Wave 1–2 projected DTO fields cleanly (tolerating\
+      \ absent/malformed optional fields from older Hubs/daemons without failing Settings/Directory/State\
+      \ frame decode):\n      - `RemotePeer`: `listen_mode`, `scope`, `can_set_scope`,\
+      \ `can_pin`, `can_rename`, `can_stop` (`#04`);\n      - `ActivityItem`: `in_reply_to`,\
+      \ `reply_preview`, `target_display_address`, `target_scoped_id`, outbound flag/direction\
+      \ (`#11`);\n      - `HubInfo`: `principal_id`, `oidc_sub` / `sub`, `can_configure_hub`\
+      \ (`#20`), plus `Prompt Guard` presentation helpers (`Protected (Fenced)` /\
+      \ `Trusted (Unfenced)`) while preserving wire `HubTrust` values (`#21`);\n \
+      \     - `ChannelPlugin` / `SettingsChannel`: optional `setupGuide: [String]`,\
+      \ optional HTTPS `setupGuideUrl: String`, `inboundModeEnv`, mode-aware pairing\
+      \ hints/placeholders (`#24`, `#25`, `#26`);\n      - `ShortcutRegistration`\
+      \ / `Settings` shortcut state supporting unbound state after `ShortcutRegistration.purge`\
+      \ (`#31`).\n  - **`SM-1` + `#18`, `#27`, `#30` — Single Correlated `request_id`\
+      \ Receipt & Error Settlement (`Companion.swift:117,656,895,1395,1590,1750,1811,1841`,\
+      \ `UpdateSurface.swift:26,267,292`)**:\n    - Unify `settleReceiptOnly` and\
+      \ `receive` error handling into ONE correlated `request_id` receipt + error\
+      \ settlement path.\n    - Preserve submitted `setup_save_hub` error ownership\
+      \ even after `hubForm` is closed via `Esc`/Cancel before reply, surfacing failure\
+      \ in `Hubs & Network` banner without mutating a newer draft (`#18`).\n    -\
+      \ Do NOT reset daemon-owned in-progress `UpdateState.progress` (`.installing`\
+      \ / `.verifying` / `.staged`) to `.idle` on local 120s UI receipt timeout (`#30`).\n\
+      \    - Give `UpdateSurface` direct update-error ownership and branch failure\
+      \ recovery by `install_ownership` (on `.homebrewManaged`, show `Retry` + `brew\
+      \ upgrade --cask tefx/tap/cito` with `✓ Copied` feedback and hide standalone\
+      \ DMG `Download Manually`) (`#27`).\n  - **`#02`, `#05`, `#08`, `#13`, `#30`\
+      \ — Companion State & Chrome Fixes (`GlobalHotKey.swift`, `Companion.swift`,\
+      \ `RelocationAlert.swift`)**:\n    - Preserve `directorySessionMode` and `previousFrontmostApp`\
+      \ when focusing search inside an already-open Directory (`#02`, `GlobalHotKey.swift:5-12`,\
+      \ `Companion.swift:661`).\n    - Separate `directoryActionNotice` from `directoryQueryNotice`\
+      \ in `Companion.swift` (`#08`).\n    - Cancel `pendingMessageCopy` when leaving\
+      \ Activity scope and capture `appPasteboard.changeCount` at copy initiation\
+      \ so delayed `activity_message` responses never overwrite newer external clipboard\
+      \ contents (`#13`, `Companion.swift:1768`); add companion action for full-body\
+      \ `read_activity_message` expansion (`#11`) and deferred `ack_signals` after\
+      \ correlated reply `send_signal` succeeds (`#11`).\n    - Update `RelocationAlert.swift:30`\
+      \ to display the actual installed path (`/Applications/Cito.app` vs `~/Applications/Cito.app`)\
+      \ and show drag-to-authenticate copy only on permission failure (`#30`).\n \
+      \ - **`SM-1` + `#14`, `#24`, `#29`, `#36` — Shared UI Primitives, Tokens & Dedup\
+      \ (`PaletteAndMetrics.swift`, `UIPrimitives.swift`)**:\n    - Define unified\
+      \ `CitoMetrics.settingsInset = 20` (`#29`) and deduplicate `CitoPalette.channelCardFill`\
+      \ / `channelCardBorder` (`#36`, `PaletteAndMetrics.swift:29`).\n    - Add shared\
+      \ `makeHubRecoveryControl` (binding `\"Signing In…\"` strictly to `hubSignInPending(hub)`)\
+      \ (`#14`, `#17`), shared safe HTTPS external URL opener (guarded by `!headless`,\
+      \ `#24`), deduplicated `ActionMenuItem`, and single whitespace normalizer (`#36`).\n\
+      \  - **Compile-Clean Adaptation Only in Surface Files:**\n    - Perform minimal\
+      \ compile-preserving enum/property call-site updates in `MenuSurface.swift`,\
+      \ `DirectoryCell.swift`, `DirectorySurface.swift`, `SettingsSurface.swift`,\
+      \ `SettingsAppsTab.swift`, `SettingsHubsTab.swift`, `SettingsChannelsTab.swift`\
+      \ so the Swift module compiles cleanly with 0 warnings at Wave 3 exit; leave\
+      \ full Wave 4A/4B surface feature implementations to Wave 4!\n\n- **Hard Constraints:**\n\
+      \  - Guardrail 1: Zero integration-specific strings (`\"telegram\"`, `\"pi\"\
+      `, `\"codex\"`, `\"claude\"`, `\"antigravity\"`, `\"/start\"`, `\"CITO_TELEGRAM_*\"\
+      `) or company/internal strings in `src/macos/*.swift`.\n  - Guardrail 3: Wire\
+      \ strings unchanged.\n  - Zero edits to `crates/cito-native/src/**`, `HeadlessOracle.swift`,\
+      \ `oracle_e2e.rs`, `site/**`, or `bin/**`.\n\n- **Boundary:** Owner `frontend-engineer`;\
+      \ strictly within `scope.allowed_paths`.\n- **Admit:** `swiftc` builds with\
+      \ 0 warnings (`-warnings-as-errors` via Cargo/Swift build), and `ui::settlement`,\
+      \ `ui::lazy_rendering`, `ui::render_stability` pass with 0 failures.\n- **Recovery:**\
+      \ Fix Swift compilation or settlement test regressions in-worktree within `allowed_paths`\
+      \ and re-verify until green."
+    verification: cargo fmt --all -- --check && cargo test --locked -p cito-native
+      --test native ui::settlement -- --test-threads=1 && cargo test --locked -p cito-native
+      --test native ui::lazy_rendering -- --test-threads=1 && cargo test --locked
+      -p cito-native --test native ui::render_stability -- --test-threads=1
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Guardrail 1 check (`rg` in `src/macos/`): <0 matches>\n- Commands\
+      \ & outputs:\n  - `cargo fmt --all -- --check`: <exit code>\n  - `cargo test\
+      \ --locked -p cito-native --test native ui::settlement -- --test-threads=1`:\
+      \ <pass counts>\n  - `cargo test --locked -p cito-native --test native ui::lazy_rendering\
+      \ -- --test-threads=1`: <pass counts>\n  - `cargo test --locked -p cito-native\
+      \ --test native ui::render_stability -- --test-threads=1`: <pass counts>\n-\
+      \ Obligations verified: SM-1 foundation, #10 (ComposerState), #13 (pasteboard\
+      \ changeCount guard), #14 (shared helper), #18 (setup_save_hub error ownership),\
+      \ #24 (setupGuide/URL decode + safe opener), #27 (unified receipt/error settlement\
+      \ + UpdateSurface), #29 (settingsInset=20 token), #30 (UpdateState.progress\
+      \ timeout + RelocationAlert), #31 (ShortcutRegistration model), #36 (Swift dedup)."
+    refs:
+    - src/macos/Models.swift
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/Companion.swift
+    - src/macos/GlobalHotKey.swift
+    - src/macos/RelocationAlert.swift
+    - src/macos/UpdateSurface.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/lazy_rendering.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    depends_on:
+    - v100.w2-state-daemon-projection
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-10T19:44:37.409732Z'
+    done_at: '2026-12-10T20:14:26.950429+00:00'
+    evidence: Integrated v100.w3-swift-foundation-and-chrome (commit 9184a3ae0797af628b183f9d5b54b76a10f68e9e,
+      rebased onto main as a28c56c7). Delivered SM-1 typed state enums, unified request_id
+      receipt+error settlement, ComposerState, UpdateSurface Homebrew/DMG error branching,
+      RelocationAlert path & permission-only drag guidance, shared makeHubRecoveryControl
+      & safeHTTPSURL, CitoMetrics.settingsInset=20, pendingMessageCopy scope/changeCount
+      guard, deferred reply ack_signals, and compile-clean surface call-site adaptation.
+      Verified cargo fmt, clippy -D warnings, ui::settlement (34/34), ui::lazy_rendering
+      (11/11), ui::render_stability (16/16), ui::capabilities (10/10), Updates oracle
+      (1/1), and non-headless swiftc -typecheck -warnings-as-errors. Noted blocked
+      downstream test oracle_e2e.rs:2157 (owned by Wave 5) still asserts legacy pre-send
+      ack_signals.
+  - id: v100.w4a-swift-menu-directory-activity
+    name: 'Wave 4A (Menu, Directory & Activity Surfaces — #01-#08, #10-#13, #14, #17,
+      #20, #29, #36): Peer Control Parity, Full-Duplex Activity, Multi-Line Composer
+      & Auto-Expand Available'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - src/macos/MenuSurface.swift\n    - src/macos/DirectoryCell.swift\n\
+      \    - src/macos/DirectorySurface.swift\n    - crates/cito-native/tests/support/ui/menu.rs\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/**\n\
+      \    - src/macos/Models.swift\n    - src/macos/PaletteAndMetrics.swift\n   \
+      \ - src/macos/UIPrimitives.swift\n    - src/macos/Companion.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/SettingsAppsTab.swift\n    - src/macos/SettingsHubsTab.swift\n\
+      \    - src/macos/SettingsChannelsTab.swift\n    - src/macos/HeadlessOracle.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/settings_channels.rs\n\
+      \    - crates/cito-native/tests/support/ui/capabilities.rs\n    - crates/cito-native/tests/support/ui/oidc_settlement.rs\n\
+      \    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n    - site/**\n  \
+      \  - docs/**\n    - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Binding Requirements (Domain A `#01`–`#08`, Domain B `#10`–`#13`, plus\
+      \ Menu/Directory Halves of `#14`, `#17`, `#20`, `#27`, `#29`, `#36`):**\n  -\
+      \ **`#01` (`Bucket 2 [SIMPLIFY_SURFACE]`) — Delete Dead Compact Branch (`DirectorySurface.swift:321,822,856`)**:\n\
+      \    - Delete the unreachable `< 736pt` `compact` two-row facet-bar branch in\
+      \ non-resizable `736×440pt` `DirectorySurface`.\n  - **`#02` (`Bucket 2 [SIMPLIFY_SURFACE]`)\
+      \ — Directory Keyboard Ergonomics (`DirectorySurface.swift:415,1239,1299`)**:\n\
+      \    - Eliminate dead `Return` in `.standard` Directory mode: plain `Return`\
+      \ on a selected `peer` always copies its address (closing and restoring `previousFrontmostApp`\
+      \ if non-nil, otherwise showing inline `✓ Copied` feedback); plain `Return`\
+      \ on an eligible `candidate` triggers `+ Listen`.\n    - Pressing `⌘K` / `⌘F`\
+      \ inside an open `Directory` focuses search without resetting `directorySessionMode`\
+      \ or `previousFrontmostApp`.\n    - Update footer shortcut hints to accurately\
+      \ reflect `↵` and `⇧↵`.\n  - **`#03` (`Bucket 2 [SIMPLIFY_SURFACE]`) — Menu\
+      \ Auto-Listen & Pin Honesty (`MenuSurface.swift:269,722,938,1077`)**:\n    -\
+      \ Hide `Pin`/`Pinned` controls and `\U0001F4CC` badges when `auto_listen ==\
+      \ false` on that Hub.\n    - Render `Auto-Listen: Off / On` explicitly in Menu.\n\
+      \    - Show `Stop This Mac` in Menu footer only when `!localFleet.isEmpty`,\
+      \ with explicit `<Hub>` scope in title/tooltip.\n  - **`#04` (`Bucket 1 [MUST_FIX]`)\
+      \ — Directory/Menu Session Control Parity (`DirectoryCell.swift:329`, `DirectorySurface.swift`,\
+      \ `MenuSurface.swift:218,697,779`)**:\n    - Mount a keyboard-focusable `[⋯]`\
+      \ control + row context menu (`NSMenu`) + keyboard trigger on controllable peer\
+      \ rows in `Directory` providing `Rename…`, `Pin`/`Unpin` (only when `auto_listen\
+      \ == true`), `Only Me / Everyone`, and `Stop` with full parity to `Menu`.\n\
+      \    - Add `Message` to local session actions in `Menu`.\n  - **`#05` (`Bucket\
+      \ 1 [MUST_FIX]`) — Menu Auto-Expand Available Sessions (`MenuSurface.swift:491,892-949`)**:\n\
+      \    - Auto-expand `AVAILABLE ON THIS MAC` whenever `sortedFleet.isEmpty &&\
+      \ !visibleAvailable.isEmpty` and replace the misleading `\"Open a coding session\
+      \ in your app…\"` empty card in that state with concise guidance pointing to\
+      \ `+ Listen` below.\n    - Show true `hubAvailable.count` in section title and\
+      \ append `\"Show all \\(hubAvailable.count) in Directory…\"` when truncated\
+      \ past 8.\n  - **`#06` (`Bucket 1 [MUST_FIX]`) — All-Hubs Per-Hub Candidate\
+      \ Groups (`DirectorySurface.swift:1129,1165`)**:\n    - In `All Hubs` mode (`directoryHub\
+      \ == \"\"`), display projected per-Hub `local_candidates` grouped under `Available\
+      \ on This Mac · <hub>` so sessions listening on `default_hub` remain visible\
+      \ as joinable candidates for secondary Hubs, keeping the footer count consistent.\n\
+      \  - **`#07` (`Bucket 1 [MUST_FIX]`) — All-Hubs Peer Copy Address Consistency\
+      \ (`DirectoryCell.swift:340,367,386,409`)**:\n    - When `showHub == true` (`All\
+      \ Hubs`), include `peer.hub` in peer metadata and display `peer.directoryCopyAddress`\
+      \ on `copyControl` (matching actual copied text `personal:@alice` rather than\
+      \ `@alice`).\n  - **`#08` (`Bucket 1 [MUST_FIX]`) — Directory Error Separation,\
+      \ Partial-Coverage Empty State & Hub-Scoped Activity Fallback (`DirectorySurface.swift:195-226,948,984,1003`)**:\n\
+      \    - Render `directoryActionNotice` (surfacing actual send/listen failure\
+      \ message directly) separately from `directoryQueryNotice` (`\"Cannot refresh\
+      \ Directory…\"`).\n    - In `All Hubs` with 0 results when ≥1 enabled Hub has\
+      \ `readiness.recovery != nil` or query warning, show partial-coverage empty\
+      \ state with recovery action instead of `\"No matching sessions or people\"\
+      `.\n    - Only offer `Show All Activity` in `For Me`/`Unread` empty state when\
+      \ the selected Hub's `activity_has_any == true`.\n  - **`#10` (`Bucket 2 [SIMPLIFY_SURFACE]`)\
+      \ — Distinct Cell Classes & `ComposerState` (`DirectorySurface.swift:41,240,412`,\
+      \ `DirectoryCell.swift:151-445`)**:\n    - Split `DirectoryPeerCellView` vs\
+      \ `DirectoryActivityCellView` into separate cell classes with distinct reuse\
+      \ identifiers; drive composer presentation solely from `ComposerState`.\n  -\
+      \ **`#11` (`Bucket 1 [MUST_FIX]`) — Full-Duplex Activity Stream & Multi-Line\
+      \ Composer (`DirectorySurface.swift:361,605,1490`, `DirectoryCell.swift:228,289,483`)**:\n\
+      \    - Defer `ack_signals` in `replyToActivity` until the correlated `send_signal`\
+      \ succeeds (cancelling a draft keeps unread status; `Unread` view never vanishes\
+      \ the row mid-reply); add explicit `Mark Read` action on unread Human rows.\n\
+      \    - Reorder Activity filter strip to `[For Me | Unread | All Activity]`.\n\
+      \    - Render exact recipient disambiguation (`target_display_address`) in `All\
+      \ Activity`, 1-line `↳` reply context in rows and open reply Composer, and persisted\
+      \ `You → …` outbound rows (`unread = false`, `can_reply = false`).\n    - Provide\
+      \ in-app full-message expansion (`Show More` / `Show Less`, fetching full message\
+      \ via `read_activity_message` when `message_truncated == true` or >4 lines)\
+      \ and multi-line Composer input (`⇧Return` / `⌥Return` inserts newline, plain\
+      \ `Return` sends, bounded auto-grow up to ~4 lines).\n  - **`#12` (`Bucket 1\
+      \ [MUST_FIX]`) — Honest Dismiss & Clear Copy (`DirectorySurface.swift:394,909,1234`,\
+      \ `DirectoryCell.swift:415`)**:\n    - Rename row `✕` label/tooltip from `\"\
+      Delete message\"` to `\"Dismiss\"` (`\"Dismiss & mark read\"` when unread),\
+      \ and update `Clear…` confirmation copy to explicitly state when unread messages\
+      \ for you will also be marked read across devices.\n  - **`#13` (`Bucket 1 [MUST_FIX]`)\
+      \ — Clear-Confirmation Modal Keyboard Guard & Copy Cancel (`DirectorySurface.swift:100,911,1239,1352`)**:\n\
+      \    - Cancel `pendingMessageCopy` when leaving Activity scope; when `activityClearConfirmation\
+      \ != nil`, focus `Cancel` and block `Return` from triggering background row\
+      \ reply/ack.\n  - **`#14`, `#17`, `#20`, `#27`, `#29`, `#36` (Menu/Directory\
+      \ Halves)**:\n    - Consume shared `makeHubRecoveryControl` (`#14`) and bind\
+      \ `\"Signing In…\"` strictly to `hubSignInPending(hub)` in `DirectoryCandidateCellView`\
+      \ (`#17`).\n    - Align status-bar warning dot/tooltip in `MenuSurface.swift:26,167,283,353`\
+      \ with `needsAttention(_:)` + non-empty `hub.diagnostic` (never flagging normal\
+      \ `.connecting` as an error) (`#17`).\n    - On non-OIDC Hubs (`none`/`token`),\
+      \ show `\"Handle: @alice\"` instead of `\"Signed in as @alice\"`; add direct\
+      \ inline `Resume` button on Menu's `Inbox paused` banner; add subtle chevron/tooltip\
+      \ cue on active Menu Hub pill indicating click-to-inspect account & Hub options\
+      \ (`#20`).\n    - Set `autohidesScrollers = true` on `directoryScrollView` (`#29`,\
+      \ `DirectorySurface.swift:429`).\n    - Consume deduplicated `ActionMenuItem`\
+      \ and whitespace normalizer (`#36`).\n\n- **Hard Constraints:**\n  - Guardrail\
+      \ 1: Zero integration-specific or company/internal strings in `src/macos/*.swift`.\n\
+      \  - Guardrail 3: Wire values unchanged.\n  - Strictly disjoint from parallel\
+      \ `v100.w4b-swift-settings-hubs-channels` (zero edits to `Settings*.swift`,\
+      \ `Models.swift`, `Companion.swift`, `UIPrimitives.swift`, `HeadlessOracle.swift`).\n\
+      \n- **Boundary:** Owner `frontend-engineer`; strictly within `scope.allowed_paths`;\
+      \ 100% file-disjoint from parallel `v100.w4b-swift-settings-hubs-channels`.\n\
+      - **Admit:** `cargo test --locked -p cito-native --test native ui::menu -- --test-threads=1`\
+      \ and `cargo test --locked -p cito-native --test native ui::directory -- --test-threads=1`\
+      \ pass with 0 Swift warnings and 0 failures.\n- **Recovery:** Fix Menu/Directory/Activity\
+      \ Swift or test issues in-worktree within `allowed_paths` and re-verify until\
+      \ green."
+    verification: cargo fmt --all -- --check && cargo test --locked -p cito-native
+      --test native ui::menu -- --test-threads=1 && cargo test --locked -p cito-native
+      --test native ui::directory -- --test-threads=1
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Guardrail 1 check (`rg` in touched Swift files): <0 matches>\n-\
+      \ Commands & outputs:\n  - `cargo fmt --all -- --check`: <exit code>\n  - `cargo\
+      \ test --locked -p cito-native --test native ui::menu -- --test-threads=1`:\
+      \ <pass counts>\n  - `cargo test --locked -p cito-native --test native ui::directory\
+      \ -- --test-threads=1`: <pass counts>\n- Obligations verified: #01 (compact\
+      \ deleted), #02, #03 (Menu), #04 (Menu+Directory), #05, #06 (Directory), #07\
+      \ (DirectoryCell), #08 (Directory), #10 (cell split + ComposerState), #11 (Activity\
+      \ + multi-line Composer), #12 (Dismiss/Clear copy), #13 (clear modal focus +\
+      \ copy cancel), #14/#17/#20/#27/#29/#36 (Menu/Directory halves)."
+    refs:
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/DirectorySurface.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v100.w3-swift-foundation-and-chrome
+    - v100.w2b-hub-mcp-set-scope
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-10T20:14:33.429253Z'
+    done_at: '2026-12-10T21:42:55.276355+00:00'
+    evidence: 'Integrated onto main at ea1dffe8945282f97f0416fa13365786fb8c62f6 (merged
+      cleanly into 1342c474081daae62a1ab0225b942532189e96d2), touching only the 5
+      allowed paths (MenuSurface.swift, DirectoryCell.swift, DirectorySurface.swift,
+      menu.rs, directory.rs). Implemented #01-#08, #10-#13, and Menu/Directory halves
+      of #14, #17, #20, #27, #29, #36: dead <736pt compact facet removed; Return copies
+      peer / listens candidate in standard mode and ⌘K/⌘F focuses search; Auto-Listen
+      Off/On & conditional Pin/Stop This Mac; Directory [⋯] & context menu session
+      parity + Message in Menu; auto-expanded Available + overflow Directory link;
+      All-Hubs per-Hub candidate groups & peer.directoryCopyAddress copy labels; separated
+      directoryActionNotice/directoryQueryNotice, partial-coverage empty state, Hub-scoped
+      activity_has_any; split DirectoryNetworkPeerCellView & DirectoryActivityCellView
+      + ComposerState; deferred ack_signals, Mark Read, [For Me | Unread | All Activity],
+      recipient disambiguation, ↳ reply context, You → outbound rows, Show More/Less
+      below body + full-body fetch, multi-line Shift/Option-Return composer; honest
+      Dismiss/Clear copy + modal Return/copy cancellation guards; autohidesScrollers=true
+      & Handle: @alice + inline Inbox Resume. Verified on integrated main: swiftc
+      -typecheck -warnings-as-errors (normal + -DCITO_HEADLESS_ORACLE), cargo fmt
+      --all -- --check, git diff --check, Guardrail 1 clean. Prior to integration:
+      clippy -D warnings PASS; isolated cargo test (RUSTFLAGS=''-C metadata=cito-w4a'')
+      ui::menu 34/36 pass, ui::directory 33/35 pass (only 4 failures are legacy HeadlessOracle.swift:943
+      Handle: jargon and :1254-1267 All-Hubs copy_address mismatches owned by v100.w5),
+      plus targeted expansion/copy regression tests + light/dark PNG captures passed
+      after final DirectoryCell edit. Gap: full ui::menu + ui::directory zero-failure
+      pass deferred to v100.w5 after HeadlessOracle.swift update.'
+  - id: v100.w4b-swift-settings-hubs-channels
+    name: 'Wave 4B (Settings, Hubs & Human Channels Surfaces — #03, #14-#21, #23-#26,
+      #28-#31, #35, #36): Prompt Guard, Reviewable Join, Channel Mode Setup, Inset
+      & Focus Restoration'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - src/macos/SettingsSurface.swift\n    - src/macos/SettingsAppsTab.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsChannelsTab.swift\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/settings_channels.rs\n\
+      \    - crates/cito-native/tests/support/ui/capabilities.rs\n    - crates/cito-native/tests/support/ui/oidc_settlement.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - crates/cito-native/src/**\n    - src/macos/Models.swift\n    - src/macos/PaletteAndMetrics.swift\n\
+      \    - src/macos/UIPrimitives.swift\n    - src/macos/Companion.swift\n    -\
+      \ src/macos/MenuSurface.swift\n    - src/macos/DirectoryCell.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/HeadlessOracle.swift\n    - crates/cito-native/tests/support/ui/menu.rs\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n\
+      \    - site/**\n    - docs/**\n    - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\n- **Binding Requirements (Domain C `#14`–`#21`,\
+      \ Domain D `#23`–`#26`, plus Settings Halves of `#03`, `#28`, `#29`, `#30`,\
+      \ `#31`, `#35`, `#36`):**\n  - **`#03` (`Bucket 2`) — Per-Hub `Auto-Listen`\
+      \ Control (`SettingsHubsTab.swift`)**:\n    - Expose per-Hub `Auto-Listen` toggle\
+      \ cleanly in `Settings → Hubs & Network`.\n  - **`#14` (`Bucket 2 [SIMPLIFY_SURFACE]`)\
+      \ — Shared Controls & Single Tab Switch (`SettingsSurface.swift:217,557,646`,\
+      \ `SettingsChannelsTab.swift:835`, `SettingsHubsTab.swift:1029`)**:\n    - Route\
+      \ all Settings Hub recovery/sign-in controls through shared `makeHubRecoveryControl`\
+      \ and consolidate all 3 Settings tab-switch paths into ONE entrypoint in `SettingsSurface.swift`.\n\
+      \  - **`#15` (`Bucket 2 [SIMPLIFY_SURFACE]`) — Settings Hubs & Remote MCP De-Cluttering\
+      \ (`SettingsHubsTab.swift:329-533,778-885,1029-1190`, `SettingsAppsTab.swift:52-99`)**:\n\
+      \    - Extract global `Host Name` out of `Share This Mac as a Hub` into its\
+      \ own top-level `This Mac` bar in `Hubs & Network`.\n    - In `Share This Mac\
+      \ as a Hub`, replace cycling `Access: No Auth/Token` button with a 2-pill `No\
+      \ Auth | Token` strip matching `Add Hub`, and tuck secondary server options\
+      \ (`Port`, `Access`, `Prompt Guard`, `Copy Token`, `Copy MCP URL`) into a clean\
+      \ collapsible disclosure when running while keeping `Start/Stop`, address selector\
+      \ (`Tailscale | Local IP`), and `Copy Invite Code` primary.\n    - On `CONNECTED\
+      \ HUBS` rows, keep primary auth/recovery (`Sign In…` / `Switch Account`) and\
+      \ `Copy MCP URL` (when advertised) accessible without 8-button wrap, moving\
+      \ secondary row maintenance (`Edit…`, `Set Default`, `Move Up`, `Move Down`,\
+      \ `Disable`, `Remove…`) into a keyboard-accessible `[⋯]` overflow menu on each\
+      \ Hub row (preserving clear accessibility identifiers for headless tests).\n\
+      \    - In `SettingsAppsTab` `RemoteMCPCard`, explicitly display which Hub's\
+      \ `/mcp` URL is shown (preferring `default_hub` when connected & MCP-enabled,\
+      \ and letting the user switch Hub when ≥2 MCP Hubs exist).\n  - **`#16` (`Bucket\
+      \ 2 [SIMPLIFY_SURFACE]`) — Reviewable `Join from Clipboard` Form (`SettingsHubsTab.swift:441,755`)**:\n\
+      \    - Route `Join from Clipboard` via `parse_only: true` into a prefilled reviewable\
+      \ `Join Hub` form showing parsed name, URL, auth mode, `Prompt Guard`, and an\
+      \ explicit `Set as default Hub` checkbox defaulting to `false` when an enabled\
+      \ remote default Hub already exists (never silently committing or hijacking\
+      \ `default_hub`).\n  - **`#17` (`Bucket 1 [MUST_FIX]`) — Strict `\"Signing In…\"\
+      ` Binding (`SettingsHubsTab.swift:1032`)**:\n    - Bind `\"Signing In…\"` strictly\
+      \ to `hubSignInPending(hub)` in `SettingsHubsTab`.\n  - **`#18` (`Bucket 1 [MUST_FIX]`)\
+      \ — `expected_url` & Closed-Form Error Surfacing (`SettingsHubsTab.swift:202,924,977`,\
+      \ `SettingsSurface.swift:232`)**:\n    - Always include `expected_url = initialHub.url`\
+      \ when editing a non-builtin Hub (even when `urlChanged == true`); display post-close\
+      \ `setup_save_hub` errors cleanly in `Hubs & Network` banner without mutating\
+      \ a newer draft.\n  - **`#19` (`Bucket 1 [MUST_FIX]`) — Hub Removal Confirmation\
+      \ & Last-Enabled Guard (`SettingsHubsTab.swift:1163`)**:\n    - Gate remote\
+      \ Hub `Remove…` behind a confirmation sheet/inline confirm naming the Hub and\
+      \ stating local history/listeners/credentials on this Mac will be removed while\
+      \ remote Hub data is untouched; disable/hide `Remove…` when `enabledCount <=\
+      \ 1 && hub.enabled` (matching `Disable`).\n  - **`#20` (`Bucket 1 [MUST_FIX]`)\
+      \ — Identity Honesty, OIDC `sub` & Admin Status (`SettingsHubsTab.swift:127,857,1060`,\
+      \ `SettingsChannelsTab.swift:517`)**:\n    - Surface authenticated Hub `principal_id`\
+      \ / OIDC `sub` (with copy action) and Hub admin capability status in Hub details/drawer.\n\
+      \    - On non-OIDC Hubs (`none`/`token`), show `\"Handle: @alice\"` instead\
+      \ of `\"Signed in as @alice\"`, warn in the Hub edit form when changing `Username`\
+      \ that it switches the active inbox/listener identity on that Hub, and add an\
+      \ `Edit Handle…` / identity link on `Inbox · @alice` in `Human Channels`.\n\
+      \  - **`#21` (`Bucket 1 [MUST_FIX]`) — Prompt Guard Presentation Framing (`SettingsHubsTab.swift:402,421,613`)**:\n\
+      \    - Reframe UI labels from `Inbound Trust / Hub Trust: Untrusted | Trusted`\
+      \ to **`Prompt Guard`: `Protected (Fenced)` | `Trusted (Unfenced)`** with explanatory\
+      \ tooltip (`\"Fences incoming messages with a prompt-injection warning before\
+      \ waking coding agents\"`), omitting bare `· Untrusted` from healthy Hub row\
+      \ subtitles when using the safe default.\n  - **`#23` (`Bucket 2 [SIMPLIFY_SURFACE]`)\
+      \ — Human Channels Simplification & Confirmations (`SettingsChannelsTab.swift:13-41,542,605-895,928-1091`)**:\n\
+      \    - Collapse duplicated Hub service visibility helpers & dead branches into\
+      \ one state enum.\n    - When `gatewayActive` is healthy and not being edited,\
+      \ collapse `Hub Service` into a compact 1-line summary (`@bot · Replies enabled`\
+      \ or `Alerts only`) + `[Manage Service…]` disclosure.\n    - Add 2-step inline\
+      \ confirmation on `Clear Token` and `Unpair`; label top bar button `Pause Inbox`\
+      \ to contrast with per-channel `Pause <Channel>`.\n  - **`#24`, `#25`, `#26`,\
+      \ `#35` — Declarative Channel Setup, Non-Admin Visibility & Initial Delivery\
+      \ Mode (`SettingsAppsTab.swift:48`, `SettingsChannelsTab.swift:13-29,415,906,937,981,1084,1153,1218`,\
+      \ `tests/support/ui/capabilities.rs`)**:\n    - Wire declarative `setupGuide`\
+      \ and optional HTTPS `setupGuideUrl` via shared safe external URL opener (`#24`,\
+      \ `#35`).\n    - Distinguish loading vs no-plugins vs `\"Not yet enabled by\
+      \ Hub administrator\"` for non-admin users; show read-only `service_label` and\
+      \ `Outbound Only` mode note to non-admins when configured; render mode-accurate\
+      \ pairing hints/placeholders from plugin manifest without hardcoding Telegram\
+      \ strings; update `tests/support/ui/capabilities.rs` to lock the non-admin visibility\
+      \ contract (`#25`).\n    - Offer delivery mode choice (`Replies & Alerts (Primary)`\
+      \ vs `Alerts Only (Shared Bot)`) directly in the initial Hub channel setup form\
+      \ before saving credentials (`#26`).\n  - **`#28`, `#29`, `#30`, `#31`, `#36`\
+      \ — Settings Chrome, Inset, Scrollers, Uninstall Staged Re-Present & Focus Restoration\
+      \ (`SettingsSurface.swift:273,329,426,476,569,580,591`, `SettingsAppsTab.swift:109,148,226,280,341`)**:\n\
+      \    - Move `Disconnect Agent Apps…` out of the 3-tab global footer into `Agent\
+      \ Apps` (keeping global footer for `Start Cito at Login`, `Updates…`, and honestly\
+      \ named `Reset…`/app-tab reset); place `Global Shortcut` cleanly; show `/reload`/restart\
+      \ hint on configured `Agent Apps` cards only immediately post-setup or while\
+      \ `needs_reload` sessions exist for that harness (otherwise concise `Connected`\
+      \ + active count) (`#28`).\n    - Set `autohidesScrollers = true` on `SettingsScrollView`\
+      \ (preserving `tile()` width safety when overflowing) and align Settings header,\
+      \ error banner, channel Hub bar, cards, and footer to single `CitoMetrics.settingsInset\
+      \ = 20` (`#29`).\n    - In `finishUninstallAlert` (`SettingsAppsTab.swift:341`),\
+      \ re-present `showUpdates(openSettings: false)` if `draftRestartRequest` still\
+      \ matches a staged update (`#30`).\n    - Restore keyboard focus by surviving\
+      \ control `identifier` across all active Settings tabs during passive rebuilds;\
+      \ after `ShortcutRegistration.purge`, display unbound status (`Off · Reset to\
+      \ ⌃⌥K`) and expose `Reset` when `preference == .default && activeBinding ==\
+      \ nil && conflict == nil` (`#31`).\n    - Consume deduplicated `ActionMenuItem`,\
+      \ whitespace normalizer, and `CitoPalette.channelCardFill`/`Border` (`#36`).\n\
+      \n- **Hard Constraints:**\n  - Guardrail 1: Zero integration-specific strings\
+      \ (`\"telegram\"`, `\"pi\"`, `\"codex\"`, `\"claude\"`, `\"antigravity\"`, `\"\
+      /start\"`, `\"CITO_TELEGRAM_*\"`) or company/internal strings in `src/macos/*.swift`.\n\
+      \  - Guardrail 3: Keep Hub wire values (`HubTrust`, `scope`, `inbound_mode`)\
+      \ unchanged.\n  - Strictly disjoint from parallel `v100.w4a-swift-menu-directory-activity`.\n\
+      \n- **Boundary:** Owner `frontend-engineer`; strictly within `scope.allowed_paths`;\
+      \ 100% file-disjoint from parallel `v100.w4a-swift-menu-directory-activity`.\n\
+      - **Admit:** `ui::settings_hubs`, `ui::settings_channels`, `ui::capabilities`,\
+      \ and `ui::oidc_settlement` pass with 0 Swift warnings and 0 failures.\n- **Recovery:**\
+      \ Fix Settings Swift or UI test issues in-worktree within `allowed_paths` and\
+      \ re-verify until green."
+    verification: cargo fmt --all -- --check && cargo test --locked -p cito-native
+      --test native ui::settings_hubs -- --test-threads=1 && cargo test --locked -p
+      cito-native --test native ui::settings_channels -- --test-threads=1 && cargo
+      test --locked -p cito-native --test native ui::capabilities -- --test-threads=1
+      && cargo test --locked -p cito-native --test native ui::oidc_settlement -- --test-threads=1
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Guardrail 1 check (`rg` in touched Swift files): <0 matches>\n-\
+      \ Commands & outputs:\n  - `cargo fmt --all -- --check`: <exit code>\n  - `cargo\
+      \ test --locked -p cito-native --test native ui::settings_hubs -- --test-threads=1`:\
+      \ <pass counts>\n  - `cargo test --locked -p cito-native --test native ui::settings_channels\
+      \ -- --test-threads=1`: <pass counts>\n  - `cargo test --locked -p cito-native\
+      \ --test native ui::capabilities -- --test-threads=1`: <pass counts>\n  - `cargo\
+      \ test --locked -p cito-native --test native ui::oidc_settlement -- --test-threads=1`:\
+      \ <pass counts>\n- Obligations verified: #03 (Hubs Auto-Listen), #14-#21 (Hubs/Identity/Prompt\
+      \ Guard), #23-#26 (Human Channels), #28-#31, #35 (Settings declarative setupGuide),\
+      \ #36 (Settings dedup)."
+    refs:
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsChannelsTab.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/capabilities.rs
+    - crates/cito-native/tests/support/ui/oidc_settlement.rs
+    depends_on:
+    - v100.w3-swift-foundation-and-chrome
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-10T20:14:33.429631Z'
+    done_at: '2026-12-10T21:43:04.404417+00:00'
+    evidence: 'Integrated onto main at 1342c474081daae62a1ab0225b942532189e96d2 (rebased
+      cleanly over ea1dffe8945282f97f0416fa13365786fb8c62f6), touching only the 8
+      allowed paths (SettingsSurface.swift, SettingsAppsTab.swift, SettingsHubsTab.swift,
+      SettingsChannelsTab.swift, settings_hubs.rs, settings_channels.rs, capabilities.rs,
+      oidc_settlement.rs). Implemented #03 Settings Auto-Listen toggle, #14-#21, #23-#26,
+      #28-#31, #35-#36: shared makeHubRecoveryControl & single Settings tab switch;
+      top-level This Mac Host Name bar, 2-pill No Auth | Token & collapsible secondary
+      sharing options, [⋯] Hub row overflow menu, Hub-labeled RemoteMCPCard with Hub
+      switcher; parse_only reviewable Join Hub form; strict hubSignInPending binding;
+      always-sent expected_url + post-close error banner; Remove confirmation & last-enabled
+      guard; principal_id/OIDC sub/admin status + Handle: @alice + Edit Username identity
+      link + Username switch warning; Prompt Guard: Protected (Fenced) | Trusted (Unfenced);
+      collapsed Hub Service summary, Clear Token/Unpair 2-step confirms, Pause Inbox
+      label; declarative setupGuide/setupGuideUrl, non-admin visibility distinction,
+      initial Replies & Alerts / Alerts Only delivery mode; Agent Apps Disconnect
+      relocation, Global Shortcut placement, post-setup + needs_reload candidate hint,
+      autohidesScrollers=true & settingsInset=20, uninstall staged-update re-present,
+      focus restoration & Reset after purge. Verified on integrated main: swiftc -typecheck
+      -warnings-as-errors (normal + -DCITO_HEADLESS_ORACLE), cargo fmt --all -- --check,
+      git diff --check, Guardrail 1 clean. Prior to rebase: locked clippy -D warnings
+      PASS, focused settings_app_inspection_repair_and_reload_hint_follow_current_state
+      PASS, isolated matrix ui::settings_hubs 11/51 pass (40 blocked at HeadlessOracle.swift:943),
+      ui::settings_channels 35/37 pass (2 blocked at :943), ui::capabilities 9/10
+      pass (1 blocked at :943), ui::oidc_settlement 5/15 pass (10 blocked at :943).
+      Gap: zero-failure full UI pass across all 4 suites + settings_channels.rs:2191
+      Stop This Mac scope alignment deferred to v100.w5 after HeadlessOracle.swift
+      update.'
+  - id: v100.w5-oracle-version-screenshots-staging
+    name: 'Wave 5 (#01, #07, #09, #32 Oracle Hardening + 0.32.0 Core/Plugin Bump +
+      6 Fresh Retina Screenshots + SOLE Release Binary Staging)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - src/macos/HeadlessOracle.swift\n    - src/macos/MenuSurface.swift\n\
+      \    - src/macos/DirectoryCell.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/SettingsSurface.swift\n    - src/macos/SettingsAppsTab.swift\n\
+      \    - src/macos/SettingsHubsTab.swift\n    - src/macos/SettingsChannelsTab.swift\n\
+      \    - src/macos/UpdateSurface.swift\n    - src/macos/UIPrimitives.swift\n \
+      \   - src/macos/PaletteAndMetrics.swift\n    - crates/cito-native/tests/support/ui/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - .agents/plugins/marketplace.json\n\
+      \    - plugins/antigravity/plugin.json\n    - plugins/claude/plugin.json\n \
+      \   - plugins/claude/.claude-plugin/plugin.json\n    - plugins/codex/plugin.json\n\
+      \    - plugins/codex/.codex-plugin/plugin.json\n    - plugins/pi/plugin.json\n\
+      \    - plugins/pi/package.json\n    - plugins/telegram/plugin.json\n    - site/assets/screenshots/directory-dark.png\n\
+      \    - site/assets/screenshots/activity-dark.png\n    - site/assets/screenshots/menu-dark.png\n\
+      \    - site/assets/screenshots/settings-apps-dark.png\n    - site/assets/screenshots/settings-hubs-dark.png\n\
+      \    - site/assets/screenshots/settings-channels-dark.png\n    - bin/**\n  \
+      \  - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/src/**\n\
+      \    - site/index.html\n    - site/docs/**\n    - site/scripts/**\n    - docs/**\n\
+      \    - README.md\n    - packaging/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Binding Requirements (`#01`, `#07`, `#09`, `#32` `HeadlessOracle` Hardening\
+      \ + `0.32.0` Core/Plugin Manifest Bump + Fresh Retina Screenshots + SOLE Release\
+      \ Binary Staging):**\n  - **`#32` (`Bucket 1 [MUST_FIX]`) — Close All 4 `HeadlessOracle`\
+      \ Blind Spots (`HeadlessOracle.swift:1126,1158,1214,1272,1475,1550,1750`)**:\n\
+      \    1. Check vertical clipping on all multi-line labels (`maximumNumberOfLines\
+      \ != 1`);\n    2. Discover pill strips via `view is SegmentedPillStrip` (covering\
+      \ `fleet_host_strip`);\n    3. Fail on zero-area or crushed (`<10pt` control\
+      \ / `<12pt` non-empty text) visible subviews;\n    4. Include `DirectoryCandidateCellView`,\
+      \ `UpdateSurface`, and `directory_composer` in padding, row-alignment, and terminology\
+      \ checks.\n    - Fix any real geometry/padding/terminology violations surfaced\
+      \ in `src/macos/*.swift` when these 4 checks are enabled, across Light/Dark\
+      \ appearances and `legacy`/`overlay` scrollers.\n  - **`#01`, `#07`, `#09` —\
+      \ Oracle Parity & Screenshot Fixture Updates (`HeadlessOracle.swift:166,938,1278`,\
+      \ `oracle_e2e.rs:5668,5849`)**:\n    - Remove `\"compact\"` test parameter from\
+      \ `HeadlessOracle.swift` and `oracle_e2e.rs` (`#01`).\n    - Update `HeadlessOracle`\
+      \ `addressMatches` for `All Hubs` `peer.directoryCopyAddress` (`#07`).\n   \
+      \ - Enforce bare uppercase error-code ban in `HeadlessOracle.swift:938` (`#09`).\n\
+      \    - Update `generate_site_screenshots` in `oracle_e2e.rs` to add `\"global_shortcut\"\
+      : \"default\"` so `menu-dark.png` shows `⌃⌥K`, keep fixtures 100% vendor-neutral\
+      \ (`personal`, `work`, `alice`, `bob`, `https://cito.example.com`, `https://id.example.com`),\
+      \ and showcase the updated `0.32.0` UI (`Prompt Guard`, `This Mac` bar, collapsible\
+      \ running Hub sharing, `[For Me | Unread | All Activity]`, `↳` reply context\
+      \ / `You → …` outbound row, compact `Hub Service` summary, `Remote MCP Connectors`\
+      \ with Hub label).\n  - **`0.32.0` Core, Lockfile & Plugin/Marketplace Version\
+      \ Bump**:\n    - Bump `crates/cito-native/Cargo.toml` `version` from `0.31.1`\
+      \ -> **`0.32.0`**, update `Cargo.lock` (`cito-native` entry -> `0.32.0`, verifying\
+      \ `--locked` builds cleanly afterward), and bump `.agents/plugins/marketplace.json`,\
+      \ `plugins/pi/package.json`, `plugins/claude/.claude-plugin/plugin.json`, `plugins/codex/.codex-plugin/plugin.json`,\
+      \ and all 5 `plugins/*/plugin.json` (`antigravity`, `claude`, `codex`, `pi`,\
+      \ `telegram`) to `\"0.32.0\"` (website HTML & `README.md` version bump happens\
+      \ in Wave 6).\n  - **Fresh 6 Dark Retina Screenshot Capture & Visual Verification\
+      \ (`site/assets/screenshots/*.png`)**:\n    - Run `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env\
+      \ CITO_UPDATE_SCREENSHOTS=1 cargo test --locked -p cito-native --test native\
+      \ ui::oracle_e2e::generate_site_screenshots -- --ignored --exact --test-threads=1`.\n\
+      \    - Confirm `directory-dark.png` and `activity-dark.png` are **`1472×880px`**,\
+      \ and record exact pixel `width × height` of all 6 PNGs (`directory-dark.png`,\
+      \ `activity-dark.png`, `menu-dark.png`, `settings-apps-dark.png`, `settings-hubs-dark.png`,\
+      \ `settings-channels-dark.png`) in step evidence for Wave 6 HTML/README/distribution\
+      \ sync.\n    - Visually inspect ALL 6 PNGs via `read` confirming crisp Retina\
+      \ rendering, `⌃⌥K` in `menu-dark.png`, zero overlap/clipping, zero company/internal\
+      \ names, and accurate `0.32.0` UI.\n  - **SOLE Release Binary Staging in Phase\
+      \ `v100` (`bin/**`, `plugins/*/bin/**`)**:\n    - Run `RUSTFLAGS='-D warnings'\
+      \ cargo build --release --locked` to stage freshly signed `0.32.0` arm64 release\
+      \ binaries into `bin/**` and `plugins/*/bin/**`.\n    - Verify `8/8` strict\
+      \ `codesign --verify --deep --strict`, `0` `HeadlessOracle` exported symbols\
+      \ in `bin/cito-ui-darwin-arm64`, and `./bin/cito --version` == **`cito v0.32.0`**.\n\
+      \n- **Hard Constraints:**\n  - Guardrail 1: Zero integration-specific strings\
+      \ or company/internal names anywhere in `src/macos/*.swift` or screenshots.\n\
+      \  - Scope Exclusions: Do **NOT** create `git tag v0.32.0`, publish a GitHub\
+      \ Release, push Homebrew tap, or modify `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`,\
+      \ or remote servers.\n  - Do NOT edit `site/index.html`, `site/docs/**`, `docs/**`,\
+      \ `README.md`, or `distribution.rs` (owned by Wave 6).\n\n- **Boundary:** Owner\
+      \ `frontend-engineer`; strictly within `scope.allowed_paths`. SOLE step in Phase\
+      \ `v100` permitted to bump `Cargo.toml`/`Cargo.lock`/plugin manifests, regenerate\
+      \ PNG screenshots, and stage `bin/**` + `plugins/*/bin/**`.\n- **Admit:** `cargo\
+      \ fmt --all -- --check`, `cargo test --locked -p cito-native --test native ui::\
+      \ -- --test-threads=1` (covering Light/Dark & `legacy`/`overlay` `HeadlessOracle`),\
+      \ `generate_site_screenshots` + multimodal `read` of all 6 PNGs (`directory-dark.png`\
+      \ & `activity-dark.png` at `1472×880px`), `RUSTFLAGS='-D warnings' cargo build\
+      \ --release --locked`, `8/8` strict `codesign`, `0` `HeadlessOracle` symbols\
+      \ in `bin/cito-ui-darwin-arm64`, and `./bin/cito --version` == `cito v0.32.0`\
+      \ all pass with 0 warnings and 0 failures.\n- **Recovery:** Fix oracle, layout,\
+      \ fixture, or release build issues in-worktree within `allowed_paths` and re-verify\
+      \ until green."
+    verification: 'cargo fmt --all -- --check && cargo test --locked -p cito-native
+      --test native ui:: -- --test-threads=1 && RUSTFLAGS=''-D warnings'' cargo build
+      --release --locked && ./bin/cito --version'
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Exact PNG dimensions (`sips -g pixelWidth -g pixelHeight site/assets/screenshots/*.png`):\n\
+      \  - `directory-dark.png`: 1472x880\n  - `activity-dark.png`: 1472x880\n  -\
+      \ `menu-dark.png`: <WxH> (confirmed `⌃⌥K` visible via `read`)\n  - `settings-apps-dark.png`:\
+      \ <WxH>\n  - `settings-hubs-dark.png`: <WxH>\n  - `settings-channels-dark.png`:\
+      \ <WxH>\n- Multimodal visual inspection (`read` on all 6 PNGs): <summary confirming\
+      \ crisp rendering, zero overlap/clipping, zero internal names>\n- Commands &\
+      \ outputs:\n  - `cargo fmt --all -- --check`: <exit code>\n  - `cargo test --locked\
+      \ -p cito-native --test native ui:: -- --test-threads=1`: <pass counts>\n  -\
+      \ `RUSTFLAGS='-D warnings' cargo build --release --locked`: <exit code>\n  -\
+      \ `8/8` strict `codesign --verify --deep --strict`: <pass count>\n  - `nm -gU\
+      \ bin/cito-ui-darwin-arm64 | rg -i HeadlessOracle`: <0 symbols>\n  - `./bin/cito\
+      \ --version`: `cito v0.32.0`\n- Obligations verified: #01 (oracle + 6 PNGs),\
+      \ #07 (oracle addressMatches), #09 (oracle error-code ban), #32 (4 HeadlessOracle\
+      \ blind spots), 0.32.0 binary & plugin manifest staging."
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/Cargo.toml
+    - Cargo.lock
+    - .agents/plugins/marketplace.json
+    - plugins/antigravity/plugin.json
+    - plugins/claude/plugin.json
+    - plugins/claude/.claude-plugin/plugin.json
+    - plugins/codex/plugin.json
+    - plugins/codex/.codex-plugin/plugin.json
+    - plugins/pi/plugin.json
+    - plugins/pi/package.json
+    - plugins/telegram/plugin.json
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    depends_on:
+    - v100.w4a-swift-menu-directory-activity
+    - v100.w4b-swift-settings-hubs-channels
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-10T21:45:40.000563Z'
+    done_at: '2026-12-10T23:31:51.519691+00:00'
+    evidence: 'Integrated onto main at 346fa776368d13c770709e6c65b33a38710dd73e (frontend-engineer,
+      child accf9978), strictly within allowed_paths. Implemented #01, #07, #09, #32
+      HeadlessOracle hardening (multiline label clipping, SegmentedPillStrip discovery
+      including fleet_host_strip, zero-area/<10pt control/<12pt text detection, DirectoryCandidateCellView/UpdateSurface/directory_composer
+      coverage, bare uppercase error-code ban, All-Hubs copy address parity, removal
+      of unreachable compact fixture mode) plus Swift layout/oracle fixes in MenuSurface.swift,
+      SettingsHubsTab.swift, and UIPrimitives.swift. Bumped version to 0.32.0 in crates/cito-native/Cargo.toml,
+      Cargo.lock, .agents/plugins/marketplace.json, plugins/pi/package.json, plugins/claude/.claude-plugin/plugin.json,
+      plugins/codex/.codex-plugin/plugin.json, and all 5 plugins/*/plugin.json. Regenerated
+      and visually inspected all 6 dark Retina PNG screenshots via sips and read:
+      directory-dark.png (1472x880), activity-dark.png (1472x880), menu-dark.png (760x988
+      with Ctrl+Opt+K), settings-apps-dark.png (1040x1304), settings-channels-dark.png
+      (1040x920), settings-hubs-dark.png (1040x1148). Staged signed 0.32.0 arm64 binaries
+      under bin/** and plugins/*/bin/**. Verified after final MenuSurface.swift edit:
+      full serial cargo test --locked -p cito-native --test native ui:: -- --test-threads=1
+      passed (298 passed, 0 failed, 1 ignored in 568.28s), generate_site_screenshots
+      passed (1 passed), RUSTFLAGS=''-D warnings'' cargo build --release --locked
+      passed, 8/8 codesign --verify --deep --strict passed, 0 HeadlessOracle symbols
+      in bin/cito-ui-darwin-arm64, ./bin/cito --version == ''cito v0.32.0'', normal
+      + -DCITO_HEADLESS_ORACLE swiftc -typecheck -warnings-as-errors passed, cargo
+      clippy --workspace --all-targets --locked -- -D warnings passed, cargo fmt --all
+      -- --check passed, git diff --check clean.'
+  - id: v100.w6-site-docs-release-prep
+    name: 'Wave 6 (#01, #20, #35, #36 Website/Docs/Clipboard + 0.32.0 Site/README
+      Sync + Full Verification Prep)'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - site/index.html\n    - site/docs/guide.html\n\
+      \    - site/docs/hosting.html\n    - site/docs/architecture.html\n    - site/docs/plugins.html\n\
+      \    - site/scripts/hero-preview.js\n    - site/styles/main.css\n    - site/styles/tokens.css\n\
+      \    - deploy/hub/README.md\n    - docs/DESIGN.md\n    - docs/FEEDBACK.md\n\
+      \    - docs/IMAGEGEN_PROMPTS.md\n    - README.md\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
+      \    - crates/cito-native/tests/support/distribution.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - crates/cito-native/src/**\n\
+      \    - src/macos/**\n    - plugins/**\n    - site/assets/screenshots/**\n  \
+      \  - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Binding Requirements (`#01`, `#20`, `#35`, `#36` Website/Docs/Clipboard\
+      \ + `0.32.0` Site/README Sync + Full Pre-Gate Verification):**\n  - **`#35`\
+      \ (`Bucket 1 [MUST_FIX]`) — Plain User-Intent Stepper & Unified Multi-Hub /\
+      \ Shared Bot Docs (`site/index.html:64-93`, `site/docs/{guide,hosting}.html`,\
+      \ `deploy/hub/README.md`, `docs/DESIGN.md`)**:\n    - Rewrite `site/index.html`\
+      \ `Your first signal` stepper in plain user-intent language (moving protocol\
+      \ caveats to `site/docs/guide.html`), preserving all `site-clipboard.mjs` download-anchor\
+      \ slot invariants.\n    - Unify `site/docs/guide.html`, `site/docs/hosting.html`,\
+      \ `deploy/hub/README.md`, and `docs/DESIGN.md` across local `local://`, shared\
+      \ Mac Hub, standalone Token/OIDC Hub (exact `sub` matching + service restart),\
+      \ and multi-Hub shared Bot (`Primary` + `Outbound Only` + `Send Test` + `CITO_TELEGRAM_INBOUND_MODE`\
+      \ env bootstrap).\n    - Record all `v100` contracts in `docs/DESIGN.md` (including\
+      \ `SM-1..SM-3`, additive `local_outbound_activity` under `PRAGMA user_version\
+      \ = 7`, declarative `setupGuide`/`setupGuideUrl`/`inboundModeEnv`, `Prompt Guard`\
+      \ presentation framing, and `ui://cito/listener` state machine) and record/update\
+      \ field feedback status in `docs/FEEDBACK.md`.\n  - **`#20` (`Bucket 1 [MUST_FIX]`,\
+      \ Docs Half) — OIDC `CITO_OIDC_ADMIN_USERS` Exact `sub` Examples (`site/docs/hosting.html`)**:\n\
+      \    - Replace misleading username examples (`alice,bob`) in `site/docs/hosting.html`\
+      \ for `CITO_OIDC_ADMIN_USERS` with realistic OIDC `sub` values (e.g., opaque/UUID-style\
+      \ `sub` strings) explaining exact `sub` claim matching.\n  - **`#36` (`Bucket\
+      \ 2 [SIMPLIFY_SURFACE]`, Site Clipboard Half) — Persistent `aria-live` & Manual-Copy\
+      \ Fallback (`site/scripts/hero-preview.js:3`, `crates/cito-native/tests/support/site-clipboard.mjs`)**:\n\
+      \    - Add a persistent `aria-live` status region and manual-copy fallback hint\
+      \ when `navigator.clipboard` fails or is unavailable in `site/scripts/hero-preview.js`.\n\
+      \    - Extend `crates/cito-native/tests/support/site-clipboard.mjs` to verify\
+      \ persistent `aria-live` + manual-copy fallback behavior, plain user-intent\
+      \ `Your first signal` stepper, realistic OIDC `sub` examples in `hosting.html`,\
+      \ multi-Hub shared Bot docs parity, and `0.32.0` metadata.\n  - **`#01` + `0.32.0`\
+      \ Metadata & Screenshot Dimension Synchronization (`site/**/*.html`, `README.md`,\
+      \ `docs/IMAGEGEN_PROMPTS.md`, `crates/cito-native/tests/support/distribution.rs:973`)**:\n\
+      \    - Bump `<meta name=\"application-version\" content=\"0.32.0\">` and footer\
+      \ `Cito v0.32.0` across all `site/**/*.html` (`site/index.html`, `site/docs/{guide,hosting,architecture,plugins}.html`)\
+      \ and `# -> cito v0.32.0` in `README.md`.\n    - Synchronize exact pixel `width`/`height`\
+      \ (`directory-dark.png` & `activity-dark.png` at `1472×880px` -> `width=\"736\"\
+      \ height=\"440\"`, plus exact rendered dimensions from Wave 5 for `menu-dark.png`,\
+      \ `settings-apps-dark.png`, `settings-hubs-dark.png`, `settings-channels-dark.png`),\
+      \ `alt` text, and `<figcaption>` copy across `site/index.html`, `site/docs/guide.html`,\
+      \ `README.md`, `docs/IMAGEGEN_PROMPTS.md`, and `crates/cito-native/tests/support/distribution.rs`\
+      \ bounds.\n  - **Full Pre-Gate Verification Suite**:\n    - Run `cargo fmt --all\
+      \ -- --check`\n    - Run `cargo clippy --workspace --all-targets --locked --\
+      \ -D warnings`\n    - Run `cargo test --workspace --locked -- --test-threads=2`\n\
+      \    - Run `node --test crates/cito-native/tests/support/pi-bridge.mjs`\n  \
+      \  - Run `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \    - Run `python3.12 -m unittest discover -s packaging -p 'test_*.py' -v`\
+      \ (or `python3.12 packaging/test_release.py`) + `python3.12 packaging/release.py\
+      \ check` (confirming **`0.32.0`**) + `/usr/bin/ruby -c packaging/homebrew/cito.rb`\n\
+      \    - Confirm staged `0.32.0` binaries (`8/8` strict `codesign --verify --deep\
+      \ --strict`, `0` `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`, `./bin/cito\
+      \ --version` == `cito v0.32.0`) and confirm `git tag -l v0.32.0` is empty.\n\
+      \n- **Hard Constraints:**\n  - English-only, 100% vendor-neutral examples (`personal`,\
+      \ `work`, `alice`, `bob`, `https://cito.example.com`, `https://id.example.com`),\
+      \ zero company/internal names (`rda`, `casdoor`, `app-cito-access`, `zhaomeng`,\
+      \ internal URLs/IPs).\n  - Scope Exclusions: Do **NOT** create `git tag v0.32.0`,\
+      \ publish a GitHub Release, push Homebrew tap, or modify `~/.cito/**`, `~/.pi/**`,\
+      \ `/Applications/Cito.app/**`, or remote servers.\n  - Zero edits to Rust `src/**`,\
+      \ Swift `src/macos/**`, `plugins/**`, `site/assets/screenshots/**`, or `bin/**`.\n\
+      \n- **Boundary:** Owner `software-engineer`; strictly within `scope.allowed_paths`.\n\
+      - **Admit:** All verification commands above pass with 0 warnings and 0 failures,\
+      \ `packaging/release.py check` confirms `0.32.0`, and `git tag -l v0.32.0` is\
+      \ empty.\n- **Recovery:** Fix docs, HTML, CSS, JS, dimension/caption, or test\
+      \ parity issues in-worktree within `allowed_paths` and rerun full verification\
+      \ until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- --test-threads=2
+      && node --test crates/cito-native/tests/support/pi-bridge.mjs && node --test
+      crates/cito-native/tests/support/site-clipboard.mjs && python3.12 -m unittest
+      discover -s packaging -p 'test_*.py' -v && python3.12 packaging/release.py check
+      && /usr/bin/ruby -c packaging/homebrew/cito.rb
+    evidence_template: "## Verification\n- Files modified (confirmed within `allowed_paths`):\
+      \ <list>\n- Commands & outputs:\n  - `cargo fmt --all -- --check`: <exit code>\n\
+      \  - `cargo clippy --workspace --all-targets --locked -- -D warnings`: <exit\
+      \ code>\n  - `cargo test --workspace --locked -- --test-threads=2`: <pass counts>\n\
+      \  - `node --test crates/cito-native/tests/support/pi-bridge.mjs`: <pass counts>\n\
+      \  - `node --test crates/cito-native/tests/support/site-clipboard.mjs`: <pass\
+      \ counts>\n  - `python3.12 -m unittest discover -s packaging -p 'test_*.py'\
+      \ -v`: <pass counts>\n  - `python3.12 packaging/release.py check`: <0.32.0 confirmed>\n\
+      \  - `/usr/bin/ruby -c packaging/homebrew/cito.rb`: <Syntax OK>\n  - Staged\
+      \ binary check (`8/8` codesign, `0` HeadlessOracle symbols, `./bin/cito --version`\
+      \ == `cito v0.32.0`, `git tag -l v0.32.0` empty): <pass>\n- Obligations verified:\
+      \ #01 (HTML dimensions + distribution.rs), #20 (hosting.html OIDC sub), #35\
+      \ (website/docs/DESIGN.md/FEEDBACK.md parity), #36 (hero-preview.js aria-live\
+      \ + fallback), 0.32.0 site/README metadata."
+    refs:
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/architecture.html
+    - site/docs/plugins.html
+    - site/scripts/hero-preview.js
+    - site/styles/main.css
+    - site/styles/tokens.css
+    - deploy/hub/README.md
+    - docs/DESIGN.md
+    - docs/FEEDBACK.md
+    - docs/IMAGEGEN_PROMPTS.md
+    - README.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/distribution.rs
+    - packaging/release.py
+    - packaging/test_release.py
+    - packaging/homebrew/cito.rb
+    depends_on:
+    - v100.w5-oracle-version-screenshots-staging
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T23:32:05.395011Z'
+    done_at: '2026-12-11T00:21:38.797778+00:00'
+    evidence: 'Integrated onto main at 6138c1c5d95f21f6524dd8b395dfbf67b8c888c3 (software-engineer,
+      child 8f315e59), strictly within allowed_paths (14 files: site/index.html, site/docs/{guide,hosting,architecture,plugins}.html,
+      site/scripts/hero-preview.js, site/styles/main.css, deploy/hub/README.md, docs/{DESIGN,FEEDBACK,IMAGEGEN_PROMPTS}.md,
+      README.md, crates/cito-native/tests/support/{site-clipboard.mjs,distribution.rs}).
+      Implemented #35 plain user-intent ''Your first signal'' stepper + unified multi-Hub
+      / shared Bot docs + v100 contracts in docs/DESIGN.md and FB-17..FB-23 in docs/FEEDBACK.md;
+      #20 realistic opaque/UUID OIDC sub examples and exact-sub restart docs in site/docs/hosting.html;
+      #36 persistent aria-live status + manual-copy fallback in site/scripts/hero-preview.js
+      & CSS with extended site-clipboard.mjs assertions; #01 + 0.32.0 site/**/*.html,
+      README.md, IMAGEGEN_PROMPTS.md, and distribution.rs sync for the 6 Retina captures.
+      Verified on 6138c1c5: cargo fmt --all -- --check (exit 0), cargo clippy --workspace
+      --all-targets --locked -- -D warnings (exit 0), cargo test --workspace --locked
+      -- --test-threads=2 (1,355 passed, 0 failed, 9 ignored; native 593 passed including
+      distribution:: live Hub mcp-app.mjs fixture), node --test crates/cito-native/tests/support/pi-bridge.mjs
+      (1 passed, 0 failed), node --test crates/cito-native/tests/support/site-clipboard.mjs
+      (35 passed, 0 failed), python3.12 -m unittest discover -s packaging -p ''test_*.py''
+      -v (63 passed, 0 failed), python3.12 packaging/release.py check (0.32.0), /usr/bin/ruby
+      -c packaging/homebrew/cito.rb (Syntax OK), 8/8 strict codesign, 0 HeadlessOracle
+      symbols in bin/cito-ui-darwin-arm64, ./bin/cito --version == cito v0.32.0, git
+      tag -l v0.32.0 empty, git diff --check clean. Gap: Node VM used for clipboard
+      test; no live browser or VoiceOver screen-reader run.'
+  - id: v100.gate
+    name: 'Terminal Gate (v100.gate): Phase v100 DELTA/Cumulative PHASE_GATE Audit
+      (e1435715..HEAD, 0.32.0 Candidate, NO GIT TAG) [REQUIRES_SKILL: contract-and-simplicity]'
+    status: done
+    description: "```yaml\nstep_type: gate\neffect_class: no_repo_change\nrepo_change_policy:\
+      \ no_repo_change\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n\
+      \    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/**\n\
+      \    - src/**\n    - plugins/**\n    - site/**\n    - docs/**\n    - deploy/**\n\
+      \    - packaging/**\n    - bin/**\n```\n[REQUIRES_SKILL: contract-and-simplicity]\n\
+      \n- **Binding Requirements:**\n  - Execute a strictly read-only, single terminal\
+      \ `DELTA PHASE_GATE` (cumulative `v100` gate over `e143571558f6bb0757a67cece3fc77d05f05bfc5..HEAD`,\
+      \ with delta focus on `v100.w9-gate-f6-remediation` closing `F6` (`OBL-11-FULL-DUPLEX-ACTIVITY-AND-OUTBOUND`,\
+      \ `OBL-27-UNIFIED-RECEIPT-SETTLEMENT-AND-UPDATES`) so all `43/43` requirements\
+      \ reach `PROVEN`, while reusing valid unchanged pass receipts from `e86de7a8`,\
+      \ `b2d5514f`, and `6e445cc3` where inputs are untouched) and emit a validated\
+      \ `gate.report.v2` (`PASS` or `FAIL`) directly verifying complete closure of\
+      \ `SM-1`..`SM-3`, all 36 obligations (`#01`–`#36`), all 3 Non-Negotiable Architectural\
+      \ Guardrails, `0.32.0` candidate staging/signing, live isolated smoke probes,\
+      \ and strict scope exclusions:\n    1. **Non-Negotiable Architectural Guardrails\
+      \ Audit**:\n       - **Guardrail 1 (Zero Integration-Specific Logic / Internal\
+      \ Names):** Confirm `crates/cito-native/src/core/**` and `src/macos/*.swift`\
+      \ contain ZERO hardcoded `\"telegram\"`, `\"pi\"`, `\"codex\"`, `\"claude\"\
+      `, `\"antigravity\"`, `\"/start\"`, `\"CITO_TELEGRAM_*\"`, or internal company/user/domain\
+      \ strings (`rda`, `casdoor`, `app-cito-access`, `zhaomeng`, internal URLs/IPs)\
+      \ across the delta and cumulative diff, preserving `G1` English/neutrality compliance.\n\
+      \       - **Guardrail 2 (`PRAGMA user_version = 7` Continuity):** Confirm `crates/cito-native/src/core/state.rs`\
+      \ preserves `PRAGMA user_version = 7`, `local_outbound_activity` is additive\
+      \ and checked in `schema_complete`, cleaned in `purge_hub_state`, `clear_activity_history`,\
+      \ and `--purge-data`, and `local_signals` `state` CHECK constraints remain untouched.\n\
+      \       - **Guardrail 3 (Wire Compatibility):** Confirm Hub wire values (`HubTrust`:\
+      \ `\"untrusted\" | \"trusted\"`, `scope`: `\"self\" | \"workspace\"`, `inbound_mode`:\
+      \ `\"primary\" | \"outbound_only\"`) are unchanged on the wire and reframed\
+      \ only at the UI presentation layer (`Prompt Guard`).\n    2. **Delta Closure\
+      \ (`F6`) & 43-Requirement Matrix (`SM-1..SM-3`, `#01`–`#36` — All `43/43` Requirements\
+      \ `PROVEN`)**:\n       - Directly verify closure of `F6` (`OBL-11-FULL-DUPLEX-ACTIVITY-AND-OUTBOUND`,\
+      \ `OBL-27-UNIFIED-RECEIPT-SETTLEMENT-AND-UPDATES`) from `6e445cc3`:\n      \
+      \   - When `resetDirectoryActionContext()`, `renderActivityRows()`, or `Companion.swift`\
+      \ receipt handling clears an active or pending `activityBody` while the same\
+      \ Activity row remains mounted in `directoryTableView`, that mounted row is\
+      \ invalidated and repainted (`noteHeightOfRows` + `reloadData(forRowIndexes:columnIndexes:)`)\
+      \ even when its daemon DTO (`ActivityItem`) is unchanged.\n         - Specifically:\
+      \ pending `Show More` (showing `Show Less`) -> changing `directoryQuery` retaining\
+      \ the exact same row -> row shows `Show More` immediately and after refresh\
+      \ -> delayed stale reply stays silent -> next `Show More` dispatches exactly\
+      \ 1 fresh `read_activity_message` request -> genuinely expanded `Show Less`\
+      \ collapses with 0 requests, proven via unstubbed real-daemon-to-AppKit test\
+      \ in `crates/cito-native/tests/support/ui/directory.rs`.\n       - Confirm all\
+      \ remaining `41` already-`PROVEN` requirements (`G1`–`G3`, `SM-1`–`SM-3`, `#01`–`#10`,\
+      \ `#12`–`#26`, `#28`–`#36`, `V032-STAGING-SIGNING-AND-NO-TAG`) remain unregressed\
+      \ across `e1435715..HEAD`.\n    3. **Direct Automated Suites, `0.32.0` Candidate\
+      \ Packaging, Signing & Live Isolated Smoke Probe**:\n       - Run `cargo fmt\
+      \ --all -- --check`, `git diff --check e143571558f6bb0757a67cece3fc77d05f05bfc5..HEAD`,\
+      \ both `swiftc -typecheck -warnings-as-errors src/macos/*.swift` checks, `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`, and impacted UI\
+      \ suites (`ui::directory`, `ui::render_stability`) on the new `HEAD` (reusing\
+      \ valid unchanged pass receipts from `e86de7a8`, `b2d5514f`, and `6e445cc3`\
+      \ for untouched slices).\n       - Re-verify `8/8` strict `codesign --verify\
+      \ --deep --strict`, `0` `HeadlessOracle` symbols in restaged release `bin/cito-ui-darwin-arm64`,\
+      \ `./bin/cito --version` == `cito v0.32.0`, and clean `git status --short`.\n\
+      \       - Execute a bounded live/headless probe in a temporary `/tmp` sandbox\
+      \ (cleaned in `try/finally` with `0` lingering PIDs) exercising the F6 pending\
+      \ `Show More` -> matching `directoryQuery` same-row reuse -> immediate/refreshed\
+      \ `Show More` -> silent stale reply -> fresh 1-request `Show More` -> 0-request\
+      \ `Show Less` collapse transition against real staged `./bin/cito` output.\n\
+      \    4. **Strict Scope Exclusions**:\n       - Confirm `git tag -l v0.32.0`\
+      \ is empty (NO Git tag created), NO GitHub Release or Homebrew tap push occurred,\
+      \ and zero modifications to `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`,\
+      \ or remote servers.\n       - Confirm zero open `Bucket 1 [MUST_FIX]` or `Bucket\
+      \ 2 [SIMPLIFY_SURFACE]` defects under `contract-and-simplicity` 4-Bucket Surface-ROI\
+      \ triage.\n\n- **Boundary:** Owner `gate-reviewer`; strictly read-only (`allowed_paths:\
+      \ []`). Zero repo mutations.\n- **Admit:** Validated `gate.report.v2` `PASS`\
+      \ confirming zero open `Bucket 1` or `Bucket 2` defects, `F6` closed and all\
+      \ `43/43` requirements (`3` guardrails + `SM-1..SM-3` + `#01–#36` + `0.32.0`\
+      \ staging) `PROVEN`, passing delta suites/signing/smoke probe, `0.32.0` metadata\
+      \ consistent, `git tag -l v0.32.0` empty, and `0` lingering PIDs over `e143571558f6bb0757a67cece3fc77d05f05bfc5..HEAD`.\n\
+      - **Recovery:** Emit validated `gate.report.v2` `FAIL` with a compact 4-column\
+      \ finding table and exact file/symbol anchors for targeted remediation."
+    verification: cargo fmt --all -- --check && git diff --check e143571558f6bb0757a67cece3fc77d05f05bfc5..HEAD
+      && swiftc -typecheck -warnings-as-errors src/macos/*.swift && swiftc -typecheck
+      -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift && cargo clippy
+      --workspace --all-targets --locked -- -D warnings && cargo test -p cito-native
+      --test native --locked ui::directory -- --test-threads=1 && cargo test -p cito-native
+      --test native --locked ui::render_stability -- --test-threads=1 && ./bin/cito
+      --version && test -z "$(git tag -l v0.32.0)"
+    evidence_template: '## Gate Receipt (`gate.report.v2`)
+
+      - Verdict: PASS | FAIL
+
+      - Range audited: `e143571558f6bb0757a67cece3fc77d05f05bfc5..HEAD`
+
+      - Guardrails (1..3): <PASS/FAIL + proof>
+
+      - Obligation Matrix (`SM-1..SM-3`, `#01..#36`): <36/36 status>
+
+      - Multimodal Screenshots (`read` of all 6 PNGs + dimensions): <verified>
+
+      - Automated Suites (`fmt`, `clippy`, `cargo test --workspace`, `pi-bridge.mjs`,
+      `site-clipboard.mjs`, `packaging/test_release.py`, `packaging/release.py check`,
+      `ruby -c`): <all green>
+
+      - Release Staging (`8/8` strict `codesign`, `0` HeadlessOracle symbols, `./bin/cito
+      --version` == `cito v0.32.0`): <verified>
+
+      - Live Isolated Smoke Probes (`0` lingering PIDs): <verified>
+
+      - Scope Exclusions (`git tag -l v0.32.0` empty, zero host/remote writes): <verified>'
+    refs:
+    - crates/cito-native/Cargo.toml
+    - crates/cito-native/src/core/state.rs
+    - src/macos/HeadlessOracle.swift
+    - site/index.html
+    - docs/DESIGN.md
+    - packaging/release.py
+    depends_on:
+    - v100.w9-gate-f6-remediation
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-11T02:27:57.874796Z'
+    done_at: '2026-12-11T02:37:01.529378+00:00'
+    evidence: "## Gate Receipt (`gate.report.v2`)\n- Verdict: PASS (`evidence_disposition:\
+      \ POSITIVE_GATE_EVIDENCE`, `valid: true`, `binding_checked: true`, 43/43 PROVEN,\
+      \ 0 DISPROVEN, 0 UNPROVEN, 0 findings; `/tmp/cito-v100-bindings/gate-delta3.report.json`)\n\
+      - Range audited: `e143571558f6bb0757a67cece3fc77d05f05bfc5..e1ac3d3bb6f1170747e3005f2450a7af3c1a37ec`\n\
+      - Guardrails (1..3): PASS (zero integration-specific or internal strings across\
+      \ `crates/cito-native/src/core/**`, `src/macos/*.swift`, public site/docs/manifests;\
+      \ `PRAGMA user_version = 7` preserved with additive `local_outbound_activity`\
+      \ and untouched `local_signals` CHECK; Hub wire values unchanged, UI-only `Prompt\
+      \ Guard` reframing).\n- Obligation Matrix (`SM-1..SM-3`, `#01..#36`): 43/43\
+      \ PROVEN (`F1`, `F2`, `F1-residual`, `F3`, `F4`, `F5`, `F6` and all 7 prior\
+      \ `UNPROVEN` checks closed across W7–W9 + DELTA1–DELTA3).\n- Multimodal Screenshots\
+      \ (`read` of all 6 PNGs + dimensions): verified at `e86de7a8` (Directory/Activity\
+      \ `1472×880`, Menu `760×988` showing `⌃⌥K`, Settings Apps `1040×1304`, Channels\
+      \ `1040×920`, Hubs `1040×1148`; assets untouched since `e86de7a8`).\n- Automated\
+      \ Suites:\n  - DELTA3 on `e1ac3d3b`: `cargo fmt --all -- --check` exit 0, `git\
+      \ diff --check e1435715..HEAD` exit 0, `swiftc -typecheck -warnings-as-errors\
+      \ src/macos/*.swift` (normal & `-DCITO_HEADLESS_ORACLE`) exit 0, `cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings` exit 0, `cargo test -p\
+      \ cito-native --test native --locked ui::directory -- --test-threads=1` 38 passed\
+      \ / 0 failed.\n  - Cumulative unchanged receipts reused from `6e445cc3` / `b2d5514f`\
+      \ / `e86de7a8`: `activity` (50 passed), `ui::settings_hubs` (52 passed), `ui::render_stability`\
+      \ (16 passed), `ui::menu` (37 passed), `available` (6 passed), `menu_reload_counts`\
+      \ (1 passed), `cargo test --workspace --locked` (1,355 passed / 9 ignored),\
+      \ `pi-bridge.mjs` (1 passed), `site-clipboard.mjs` (35 passed), `packaging/test_release.py`\
+      \ + `packaging/release.py check` + `ruby -c packaging/homebrew/cito.rb` (63\
+      \ passed).\n- Release Staging: 8/8 strict `codesign --verify --deep --strict`\
+      \ on all arm64 Mach-O binaries, 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`,\
+      \ `./bin/cito --version` == `cito v0.32.0`.\n- Live Isolated Smoke Probes: verified\
+      \ F1 authority isolation, F2 per-Hub `available_count`, #17 mounted sign-in\
+      \ pending repaint, #30 120s timeout staged preservation, and F6 matching-search\
+      \ pending `Show More` repaint on staged daemon + native AppKit (`0` lingering\
+      \ PIDs).\n- Scope Exclusions: `git tag -l v0.32.0` empty; zero GitHub Release,\
+      \ Homebrew tap, or host/remote writes."
+  - id: v100.w2b-hub-mcp-set-scope
+    name: 'Wave 2B (#04 Cloud MCP set_scope Hub RPC): Dedicated mcp_set_scope RPC
+      & Daemon Routing'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:contract-and-simplicity\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    -\
+      \ /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n\
+      \    - src/macos/**\n    - site/**\n    - docs/**\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n- **Deliver (`#04` Cloud MCP\
+      \ `set_scope` Hub RPC):**\n  - `[#04-HUB] crates/cito-native/src/core/hub.rs`\
+      \ — Add dedicated Hub RPC `\"mcp_set_scope\"` (parallel to `\"human_inbox_update\"\
+      `), leaving existing `kv_update` MCP protection intact: require authenticated\
+      \ `caller` (`FORBIDDEN` if missing); validate `scope` is `\"self\" | \"workspace\"\
+      ` (`INVALID_INPUT` otherwise); look up `kv_row(c, key)` returning `\"LISTENER_NOT_FOUND:\
+      \ Session is no longer listening\"` when absent; require `reg[\"harness\"] ==\
+      \ \"mcp\"` and caller principal ownership (`FORBIDDEN` otherwise); enforce CAS\
+      \ `revision` matching `ErrorCode::KvRevisionConflict` (`\"10071: wrong last\
+      \ sequence\"`) on mismatch; mutate ONLY `reg[\"scope\"]` and `reg[\"scope_explicit\"\
+      ] = true` without modifying `channels`, `lease_until_ms`, `binding_generation`,\
+      \ `updated_at_ms`, `remote_ingress`, `about`, or `title`; persist via `write_kv(...)`,\
+      \ push `{\"type\": \"kv\"}` visibility-drop event on `\"workspace\" -> \"self\"\
+      `, audit `\"mcp_set_scope\"`, and return `{\"ok\": true, \"revision\": ...,\
+      \ \"scope\": ...}`.\n  - `[#04-DAEMON] crates/cito-native/src/core/daemon/http_actions.rs:hub_control`\
+      \ — In `set_scope`, route `row[\"harness\"] == \"mcp\"` through `slot.rpc(\"\
+      mcp_set_scope\", &json!({\"key\": id, \"scope\": scope, \"revision\": rev}))`\
+      \ inside the existing 3-attempt CAS retry loop (refreshing `slot.directory()`\
+      \ on success), leaving `kv_update` MCP protection intact.\n  - `[#04-TESTS]\
+      \ crates/cito-native/tests/hub/cases.rs` & `crates/cito-native/tests/support/daemon/config_and_hubs.rs`\
+      \ — Verify own cloud `mcp` `set_scope` (`self <-> workspace`) preserves `channels`/`lease_until_ms`/`binding_generation`/`updated_at_ms`/`remote_ingress`/`about`/`title`,\
+      \ emits `{\"type\": \"kv\"}` visibility-drop event on `workspace -> self`, handles\
+      \ CAS revision conflict, rejects cross-principal `mcp_set_scope`, rejects non-MCP\
+      \ records, and returns `LISTENER_NOT_FOUND` when absent.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - `crates/cito-native/src/core/http_boundary.rs:158`\
+      \ maps `ErrorCode::KvRevisionConflict => \"10071\", 409;`, and `http_actions.rs:1444`\
+      \ checks `action_error_code(&error) != Some(ErrorCode::KvRevisionConflict)`\
+      \ for CAS retry—return `\"10071: wrong last sequence\"` (matching `kv_update`\
+      \ at `hub.rs:1148`) so both HTTP status 409 and the 3-attempt retry loop trigger\
+      \ cleanly.\n  - Check `owns_principal(s(&existing, \"principal_id\"), Some(caller))`\
+      \ (not gated behind `oidc(caller)` only, or matching `human_operation` caller\
+      \ ownership) so non-owner principals are rejected consistently.\n\n- **Hard\
+      \ Constraints:**\n  - Guardrail 1: Zero integration-specific logic or company/internal\
+      \ strings in `crates/cito-native/src/core/**`.\n  - Guardrail 3: Keep Hub wire\
+      \ values (`scope`: `\"self\" | \"workspace\"`) and `kv_update` MCP protection\
+      \ unchanged.\n\n- **Boundary:** Owner `software-engineer`; strictly within `scope.allowed_paths`;\
+      \ 100% file-disjoint from parallel `v100.w3-swift-foundation-and-chrome`.\n\
+      - **Admit:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, and Rust `core::hub`, `core::daemon`, and `daemon::config_and_hubs`\
+      \ tests pass with 0 warnings and 0 failures.\n- **Recovery:** Fix Rust Hub RPC,\
+      \ daemon `set_scope`, or test issues in-worktree within `allowed_paths` and\
+      \ re-verify until green."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked -p cito-native --lib core::hub
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v100.w2-state-daemon-projection
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T19:44:37.409266Z'
+    done_at: '2026-12-10T19:54:45.890693+00:00'
+    evidence: Integrated v100.w2b-hub-mcp-set-scope (commit 9ea21e6960a1ddb92e5a5d4804a9a18da8cfe728;
+      ff-merged on main). Added owner-only CAS Hub RPC mcp_set_scope in core/hub.rs
+      (leaving kv_update MCP guard intact), routed harness=='mcp' in http_actions.rs:hub_control
+      set_scope through slot.rpc('mcp_set_scope', ...), and verified cargo fmt, clippy
+      -D warnings, core::hub (162 passed/2 ignored), core::daemon (151 passed), and
+      daemon::config_and_hubs (38 passed/1 ignored).
+  - id: v100.w7-gate-f1-f2-remediation
+    name: 'Wave 7 (Gate F1/F2 Remediation — SM-3, #05, #08, #11, #12): Hub-Authority
+      Outbound Activity Isolation, Unclipped Per-Hub Available Total & Release Restaging
+      [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
+      \    - crates/cito-native/src/core/state_tests.rs\n    - crates/cito-native/src/core/session_activity.rs\n\
+      \    - crates/cito-native/src/core/daemon/mod.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - src/macos/Models.swift\n    - src/macos/MenuSurface.swift\n    - crates/cito-native/tests/support/ui/menu.rs\n\
+      \    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n \
+      \   - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - site/**\n    - packaging/**\n    - docs/**\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Deliver:**\n  - **[F1 / SM-3, #08, #11, #12] Hub-Authority\
+      \ Outbound Activity Isolation (`state.rs`, `state/activity.rs`, `daemon/mod.rs`,\
+      \ `daemon/http_actions.rs`, `daemon/projection.rs`):**\n    - Scope `local_outbound_activity`\
+      \ admission to the active Hub's current canonical endpoint (`same_canonical_hub_endpoint`)\
+      \ AND non-empty authenticated `principal_id` (`principal_ids_equal`), never\
+      \ merely profile label `hub`. Exclude unestablished/signed-out OIDC profiles\
+      \ and disabled profiles without deleting historical rows; preserve same-authority\
+      \ history when switching back.\n    - Reuse ONE shared predicate (`outbound_is_current`)\
+      \ across every outbound Activity reader and mutator: `visit_activity` (page,\
+      \ total, unread, `activity_has_any`, membership digest), `scoped_activity_counts`,\
+      \ `activity_message` (shared by `read_activity_message`, `copy_activity_message`,\
+      \ and `reply_preview`), and `clear_activity_history` (exact `DELETE FROM local_outbound_activity\
+      \ WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?` and bulk membership).\n\
+      \    - Sync current Hub authorities from `DaemonService` (`reload_slot_authorities`,\
+      \ `retire_slot`, `TestService::replace_slot`, `slots.clear()`) and rotate `activity_epoch`\
+      \ (`invalidate_activity_snapshots`) whenever Hub authorities change so stale\
+      \ `activity_snapshot`s or `signal_id`s from a prior endpoint/principal cannot\
+      \ read, copy, or clear replacement authority state.\n    - Add unit (`state_tests.rs`)\
+      \ and live daemon/integration tests (`daemon/tests.rs`) covering same-profile\
+      \ Hub endpoint/principal replacement (listing, `activity_has_any`, `read_activity_message`,\
+      \ `copy_activity_message`, `reply_preview`, single & bulk `clear_activity_history`,\
+      \ stale snapshot rejection, same-authority history preservation) plus OIDC sign-out\
+      \ / account switch.\n  - **[F2 / #05] Unclipped Per-Hub Available Total & Menu\
+      \ Overflow (`session_activity.rs`, `daemon/projection.rs`, `Models.swift`, `MenuSurface.swift`,\
+      \ `ui/menu.rs`):**\n    - Keep the bounded 8-per-provider-per-Hub preview rows\
+      \ in `AvailableInventory` (`session_activity.rs`), and in that exact pass compute\
+      \ the full eligible per-Hub `available_count` before preview truncation (mirroring\
+      \ `needs_reload_count`).\n    - Project `available_count` onto `frame[\"hubs\"\
+      ][*]` in `daemon/projection.rs` (`snapshot_from` and `status_snapshot`, preserving\
+      \ cached `available_count` on `status_snapshot` when discovery is unchanged).\n\
+      \    - Decode `available_count: Int?` on `HubSummary` (`Models.swift`) and consume\
+      \ `max(targetHubObj?.available_count ?? 0, hubAvailable.count)` in `MenuSurface.swift`\
+      \ for both `\"AVAILABLE ON THIS MAC · \\(availableTotal)\"` and `\"Show all\
+      \ \\(availableTotal) in Directory…\"` (`availableTotal > visibleAvailable.count`).\n\
+      \    - Add daemon producer tests (`daemon/tests.rs`) and an unstubbed real-daemon-to-UI\
+      \ test (`tests/support/ui/menu.rs`) covering 1 provider with 9 and 60 eligible\
+      \ sessions (`AVAILABLE ON THIS MAC · 9` + `Show all 9 in Directory…`), 8 eligible\
+      \ sessions (no overflow), 0 eligible sessions, and per-Hub listening exclusion.\n\
+      \  - **[Staging & Guardrails] Release Binary Restaging & Invariants:**\n   \
+      \ - Restage `bin/**` and `plugins/*/bin/**` via `RUSTFLAGS='-D warnings' cargo\
+      \ build --release --locked` (`8/8` strict `codesign --verify --deep --strict`,\
+      \ `0` `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`, `./bin/cito --version`\
+      \ == `cito v0.32.0`). Preserve `PRAGMA user_version = 7`, untouched `local_signals`\
+      \ CHECK constraints, zero integration-specific/internal strings in core/Swift,\
+      \ and empty `git tag -l v0.32.0`.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - `state.rs` holds `activity_epoch` (`Arc<Mutex<String>>`) and can maintain\
+      \ a synchronized per-Hub current `(canonical_endpoint, principal_id)` authority\
+      \ map populated from `DaemonService` slot lifecycle (`reload_slot_authorities`,\
+      \ `retire_slot`, `slots.clear()`, and `TestService::replace_slot` in `daemon/tests.rs`),\
+      \ calling `invalidate_activity_snapshots()` whenever the map changes.\n  - Check\
+      \ `state/activity.rs:51-78` (`visit_activity`), `:232-248` (`activity_message`),\
+      \ `:249-310` (`clear_activity_history`), `state.rs:852-864` (`scoped_activity_counts`),\
+      \ and `daemon/projection.rs:758,895-921,1652` so every outbound path filters\
+      \ through `outbound_is_current` without altering incoming `local_signals` admission\
+      \ or existing `state_tests.rs` fixtures.\n  - Mirror `needs_reload_count` across\
+      \ `AvailableInventory` (`session_activity.rs:117-125,561-673`), `daemon/projection.rs:948-958,1060-1074`\
+      \ (`snapshot_from` & `status_snapshot`), `Models.swift:245,291`, and `MenuSurface.swift:622-634,952-960,1185-1200`.\n\
+      \n- **Boundary:** Owner `senior-engineer`; repo mutations strictly within `scope.allowed_paths`\
+      \ (`bin/**`, `plugins/*/bin/**` restaged cleanly). Zero touches to `plan.yaml`,\
+      \ version manifests, `site/**`, `docs/**`, `packaging/**`, `~/.cito/**`, `~/.pi/**`,\
+      \ `/Applications/Cito.app/**`, or git tags. Reversible via git worktree/commit\
+      \ revert.\n- **Admit:** All F1 and F2 unit, daemon, and real-daemon-to-UI tests\
+      \ pass; `cargo fmt`, both `swiftc -typecheck` checks (normal & `-DCITO_HEADLESS_ORACLE`),\
+      \ `cargo clippy`, targeted `cito_native` + `ui::menu` suites, and `RUSTFLAGS='-D\
+      \ warnings' cargo build --release --locked` succeed with `8/8` strict `codesign`,\
+      \ `0` `HeadlessOracle` symbols, `./bin/cito --version` == `cito v0.32.0`, and\
+      \ empty `git tag -l v0.32.0`.\n- **Recovery:** On failure or scope conflict,\
+      \ leave zero lingering test processes or stray files, preserve diagnostics,\
+      \ and stop without bypassing `blocked_paths`."
+    verification: cargo fmt --all -- --check && swiftc -typecheck -warnings-as-errors
+      src/macos/*.swift && swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE
+      src/macos/*.swift && cargo clippy --workspace --all-targets --locked -- -D warnings
+      && cargo test -p cito-native --lib --locked activity && cargo test -p cito-native
+      --lib --locked available && cargo test -p cito-native --lib --locked menu_reload_counts
+      && cargo test -p cito-native --test native --locked ui::menu -- --test-threads=1
+      && RUSTFLAGS='-D warnings' cargo build --release --locked && ./bin/cito --version
+      && test -z "$(git tag -l v0.32.0)"
+    evidence_template: '1. F1 unit & daemon tests (authority swap, OIDC sign-out/switch,
+      stale snapshot rejection, same-authority preservation): <cmd + pass counts>
+
+      2. F2 daemon producer & real-daemon-to-UI ui::menu tests (0/8/9/60 eligible
+      + per-Hub exclusion): <cmd + pass counts>
+
+      3. Static & lint checks (cargo fmt, swiftc -typecheck normal & -DCITO_HEADLESS_ORACLE,
+      cargo clippy -D warnings): <exit codes>
+
+      4. Release restaging & signing (cargo build --release --locked, 8/8 codesign
+      --verify --deep --strict, 0 HeadlessOracle symbols, ./bin/cito --version ==
+      cito v0.32.0, git tag -l v0.32.0 empty): <receipts>'
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - src/macos/Models.swift
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v100.w6-site-docs-release-prep
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-11T01:01:34.141004Z'
+    done_at: '2026-12-11T01:20:57.031083+00:00'
+    evidence: "Integrated commit 9a78d416098b44d78fb14337d6ee8606f98cee16 (rebased\
+      \ from worktree commit 305b90598da8f27f7ce00f696dd009dbb97c4278, worktree and\
+      \ temporary branch removed, CodeGraph synced).\n\n1. F1 unit & daemon tests\
+      \ (authority swap, OIDC sign-out/switch, stale snapshot rejection, same-authority\
+      \ preservation):\n   - Unified `ActivityScope` + `outbound_is_current` predicate\
+      \ in `crates/cito-native/src/core/state/activity.rs` & `state.rs` synced via\
+      \ `DaemonService::sync_activity_authorities` (`reload_slots`, `retire_slot`,\
+      \ `slots.clear()`, `TestService::replace_slot`), rotating `activity_epoch` on\
+      \ authority changes, across `visit_activity`, `scoped_activity_counts`, `activity_message`\
+      \ (`read_activity_message`, `copy_activity_message`, `reply_preview`), and `clear_activity_history`\
+      \ (`DELETE ... WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?`).\n\
+      \   - `cargo test -p cito-native --lib --locked activity` -> 50 passed, 0 failed\
+      \ (includes `outbound_activity_scopes_membership_counts_and_clear_by_normalized_authority`,\
+      \ `outbound_activity_survives_profile_replacement_without_crossing_authority`,\
+      \ `oidc_activity_requires_an_established_subject_and_scopes_reply_previews`).\n\
+      2. F2 daemon producer & real-daemon-to-UI ui::menu tests (0/8/9/60 eligible\
+      \ + per-Hub exclusion):\n   - Computed per-Hub `AvailableCounts { available,\
+      \ needs_reload }` in `AvailableInventory` (`crates/cito-native/src/core/session_activity.rs`)\
+      \ before 8-row preview truncation, projected `available_count` in `crates/cito-native/src/core/daemon/projection.rs`\
+      \ (`snapshot_from` & `status_snapshot`), decoded on `Hub` in `src/macos/Models.swift`,\
+      \ and consumed via `availableTotal = max(targetHubObj?.available_count ?? 0,\
+      \ hubAvailable.count)` in `src/macos/MenuSurface.swift`.\n   - `cargo test -p\
+      \ cito-native --lib --locked available` -> 6 passed, 0 failed; `menu_reload_counts`\
+      \ -> 1 passed, 0 failed.\n   - `cargo test -p cito-native --test native --locked\
+      \ ui::menu -- --test-threads=1` -> 37 passed, 0 failed (includes real-daemon-to-UI\
+      \ `available_menu_counts_full_daemon_inventory_before_preview` covering 0, 8,\
+      \ 9, 60 eligible + per-Hub listening exclusion).\n3. Static & lint checks:\n\
+      \   - `cargo fmt --all -- --check` -> exit 0.\n   - `swiftc -typecheck -warnings-as-errors\
+      \ src/macos/*.swift` -> exit 0.\n   - `swiftc -typecheck -warnings-as-errors\
+      \ -DCITO_HEADLESS_ORACLE src/macos/*.swift` -> exit 0.\n   - `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings` -> exit 0.\n4. Release restaging &\
+      \ signing:\n   - `RUSTFLAGS='-D warnings' cargo build --release --locked` ->\
+      \ exit 0, all 8 Mach-O binaries restaged and committed (`bin/cito-native-darwin-arm64`,\
+      \ `bin/cito-ui-darwin-arm64`, `plugins/*/bin/*`).\n   - Direct parent check:\
+      \ 8/8 Mach-O binaries passed `codesign --verify --deep --strict`; `nm -gU bin/cito-ui-darwin-arm64\
+      \ | grep -c HeadlessOracle` == 0; `./bin/cito --version` == `cito v0.32.0`;\
+      \ `git tag -l v0.32.0` empty."
+  - id: v100.w8-gate-residual-remediation
+    name: 'Wave 8 (Gate Residual Remediation — F1-residual/SM-3/#11, F3/#17, F4/#27,
+      F5/#35): Activity Snapshot Binding, Hubs Sign-In Pending Repaint, Show More
+      Error Settlement, Guide Sync & Release Restaging [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/Companion.swift\n    - src/macos/SettingsHubsTab.swift\n  \
+      \  - src/macos/SettingsSurface.swift\n    - crates/cito-native/tests/support/ui/directory.rs\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/render_stability.rs\n\
+      \    - site/docs/guide.html\n    - bin/**\n    - plugins/*/bin/**\n  blocked_paths:\n\
+      \    - plan.yaml\n    - ~/.cito/**\n    - ~/.pi/**\n    - /Applications/Cito.app/**\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - packaging/**\n\
+      \    - docs/**\n```\n[REQUIRES_SKILL: dse-closure]\n\n- **Deliver:**\n  - **[F1-residual\
+      \ / SM-3, #11] Activity Show More & Copy Generation/Authority Binding (`DirectorySurface.swift`,\
+      \ `daemon/http_actions.rs`, `daemon/tests.rs`, `ui/directory.rs`, `ui/render_stability.rs`):**\n\
+      \    - `DirectorySurface.swift` (`copyActivity`, `requestActivityBody`) MUST\
+      \ guard `matchesActivityProjection` and non-nil `activitySnapshot` and attach\
+      \ `activity_snapshot` from the current Activity projection to `copy_activity_message`\
+      \ and `read_activity_message`.\n    - A delayed `Show More` (`read_activity_message`)\
+      \ or `Copy` (`copy_activity_message`) carrying a stale pre-replacement `activity_snapshot`\
+      \ MUST reject (`STALE_GENERATION`) even when the replacement Hub authority contains\
+      \ a row with the exact same `(hub, signal_id)`, while reading/copying that current\
+      \ row from its fresh projection and from restored same-authority history succeeds.\n\
+      \    - Exercise BOTH paths (delayed old-snapshot rejection on same-ID replacement\
+      \ + fresh-projection and restored-authority success) via unstubbed real-daemon-to-AppKit\
+      \ tests in `tests/support/ui/directory.rs` (plus daemon test in `daemon/tests.rs`\
+      \ if applicable, and update synthetic fixtures in `tests/support/ui/render_stability.rs`\
+      \ to provide `activity_snapshot`).\n  - **[F3 / #17] Hubs & Network Mounted\
+      \ Sign-In Pending Repaint While Editing (`SettingsHubsTab.swift`, `SettingsSurface.swift`,\
+      \ `Companion.swift`, `ui/settings_hubs.rs`):**\n    - While a Hubs & Network\
+      \ field editor (`host_name`, etc.) has focus, pending-to-settled `hub_action`\
+      \ sign-in transitions for a Hub MUST repaint that Hub's mounted recovery control\
+      \ (`Signing In…` + disabled while pending, restored when settled/expired) without\
+      \ replacing the active field editor, while unrelated Hubs and non-sign-in reconnect\
+      \ actions do not show `Signing In…`.\n    - Add AppKit UI test coverage in `tests/support/ui/settings_hubs.rs`\
+      \ proving active `host_name` editor stays intact while `Sign In…` transitions\
+      \ to disabled `Signing In…` and back upon settlement.\n  - **[F4 / #27] Activity\
+      \ Show More Failure/Timeout Error Presentation (`Companion.swift`, `DirectorySurface.swift`,\
+      \ `ui/directory.rs`):**\n    - A current `Show More` (`read_activity_message`)\
+      \ failure or timeout MUST clear `activityBody` and settle once into the scoped\
+      \ `directoryAction` diagnostic notice without disturbing Clipboard or selection,\
+      \ while stale/obsolete receipts (collapsed, deselected, or superseded requests)\
+      \ clear/ignore silently without false error banners.\n    - Add AppKit UI test\
+      \ coverage in `tests/support/ui/directory.rs` covering failed and timed-out\
+      \ `Show More` showing the scoped diagnostic while stale/collapsed `read_activity_message`\
+      \ failures remain suppressed.\n  - **[F5 / #35] Public Guide Deferred Reply\
+      \ Acknowledgment (`site/docs/guide.html`):**\n    - Update `site/docs/guide.html`\
+      \ (around line 270) so it accurately states that opening or canceling **Reply**\
+      \ leaves a Human message unread and sending a reply (or **Mark Read**) marks\
+      \ it read, matching `#11` and runtime behavior.\n  - **[Staging & Guardrails]\
+      \ Release Binary Restaging & Invariants:**\n    - Restage `bin/**` and `plugins/*/bin/**`\
+      \ via `RUSTFLAGS='-D warnings' cargo build --release --locked` (`8/8` strict\
+      \ `codesign --verify --deep --strict`, `0` `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`,\
+      \ `./bin/cito --version` == `cito v0.32.0`, empty `git tag -l v0.32.0`). Preserve\
+      \ `PRAGMA user_version = 7`, wire compatibility, and zero integration-specific/internal\
+      \ strings in core/Swift.\n\n- **Implementation Notes (Non-Binding):**\n  - `DirectorySurface.swift:1471-1489`:\
+      \ check `matchesActivityProjection` and `let snapshot = activitySnapshot` in\
+      \ `copyActivity` and `requestActivityBody`, passing `\"activity_snapshot\":\
+      \ snapshot`. Update `tests/support/ui/render_stability.rs:536,571` synthetic\
+      \ directory fixtures to include `\"activity_snapshot\": \"1:fixture\"`; keep\
+      \ direct non-UI callers such as `tests/support/daemon/discovery_and_setup.rs:391`\
+      \ intact if `http_actions.rs` validates supplied snapshots.\n  - `SettingsHubsTab.swift:1150-1167`\
+      \ (`refreshMountedHubRows` / `SettingsHubsView`): track rendered per-Hub sign-in\
+      \ pending state alongside `renderedRows` so pending-only transitions repaint\
+      \ mounted Hub rows while preserving the active field editor; ensure `Companion.swift`\
+      \ triggers `rebuildSettingsPanel(preservingEditor: true, tabs: [.hubs])` on\
+      \ both sign-in start and sign-in settle/expiry.\n  - `Companion.swift:1506-1519`\
+      \ (`settleReceipt`) & `1889-1895`: route failed/expired current `read_activity_message`\
+      \ receipts into `directoryAction` error presentation (mirroring `copy_activity_message`\
+      \ error ownership without altering clipboard/selection) while suppressing stale/collapsed/deselected\
+      \ receipts.\n  - `site/docs/guide.html:270`: revise `\"Opening <strong>Reply</strong>\
+      \ marks that Human message read.\"` to distinguish opening/canceling **Reply**\
+      \ from sending a reply (or **Mark Read**).\n\n- **Boundary:** Owner `senior-engineer`;\
+      \ repo mutations strictly within `scope.allowed_paths` (`bin/**`, `plugins/*/bin/**`\
+      \ restaged cleanly). Zero touches to `plan.yaml`, version manifests, `docs/**`,\
+      \ `packaging/**`, `~/.cito/**`, `~/.pi/**`, `/Applications/Cito.app/**`, or\
+      \ git tags. Reversible via git worktree/commit revert.\n- **Admit:** All F1-residual,\
+      \ F3, F4, and F5 tests pass; `cargo fmt`, both `swiftc -typecheck` checks (normal\
+      \ & `-DCITO_HEADLESS_ORACLE`), `cargo clippy`, targeted Rust/UI tests (`activity`,\
+      \ `ui::directory`, `ui::settings_hubs`, `ui::render_stability`), `node --test\
+      \ crates/cito-native/tests/support/site-clipboard.mjs`, and `RUSTFLAGS='-D warnings'\
+      \ cargo build --release --locked` pass with `8/8` strict `codesign`, `0` `HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`, `./bin/cito --version` == `cito v0.32.0`,\
+      \ and empty `git tag -l v0.32.0`.\n- **Recovery:** On failure or scope conflict,\
+      \ leave zero lingering test processes or stray files, preserve diagnostics,\
+      \ and stop without bypassing `blocked_paths`."
+    verification: cargo fmt --all -- --check && swiftc -typecheck -warnings-as-errors
+      src/macos/*.swift && swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE
+      src/macos/*.swift && cargo clippy --workspace --all-targets --locked -- -D warnings
+      && cargo test -p cito-native --lib --locked activity && cargo test -p cito-native
+      --test native --locked ui::directory -- --test-threads=1 && cargo test -p cito-native
+      --test native --locked ui::settings_hubs -- --test-threads=1 && cargo test -p
+      cito-native --test native --locked ui::render_stability -- --test-threads=1
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs && RUSTFLAGS='-D
+      warnings' cargo build --release --locked && ./bin/cito --version && test -z
+      "$(git tag -l v0.32.0)"
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - src/macos/DirectorySurface.swift
+    - src/macos/Companion.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsSurface.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - site/docs/guide.html
+    depends_on:
+    - v100.w7-gate-f1-f2-remediation
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-11T01:36:38.845081Z'
+    done_at: '2026-12-11T01:59:00.488870+00:00'
+    evidence: "Integrated commit 9814b4e4b420568a14db8d4ae0ea18e7f2209716 (rebased\
+      \ from worktree commit e3c18a38d40c44e67254c8f6453f8dc4e971a70c with verified\
+      \ identical tree diff, worktree and branch removed, CodeGraph synced).\n\n1.\
+      \ F1-residual (`SM-3`, `#11`): `DirectorySurface.swift` (`copyActivity`, `requestActivityBody`)\
+      \ now guards `matchesActivityProjection` + non-nil `activitySnapshot` and sends\
+      \ `activity_snapshot` on `copy_activity_message` and `read_activity_message`\
+      \ (removing redundant `DirectoryTableView.expandedActivity` into unified `ActivityBody`\
+      \ enum). Real-daemon-to-AppKit test `activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reused`\
+      \ (`ui::directory`) passed, rejecting delayed pre-replacement `Show More` &\
+      \ `Copy` with `STALE_GENERATION` even when the replacement Hub reused the exact\
+      \ `(hub, signal_id)`, and succeeding on fresh replacement & restored original\
+      \ rows.\n2. F3 (`#17`): `SettingsHubsTab.swift` `refreshMountedHubRows` now\
+      \ compares mounted `login_hub:<hub>` control enabled state against `hubSignInPending(hub.name)`,\
+      \ repainting `Sign In…` <-> disabled `Signing In…` without disturbing active\
+      \ `host_name` editor. `mounted_hub_sign_in_settles_without_replacing_the_host_name_editor`\
+      \ (`ui::settings_hubs`) passed across active editor, reconnect, sign-in settle,\
+      \ and timeout expiry.\n3. F4 (`#27`): `Companion.swift` routes current `read_activity_message`\
+      \ failures/timeouts into `directoryAction` error banner via `directoryActionOps`\
+      \ + `activityBody` `didSet` owner clearing, keeping collapsed/deselected/superseded\
+      \ receipts silent. `show_more_reports_only_the_current_rows_failure_or_timeout`\
+      \ (`ui::directory`) passed.\n4. F5 (`#35`): Updated `site/docs/guide.html:270`\
+      \ to accurately distinguish opening/canceling **Reply** (leaves unread) from\
+      \ sending a reply or **Mark Read** (marks read).\n5. Verification & Staging\
+      \ (`CARGO_BUILD_JOBS=4`):\n   - `cargo fmt --all -- --check` -> exit 0\n   -\
+      \ `swiftc -typecheck -warnings-as-errors src/macos/*.swift` & `-DCITO_HEADLESS_ORACLE`\
+      \ -> exit 0\n   - `cargo clippy --workspace --all-targets --locked -- -D warnings`\
+      \ -> exit 0\n   - `activity` (50 passed), `ui::directory` (37 passed), `ui::settings_hubs`\
+      \ (52 passed), `ui::render_stability` (16 passed), `site-clipboard.mjs` (35\
+      \ passed)\n   - `RUSTFLAGS='-D warnings' cargo build --release --locked` ->\
+      \ exit 0; 8/8 strict `codesign`, 0 `HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`,\
+      \ `./bin/cito --version` == `cito v0.32.0`, `git tag -l v0.32.0` empty."
+  - id: v100.w9-gate-f6-remediation
+    name: 'Wave 9 (Gate F6 Remediation — #11, #27): Activity Context Reset Cell Repaint
+      & Release Restaging [REQUIRES_SKILL: dse-closure]'
+    status: done
+    description: "```yaml\nstep_type: implementation\neffect_class: modifies_repo\n\
+      repo_change_policy: modifies_repo\ntags:\n  - REQUIRES_SKILL:dse-closure\nscope:\n\
+      \  allowed_paths:\n    - src/macos/DirectorySurface.swift\n    - src/macos/Companion.swift\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n    - bin/**\n    -\
+      \ plugins/*/bin/**\n  blocked_paths:\n    - plan.yaml\n    - ~/.cito/**\n  \
+      \  - ~/.pi/**\n    - /Applications/Cito.app/**\n    - crates/cito-native/Cargo.toml\n\
+      \    - Cargo.lock\n    - site/**\n    - packaging/**\n    - docs/**\n```\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\n- **Deliver:**\n  - **[F6 / #11, #27] Activity Context Reset\
+      \ Cell Repaint (`src/macos/DirectorySurface.swift`, `src/macos/Companion.swift`,\
+      \ `crates/cito-native/tests/support/ui/directory.rs`):**\n    - Whenever `resetDirectoryActionContext()`,\
+      \ `renderActivityRows()`, or `Companion.swift` receipt handling clears an active\
+      \ or pending `activityBody` while the same Activity row remains mounted in `directoryTableView`,\
+      \ immediately invalidate and repaint that mounted row (`noteHeightOfRows` +\
+      \ `reloadData(forRowIndexes:columnIndexes:)`) even when its daemon DTO (`ActivityItem`)\
+      \ is unchanged.\n    - When `Show More` is pending (button showing `Show Less`)\
+      \ and changing the Activity search (`directoryQuery`) retains the exact same\
+      \ projected row, the row MUST show `Show More` immediately and after refresh,\
+      \ stale in-flight replies MUST stay silent, clicking `Show More` next MUST dispatch\
+      \ exactly one fresh `read_activity_message` request, and clicking `Show Less`\
+      \ on a genuinely expanded item MUST collapse without issuing any request.\n\
+      \    - Add an unstubbed real-daemon-to-AppKit test in `crates/cito-native/tests/support/ui/directory.rs`\
+      \ exercising this full transition (pending `Show More` -> matching search retaining\
+      \ same row -> immediate and refreshed `Show More` label -> delayed old reply\
+      \ silent -> fresh `Show More` dispatches 1 request -> expanded `Show Less` collapses\
+      \ with 0 requests).\n  - **[Staging & Verification] Release Binary Restaging\
+      \ & Invariants (`bin/**`, `plugins/*/bin/**`):**\n    - Restage `bin/**` and\
+      \ `plugins/*/bin/**` via `RUSTFLAGS='-D warnings' cargo build --release --locked`\
+      \ and verify `8/8` strict `codesign --verify --deep --strict`, `0` `HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`, `./bin/cito --version` == `cito v0.32.0`,\
+      \ and empty `git tag -l v0.32.0`. Preserve `PRAGMA user_version = 7`, wire compatibility,\
+      \ and zero integration-specific/internal strings in core/Swift.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - `src/macos/Companion.swift:85–103,177,1512–1531`\
+      \ and `src/macos/DirectorySurface.swift:164–172,1146–1217,1498–1513`: `activityBody`\
+      \ clearance currently updates state without repainting the mounted `directoryTableView`\
+      \ row when `updateTableRows` sees byte-identical `ActivityItem` DTOs (or before\
+      \ a refresh arrives). Repainting the previously expanded/pending mounted row\
+      \ on `activityBody` transition (or tracking rendered expanded identity alongside\
+      \ DTO diffing) keeps mounted cell labels and heights synchronized across `resetDirectoryActionContext()`,\
+      \ `renderActivityRows()`, and early-return receipt clears.\n  - Check sibling\
+      \ `activityBody = nil` transitions across `Companion.swift` and `DirectorySurface.swift`\
+      \ so no other same-row context/filter/selection reset leaves a stale `Show Less`\
+      \ label mounted.\n  - Reference `crates/cito-native/tests/support/ui/directory.rs:4047–4116`\
+      \ for the real-daemon `RelayLoop` + headless AppKit harness pattern.\n\n- **Boundary:**\
+      \ Owner `senior-engineer`; repo mutations strictly within `scope.allowed_paths`\
+      \ (`bin/**`, `plugins/*/bin/**` restaged cleanly). Zero touches to `plan.yaml`,\
+      \ version manifests, `site/**`, `docs/**`, `packaging/**`, `~/.cito/**`, `~/.pi/**`,\
+      \ `/Applications/Cito.app/**`, or git tags. Reversible via git worktree/commit\
+      \ revert.\n- **Admit:** `cargo fmt --all -- --check`, both `swiftc -typecheck\
+      \ -warnings-as-errors src/macos/*.swift` checks (normal & `-DCITO_HEADLESS_ORACLE`),\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test\
+      \ -p cito-native --test native --locked ui::directory -- --test-threads=1`,\
+      \ and `RUSTFLAGS='-D warnings' cargo build --release --locked` pass with `8/8`\
+      \ strict `codesign --verify --deep --strict`, `0` `HeadlessOracle` symbols in\
+      \ `bin/cito-ui-darwin-arm64`, `./bin/cito --version` == `cito v0.32.0`, and\
+      \ empty `git tag -l v0.32.0`.\n- **Recovery:** On failure or scope conflict,\
+      \ leave zero lingering test processes or stray files, preserve diagnostics,\
+      \ and stop without bypassing `blocked_paths`."
+    verification: cargo fmt --all -- --check && swiftc -typecheck -warnings-as-errors
+      src/macos/*.swift && swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE
+      src/macos/*.swift && cargo clippy --workspace --all-targets --locked -- -D warnings
+      && cargo test -p cito-native --test native --locked ui::directory -- --test-threads=1
+      && RUSTFLAGS='-D warnings' cargo build --release --locked && ./bin/cito --version
+      && test -z "$(git tag -l v0.32.0)"
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v100.w8-gate-residual-remediation
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-11T02:14:08.764117Z'
+    done_at: '2026-12-11T02:27:47.882775+00:00'
+    evidence: "Integrated commit 0f1108c8ed16454793f3f0bf35ca777a730a48cf (rebased\
+      \ from worktree commit 917d888be39fc92770bc3396065a80d604273ee8 with verified\
+      \ identical tree diff, worktree and branch removed, CodeGraph synced).\n\n1.\
+      \ F6 (`#11`, `#27`): Centralized mounted Activity row repaint into `activityBody.didSet`\
+      \ (`Companion.swift`) via `repaintActivityBody(_:)` (`DirectorySurface.swift`),\
+      \ removing 3 redundant manual reload blocks and fixing `renderActivityRows()`\
+      \ ordering so `activityBody = nil` repaints before replacing `activityFilteredItems`.\
+      \ Real-daemon-to-AppKit test `matching_activity_search_repaints_the_pending_body_before_and_after_refresh`\
+      \ (`ui::directory`) verified `Show More` displays immediately and after matching\
+      \ search refresh, delayed replies stay silent, fresh `Show More` emits exactly\
+      \ 1 request, and collapsing expanded `Show Less` emits 0 requests.\n2. Verification\
+      \ & Staging (`CARGO_BUILD_JOBS=4`):\n   - `cargo fmt --all -- --check` -> exit\
+      \ 0\n   - `swiftc -typecheck -warnings-as-errors src/macos/*.swift` & `-DCITO_HEADLESS_ORACLE`\
+      \ -> exit 0\n   - `cargo clippy --workspace --all-targets --locked -- -D warnings`\
+      \ -> exit 0 (`1m 38s`)\n   - `cargo test -p cito-native --test native --locked\
+      \ ui::directory -- --test-threads=1` -> 38 passed, 0 failed (`109.10s`)\n  \
+      \ - `RUSTFLAGS='-D warnings' cargo build --release --locked` -> exit 0 (`2m\
+      \ 03s`), 8/8 strict `codesign --verify --deep --strict`, 0 `HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`, `./bin/cito --version` == `cito v0.32.0`,\
+      \ `git tag -l v0.32.0` empty."

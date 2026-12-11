@@ -112,7 +112,7 @@ enum DispatchCheck {
 pub struct LocalState {
     pub db: Database,
     pub(super) instance_id: Arc<str>,
-    activity_epoch: Arc<Mutex<String>>,
+    activity_scope: Arc<Mutex<activity::ActivityScope>>,
     discovery_revisions: Arc<Mutex<HashMap<String, Arc<AtomicU64>>>>,
     registration_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
@@ -140,7 +140,7 @@ impl LocalState {
                 && c.query("PRAGMA table_info(local_sent_idempotency)", &[])?
                     .iter()
                     .any(|r| r["name"] == "fallback_key")
-                && c.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('local_instance','directory_mru')", &[])?.len() == 2
+                && c.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('local_instance','directory_mru','local_outbound_activity')", &[])?.len() == 3
                 && c.query("PRAGMA table_info(local_hub_aliases)", &[])?
                     .iter()
                     .any(|r| r["name"] == "source_config")
@@ -185,6 +185,11 @@ impl LocalState {
                 hub TEXT NOT NULL DEFAULT 'default', dedup_id TEXT NOT NULL, request_hash TEXT NOT NULL,
                 signal_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, to_listener_id TEXT NOT NULL, status TEXT NOT NULL,
                 held_reason TEXT, expires_at_iso TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY(hub,dedup_id));
+                CREATE TABLE IF NOT EXISTS local_outbound_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, hub TEXT NOT NULL, hub_url TEXT NOT NULL, principal_id TEXT NOT NULL,
+                signal_id TEXT NOT NULL, listener_id TEXT NOT NULL, target_public_id TEXT NOT NULL, target_user TEXT NOT NULL,
+                target_harness TEXT NOT NULL, target_title TEXT NOT NULL, from_user TEXT NOT NULL, from_host_name TEXT NOT NULL, message TEXT NOT NULL,
+                in_reply_to TEXT, created_at TEXT NOT NULL, UNIQUE(hub,signal_id));
                 CREATE TABLE IF NOT EXISTS local_hub_aliases(hub_url TEXT NOT NULL, alias TEXT NOT NULL, route_url TEXT NOT NULL DEFAULT '', target_hub TEXT, source_config TEXT, PRIMARY KEY(hub_url, alias));
                 CREATE TABLE IF NOT EXISTS daemon_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),pid INTEGER NOT NULL,port INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending_hub_acks(hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,channel_id TEXT NOT NULL,acked_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,node_id,signal_id));
@@ -275,7 +280,7 @@ impl LocalState {
         Ok(Self {
             db,
             instance_id,
-            activity_epoch: Arc::new(Mutex::new(crate::plugins::random_uuid_v4())),
+            activity_scope: Arc::new(Mutex::new(activity::ActivityScope::new())),
             discovery_revisions: Arc::new(Mutex::new(HashMap::new())),
             registration_locks: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -841,18 +846,30 @@ impl LocalState {
 
     /// Count all visible current history and human unread without loading message payloads.
     pub fn activity_counts(&self) -> Result<(u64, u64), String> {
-        let rows = self.db.query("SELECT s.principal_id AS source,l.principal_id AS target,count(*) AS total,sum(CASE WHEN l.harness='human' AND s.acknowledged_at_ms IS NULL THEN 1 ELSE 0 END) AS unread FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND l.status!='FENCED_INACTIVE' AND l.hub_url!='' AND s.hub_url=l.hub_url GROUP BY s.principal_id,l.principal_id", &[])?;
-        Ok(rows
-            .iter()
-            .filter(|row| {
-                super::auth::principal_ids_equal(string(row, "source"), string(row, "target"))
-            })
-            .fold((0, 0), |(total, unread), row| {
-                (
-                    total + row["total"].as_u64().unwrap_or(0),
-                    unread + row["unread"].as_u64().unwrap_or(0),
-                )
+        self.scoped_activity_counts("")
+    }
+    // The Activity affordance follows the selected Hub; the menu badge is global.
+    pub(super) fn scoped_activity_counts(&self, hub: &str) -> Result<(u64, u64), String> {
+        self.db.read(|db| {
+            let scope = self.activity_scope()?;
+            let rows = db.query(
+                "SELECT NULL AS hub,NULL AS hub_url,s.principal_id,l.principal_id AS target,
+                    sum(?1='' OR s.hub=?1) AS total,sum(l.harness='human' AND s.acknowledged_at_ms IS NULL) AS unread
+                 FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id
+                 WHERE s.activity_hidden=0 AND l.status!='FENCED_INACTIVE' AND l.hub_url!='' AND s.hub_url=l.hub_url
+                 GROUP BY s.principal_id,l.principal_id
+                 UNION ALL SELECT hub,hub_url,principal_id,NULL,count(*),0 FROM local_outbound_activity
+                 WHERE ?1='' OR hub=?1 GROUP BY hub,hub_url,principal_id", &[json!(hub)])?;
+            Ok(rows.iter().filter(|row| {
+                if row["hub"].is_null() {
+                    principal_ids_equal(string(row, "principal_id"), string(row, "target"))
+                } else {
+                    scope.outbound_is_current(row)
+                }
+            }).fold((0, 0), |(total, unread), row| {
+                (total + row["total"].as_u64().unwrap_or(0), unread + row["unread"].as_u64().unwrap_or(0))
             }))
+        })
     }
 }
 

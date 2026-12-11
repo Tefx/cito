@@ -291,6 +291,86 @@ fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
 }
 
 #[test]
+fn update_timeout_does_not_retire_daemon_progress() {
+    let _lock = serial();
+    for (phase, label) in [
+        ("installing", "Downloading and installing…"),
+        ("verifying", "Verifying update…"),
+        ("staged", "Update staged. Cito is preparing to restart…"),
+    ] {
+        let (f, p) = super::settlement::ui_with_short_receipt_timeout();
+        f.daemon(&[]);
+        let base = f.snapshot()["update"].clone();
+        let mut frame = state_with_settings(settings());
+        let mut update = super::capabilities::update_fixture(
+            &base,
+            "standalone_managed",
+            "available",
+            Some("1.2.3"),
+        );
+        frame["update"] = update.clone();
+        send_ui_fixture(&f, p, frame);
+        control(&f, p, "open_settings");
+        control(&f, p, "open_updates");
+        assert_eq!(
+            inspect(&f, p).settings("check_for_updates")["enabled"],
+            true
+        );
+        control(&f, p, "check_for_updates");
+        let request = super::settlement::latest(&f, p, "check_for_updates");
+        assert_eq!(
+            inspect(&f, p)["pending_controls"],
+            json!([request["request_id"]])
+        );
+        update["progress"] = json!(phase);
+        f.send(p, json!({"op":"state","update":update}));
+        wait(|| inspect(&f, p)["pending_controls"] == json!([]));
+        let expired = inspect(&f, p);
+        assert_eq!(expired.settings("update_status")["text"], label);
+        assert_eq!(expired.settings("check_for_updates")["enabled"], false);
+    }
+}
+
+#[test]
+fn homebrew_update_failure_keeps_retry_and_copy_without_a_dmg_link() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.daemon(&[]);
+    let base = f.snapshot()["update"].clone();
+    let mut frame = state_with_settings(settings());
+    frame["update"] = super::capabilities::update_fixture(
+        &base,
+        "homebrew_managed",
+        "homebrew_available",
+        Some("1.2.3"),
+    );
+    send_ui_fixture(&f, p, frame);
+    control(&f, p, "open_settings");
+    control(&f, p, "open_updates");
+    assert_eq!(
+        inspect(&f, p).settings("check_for_updates")["enabled"],
+        true
+    );
+    control(&f, p, "check_for_updates");
+    let request = super::settlement::latest(&f, p, "check_for_updates");
+    f.send(p, json!({"op":"error","source_op":"check_for_updates","request_id":request["request_id"],"error":"Could not check for updates."}));
+    let failed = inspect(&f, p);
+    assert_eq!(
+        failed.settings("update_error")["text"],
+        "Could not check for updates."
+    );
+    assert_eq!(failed.settings("retry_update")["enabled"], true);
+    assert!(failed.settings("download_update_manually").is_null());
+    control(&f, p, "copy_update_homebrew_command");
+    let copied = inspect(&f, p);
+    assert_eq!(copied["clipboard"], "brew upgrade --cask tefx/tap/cito");
+    assert_eq!(
+        copied.settings("copy_update_homebrew_command")["text"],
+        "✓ Copied"
+    );
+}
+
+#[test]
 fn cold_settings_apps_wait_for_inspection_before_enabling_setup() {
     let _lock = serial();
     let (f, p) = ui_fixture();

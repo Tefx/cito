@@ -31,12 +31,6 @@ extension Companion {
         pendingUpdateProgress != nil || [.checking, .installing, .verifying, .staged].contains(updateState?.progress)
     }
 
-    var updateOperationError: String? {
-        guard let notice = visibleMenuBanner, let op = notice.owner?.op,
-              !notice.advisory, Self.updateOps.contains(op) else { return nil }
-        return notice.message
-    }
-
     var mountedUpdates: UpdateSurface? {
         settingsPanel?.contentView?.subviews.compactMap { $0 as? UpdateSurface }.first
     }
@@ -171,7 +165,7 @@ final class UpdateSurface: NSView {
         MenuControl.clearHoverWhere { $0.isDescendant(of: self) }
         subviews.forEach { $0.removeFromSuperview() }
 
-        let inset: CGFloat = 20
+        let inset = CitoMetrics.settingsInset
         let width = bounds.width - 2 * inset
         let top = bounds.height
         func label(_ title: String, _ id: String, down: CGFloat, height: CGFloat, size: CGFloat = 12,
@@ -204,7 +198,7 @@ final class UpdateSurface: NSView {
         }
         let check = button("Check for Updates", "check_for_updates", action: checkForUpdates)
         let notes = button("Release Notes ↗", "update_release_notes") { [weak companion] in
-            if companion?.headless == false { NSWorkspace.shared.open(release) }
+            companion?.openExternalHTTPS(release.absoluteString)
         }
         notes.setAccessibilityRole(.link)
         notes.toolTip = release.absoluteString
@@ -215,6 +209,7 @@ final class UpdateSurface: NSView {
         switch state?.progress {
         case .staged: progress = .staged
         case .verifying: progress = .verifying
+        case .installing: progress = .installing
         default: progress = view.pending ?? (view.error != nil ? .failed : state?.progress ?? .idle)
         }
         let available = candidate.map { "Update available (\($0.versionLabel))" } ?? "No update has been checked yet."
@@ -272,13 +267,17 @@ final class UpdateSurface: NSView {
             detail.cell?.truncatesLastVisibleLine = true
             detail.toolTip = error
             let retry = button("Retry", "retry_update", action: checkForUpdates)
-            let manualURL = Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg")
-            let manual = button("Download Manually", "download_update_manually") { [weak companion] in
-                if companion?.headless == false { NSWorkspace.shared.open(manualURL) }
+            var recovery = [retry]
+            if state?.install_ownership != .homebrewManaged {
+                let manualURL = Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg")
+                let manual = button("Download Manually", "download_update_manually") { [weak companion] in
+                    companion?.openExternalHTTPS(manualURL.absoluteString)
+                }
+                manual.setAccessibilityRole(.link)
+                manual.toolTip = manualURL.absoluteString
+                recovery.append(manual)
             }
-            manual.setAccessibilityRole(.link)
-            manual.toolTip = manualURL.absoluteString
-            layoutBar(in: self, insetLeft: inset, y: top - 240, height: 24, leading: [retry, manual])
+            layoutBar(in: self, insetLeft: inset, y: top - 240, height: 24, leading: recovery)
             primary = retry
         } else if let candidate, !candidate.homebrew, progress == .idle {
             let install = button(candidate.major ? "Review Major Update…" : "Update & Restart", "install_update") { [weak self, weak companion] in
@@ -293,7 +292,9 @@ final class UpdateSurface: NSView {
             let down: CGFloat = progress == .failed ? 251 : 155
             _ = label("Update Cito with Homebrew", "update_homebrew_title", down: down, height: 18, weight: .semibold)
             let command = "brew upgrade --cask tefx/tap/cito"
-            let copy = button(command, "copy_update_homebrew_command") { [weak companion] in companion?.copyText(command) }
+            let copy = button(command, "copy_update_homebrew_command") {}
+            copy.reservedTitles = [(command, nil), ("✓ Copied", nil)]
+            copy.pressed = { [weak companion, weak copy] in companion?.copyText(command, control: copy) }
             copy.label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             copy.setAccessibilityLabel("Copy Homebrew upgrade command: \(command)")
             copy.toolTip = "Copy \(command)"

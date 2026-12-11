@@ -239,6 +239,74 @@ fn replay_ack_only_updates_the_persisted_listener_and_origin() -> Result<(), Str
 }
 
 #[test]
+fn outbound_activity_scopes_membership_counts_and_clear_by_normalized_authority(
+) -> Result<(), String> {
+    let f = Fixture::new()?;
+    let state = &f.state;
+    let url = "https://hub.example.com";
+    let alice = "oidc:https://id.example.com|alice";
+    for (hub, id, endpoint, owner) in [
+        (
+            "work",
+            "current",
+            "https://HUB.example.com:443/",
+            "https://id.example.com#alice",
+        ),
+        ("work", "other-owner", url, "none#bob"),
+        ("work", "other-endpoint", "local://", alice),
+        ("work", "no-owner", url, ""),
+        ("work", "no-endpoint", "", alice),
+        ("personal", "other-profile", url, alice),
+    ] {
+        state.db.execute("INSERT INTO local_outbound_activity(hub,signal_id,hub_url,principal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,created_at) VALUES(?,?,?,?, 'agent','agent','bob','agent','Review','alice','host','Ready','now')", &[json!(hub),json!(id),json!(endpoint),json!(owner)])?;
+    }
+    assert_eq!(state.activity_counts()?, (4, 0)); // Unsynced standalone store still rejects unbound rows.
+    let bind = |endpoint: &str, owner: &str| {
+        state.sync_activity_authorities(HashMap::from([(
+            "work".into(),
+            (endpoint.into(), owner.into()),
+        )]))
+    };
+    bind(url, alice)?;
+    let page = || state.query_activity("all", "work", "ready");
+    let first = page()?;
+    assert_eq!((first.total, first.unread, first.rows.len()), (1, 0, 1));
+    assert_eq!(first.rows[0]["signal_id"], "current");
+    assert_eq!(state.activity_counts()?, (1, 0));
+    assert_eq!(state.scoped_activity_counts("personal")?, (0, 0));
+    bind(url, alice)?;
+    assert_eq!(first.snapshot, page()?.snapshot);
+    for (endpoint, owner, id) in [
+        (url, "none#bob", "other-owner"),
+        ("local://", alice, "other-endpoint"),
+    ] {
+        bind(endpoint, owner)?;
+        let current = page()?;
+        assert_eq!(current.rows[0]["signal_id"], id);
+        assert_eq!(current.total, 1);
+        assert!(state
+            .activity_message("work", &json!("current"), None)
+            .unwrap_err()
+            .starts_with("LISTENER_NOT_FOUND:"));
+        let mut clear = json!({"bulk":true,"filter":"all","hub":"work","query":"ready","activity_snapshot":first.snapshot});
+        assert!(state
+            .clear_activity_history(&clear, "all", "host")
+            .unwrap_err()
+            .starts_with("STALE_GENERATION:"));
+        clear["activity_snapshot"] = json!(current.snapshot);
+        state.clear_activity_history(&clear, "all", "host")?;
+        assert_eq!(state.activity_counts()?, (0, 0));
+    }
+    bind(url, alice)?;
+    assert_eq!(
+        state.activity_message("work", &json!("current"), None)?["message"],
+        "Ready"
+    );
+    assert_ne!(page()?.snapshot, first.snapshot);
+    Ok(())
+}
+
+#[test]
 fn agent_to_agent_activity_is_visible_but_not_human_unread() -> Result<(), String> {
     let f = Fixture::new()?;
     assert!(admit(&f, &signal("agent-inbox", "none#bob", 1), 1)?);
@@ -566,11 +634,20 @@ fn active_listeners_order_by_hub_and_listener_id() -> Result<(), String> {
 }
 
 #[test]
-fn v025_v7_gains_directory_mru_without_rewriting_existing_state() -> Result<(), String> {
+fn existing_v7_gains_missing_history_tables_without_rewriting_existing_state() -> Result<(), String>
+{
     let f = Fixture::new()?;
     f.seed("retained", 1)?;
     let before = (f.listener()?, f.rows()?);
-    // v0.25.0 has the same version-7 layout, minus this table.
+    // Exercise each additive schema marker independently at the same user_version.
+    f.state
+        .db
+        .execute("DROP TABLE local_outbound_activity", &[])?;
+    let upgraded = LocalState::open(&f.dir)?;
+    assert!(upgraded
+        .db
+        .query("SELECT * FROM local_outbound_activity", &[])?
+        .is_empty());
     f.state.db.execute("DROP TABLE directory_mru", &[])?;
     let state = LocalState::open(&f.dir)?;
     assert_eq!(state.instance_id, f.state.instance_id);

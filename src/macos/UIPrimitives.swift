@@ -1,4 +1,44 @@
 import AppKit
+
+final class ActionMenuItem: NSMenuItem {
+    var selected: (() -> Void)?
+    @objc func choose() { selected?() }
+}
+
+func safeHTTPSURL(_ raw: String?) -> URL? {
+    guard let raw, let url = URL(string: raw), url.scheme?.lowercased() == "https",
+          let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
+    return url
+}
+
+extension Companion {
+    func openExternalHTTPS(_ raw: String?) {
+        guard !headless, let url = safeHTTPSURL(raw) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func makeHubRecoveryControl(hub: String, recovery: HubReadiness.Recovery, id: String,
+                                frame: NSRect, paddingX: CGFloat = 11, from surface: ActionSurface,
+                                isCurrent: @escaping () -> Bool = { true }) -> MenuControl {
+        let control = MenuControl(recovery.title, frame: frame, radius: 6, paddingX: paddingX)
+        control.identifier = NSUserInterfaceItemIdentifier(id)
+        if recovery.hubAction != nil {
+            control.reservedTitles = [(recovery.title, nil), ("Signing In…", nil)]
+            if hubSignInPending(hub) { control.setPending("Signing In…") }
+        }
+        control.pressed = { [weak self] in
+            guard let self, isCurrent() else { return }
+            if let action = recovery.hubAction {
+                self.emit(["op":"hub_action", "hub":hub, "action":action], from: surface)
+            } else {
+                if surface == .menu { self.cardMenu.cancelTracking() }
+                else if surface == .directory { self.closeDirectoryPanel() }
+                self.openHubSettings(hub: hub, edit: recovery == .editHub)
+            }
+        }
+        return control
+    }
+}
 import QuartzCore
 
 enum StatusIconState: Hashable { case active, idle, warning }
@@ -641,7 +681,7 @@ func makePillBadge(_ text: String, id: String, height: CGFloat = 20,
     label.font = font; label.alignment = .center
     let size = label.cell?.cellSize ?? NSSize(width: measureTextWidth(text, font: font), height: 12)
     let w = max(minWidth, ceil(size.width) + paddingX * 2)
-    let h = ceil(size.height)
+    let h = max(12, ceil(size.height))
     let pill = roundedView(NSRect(x: 0, y: 0, width: w, height: height), radius: height / 2, color: fill, border: border)
     pill.identifier = NSUserInterfaceItemIdentifier(id)
     pill.setAccessibilityElement(true); pill.setAccessibilityRole(.staticText); pill.setAccessibilityLabel(text)

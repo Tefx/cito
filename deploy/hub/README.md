@@ -28,6 +28,10 @@ docker compose -f deploy/hub/docker-compose.yml stop
 
 ## Deploy a shared Hub
 
+On one Mac, use the built-in `local://` Hub. To share that same Hub privately, open **Settings → Hubs & Network → Share This Mac as a Hub**. Choose **Tailscale** or **Local IP** when offered. Expand **Sharing Options** to set Access and **Prompt Guard**, which defaults to **Protected (Fenced)** for incoming HTTP signals; **Trusted (Unfenced)** is a separate choice, not an access mode. See [Share or Join a Hub](https://tefx.github.io/cito/docs/guide.html#lan-and-team-hubs).
+
+Use a standalone Token or OIDC Hub for an independently hosted service. On OIDC Hubs, `CITO_OIDC_ADMIN_USERS` matches the verified OIDC `sub` claim exactly, not the user's display name or login. Restart the service after changing that allowlist; recreate the container if its environment changed.
+
 Before exposing the service, follow the operator guide to configure
 [authentication and TLS](https://tefx.github.io/cito/docs/hosting.html#reverse-proxy).
 It also covers [Docker Compose configuration](https://tefx.github.io/cito/docs/hosting.html#docker),
@@ -38,6 +42,8 @@ It also covers [Docker Compose configuration](https://tefx.github.io/cito/docs/h
 [Telegram service modes](https://tefx.github.io/cito/docs/hosting.html#telegram),
 [backup and restore](https://tefx.github.io/cito/docs/hosting.html#backup), and the
 [environment variable reference](https://tefx.github.io/cito/docs/hosting.html#environment).
+
+For a Telegram bot shared across several Hubs, choose **Replies & Alerts (Primary)** on just one Hub and **Alerts Only (Shared Bot)** on the others before saving the same token. Pair on the Primary Hub; link or enter that Chat ID on the others and choose **Send Test**. Alerts Only does not poll Telegram or accept pairing commands or replies. To provision a secondary Hub at startup, set `CITO_TELEGRAM_INBOUND_MODE=outbound_only` with its token. For Compose, add this mode variable explicitly to the service environment; see the [Telegram operator instructions](https://tefx.github.io/cito/docs/hosting.html#telegram).
 
 For a [cloud chat connector](https://tefx.github.io/cito/docs/guide.html#cloud-chat),
 set `CITO_HUB_PUBLIC_URL` (or `cito hub --public-url`) to the public HTTPS Hub base,

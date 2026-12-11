@@ -4,18 +4,29 @@ extension RemotePeer {
     var copyFeedbackKey: TransientFeedbackStore.Key { .init(.directoryCopy, scoped_id, authority: directoryCopyAddress) }
 }
 
+extension String {
+    var singleLineActivityText: String {
+        components(separatedBy: .newlines).map(\.trimmedWhitespace).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
 extension ActivityItem {
     // Hub names cannot contain colons; the entire suffix is the opaque signal ID.
     var activityIdentity: String { "\(hub):\(signal_id)" }
     var copyFeedbackKey: TransientFeedbackStore.Key { .init(.activityCopy, activityIdentity) }
 
     func senderPrefix(showHub _: Bool) -> String {
-        "@\(from_user)" + (display_from_title.map { " (\($0))" } ?? "") + " → "
+        if outbound == true { return "You → " }
+        return "@\(from_user)" + (display_from_title.map { " (\($0))" } ?? "") + " → "
     }
+
+    var replyContext: String? { reply_preview.map { "↳ \($0.singleLineActivityText)" } }
+
+    var isUnreadHuman: Bool { unread && outbound != true && target_harness == "human" }
 
     var replyTarget: String? {
         // A sender address identifies a target, but does not grant permission to reply.
-        guard can_reply == true, let from_scoped_id, !from_scoped_id.isEmpty else { return nil }
+        guard outbound != true, can_reply == true, let from_scoped_id, !from_scoped_id.isEmpty else { return nil }
         return from_scoped_id
     }
 }
@@ -68,19 +79,18 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
     private let titleLabel = textLabel("", .zero, size: 13, weight: .semibold)
     private let detailLabel = textLabel("", .zero, size: 11.5, color: CitoPalette.secondaryText)
     private let action: MenuControl?
+    let candidateHub: String
+    private let recovery: HubReadiness.Recovery?
 
     init(_ candidate: DirectoryCandidate, visual: HarnessVisual, width: CGFloat, blockedRoute: HubReadiness?,
-         onRecover: @escaping (HubReadiness.Recovery) -> Void, onListen: @escaping () -> Void,
+         recoveryControl: MenuControl?, onListen: @escaping () -> Void,
          onCopy: @escaping (String, MenuControl) -> Void) {
         let session = "\(candidate.hub):\(candidate.harness):\(candidate.session_id)"
         let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
-        if let blockedRoute {
-            let recovery = blockedRoute.recovery ?? .hubSettings
-            let button = MenuControl(recovery.title, frame: .zero)
-            button.identifier = NSUserInterfaceItemIdentifier("recover_directory:\(id)")
-            button.toolTip = candidate.hub.isEmpty ? recovery.title : "\(recovery.title) · \(candidate.hub)"
-            button.pressed = { onRecover(recovery) }
-            action = button
+        candidateHub = candidate.hub
+        recovery = blockedRoute.map { $0.recovery ?? .hubSettings }
+        if blockedRoute != nil {
+            action = recoveryControl
         } else if candidate.needs_reload, let command = candidate.reload_command, !command.isEmpty {
             let pill = MenuControl(command, frame: .zero, leadingSymbol: "doc.on.doc")
             pill.identifier = NSUserInterfaceItemIdentifier("copy_reload:\(id)")
@@ -140,6 +150,18 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    func updateRecoveryPending(_ pending: Bool) {
+        guard let recovery, recovery.hubAction != nil, let action, action.isEnabled == pending else { return }
+        if pending {
+            action.setPending("Signing In…")
+        } else {
+            action.clearFeedback(title: recovery.title, accessibilityLabel: recovery.title)
+            action.toolTip = recovery.title
+            action.isEnabled = true
+        }
+        layoutRowContents()
+    }
+
     override func updateRowTextColors() {
         titleLabel.textColor = rowTextColor()
         detailLabel.textColor = rowTextColor(secondary: true)
@@ -164,19 +186,9 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
     }
 }
 
-final class DirectoryPeerCellView: DirectoryResultCellView {
+// Shared row chrome also supplies the mounted inspection and copy-receipt seam.
+class DirectoryPeerCellView: DirectoryResultCellView {
     let badgeView: SurfaceView
-    let unreadAccentBar = roundedView(.zero, radius: 1.5, color: CitoPalette.infoText)
-    let rowDivider = roundedView(.zero, radius: 0, color: .labelColor.withAppearanceAlpha(0.05))
-    let deleteControl = MenuControl("Delete message", frame: NSRect(x:0,y:0,width:24,height:22), symbol:"xmark")
-    var inspectionId = ""
-    private(set) var activityItem: ActivityItem?
-    private var copyAction: ((MenuControl) -> Void)?
-    private var messageAction: (() -> Void)?
-    private var deleteAction: (() -> Void)?
-    private var heldBadge: SurfaceView?
-    private var activityPanelWidth: CGFloat = 0
-    private let activityHostLabel = textLabel("", .zero, size: 10.5, color: CitoPalette.secondaryText)
     let badgeIcon: NSImageView
     let line1TitleLabel: NSTextField
     let line1RepoLabel: NSTextField
@@ -184,6 +196,11 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
     let line2MetaLabel: NSTextField
     let msgControl: MenuControl
     let copyControl: MenuControl
+    var copyAction: ((MenuControl) -> Void)?
+    var messageAction: (() -> Void)?
+    var inspectionId = ""
+    var activityItem: ActivityItem? { nil }
+    var deleteControl: MenuControl? { nil }
 
     override init(frame frameRect: NSRect) {
         badgeView = roundedView(NSRect(x: 14, y: 12, width: 28, height: 28), radius: 7, color: .clear)
@@ -196,42 +213,21 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
         msgControl = MenuControl("Message", frame: NSRect(x: 356, y: 16, width: 78, height: 22), leadingSymbol: "bubble.left")
         copyControl = MenuControl("", frame: NSRect(x: 440, y: 16, width: 104, height: 22), leadingSymbol: "doc.on.doc")
         super.init(frame: frameRect)
-        identifier = NSUserInterfaceItemIdentifier("DirectoryPeerCell")
         addSubview(badgeView)
-        unreadAccentBar.identifier = NSUserInterfaceItemIdentifier("unread_accent_bar")
-        rowDivider.identifier = NSUserInterfaceItemIdentifier("activity_row_divider")
-        addSubview(unreadAccentBar); addSubview(rowDivider)
-        deleteControl.style = .subtleHeader
-        addSubview(deleteControl)
         addSubview(line1TitleLabel)
         addSubview(line1RepoLabel)
-        activityHostLabel.lineBreakMode = .byTruncatingMiddle
-        activityHostLabel.isHidden = true
-        addSubview(activityHostLabel)
         addSubview(line2UserLabel)
         addSubview(line2MetaLabel)
         addSubview(msgControl)
         addSubview(copyControl)
-        addSubview(DirectoryActionHitView([deleteControl, msgControl, copyControl], frame: bounds))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     override func updateRowTextColors() {
-        let read = activityItem?.unread == false
-        line1TitleLabel.textColor = rowTextColor(secondary: read)
+        line1TitleLabel.textColor = rowTextColor()
         line1RepoLabel.textColor = rowTextColor(secondary: true)
         line2UserLabel.textColor = rowTextColor()
         line2MetaLabel.textColor = rowTextColor(secondary: activityItem?.unread != true)
-        activityHostLabel.textColor = rowTextColor(secondary: true)
-    }
-
-    private static func activityMessageWidth(_ rowWidth: CGFloat) -> CGFloat { max(0, rowWidth - 68) }
-
-    static func selectedActivityHeight(_ message: String, rowWidth: CGFloat) -> CGFloat {
-        let width = activityMessageWidth(rowWidth)
-        let font = NSFont.systemFont(ofSize: 12)
-        guard measureTextWidth(message, font: font) > width || message.contains("\n") else { return 60 }
-        return min(108, max(60, 44 + measureWrappedHeight(message, width: width, font: font)))
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -239,95 +235,55 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
         if oldSize != bounds.size { layoutRowContents() }
     }
 
-    private func layoutRowContents() {
-        let right = bounds.width - 16
-        if let item = activityItem {
-            let height = bounds.height
-            let expanded = height > 60
-            badgeView.frame.origin.y = height - 40
-            deleteControl.frame.origin.y = height - 30
-            copyControl.frame.origin.y = height - 30
-            msgControl.frame.origin.y = height - 30
-            line1TitleLabel.frame.origin.y = height - 28
-            line1RepoLabel.frame.origin.y = height - 28
-            unreadAccentBar.frame.size.height = max(0, height - 16)
-            deleteControl.frame.origin.x = right - deleteControl.frame.width
-            copyControl.frame.origin.x = deleteControl.frame.minX - 6 - copyControl.frame.width
-            msgControl.frame.origin.x = copyControl.frame.minX - 6 - msgControl.frame.width
-            var titleRight = (msgControl.isHidden ? copyControl.frame.minX : msgControl.frame.minX) - 6
-            // Use the panel width, not the narrower column left by a legacy scroller.
-            let panelWidth = enclosingScrollView?.bounds.width ?? activityPanelWidth
-            let titleFloor = 140 + 80 * min(1, max(0, (panelWidth - 560) / (736 - 560)))
-            let chipBoundary = line1TitleLabel.frame.minX + titleFloor
-            let chipGap: CGFloat = 4
-            // Allocate from the trailing edge; clip metadata, never borrow from the title.
-            func placeChip(_ view: NSView, width: CGFloat, y: CGFloat, reserving: CGFloat = 0) {
-                let available = min(width, titleRight - chipBoundary - chipGap - reserving)
-                view.isHidden = available < 24
-                guard !view.isHidden else { return }
-                view.frame.origin = NSPoint(x: titleRight - available, y: y)
-                view.frame.size.width = available
-                titleRight = view.frame.minX - chipGap
-            }
-            let chipFont = NSFont.systemFont(ofSize: 10.5)
-            let timeWidth = measureTextWidth(line1RepoLabel.stringValue, font: chipFont) + 4
-            placeChip(line1RepoLabel, width: min(72, timeWidth), y: height - 28)
-            let host = activityHostLabel.stringValue
-            let hostWidth = host.isEmpty ? 0 : max(24, measureTextWidth(host, font: chipFont))
-            if let heldBadge, let label = heldBadge.subviews.first as? NSTextField, let detail = heldBadge.toolTip {
-                let fullWidth = measureTextWidth(detail, font: label.font ?? .systemFont(ofSize: 8.5)) + 10
-                let hostAllowance = hostWidth > 0 ? 24 + chipGap : 0
-                let fitsDetail = fullWidth <= min(160, titleRight - chipBoundary - chipGap - hostAllowance)
-                let title = fitsDetail ? detail : "Held"
-                let badgeWidth = fitsDetail ? fullWidth : 32
-                placeChip(heldBadge, width: badgeWidth, y: height - 27, reserving: hostAllowance)
-                label.frame.size.width = heldBadge.frame.width
-                if label.stringValue != title { label.stringValue = title }
-            }
-            if hostWidth > 0 { placeChip(activityHostLabel, width: min(104, hostWidth), y: height - 28) }
-            else { activityHostLabel.isHidden = true }
-            line1TitleLabel.frame.size.width = max(0, titleRight - line1TitleLabel.frame.minX)
-            line1TitleLabel.setAccessibilityHelp(activityHostLabel.isHidden ? activityHostLabel.toolTip : nil)
-            let messageHeight = expanded ? height - 42 : 18
-            line2MetaLabel.maximumNumberOfLines = expanded ? 4 : 1
-            line2MetaLabel.lineBreakMode = expanded ? .byWordWrapping : .byTruncatingTail
-            line2MetaLabel.cell?.truncatesLastVisibleLine = true
-            line2MetaLabel.stringValue = expanded ? item.message : item.message.replacingOccurrences(of:"\\s*\\n+\\s*",with:"  ",options:.regularExpression)
-            line2MetaLabel.frame = NSRect(x:52,y:height - 34 - messageHeight,width:Self.activityMessageWidth(bounds.width),height:messageHeight)
-            rowDivider.frame.size.width = bounds.width
-        } else {
-            msgControl.frame.origin.x = right - msgControl.frame.width
-            let copyRight = msgControl.isHidden ? right : msgControl.frame.minX - 6
-            copyControl.frame.origin.x = copyRight - copyControl.frame.width
-            let textRight = copyControl.frame.minX - 8
-            let left = line1TitleLabel.frame.minX
-            let room = max(0, textRight - left)
-            line1TitleLabel.frame.size.width = min(room, measureTextWidth(line1TitleLabel.stringValue, font: .systemFont(ofSize: 13, weight: .semibold)) + 4)
-            line1RepoLabel.frame.origin.x = line1TitleLabel.frame.maxX
-            line1RepoLabel.frame.size.width = max(0, textRight - line1RepoLabel.frame.minX)
-            line2UserLabel.frame.size.width = min(room, measureTextWidth(line2UserLabel.stringValue, font: .systemFont(ofSize: 11.5, weight: .medium)) + 2)
-            line2MetaLabel.frame.origin.x = line2UserLabel.isHidden ? left : line2UserLabel.frame.maxX
-            line2MetaLabel.frame.size.width = max(0, textRight - line2MetaLabel.frame.minX)
+    func layoutRowContents() {}
+}
+
+final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("DirectoryPeerCell")
+    let moreControl = MenuControl("More actions", frame: NSRect(x: 0, y: 15, width: 24, height: 22), symbol: "ellipsis")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        identifier = Self.reuseID
+        moreControl.style = .subtleHeader
+        moreControl.toolTip = "More actions for this session"
+        moreControl.pressed = { [weak self] in
+            guard let self, let menu = self.menu else { return }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: self.moreControl.bounds.minY), in: self.moreControl)
         }
+        addSubview(moreControl)
+        addSubview(DirectoryActionHitView([msgControl, copyControl, moreControl], frame: bounds))
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func layoutRowContents() {
+        let right = bounds.width - 16
+        moreControl.frame.origin.x = right - moreControl.frame.width
+        let actionsRight = moreControl.isHidden ? right : moreControl.frame.minX - 6
+        msgControl.frame.origin.x = actionsRight - msgControl.frame.width
+        let copyRight = msgControl.isHidden ? actionsRight : msgControl.frame.minX - 6
+        copyControl.frame.origin.x = copyRight - copyControl.frame.width
+        let textRight = copyControl.frame.minX - 8
+        let left = line1TitleLabel.frame.minX
+        let room = max(0, textRight - left)
+        line1TitleLabel.frame.size.width = min(room, measureTextWidth(line1TitleLabel.stringValue, font: .systemFont(ofSize: 13, weight: .semibold)) + 4)
+        line1RepoLabel.frame.origin.x = line1TitleLabel.frame.maxX
+        line1RepoLabel.frame.size.width = max(0, textRight - line1RepoLabel.frame.minX)
+        line2UserLabel.frame.size.width = min(room, measureTextWidth(line2UserLabel.stringValue, font: .systemFont(ofSize: 11.5, weight: .medium)) + 2)
+        line2MetaLabel.frame.origin.x = line2UserLabel.isHidden ? left : line2UserLabel.frame.maxX
+        line2MetaLabel.frame.size.width = max(0, textRight - line2MetaLabel.frame.minX)
     }
 
-    func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], showHub: Bool, onCopy: @escaping (MenuControl) -> Void, onMessage: (() -> Void)? = nil) {
+    func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], showHub: Bool, sessionMenu: NSMenu?, onCopy: @escaping (MenuControl) -> Void, onMessage: (() -> Void)? = nil) {
         let samePeer = inspectionId == "dir_peer:\(peer.scoped_id)"
         if !samePeer {
-            copyControl.setHovered(false); msgControl.setHovered(false); deleteControl.setHovered(false)
-            for control in [deleteControl, msgControl, copyControl] { control.invalidatePress() }
+            for control in [moreControl, msgControl, copyControl] { control.setHovered(false); control.invalidatePress() }
         }
-        activityItem = nil
         copyAction = onCopy
         messageAction = onMessage
-        deleteAction = nil
-        heldBadge?.isHidden = true
-        activityHostLabel.isHidden = true
-        badgeView.frame.origin.y = 12
-        unreadAccentBar.isHidden = true; deleteControl.isHidden = true; rowDivider.isHidden = true
-        if deleteControl.pressed != nil { deleteControl.pressed = nil }
-        line1TitleLabel.font = .systemFont(ofSize:13,weight:.semibold)
-        line2MetaLabel.font = .systemFont(ofSize:11.5)
+        menu = sessionMenu
+        moreControl.isHidden = sessionMenu == nil
+        moreControl.identifier = NSUserInterfaceItemIdentifier("more_dir:\(peer.scoped_id)")
         updateRowTextColors()
         msgControl.style = .neutral; copyControl.style = .neutral
         line2MetaLabel.maximumNumberOfLines = 1
@@ -337,16 +293,17 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
         let visual = resolveHarnessVisual(peer.harness, harnesses: harnesses)
         configureBadge(badgeView,icon:badgeIcon,id:peer.harness,iconPath:visual.iconPath,symbol:visual.symbol,title:visual.name,tint:visual.tint,inset:6)
 
-        let short = peer.display_address
+        let short = showHub ? peer.directoryCopyAddress : peer.display_address
         let copyAccessibilityLabel = "Copy address \(peer.directoryCopyAddress)"
         let copyFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-        let shownAddress = compactAddressLabel(short,maxWidth:190,font:copyFont,paddingX:11)
+        let addressWidth: CGFloat = short == peer.display_address ? 190 : 228
+        let shownAddress = compactAddressLabel(short, maxWidth: addressWidth, font: copyFont, paddingX: 11)
         copyControl.isHidden = false
         copyControl.label.font = copyFont
         copyControl.setLeadingSymbol("doc.on.doc")
         copyControl.clearFeedback(title: shownAddress, accessibilityLabel: copyAccessibilityLabel)
         copyControl.reservedTitles = [(shownAddress, "doc.on.doc"), ("✓ Copied", nil)]
-        copyControl.maximumWidth = 190
+        copyControl.maximumWidth = addressWidth
         copyControl.frame = NSRect(x: 0, y: 15, width: copyControl.reservedWidth, height: 22)
         copyControl.showFeedback(key: peer.copyFeedbackKey)
         copyControl.toolTip = peer.directoryCopyAddress
@@ -406,7 +363,7 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
         let hosts = devices.map { cleanHostDisplay($0.display_name) }
             .filter { !$0.isEmpty && seenHosts.insert($0).inserted }
         let hostText = hosts.isEmpty ? cleanHostDisplay(peer.host_name) : hosts.joined(separator: ", ")
-        let segments = [visual.name, hostText, peer.display_about ?? ""].filter { !$0.isEmpty }
+        let segments = [visual.name, showHub ? peer.hub ?? "" : "", hostText, peer.display_about ?? ""].filter { !$0.isEmpty }
         line2MetaLabel.stringValue = " · " + segments.joined(separator: " · ")
         line2MetaLabel.frame = NSRect(x: 0, y: 7, width: 0, height: 16)
         line2MetaLabel.identifier = NSUserInterfaceItemIdentifier("dir_meta:\(peer.scoped_id)")
@@ -415,16 +372,165 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
         copyControl.layoutContents(); msgControl.layoutContents()
     }
 
-    func configureActivity(with item: ActivityItem, panelWidth: CGFloat, harnesses: [String: HarnessMeta], showHub: Bool, canDelete: Bool, onCopy: @escaping (MenuControl) -> Void, onDelete: @escaping () -> Void, onReply: @escaping () -> Void) {
+    override func menu(for event: NSEvent) -> NSMenu? { menu }
+}
+
+final class DirectoryActivityCellView: DirectoryPeerCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("DirectoryActivityCell")
+    private let unreadAccentBar = roundedView(.zero, radius: 1.5, color: CitoPalette.infoText)
+    private let rowDivider = roundedView(.zero, radius: 0, color: .labelColor.withAppearanceAlpha(0.05))
+    let dismissControl = MenuControl("Dismiss", frame: NSRect(x: 0, y: 0, width: 24, height: 22), symbol: "xmark")
+    let readControl = MenuControl("Mark Read", frame: .zero, paddingX: 6)
+    private let expandControl = MenuControl("Show More", frame: .zero, paddingX: 6)
+    private let replyContextLabel = textLabel("", .zero, size: 10.5, color: CitoPalette.secondaryText)
+    private let activityHostLabel = textLabel("", .zero, size: 10.5, color: CitoPalette.secondaryText)
+    private var heldBadge: SurfaceView?
+    private var item: ActivityItem?
+    private var expanded = false
+    private var activityPanelWidth: CGFloat = 0
+    private var deleteAction: (() -> Void)?
+    override var activityItem: ActivityItem? { item }
+    override var deleteControl: MenuControl? { dismissControl }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        identifier = Self.reuseID
+        unreadAccentBar.identifier = NSUserInterfaceItemIdentifier("unread_accent_bar")
+        rowDivider.identifier = NSUserInterfaceItemIdentifier("activity_row_divider")
+        dismissControl.style = .subtleHeader
+        line2UserLabel.isHidden = true
+        activityHostLabel.lineBreakMode = .byTruncatingMiddle
+        replyContextLabel.lineBreakMode = .byTruncatingTail
+        for view in [unreadAccentBar, rowDivider, dismissControl, readControl, expandControl, replyContextLabel, activityHostLabel] as [NSView] {
+            addSubview(view)
+        }
+        addSubview(DirectoryActionHitView([dismissControl, msgControl, copyControl, readControl, expandControl], frame: bounds))
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func updateRowTextColors() {
+        super.updateRowTextColors()
+        line1TitleLabel.textColor = rowTextColor(secondary: item?.unread == false || item?.outbound == true)
+        line2MetaLabel.textColor = rowTextColor(secondary: item?.unread != true || item?.outbound == true)
+        activityHostLabel.textColor = rowTextColor(secondary: true)
+        replyContextLabel.textColor = rowTextColor(secondary: true)
+    }
+
+    private static func activityMessageWidth(_ rowWidth: CGFloat) -> CGFloat { max(0, rowWidth - 68) }
+
+    static func selectedActivityHeight(_ message: String, rowWidth: CGFloat) -> CGFloat {
+        let width = activityMessageWidth(rowWidth)
+        let font = NSFont.systemFont(ofSize: 12)
+        guard measureTextWidth(message, font: font) > width || message.contains("\n") else { return 60 }
+        return min(108, max(60, 44 + measureWrappedHeight(message, width: width, font: font)))
+    }
+
+    static func canExpand(_ item: ActivityItem, rowWidth: CGFloat) -> Bool {
+        item.message_truncated == true || item.message.components(separatedBy: .newlines).count > 4 ||
+            selectedActivityHeight(item.message, rowWidth: rowWidth) == 108
+    }
+
+    static func height(for item: ActivityItem, rowWidth: CGFloat, selected: Bool, expanded: Bool) -> CGFloat {
+        let preview = selected ? selectedActivityHeight(item.message, rowWidth: rowWidth) : 60
+        let body = expanded ? max(preview, 44 + measureWrappedHeight(item.message, width: activityMessageWidth(rowWidth), font: .systemFont(ofSize: 12))) : preview
+        return body + (item.replyContext != nil ? 16 : 0) + (expanded || canExpand(item, rowWidth: rowWidth) ? 22 : 0)
+    }
+
+    override func layoutRowContents() {
+        guard let item else { return }
+        let right = bounds.width - 16
+        let height = bounds.height
+        badgeView.frame.origin.y = height - 40
+        dismissControl.frame.origin.y = height - 30
+        copyControl.frame.origin.y = height - 30
+        msgControl.frame.origin.y = height - 30
+        line1TitleLabel.frame.origin.y = height - 28
+        line1RepoLabel.frame.origin.y = height - 28
+        unreadAccentBar.frame.size.height = max(0, height - 16)
+        dismissControl.frame.origin.x = right - dismissControl.frame.width
+        copyControl.frame.origin.x = dismissControl.frame.minX - 6 - copyControl.frame.width
+        msgControl.frame.origin.x = copyControl.frame.minX - 6 - msgControl.frame.width
+        let actionsLeft = msgControl.isHidden ? copyControl.frame.minX : msgControl.frame.minX
+        readControl.frame.origin = NSPoint(x: actionsLeft - 6 - readControl.frame.width, y: height - 30)
+        var titleRight = (readControl.isHidden ? actionsLeft : readControl.frame.minX) - 6
+        // Use the panel width, not the narrower column left by a legacy scroller.
+        let panelWidth = enclosingScrollView?.bounds.width ?? activityPanelWidth
+        let titleFloor = 140 + 80 * min(1, max(0, (panelWidth - 560) / (736 - 560)))
+        let chipBoundary = line1TitleLabel.frame.minX + titleFloor
+        let chipGap: CGFloat = 4
+        // Allocate from the trailing edge; clip metadata, never borrow from the title.
+        func placeChip(_ view: NSView, width: CGFloat, y: CGFloat, reserving: CGFloat = 0) {
+            let available = min(width, titleRight - chipBoundary - chipGap - reserving)
+            view.isHidden = available < 24
+            guard !view.isHidden else { return }
+            view.frame.origin = NSPoint(x: titleRight - available, y: y)
+            view.frame.size.width = available
+            titleRight = view.frame.minX - chipGap
+        }
+        let chipFont = NSFont.systemFont(ofSize: 10.5)
+        let timeWidth = measureTextWidth(line1RepoLabel.stringValue, font: chipFont) + 4
+        placeChip(line1RepoLabel, width: min(72, timeWidth), y: height - 28)
+        let host = activityHostLabel.stringValue
+        let hostWidth = host.isEmpty ? 0 : max(24, measureTextWidth(host, font: chipFont))
+        if let heldBadge, let label = heldBadge.subviews.first as? NSTextField, let detail = heldBadge.toolTip {
+            let fullWidth = measureTextWidth(detail, font: label.font ?? .systemFont(ofSize: 8.5)) + 10
+            let hostAllowance = hostWidth > 0 ? 24 + chipGap : 0
+            let fitsDetail = fullWidth <= min(160, titleRight - chipBoundary - chipGap - hostAllowance)
+            let title = fitsDetail ? detail : "Held"
+            let badgeWidth = fitsDetail ? fullWidth : 32
+            placeChip(heldBadge, width: badgeWidth, y: height - 27, reserving: hostAllowance)
+            label.frame.size.width = heldBadge.frame.width
+            if label.stringValue != title { label.stringValue = title }
+        }
+        if hostWidth > 0 { placeChip(activityHostLabel, width: min(104, hostWidth), y: height - 28) }
+        else { activityHostLabel.isHidden = true }
+        line1TitleLabel.frame.size.width = max(0, titleRight - line1TitleLabel.frame.minX)
+        line1TitleLabel.setAccessibilityHelp(activityHostLabel.isHidden ? activityHostLabel.toolTip : nil)
+        let contextHeight: CGFloat = replyContextLabel.isHidden ? 0 : 16
+        let expandHeight: CGFloat = expandControl.isHidden ? 0 : 22
+        let multiline = expanded || height - contextHeight - expandHeight > 60
+        let messageHeight = multiline ? height - 42 - contextHeight - expandHeight : 18
+        let width = Self.activityMessageWidth(bounds.width)
+        line2MetaLabel.maximumNumberOfLines = expanded ? 0 : multiline ? 4 : 1
+        line2MetaLabel.lineBreakMode = multiline ? .byWordWrapping : .byTruncatingTail
+        line2MetaLabel.cell?.truncatesLastVisibleLine = !expanded
+        line2MetaLabel.stringValue = multiline ? item.message : item.message.singleLineActivityText
+        replyContextLabel.frame = NSRect(x: 52, y: height - 50, width: width, height: 14)
+        line2MetaLabel.frame = NSRect(x: 52, y: height - 34 - messageHeight - contextHeight,
+                                      width: width, height: messageHeight)
+        expandControl.frame.origin = NSPoint(x: 52, y: line2MetaLabel.frame.minY - expandControl.frame.height - 2)
+        rowDivider.frame.size.width = bounds.width
+    }
+
+    func configure(with item: ActivityItem, panelWidth: CGFloat, harnesses: [String: HarnessMeta], showHub: Bool,
+                   exactRecipient: Bool, expanded: Bool, canDelete: Bool, canRead: Bool,
+                   onCopy: @escaping (MenuControl) -> Void, onDelete: @escaping () -> Void,
+                   onRead: @escaping () -> Void, onExpand: @escaping () -> Void, onReply: @escaping () -> Void) {
         let sameItem = activityItem?.hub == item.hub && activityItem?.signal_id == item.signal_id
         if !sameItem {
-            copyControl.setHovered(false); msgControl.setHovered(false); deleteControl.setHovered(false)
-            for control in [deleteControl, msgControl, copyControl] { control.invalidatePress() }
+            copyControl.setHovered(false); msgControl.setHovered(false); dismissControl.setHovered(false)
+            for control in [dismissControl, msgControl, copyControl] { control.invalidatePress() }
         }
         copyAction = onCopy
         deleteAction = onDelete
         messageAction = onReply
-        activityItem = item
+        self.item = item
+        self.expanded = expanded
+        let context = item.replyContext
+        replyContextLabel.isHidden = context == nil
+        replyContextLabel.stringValue = context ?? ""
+        replyContextLabel.toolTip = context
+        replyContextLabel.identifier = NSUserInterfaceItemIdentifier("act_reply_context:\(item.activityIdentity)")
+        readControl.isHidden = !item.isUnreadHuman
+        readControl.isEnabled = canRead
+        readControl.frame.size = NSSize(width: readControl.reservedWidth, height: 22)
+        readControl.identifier = NSUserInterfaceItemIdentifier("mark_read_activity:\(item.activityIdentity)")
+        readControl.pressed = onRead
+        expandControl.isHidden = !expanded && !Self.canExpand(item, rowWidth: bounds.width)
+        expandControl.label.stringValue = expanded ? "Show Less" : "Show More"
+        expandControl.frame.size = NSSize(width: expandControl.reservedWidth, height: 18)
+        expandControl.identifier = NSUserInterfaceItemIdentifier("expand_activity:\(item.activityIdentity)")
+        expandControl.pressed = onExpand
         activityPanelWidth = panelWidth
         let identity = item.activityIdentity
         inspectionId = "activity_row:\(identity)"
@@ -434,16 +540,18 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
         let canReply = item.replyTarget != nil
         let copyFont = NSFont.systemFont(ofSize: 11, weight: .medium)
         let replyW = MenuControl.intrinsicWidth("Reply", font:copyFont, leadingSymbol:"arrowshape.turn.up.left")
-        unreadAccentBar.isHidden = !item.unread
+        unreadAccentBar.isHidden = !item.unread || item.outbound == true
         unreadAccentBar.frame = NSRect(x:4,y:8,width:3,height:0)
         rowDivider.isHidden = false; rowDivider.frame = NSRect(x:0,y:0,width:bounds.width,height:1)
-        deleteControl.isHidden = false
-        deleteControl.isEnabled = canDelete
-        deleteControl.frame = NSRect(x:0,y:0,width:24,height:22)
-        deleteControl.identifier = NSUserInterfaceItemIdentifier("delete_activity:\(identity)")
-        deleteControl.toolTip = "Delete message"
-        if !sameItem || deleteControl.pressed == nil {
-            deleteControl.pressed = { [weak self] in self?.deleteAction?() }
+        dismissControl.isHidden = false
+        dismissControl.isEnabled = canDelete
+        dismissControl.frame = NSRect(x:0,y:0,width:24,height:22)
+        dismissControl.identifier = NSUserInterfaceItemIdentifier("delete_activity:\(identity)")
+        let dismissTitle = item.isUnreadHuman ? "Dismiss & mark read" : "Dismiss"
+        dismissControl.toolTip = dismissTitle
+        dismissControl.setAccessibilityLabel(dismissTitle)
+        if !sameItem || dismissControl.pressed == nil {
+            dismissControl.pressed = { [weak self] in self?.deleteAction?() }
         }
         msgControl.isHidden = !canReply
         msgControl.style = .neutral
@@ -480,7 +588,8 @@ final class DirectoryPeerCellView: DirectoryResultCellView {
                 "sender_ack_timeout":"Awaiting acknowledgment","card_oversize":"Message too large",
                 "authority_mismatch":"Sender authority changed"][reason] ?? "Delivery delayed"
         }
-        line1TitleLabel.stringValue = item.senderPrefix(showHub: showHub) + (item.target_harness == "human" ? "You" : item.target_title)
+        let recipient = (exactRecipient || item.outbound == true) ? item.target_display_address : nil
+        line1TitleLabel.stringValue = item.senderPrefix(showHub: showHub) + (recipient ?? (item.target_harness == "human" ? "You" : item.target_title))
         line1TitleLabel.font = .systemFont(ofSize:12.5,weight:item.unread ? .semibold : .medium)
         updateRowTextColors()
         line1TitleLabel.frame = NSRect(x:52,y:0,width:0,height:18)

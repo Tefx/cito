@@ -2599,11 +2599,28 @@ fn purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes() {
 #[test]
 fn pi_bridge_real_typescript_host_contract_without_npm() {
     let _lock = serial();
-    let f = Fixture::new(json!({}));
+    let f = Fixture::new(json!({"hubs":{"work":{"url":"http://127.0.0.1:1","authMode":"token"}}}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let status = f.tool("cito_status", json!({}), meta);
+    let work = status["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "work")
+        .unwrap();
+    assert_eq!(work["auth_reason"], "token_missing", "{status}");
+    let status_path = f.dir.join("status.json");
+    fs::write(&status_path, status.to_string()).unwrap();
     let file = root().join("crates/cito-native/tests/support/pi-bridge.mjs");
     let (ok, out, err) = f.command(
         "node",
-        &["--experimental-strip-types", file.to_str().unwrap()],
+        &[
+            "--experimental-strip-types",
+            file.to_str().unwrap(),
+            PI,
+            status_path.to_str().unwrap(),
+        ],
         "",
     );
     assert!(ok, "{out}\n{err}");

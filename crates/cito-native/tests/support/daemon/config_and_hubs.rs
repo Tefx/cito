@@ -1824,6 +1824,64 @@ fn peer_mutations_return_committed_receipts_only_after_success() {
 }
 
 #[test]
+fn daemon_sets_scope_on_own_cloud_mcp_listener() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    use std::time::Duration;
+
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&f);
+    let engine = HubEngine::open_with_auth_mode(&f.dir.join("remote"), "oidc").unwrap();
+    let mut auth =
+        HubAuth::new("oidc", None, Some(issuer.clone()), Some("desktop".into())).unwrap();
+    auth.set_mcp_config(Some("https://hub.example.com"), Some("mcp-client"))
+        .unwrap();
+    let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let url = format!("http://127.0.0.1:{}", server.port());
+    fs::write(&f.config, json!({"hubs":{"work":{"url":url,"authMode":"oidc","issuer":issuer,"clientId":"desktop","redirectPort":0}}}).to_string()).unwrap();
+    let opener = f.dir.join("browser");
+    script(&opener, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
+    let daemon = f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
+    f.action_ok(json!({"op":"hub_action","action":"login","hub":"work"}));
+
+    let http = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .build();
+    let credential: Value = http
+        .post(&format!("{issuer}/token"))
+        .send_form(&[("client_id", "mcp-client")])
+        .unwrap()
+        .into_json()
+        .unwrap();
+    let tool = |name, args: Value| {
+        let result: Value = http.post(&format!("{url}/mcp"))
+            .set("Authorization", &format!("Bearer {}", credential["id_token"].as_str().unwrap()))
+            .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
+            .unwrap().into_json().unwrap();
+        let payload = &result["result"]["structuredContent"];
+        assert_eq!(payload["ok"], true, "{result}");
+        payload.clone()
+    };
+    let mut expected = tool(
+        "cito_listen",
+        json!({"about":"Review requests","title":"Reviewer"}),
+    );
+    assert_eq!(expected["scope"], "self");
+    let listener = expected["listener_id"].clone();
+    expected.as_object_mut().unwrap().remove("ok");
+    for scope in ["workspace", "self"] {
+        let receipt = f
+            .action_ok(json!({"op":"set_scope","hub":"work","listener_id":listener,"scope":scope}));
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        expected["scope"] = json!(scope);
+        assert_eq!(tool("cito_status", json!({}))["nodes"], json!([expected]));
+    }
+    f.stop(daemon);
+    server.shutdown();
+    engine.shutdown();
+}
+
+#[test]
 fn cli_removal_purges_only_removed_hub_across_reload_and_restart() {
     let _lock = serial();
     let f = Fixture::new(

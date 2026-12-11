@@ -66,7 +66,7 @@ kbd { padding: 0.05em 0.3em; border: 1px solid var(--border-strong); border-radi
 .section-header { margin-bottom: 1.5rem; }
 .section-title { font-size: clamp(1.6rem, 3vw, 2.5rem); letter-spacing: -0.035em; line-height: 1.2; }
 .section p { color: var(--text-secondary); }
-.eyebrow, .route-label, .schematic-label, .experimental {
+.eyebrow, .schematic-label, .experimental {
   display: block;
   font: 0.76rem/1.4 var(--font-mono);
   letter-spacing: 0.055em;
@@ -106,6 +106,9 @@ kbd { padding: 0.05em 0.3em; border: 1px solid var(--border-strong); border-radi
 .copy-command-pill:hover { background: var(--bg-surface-hover); }
 .download-button:hover { background: var(--text-primary); }
 .install-caption { margin-top: 0.6rem; font-size: 0.85rem; }
+.copy-status { margin: 0; font-size: 0.85rem; }
+.install-actions + .copy-status:not(:empty) { margin-top: 0.5rem; }
+.code-block > .copy-status:not(:empty) { padding: 0.5rem 0.75rem; }
 
 .walkthrough, .surface-card, .reference-card, .config-reference, .doc-pagination a {
   min-width: 0;
@@ -209,7 +212,7 @@ kbd { padding: 0.05em 0.3em; border: 1px solid var(--border-strong); border-radi
 .screenshot-img { border: 1px solid var(--border-strong); border-radius: var(--radius-md); }
 .screenshot-menu { width: 380px; }
 .screenshot-settings { width: 520px; }
-.screenshot-window { width: 560px; }
+.screenshot-window { width: 736px; }
 .docs-figure picture { display: block; }
 .docs-figure:not(.docs-figure--staged) img { width: 100%; }
 

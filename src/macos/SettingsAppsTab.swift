@@ -1,7 +1,15 @@
 import AppKit
 
+private struct ConnectorHub: Equatable {
+    let name: String
+    let url: String
+}
+
 private final class RemoteMCPCard: SurfaceView {
-    static let height: CGFloat = 136
+    static let height: CGFloat = 161
+    let hubLabel = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11, weight: .medium, color: CitoPalette.secondaryText)
+    let chooseHub = MenuControl("Choose Hub…", frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+    var choices: [ConnectorHub] = []
     let endpoint = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11.5, weight: .medium)
     let copy = makeMCPCopyControl(id: "copy_connector_mcp_url")
     let instructions = textLabel("", .zero, size: 11, color: CitoPalette.secondaryText)
@@ -31,11 +39,13 @@ private final class RemoteMCPCard: SurfaceView {
 
     func layoutRows() {
         let endpointY = bounds.height - 51
+        let hubY = endpointY - 24
+        layoutBar(in: self, insetLeft: 14, insetRight: 14, y: hubY, height: 22, flexible: hubLabel, trailing: [chooseHub])
         layoutBar(in: self, insetLeft: 14, insetRight: 14, y: endpointY, height: 24, flexible: endpoint, trailing: [copy])
         layoutBar(in: self, insetRight: 14, y: 8, height: 24, trailing: [configure, guide])
         let width = bounds.width - 28
         let height = instructions.measuredHeight(forWidth: width)
-        instructions.frame = NSRect(x: 14, y: endpointY + (endpoint.isHidden ? 24 : 0) - height, width: width, height: height)
+        instructions.frame = NSRect(x: 14, y: hubY + (endpoint.isHidden ? 25 : 0) - height, width: width, height: height)
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -50,24 +60,62 @@ extension Companion {
         return URL(string: "https://tefx.github.io/cito/docs/guide.html#cloud-chat")
     }
 
-    private var remoteMCPConnectorURL: String? {
-        // The Settings projection owns both the advertised endpoint and the
-        // corresponding health sample, in configured order.
-        if let url = settings?.hubs.lazy.compactMap({ hub in
-            hub.readiness == .connected ? hub.advertisedMCPURL : nil
-        }).first { return url }
-        guard let host = settings?.host_hub, host.enabled, host.running else { return nil }
-        return nonemptyMCPURL(host.mcp_url)
+    private var connectorHubs: [ConnectorHub] {
+        var choices = resolvedSettingsHubs.compactMap { hub -> ConnectorHub? in
+            guard hub.readiness == .connected, let url = hub.advertisedMCPURL else { return nil }
+            return ConnectorHub(name: hub.name, url: url)
+        }
+        if let index = choices.firstIndex(where: { $0.name == resolvedDefaultHub(requireEnabled: true) }) {
+            choices.insert(choices.remove(at: index), at: 0)
+        }
+        if let host = settings?.host_hub, host.enabled, host.running, let url = nonemptyMCPURL(host.mcp_url),
+           !choices.contains(where: { $0.url == url }) {
+            choices.append(ConnectorHub(name: "This Mac (Shared Hub)", url: url))
+        }
+        return choices
+    }
+
+    private func updateConnectorCard(_ card: RemoteMCPCard) {
+        let choices = connectorHubs
+        if !choices.contains(where: { $0.name == settingsRoot?.connectorHub }) { settingsRoot?.connectorHub = nil }
+        let selected = choices.first(where: { $0.name == settingsRoot?.connectorHub }) ?? choices.first
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for choice in choices {
+            let item = ActionMenuItem(title: choice.name, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
+            item.target = item
+            item.state = choice == selected ? .on : .off
+            item.selected = { [weak self, weak card] in
+                guard let self, let card, card.window === settingsPanel, !card.isHiddenOrHasHiddenAncestor else { return }
+                settingsRoot?.connectorHub = choice.name
+                updateConnectorCard(card)
+            }
+            menu.addItem(item)
+        }
+        let copyHadFocus = card.window?.firstResponder === card.copy || card.window?.firstResponder === card.chooseHub
+        card.chooseHub.menu = menu
+        card.chooseHub.isHidden = choices.count < 2
+        card.choices = choices
+        card.hubLabel.isHidden = selected == nil
+        card.hubLabel.stringValue = selected.map { "Hub: \($0.name)" } ?? ""
+        card.hubLabel.toolTip = card.hubLabel.stringValue
+        card.setEndpoint(selected?.url)
+        if copyHadFocus && card.copy.isHidden { card.window?.makeFirstResponder(card.configure) }
+        else if card.window?.firstResponder === card.chooseHub && card.chooseHub.isHidden { card.window?.makeFirstResponder(card.copy) }
+        card.window?.recalculateKeyViewLoop()
     }
 
     func refreshMountedRemoteMCPCard(in root: NSView) {
-        guard let card: RemoteMCPCard = findView(in: root, id: "remote_mcp_connectors") else { return }
-        let url = remoteMCPConnectorURL
-        guard card.endpoint.stringValue != (url ?? "") else { return }
-        let copyHadFocus = card.window?.firstResponder === card.copy
-        card.setEndpoint(url)
-        if copyHadFocus && card.copy.isHidden { card.window?.makeFirstResponder(card.configure) }
-        card.window?.recalculateKeyViewLoop()
+        guard let card: RemoteMCPCard = findView(in: root, id: "remote_mcp_connectors"), card.choices != connectorHubs else { return }
+        updateConnectorCard(card)
+    }
+
+    func appSetupHintKey(_ harness: String) -> TransientFeedbackStore.Key {
+        .init(.control, "app-setup-hint", authority: harness)
+    }
+
+    var activeAppSessionCounts: [String: Int] {
+        Dictionary(grouping: listeners, by: \.harness).mapValues { Set($0.map(\.session_id)).count }
     }
 
     private func makeRemoteMCPCard(frame: NSRect) -> NSView {
@@ -85,17 +133,21 @@ extension Companion {
         card.configure.identifier = NSUserInterfaceItemIdentifier("configure_remote_mcp_hub")
         card.guide.identifier = NSUserInterfaceItemIdentifier("open_remote_mcp_guide")
         card.guide.setAccessibilityRole(.link)
+        card.hubLabel.identifier = NSUserInterfaceItemIdentifier("remote_mcp_hub")
+        card.hubLabel.lineBreakMode = .byTruncatingMiddle
+        card.chooseHub.identifier = NSUserInterfaceItemIdentifier("choose_remote_mcp_hub")
+        card.chooseHub.pressed = { [weak self, weak card] in
+            guard self?.headless == false, let button = card?.chooseHub else { return }
+            button.menu?.popUp(positioning: nil, at: .zero, in: button)
+        }
         card.copy.pressed = { [weak self, weak card] in
-            guard let self, let url = remoteMCPConnectorURL else { return }
-            copyText(url, control: card?.copy, feedback: copiedMCPTitle)
+            guard let self, let card, !card.endpoint.stringValue.isEmpty else { return }
+            copyText(card.endpoint.stringValue, control: card.copy, feedback: copiedMCPTitle)
         }
-        card.configure.pressed = { [weak self] in self?.openSettingsPanel(tab: "hubs") }
-        card.guide.pressed = { [weak self] in
-            guard let url = self?.remoteMCPGuideDestination else { return }
-            NSWorkspace.shared.open(url)
-        }
-        for view in [title, card.endpoint, card.copy, card.instructions, card.configure, card.guide] as [NSView] { card.addSubview(view) }
-        card.setEndpoint(remoteMCPConnectorURL)
+        card.configure.pressed = { [weak self] in self?.openSettingsPanel(tab: .hubs) }
+        card.guide.pressed = { [weak self] in self?.openExternalHTTPS(self?.remoteMCPGuideDestination?.absoluteString) }
+        for view in [title, card.hubLabel, card.chooseHub, card.endpoint, card.copy, card.instructions, card.configure, card.guide] as [NSView] { card.addSubview(view) }
+        updateConnectorCard(card)
         return card
     }
 
@@ -107,18 +159,16 @@ extension Companion {
     }
 
     func buildAppsTab(in scroll: NSScrollView) {
-        if let root = settingsPanel?.contentView,
-           let disconnect: MenuControl = findView(in: root, id: "open_uninstall_confirm") {
-            disconnect.isEnabled = !isPending("setup_disconnect_all")
-        }
-        let cardWidth = scroll.contentSize.width - 32
+        let inset = CitoMetrics.settingsInset
+        let cardWidth = scroll.contentSize.width - 2 * inset
+        let counts = activeAppSessionCounts
         let allowance = settingsScrollerAllowance(scroll)
         let appsView = NSView(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 368))
         appsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.apps.scrollId)
-        appsView.isHidden = settingsActiveTab != "apps"
+        appsView.isHidden = activeSettingsTab != .apps
 
         let map = harnessMap
-        let shortcut = makeGlobalShortcutRow(frame: NSRect(x: 16, y: 326, width: cardWidth, height: 34))
+        let shortcut = makeGlobalShortcutRow(frame: NSRect(x: inset, y: 326, width: cardWidth, height: 34))
         appsView.addSubview(shortcut)
         let cardGap: CGFloat = 5
         var appTop = shortcut.frame.minY - cardGap
@@ -126,8 +176,8 @@ extension Companion {
             let surfaces = app.surfaces.flatMap { $0.isEmpty ? nil : $0 }
             let cardHeight: CGFloat = surfaces == nil ? 68 : 73
             appTop -= cardHeight
-            let card = roundedView(NSRect(x:16,y:appTop,width:cardWidth,height:cardHeight),radius:10,
-                color:.labelColor.withAppearanceAlpha(0.045),border:.labelColor.withAppearanceAlpha(0.08))
+            let card = roundedView(NSRect(x:inset,y:appTop,width:cardWidth,height:cardHeight),radius:10,
+                color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
             card.autoresizingMask = [.width]
             card.identifier = NSUserInterfaceItemIdentifier("settings_app:\(app.id)")
             let barY: CGFloat = cardHeight - 34
@@ -164,11 +214,26 @@ extension Companion {
             let statusHeight: CGFloat = surfaces == nil ? 18 : 16
             let dot=roundedView(NSRect(x:50,y:statusY+(statusHeight-6)/2,width:6,height:6),radius:3,color:statusColor)
             dot.identifier=NSUserInterfaceItemIdentifier("settings_app_status_dot:\(app.id)"); card.addSubview(dot)
-            let detailText = checking ? "" : app.detail
+            let active = counts[app.id] ?? 0
+            let activeText = "\(active) active"
+            let hintKey = appSetupHintKey(app.id)
+            let showActiveCount = app.isConfigured && (app.detail.isEmpty || app.detail == "Connected")
+            let justConfigured = showActiveCount && feedback.deadline(hintKey) != nil
+            let needsReload = available.contains { $0.harness == app.id && $0.needs_reload == true }
+            let showReloadHint = justConfigured || needsReload
+            let detailText = checking ? "" : showActiveCount
+                ? (showReloadHint ? "Reload or restart the app to pick up setup." : activeText) : app.detail
             let status=textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),NSRect(x:62,y:statusY,width:cardWidth-74,height:statusHeight),size:11,color:statusColor)
             status.autoresizingMask = [.width]
             status.identifier=NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)"); status.lineBreakMode = .byTruncatingMiddle
             status.toolTip=([detailText]+app.paths).filter { !$0.isEmpty }.joined(separator:"\n"); card.addSubview(status)
+            if justConfigured {
+                feedback.observe(hintKey) { [weak self, weak status] in
+                    guard let self, !self.available.contains(where: { $0.harness == app.id && $0.needs_reload == true }) else { return }
+                    status?.stringValue = "Connected · \(activeText)"
+                    status?.toolTip = ([activeText] + app.paths).joined(separator: "\n")
+                }
+            }
             let checkTitle = "Check & Repair", repairTitle = "Repair", setupTitle = "Set Up", checkedTitle = "✓ Checked"
             let settingUpTitle = "Setting Up…", repairingTitle = "Repairing…"
             let (actionTitle, pendingTitle): (String, String)
@@ -179,7 +244,7 @@ extension Companion {
             default:
                 (actionTitle, pendingTitle) = app.isConfigured ? (checkTitle, checkingTitle) : (setupTitle, settingUpTitle)
             }
-            let btn = MenuControl(actionTitle,frame:NSRect(x:0,y:0,width:0,height:24))
+            let btn = MenuControl(actionTitle,frame:NSRect(x:0,y:0,width:0,height:24),paddingX:8)
             btn.identifier = NSUserInterfaceItemIdentifier("setup_app:\(app.id)")
             btn.style = app.isConfigured ? .neutral : .prominent
             let applying = isPending("setup_apply", target: app.id)
@@ -197,7 +262,7 @@ extension Companion {
             card.addSubview(btn)
             var trailing: [NSView] = [btn]
             if canDisconnect {
-                let remove = MenuControl("Disconnect",frame:NSRect(x:0,y:0,width:0,height:24))
+                let remove = MenuControl("Disconnect",frame:NSRect(x:0,y:0,width:0,height:24),paddingX:8)
                 remove.identifier = NSUserInterfaceItemIdentifier("remove_app:\(app.id)"); remove.style = .destructiveHover
                 remove.isEnabled = !applying && !disconnecting
                 remove.reservedTitles = [("Disconnect", nil), ("Disconnecting…", nil)]
@@ -213,8 +278,15 @@ extension Companion {
             if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
             appsView.addSubview(card); appTop -= cardGap
         }
-        appsView.addSubview(makeRemoteMCPCard(frame: NSRect(x: 16, y: appTop - RemoteMCPCard.height,
+        appsView.addSubview(makeRemoteMCPCard(frame: NSRect(x: inset, y: appTop - RemoteMCPCard.height,
                                                             width: cardWidth, height: RemoteMCPCard.height)))
+        let disconnect = MenuControl("Disconnect Agent Apps…", frame: NSRect(x: inset, y: appTop - RemoteMCPCard.height - 32,
+            width: MenuControl.intrinsicWidth("Disconnect Agent Apps…"), height: 24))
+        disconnect.identifier = NSUserInterfaceItemIdentifier("open_uninstall_confirm")
+        disconnect.style = .destructiveHover
+        disconnect.isEnabled = !isPending("setup_disconnect_all")
+        disconnect.pressed = { [weak self] in self?.presentUninstallAlert() }
+        appsView.addSubview(disconnect)
         mountSettingsCards(appsView, on: scroll)
     }
 
@@ -225,7 +297,8 @@ extension Companion {
         let title = textLabel("Global Shortcut", NSRect(x: 0, y: 0, width: 96, height: 0), size: 11, weight: .semibold)
         let preferenceText: String
         switch globalHotKeyPreference {
-        case .default: preferenceText = "Default · \(globalHotKeyPreference.title)"
+        case .default:
+            preferenceText = activeGlobalHotKeyBinding.map { "Default · \($0.title)" } ?? "Off · Reset to \(GlobalHotKey.Binding.standard.title)"
         case .disabled: preferenceText = "Disabled · Off"
         case .custom(let binding): preferenceText = "\(binding.title) · Open Directory"
         }
@@ -239,7 +312,7 @@ extension Companion {
         summary.cell?.truncatesLastVisibleLine = true
         summary.toolTip = detail
         let recordTitles = ["Record…", "Change…", "Recording…"]
-        let recordTitle = recordingGlobalHotKey ? "Recording…" : globalHotKeyBinding == nil ? "Record…" : "Change…"
+        let recordTitle = recordingGlobalHotKey ? "Recording…" : activeGlobalHotKeyBinding == nil ? "Record…" : "Change…"
         let record = MenuControl(recordTitle, frame: NSRect(x: 0, y: 0, width: 0, height: 24))
         record.identifier = NSUserInterfaceItemIdentifier("record_global_shortcut")
         record.isEnabled = !draftEditFenceActive
@@ -247,7 +320,7 @@ extension Companion {
         record.setAccessibilityLabel(recordingGlobalHotKey ? "Recording Global Shortcut" : "Record Global Shortcut")
         record.toolTip = "Record a shortcut with Command, Option, or Control. Press Esc to cancel."
         record.pressed = { [weak self, weak record] in
-            guard let self, !draftEditFenceActive, settingsActiveTab == "apps", !recordingGlobalHotKey else { return }
+            guard let self, !draftEditFenceActive, activeSettingsTab == .apps, !recordingGlobalHotKey else { return }
             recordingGlobalHotKey = true
             settingsPanel?.makeFirstResponder(record)
             rebuildSettingsPanel(tabs: [.apps])
@@ -255,7 +328,7 @@ extension Companion {
         let clear = MenuControl("Clear", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
         clear.identifier = NSUserInterfaceItemIdentifier("clear_global_shortcut")
         clear.setAccessibilityLabel("Clear Global Shortcut")
-        clear.isEnabled = globalHotKeyBinding != nil || recordingGlobalHotKey || globalHotKeyError != nil
+        clear.isEnabled = activeGlobalHotKeyBinding != nil || recordingGlobalHotKey || globalHotKeyError != nil
         clear.pressed = { [weak self] in
             guard let self else { return }
             clearGlobalHotKey()
@@ -266,7 +339,7 @@ extension Companion {
         reset.identifier = NSUserInterfaceItemIdentifier("reset_global_shortcut")
         reset.setAccessibilityLabel("Reset Global Shortcut to Default")
         reset.toolTip = "Restore the default shortcut (\(GlobalHotKey.Binding.standard.title))"
-        reset.isHidden = globalHotKeyPreference == .default
+        reset.isHidden = globalHotKeyPreference == .default && activeGlobalHotKeyBinding != nil
         reset.pressed = { [weak self] in
             guard let self else { return }
             setGlobalHotKeyDefault()
@@ -344,6 +417,10 @@ extension Companion {
         if confirmed && !isPending("setup_disconnect_all") {
             emit(["op": "setup_disconnect_all", "purge_data": alert.suppressionButton?.state == .on])
             rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
+        }
+        if settingsVisible, let request = draftRestartRequest,
+           updateState?.progress == .staged, updateState?.restart_request == request {
+            showUpdates(openSettings: false)
         }
     }
 

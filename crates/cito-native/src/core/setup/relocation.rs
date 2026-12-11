@@ -184,7 +184,7 @@ pub fn handle_bundle_launch(
         if identity(&app).ok() != Some(id) {
             return Err("The original application changed before installation".into());
         }
-        let (target, selected) = destination(system, &home, writable).map_err(|e| e.to_string())?;
+        let (target, selected) = destination(system, &home, writable).map_err(destination_error)?;
         let parent = target
             .parent()
             .unwrap()
@@ -194,6 +194,8 @@ pub fn handle_bundle_launch(
         if parent.starts_with(&app) || app.starts_with(&target) {
             return Err("Source and destination overlap".into());
         }
+        // An existing system installation cannot fall back to the user's Applications folder.
+        writable(&parent).map_err(destination_error)?;
         let destination_lock = lock_destination(&parent)?;
         let stage = stage_app(&parent, &app, TrustPolicy::LocalRelocation)?;
         let config = daemon_control_config(&state, &config_path, &home, None)?;
@@ -221,8 +223,9 @@ pub fn handle_bundle_launch(
                     .is_ok_and(|installed| installed == path)
             })
     {
-        let _ = alert("installed", INSTALLED);
-        return Err(INSTALLED.into());
+        let detail = installed_notice(&target);
+        let _ = alert("installed", &detail);
+        return Err(detail);
     }
     if origin == Origin::WritableTransientFolder && identity(&app).ok() == Some(id) {
         if let Err(error) = fs::remove_dir_all(&app) {
@@ -234,7 +237,20 @@ pub fn handle_bundle_launch(
     Ok(true)
 }
 
-const INSTALLED: &str = "Installed in Applications — please open Cito from Applications";
+fn installed_notice(target: &Path) -> String {
+    format!(
+        "Cito is installed at {}. Open it there to finish setup.",
+        target.display()
+    )
+}
+
+fn destination_error(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        format!("Drag Cito to Applications in Finder to authenticate. {error}")
+    } else {
+        error.to_string()
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -329,7 +345,14 @@ mod tests {
         fs::create_dir(&system).unwrap();
         let target = system.join("Cito.app");
         let user = dir.0.join("Applications/Cito.app");
+        for selected in [&target, &user] {
+            assert!(installed_notice(selected).contains(selected.to_str().unwrap()));
+        }
+        assert!(
+            !destination_error(io::Error::from_raw_os_error(libc::EROFS)).contains("authenticate")
+        );
         for errno in [libc::EPERM, libc::EACCES] {
+            assert!(destination_error(io::Error::from_raw_os_error(errno)).contains("authenticate"));
             assert_eq!(
                 destination(&system, &dir.0, |_| Err(io::Error::from_raw_os_error(
                     errno

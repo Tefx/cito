@@ -125,6 +125,15 @@ reg.purge { binds.append($0); return true }
 precondition(reg.activeBinding == nil && reg.preference == .default)
 reg.apply(.default) { binds.append($0); return true }
 precondition(reg.activeBinding == nil && binds == [nil, custom, nil])
+for path in ["/Applications/Cito.app", NSHomeDirectory() + "/Applications/Cito.app"] {
+    let detail = "Cito is installed at \(path). Open it there to finish setup."
+    let text = relocationResultText(installed: true, detail: detail)
+    precondition(text.title == "Cito installed" && text.detail == detail)
+}
+let denied = "Drag Cito to Applications in Finder to authenticate. Permission denied"
+precondition(relocationResultText(installed: false, detail: denied).detail == denied)
+let failed = "Read-only file system"
+precondition(relocationResultText(installed: false, detail: failed).detail == failed)
 let w = KeyWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
 c.settingsPanel = w
 let editor = NSTextView(frame: .zero)
@@ -151,15 +160,22 @@ precondition(c.composerTarget.isEmpty)
 c.hostNameEditor.draft = nil
 c.listenToCandidate(row, compose: true)
 receive() // matching terminal receipt
-precondition(!c.composerTarget.isEmpty && !c.composerDisplayTarget.isEmpty && c.pendingComposer == nil)
+precondition(!c.composerTarget.isEmpty && c.composerState.draft?.displayTarget.isEmpty == false && c.pendingComposer == nil)
 c.closeComposer()
 c.listenToCandidate(row, compose: true)
 c.endDirectoryVisit()
 receive() // old visit
 precondition(c.composerTarget.isEmpty)
-let peer = try JSONDecoder().decode(RemotePeer.self, from: Data(readLine()!.utf8))
+let peerData = Data(readLine()!.utf8)
+let peer = try JSONDecoder().decode(RemotePeer.self, from: peerData)
 let legacyPeer = try JSONDecoder().decode(RemotePeer.self, from: Data(readLine()!.utf8))
 precondition(peer.session_id == row.session_id && legacyPeer.session_id == nil)
+precondition(peer.listen_mode != nil && peer.scope != nil)
+var oldWire = try JSONSerialization.jsonObject(with: peerData) as! [String: Any]
+oldWire["can_pin"] = "unknown"
+oldWire["listen_mode"] = ["unexpected"]
+let tolerantlyDecodedPeer = try JSONDecoder().decode(RemotePeer.self, from: JSONSerialization.data(withJSONObject: oldWire))
+precondition(tolerantlyDecodedPeer.can_pin == nil && tolerantlyDecodedPeer.listen_mode == nil && tolerantlyDecodedPeer.scoped_id == peer.scoped_id)
 // Exercise the legacy Menu sender, which used to include a derived title.
 c.emit(["op":"listen_session", "harness":row.harness,"session_id":row.session_id,"title":row.title])
 c.testUnavailableGlobalHotKey = nil
@@ -508,8 +524,10 @@ fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink()
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
     open_settings(&f, p, &cfg, "hubs");
-    control(&f, p, "toggle_host_hub_auth");
+    control(&f, p, "host_hub_options");
+    control(&f, p, "host_hub_auth:token");
     let request = latest(&f, p, "set_host_hub");
+    assert_eq!(request["auth_mode"], "token");
     let error = "Could not change access.";
     cfg["host_hub"]["error"] = json!(error);
     f.send(p, json!({"op":"settings","source_op":"set_host_hub","request_id":request["request_id"],"ok":false,"error":error,"settings":cfg}));
@@ -521,7 +539,7 @@ fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink()
     );
     assert_ne!(failed.settings("host_hub_error")["text"], error);
 
-    control(&f, p, "toggle_host_hub_auth");
+    control(&f, p, "host_hub_auth:token");
     let retry = latest(&f, p, "set_host_hub");
     assert_ne!(retry["request_id"], request["request_id"]);
     let warning = "Saved; refresh will retry.";
@@ -686,6 +704,36 @@ fn missing_pair_receipt_expires_and_late_code_cannot_overwrite_retry() {
 }
 
 #[test]
+fn closed_hub_save_failure_routes_to_hubs_without_claiming_the_next_draft() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    open_settings(&f, p, &settings(), "hubs");
+    control(&f, p, "open_add_hub");
+    input(&f, p, "settings_hub_url", "https://old.example.com");
+    control(&f, p, "submit_add_hub");
+    let request = latest(&f, p, "setup_save_hub");
+    control(&f, p, "cancel_add_hub");
+    control(&f, p, "open_add_hub");
+    input(&f, p, "settings_hub_url", "https://new.example.com");
+    control(&f, p, "settings_tab:apps");
+    f.send(p, json!({"op":"error","source_op":"setup_save_hub","request_id":request["request_id"],"error":"Hub could not be saved."}));
+    let apps = inspect(&f, p);
+    assert_eq!(apps["pending_controls"], json!([]));
+    assert!(apps.settings("settings_error_label").is_null());
+    control(&f, p, "settings_tab:hubs");
+    let hubs = inspect(&f, p);
+    assert_eq!(
+        hubs.settings("settings_error_label")["text"],
+        "Hub could not be saved."
+    );
+    assert!(hubs.settings("add_hub_error").is_null());
+    assert_eq!(
+        hubs.settings("settings_hub_url")["text"],
+        "https://new.example.com"
+    );
+}
+
+#[test]
 fn pending_setup_inspection_does_not_settle_first_launch() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -703,7 +751,7 @@ fn pending_setup_inspection_does_not_settle_first_launch() {
 }
 
 #[test]
-fn menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it() {
+fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "apps");
@@ -737,7 +785,7 @@ fn menu_card_failure_stays_on_menu_and_only_its_successful_retry_clears_it() {
     control(&f, p, "toggle_auto_listen");
     let retry = latest(&f, p, "set_auto_listen");
     assert_ne!(retry["request_id"], rejected["request_id"]);
-    assert!(inspect(&f, p).menu("menu_error_row").is_object());
+    assert!(inspect(&f, p).menu("menu_error_row").is_null());
     let mut settled = state();
     settled["ok"] = json!(true);
     settled["source_op"] = json!("set_auto_listen");
@@ -1198,7 +1246,7 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
         unavailable.settings("channel_inventory_error")["text"],
         "Service unavailable."
     );
-    assert_eq!(unavailable.settings("toggle_inbox")["text"], "Resume");
+    assert_eq!(unavailable.settings("toggle_inbox")["text"], "Resume Inbox");
     assert!(unavailable.settings("settings_channel:channel").is_null());
     assert_eq!(unavailable["settings_launch_at_login"], true);
 
@@ -1210,7 +1258,7 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
     send_ui_fixture(&f, p, base);
     let fresh = inspect(&f, p);
     assert!(fresh.settings("channel_inventory_error").is_null());
-    assert_eq!(fresh.settings("toggle_inbox")["text"], "Pause");
+    assert_eq!(fresh.settings("toggle_inbox")["text"], "Pause Inbox");
     assert!(!fresh.settings("settings_channel:channel").is_null());
 }
 
@@ -1274,6 +1322,12 @@ fn hub_only_disconnect_discards_only_its_submitted_gateway_draft() {
         "Unsaved account"
     );
     control(&f, p, "clear_channel_service:channel");
+    assert_eq!(
+        inspect(&f, p).settings("clear_channel_service:channel")["text"],
+        "Confirm Clear"
+    );
+    assert_eq!(f.frames_for(p, "disconnect_human_channel").count(), 0);
+    control(&f, p, "clear_channel_service:channel");
     confirm_channel_action(&f, p, "disconnect_human_channel");
     let after = inspect(&f, p);
     assert_eq!(after["pending_channel_resets"], json!([]));
@@ -1322,6 +1376,13 @@ fn channel_receipts_without_channel_ids_settle_resets_and_retire_only_committed_
     control(&f, p, "edit_user_channel:channel");
     input("account", "new draft");
     for fenced in [true, false] {
+        let before = f.frames_for(p, "channel_unpair").count();
+        control(&f, p, "unpair_channel:channel");
+        assert_eq!(
+            inspect(&f, p).settings("unpair_channel:channel")["text"],
+            "Confirm Unpair"
+        );
+        assert_eq!(f.frames_for(p, "channel_unpair").count(), before);
         control(&f, p, "unpair_channel:channel");
         inspect(&f, p);
         let reset = latest("channel_unpair");
@@ -1444,7 +1505,7 @@ fn gateway_clear_only_bar_fits_and_new_channel_edits_remove_saved_feedback() {
     let clear = snapshot.settings("clear_channel_service:channel");
     let stratum = snapshot.settings("stratum_hub:channel");
     assert_eq!(clear["x"], 12);
-    assert!(stratum["height"].as_f64().unwrap() >= 68.0);
+    assert_eq!(stratum["height"], 62);
     cfg["channels"][0]["hub_ready"] = json!(true);
     f.send(p, json!({"op":"settings","settings":cfg}));
     let input = |value| {
@@ -1540,6 +1601,7 @@ fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
     open_settings(&f, p, &cfg, "hubs");
+    control(&f, p, "host_hub_options");
     f.send(
         p,
         json!({"op":"test_settings_input","id":"host_hub_port","value":" \n4291\t "}),
@@ -1587,7 +1649,7 @@ fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
         json!({"op":"test_settings_input","id":"host_hub_port","value":" \t4700 "}),
     );
     f.send(p, json!({"op":"test_focus_field","id":"host_hub_port"}));
-    for id in ["toggle_host_hub_auth", "toggle_host_hub"] {
+    for id in ["host_hub_auth:token", "toggle_host_hub"] {
         let before = f.frames_for(p, "set_host_hub").count();
         control(&f, p, id);
         control(&f, p, id);
@@ -1677,7 +1739,10 @@ fn local_key_monitor_accepts_only_exact_command_shortcuts() {
                 before + 1
             );
         }
-        assert_eq!(count(), baseline + 2);
+        assert_eq!(
+            count(),
+            baseline + if op == "open_directory" { 1 } else { 2 }
+        );
     }
 }
 
@@ -1733,6 +1798,8 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
     cfg["host_hub"]["lan_url"] = json!("http://192.168.1.10:4291");
     cfg["host_hub"]["tailscale_url"] = json!("http://100.64.0.10:4291");
     f.send(p, json!({"op":"settings","settings":cfg}));
+    assert!(inspect(&f, p).settings("host_hub_options_pane").is_null());
+    control(&f, p, "host_hub_options");
     assert_eq!(
         inspect(&f, p).settings("settings_hubs_tab")["scroll_required"],
         true
@@ -1836,6 +1903,7 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
     inspect(&f, p);
     assert_eq!(latest(&f, p, "set_launch_at_login")["enabled"], false);
 
+    control(&f, p, "settings_tab:apps");
     let trigger = "open_uninstall_confirm";
     f.send(p, json!({"op":"test_control","id":trigger,"drag":[false]}));
     let canceled = inspect(&f, p);
@@ -1853,6 +1921,7 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
     );
     assert!(inspect(&f, p).settings("uninstall_alert_sheet").is_object());
     control(&f, p, "cancel_uninstall_all");
+    f.send(p, json!({"op":"test_settings_scroll","offset":0}));
     f.send(
         p,
         json!({"op":"test_control","id":trigger,"drag":[false,true]}),

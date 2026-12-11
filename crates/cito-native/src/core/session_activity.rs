@@ -81,7 +81,26 @@ impl Target {
 struct Intent {
     session_id: String,
     endpoint_pid: Option<u64>,
-    badge: Option<String>,
+    badge: Option<BadgeContent>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BadgeContent {
+    text: String,
+    unread_count: u64,
+}
+impl Intent {
+    fn badge_text(&self) -> Option<&str> {
+        self.badge.as_ref().map(|badge| badge.text.as_str())
+    }
+
+    fn badge_differs(&self, observation: &Value) -> bool {
+        observation.get("badge").is_some_and(|observed| {
+            *observed != json!(self.badge_text())
+                || observation.get("unread_count").is_some_and(|count| {
+                    *count != json!(self.badge.as_ref().map(|badge| badge.unread_count))
+                })
+        })
+    }
 }
 struct Badge {
     plugin: PluginDescriptor,
@@ -98,14 +117,20 @@ struct Badge {
 pub(super) struct AvailableInventory<'a> {
     pub(super) rows: Vec<Value>,
     // Hubs with no live listeners share the same eligibility cohort (None).
-    reload_counts: HashMap<Option<&'a str>, usize>,
+    counts: HashMap<Option<&'a str>, AvailableCounts>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct AvailableCounts {
+    pub(super) available: usize,
+    pub(super) needs_reload: usize,
 }
 
 impl AvailableInventory<'_> {
-    pub(super) fn needs_reload_count(&self, hub: &str) -> usize {
-        self.reload_counts
+    pub(super) fn counts(&self, hub: &str) -> AvailableCounts {
+        self.counts
             .get(&Some(hub))
-            .or_else(|| self.reload_counts.get(&None))
+            .or_else(|| self.counts.get(&None))
             .copied()
             .unwrap_or_default()
     }
@@ -303,12 +328,9 @@ impl SessionActivity {
     /// Targeted probes observe endpoint-local state even with discovery disabled.
     pub(super) fn observe_badge(&mut self, observation: &Value) {
         self.reap_badges();
-        let Some(observed) = observation.get("badge") else {
-            return;
-        };
         if let Some(badge) = self.badges.get_mut(&Target::of(observation)) {
             if badge.desired.session_id == string(observation, "session_id")
-                && *observed != json!(badge.desired.badge)
+                && badge.desired.badge_differs(observation)
             {
                 badge.sent = None;
                 badge.retry_at = Instant::now();
@@ -541,20 +563,20 @@ impl SessionActivity {
     }
 
     /// Refilter the retained cache against current live rows. Count every eligible
-    /// reload in the same pass that ranks the bounded display rows.
+    /// session and pending reload in the same pass that ranks the bounded display rows.
     pub(super) fn available_inventory<'a>(
         &self,
         live_active: &'a [Value],
         total_hubs: usize,
         unconfigured_harnesses: &HashSet<&str>,
     ) -> AvailableInventory<'a> {
-        let mut reload_counts: HashMap<_, _> = live_active
+        let mut counts: HashMap<_, _> = live_active
             .iter()
             .filter_map(|row| row["hub"].as_str())
-            .map(|hub| (Some(hub), 0))
+            .map(|hub| (Some(hub), AvailableCounts::default()))
             .collect();
-        if reload_counts.len() < total_hubs.max(1) {
-            reload_counts.insert(None, 0);
+        if counts.len() < total_hubs.max(1) {
+            counts.insert(None, AvailableCounts::default());
         }
         let mut seen = HashSet::new();
         let mut result = Vec::new();
@@ -612,7 +634,7 @@ impl SessionActivity {
                         })
                 });
             }
-            let mut quotas: Vec<_> = reload_counts
+            let mut quotas: Vec<_> = counts
                 .iter_mut()
                 .map(|(&hub, count)| (hub, 0, count))
                 .collect();
@@ -631,7 +653,8 @@ impl SessionActivity {
                             .flatten()
                             .any(|hub| hub == name)
                     }) {
-                        **count += needs_reload;
+                        count.available += 1;
+                        count.needs_reload += needs_reload;
                         if *rank < round_ties.len() {
                             best = Some(best.map_or(*rank, |old: usize| old.min(*rank)));
                             *rank += 1;
@@ -649,7 +672,7 @@ impl SessionActivity {
         result.sort_by_key(|(rank, _)| *rank);
         AvailableInventory {
             rows: result.into_iter().map(|(_, candidate)| candidate).collect(),
-            reload_counts,
+            counts,
         }
     }
 
@@ -729,9 +752,7 @@ impl SessionActivity {
                             .any(|candidate| {
                                 Target::of(candidate) == target
                                     && candidate["session_id"] == intent.session_id
-                                    && candidate
-                                        .get("badge")
-                                        .is_some_and(|observed| *observed != json!(intent.badge))
+                                    && intent.badge_differs(candidate)
                             })
                     {
                         badge.sent = None;
@@ -1099,7 +1120,8 @@ fn endpoint_pid(row: &Value) -> Option<u64> {
 }
 fn badge_request(state_dir: &std::path::Path, env: &Value, intent: &Intent) -> Value {
     json!({"op":"update_badge","endpoint_pid":intent.endpoint_pid,"session_id":intent.session_id,
-        "badge":intent.badge,"state_dir":state_dir,"env":env})
+        "badge":intent.badge_text(),"unread_count":intent.badge.as_ref().map(|badge| badge.unread_count),
+        "state_dir":state_dir,"env":env})
 }
 fn send_badge(
     plugin: &PluginDescriptor,
@@ -1159,7 +1181,13 @@ fn desired_badges(
                 unread +=
                     state.unread_count(string(row, "hub"), string(row, "listener_id"), true)?;
             }
-            (target, Some(format_badge(target, unread)))
+            (
+                target,
+                Some(BadgeContent {
+                    text: format_badge(target, unread),
+                    unread_count: unread,
+                }),
+            )
         } else {
             (rows[0], None)
         };
@@ -1729,7 +1757,10 @@ print(json.dumps(response), flush=True)
             &Intent {
                 session_id: "session".into(),
                 endpoint_pid: None,
-                badge: Some("1".into()),
+                badge: Some(BadgeContent {
+                    text: "1".into(),
+                    unread_count: 1,
+                }),
             },
         );
         assert_eq!(
@@ -2261,10 +2292,9 @@ print(json.dumps(response), flush=True)
                 .values()
                 .all(|b| b.sent.as_ref() == Some(&b.desired))
         })?;
-        assert_eq!(
-            f.effect("agent").ok_or("Missing badge")?["badge"],
-            "Cito · abcdefghijk (4)"
-        );
+        let effect = f.effect("agent").ok_or("Missing badge")?;
+        assert_eq!(effect["badge"], "Cito · abcdefghijk (4)");
+        assert_eq!(effect["unread_count"], 4);
         let count = f.calls("agent", "update_badge").len();
         for _ in 0..10 {
             activity.tick(&f.state, &live)?;
@@ -2296,16 +2326,17 @@ print(json.dumps(response), flush=True)
                 .values()
                 .all(|b| b.sent.as_ref() == Some(&b.desired))
         })?;
-        assert_eq!(
-            f.effect("agent").ok_or("Missing badge")?["badge"],
-            "Cito · abcdefghijk"
-        );
+        let effect = f.effect("agent").ok_or("Missing badge")?;
+        assert_eq!(effect["badge"], "Cito · abcdefghijk");
+        assert_eq!(effect["unread_count"], 0);
         pump(&mut activity, &f, &[], |a| {
             a.badges
                 .values()
                 .all(|b| b.sent.as_ref() == Some(&b.desired))
         })?;
-        assert!(f.effect("agent").ok_or("Missing badge")?["badge"].is_null());
+        let effect = f.effect("agent").ok_or("Missing badge")?;
+        assert!(effect["badge"].is_null());
+        assert!(effect["unread_count"].is_null());
         let count = f.calls("agent", "update_badge").len();
         activity.shutdown()?;
         assert_eq!(
@@ -2429,7 +2460,7 @@ print(json.dumps(response), flush=True)
         let live = [agent.clone(), human];
         let desired = desired_badges(&f.state, &live)?;
         assert_eq!(
-            desired[&Target::of(&agent)].badge.as_deref(),
+            desired[&Target::of(&agent)].badge_text(),
             Some("Cito · abcdefghijk (2)")
         );
 
@@ -2470,13 +2501,13 @@ print(json.dumps(response), flush=True)
         let desired = desired_badges(&f.state, &[stale, second.clone()])?;
         assert_eq!(desired[&Target::of(&row)].badge, None);
         assert_eq!(
-            desired[&Target::of(&second)].badge,
-            Some("Cito · abcdefghijk (1)".into())
+            desired[&Target::of(&second)].badge_text(),
+            Some("Cito · abcdefghijk (1)")
         );
         let desired = desired_badges(&f.state, &[row.clone(), second])?;
         assert_eq!(
-            desired[&Target::of(&row)].badge,
-            Some("Cito · abcdefghijk (1)".into())
+            desired[&Target::of(&row)].badge_text(),
+            Some("Cito · abcdefghijk (1)")
         );
         let mut activity = SessionActivity::new(&f.config, &f.plugins);
         // Restoring one session counts its persisted unread even without a new
@@ -2652,8 +2683,8 @@ print(json.dumps(response), flush=True)
                 .ok_or("Missing listener")?;
             Ok(
                 desired_badges(&f.state, std::slice::from_ref(&row))?[&Target::of(&row)]
-                    .badge
-                    .clone(),
+                    .badge_text()
+                    .map(str::to_owned),
             )
         };
         assert_eq!(badge()?.as_deref(), Some("Cito · service"));

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="application-version" content="0.31.1" />
+  <meta name="application-version" content="0.32.0" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Architecture &amp; Reference — Cito Documentation</title>
   <meta name="description" content="Symmetric Node (Human | Agent) ↔ Hub ↔ Channels (1..K) ontology, @self / @username addressing, multi-channel read sync, and public MCP &amp; CLI interfaces." />
@@ -167,7 +167,7 @@
         <li><strong>Exclusive Single-Execution Wake &amp; Two-Tier Hub Trust</strong>: For wake-capable agent channels, the Hub atomically claims each batch with a 30-second lease to deduplicate concurrent wakes. A 30.5-second fallback retries after a crash or unacknowledged loss; this does not guarantee at-most-once delivery across crashes. Receiver-local <code>HubTrust</code> (<code>trusted</code> vs <code>untrusted</code>) is orthogonal to Hub authentication (<code>No Auth</code> / <code>Token</code> / <code>Team Sign-In</code>): remote Hubs and <code>Share This Mac</code> HTTP ingress default to <code>untrusted</code>, <code>local://</code> is intrinsically <code>trusted</code> only for verified in-process <code>remote_ingress=false</code> signals, and invites never carry trust. Signals, channel bindings, and pairing codes track <code>remote_ingress</code> (<code>0|1|NULL</code>); wake cards display <code>[trust: trusted|untrusted]</code> and append a Line-2 safety caution when <code>untrusted</code>.</li>
       </ul>
 
-      <p>In <strong>Activity</strong>, only unacknowledged messages to your Human Node count as unread; <strong>All Activity</strong> can show agent messages without adding them to the unread count. <strong>Clear…</strong> hides the confirmed set of messages in local Activity history, respecting the selected Hub, activity filter, and search. It acknowledges unread Human messages in that set; it does not acknowledge agent messages or delete Hub history.</p>
+      <p>In <strong>Activity</strong>, only unacknowledged messages to your Human Node count as unread; <strong>All Activity</strong> also shows agent history and signals sent from the Mac's composer; neither adds to the unread count. <strong>Clear…</strong> hides the confirmed set of messages in local Activity history, respecting the selected Hub, activity filter, and search. It acknowledges unread Human messages in that set; it does not acknowledge agent messages or delete Hub history.</p>
       <p><strong>Separate retention windows:</strong> The Hub signal stream retains signals for 30 minutes by default. Telegram reply mappings are retained for 7 days, independently of the signal stream. Explicit replies route to the selected alert's sender. A plain unthreaded message auto-routes to the sender of the latest delivered notification in the preceding 7 days, failing if that latest notification has no return address or its sender is no longer active; reply to a specific notification to reach an earlier sender. You can also reply from the Mac menu bar <strong>Activity</strong> stream while that session remains reachable. Pairing codes still expire after ten minutes; their lifetime is independent of reply retention.</p>
 
       <h2 id="three-layers">4. Three-Layer System Architecture<a class="heading-anchor" href="#three-layers" aria-label="Link to 4. Three-Layer System Architecture">#</a></h2>
@@ -359,7 +359,7 @@ cito hub push remove --id &lt;id&gt; [--data-dir &lt;path&gt;]</code></pre>
   </div>
 
   <footer class="site-footer">
-    <strong>Cito v0.31.1</strong>
+    <strong>Cito v0.32.0</strong>
     <nav class="footer-links" aria-label="Footer">
       <a href="../index.html">Overview</a>
       <a href="./guide.html">Docs</a>

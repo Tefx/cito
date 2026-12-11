@@ -187,11 +187,13 @@ impl<'a> ClosedLoop<'a> {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "Closed-loop timeout (menu: {}, tab: {}, Directory: {} / {})",
+                "Closed-loop timeout (menu: {}, selected Hub: {}, tab: {}, Directory: {} / {} / {})",
                 s.menu("header_subtitle")["text"],
+                s.menu(s.menu("header_hub_strip")["selected_id"].as_str().unwrap_or(""))["tooltip"],
                 s["settings_tab"],
                 s["directory_mode"],
-                s["directory_hub"]
+                s["directory_hub"],
+                s.directory("directory_empty_heading")["text"]
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }

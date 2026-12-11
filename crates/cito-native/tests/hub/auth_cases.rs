@@ -539,6 +539,35 @@ fn required_oidc_roles_gate_verified_tokens_for_rpc_and_events() {
     assert_eq!(denied_events.capabilities()["sse_live"], false);
 
     let allowed = client(&tokens[1].0);
+    let mut account = allowed
+        .rpc(
+            "account_info",
+            &json!({"principal_id":"spoofed","sub":"other"}),
+        )
+        .unwrap();
+    assert_eq!(
+        account["principal_id"],
+        format!("oidc:{}|alice", issuer.issuer)
+    );
+    assert_eq!(account["sub"], "alice");
+    assert!(account["can_configure_hub"].is_boolean());
+    account["name"] = json!("work");
+    account["status"] = json!(allowed.connection_status());
+    let copy = crate::core::cli::format_status(&json!({"hubs":[account]}));
+    for detail in [
+        format!("Principal ID: oidc:{}|alice", issuer.issuer),
+        "OIDC subject: alice".into(),
+        format!(
+            "Hub administrator: {}",
+            if account["can_configure_hub"] == true {
+                "yes"
+            } else {
+                "no"
+            }
+        ),
+    ] {
+        assert!(copy.contains(&detail), "{copy}");
+    }
     for (subject, expected) in [
         ("invalid", "PERMISSIONS_VIOLATION: invalid subject"),
         (

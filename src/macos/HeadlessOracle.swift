@@ -163,7 +163,7 @@ extension Companion {
             if op == "test_open_panel" {
                 if object["surface"] as? String == "settings" { openSettingsPanel() }
                 else {
-                    if object["compact"] as? Bool == true { ensureDirectoryPanel(width: 560) }
+                    if let width = object["width"] as? CGFloat { ensureDirectoryPanel(width: width) }
                     openDirectoryPanel(mode: object["mode"] as? String ?? "directory",
                                        session: object["quick_select"] as? Bool == true ? .quickSelect : .standard)
                 }
@@ -940,7 +940,7 @@ extension Companion {
         func stripPrefix(_ prefix: String, from value: String) -> String? {
             value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : nil
         }
-        let jargonPattern = "(?i:\\bhandle\\b|human nodes?|every human|each human|\\breceive wakes\\b|\\bwake banners?\\b|\\bcito_listen\\b|\\bhub service:|\\bchannel inventory\\b|\\bui action exceeds\\b)" + (hubs.count <= 1 ? "|on 'local'" : "") + "|local://|Handle:|Human Node|Human listening|Human receiver|All Harnesses|\\bSession\\b|· (none|token|oidc|auth_required|disconnected)\\b|\\bPassive\\b|\\[Passive\\]|\\b(?:[A-Z][A-Z0-9_]{2,}|[0-9]{3,}):(?:\\s+|$)|\\b(?:ACTIVE|UNLISTENED|DISCONNECTED_RETAINED|EXPIRED)\\b|\"error_code\"|(?i:SQLITE_|sqlite3|\\(SQLite\\b|unable to open database|database is locked|database disk image is malformed|no such table:)"
+        let jargonPattern = "(?i:\\bhandle\\b|human nodes?|every human|each human|\\breceive wakes\\b|\\bwake banners?\\b|\\bcito_listen\\b|\\bhub service:|\\bchannel inventory\\b|\\bui action exceeds\\b)" + (hubs.count <= 1 ? "|on 'local'" : "") + "|local://|Human Node|Human listening|Human receiver|All Harnesses|\\bSession\\b|· (none|token|oidc|auth_required|disconnected)\\b|\\bPassive\\b|\\[Passive\\]|\\b(?:[A-Z][A-Z0-9_]{2,}|[0-9]{3,}):(?:\\s+|$)|\\b(?:ACTIVE|UNLISTENED|EXPIRED|CONFLICT|FORBIDDEN|UNAUTHORIZED|UNAVAILABLE|OFFLINE|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\\b|\"error_code\"|(?i:SQLITE_|sqlite3|\\(SQLite\\b|unable to open database|database is locked|database disk image is malformed|no such table:)"
         func name(_ view: NSView) -> String {
             view.identifier?.rawValue ?? (view as? NSTextField)?.stringValue ?? String(describing:type(of:view))
         }
@@ -1011,8 +1011,8 @@ extension Companion {
                 return pill.frame.width == pill.maximumWidth && pill.toolTip == "Hub: \(directoryHub)"
             }
             return (hubs.count > 1 && parentID == "hub:\(title)") ||
-                (settingsHubRows.count > 1 && parentID == "settings_hub:\(title)" &&
-                 label.identifier?.rawValue == "settings_hub_name:\(title)")
+                (label.identifier?.rawValue == "settings_hub_name:\(title)" &&
+                 settingsHubRows.contains(where: { $0.name == title }) && label.toolTip == title)
         }
         func components(_ color: NSColor?) -> [CGFloat] {
             guard let rgb = color?.usingColorSpace(.deviceRGB) else { return [] }
@@ -1043,9 +1043,6 @@ extension Companion {
             let c = resolved(color, in: appearance)
             return c.alphaComponent > 0.5 && c.greenComponent > c.redComponent + 0.1 && c.greenComponent > c.blueComponent + 0.1
         }
-        let trackIDs: Set<String> = ["header_hub_strip", "channel_hub_strip", "directory_harness_scroll",
-            "directory_mode_track", "directory_scope_track", "activity_filter_track", "settings_tab_track",
-            "host_hub_addr_track", "settings_hub_auth_track", "host_hub_trust_track", "settings_hub_trust_track"]
         let knownHubNames = Set(hubs.map(\.name) + (settings?.hubs.map(\.name) ?? []))
         func withoutHubSpan(_ value: String, in view: NSView) -> String {
             let owner = (view.superview as? MenuControl) ?? view
@@ -1121,19 +1118,25 @@ extension Companion {
                 contrast = ratio
                 if ratio < 3 { lowContrastLabels.append("\(name(image)): \(String(format: "%.2f", Double(ratio)))") }
             }
+            if visible, opacity > 0.01, let parent = view.superview {
+                let text = (view as? NSTextField).map { !$0.stringValue.isEmpty } ?? false
+                let minimum: CGFloat = view is NSTextField ? (text ? 12 : 0) : view is NSControl && !(view is NSImageView) ? 10 : 0
+                let size = min(view.frame.width, view.frame.height)
+                let emptyLabel = view is NSTextField && !text && (view as? NSTextField).map(isTextInput) == false
+                if (size <= 0 && !emptyLabel) || size < minimum {
+                    clippedViews.append("\(name(parent)) > \(name(view)): zero-area or crushed view (\(view.frame.size))")
+                }
+            }
             if visible, let label = view as? NSTextField, isTextInput(label) {
                 if label.frame.width < 48 || measureTextWidth(label.placeholderString ?? "", font:label.font ?? .systemFont(ofSize:12)) > label.frame.width - 8 { truncatedLabels.append(name(label)) }
             }
             if visible, let label = view as? NSTextField, !isTextInput(label), let cell = label.cell {
                 let measuredHeight = label.measuredHeight(forWidth: label.bounds.width)
-                let wrapped = label.maximumNumberOfLines != 1 && cell.wraps
-                let truncated = wrapped
-                    ? measuredHeight > ceil(label.bounds.height) + 0.5
-                    : label.requiredSingleLineWidth > cell.drawingRect(forBounds: label.bounds).width
-                // AppKit caps the unconstrained-height query at maximumNumberOfLines.
+                let multiline = label.maximumNumberOfLines != 1
                 // A tooltip can explain omitted extra lines, not a clipped admitted line.
-                let underHeight = wrapped && label.maximumNumberOfLines == 2 && measuredHeight > label.bounds.height
-                if underHeight || (truncated && !intentionallyTruncatedLabel(label)) {
+                let underHeight = multiline && !label.stringValue.isEmpty && measuredHeight > label.bounds.height
+                let tooWide = !cell.wraps && label.requiredSingleLineWidth > cell.drawingRect(forBounds: label.bounds).width
+                if underHeight || (tooWide && !intentionallyTruncatedLabel(label)) {
                     truncatedLabels.append((label.superview as? MenuControl).map { name($0) } ?? name(label))
                 }
                 if !label.stringValue.isEmpty, let parent = label.superview {
@@ -1145,7 +1148,19 @@ extension Companion {
                 }
             }
             func hasJargon(_ text: String) -> Bool {
-                withoutHubSpan(text, in: view).range(of:jargonPattern,options:.regularExpression) != nil
+                let id = name(view)
+                let accountHub = stripPrefix("settings_hub_status:", from: id).flatMap { hub in
+                    settingsHubRows.first(where: { $0.name == hub && $0.enabled })
+                } ?? (id == "menu_account_status" ? hubs.first(where: { $0.name == effectiveTargetHub }) : nil)
+                var text = withoutHubSpan(text, in: view)
+                if id == "host_name_env_override" {
+                    // An actionable setting name, not an error code.
+                    text = text.replacingOccurrences(of: "CITO_HOST_NAME", with: "Host Name")
+                }
+                if let accountHub, accountHub.auth_mode != "oidc", let user = accountHub.user, !user.isEmpty {
+                    text = text.components(separatedBy: " · ").filter { $0 != "Handle: @\(user)" }.joined(separator: " · ")
+                }
+                return text.range(of: jargonPattern, options: .regularExpression) != nil
             }
             if visible, let label = view as? NSTextField, !isTextInput(label) {
                 let id = name(label)
@@ -1176,9 +1191,11 @@ extension Companion {
                     semanticViolations.append("raw_wire_token_leak: \(id)")
                 }
             }
-            if visible, let button = view as? NSButton,
-               button.title.range(of: rawWireTokenPattern, options: .regularExpression) != nil {
-                semanticViolations.append("raw_wire_token_leak: \(name(button))")
+            if visible, let button = view as? NSButton {
+                if hasJargon(button.title) { jargonLeaks.append(name(button)) }
+                if button.title.range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                    semanticViolations.append("raw_wire_token_leak: \(name(button))")
+                }
             }
             if visible {
                 for (source, value) in [("tooltip",view.toolTip),("accessibility label",view.accessibilityLabel())] {
@@ -1266,7 +1283,8 @@ extension Companion {
                     let harness = entry?.harness ?? peer?.harness ?? ""
                     let defaultHub = resolvedDefaultHub() ?? hubs.first?.name ?? ""
                     let addressMatches = address.map { expected in
-                        let presentation = directoryCopy ? expected : menuAddressLabel(expected, hub: hub, fingerprintOnly: true)
+                        let presentation = directoryCopy ? (showDirectoryRowHub ? copyAddress ?? expected : expected)
+                            : menuAddressLabel(expected, hub: hub, fingerprintOnly: true)
                         return control.toolTip == copyAddress && (label == presentation || label == compactAddressLabel(presentation,
                             maxWidth: control.frame.width, font: control.label.font ?? .systemFont(ofSize:11), paddingX: control.paddingX))
                     } ?? false
@@ -1289,14 +1307,15 @@ extension Companion {
                     let mounted = scroll.documentView as? ChannelsSettingsView
                     let hub = mounted?.hub ?? effectiveChannelHub
                     let channels = mounted?.channels ?? []
-                    defaultLayout = settingsChannels.errors[hub] == nil && channels.count == 1 && channels.allSatisfy { channel in
+                    defaultLayout = channelHubReadiness(hub) == .connected && settingsChannels.errors[hub] == nil && channels.count == 1 && channels.allSatisfy { channel in
                         let ui = settingsChannels.editors[channelEditorKey(hub: hub, channel: channel.id)] ?? ChannelUiState()
                         return !ui.editingGateway && !ui.editingPersonal && !ui.manualEntry && ui.pairingInstruction.isEmpty &&
                             channel.status != "error" && channel.warning != true && ui.testResult == nil && channel.fields.count <= 2 &&
+                            (channel.can_configure_hub != true || channel.hub_ready == true) &&
                             (channel.configured || channel.reusable_binding == nil)
                     }
                 case "settings_hubs_tab":
-                    defaultLayout = !hostExpanded && !hubForm.isOpen && settingsHubRows.count <= 2 &&
+                    defaultLayout = !hostExpanded && !hubForm.isOpen && settingsRoot?.hubMenu == nil && settingsHubRows.count <= 2 &&
                         settingsHubRows.allSatisfy { $0.enabled && $0.status == "connected" && $0.error == nil }
                 default: defaultLayout = false
                 }
@@ -1339,8 +1358,7 @@ extension Companion {
                 }
                 let edgeItems = children.filter { child in child.frame.height > 5 && (child is NSControl || ["settings_app_tier:","stratum_hub_status:","settings_channel_status:","settings_channel_badge:"].contains { child.identifier?.rawValue.hasPrefix($0) == true }) }
                 let id = name(view)
-                if trackIDs.contains(id) {
-                    if let track = view as? SegmentedPillStrip {
+                if let track = view as? SegmentedPillStrip {
                         let pills = children.compactMap { $0 as? MenuControl }
                         let close: (CGFloat, CGFloat) -> Bool = { abs($0 - $1) < 0.01 }
                         let trackRadius = track.layer?.cornerRadius ?? 0
@@ -1361,7 +1379,7 @@ extension Companion {
                         switch id {
                         case "directory_harness_scroll":
                             mustFit = pills.count <= 6 && enabledDirectoryHubs.count <= 2 && labelWidths.allSatisfy { $0 <= 96 }
-                        case "header_hub_strip", "channel_hub_strip":
+                        case "header_hub_strip", "channel_hub_strip", "fleet_host_strip":
                             mustFit = pills.count <= 2 && labelWidths.allSatisfy { $0 <= 64 }
                         default: mustFit = true
                         }
@@ -1374,7 +1392,7 @@ extension Companion {
                             clippedViews.append(id + ": missing selected pill")
                         }
                         let inMenu = track.enclosingMenuItem != nil
-                        if inMenu && pills.count > 1 {
+                        if id == "header_hub_strip" && inMenu && pills.count > 1 {
                             // Menu views are not key views. AppKit dispatches through the menu items.
                             for (action, key) in [(#selector(selectPreviousHubShortcut), "["),
                                                   (#selector(selectNextHubShortcut), "]")] {
@@ -1420,9 +1438,6 @@ extension Companion {
                             if !thumbVisible { clippedViews.append(id + ": overflow thumb is missing or clipped") }
                             overflowAffordances = ["buttons": buttons, "thumb_visible": thumbVisible]
                         }
-                    } else {
-                        clippedViews.append(id + ": missing segmented track")
-                    }
                 }
                 if id == "settings_channel_hub_bar" {
                     let scroll: NSScrollView? = view.superview.flatMap { findView(in: $0, id: "settings_channels_tab") }
@@ -1462,25 +1477,59 @@ extension Companion {
                 func actionItems(_ ids: Set<String>) -> [NSView] { children.filter { ids.contains(name($0)) } }
                 switch id {
                 case "host_hub_card":
-                    let port = actionItems(["host_hub_port", "apply_host_hub_port", "copy_host_hub_token", "toggle_host_hub_auth"])
-                    checkActionRow("sharing", items: actionItems(["host_hub_title", "host_hub_status", "toggle_host_hub"]),
-                                   midY: port.isEmpty ? 23 : parentBounds.height - 22, rightInset: 14)
-                    let address = actionItems(["host_hub_endpoint", "copy_host_hub_mcp_url", "copy_hub_invite"])
-                    checkActionRow("invite", items: address, midY: 60, rightInset: 14)
-                    if !port.isEmpty || !address.isEmpty {
-                        let ordered = ["host_hub_endpoint", "copy_host_hub_mcp_url", "copy_hub_invite"].compactMap { item in
-                            address.first { name($0) == item }
-                        }
-                        if ordered.count != 3 || ordered.contains(where: { $0.frame.isEmpty || !parentBounds.contains($0.frame) }) ||
-                            zip(ordered, ordered.dropFirst()).contains(where: { $0.frame.maxX >= $1.frame.minX }) {
-                            clippedViews.append(id + ": expected address, Copy MCP URL, and Copy Invite Code in that order")
-                        }
+                    let header: NSView? = findView(in: view, id: "host_hub_header")
+                    let toggle: MenuControl? = findView(in: view, id: "toggle_host_hub")
+                    let sharing = settings?.host_hub
+                    let addressExpected = sharing.map { $0.enabled || $0.running } ?? false
+                    let nameRow: NSView? = view.superview.flatMap { findView(in: $0, id: "host_name_row") }
+                    let hostNameAbove = nameRow.map { $0.frame.minY >= view.frame.maxY + 6 } ?? false
+                    if header == nil || toggle == nil || actionItems(["host_hub_options"]).count != 1 ||
+                        actionItems(["host_hub_address_bar"]).count != (addressExpected ? 1 : 0) ||
+                        actionItems(["host_hub_options_pane"]).count != (hostOptionsVisible ? 1 : 0) ||
+                        (hostNameSettings != nil && !hostNameAbove) {
+                        clippedViews.append(id + ": expected Host Name above sharing, with address and options mounted only when applicable")
                     }
-                    checkActionRow("port", items: port, midY: 24, rightInset: 14)
-                    if !port.isEmpty {
-                        let trust = actionItems(["host_hub_trust_track"]).first
-                        if trust?.frame.minY != 78 || trust?.frame.height != 26 {
-                            clippedViews.append(id + ": inbound trust must occupy y=78–104")
+                case "host_hub_header":
+                    checkActionRow("sharing", items: actionItems(["host_hub_title", "host_hub_status", "toggle_host_hub"]),
+                                   midY: 14, rightInset: 14)
+                case "host_hub_address_bar":
+                    checkActionRow("invite", items: actionItems(["host_hub_endpoint", "copy_hub_invite"]), midY: 14, rightInset: 14)
+                    let endpoint = actionItems(["host_hub_endpoint"]).first
+                    let invite = actionItems(["copy_hub_invite"]).first
+                    let sharing = settings?.host_hub
+                    let selectorExpected = sharing.map { $0.lan_url != nil && $0.tailscale_url != nil && $0.lan_url != $0.tailscale_url } ?? false
+                    if endpoint == nil || invite == nil || (endpoint?.frame.maxX ?? .infinity) >= (invite?.frame.minX ?? 0) ||
+                        actionItems(["host_hub_addr_track"]).count != (selectorExpected ? 1 : 0) {
+                        clippedViews.append(id + ": expected address selector when available, then address and Copy Invite Code")
+                    }
+                case "host_hub_options_pane":
+                    let port = actionItems(["Port:", "host_hub_port", "apply_host_hub_port"])
+                    if port.count != 3 || port.contains(where: { abs($0.frame.midY - 50) > 1.5 }) || port.first?.frame.minX != 14 {
+                        nonAnchoredActionBars.append(id + ": Port controls are not leading anchored and vertically centered")
+                    }
+                    checkActionRow("copy", items: actionItems(["copy_host_hub_token", "copy_host_hub_mcp_url"]),
+                                   midY: 20, rightInset: 14)
+                    let access: SegmentedPillStrip? = findView(in: view, id: "host_hub_auth_track")
+                    let authTitles = access?.documentView?.subviews.compactMap { ($0 as? MenuControl)?.label.stringValue }
+                    if authTitles != ["No Auth", "Token"] || actionItems(["host_hub_trust_track"]).count != 1 ||
+                        actionItems(["host_hub_port", "apply_host_hub_port", "copy_host_hub_mcp_url"]).count != 3 {
+                        clippedViews.append(id + ": expected Port, No Auth / Token, Prompt Guard and Copy MCP URL")
+                    }
+                case "directory_composer":
+                    let actions = actionItems(["composer_target", "composer_send", "composer_cancel"])
+                    if let send = actions.first(where: { name($0) == "composer_send" }) {
+                        checkActionRow("compose", items: actions, midY: send.frame.midY, rightInset: 12)
+                    }
+                case "settings_updates":
+                    let header = actionItems(["updates_title", "close_updates"])
+                    checkActionRow("header", items: header, midY: parentBounds.height - 26, rightInset: CitoMetrics.settingsInset)
+                    for ids: Set<String> in [["check_for_updates", "update_release_notes"],
+                                            ["cancel_update_confirmation", "confirm_update"],
+                                            ["retry_update", "download_update_manually"]] {
+                        let row = actionItems(ids)
+                        if let first = row.first, let left = row.map(\.frame.minX).min(),
+                           abs(left - CitoMetrics.settingsInset) > 1.5 || row.contains(where: { abs($0.frame.midY - first.frame.midY) > 1.5 }) {
+                            nonAnchoredActionBars.append(id + ": update controls are not leading anchored and vertically centered")
                         }
                     }
                 case "remote_mcp_connectors":
@@ -1493,6 +1542,9 @@ extension Companion {
                 case "add_hub_form":
                     checkActionRow("submit", items: actionItems(["cancel_add_hub", "submit_add_hub"]), midY: 22, rightInset: 14)
                 default: break
+                }
+                if view is DirectoryCandidateCellView, let action = edgeItems.first(where: { $0 is MenuControl }) {
+                    checkActionRow("candidate", items: [action], midY: parentBounds.midY, rightInset: 16)
                 }
                 let pairingActions = id.hasPrefix("stratum_user:") ? edgeItems.filter { item in
                     ["copy_pair_command:", "open_pair_url:", "cancel_pair_channel:"].contains { name(item).hasPrefix($0) }
@@ -1531,11 +1583,11 @@ extension Companion {
                 }
                 // Compare authored leaf labels with controls even through nested
                 // layout groups, including rounded text/status containers.
-                if view is SurfaceView || view is DirectoryPeerCellView || view.identifier != nil {
+                if view is SurfaceView || view is DirectoryResultCellView || view.identifier != nil {
                     func leaves(_ parent: NSView) -> [NSView] {
                         parent.subviews.filter { !$0.isHidden }.flatMap { child -> [NSView] in
                             if child is NSTextField || child is MenuControl || child is NSButton || child is NSSegmentedControl || child is NSSwitch { return [child] }
-                            if child is DirectoryPeerCellView || child is NSScrollView { return [] }
+                            if child is DirectoryResultCellView || child is NSScrollView { return [] }
                             return leaves(child)
                         }
                     }
@@ -1550,7 +1602,7 @@ extension Companion {
                     }
                 }
                 let paddedSurface = (view as? SurfaceView).map { $0.fillColor.alphaComponent > 0 || ($0.layer?.borderWidth ?? 0)>0 } ?? false
-                if (paddedSurface || view is DirectoryPeerCellView) && view.frame.width >= 60 && view.frame.height >= 32
+                if (paddedSurface || view is DirectoryResultCellView || view is UpdateSurface) && view.frame.width >= 60 && view.frame.height >= 32
                    && !["settings_panel","directory_panel"].contains(id) {
                     func checkPadding(_ child: NSView) {
                         guard !child.isHidden, !(child is NSVisualEffectView) else { return }

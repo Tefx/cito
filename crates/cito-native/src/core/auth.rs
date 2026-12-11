@@ -35,6 +35,12 @@ pub fn principal_matches(stored: &str, principal: &Value) -> bool {
         })
 }
 
+/// Public account facts for the authenticated caller, independent of channel availability.
+/// Do not expose the verifier's token metadata or derive privileges from display names.
+pub(super) fn account_status(principal: &Value, can_configure_hub: bool) -> Value {
+    json!({"principal_id":principal["principal_id"], "sub":principal["sub"], "can_configure_hub":can_configure_hub})
+}
+
 fn validate_oidc_endpoint(value: &str, setting: &str, issuer: bool) -> Result<(), String> {
     crate::plugins::validate_oidc_url(value, issuer)
         .map(|_| ())

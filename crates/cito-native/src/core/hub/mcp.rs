@@ -147,6 +147,9 @@ pub(super) fn available(state: &str) -> bool {
 
 fn projection(reg: &Value, hub: &str, now: i64) -> Value {
     let mut row = json!({"hub":hub,"trust":"untrusted","session":reg["session_id"],"scoped_id":format!("{hub}:{}",s(reg,"listener_id")),"availability":evaluate_node_lease(reg,now as u64)});
+    // The public ID is readable and resolves exactly even under prefix collisions.
+    row["display_address"] = json!(identity::qualify_address(hub, s(reg, "public_id").into()));
+    row["lease_until_ms"] = reg["channels"][PULL]["lease_until_ms"].clone();
     for key in [
         "listener_id",
         "public_id",
@@ -253,6 +256,7 @@ fn tool_call(
             if !available(authoritative_lease(&mut reg, now as u64)) {
                 return Err("BINDING_REQUIRED: Call cito_listen for this session first".into());
             }
+            require_binding_generation(&reg, &params["_meta"])?;
             return tool_result(poll_inbox(c, hub, &reg, watched, now)?);
         }
         let reg = match selected {
@@ -311,6 +315,17 @@ pub(super) fn read_node(
     Ok((id, reg))
 }
 
+fn require_binding_generation(reg: &Value, meta: &Value) -> Result<(), String> {
+    if meta.get("cito/bindingGeneration").is_some_and(|expected| {
+        !expected
+            .as_u64()
+            .is_some_and(|g| g > 0 && reg["binding_generation"].as_u64() == Some(g))
+    }) {
+        return Err("BINDING_REQUIRED: Listener binding was replaced".into());
+    }
+    Ok(())
+}
+
 fn update_node(
     c: &Connection,
     principal: &Value,
@@ -347,6 +362,9 @@ fn update_node(
         }
     } else if reg.is_null() || !live && !detach {
         return Err("BINDING_REQUIRED: Call cito_listen for this session first".into());
+    }
+    if params["name"] == "cito_listen" && params["_meta"]["cito/renewLease"] == true {
+        require_binding_generation(&reg, &params["_meta"])?;
     }
     if !live || detach {
         reg["binding_generation"] = json!(n(&reg, "binding_generation")
@@ -660,7 +678,7 @@ fn poll_inbox(
         Ok(true)
     })?;
     Ok(
-        json!({"unread_signals":unread,"total_unread_count":count,"oversized_skipped":skipped,"about":reg["about"],"acked_signal_ids":acked,"expired_signal_ids":watched.into_values().flatten().collect::<Vec<_>>(),"lease_until_ms":reg["channels"][PULL]["lease_until_ms"],"route_trust":"untrusted"}),
+        json!({"unread_signals":unread,"total_unread_count":count,"oversized_skipped":skipped,"about":reg["about"],"acked_signal_ids":acked,"expired_signal_ids":watched.into_values().flatten().collect::<Vec<_>>(),"lease_until_ms":reg["channels"][PULL]["lease_until_ms"],"server_time_ms":now,"route_trust":"untrusted"}),
     )
 }
 

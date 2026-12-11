@@ -25,6 +25,8 @@ enum DirectoryHarnessSelection: Equatable {
 }
 
 private final class DirectorySearchField: NSSearchField {
+    var searchShortcut: (() -> Void)?
+
     func focusForSearch() {
         if window?.makeFirstResponder(self) == true { selectText(nil) }
     }
@@ -33,22 +35,85 @@ private final class DirectorySearchField: NSSearchField {
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         // Fall back to the ANSI F position on input sources without a Latin F.
         if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "f" ||
-            (panelShortcutCharacter(event) == nil && event.keyCode == 3) {
-            focusForSearch()
+            panelShortcutCharacter(event) == "k" || (panelShortcutCharacter(event) == nil && event.keyCode == 3) {
+            searchShortcut?()
             return true
         }
         return super.performKeyEquivalent(with: event)
     }
 }
 
-private final class DirectoryComposerView: SurfaceView {
-    var authority: Hub?
-    var availabilityError: String?
+private final class DirectoryComposerField: NSTextField, NSTextFieldDelegate {
+    var onChange: ((Notification) -> Void)?
+    var onLayout: (() -> Void)?
+    var onSubmit: (() -> Void)?
+    var onCancel: (() -> Void)?
+    private var returnMonitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let returnMonitor { NSEvent.removeMonitor(returnMonitor); self.returnMonitor = nil }
+        guard window != nil else { return }
+        returnMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = self.window, (event.window ?? NSApp.keyWindow) === window,
+                  [36, 76].contains(event.keyCode), let editor = self.currentEditor() as? NSTextView,
+                  window.firstResponder === editor, !editor.hasMarkedText() else { return event }
+            self.handleReturn(in: editor, modifiers: event.modifierFlags, repeats: event.isARepeat)
+            return nil
+        }
+    }
+
+    deinit { if let returnMonitor { NSEvent.removeMonitor(returnMonitor) } }
+
+    override var stringValue: String { didSet { scheduleLayout() } }
+
+    private func scheduleLayout() {
+        // Let AppKit finish editing before resizing its mounted field editor.
+        DispatchQueue.main.async { [weak self] in self?.onLayout?() }
+    }
+
+    func controlTextDidChange(_ notification: Notification) { onChange?(notification); scheduleLayout() }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
+        if selector == #selector(NSResponder.cancelOperation(_:)) { onCancel?(); return true }
+        guard selector == #selector(NSResponder.insertNewline(_:)) ||
+              selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) ||
+              selector == #selector(NSResponder.insertLineBreak(_:)) else { return false }
+        let modifiers: NSEvent.ModifierFlags = selector == #selector(NSResponder.insertNewline(_:)) ? [] : .shift
+        handleReturn(in: textView, modifiers: modifiers, repeats: false)
+        return true
+    }
+
+    private func handleReturn(in editor: NSTextView, modifiers: NSEvent.ModifierFlags, repeats: Bool) {
+        let flags = modifiers.intersection([.command, .control, .shift, .option])
+        guard !flags.contains(.command), !flags.contains(.control) else { return }
+        if flags.isEmpty {
+            if !repeats { onSubmit?() }
+        } else {
+            let range = editor.selectedRange()
+            guard editor.isEditable, editor.shouldChangeText(in: range, replacementString: "\n") else { return }
+            editor.replaceCharacters(in: range, with: "\n")
+            editor.setSelectedRange(NSRange(location: range.location + 1, length: 0))
+            editor.didChangeText()
+            onLayout?()
+        }
+    }
 }
 
-private final class DirectoryHubMenuItem: NSMenuItem {
-    var selected: (() -> Void)?
-    @objc func choose() { selected?() }
+private final class DirectoryTableView: NSTableView {
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if window?.firstResponder === self, modifiers == [.shift],
+           event.charactersIgnoringModifiers?.unicodeScalars.first?.value == UInt32(NSF10FunctionKey),
+           selectedRow >= 0, let cell = view(atColumn: 0, row: selectedRow, makeIfNecessary: true) as? DirectoryNetworkPeerCellView,
+           !cell.moreControl.isHidden {
+            cell.moreControl.performClick(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 private extension DirectoryRow {
@@ -80,18 +145,17 @@ private extension DirectoryRow {
 extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private var selectedDirectoryTableRow: Int? {
-        if directoryMode == "activity" {
+        if activeDirectoryMode == .activity {
             return activityFilteredItems.indices.contains(directorySelectedIndex) ? directorySelectedIndex : nil
         }
         return directoryRow(at: directorySelectedIndex)?.isSection == false ? directorySelectedIndex : nil
     }
 
     private var selectedDirectoryResult: DirectoryRow? {
-        guard directoryMode == "directory", let row = selectedDirectoryTableRow else { return nil }
+        guard activeDirectoryMode == .directory, let row = selectedDirectoryTableRow else { return nil }
         return directoryRow(at: row)
     }
 
-    private static let copyCandidateNotice = "copy_candidate_address"
     func endDirectoryVisit() {
         directoryVisitGeneration += 1
         resetDirectoryActionContext()
@@ -99,6 +163,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func resetDirectoryActionContext() {
         activityClearConfirmation = nil
+        pendingMessageCopy = nil
+        activityBody = nil
         directoryActionOwner = nil
         directoryQueryOwner = nil
         directoryQuerySynchronized = false
@@ -132,8 +198,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func settleDirectoryQueryFailure(_ message: String?, request: String?) -> Bool {
-        guard let owner = directoryQueryOwner, owner.scope.tab == directoryMode, owner.scope.hub == directoryHub,
-              request == owner.requestID || (request == nil && directoryMode == "directory"),
+        guard let owner = directoryQueryOwner, owner.scope == .directory(activeDirectoryMode, hub: directoryHub, visit: directoryVisitGeneration),
+              request == owner.requestID || (request == nil && activeDirectoryMode == .directory),
               let message, !message.isEmpty else { return false }
         directoryQuerySynchronized = false
         updateActionBanner(message, owner: owner)
@@ -141,9 +207,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func invalidateDirectoryAuthority(_ hub: String) {
+        if pendingComposer?.replyAck?.authority.name == hub { pendingComposer?.replyAck = nil }
         // Fence the open draft even if live Hub metadata has not caught up to Settings.
-        if composerTargetHub == hub {
-            (directoryComposerBar as? DirectoryComposerView)?.authority = nil
+        if composerState.draft?.hub == hub {
+            composerState.draft?.authority = nil
             refreshComposerAvailability()
         }
         func includes(_ selection: String) -> Bool { selection.isEmpty || selection == hub }
@@ -190,59 +257,51 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard let label = directoryWarningLabel, let warning = label.superview, let scroll = directoryScrollView,
               let retry = warning.subviews.first(where: { $0.identifier?.rawValue == "directory_query_retry" }) else { return }
         let queryNotice = currentDirectoryQueryNotice
-        let warnings = directoryMode == "directory" && serverDirectoryHub == directoryHub ? directoryWarnings : []
-        // Activity query recovery takes precedence over action notices until a successful refresh.
-        let notice = directoryMode == "activity" ? queryNotice ?? directoryActionNotice : directoryActionNotice ?? queryNotice
-        let error = notice?.advisory == false ? notice?.message : nil
-        let advisory = notice?.advisory == true
-        let hasWarning = error != nil || advisory || !warnings.isEmpty
-        warning.isHidden = !hasWarning
-        label.isHidden = !hasWarning
-        retry.isHidden = queryNotice == nil
-        let candidateGuidance = directoryMode == "directory" && notice?.owner?.op == Self.copyCandidateNotice
-        if candidateGuidance, let notice {
-            label.stringValue = notice.message
-        } else if let error {
-            if directoryMode == "directory", notice?.owner?.op == "hub_action" {
-                label.stringValue = error
-            } else if directoryMode == "activity" {
-                label.stringValue = queryNotice != nil ? "Cannot refresh Activity. Retry to update the results." : "Cannot update Activity. Please try again."
-            } else {
-                label.stringValue = "Cannot refresh Directory. Showing the last available results."
-            }
-        } else if advisory {
-            label.stringValue = "Action completed. Results may be incomplete."
+        let warnings = activeDirectoryMode == .directory && serverDirectoryHub == directoryHub ? directoryWarnings : []
+        guard let actionLabel = warning.subviews.first(where: { $0.identifier?.rawValue == "directory_action_notice" }) as? NSTextField else { return }
+        let kinds = Set(warnings.map(directoryWarningKind))
+        let coverage: String?
+        if queryNotice != nil {
+            coverage = activeDirectoryMode == .activity ? "Cannot refresh Activity. Retry to update the results." :
+                "Cannot refresh Directory. Showing the last available results."
+        } else if kinds == [.auth] {
+            coverage = "Some Hubs require authentication. Results may be incomplete."
+        } else if kinds == [.unavailable] {
+            coverage = "Some Hubs are unavailable. Results may be incomplete."
+        } else if kinds.contains(.auth) {
+            coverage = "Some Hubs are unavailable or require authentication. Results may be incomplete."
         } else {
-            let kinds = Set(warnings.map(directoryWarningKind))
-            if kinds == [.auth] {
-                label.stringValue = "Some Hubs require authentication. Results may be incomplete."
-            } else if kinds == [.unavailable] {
-                label.stringValue = "Some Hubs are unavailable. Results may be incomplete."
-            } else if kinds.contains(.auth) {
-                label.stringValue = "Some Hubs are unavailable or require authentication. Results may be incomplete."
-            } else {
-                label.stringValue = "Some Hubs could not be searched. Results may be incomplete."
-            }
+            coverage = warnings.isEmpty ? nil : "Some Hubs could not be searched. Results may be incomplete."
         }
-        // Keep the Hub-specific guidance available without changing banner precedence.
-        label.toolTip = notice?.message ?? warnings.joined(separator: "\n")
-        label.textColor = candidateGuidance ? CitoPalette.secondaryText : (error != nil ? CitoPalette.dangerText : CitoPalette.warningText)
+        retry.isHidden = queryNotice == nil
+        let action = directoryActionNotice
         let top = directoryFacetBar?.frame.minY ?? 362
-        let bottom: CGFloat = directoryComposerBar?.isHidden == false ? directoryComposerBar?.frame.maxY ?? 72 : 28
-        var warningHeight: CGFloat = 0
-        if hasWarning {
-            let padding: CGFloat = 8
-            let availableHeight = max(0, top - bottom - padding)
-            layoutBar(in: warning, insetLeft: 16, insetRight: 16, y: 0, height: availableHeight, flexible: label, trailing: [retry])
-            warningHeight = max(retry.isHidden ? 20 : retry.frame.height, label.frame.height) + padding
-            let shift = (warningHeight - availableHeight) / 2
-            label.frame.origin.y += shift
-            if !retry.isHidden { retry.frame.origin.y += shift }
+        let bottom = composerState.draft == nil ? 28 : directoryComposerBar?.frame.maxY ?? 72
+        var height: CGFloat = 0
+        for (field, text, tooltip, color, controls) in [
+            (actionLabel, coverage == nil ? nil : action?.message, action?.message,
+             action?.advisory == true ? CitoPalette.warningText : CitoPalette.dangerText, [] as [NSView]),
+            (label, coverage ?? action?.message, coverage != nil ? queryNotice?.message ?? warnings.joined(separator: "\n") : action?.message,
+             (queryNotice != nil || (coverage == nil && action?.advisory == false)) ? CitoPalette.dangerText : CitoPalette.warningText, [retry])
+        ] {
+            field.isHidden = text == nil
+            guard let text else { continue }
+            field.stringValue = text
+            field.toolTip = tooltip
+            field.textColor = color
+            let available = max(0, top - bottom - height - 8)
+            layoutBar(in: warning, insetLeft: 16, insetRight: 16, y: height, height: available, flexible: field, trailing: controls)
+            let row = max(controls.contains(where: { !$0.isHidden }) ? 22 : 20, field.frame.height) + 8
+            let shift = (row - available) / 2
+            field.frame.origin.y += shift
+            for control in controls where !control.isHidden { control.frame.origin.y += shift }
+            height += row
         }
-        warning.frame.origin.y = top - warningHeight
-        warning.frame.size.height = warningHeight
+        warning.isHidden = height == 0
+        warning.frame.origin.y = top - height
+        warning.frame.size.height = height
         scroll.frame = NSRect(x: 0, y: bottom, width: warning.frame.width, height: max(0, warning.frame.minY - bottom))
-        if !matchesCurrentProjection { updateDirectoryEmptyState() }
+        if directoryScrollView?.isHidden == true || !matchesCurrentProjection { updateDirectoryEmptyState() }
     }
 
     func showMessageCopyError(_ message: String) {
@@ -256,7 +315,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryQueryOwner = bannerOwner(surface: .directory, op: op, hub: directoryHub,
                                           requestID: directoryRequestId, inlineTarget: .directoryQuery)
         directoryQuerySynchronized = false
-        emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":directoryScopeFilter,"harness":directoryHarnessFilter.wireHarness,"harness_mode":directoryHarnessFilter.wireMode,"mode":directoryMode,"filter":activityFilter])
+        emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":activeDirectoryScope.rawValue,"harness":directoryHarnessFilter.wireHarness,"harness_mode":directoryHarnessFilter.wireMode,"mode":activeDirectoryMode.rawValue,"filter":activeActivityFilter.rawValue])
     }
 
     func updateDirectoryQuery(_ query: String) {
@@ -269,18 +328,40 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func layoutComposer() {
         guard let bar=directoryComposerBar,let target=composerTargetPill,let input=composerInputField,let send=composerSendButton,let cancel=bar.subviews.first(where:{$0.identifier?.rawValue == "composer_cancel"}) as? MenuControl else{return}
+        let draft = composerState.draft
+        bar.isHidden = draft == nil
+        guard let draft else { return }
         cancel.isEnabled = !draftEditFenceActive
-        cancel.label.stringValue=composerReplySignalId == nil ? "Close" : "Cancel"
+        cancel.label.stringValue=draft.replySignalId == nil ? "Close" : "Cancel"
         cancel.frame.size.width=MenuControl.intrinsicWidth(cancel.label.stringValue)
         cancel.toolTip=composerReplySignalId == nil ? "Close draft (Esc)" : "Cancel reply (Esc)"
-        let availabilityError = (bar as? DirectoryComposerView)?.availabilityError
-        let message = availabilityError ?? composerError
+        let availabilityError = composerAvailabilityError
+        let message = availabilityError ?? composerState.draft?.error ?? ""
         let width = bar.bounds.width - 32
         let detailHeight = message.isEmpty ? 0 : max(15, measureWrappedHeight(message, width: width,
             font: composerErrorLabel?.font ?? .systemFont(ofSize: 10.5)))
-        bar.frame.size.height = detailHeight == 0 ? 44 : 47 + detailHeight
+        let y: CGFloat = detailHeight == 0 ? 10 : 13 + detailHeight
+        layoutBar(in: bar, insetLeft: 16, insetRight: 12, y: y, height: 24, spacing: 6,
+                  leading: [target], flexible: input, trailing: [send, cancel])
+        let font = input.font ?? .systemFont(ofSize: 12)
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        let text = composerDraftText
+        let explicitLines = 1 + text.lazy.filter(\.isNewline).prefix(3).count
+        let wrappedHeight = explicitLines == 4 ? 0 : measureWrappedHeight(text, width: max(1, input.bounds.width - 12), font: font)
+        let textHeight = max(ceil(CGFloat(explicitLines) * lineHeight), wrappedHeight)
+        let inputHeight = min(ceil(4 * lineHeight) + 9, max(24, textHeight + 9))
+        input.frame.origin.y = y
+        input.frame.size.height = inputHeight
+        let source = draft.replySignalId.flatMap { id in activityAllItems.first { $0.hub == draft.hub && $0.signal_id == id } }
+        let context = source.map { "↳ \($0.message.singleLineActivityText)" }
+            ?? (draft.replySignalId == nil ? "" : "↳ Reply to \(draft.displayTarget)")
+        let reply = bar.subviews.first { $0.identifier?.rawValue == "composer_reply_context" } as? NSTextField
+        reply?.stringValue = context
+        reply?.toolTip = context
+        reply?.isHidden = context.isEmpty
+        reply?.frame = NSRect(x: 16, y: y + inputHeight + 4, width: width, height: 16)
+        bar.frame.size.height = y + inputHeight + 10 + (context.isEmpty ? 0 : 20)
         bar.subviews.first { $0.identifier?.rawValue == "composer_divider" }?.frame.origin.y = bar.bounds.height - 1
-        layoutBar(in:bar,insetLeft:16,insetRight:12,y:bar.bounds.height - 34,height:24,spacing:6,leading:[target],flexible:input,trailing:[send,cancel])
         composerErrorLabel?.frame = NSRect(x: 16, y: 6, width: width, height: detailHeight)
         composerErrorLabel?.stringValue = message
         composerErrorLabel?.toolTip = message
@@ -291,7 +372,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
     func setComposerStatus(_ message: String) {
-        composerError = message
+        composerState.draft?.error = message
         layoutComposer()
         updateDirectoryWarnings()
     }
@@ -301,7 +382,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func showComposerFailure(_ error: String?, owner: DiagnosticOwner) {
-        if directoryComposerBar?.isHidden == false {
+        if composerState.draft != nil {
             setComposerStatus(error ?? "Send failed. Your draft is preserved.")
         } else {
             showComposerDirectoryNotice(error ?? "Send failed.", owner: owner)
@@ -314,7 +395,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private static let facetRowHeight: CGFloat = 32
 
     private var directorySearchPlaceholder: NSAttributedString {
-        let title = directoryMode == "activity" ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
+        let title = activeDirectoryMode == .activity ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
         return NSAttributedString(string: title, attributes: [.foregroundColor: CitoPalette.secondaryText])
     }
 
@@ -344,6 +425,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         searchField.setAccessibilityLabel("Search directory and activity")
         searchField.placeholderAttributedString = directorySearchPlaceholder
         searchField.delegate = self
+        searchField.searchShortcut = { [weak self] in self?.focusDirectorySearch() }
         searchBar.addSubview(searchField)
         directorySearchField = searchField
 
@@ -356,10 +438,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         facetBar.identifier = NSUserInterfaceItemIdentifier("directory_facet_bar")
         let facetFrame = facetBar.bounds.insetBy(dx: 16, dy: 0)
         let geometry = Self.directoryFacetGeometry
-        let scopePills = [("all", "All Nodes"), ("mine", "Mine")].map { value, title in
-            directoryFacetPill(title, id: "dir_scope:\(value)") { [weak self] in
+        let scopePills = [(DirectoryScopeFilter.all, "All Nodes"), (.mine, "Mine")].map { value, title in
+            directoryFacetPill(title, id: "dir_scope:\(value.rawValue)") { [weak self] in
                 guard let self else { return }
-                self.directoryScopeFilter = value
+                self.activeDirectoryScope = value
                 self.updateDirectoryFacetStyles()
                 self.updateDirectoryEmptyState()
                 self.queryDirectory()
@@ -367,15 +449,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let scopeTrack = SegmentedPillStrip.mount(in: facetBar, frame: facetFrame, id: "directory_scope_track",
                                                   geometry: geometry, pills: scopePills,
-                                                  selected: directoryFacetControls["dir_scope:\(directoryScopeFilter)"])
+                                                  selected: directoryFacetControls["dir_scope:\(activeDirectoryScope.rawValue)"])
         let facetSeparator = roundedView(NSRect(x: scopeTrack.frame.maxX + 6, y: 9, width: 1, height: 14), radius: 0, color: .separatorColor)
         facetSeparator.identifier = NSUserInterfaceItemIdentifier("directory_facet_separator")
         facetBar.addSubview(facetSeparator)
 
-        let actPills = [("me", "For Me"), ("all", "All Activity"), ("unread", "Unread")].map { value, title in
-            directoryFacetPill(title, id: "act_filter:\(value)") { [weak self] in
+        let actPills = [(ActivityFilter.me, "For Me"), (.unread, "Unread"), (.all, "All Activity")].map { value, title in
+            directoryFacetPill(title, id: "act_filter:\(value.rawValue)") { [weak self] in
                 guard let self else { return }
-                self.activityFilter = value
+                self.activeActivityFilter = value
                 self.updateDirectoryFacetStyles()
                 self.updateDirectoryEmptyState()
                 self.queryDirectory()
@@ -383,7 +465,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let activityTrack = SegmentedPillStrip.mount(in: facetBar, frame: facetFrame, id: "activity_filter_track",
                                                      geometry: geometry, pills: actPills,
-                                                     selected: directoryFacetControls["act_filter:\(activityFilter)"])
+                                                     selected: directoryFacetControls["act_filter:\(activeActivityFilter.rawValue)"])
         activityTrack.isHidden = true
         let hubPill = directoryFacetPill("All Hubs ⌄", id: "dir_hub_filter") {}
         hubPill.maximumWidth = Self.directoryHubPillMaximumWidth
@@ -399,7 +481,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         markReadBtn.isHidden = true
         markReadBtn.pressed = { [weak self] in
             guard let self, self.canReadAllActivity, !self.activityClearConfirm else { return }
-            self.emit(["op":"ack_signals","ack_all":true,"hub":self.directoryHub,"filter":self.activityFilter,"query":self.directoryQuery])
+            self.emit(["op":"ack_signals","ack_all":true,"hub":self.directoryHub,"filter":self.activeActivityFilter.rawValue,"query":self.directoryQuery])
             self.queryDirectory()
         }
         facetBar.addSubview(markReadBtn)
@@ -427,7 +509,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         scroll.identifier = NSUserInterfaceItemIdentifier("directory_scroll")
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        let table = NSTableView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        scroll.autohidesScrollers = true
+        let table = DirectoryTableView(frame: NSRect(origin: .zero, size: scroll.contentSize))
         table.autoresizingMask = [.width]
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.identifier = NSUserInterfaceItemIdentifier("directory_table")
@@ -457,6 +540,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         warningLabel.lineBreakMode = .byWordWrapping
         warning.addSubview(warningLabel)
         directoryWarningLabel = warningLabel
+        let actionLabel = textLabel("", .zero, size: 11, color: CitoPalette.dangerText)
+        actionLabel.identifier = NSUserInterfaceItemIdentifier("directory_action_notice")
+        actionLabel.maximumNumberOfLines = 0
+        actionLabel.lineBreakMode = .byWordWrapping
+        actionLabel.isHidden = true
+        warning.addSubview(actionLabel)
         let retry = MenuControl("Retry", frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth("Retry"), height: 22))
         retry.identifier = NSUserInterfaceItemIdentifier("directory_query_retry")
         retry.toolTip = "Retry the current search"
@@ -469,8 +558,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         warning.addSubview(retry)
         root.addSubview(warning)
 
-        // Bottom Single-Line Composer Bar
-        let composer = DirectoryComposerView(frame: NSRect(x: 0, y: 28, width: width, height: 44), radius: 0,
+        // Bottom composer bar
+        let composer = SurfaceView(frame: NSRect(x: 0, y: 28, width: width, height: 44), radius: 0,
             color: .windowBackgroundColor.withAppearanceAlpha(0.92))
         composer.identifier = NSUserInterfaceItemIdentifier("directory_composer")
         composer.isHidden = true
@@ -484,7 +573,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composer.addSubview(targetPill)
         composerTargetPill = targetPill
 
-        let inputField = NSTextField(frame: NSRect(x: 138, y: 10, width: 274, height: 24))
+        let inputField = DirectoryComposerField(frame: NSRect(x: 138, y: 10, width: 274, height: 24))
         inputField.identifier = NSUserInterfaceItemIdentifier("composer_input")
         inputField.setAccessibilityLabel("Message")
         inputField.placeholderString = "Write a message…"
@@ -493,7 +582,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         inputField.isBezeled = true
         inputField.bezelStyle = .roundedBezel
         inputField.font = .systemFont(ofSize: 12)
-        inputField.delegate = self
+        inputField.cell?.usesSingleLineMode = false
+        inputField.cell?.wraps = true
+        inputField.lineBreakMode = .byWordWrapping
+        inputField.delegate = inputField
+        inputField.onChange = { [weak self] in self?.controlTextDidChange($0) }
+        inputField.onLayout = { [weak self] in self?.layoutComposer(); self?.updateDirectoryWarnings() }
+        inputField.onSubmit = { [weak self] in self?.submitComposer() }
+        inputField.onCancel = { [weak self] in self?.handleDirectoryKey("escape") }
         composer.addSubview(inputField)
         composerInputField = inputField
 
@@ -515,6 +611,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composerError.lineBreakMode = .byWordWrapping
         composer.addSubview(composerError)
         composerErrorLabel = composerError
+        let replyContext = textLabel("", .zero, size: 10.5, color: CitoPalette.secondaryText)
+        replyContext.identifier = NSUserInterfaceItemIdentifier("composer_reply_context")
+        replyContext.lineBreakMode = .byTruncatingTail
+        composer.addSubview(replyContext)
         directoryComposerBar = composer
         root.addSubview(composer)
 
@@ -554,18 +654,18 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let hasSearch = !directoryQuery.isEmpty
         let escape = hasSearch ? "⎋ Clear Search" : "⎋ Close"
         if activityClearConfirm { directoryShortcutsLabel?.stringValue = "⎋ Cancel Clear" }
-        else if directoryComposerBar?.isHidden == false {
+        else if composerState.draft != nil {
             directoryShortcutsLabel?.stringValue = composerReplySignalId == nil ? "↵ Send    ⎋ Close Draft" : "↵ Send    ⎋ Cancel Reply"
-        } else if directoryMode == "activity" {
+        } else if activeDirectoryMode == .activity {
             directoryShortcutsLabel?.stringValue = canReply ? "↵ Reply    \(escape)" : escape
         } else {
             switch selectedDirectoryResult {
             case .peer(let peer):
-                let copy = directorySessionMode == .quickSelect ? "↵ Copy & Return   " : ""
+                let copy = previousFrontmostApp == nil ? "↵ Copy   " : "↵ Copy & Return   "
                 let message = messageAction(for: peer) == nil ? "" : "⇧↵ Message   "
                 directoryShortcutsLabel?.stringValue = "\(copy)\(message)\(escape)"
             case .candidate(let candidate) where canListenToDirectoryCandidate(candidate):
-                directoryShortcutsLabel?.stringValue = "⇧↵ Listen & Message   \(escape)"
+                directoryShortcutsLabel?.stringValue = "↵ Listen   ⇧↵ Listen & Message   \(escape)"
             default:
                 directoryShortcutsLabel?.stringValue = escape
             }
@@ -611,7 +711,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let actTitle = unreadCount > 0 ? "Activity · \(unreadCount)" : "Activity"
         let previous = bar.subviews.compactMap { $0 as? SegmentedPillStrip }.first
         if let previous, let dir = directoryModeDirPill, let act = directoryModeActPill, act.label.stringValue == actTitle {
-            previous.select(directoryMode == "activity" ? act : dir)
+            previous.select(activeDirectoryMode == .activity ? act : dir)
             return
         }
         let handoff = previous?.capture()
@@ -619,59 +719,57 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let geometry = PillTrackGeometry(pillHeight: 24, pillRadius: 7)
         let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
         let dir = directoryPill("Directory", id: "dir_mode:directory", font: font, geometry: geometry) { [weak self] in
-            self?.switchDirectoryMode("directory")
+            self?.switchDirectoryMode(.directory)
         }
         let act = directoryPill(actTitle, id: "dir_mode:activity", font: font, geometry: geometry) { [weak self] in
-            self?.switchDirectoryMode("activity")
+            self?.switchDirectoryMode(.activity)
         }
         directoryModeDirPill = dir
         directoryModeActPill = act
         let track = SegmentedPillStrip.mount(in: bar, frame: NSRect(x: 78, y: 9, width: bar.bounds.width - 92, height: 28),
                                              id: "directory_mode_track", geometry: geometry, pills: [dir, act],
-                                             selected: directoryMode == "activity" ? act : dir, handoff: handoff)
+                                             selected: activeDirectoryMode == .activity ? act : dir, handoff: handoff)
         layoutBar(in: bar, insetLeft: 78, insetRight: 14, y: 9, height: 28, spacing: 4, leading: [track], flexible: search)
     }
 
-    private func prepareDirectoryMode(_ mode: String) {
-        guard directoryMode != mode else { return }
-        if mountedDirectoryMode == directoryMode { saveDirectoryViewport() }
+    private func prepareDirectoryMode(_ mode: DirectoryMode) {
+        guard activeDirectoryMode != mode else { return }
+        if mountedDirectoryMode == activeDirectoryMode { saveDirectoryViewport() }
         directoryWarnings.removeAll()
         directoryWarningKinds.removeAll()
-        directoryMode = mode
+        activeDirectoryMode = mode
         endDirectoryVisit()
         directoryDirty = true
     }
 
-    func switchDirectoryMode(_ mode: String) {
+    func switchDirectoryMode(_ mode: DirectoryMode) {
         prepareDirectoryMode(mode)
         refreshDirectoryViews()
         queryDirectory()
     }
 
     @discardableResult
-    func openComposer(target: String, hub: String = "", replySignalId: String? = nil, displayTarget: String? = nil) -> Bool {
+    func openComposer(target: String, hub: String = "", replySignalId: String? = nil, displayTarget: String? = nil, acknowledgeReply: Bool = false) -> Bool {
         guard !draftEditFenceActive else { return false }
         let targetHub = hub.isEmpty ? (directoryHub.isEmpty ? resolvedDefaultHub(requireEnabled: true) ?? effectiveTargetHub : directoryHub) : hub
-        let sameDraft = directoryComposerBar?.isHidden == false &&
-            (targetHub, target, replySignalId) == (composerTargetHub, composerTarget, composerReplySignalId)
-        if directoryComposerBar?.isHidden == false, !sameDraft, pendingComposer != nil || !composerDraftText.isEmpty {
+        let sameDraft = composerState.draft.map { (targetHub, target, replySignalId) == ($0.hub, $0.target, $0.replySignalId) } == true
+        if composerState.draft != nil, !sameDraft, pendingComposer != nil || !composerDraftText.isEmpty {
             setComposerStatus("Send or press Esc to discard your current draft first.")
             directoryPanel?.makeFirstResponder(composerInputField)
             return false
         }
         activityClearConfirmation = nil; updateDirectoryFacetStyles()
         ensureDirectoryPanel()
-        setComposerStatus("")
-        composerTarget = target
-        composerTargetHub = targetHub
-        composerReplySignalId = replySignalId
-        if !sameDraft {
-            composerDraftIdempotencyKey = UUID().uuidString
-            (directoryComposerBar as? DirectoryComposerView)?.authority = composerHub
+        let display = (displayTarget?.isEmpty == false ? displayTarget : nil) ?? target
+        if sameDraft {
+            composerState.draft?.displayTarget = display
+            composerState.draft?.error = ""
+        } else {
+            composerState = .open(.init(target: target, hub: targetHub, replySignalId: replySignalId,
+                                        displayTarget: display, acknowledgeReply: acknowledgeReply,
+                                        authority: hubs.first { $0.name == targetHub && $0.enabled }))
         }
-        composerDisplayTarget = (displayTarget?.isEmpty == false ? displayTarget : nil) ?? target
         updateComposerTargetPresentation()
-        directoryComposerBar?.isHidden = false
         refreshComposerAvailability()
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
@@ -684,10 +782,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func updateComposerTargetPresentation() {
-        guard !composerTarget.isEmpty else { return }
-        let showHub = enabledDirectoryHubs.count > 1 && !composerTargetHub.isEmpty
-        let shownTarget = showHub && !composerDisplayTarget.hasPrefix("\(composerTargetHub):")
-            ? "\(composerTargetHub): \(composerDisplayTarget)" : composerDisplayTarget
+        guard let draft = composerState.draft else { return }
+        let showHub = enabledDirectoryHubs.count > 1 && !draft.hub.isEmpty
+        let shownTarget = showHub && !draft.displayTarget.hasPrefix("\(draft.hub):")
+            ? "\(draft.hub): \(draft.displayTarget)" : draft.displayTarget
         let displayTargetText="To: \(shownTarget)"
         let targetWidth = min(220, MenuControl.intrinsicWidth(displayTargetText, font:.systemFont(ofSize:11,weight:.medium), minWidth:120))
         composerTargetPill?.frame.size.width=targetWidth
@@ -700,56 +798,48 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composerTargetPill?.toolTip = shownTarget
     }
 
-    private var composerHub: Hub? { hubs.first { $0.name == composerTargetHub && $0.enabled } }
+    private var composerAvailabilityError: String? {
+        guard let draft = composerState.draft else { return nil }
+        guard let hub = hubs.first(where: { $0.name == draft.hub && $0.enabled }) else {
+            return "This draft’s Hub is no longer available. Your draft is preserved."
+        }
+        guard draft.authority?.sharesChannelAuthority(with: hub) == true else {
+            return "The Hub or signed-in account changed. Your draft is preserved."
+        }
+        if hub.readiness.requiresAuthentication { return "Restore access to this Hub to send. Your draft is preserved." }
+        if hub.readiness != .connected { return "Reconnect to this Hub to send. Your draft is preserved." }
+        return nil
+    }
 
     private func refreshComposerAvailability() {
-        guard let bar = directoryComposerBar as? DirectoryComposerView, !bar.isHidden else { return }
-        let hub = composerHub
-        let error: String?
-        if hub == nil {
-            error = "This draft’s Hub is no longer available. Your draft is preserved."
-        } else if bar.authority?.sharesChannelAuthority(with: hub) != true {
-            error = "The Hub or signed-in account changed. Your draft is preserved."
-        } else if hub?.readiness.requiresAuthentication == true {
-            error = "Restore access to this Hub to send. Your draft is preserved."
-        } else if hub?.readiness != .connected {
-            error = "Reconnect to this Hub to send. Your draft is preserved."
-        } else { error = nil }
-        if let pendingComposer, error != nil, composerDraftIdempotencyKey == pendingComposer.composerDraftIdempotencyKey {
+        guard composerState.draft != nil else { return }
+        if let pendingComposer, composerAvailabilityError != nil,
+           composerState.draft?.idempotencyKey == pendingComposer.composerDraftIdempotencyKey {
             // Settlement may acknowledge the old submission but cannot clear this draft.
-            composerDraftIdempotencyKey = UUID().uuidString
+            composerState.draft?.idempotencyKey = UUID().uuidString
         }
-        bar.availabilityError = error
         layoutComposer()
     }
 
     func closeComposer() {
         // Keep the entire pending-send snapshot until its result, even after Cancel.
-        composerDraftIdempotencyKey = UUID().uuidString
-        composerTarget = ""
-        composerDisplayTarget = ""
-        composerTargetHub = ""
-        composerReplySignalId = nil
+        composerState = .closed
         composerInputField?.stringValue = ""
-        directoryComposerBar?.isHidden = true
-        if let bar = directoryComposerBar as? DirectoryComposerView {
-            bar.authority = nil; bar.availabilityError = nil
-        }
-        setComposerStatus("")
+        layoutComposer()
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
         directoryPanel?.makeFirstResponder(directorySearchField)
     }
 
     func submitComposer() {
-        guard !draftEditFenceActive, pendingComposer == nil, !composerTarget.isEmpty else { return }
+        guard !activityClearConfirm, !draftEditFenceActive, pendingComposer == nil else { return }
         refreshComposerAvailability()
-        guard (directoryComposerBar as? DirectoryComposerView)?.availabilityError == nil else {
+        guard let submission = composerState.draft, let authority = submission.authority, composerAvailabilityError == nil else {
             updateDirectoryWarnings()
             return
         }
         let draft = composerDraftText
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.trimmedWhitespace
         guard !text.isEmpty else {
             setComposerStatus("Enter a message to send.")
             return
@@ -762,25 +852,25 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let requestId = UUID().uuidString
         var action: [String: Any] = [
             "op": "send_signal",
-            "to": composerTarget,
+            "to": submission.target,
             "message": text,
             "request_id": requestId,
-            "idempotency_key": composerDraftIdempotencyKey
+            "idempotency_key": submission.idempotencyKey
         ]
-        if !composerTargetHub.isEmpty {
-            action["hub"] = composerTargetHub
-        }
-        if let replyId = composerReplySignalId, !replyId.isEmpty {
-            action["in_reply_to"] = composerTargetHub.isEmpty ? replyId : "\(composerTargetHub):\(replyId)"
+        if !submission.hub.isEmpty { action["hub"] = submission.hub }
+        if let replyId = submission.replySignalId, !replyId.isEmpty {
+            action["in_reply_to"] = submission.hub.isEmpty ? replyId : "\(submission.hub):\(replyId)"
         }
         guard let data = try? JSONSerialization.data(withJSONObject: action, options: [.sortedKeys]), data.count <= 1_048_576 else {
             setComposerStatus("Message is too large to send")
             return
         }
-        let owner = bannerOwner(surface: .directory, op: "send_signal", hub: composerTargetHub,
+        let owner = bannerOwner(surface: .directory, op: "send_signal", hub: submission.hub,
                                 requestID: requestId, inlineTarget: .directoryAction)
-        pendingComposer = PendingComposerSend(composerDraftIdempotencyKey: composerDraftIdempotencyKey,
-            text: draft, owner: owner, target: composerTarget, hub: composerTargetHub, replySignalId: composerReplySignalId)
+        pendingComposer = PendingComposerSend(composerDraftIdempotencyKey: submission.idempotencyKey,
+            text: draft, owner: owner, replyAck: submission.acknowledgeReply ? submission.replySignalId.map {
+                .init(authority: authority, signalID: $0)
+            } : nil)
         setComposerStatus("")
         emit(action)
     }
@@ -819,30 +909,29 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 self.queryDirectory()
             }
         }
-        let compact = facetBar.bounds.width < Self.directoryWidth
-        let x = compact ? 16 : separator.frame.maxX + 6
+        let x = separator.frame.maxX + 6
         let selected = directoryFacetControls[directoryHarnessFilter.controlID]
-        let hubAllowance = !compact && enabledDirectoryHubs.count > 1 ? Self.directoryHubPillMaximumWidth + 6 : 0
+        let hubAllowance = enabledDirectoryHubs.count > 1 ? Self.directoryHubPillMaximumWidth + 6 : 0
         _ = SegmentedPillStrip.mount(in: facetBar, frame: NSRect(x: x, y: 0, width: max(0, facetBar.bounds.width - 16 - x - hubAllowance), height: Self.facetRowHeight),
                                  id: "directory_harness_scroll", geometry: Self.directoryFacetGeometry, pills: pills, selected: selected, handoff: handoff)
         updateDirectoryFacetStyles()
     }
 
     private var matchesActivityProjection: Bool {
-        serverActivityHub == directoryHub && serverActivityFilter == activityFilter && serverActivityQuery == directoryQuery
+        serverActivityHub == directoryHub && serverActivityFilter == activeActivityFilter && serverActivityQuery == directoryQuery
     }
 
     private var matchesCurrentProjection: Bool {
-        if directoryMode == "activity" { return matchesActivityProjection }
+        if activeDirectoryMode == .activity { return matchesActivityProjection }
         return matchesDirectoryProjection
     }
 
     private var canReadAllActivity: Bool {
-        pendingBulkActivityRequest == nil && directoryMode == "activity" && matchesActivityProjection && activityUnreadCount > 0
+        pendingBulkActivityRequest == nil && activeDirectoryMode == .activity && matchesActivityProjection && activityUnreadCount > 0
     }
 
     private var activityClearCount: Int {
-        pendingBulkActivityRequest == nil && directoryMode == "activity" && matchesActivityProjection && activitySnapshot != nil ? max(0, activityTotal ?? 0) : 0
+        pendingBulkActivityRequest == nil && activeDirectoryMode == .activity && matchesActivityProjection && activitySnapshot != nil ? max(0, activityTotal ?? 0) : 0
     }
 
     func updateDirectoryFacetStyles() {
@@ -851,27 +940,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryShortcuts()
         directoryFacetControls["activity_mark_all_read"]?.isEnabled = canReadAllActivity
         directoryFacetControls["activity_clear"]?.isEnabled = count > 0
-        let isActivity = directoryMode == "activity"
+        let isActivity = activeDirectoryMode == .activity
         guard let bar = directoryFacetBar else { return }
-        let compact = bar.bounds.width < Self.directoryWidth
-        // A compact panel gives harnesses their own row without narrowing the pills.
-        let scopeOffset: CGFloat = compact && !isActivity ? Self.facetRowHeight : 0
-        let barHeight = Self.facetRowHeight + scopeOffset
-        if compact, bar.frame.height != barHeight, let search = directorySearchField?.superview {
-            bar.frame = NSRect(x: bar.frame.minX, y: search.frame.minY - barHeight,
-                               width: bar.frame.width, height: barHeight)
-        }
-        bar.subviews.first { $0.identifier?.rawValue == "directory_facet_separator" }?.isHidden = isActivity || compact
+        bar.subviews.first { $0.identifier?.rawValue == "directory_facet_separator" }?.isHidden = isActivity
         for (trackID, selectionID, hidden) in [
-            ("directory_scope_track", "dir_scope:\(directoryScopeFilter)", isActivity),
+            ("directory_scope_track", "dir_scope:\(activeDirectoryScope.rawValue)", isActivity),
             ("directory_harness_scroll", directoryHarnessFilter.controlID, isActivity),
-            ("activity_filter_track", "act_filter:\(activityFilter)", !isActivity || activityClearConfirm)
+            ("activity_filter_track", "act_filter:\(activeActivityFilter.rawValue)", !isActivity || activityClearConfirm)
         ] {
             let strip = bar.subviews.first { $0.identifier?.rawValue == trackID } as? SegmentedPillStrip
             strip?.isHidden = hidden
-            if compact && trackID == "directory_scope_track" {
-                strip?.frame.origin.y = (Self.facetRowHeight - Self.directoryFacetGeometry.trackHeight) / 2 + scopeOffset
-            }
             if let selected = directoryFacetControls[selectionID] { strip?.select(selected) }
         }
         if let hub = directoryFacetControls["dir_hub_filter"], let markRead = directoryFacetControls["activity_mark_all_read"], let clear = directoryFacetControls["activity_clear"] {
@@ -885,7 +963,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 hub.setAccessibilityLabel("Hub: \(title)")
                 let menu = NSMenu()
                 for name in [""] + hubs {
-                    let item = DirectoryHubMenuItem(title: name.isEmpty ? "All Hubs" : name, action: #selector(DirectoryHubMenuItem.choose), keyEquivalent: "")
+                    let item = ActionMenuItem(title: name.isEmpty ? "All Hubs" : name, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
                     item.target = item
                     item.representedObject = name
                     item.state = name == directoryHub ? .on : .off
@@ -896,13 +974,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             }
             markRead.isHidden = !isActivity || activityClearConfirm
             clear.isHidden = markRead.isHidden
-            layoutBar(in: bar, insetRight: 16, y: 5 + scopeOffset, height: 22, spacing: 4, trailing: [hub, markRead, clear])
+            layoutBar(in: bar, insetRight: 16, y: 5, height: 22, spacing: 4, trailing: [hub, markRead, clear])
         }
         if isActivity, let table = directoryTableView {
             let visible = table.rows(in: table.visibleRect)
             if visible.location != NSNotFound {
                 for row in visible.location..<NSMaxRange(visible) {
-                    (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DirectoryPeerCellView)?.deleteControl.isEnabled = canDeleteActivity
+                    let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DirectoryActivityCellView
+                    cell?.dismissControl.isEnabled = canDeleteActivity
+                    cell?.readControl.isEnabled = canMarkActivityRead
                 }
             }
         }
@@ -910,32 +990,46 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if !(isActivity && activityClearConfirm) { mounted.forEach { $0.removeFromSuperview() } }
         if isActivity, let confirmation = activityClearConfirmation, mounted.isEmpty {
             let count = confirmation.count
-            let scope = directoryQuery.isEmpty ? (activityFilter == "me" ? "For Me" : activityFilter == "all" ? "All Activity" : "Unread") : "matching"
-            let description = "Clear \(count) \(scope) \(count == 1 ? "message" : "messages")?"
+            let scope = directoryQuery.isEmpty ? (activeActivityFilter == .me ? "For Me" : activeActivityFilter == .all ? "All Activity" : "Unread") : "matching"
+            let dismiss = "Clear \(count) \(scope) \(count == 1 ? "message" : "messages")?"
+            let description = activityUnreadCount > 0 ? dismiss + " Unread messages for you will also be marked read across devices." : dismiss
             let label=textLabel(description,NSRect(x:16,y:7,width:300,height:18),size:11,weight:.medium)
             label.identifier=NSUserInterfaceItemIdentifier("activity_clear_confirm_label"); label.lineBreakMode = .byTruncatingTail; label.toolTip=description
             let cancel=MenuControl("Cancel",frame:NSRect(x:0,y:5,width:MenuControl.intrinsicWidth("Cancel"),height:22))
             cancel.identifier=NSUserInterfaceItemIdentifier("activity_clear_confirm_cancel")
-            cancel.pressed = { [weak self] in self?.activityClearConfirmation = nil; self?.updateDirectoryFacetStyles() }
+            cancel.pressed = { [weak self] in self?.handleDirectoryKey("escape") }
             let confirm=MenuControl("Clear",frame:NSRect(x:0,y:5,width:MenuControl.intrinsicWidth("Clear"),height:22))
             confirm.identifier=NSUserInterfaceItemIdentifier("activity_clear_confirm_commit"); confirm.style = .destructive
             confirm.toolTip="Clear only messages matching the current filter and search"
             confirm.pressed = { [weak self] in
                 guard let self, let confirmation = self.activityClearConfirmation else { return }
                 self.activityClearConfirmation = nil
-                self.emit(["op":"clear_activity_history","bulk":true,"hub":self.directoryHub,"filter":self.activityFilter,"query":self.directoryQuery,"activity_snapshot":confirmation.snapshot])
+                self.emit(["op":"clear_activity_history","bulk":true,"hub":self.directoryHub,"filter":self.activeActivityFilter.rawValue,"query":self.directoryQuery,"activity_snapshot":confirmation.snapshot])
                 self.queryDirectory()
                 self.updateDirectoryFacetStyles()
             }
             for view in [label,cancel,confirm] { bar.addSubview(view) }
-            layoutBar(in:bar,insetLeft:16,insetRight:16,y:5,height:22,flexible:label,trailing:[cancel,confirm])
+            label.maximumNumberOfLines = 2
+            label.lineBreakMode = .byWordWrapping
+            layoutBar(in:bar,insetLeft:16,insetRight:16,y:0,height:Self.facetRowHeight,flexible:label,trailing:[cancel,confirm])
+            directoryPanel?.makeFirstResponder(cancel)
         }
     }
 
     func updateDirectoryEmptyState() {
         guard let root=directoryPanel?.contentView else{return}
+        if activeDirectoryMode == .directory, let table = directoryTableView {
+            let visible = table.rows(in: table.visibleRect)
+            if visible.location != NSNotFound {
+                for row in visible.location..<NSMaxRange(visible) {
+                    if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DirectoryCandidateCellView {
+                        cell.updateRecoveryPending(hubSignInPending(cell.candidateHub))
+                    }
+                }
+            }
+        }
         root.subviews.filter{$0.identifier?.rawValue=="directory_empty_state"}.forEach{$0.removeFromSuperview()}
-        let empty = directoryMode == "directory"
+        let empty = activeDirectoryMode == .directory
             ? directoryFilteredPeers.isEmpty && localCandidates.isEmpty : activityFilteredItems.isEmpty
         directoryScrollView?.isHidden = empty
         let box=NSView(frame:NSRect(x:root.bounds.midX - 260,y:110,width:520,height:140))
@@ -945,12 +1039,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard empty else { return }
         let names = enabledDirectoryHubs
         let selected = directoryHub.isEmpty && names.count == 1 ? names[0] : directoryHub
-        let unavailable = directoryMode == "directory" ? hubs.first {
-            $0.name == selected && $0.readiness.recovery != nil
+        let unavailable = activeDirectoryMode == .directory ? hubs.first {
+            $0.enabled && (selected.isEmpty || $0.name == selected) && $0.readiness.recovery != nil
         } : nil
-        if !matchesCurrentProjection && unavailable == nil {
+        let partial = activeDirectoryMode == .directory && directoryHub.isEmpty && names.count > 1 &&
+            (unavailable != nil || currentDirectoryQueryNotice != nil || (serverDirectoryHub.isEmpty && !directoryWarnings.isEmpty))
+        if !matchesCurrentProjection && unavailable == nil && !partial {
             if currentDirectoryQueryNotice == nil {
-                let loading = textLabel(directoryMode == "activity" ? "Loading Activity…" : "Loading Directory…",
+                let loading = textLabel(activeDirectoryMode == .activity ? "Loading Activity…" : "Loading Directory…",
                                         NSRect(x: 20, y: 96, width: 480, height: 22), size: 15, weight: .semibold)
                 loading.identifier = NSUserInterfaceItemIdentifier("directory_loading")
                 loading.alignment = .center
@@ -960,9 +1056,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let title:String, subtitle:String, id:String, label:String
         let action:()->Void
-        if let hub = unavailable, let recovery = hub.readiness.recovery {
+        if partial {
+            title = "Directory results may be incomplete"
+            subtitle = unavailable.map { "Search could not cover \($0.name)." } ?? "Some Hubs could not be searched."
+            id = unavailable?.readiness.recovery?.hubAction != nil ? "dir_empty_sign_in" : unavailable == nil ? "dir_empty_retry" : "dir_empty_hub_settings"
+            label = "Retry Search"
+            action = { [weak self] in self?.queryDirectory() }
+        } else if let hub = unavailable, let recovery = hub.readiness.recovery {
             let readiness = hub.readiness
-            let hubAction = recovery.hubAction
             title = readiness.availabilityLabel
             switch recovery {
             case .signIn: subtitle = "Sign in to search this Hub."
@@ -970,22 +1071,22 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             case .editHub: subtitle = readiness.detail
             case .hubSettings: subtitle = "Check the Hub connection to search for sessions and people."
             }
-            id = hubAction != nil ? "dir_empty_sign_in" : "dir_empty_hub_settings"
+            id = recovery.hubAction != nil ? "dir_empty_sign_in" : "dir_empty_hub_settings"
             label = recovery.title
-            action = { [weak self] in self?.recoverDirectoryHub(hub.name, using: recovery) }
-        } else if directoryMode == "directory", directoryHub.isEmpty, directoryScopeFilter == "all", directoryHarnessFilter == .all,
-                  directoryQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !names.isEmpty,
+            action = {} // The shared recovery control owns this action.
+        } else if activeDirectoryMode == .directory, directoryHub.isEmpty, activeDirectoryScope == .all, directoryHarnessFilter == .all,
+                  directoryQuery.trimmedWhitespace.isEmpty, !names.isEmpty,
                   hubs.filter(\.enabled).allSatisfy({ $0.readiness == .connected }) {
             title = "No sessions or people yet"
             subtitle = "Set up an agent app, then open a session to find it here."
             id = "directory_open_apps"; label = "Set Up Agent Apps…"
-            action = { [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: "apps") }
-        } else if directoryMode=="directory" {
+            action = { [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: .apps) }
+        } else if activeDirectoryMode == .directory {
             title = "No matching sessions or people"; subtitle = "No sessions or people match your current search or filters."
             id = "directory_reset_filters"; label = "Reset Filters"
             action = { [weak self] in
                 guard let self else { return }
-                self.directoryQuery = ""; self.directoryScopeFilter = "all"; self.directoryHarnessFilter = .all
+                self.directoryQuery = ""; self.activeDirectoryScope = .all; self.directoryHarnessFilter = .all
                 self.directorySearchField?.stringValue = ""
                 if self.directoryHub.isEmpty {
                     self.updateDirectoryFacetStyles()
@@ -993,25 +1094,23 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                     self.queryDirectory()
                 } else { self.setDirectoryHub("") }
             }
-        } else if !directoryQuery.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+        } else if !directoryQuery.trimmedWhitespace.isEmpty {
             title="No matching messages"; subtitle="No messages match your search."
             id="act_reset_search"; label="Reset Search"
             action = { [weak self] in
                 self?.directorySearchField?.stringValue = ""
                 self?.updateDirectoryQuery("")
             }
-        } else if activityFilter=="me" && activityHasAny {
-            title="No messages addressed to you"; subtitle="Messages to your agent sessions are in All Activity."
+        } else if activeActivityFilter != .all && matchesActivityProjection && activityHasAny {
+            title = activeActivityFilter == .unread ? "All caught up" : "No messages addressed to you"
+            subtitle = activeActivityFilter == .unread ? "You have no unread messages." : "Messages to your agent sessions are in All Activity."
             id="act_empty_show_all"; label="Show All Activity"
-            action={ [weak self] in self?.activityFilter="all"; self?.updateDirectoryFacetStyles(); self?.updateDirectoryEmptyState(); self?.queryDirectory() }
-        } else if activityFilter=="unread" {
-            title="All caught up"; subtitle="You have no unread messages."
-            id="act_empty_show_all"; label="Show All Activity"
-            action={ [weak self] in self?.activityFilter="all"; self?.updateDirectoryFacetStyles(); self?.updateDirectoryEmptyState(); self?.queryDirectory() }
+            action={ [weak self] in self?.activeActivityFilter = .all; self?.updateDirectoryFacetStyles(); self?.updateDirectoryEmptyState(); self?.queryDirectory() }
         } else {
-            title="No recent message activity"; subtitle="Messages sent between your sessions and channels will appear here."
+            title = activeActivityFilter == .unread ? "All caught up" : "No recent message activity"
+            subtitle = activeActivityFilter == .unread ? "You have no unread messages." : "Messages sent between your sessions and channels will appear here."
             id="act_empty_open_channels"; label="Configure Human Channels…"
-            action={ [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: "channels") }
+            action={ [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: .channels) }
         }
         let heading = textLabel(title,NSRect(x:20,y:96,width:480,height:22),size:15,weight:.semibold,
                                 color: unavailable?.readiness.color ?? .labelColor)
@@ -1020,33 +1119,28 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         heading.identifier = NSUserInterfaceItemIdentifier("directory_empty_heading")
         heading.alignment = .center; detail.alignment = .center
         box.addSubview(heading); box.addSubview(detail)
-        let button=MenuControl(label,frame:NSRect(x:166,y:18,width:188,height:26),radius:6)
-        button.identifier=NSUserInterfaceItemIdentifier(id); button.pressed=action
-        if let hub = unavailable, id == "dir_empty_sign_in" {
-            button.reservedTitles = [(label, nil), ("Signing In…", nil)]
-            if hubSignInPending(hub.name) { button.setPending("Signing In…") }
+        let frame = NSRect(x: 166, y: 18, width: 188, height: 26)
+        let button: MenuControl
+        if let hub = unavailable, let recovery = hub.readiness.recovery {
+            button = makeHubRecoveryControl(hub: hub.name, recovery: recovery, id: id, frame: frame, from: .directory)
+        } else {
+            button = MenuControl(label, frame: frame, radius: 6)
+            button.identifier = NSUserInterfaceItemIdentifier(id)
+            button.pressed = action
         }
         box.addSubview(button)
-    }
-    private func recoverDirectoryHub(_ hub: String, using recovery: HubReadiness.Recovery) {
-        if let action = recovery.hubAction {
-            emit(["op": "hub_action", "hub": hub, "action": action], from: .directory)
-        } else {
-            closeDirectoryPanel()
-            openHubSettings(hub: hub, edit: recovery == .editHub)
-        }
     }
 
     private func saveDirectoryViewport() {
         guard let table = directoryTableView, let offset = directoryScrollView?.contentView.bounds.origin else { return }
         let row = table.rows(in: table.visibleRect).location
-        directoryViewports[directoryMode] = DirectoryViewport(selectedIndex: directorySelectedIndex, offset: offset,
+        directoryViewports[activeDirectoryMode] = DirectoryViewport(selectedIndex: directorySelectedIndex, offset: offset,
             anchorRow: row, deltaY: row == NSNotFound ? 0 : offset.y - table.rect(ofRow: row).minY)
     }
 
     private func directoryViewportForRender() -> DirectoryViewport {
-        if mountedDirectoryMode == directoryMode { saveDirectoryViewport() }
-        return directoryViewports[directoryMode] ?? DirectoryViewport()
+        if mountedDirectoryMode == activeDirectoryMode { saveDirectoryViewport() }
+        return directoryViewports[activeDirectoryMode] ?? DirectoryViewport()
     }
 
     private func updateTableRows<Row: Equatable, ID: Hashable>(from previous: [Row]?, to rows: [Row], id: (Row) -> ID,
@@ -1093,7 +1187,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
-        mountedDirectoryMode = directoryMode
+        mountedDirectoryMode = activeDirectoryMode
     }
 
     private func renderActivityRows() {
@@ -1103,12 +1197,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let top = viewport.anchorRow
         let anchor = activityFilteredItems.indices.contains(top) ? activityFilteredItems[top] : nil
         let selected = activityFilteredItems.indices.contains(directorySelectedIndex) ? activityFilteredItems[directorySelectedIndex] : nil
-        activityFilteredItems = serverActivityHub == directoryHub ? activityAllItems : []
+        let items = serverActivityHub == directoryHub ? activityAllItems : []
         directorySelectedIndex = selected.flatMap { previous in
-            activityFilteredItems.firstIndex { $0.hub == previous.hub && $0.signal_id == previous.signal_id }
-        } ?? (activityFilteredItems.isEmpty ? 0 : min(max(0, directorySelectedIndex), activityFilteredItems.count - 1))
-        let current = activityFilteredItems.indices.contains(directorySelectedIndex) ? activityFilteredItems[directorySelectedIndex] : nil
-        let selectionChanged = selected?.hub != current?.hub || selected?.signal_id != current?.signal_id
+            items.firstIndex { $0.hub == previous.hub && $0.signal_id == previous.signal_id }
+        } ?? (items.isEmpty ? 0 : min(max(0, directorySelectedIndex), items.count - 1))
+        let current = items.indices.contains(directorySelectedIndex) ? items[directorySelectedIndex] : nil
+        let selectionChanged = selected?.activityIdentity != current?.activityIdentity
+        let enteringActivity = mountedDirectoryMode != .activity
+        if selectionChanged || enteringActivity { activityBody = nil }
+        activityFilteredItems = items
         directoryDirty = false
         updateDirectoryEmptyState()
         let shown = activityFilteredItems.count
@@ -1116,9 +1213,19 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let unread = serverActivityHub == directoryHub ? activityUnreadCount : 0
         directorySummaryLabel?.stringValue = "\(count) message\(count == 1 ? "" : "s") · \(unread) unread"
         updateTableRows(from: previous, to: activityFilteredItems, id: { $0.activityIdentity },
-            selectedRow: selectedDirectoryTableRow, revealSelection: mountedDirectoryMode == directoryMode && selectionChanged, offset: viewport.offset,
+            selectedRow: selectedDirectoryTableRow, revealSelection: mountedDirectoryMode == activeDirectoryMode && selectionChanged, offset: viewport.offset,
             anchorIndex: anchor.flatMap { previous in activityFilteredItems.firstIndex { $0.hub == previous.hub && $0.signal_id == previous.signal_id } }, deltaY: viewport.deltaY)
         updateDirectoryFacetStyles()
+    }
+
+    func openAvailableDirectory(hub: String) {
+        directoryQuery = ""
+        directorySearchField?.stringValue = ""
+        directoryHarnessFilter = .all
+        activeDirectoryScope = .all
+        if enabledDirectoryHubs.contains(hub) { directoryHub = hub }
+        openDirectoryPanel()
+        refreshDirectoryViews(resetDirectoryViewport: true)
     }
 
     func refreshDirectoryViews(resetDirectoryViewport: Bool = false) {
@@ -1126,15 +1233,27 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryModePills()
         rebuildDirectoryFacetBar()
         updateDirectoryWarnings()
-        if directoryMode == "activity" { renderActivityRows() }
+        if activeDirectoryMode == .activity { renderActivityRows() }
         else { renderDirectoryRows(resetViewport: resetDirectoryViewport) }
     }
 
-    func openDirectoryPanel(mode: String = "directory", session: DirectorySessionMode = .standard) {
+    #if CITO_HEADLESS_ORACLE
+    func openDirectoryPanel(mode: String, session: DirectorySessionMode) {
+        guard let mode = DirectoryMode(rawValue: mode) else { return }
+        openDirectoryPanel(mode: mode, session: session)
+    }
+    #endif
+
+    func focusDirectorySearch() {
+        guard !activityClearConfirm, (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        (directorySearchField as? DirectorySearchField)?.focusForSearch()
+    }
+
+    func openDirectoryPanel(mode: DirectoryMode = .directory, session: DirectorySessionMode = .standard) {
         directorySessionMode = session
         if session == .standard { previousFrontmostApp = nil }
         ensureDirectoryPanel()
-        if !directoryVisible || directoryMode != mode {
+        if !directoryVisible || activeDirectoryMode != mode {
             prepareDirectoryMode(mode)
             activityClearConfirmation = nil
             directoryVisible = true
@@ -1146,7 +1265,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if !headless, let window = directoryPanel {
             presentPanel(window) { [weak self] in
                 guard let self else { return nil }
-                if self.directoryComposerBar?.isHidden == false, let field = self.composerInputField { return field }
+                if self.composerState.draft != nil, let field = self.composerInputField { return field }
                 return self.directorySearchField
             }
         }
@@ -1178,7 +1297,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             rows.append(.sectionHeader(id: networkSection, title: "In Network"))
             rows += directoryFilteredPeers.map(DirectoryRow.peer)
             if !localCandidates.isEmpty {
-                if showDirectoryRowHub {
+                if directoryHub.isEmpty && enabledDirectoryHubs.count > 1 {
                     let groups = Dictionary(grouping: localCandidates, by: \.hub)
                     for hub in groups.keys.sorted() {
                         rows.append(.sectionHeader(id: "local:\(hub)", title: "Available on This Mac · \(hub)"))
@@ -1198,7 +1317,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 if case .peer = $0 { return true }
                 return false
             }
-        let canDiff = !directoryDirty && mountedDirectoryMode == directoryMode &&
+        let canDiff = !directoryDirty && mountedDirectoryMode == activeDirectoryMode &&
             (appendedPeers || previous.elementsEqual(rows) { $0.id == $1.id })
         directoryRows = rows
         if resetViewport {
@@ -1222,13 +1341,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         // An invalidated mount has no viewport. Keep the surviving selection,
         // but restore the top instead of scrolling past the section header.
         updateTableRows(from: canDiff ? previous : nil, to: rows, id: \.id, selectedRow: selectedDirectoryTableRow,
-            revealSelection: !resetViewport && mountedDirectoryMode == directoryMode && selectionChanged, offset: viewport.offset,
+            revealSelection: !resetViewport && mountedDirectoryMode == activeDirectoryMode && selectionChanged, offset: viewport.offset,
             anchorIndex: anchor.flatMap { id in rows.firstIndex { $0.id == id } }, deltaY: viewport.deltaY)
         updateDirectoryShortcuts()
     }
 
     private var canDeleteActivity: Bool {
-        !activityClearConfirm && matchesActivityProjection && activitySnapshot != nil
+        canMarkActivityRead && activitySnapshot != nil
     }
 
     func deleteActivity(_ item: ActivityItem) {
@@ -1237,42 +1356,46 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func handleDirectorySearchReturn(shift: Bool) {
-        let activity = directoryMode == "activity"
-        let item = activity && activityFilteredItems.indices.contains(directorySelectedIndex) ? activityFilteredItems[directorySelectedIndex] : nil
-        let selected = selectedDirectoryResult
         let editor = directorySearchField?.currentEditor() as? NSTextView
-        let action = resolveDirectoryReturnAction(directorySessionMode, shift ? .shift : .plain,
-            hasMarkedText: editor?.hasMarkedText() == true || (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true,
-            querySynchronized: directoryQuerySynchronized && (editor?.string ?? directorySearchField?.stringValue ?? directoryQuery) == directoryQuery,
-            hasSelection: activity ? item?.replyTarget != nil : selected != nil,
-            composerOpen: directoryComposerBar?.isHidden == false, activity: activity)
-        switch action {
-        case .noop: break
-        case .reply: if let item { replyToActivity(item) }
-        case .expandComposer:
-            switch selected {
-            case .peer(let peer): messageAction(for: peer)?()
-            case .candidate(let candidate) where canListenToDirectoryCandidate(candidate):
-                if directoryActionNotice?.owner?.op == Self.copyCandidateNotice { clearDirectoryActionError() }
-                listenToCandidate(candidate, compose: true)
-            default: break
+        guard !activityClearConfirm, composerState.draft == nil, directoryQuerySynchronized,
+              editor?.hasMarkedText() != true, (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+              (editor?.string ?? directorySearchField?.stringValue ?? directoryQuery) == directoryQuery else { return }
+        if activeDirectoryMode == .activity {
+            if !shift, let row = selectedDirectoryTableRow { replyToActivity(activityFilteredItems[row]) }
+            return
+        }
+        switch selectedDirectoryResult {
+        case .peer(let peer) where shift:
+            messageAction(for: peer)?()
+        case .peer(let peer):
+            directoryTableView?.scrollRowToVisible(directorySelectedIndex)
+            let cell = directoryTableView?.view(atColumn: 0, row: directorySelectedIndex, makeIfNecessary: true) as? DirectoryPeerCellView
+            guard copyPeer(peer, control: previousFrontmostApp == nil ? cell?.copyControl : nil) else { return }
+            if let previous = previousFrontmostApp {
+                closeDirectoryPanel()
+                if !previous.isTerminated { previous.activate(options: []) }
             }
-        case .copySelectionAndRestoreFocus:
-            if case .candidate = selected {
-                let owner = bannerOwner(surface: .directory, op: Self.copyCandidateNotice, inlineTarget: .directoryAction)
-                directoryActionNotice = .init("Listen to this session before copying its address.", owner: owner, advisory: true)
-                updateDirectoryWarnings()
-                return
-            }
-            guard case .peer(let peer) = selected, copyPeer(peer, control: nil) else { return }
-            let previous = previousFrontmostApp
-            closeDirectoryPanel()
-            if let previous, !previous.isTerminated { previous.activate(options: []) }
+        case .candidate(let candidate):
+            listenToCandidate(candidate, compose: shift)
+        default: break
         }
     }
 
     func handleDirectoryKey(_ key: String) {
         let key = key.lowercased()
+        if activityClearConfirm {
+            if key == "return", let confirm = directoryPanel?.firstResponder as? MenuControl,
+               confirm.identifier?.rawValue == "activity_clear_confirm_commit" {
+                confirm.performClick(nil)
+                return
+            }
+            if key == "escape" || key == "return" {
+                activityClearConfirmation = nil
+                updateDirectoryFacetStyles()
+                focusDirectorySearch()
+            }
+            return
+        }
         guard allowPanelKey(key, in: directoryPanel), !handleTextEditShortcut(key, in: directoryPanel) else { return }
         if (key == "up" || key == "down"), let editor = composerInputField?.currentEditor(),
            directoryPanel?.firstResponder === editor { return }
@@ -1301,7 +1424,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 if focused.isEnabled { focused.performClick(nil) }
                 return
             }
-            if directoryComposerBar?.isHidden == false, let input = composerInputField,
+            if composerState.draft != nil, let input = composerInputField,
                let responder = directoryPanel?.firstResponder, responder === input || responder === input.currentEditor() {
                 submitComposer()
                 return
@@ -1309,24 +1432,17 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             handleDirectorySearchReturn(shift: false)
         case "shift-return": handleDirectorySearchReturn(shift: true)
         case "command-comma": openSettingsPanel()
-        case "command-f", "command-k":
-            if key == "command-k" {
-                directorySessionMode = .standard
-                previousFrontmostApp = nil
-                updateDirectoryShortcuts()
-            }
-            (directorySearchField as? DirectorySearchField)?.focusForSearch()
-        case "command-1": switchDirectoryMode("directory")
-        case "command-2": switchDirectoryMode("activity")
+        case "command-f", "command-k": focusDirectorySearch()
+        case "command-1": switchDirectoryMode(.directory)
+        case "command-2": switchDirectoryMode(.activity)
         case "delete", "backspace":
-            guard directoryMode == "activity", !activityClearConfirm, let window = directoryPanel, window.isKeyWindow,
+            guard activeDirectoryMode == .activity, !activityClearConfirm, let window = directoryPanel, window.isKeyWindow,
                   let table = directoryTableView, window.firstResponder === table,
                   activityFilteredItems.indices.contains(directorySelectedIndex) else { return }
             deleteActivity(activityFilteredItems[directorySelectedIndex])
         case "command-w": if headless && directoryVisible { directoryPanel?.performClose(nil) }
         case "escape":
-            if activityClearConfirm { activityClearConfirmation = nil; updateDirectoryFacetStyles(); return }
-            if !(directoryComposerBar?.isHidden ?? true) {
+            if composerState.draft != nil {
                 if !draftEditFenceActive { closeComposer() }
                 return
             }
@@ -1350,74 +1466,134 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func copyActivity(_ item: ActivityItem, control: MenuControl) {
+        guard !activityClearConfirm else { return }
         if item.message_truncated != true {
             directoryActionOwner = nil
             clearDirectoryActionError()
             copyText(item.message, control: control, key: item.copyFeedbackKey)
             return
         }
+        guard matchesActivityProjection, let snapshot = activitySnapshot else { return }
         let request = UUID().uuidString
-        pendingMessageCopy = PendingMessageCopy(requestId:request,hub:item.hub,signalId:item.signal_id)
-        emit(["op":"copy_activity_message","request_id":request,"hub":item.hub,"signal_id":item.signal_id])
+        pendingMessageCopy = .init(requestId: request, hub: item.hub, signalId: item.signal_id, changeCount: appPasteboard.changeCount)
+        emit(["op":"copy_activity_message", "request_id":request, "hub":item.hub, "signal_id":item.signal_id, "activity_snapshot":snapshot], from: .directory)
     }
+    private func requestActivityBody(_ item: ActivityItem) {
+        guard directoryVisible, activeDirectoryMode == .activity, matchesActivityProjection,
+              let snapshot = activitySnapshot else { return }
+        let request = UUID().uuidString
+        activityBody = .pending(identity: item.activityIdentity, request: request)
+        emit(["op":"read_activity_message", "hub":item.hub, "signal_id":item.signal_id, "request_id":request, "activity_snapshot":snapshot], from: .directory)
+    }
+
+    private var canMarkActivityRead: Bool {
+        activeDirectoryMode == .activity && matchesActivityProjection && !activityClearConfirm
+    }
+
+    private func markActivityRead(_ item: ActivityItem) {
+        guard canMarkActivityRead, item.isUnreadHuman,
+              activityFilteredItems.contains(where: { $0.activityIdentity == item.activityIdentity && $0.isUnreadHuman }) else { return }
+        emit(["op":"ack_signals", "hub":item.hub, "signal_id":item.signal_id], from: .directory)
+    }
+
+    private func activityIsExpanded(_ item: ActivityItem) -> Bool {
+        activityBody?.identity == item.activityIdentity
+    }
+
+    func repaintActivityBody(_ identity: String) {
+        guard mountedDirectoryMode == .activity, activeDirectoryMode == .activity, let table = directoryTableView,
+              let row = activityFilteredItems.firstIndex(where: { $0.activityIdentity == identity }) else { return }
+        let indexes = IndexSet(integer: row)
+        table.noteHeightOfRows(withIndexesChanged: indexes)
+        table.reloadData(forRowIndexes: indexes, columnIndexes: IndexSet(integer: 0))
+    }
+
+    private func toggleActivityExpansion(_ item: ActivityItem) {
+        guard !activityClearConfirm, matchesActivityProjection, let table = directoryTableView as? DirectoryTableView,
+              let row = activityFilteredItems.firstIndex(where: { $0.activityIdentity == item.activityIdentity }) else { return }
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        if activityIsExpanded(item) { activityBody = nil }
+        else if item.message_truncated == true { requestActivityBody(item) }
+        else { activityBody = .expanded(identity: item.activityIdentity, fullBody: nil) }
+        table.scrollRowToVisible(row)
+    }
+
+    private func presentedActivity(_ item: ActivityItem) -> ActivityItem {
+        guard case let .expanded(identity, message?) = activityBody, identity == item.activityIdentity else { return item }
+        var result = item
+        result.message = message
+        result.message_truncated = false
+        return result
+    }
+
     private func directoryRow(at index: Int) -> DirectoryRow? {
         guard directoryRows.indices.contains(index) else { return nil }
         return directoryRows[index]
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        directoryMode == "activity" || directoryRow(at: row)?.isSection == false
+        activeDirectoryMode == .activity || directoryRow(at: row)?.isSection == false
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if directoryMode == "directory" { return directoryRow(at: row)?.isSection == true ? 24 : 52 }
-        guard row == directorySelectedIndex, activityFilteredItems.indices.contains(row) else { return 60 }
-        let text = activityFilteredItems[row].message
+        if activeDirectoryMode == .directory { return directoryRow(at: row)?.isSection == true ? 24 : 52 }
+        guard activityFilteredItems.indices.contains(row) else { return 60 }
+        let item = presentedActivity(activityFilteredItems[row])
         let width = tableView.tableColumns.first?.width ?? tableView.bounds.width
-        return DirectoryPeerCellView.selectedActivityHeight(text, rowWidth: width)
+        return DirectoryActivityCellView.height(for: item, rowWidth: width, selected: row == directorySelectedIndex,
+                                                expanded: activityIsExpanded(item))
     }
     func numberOfRows(in tableView: NSTableView) -> Int {
-        return directoryMode == "activity" ? activityFilteredItems.count : directoryRows.count
+        return activeDirectoryMode == .activity ? activityFilteredItems.count : directoryRows.count
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let width = tableColumn?.width ?? tableView.tableColumns.first?.width ?? tableView.bounds.width
-        let result = directoryMode == "directory" ? directoryRow(at: row) : nil
+        let result = activeDirectoryMode == .directory ? directoryRow(at: row) : nil
         switch result {
         case .sectionHeader(let id, let title):
             return directorySectionCell(id: id, title: title, width: width)
         case .candidate(let candidate):
+            let blocked = blockedDirectoryRoute(for: candidate)
+            let recoveryControl = blocked.map { route in
+                let recovery = route.recovery ?? .hubSettings
+                let session = "\(candidate.hub):\(candidate.harness):\(candidate.session_id)"
+                let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
+                return makeHubRecoveryControl(hub: candidate.hub, recovery: recovery, id: "recover_directory:\(id)",
+                    frame: .zero, from: .directory) { [weak self] in
+                    guard let self, self.directoryVisible,
+                          let candidate = self.localCandidates.first(where: { DirectoryRow.candidate($0).id == DirectoryRow.candidate(candidate).id }),
+                          let current = self.blockedDirectoryRoute(for: candidate) else { return false }
+                    return (current.recovery ?? .hubSettings) == recovery
+                }
+            }
             return DirectoryCandidateCellView(candidate, visual: resolveHarnessVisual(candidate.harness, harnesses: harnessMap), width: width,
-                blockedRoute: blockedDirectoryRoute(for: candidate),
-                onRecover: { [weak self] recovery in
-                    guard let self, self.directoryVisible, self.localCandidates.contains(candidate),
-                          let blocked = self.blockedDirectoryRoute(for: candidate),
-                          (blocked.recovery ?? .hubSettings) == recovery else { return }
-                    self.recoverDirectoryHub(candidate.hub, using: recovery)
-                },
+                blockedRoute: blocked, recoveryControl: recoveryControl,
                 onListen: { [weak self] in self?.listenFromDirectoryRow(candidate) },
                 onCopy: { [weak self] command, control in self?.copyText(command, control: control) })
         default: break
         }
-        let id = NSUserInterfaceItemIdentifier("DirectoryPeerCell")
-        let cell = (tableView.makeView(withIdentifier: id, owner: self) as? DirectoryPeerCellView)
-            ?? DirectoryPeerCellView(frame: NSRect(x: 0, y: 0, width: tableColumn?.width ?? tableView.bounds.width, height: 52))
-        if directoryMode == "activity" {
+        if activeDirectoryMode == .activity {
             guard activityFilteredItems.indices.contains(row) else { return nil }
-            let item = activityFilteredItems[row]
-            cell.configureActivity(with: item, panelWidth: directoryScrollView?.bounds.width ?? tableView.bounds.width,
-                harnesses: harnessMap, showHub: showDirectoryRowHub, canDelete: canDeleteActivity,
+            let source = activityFilteredItems[row]
+            let item = presentedActivity(source)
+            let cell = tableView.makeView(withIdentifier: DirectoryActivityCellView.reuseID, owner: self) as? DirectoryActivityCellView
+                ?? DirectoryActivityCellView(frame: NSRect(x: 0, y: 0, width: width, height: 60))
+            cell.configure(with: item, panelWidth: directoryScrollView?.bounds.width ?? tableView.bounds.width,
+                harnesses: harnessMap, showHub: showDirectoryRowHub, exactRecipient: serverActivityFilter == .all,
+                expanded: activityIsExpanded(item), canDelete: canDeleteActivity, canRead: canMarkActivityRead,
                 onCopy: { [weak self] control in self?.copyActivity(item, control: control) },
-                onDelete: { [weak self] in self?.deleteActivity(item) }) { [weak self] in
-                guard let self = self else { return }
-                self.replyToActivity(item)
-            }
+                onDelete: { [weak self] in self?.deleteActivity(item) },
+                onRead: { [weak self] in self?.markActivityRead(item) },
+                onExpand: { [weak self] in self?.toggleActivityExpansion(source) },
+                onReply: { [weak self] in self?.replyToActivity(item) })
             return cell
         }
         guard case .peer(let peer) = result else { return nil }
-        cell.configure(with: peer, harnesses: harnessMap, showHub: showDirectoryRowHub, onCopy: { [weak self] control in
-            self?.copyPeer(peer, control: control)
-        }, onMessage: messageAction(for: peer))
+        let cell = tableView.makeView(withIdentifier: DirectoryNetworkPeerCellView.reuseID, owner: self) as? DirectoryNetworkPeerCellView
+            ?? DirectoryNetworkPeerCellView(frame: NSRect(x: 0, y: 0, width: width, height: 52))
+        cell.configure(with: peer, harnesses: harnessMap, showHub: showDirectoryRowHub, sessionMenu: sessionMenu(for: peer),
+            onCopy: { [weak self] control in self?.copyPeer(peer, control: control) }, onMessage: messageAction(for: peer))
         return cell
     }
 
@@ -1449,8 +1625,71 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard directoryQuerySynchronized, canListenToDirectoryCandidate(candidate), let table = directoryTableView,
               let row = directoryRows.firstIndex(of: .candidate(candidate)) else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        if directoryActionNotice?.owner?.op == Self.copyCandidateNotice { clearDirectoryActionError() }
         listenToCandidate(candidate, compose: false)
+    }
+
+    private func sessionMenu(for peer: RemotePeer) -> NSMenu? {
+        guard let name = peer.hub, let hub = hubs.first(where: { $0.name == name && $0.enabled }), peer.is_self_principal == true else { return nil }
+        let menu = NSMenu()
+        func add(_ title: String, canUse: @escaping (RemotePeer, Hub) -> Bool, run: @escaping (Companion, RemotePeer) -> Void) {
+            guard canUse(peer, hub) else { return }
+            let item = ActionMenuItem(title: title, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
+            item.target = item
+            item.selected = { [weak self] in
+                guard let self, self.directoryVisible, self.activeDirectoryMode == .directory, self.directoryQuerySynchronized,
+                      let current = self.directoryFilteredPeers.first(where: { $0.scoped_id == peer.scoped_id }),
+                      let currentHub = self.hubs.first(where: { $0.name == name && $0.enabled }),
+                      current.is_self_principal == true, currentHub.sharesChannelAuthority(with: hub), canUse(current, currentHub) else { return }
+                run(self, current)
+            }
+            menu.addItem(item)
+        }
+        add("Rename…", canUse: { $0.can_rename == true && $0.session_id != nil && $1.enabled }) { $0.renameDirectorySession($1, on: hub) }
+        add(peer.listen_mode == "manual" ? "Unpin" : "Pin", canUse: {
+            $0.can_pin == true && $1.auto_listen == true && $0.listen_mode == peer.listen_mode
+        }) { app, row in
+            app.emit(["op":"set_listen_mode", "hub":name, "listener_id":row.listener_id,
+                      "listen_mode":row.listen_mode == "manual" ? "auto" : "manual"], from: .directory)
+        }
+        add(peer.scope == "workspace" ? "Only Me" : "Everyone", canUse: {
+            $0.can_set_scope == true && $1.auth_mode == "oidc" && $1.supports_workspace_scope == true &&
+                !$1.readiness.requiresAuthentication && $0.scope == peer.scope
+        }) { app, row in
+            app.emit(["op":"set_scope", "hub":name, "listener_id":row.listener_id,
+                      "scope":row.scope == "workspace" ? "self" : "workspace"], from: .directory)
+        }
+        add("Stop", canUse: { $0.can_stop == true && $0.session_id != nil && $1.enabled }) { app, row in
+            guard let session = row.session_id else { return }
+            app.emit(["op":"unlisten_session", "hub":name, "harness":row.harness, "session_id":session], from: .directory)
+        }
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    private func renameDirectorySession(_ peer: RemotePeer, on hub: Hub) {
+        guard !draftEditFenceActive, let window = directoryPanel, let session = peer.session_id else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename session"
+        alert.informativeText = "Enter a title with 1 to 128 characters."
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        let input = NSTextField(string: peer.title)
+        input.frame = NSRect(x: 0, y: 0, width: 270, height: 24)
+        input.cell?.usesSingleLineMode = true
+        input.setAccessibilityLabel("Session title")
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+        let visit = directoryVisitGeneration
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self, self.directoryVisible, !self.draftEditFenceActive,
+                  self.directoryVisitGeneration == visit, hub.sharesChannelAuthority(with: self.hubs.first { $0.name == hub.name && $0.enabled }),
+                  self.directoryFilteredPeers.contains(where: { $0.scoped_id == peer.scoped_id && $0.can_rename == true }) else { return }
+            let title = input.stringValue
+            guard !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 else {
+                self.settleDirectoryAction("Title must contain 1 to 128 characters.")
+                return
+            }
+            self.emit(["op":"rename_session", "hub":hub.name, "harness":peer.harness, "session_id":session, "title":title], from: .directory)
+        }
     }
 
     private func messageAction(for peer: RemotePeer) -> (() -> Void)? {
@@ -1467,8 +1706,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard row >= 0, row != directorySelectedIndex, self.tableView(table, shouldSelectRow: row) else { return }
         let previous = directorySelectedIndex
         directorySelectedIndex = row
-        if directoryActionNotice?.owner?.op == Self.copyCandidateNotice { clearDirectoryActionError() }
-        if directoryMode == "activity" {
+        if activeDirectoryMode == .activity {
+            activityBody = nil
             let indexes = IndexSet([previous, row].filter { activityFilteredItems.indices.contains($0) })
             // Finish the reflow before scrolling to the new selection.
             NSAnimationContext.runAnimationGroup { context in
@@ -1482,14 +1721,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableViewColumnDidResize(_ notification: Notification) {
         guard let table = notification.object as? NSTableView, table === directoryTableView,
-              directoryMode == "activity", activityFilteredItems.indices.contains(directorySelectedIndex),
+              activeDirectoryMode == .activity, activityFilteredItems.indices.contains(directorySelectedIndex),
               directorySelectedIndex < table.numberOfRows else { return }
         table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: directorySelectedIndex))
     }
 
     func replyToActivity(_ item: ActivityItem) {
-        guard let target = item.replyTarget,
-              openComposer(target: target, hub: item.hub, replySignalId: item.signal_id, displayTarget: item.from_display_address) else { return }
-        if item.unread && item.target_harness == "human" { emit(["op":"ack_signals","hub":item.hub,"signal_id":item.signal_id]) }
+        guard activeDirectoryMode == .activity, !activityClearConfirm, let target = item.replyTarget else { return }
+        openComposer(target: target, hub: item.hub, replySignalId: item.signal_id, displayTarget: item.from_display_address,
+                     acknowledgeReply: item.isUnreadHuman)
     }
 }

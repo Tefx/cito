@@ -1050,6 +1050,9 @@ impl DaemonService {
     // same-engine swap does not briefly take the embedded channels offline.
     fn retire_slot(&mut self, name: &str) -> Result<(), String> {
         let slot = self.slots.remove(name);
+        if slot.is_some() {
+            self.sync_activity_authorities()?;
+        }
         let closed = slot.as_ref().map_or(Ok(()), HubClient::close_and_drain);
         if let Some(hub) = self.hubs.get_mut(name) {
             hub.channel_inventory = None;
@@ -1092,8 +1095,27 @@ impl DaemonService {
         self.local.set_channels_active(active);
     }
 
+    fn established(slot: &HubClient) -> bool {
+        slot.config["authMode"] != "oidc" || slot.identity["oidc"] == true
+    }
+
+    fn sync_activity_authorities(&self) -> Result<(), String> {
+        self.state.sync_activity_authorities(
+            self.slots
+                .iter()
+                .filter_map(|(name, slot)| {
+                    let owner = string(&slot.identity, "principal_id");
+                    (Self::established(slot) && !owner.is_empty())
+                        .then(|| (name.clone(), (slot.endpoint().to_owned(), owner.to_owned())))
+                })
+                .collect(),
+        )
+    }
+
     pub fn reload_slots(&mut self) -> Result<(), String> {
         let result = self.reload_slot_authorities();
+        // A failed reload may still have published or retired some slots.
+        self.sync_activity_authorities()?;
         if result.is_ok() && !self.closing {
             self.refresh_hub_mcp_health();
         }
@@ -1482,14 +1504,12 @@ impl DaemonService {
             // before publishing a replacement or starting its event stream.
             // An OIDC client starts with the static user's placeholder identity.
             // Both sides of a collision must have an established principal.
-            let established = |slot: &HubClient| {
-                slot.config["authMode"] != "oidc" || slot.identity["oidc"] == true
-            };
-            if let Some(endpoint) = host_hub::remote_endpoint(&hub).filter(|_| established(&client))
+            if let Some(endpoint) =
+                host_hub::remote_endpoint(&hub).filter(|_| Self::established(&client))
             {
                 if let Some(existing) = self.slots.values().find(|slot| {
                     slot.name != name
-                        && established(slot)
+                        && Self::established(slot)
                         && host_hub::remote_endpoint(&slot.config).as_ref() == Some(&endpoint)
                         && super::auth::principal_ids_equal(
                             string(&slot.identity, "principal_id"),
@@ -1518,8 +1538,8 @@ impl DaemonService {
             let same_authority = previous.as_ref().filter(|old| {
                 !old.closed.load(Ordering::Acquire)
                     && same_profile_authority(&old.config, &client.config)
-                    && established(old)
-                    && established(&client)
+                    && Self::established(old)
+                    && Self::established(&client)
                     && super::auth::principal_ids_equal(
                         string(&old.identity, "principal_id"),
                         string(&client.identity, "principal_id"),
@@ -2690,15 +2710,6 @@ impl DaemonService {
             self.stop_discovery(hub);
         }
         let projection = (|| {
-            if enabled {
-                self.state.db.transaction(|c| {
-                    c.execute(
-                        "UPDATE local_listeners SET user_stopped=0 WHERE hub=? AND harness!='human'",
-                        &[json!(hub)],
-                    )?;
-                    Ok(())
-                })?;
-            }
             if !enabled {
                 let mut errors = Vec::new();
                 for row in self.state.active()?.into_iter().filter(|r| {

@@ -648,13 +648,69 @@ else:
 }
 
 #[test]
+fn hub_seeds_the_first_channel_configure_frame_atomically() {
+    let _lock = serial();
+    let mut host = Fixture::new(json!({}));
+    let data = host.state.join("hub");
+    let plugin = data.join("plugins/sample");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.json"), json!({"id":"sample","kind":"human-channel","displayName":"Sample",
+        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"supportsOutboundOnly":true,"inboundModeEnv":"SAMPLE_MODE",
+        "fields":[{"key":"credential","scope":"hub","type":"secret","required":true}]}).to_string()).unwrap();
+    host.env
+        .insert("CITO_PLUGIN_SAMPLE_CREDENTIAL".into(), "seeded".into());
+    let failed = host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port().to_string(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--auth",
+            "none",
+        ],
+        &[("SAMPLE_MODE", "invalid")],
+    );
+    wait(|| host.exited(failed));
+    host.stop(failed);
+    assert!(host
+        .output(failed, true)
+        .contains("Unsupported inbound_mode"));
+    let db = cito_native::database::Database::open(&data.join("hub.sqlite")).unwrap();
+    assert!(db
+        .query(
+            "SELECT 1 FROM hub_plugin_services WHERE plugin_id='sample'",
+            &[]
+        )
+        .unwrap()
+        .is_empty());
+    host.env
+        .insert("SAMPLE_MODE".into(), "outbound_only".into());
+    host.hub();
+    let first = || {
+        fs::read_to_string(plugin.join("frames.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|frame| frame["op"] == "configure")
+    };
+    wait(|| first().is_some());
+    let frame = first().unwrap();
+    assert_eq!(frame["hub_config"]["credential"], "seeded");
+    assert_eq!(frame["inbound_mode"], "outbound_only");
+}
+
+#[test]
 fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
     let plugin = host.state.join("hub/plugins/remote-channel");
     fs::create_dir_all(&plugin).unwrap();
     fs::write(plugin.join("plugin.json"),json!({"id":"remote-channel","kind":"human-channel","displayName":"Remote channel","scope":"hub",
-        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"setupGuide":["Configure service, then pair."],"pairing":{"supported":true},
+        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"setupGuide":["Configure service, then pair."],"setupGuideUrl":"https://example.org/guide","pairing":{"supported":true},
         "fields":[{"key":"credential","scope":"hub","type":"secret","required":true},{"key":"address","scope":"user","type":"string","required":true}]}).to_string()).unwrap();
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -730,6 +786,7 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     assert_eq!(ch["status"], "ready");
     assert_eq!(ch["fields"][0]["hidden"], false);
     assert_eq!(ch["setup_guide"], json!(["Configure service, then pair."]));
+    assert_eq!(ch["setup_guide_url"], "https://example.org/guide");
     let bindings = db.query("SELECT * FROM hub_human_channels", &[]).unwrap();
     f.action_ok(json!({"op":"human_inbox_update","hub":"shared","expected_control_revision":projected["human_control_revision"],"paused":true}));
     let paused = f.snapshot();

@@ -9,7 +9,7 @@ Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.31.1
+# -> cito v0.32.0
 ```
 
 For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating from the old formula, run `brew uninstall --formula tefx/tap/cito` before installing the cask.
@@ -20,11 +20,11 @@ For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating 
 2. **Send.** Ask the agent to send a signal to `@self` with `cito_send`. To start a new message yourself, press **⌃⌥K** from any app to open **Directory**, then choose **Message** on an **In Network** peer row. **⌘K** is reserved for Directory inside Cito and focuses search when the window is open.
 3. **Reply.** Open **Activity…** from the menu bar and choose **Reply** on the incoming signal. The reply wakes the sending session if its return route is still active and authorized. [Telegram](https://tefx.github.io/cito/docs/guide.html#telegram-pairing) can notify you and, in Primary mode, route direct replies.
 
-<img src="site/assets/screenshots/directory-dark.png" width="560" height="440" alt="Directory with Message on network peers and + Listen and /reload on local sessions" />
+<img src="site/assets/screenshots/directory-dark.png" width="736" height="440" alt="Directory showing network peers and local sessions grouped by Hub" />
 
 *Directory on macOS: the footer counts local candidates separately from network matches.*
 
-In Directory, use **+ Listen** under **Available on This Mac** (or **Available on This Mac · <hub>** when viewing multiple Hubs) to join a local session to the target Hub. **⇧Return** on a ready candidate (**Listen & Message**) joins it and opens a composer without sending. If the session needs a reload, copy the command from its pill and run it in the agent app. MCP `cito_find` and CLI `cito find` search Hub registrations only, not local candidates.
+In Directory, use **+ Listen** under **Available on This Mac** (or the **Available on This Mac** section for that Hub in **All Hubs**) to join a local session to the target Hub. **⇧Return** on a ready candidate (**Listen & Message**) joins it and opens a composer without sending. If the session needs a reload, copy the command from its pill and run it in the agent app. MCP `cito_find` and CLI `cito find` search Hub registrations only, not local candidates.
 
 **Settings → Agent Apps → Global Shortcut** shows the **Default** binding (**⌃⌥K**). Use **Record…** or **Change…** to set your own, **Clear** to turn it **Off**, or **Reset** when shown to restore the default.
 
@@ -65,6 +65,8 @@ For a cloud chat connector, use a standalone Hub's HTTPS `/mcp` (or `<mount>/mcp
 For providers that support outbound event delivery, see [MCP Events and Standard Webhooks](https://tefx.github.io/cito/docs/hosting.html#event-push), including the `CITO_PUSH_ALLOWED_HOSTS` allowlist and `cito hub push add|list|remove`.
 
 ## Documentation & Self-Hosting
+
+Start with the built-in `local://` Hub. To connect another Mac, use **Settings → Hubs & Network → Share This Mac as a Hub** or join a standalone Token or OIDC Hub. If several Hubs share one Telegram bot, use **Replies & Alerts (Primary)** on only one and **Alerts Only (Shared Bot)** on the rest. See the operator guide below for deployment and testing.
 
 - [Website](https://tefx.github.io/cito/) and [User Guide](https://tefx.github.io/cito/docs/guide.html): first signal, Directory and Activity, Telegram, and sharing your Mac.
 - [Host a Hub](https://tefx.github.io/cito/docs/hosting.html) and [deployment quickstart](deploy/hub/README.md): run a standalone Hub for more than one Mac or a team.

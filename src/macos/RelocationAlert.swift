@@ -1,5 +1,11 @@
 import AppKit
 
+// The installer supplies the actual destination and includes Finder guidance
+// only for permission failures. Do not infer either from the alert mode.
+func relocationResultText(installed: Bool, detail: String) -> (title: String, detail: String) {
+    (installed ? "Cito installed" : "Couldn’t move Cito to Applications", detail)
+}
+
 // A one-shot installer dialog: no status item, daemon transport or stdin reader.
 func runRelocationAlert(_ arguments: ArraySlice<String>, icon: URL) -> Never {
     guard arguments.count == 3, let topic = arguments.last, let mode = arguments.first,
@@ -30,13 +36,9 @@ func runRelocationAlert(_ arguments: ArraySlice<String>, icon: URL) -> Never {
         button("Quit", key: "\u{1b}")
     } else {
         alert.alertStyle = .warning
-        let detail = arguments.dropFirst().first ?? ""
-        if mode == "installed" {
-            alert.messageText = detail
-        } else {
-            alert.messageText = "Couldn’t move Cito to Applications"
-            alert.informativeText = "Drag Cito to Applications in Finder to authenticate, or upgrade with Homebrew if installed via brew.\n\n" + detail
-        }
+        let result = relocationResultText(installed: mode == "installed", detail: arguments.dropFirst().first ?? "")
+        alert.messageText = result.title
+        alert.informativeText = result.detail
         button("OK", key: "\r")
     }
     // Darwin notifications arrive on the main run loop in its common modes.

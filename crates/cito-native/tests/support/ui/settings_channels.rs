@@ -298,13 +298,18 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     f.send(p, json!({"op":"test_control","id":pill,"pointer":true}));
     assert_eq!(inspect(&f, p).settings(pill)["focused"], true);
     f.send(p, json!({"op":"test_tab","surface":"settings"}));
+    assert_eq!(
+        inspect(&f, p).settings("edit_inbox_handle")["focused"],
+        true
+    );
+    f.send(p, json!({"op":"test_tab","surface":"settings"}));
     assert_eq!(inspect(&f, p).settings("toggle_inbox")["focused"], true);
     f.send(p, json!({"op":"test_tab","surface":"settings"}));
     assert_eq!(
         inspect(&f, p).settings("inbox_ack_on_delivery")["focused"],
         true
     );
-    for expected in ["toggle_inbox", pill] {
+    for expected in ["toggle_inbox", "edit_inbox_handle", pill] {
         f.send(
             p,
             json!({"op":"test_tab","surface":"settings","backward":true}),
@@ -520,6 +525,7 @@ for line in sys.stdin:
     f.action_ok(json!({"op":"setup_save_hub","name":"work","url":format!("http://127.0.0.1:{}",port()),"set_default":false}));
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":false}));
     // Dispatch from the still-mounted old generation before pumping its refresh.
+    cycle.control("unpair_channel:channel");
     cycle.control("unpair_channel:channel");
     let removed = cycle.until(|s| {
         s.settings("settings_channel:channel").is_null() && s["pending_controls"] == json!([])
@@ -1217,7 +1223,11 @@ fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
                 }
                 assert_eq!(
                     s.settings("toggle_inbox")["text"],
-                    if paused { "Resume" } else { "Pause" }
+                    if paused {
+                        "Resume Inbox"
+                    } else {
+                        "Pause Inbox"
+                    }
                 );
                 assert_eq!(s.settings("scope:inbox")["text"], "Only Me");
                 render_png_as(
@@ -1260,13 +1270,17 @@ fn service_action_titles_follow_the_inventory_with_neutral_fallbacks() {
             f.send(p, json!({"op":"settings","settings":cfg.clone()}));
         }
         let ready = inspect(&f, p);
-        assert_eq!(ready.settings("edit_hub_service:channel")["text"], change);
         assert_eq!(
-            ready.settings("clear_channel_service:channel")["text"],
-            clear
+            ready.settings("edit_hub_service:channel")["text"],
+            "Manage Service…"
         );
+        assert!(ready.settings("clear_channel_service:channel").is_null());
         control(&f, p, "edit_hub_service:channel");
         let editing = inspect(&f, p);
+        assert_eq!(
+            editing.settings("clear_channel_service:channel")["text"],
+            clear
+        );
         assert_eq!(editing.settings("save_hub_service:channel")["text"], save);
         input(&f, p, "channel_field:channel:secret", "updated-service");
         let live = inspect(&f, p);
@@ -1356,17 +1370,14 @@ fn long_manifest_actions_fit_gateway_and_pairing_rows() {
     let user = "stratum_user:channel";
     let edit = "edit_hub_service:channel";
     let clear_action = "clear_channel_service:channel";
-    let outbound = "toggle_channel_inbound_mode:channel";
     let pair = "pair_channel:channel";
-    assert_eq!(ready.settings(outbound)["text"], "Use Outbound-Only");
-    check_stratum(&ready, hub, &[edit, clear_action, outbound]);
+    assert!(ready.settings(clear_action).is_null());
+    check_stratum(&ready, hub, &[edit]);
     check_stratum(
         &ready,
         user,
         &[pair, "save_channel:channel", "test_channel:channel"],
     );
-    check_long(&ready, edit, &change);
-    check_long(&ready, clear_action, &clear);
     check_long(&ready, pair, &pair_label);
 
     control(&f, p, edit);
@@ -1374,6 +1385,7 @@ fn long_manifest_actions_fit_gateway_and_pairing_rows() {
     let save_action = "save_hub_service:channel";
     let cancel = "cancel_edit_hub_service:channel";
     check_stratum(&expanded, hub, &[clear_action, cancel, save_action]);
+    check_long(&expanded, clear_action, &clear);
     check_long(&expanded, save_action, &save);
     control(&f, p, cancel);
     control(&f, p, pair);
@@ -1602,6 +1614,9 @@ fn inbox_recovery_preserves_an_unsaved_add_or_edit_draft_on_another_tab() {
         project("disconnected");
         control(&f, p, "open_settings");
         control(&f, p, "settings_tab:hubs");
+        if open == "edit_hub:personal" {
+            control(&f, p, "hub_options:personal");
+        }
         control(&f, p, open);
         input(&f, p, field, value);
         control(&f, p, "settings_tab:channels");
@@ -1665,7 +1680,12 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     cycle.control("settings_tab:channels");
     let badge = "stratum_hub_status:channel";
     let field = "channel_field:channel:address";
-    cycle.until(|s| s.settings(badge)["text"] == "Service Ready");
+    cycle.until(|s| {
+        s.settings("stratum_hub_title:channel")["text"]
+            .as_str()
+            .is_some_and(|s| s.ends_with("Replies enabled"))
+            && s.settings(badge)["hidden"] == true
+    });
     cycle.control("edit_hub_service:channel");
     cycle.until(|s| s.settings(field).is_object());
     f.send(cycle.ui, json!({"op":"test_focus_field","id":field}));
@@ -1732,7 +1752,10 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     remote.hub_on(hub_port);
     f.action_ok(json!({"op":"hub_action","action":"reconnect","hub":"work"}));
     f.action_ok(json!({"op":"open_settings","hub":"work"}));
-    let recovered = cycle.until(|s| s.settings(badge)["text"] == "Service Ready");
+    let recovered = cycle.until(|s| {
+        let service = s.settings(badge);
+        service["hidden"] == true || service["text"] == "Service Ready"
+    });
     assert_eq!(dot(&recovered), ready_dot);
     assert_same_composition(&recovered);
 
@@ -1785,6 +1808,9 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     let first = work_epoch(&snapshot);
     let save_token = |cycle: &mut RelayLoop<'_>, token: &str| {
         cycle.control("settings_tab:hubs");
+        if inspect(&f, cycle.ui).settings("edit_hub:work").is_null() {
+            cycle.control("hub_options:work");
+        }
         cycle.control("edit_hub:work");
         cycle.input("settings_hub_token", token);
         cycle.control("submit_add_hub");
@@ -1827,7 +1853,11 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     cycle.control("settings_tab:channels");
     let fresh = cycle.until(|s| s.settings(field).is_object() && s.directory(&message).is_object());
     assert_eq!(fresh.settings(field)["text"], "");
-    assert_eq!(dot(&fresh), ready_dot);
+    let fresh_badge = fresh.settings(badge);
+    assert!(
+        fresh_badge["hidden"] == true || dot(&fresh) == ready_dot,
+        "{fresh_badge}"
+    );
     assert!(fresh.menu(&more).is_object());
     assert!(fresh.menu(&rename).is_null());
 }
@@ -1848,19 +1878,16 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     channel["reusable_binding"] = reuse.clone();
     open_settings(&f, p, &cfg, "channels");
     let s = inspect(&f, p);
-    assert_eq!(s.settings("stratum_hub:channel")["height"], 64);
+    assert_eq!(s.settings("stratum_hub:channel")["height"], 36);
     assert_eq!(
         s.settings("stratum_hub_title:channel")["text"],
-        "1. Shared Hub Service · @studio_bot"
+        "@studio_bot · Replies enabled"
     );
-    assert_eq!(
-        s.settings("stratum_hub_status:channel")["text"],
-        "Service Ready"
-    );
-    let toggle = "toggle_channel_inbound_mode:channel";
+    let edit = "edit_hub_service:channel";
+    let save_service = "save_hub_service:channel";
+    let mode = "channel_delivery_mode:channel:outbound_only";
     let link = "reuse_channel_binding:channel";
-    assert_eq!(s.settings(toggle)["text"], "Use Outbound-Only");
-    assert_eq!(s.settings(link)["text"], "Link @alice (from 'work')");
+    assert_eq!(s.settings(link)["tooltip"], "Link @alice (from 'work')");
     let mut live = state();
     for index in [0, 1] {
         live["hubs"][index]["status"] = json!("disconnected");
@@ -1897,13 +1924,19 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
         s.settings("settings_channel_status:channel")["text"],
         "Connected"
     );
-    control(&f, p, toggle);
-    assert_eq!(inspect(&f, p).settings(toggle)["enabled"], false);
+    control(&f, p, edit);
+    control(&f, p, mode);
+    assert_eq!(
+        inspect(&f, p).settings("channel_delivery_mode_track:channel")["selected_id"],
+        mode
+    );
+    assert_eq!(f.frames_for(p, "save_hub_service").count(), 0);
+    control(&f, p, save_service);
     let change = latest(&f, p, "save_hub_service");
     assert_eq!(change["hub"], "personal");
     assert_eq!(change["channel_id"], "channel");
     assert_eq!(change["inbound_mode"], "outbound_only");
-    assert!(change.get("values").is_none());
+    assert_eq!(change["values"], json!({}));
     cfg["channels"][0]["inbound_mode"] = json!("outbound_only");
     cfg["channels"][0]["can_pair"] = json!(false);
     f.send(p, json!({"op":"settings","hub":"personal","request_id":change["request_id"],"source_op":"save_hub_service","ok":true,"settings":cfg}));
@@ -1913,13 +1946,47 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
         "Outbound Only"
     );
     assert_eq!(
-        s.settings("stratum_hub_status:channel")["text"],
-        "Outbound Only (Shared Bot)"
+        s.settings("stratum_hub_title:channel")["text"],
+        "@studio_bot · Alerts only"
     );
-    assert_eq!(s.settings(toggle)["text"], "Enable Replies");
-    control(&f, p, toggle);
+    control(&f, p, edit);
+    control(&f, p, "channel_delivery_mode:channel:primary");
+    control(&f, p, save_service);
     inspect(&f, p);
     assert_eq!(latest(&f, p, "save_hub_service")["inbound_mode"], "primary");
+}
+
+#[test]
+fn initial_service_save_carries_the_selected_delivery_mode_and_credentials() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let channel = &mut cfg["channels"][0];
+    channel["hub_ready"] = json!(false);
+    channel["status"] = json!("not_configured");
+    channel["supports_outbound_only"] = json!(true);
+    channel["setup_guide"] = json!(["Create a shared service credential."]);
+    channel["setup_guide_url"] = json!("https://example.com/guide");
+    channel["fields"][0]["configured"] = json!(false);
+    channel["fields"][0]["value"] = Value::Null;
+    open_settings(&f, p, &cfg, "channels");
+    let mode = "channel_delivery_mode:channel:outbound_only";
+    let save = "save_hub_service:channel";
+    let ready = inspect(&f, p);
+    assert_eq!(
+        ready.settings("open_channel_setup_guide:channel")["tooltip"],
+        "https://example.com/guide"
+    );
+    assert_eq!(ready.settings(mode)["text"], "Alerts Only (Shared Bot)");
+    assert_eq!(ready.settings(save)["enabled"], false);
+    control(&f, p, mode);
+    input(&f, p, "channel_field:channel:secret", "service-credential");
+    assert_eq!(f.frames_for(p, "save_hub_service").count(), 0);
+    control(&f, p, save);
+    let request = latest(&f, p, "save_hub_service");
+    assert_eq!(request["scope"], "hub");
+    assert_eq!(request["inbound_mode"], "outbound_only");
+    assert_eq!(request["values"]["secret"], "service-credential");
 }
 
 #[test]
@@ -1962,8 +2029,15 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
             format!("Link {account} (from '{source}')")
         );
         assert_eq!(
-            s.settings("stratum_hub_title:channel")["text"],
-            format!("1. Shared Hub Service · {service}")
+            s.settings("stratum_hub_title:channel")["tooltip"],
+            format!(
+                "{service} · {}",
+                if mode == "outbound_only" {
+                    "Alerts only"
+                } else {
+                    "Replies enabled"
+                }
+            )
         );
         assert_eq!(s.settings("pair_channel:channel").is_null(), !can_pair);
         for tab in ["apps", "channels", "hubs"] {
@@ -1971,10 +2045,10 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
             assert_eq!(scroll["scroller_style"], raw_style, "{style}/{mode}/{tab}");
             let width = scroll["width"].as_f64().unwrap();
             let content_width = scroll["content_width"].as_f64().unwrap();
-            if style == "overlay" {
-                assert_eq!(content_width, width, "{style}/{mode}/{tab}");
-            } else {
+            if style == "legacy" && scroll["scroll_required"] == true {
                 assert!(content_width < width, "{style}/{mode}/{tab}");
+            } else {
+                assert_eq!(content_width, width, "{style}/{mode}/{tab}");
             }
             assert_eq!(
                 scroll["document_width"], content_width,
@@ -1986,7 +2060,7 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
         let card = s.settings("settings_channel:channel");
         assert_eq!(
             card["width"],
-            viewport["content_width"].as_f64().unwrap() - 32.0,
+            viewport["content_width"].as_f64().unwrap() - 40.0,
             "{style}/{mode}"
         );
         let bar = s.settings("stratum_user:channel");
@@ -2188,7 +2262,10 @@ fn inbox_attachments_pause_agents_and_unavailable_details_follow_live_state() {
                 .any(|n| n["text"] == summary),
             "{summary}"
         );
-        assert_eq!(snapshot.menu("stop_all")["text"], "Stop This Mac");
+        assert_eq!(
+            snapshot.menu("stop_all")["text"],
+            "Stop This Mac · personal"
+        );
         assert_eq!(snapshot.settings("toggle_inbox")["enabled"], true);
     }
     control(&f, p, "toggle_inbox");
@@ -2251,6 +2328,7 @@ fn v39_personal_edit_unpair_repair_and_cancel_reset_transient_ui() {
         control(&f, p, "cancel_edit_user_channel:channel");
     }
     control(&f, p, "edit_user_channel:channel");
+    control(&f, p, "unpair_channel:channel");
     control(&f, p, "unpair_channel:channel");
     confirm_channel_action(&f, p, "channel_unpair");
     cfg["channels"][0]["configured"] = json!(false);
@@ -2424,10 +2502,8 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
             assert_eq!(viewport["scroller_style"], raw_style);
             assert_eq!(viewport["scroll_required"], false);
             assert_eq!(viewport["document_width"], viewport["content_width"]);
-            assert_eq!(
-                viewport["width"] == viewport["content_width"],
-                style == "overlay"
-            );
+            // The scroller should not claim width when the document fits.
+            assert_eq!(viewport["width"], viewport["content_width"]);
             for id in ["inbox_ack_on_delivery", "settings_launch_at_login"] {
                 let checkbox = snapshot.settings(id);
                 assert_compact_checkbox(&checkbox);
@@ -2648,6 +2724,8 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     frame["settings"]["hubs"][1]["human_paused"] = json!(true);
     frame["settings"]["hubs"][1]["human_control_revision"] = json!(3);
     frame["settings"]["hubs"][1]["human_state_status"] = json!("current");
+    frame["settings"]["hubs"][1]["principal_id"] = json!("principal-work");
+    frame["hubs"][1]["principal_id"] = json!("principal-work");
     frame["available"] =
         json!([{"harness":"fixture","session_id":"s2","title":"Session","cwd":"/tmp"}]);
     send_companion(&f, p, frame.clone());
@@ -2657,20 +2735,16 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     control(&f, p, "target_hub:work");
     let remote = inspect(&f, p);
     assert_eq!(remote.menu("header_subtitle")["text"], "Inbox paused");
-    assert_eq!(
-        remote.menu("inbox_paused_notice")["text"],
-        "Inbox paused · Resume in Settings…"
-    );
+    assert_eq!(remote.menu("inbox_paused_notice")["text"], "Inbox paused");
     assert_eq!(remote["count"], 0);
     assert!(remote.menu("stop_all").is_null());
-    control(&f, p, "inbox_paused_notice");
+    assert_eq!(remote.menu("resume_inbox")["enabled"], true);
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:channels");
+    control(&f, p, "channel_hub_selector:work");
     let selected = inspect(&f, p);
-    assert_eq!(selected["settings_tab"], "channels");
-    assert!(f
-        .frames(p)
-        .iter()
-        .any(|a| a["op"] == "open_settings" && a["hub"] == "work"));
-    assert_eq!(selected.settings("toggle_inbox")["text"], "Resume");
+    assert_eq!(selected["settings_channel_hub"], "work");
+    assert_eq!(selected.settings("toggle_inbox")["text"], "Resume Inbox");
     frame["hubs"][1]["status"] = json!("disconnected");
     frame["settings"]["hubs"][1]["status"] = json!("disconnected");
     send_companion(&f, p, frame.clone());
@@ -2692,6 +2766,7 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     assert_eq!(update["hub"], "work");
     assert_eq!(update["paused"], false);
     assert_eq!(update["expected_control_revision"], 3);
+    assert_eq!(update["principal_id"], "principal-work");
     assert!(update.get("about").is_none());
 }
 
@@ -2747,7 +2822,10 @@ fn lifecycle_channel_ui_retains_redacted_secret_and_preserves_pairing_on_refresh
         s.settings("channel_field:channel:secret")["placeholder"],
         "Saved — enter replacement"
     );
-    assert!(s.settings("channel_setup_guide:channel").is_null());
+    assert_eq!(
+        s.settings("channel_setup_guide:channel")["text"],
+        "Create a service credential.\nPair your private account."
+    );
     f.send(
         p,
         json!({"op":"test_settings_input","id":"channel_field:channel:account","value":"42"}),
@@ -2793,6 +2871,7 @@ fn lifecycle_channel_ui_retains_redacted_secret_and_preserves_pairing_on_refresh
         "Resume Human Channel"
     );
     control(&f, p, "toggle_channel:channel");
+    control(&f, p, "unpair_channel:channel");
     control(&f, p, "unpair_channel:channel");
     wait(|| {
         f.frames(p)
@@ -2870,6 +2949,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
         json!({"account":"keep-personal"})
     );
     control(&f, p, "unpair_channel:channel");
+    control(&f, p, "unpair_channel:channel");
     confirm_channel_action(&f, p, "channel_unpair");
     f.send(p, json!({"op":"settings","settings":cfg}));
     assert!(inspect(&f, p)
@@ -2883,6 +2963,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     for (field, value) in [("secret", "discard-token"), ("account", "discard-account")] {
         f.send(p, json!({"op":"test_settings_input","id":format!("channel_field:channel:{field}"),"value":value}));
     }
+    control(&f, p, "clear_channel_service:channel");
     control(&f, p, "clear_channel_service:channel");
     confirm_channel_action(&f, p, "disconnect_human_channel");
     cfg["channels"][0]["hub_ready"] = json!(false);

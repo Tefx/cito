@@ -211,8 +211,8 @@ pub(super) enum ToolCall {
     Find {
         args: Value,
         harness: Option<String>,
-        // None means the explicit Hub constraints could not be satisfied.
-        candidate_hub: Option<String>,
+        // An empty route set cannot match either peers or local candidates.
+        candidate_hubs: Vec<String>,
         mine: bool,
     },
     Listen {
@@ -296,10 +296,7 @@ impl ToolCall {
                 Ok(result)
             }
             Self::McpFind(args) => return snapshot.find_listeners(args, None, |_| Ok(())),
-            Self::Find {
-                candidate_hub: None,
-                ..
-            } => Ok(
+            Self::Find { candidate_hubs, .. } if candidate_hubs.is_empty() => Ok(
                 json!({"ok":true,"shown_count":0,"listeners":[],"warnings":[],"matched_count":0,"online_count":0}),
             ),
             Self::Find {
@@ -1739,16 +1736,19 @@ impl DaemonService {
                     (true, None) => "disconnected",
                 };
                 // Never expose raw remote diagnostics or credentials in MCP status.
-                let error = match (status, capabilities) {
+                let mut row = json!({"name":name,"status":status,"auth_mode":auth_mode,"error":null,
+                    "enabled":enabled,"is_default":name == &self.config.default_hub,"trust":self.hub_trust(name, configured)});
+                match (status, capabilities) {
                     ("auth_required", Some(capabilities)) => {
-                        let (title, hint) = hub_auth_copy(&capabilities.into_json());
-                        Some(format!("{title}. {hint}"))
+                        let mut capabilities = capabilities.into_json();
+                        let (title, hint) = hub_auth_copy(&capabilities);
+                        row["auth_reason"] = capabilities["auth_reason"].take();
+                        row["error"] = json!(format!("{title}. {hint}"));
                     }
-                    ("disconnected", _) => Some("Hub unavailable.".into()),
-                    _ => None,
-                };
-                json!({"name":name,"status":status,"auth_mode":auth_mode,"error":error,
-                    "enabled":enabled,"is_default":name == &self.config.default_hub,"trust":self.hub_trust(name, configured)})
+                    ("disconnected", _) => row["error"] = json!("Hub unavailable."),
+                    _ => {}
+                }
+                row
             })
             .collect();
         (hubs, json!(host["trust"].as_str().unwrap_or("untrusted")))
@@ -2642,6 +2642,12 @@ impl HubAccess {
             // Publication is committed. Local maintenance must not invite duplicate retries.
             if self.state.db.transaction(|c| {
                 store_sent_receipt(c, slot, &reservation, &signal_id, seq)?;
+                if human {
+                    let local = c.query("SELECT hub_url,principal_id FROM local_listeners WHERE hub=? AND listener_id=? AND status='ACTIVE'", &[json!(hub),json!(canonical)])?;
+                    if !local.iter().any(|row| slot.matches_endpoint(string(row,"hub_url")) && crate::core::auth::principal_matches(string(row,"principal_id"), &slot.identity)) {
+                        c.execute("INSERT INTO local_outbound_activity(hub,hub_url,principal_id,signal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,in_reply_to,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hub,signal_id) DO NOTHING", &[json!(hub),json!(slot.endpoint()),slot.identity["principal_id"].clone(),json!(signal_id),json!(canonical),target["public_id"].clone(),target["owner_user"].clone(),target["harness"].clone(),json!(string(&target,"title")),slot.identity["owner_user"].clone(),json!(host_name),json!(message),reply_to.clone(),json!(iso(now_ms()))])?;
+                    }
+                }
                 if human && reply_to.is_string() {
                     let rows = c.query("SELECT s.*,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.listener_id=? AND s.signal_id=?", &[json!(hub),json!(from_id),reply_to.clone()])?;
                     if rows.first().is_some_and(super::super::state::joined_signal_is_current) {

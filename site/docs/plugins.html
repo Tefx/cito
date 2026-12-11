@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="application-version" content="0.31.1" />
+  <meta name="application-version" content="0.32.0" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Subprocess Plugin Guide — Cito Documentation</title>
   <meta name="description" content="Author agent-harness and human-channel plugins with plugin.json and the stdin/stdout NDJSON subprocess protocol." />
@@ -302,7 +302,7 @@
         Examples are illustrative; copy the live generated code from Settings. The Hub validates the pairing code and ownership before accepting the binding. Starting another pair, cancelling, or unpairing consumes old codes. Human replies and agent messages use the same Hub signaling path. A confirmed <code>reply_ack</code> means reply deduplication, signal publication, and source read acknowledgement committed atomically. Advance a polling cursor only after that acknowledgement, or isolate errors per update so one failed reply cannot skip later updates.
       </p>
       <p>
-        Agent manifests may provide <code>postSetupHint</code> and <code>postDisconnectHint</code>. Channel manifests may provide <code>pairing.openUrlLabel</code> for the returned <code>pairing_url</code> link and <code>pairing.manualDisclosure</code> to collapse manual account fields behind a disclosure. The UI auto-copies the command only for the matching pairing receipt. Channel manifests may provide <code>setupGuide</code> (an array of instructions), <code>fields[].configuredPlaceholder</code>, <code>fields[].helpText</code>, and <code>pairing.helpText</code>. The Hub projects these as <code>setup_guide</code>, <code>configured_placeholder</code>, <code>help_text</code>, and <code>pairing_help_text</code>.
+        Agent manifests may provide <code>postSetupHint</code> and <code>postDisconnectHint</code>. Channel manifests may provide <code>pairing.openUrlLabel</code> for the returned <code>pairing_url</code> link and <code>pairing.manualDisclosure</code> to collapse manual account fields behind a disclosure. The UI auto-copies the command only for the matching pairing receipt. Channel manifests may provide <code>setupGuide</code> (an array of instructions), <code>fields[].configuredPlaceholder</code>, <code>fields[].helpText</code>, and <code>pairing.helpText</code>. The Hub projects these as <code>setup_guide</code>, <code>configured_placeholder</code>, <code>help_text</code>, and <code>pairing_help_text</code>. An optional HTTPS <code>setupGuideUrl</code> projects as <code>setup_guide_url</code>. An optional <code>inboundModeEnv</code> names the Hub startup environment variable for <code>primary</code> or, for plugins with <code>supportsOutboundOnly</code>, <code>outbound_only</code>. It is not a personal account setting.
       </p>
       <p>
         Field <code>hidden</code> is an access-control visibility flag: non-admin OIDC users cannot edit Hub-scoped fields. <code>redacted</code> independently suppresses secret values on the wire; <code>configured</code> reports whether a saved value exists. Omitted or blank configured secrets retain saved credentials unless an explicit clear/reset flag is provided. A channel <code>test</code> request receives merged candidate values without persisting them. For plugins declaring <code>serviceIdentity</code>, keep the supplied cursor on same-identity credential rotation; a change of service identity resets it. An empty cursor starts a new polling position; callbacks from a stopped process cannot outlive its shutdown.
@@ -315,7 +315,7 @@
   </div>
 
   <footer class="site-footer">
-    <strong>Cito v0.31.1</strong>
+    <strong>Cito v0.32.0</strong>
     <nav class="footer-links" aria-label="Footer">
       <a href="../index.html">Overview</a>
       <a href="./guide.html">Docs</a>

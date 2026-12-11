@@ -4,11 +4,14 @@ enum DirectoryReturnAction: String { case noop, copySelectionAndRestoreFocus, ex
 
 func resolveDirectoryReturnAction(_ mode: DirectorySessionMode, _ modifier: DirectoryReturnModifier,
                                   hasMarkedText: Bool, querySynchronized: Bool, hasSelection: Bool,
-                                  composerOpen: Bool, activity: Bool = false) -> DirectoryReturnAction {
+                                  composerOpen: Bool, surface: DirectoryMode = .directory) -> DirectoryReturnAction {
     guard !hasMarkedText, querySynchronized, hasSelection, !composerOpen else { return .noop }
-    if activity { return modifier == .plain ? .reply : .noop }
-    if modifier == .shift { return .expandComposer }
-    return mode == .quickSelect ? .copySelectionAndRestoreFocus : .noop
+    switch surface {
+    case .activity: return modifier == .plain ? .reply : .noop
+    case .directory:
+        if modifier == .shift { return .expandComposer }
+        return mode == .quickSelect ? .copySelectionAndRestoreFocus : .noop
+    }
 }
 
 import AppKit

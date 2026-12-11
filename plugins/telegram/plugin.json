@@ -11,6 +11,7 @@
     "./bin/cito-plugin-telegram"
   ],
   "supportsOutboundOnly": true,
+  "inboundModeEnv": "CITO_TELEGRAM_INBOUND_MODE",
   "serviceActions": {
     "save": "Save Gateway Token",
     "change": "Change Token…",
@@ -34,7 +35,8 @@
       "label": "Chat ID",
       "type": "string",
       "required": true,
-      "placeholder": "Paired via /start or enter Chat ID",
+      "placeholder": "Pair your account or enter a Chat ID",
+      "outboundOnlyPlaceholder": "Enter the Chat ID used on the Primary Hub",
       "helpText": "Destination for your personal notifications"
     }
   ],
@@ -46,11 +48,16 @@
     "privateIdentityFormat": "positiveInteger",
     "privateIdentityLabelPrefix": "Chat ",
     "deliveryVerificationHelpText": "Send /start to the bot or click Send Test to verify delivery.",
+    "outboundOnlyDeliveryVerificationHelpText": "Choose Send Test to verify delivery to your saved Chat ID.",
+    "outboundOnlyHelpText": "Link a destination from the Primary Hub or enter its Chat ID, then choose Send Test.",
     "actionLabel": "Pair Account…",
     "helpText": "Generate a one-time /start code to link your Telegram chat (expires in 10 minutes)."
   },
-  "version": "0.31.1",
+  "version": "0.32.0",
   "setupGuide": [
-    "Create a bot via @BotFather (/newbot) on Telegram and paste its token:"
-  ]
+    "Create a bot with @BotFather using /newbot, or use your existing bot token.",
+    "Choose Primary on one Hub for pairing and replies. Choose Outbound Only before saving the same token on other Hubs.",
+    "Pair on the Primary Hub. On other Hubs, link the same destination or enter its Chat ID, then choose Send Test."
+  ],
+  "setupGuideUrl": "https://core.telegram.org/bots/tutorial#obtain-your-bot-token"
 }

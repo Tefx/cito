@@ -358,6 +358,9 @@ fn delayed_sibling_save_failures_keep_the_active_editor() {
             let mut cfg = settings();
             cfg["host_hub"]["enabled"] = json!(true);
             open(&f, p, &cfg, tab);
+            if tab == "hubs" {
+                control(&f, p, "host_hub_options");
+            }
             input(
                 &f,
                 p,
@@ -423,7 +426,10 @@ fn successful_hub_save_collapses_the_form_and_transfers_editor_focus() {
         assert!(settled.settings("add_hub_form").is_null());
         assert_eq!(settled["field_editors"], json!([]));
         assert_eq!(settled["settings_rebuild_deferred"], false);
-        assert_eq!(settled.settings("edit_hub:Work-Internal")["focused"], true);
+        assert_eq!(
+            settled.settings("hub_options:Work-Internal")["focused"],
+            true
+        );
     }
 }
 
@@ -562,7 +568,13 @@ fn real_host_and_invite_receipts_settle_the_initiating_request() {
         let request = latest(&f, p, operation);
         let (status, response) = f.action(request.clone());
         assert_eq!(status, 200, "{response}");
-        assert_eq!(response["committed"], true);
+        let frame_op = if operation == "paste_hub_invite" {
+            assert_eq!(request["parse_only"], true);
+            "hub_invite"
+        } else {
+            assert_eq!(response["committed"], true);
+            "settings"
+        };
         let mut receipt = Value::Null;
         wait(|| {
             receipt = fs::read_to_string(f.home.join("ui-frames"))
@@ -570,21 +582,21 @@ fn real_host_and_invite_receipts_settle_the_initiating_request() {
                 .lines()
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .find(|frame| {
-                    frame["op"] == "settings"
-                        && frame["request_id"] == request["request_id"]
-                        && frame["ok"] == true
+                    frame["op"] == frame_op && frame["request_id"] == request["request_id"]
                 })
                 .unwrap_or(Value::Null);
             !receipt.is_null()
         });
-        assert_eq!(receipt["committed"], true);
-        // Nested invite dispatch preserves the initiating operation in its receipt.
         assert_eq!(receipt["source_op"], operation);
         send_ui_fixture(&f, p, receipt);
         let settled = inspect(&f, p);
         assert_eq!(settled["pending_controls"], json!([]));
         if operation == "paste_hub_invite" {
-            assert_eq!(settled["hub_invite_pending"], false);
+            assert_eq!(
+                settled.settings("settings_hub_url")["text"],
+                "http://127.0.0.1:1"
+            );
+            assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
         }
     }
 }
@@ -601,6 +613,7 @@ fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
     let mut cfg = settings();
     cfg["hubs"][0] = json!({"name":"personal","url":"https://old.example.com","auth_mode":"oidc","enabled":true,"is_default":true,"status":"connected","issuer":"https://old-id.example.com","client_id":"old-client","redirect_port":8400,"is_builtin":false});
     open(&f, p, &cfg, "hubs");
+    control(&f, p, "hub_options:personal");
     control(&f, p, "edit_hub:personal");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -632,6 +645,7 @@ fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
     input(&f, p, "settings_hub_redirect_port", " 8400 ");
     control(&f, p, "submit_add_hub");
     let request = latest(&f, p, "setup_save_hub");
+    assert_eq!(request["expected_url"], "https://old.example.com");
     for key in ["issuer", "client_id", "redirect_port"] {
         assert!(request.get(key).is_none(), "{request}");
     }
@@ -667,6 +681,7 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     cfg["hubs"][0]["issuer"] = json!("https://id.example.com");
     cfg["hubs"][0]["client_id"] = json!("desktop");
     open(&f, p, &cfg, "hubs");
+    control(&f, p, "hub_options:personal");
     control(&f, p, "edit_hub:personal");
     let collapsed = inspect(&f, p);
     assert_eq!(
@@ -862,6 +877,7 @@ fn oidc_edit_keeps_newer_overrides_when_discovery_arrives_after_the_receipt() {
     let mut cfg = settings();
     cfg["hubs"][0] = json!({"name":"personal","url":"https://old.example.com","auth_mode":"oidc","enabled":true,"is_default":true,"status":"connected","issuer":"https://old-id.example.com","client_id":"old-client","redirect_port":8400});
     open(&f, p, &cfg, "hubs");
+    control(&f, p, "hub_options:personal");
     control(&f, p, "edit_hub:personal");
     input(&f, p, "settings_hub_url", "https://new.example.com");
     control(&f, p, "submit_add_hub");

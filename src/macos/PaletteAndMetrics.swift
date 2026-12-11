@@ -26,9 +26,12 @@ func compactHomePath(_ path: String, home: String = NSHomeDirectory()) -> String
     path == home ? "~" : path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
 }
 
-func trimmedHubURL(_ raw: String) -> String {
-    raw.replacingOccurrences(of: #"\A\p{White_Space}+|\p{White_Space}+\z"#,
+extension String {
+    // Match the daemon’s Unicode White_Space trimming on authored input.
+    var trimmedWhitespace: String {
+        replacingOccurrences(of: #"\A\p{White_Space}+|\p{White_Space}+\z"#,
                              with: "", options: .regularExpression)
+    }
 }
 
 extension NSColor {
@@ -148,7 +151,7 @@ func compactAddressLabel(_ address: String, maxWidth: CGFloat, font: NSFont, pad
 }
 
 func sessionBranchSuffix(_ raw: String?) -> String {
-    let branch = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let branch = (raw ?? "").trimmedWhitespace
     return branch.isEmpty || branch == "HEAD" ? "" : " · \(branch)"
 }
 

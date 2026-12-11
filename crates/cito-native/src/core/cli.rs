@@ -419,20 +419,55 @@ pub(super) fn companion_error(raw: &str) -> String {
     format_presentation_error(raw, true)
 }
 
-fn envelope_error_code(value: &Value) -> Option<ErrorCode> {
+fn envelope_error_code(value: &Value) -> Option<&str> {
     value["error_code"]
         .as_str()
         .or_else(|| value["error"]["code"].as_str())
-        .and_then(ErrorCode::from_wire)
 }
 
-fn error_code_copy(code: Option<ErrorCode>) -> Option<&'static str> {
-    match code {
-        Some(ErrorCode::ControlRevisionConflict) => {
-            Some("Inbox changed on another device. Review the current state and try again.")
+// Revision conflicts carry an internal snapshot rather than user-facing detail.
+fn error_detail_override(raw: &str) -> Option<&'static str> {
+    (ErrorCode::from_wire(raw) == Some(ErrorCode::ControlRevisionConflict))
+        .then_some(REVISION_CONFLICT_COPY)
+}
+const REVISION_CONFLICT_COPY: &str =
+    "Inbox changed on another device. Review the current state and try again.";
+
+fn bare_error_copy(raw: &str) -> Option<&'static str> {
+    use ErrorCode::*;
+    let code = if raw == "AUTH_REQUIRED" {
+        Unauthorized
+    } else {
+        ErrorCode::from_wire(raw)?
+    };
+    Some(match code {
+        ControlRevisionConflict => REVISION_CONFLICT_COPY,
+        ListenerNotFound => "Listener not found. Refresh the directory and try again.",
+        AuthUnavailable => "The sign-in service is unavailable. Try again later.",
+        Unauthorized | AuthorizationViolation => "Sign in to the Hub and try again.",
+        Forbidden | PermissionsViolation | ForbiddenTargetScope => {
+            "You don’t have permission for this request."
         }
-        _ => None,
-    }
+        BindingRequired => "Connect a session before trying again.",
+        AmbiguousReply => "Choose a message to reply to.",
+        Conflict | KvRevisionConflict | StaleGeneration | StaleDiscovery => {
+            "The state changed. Refresh and try again."
+        }
+        DestinationInUse => "This destination is already in use.",
+        HubDisabled => "This Hub is disabled.",
+        HubUnavailable | Unavailable => "The service is unavailable. Try again later.",
+        IdempotencyConflict => {
+            "The request identifier has already been used for a different request."
+        }
+        InvalidInput => "Check the request and try again.",
+        MessageNotFound => "Message not found.",
+        NotFound | StreamNotFound => "The requested item was not found.",
+        OidcLoginTimeout => "Sign-in timed out. Start a new sign-in.",
+        PluginExecFailed => "The plugin could not complete the request.",
+        ResourceLimit => "The request exceeds a service limit.",
+        SelfSendForbidden => "Choose a recipient other than the sending session.",
+        StateError | InternalError => "The request failed. Try again.",
+    })
 }
 
 fn format_presentation_error(raw: &str, companion: bool) -> String {
@@ -449,14 +484,17 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
     loop {
         // `/control`, setup and older daemons still send text diagnostics.
         // Decode their legacy prefix at the boundary, never as presentation logic.
-        if let Some(copy) = error_code_copy(ErrorCode::from_wire(coded_error(&unwrapped).0)) {
+        if let Some(copy) =
+            bare_error_copy(&unwrapped).or_else(|| error_detail_override(coded_error(&unwrapped).0))
+        {
             return copy.into();
         }
         if unwrapped.starts_with(['{', '[']) {
             let Ok(value) = serde_json::from_str::<Value>(&unwrapped) else {
                 return "The request failed. Try again.".into();
             };
-            if let Some(copy) = error_code_copy(envelope_error_code(&value)) {
+            let code = envelope_error_code(&value);
+            if let Some(copy) = code.and_then(error_detail_override) {
                 return copy.into();
             }
             let detail = value["message"]
@@ -468,7 +506,12 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
                     unwrapped = detail.to_owned();
                     continue;
                 }
-                _ => return "The request failed. Try again.".into(),
+                _ => {
+                    return code
+                        .and_then(bare_error_copy)
+                        .unwrap_or("The request failed. Try again.")
+                        .into()
+                }
             }
         }
         let lower = unwrapped.to_ascii_lowercase();
@@ -953,6 +996,23 @@ pub fn format_status(payload: &Value) -> String {
             }
         }
         let _ = write!(text, "{}", trust_label(&hub["trust"]));
+        if hub["status"] == "connected"
+            && !hub_disabled(hub)
+            && hub["capabilities"]["auth_valid"] != false
+        {
+            for (key, label) in [("principal_id", "Principal ID"), ("sub", "OIDC subject")] {
+                if let Some(value) = hub[key].as_str() {
+                    let _ = write!(text, " · {label}: {}", value.replace(char::is_control, ""));
+                }
+            }
+            if let Some(admin) = hub["can_configure_hub"].as_bool() {
+                let _ = write!(
+                    text,
+                    " · Hub administrator: {}",
+                    if admin { "yes" } else { "no" }
+                );
+            }
+        }
         if let Some(hint) = hint {
             let _ = write!(text, " · {hint}");
         }
@@ -1217,7 +1277,7 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             let json_output = args.iter().any(|a| a == "--json");
             let diagnostic = |value: &Value| {
                 if !json_output {
-                    if let Some(copy) = error_code_copy(envelope_error_code(value)) {
+                    if let Some(copy) = envelope_error_code(value).and_then(error_detail_override) {
                         return copy.to_owned();
                     }
                 }
@@ -1595,6 +1655,20 @@ mod tests {
 
     #[test]
     fn diagnostics_use_word_boundaries_and_strip_protocol_wrappers() {
+        for (raw, expected) in [
+            (
+                "LISTENER_NOT_FOUND",
+                "Listener not found. Refresh the directory and try again.",
+            ),
+            ("work: AUTH_REQUIRED", "Sign in to the Hub and try again."),
+            (
+                r#"{"error":{"code":"FORBIDDEN"}}"#,
+                "You don’t have permission for this request.",
+            ),
+        ] {
+            assert_eq!(presentation_error(raw), expected);
+            assert_eq!(companion_error(raw), expected);
+        }
         for (input,expected) in [
             ("INACTIVE EXPIRED_UNSENT ACTIVE EXPIRED","INACTIVE EXPIRED_UNSENT Active Offline"),
             ("work: PLUGIN_EXEC_FAILED: fixture: Discovery rejected: OFFLINE: Retry; AUTH_FAILED: Sign in","Retry; Sign in"),

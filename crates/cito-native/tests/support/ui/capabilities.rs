@@ -252,7 +252,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     assert!(hidden.settings("settings_channel:channel").is_null());
     assert_eq!(
         hidden.settings("channels_managed_notice")["text"],
-        "External channels are managed by your 'personal' Hub administrator. None are enabled yet."
+        "Not yet enabled by Hub administrator"
     );
     // A retained personal value cannot grant Unpair, but the Hub can grant it
     // even after clearing the shared gateway and without exposing field values.
@@ -285,13 +285,20 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     cfg["channel_inventory_error"] = Value::Null;
     cfg["channels"][0]["hub_ready"] = json!(true);
     cfg["channels"][0]["enabled"] = json!(true);
+    cfg["channels"][0]["service_label"] = json!("@example_service");
+    cfg["channels"][0]["inbound_mode"] = json!("outbound_only");
     for status in ["hub_ready", "ready", "paused"] {
         cfg["channels"][0]["status"] = json!(status);
         cfg["channels"][0]["configured"] = json!(status != "hub_ready");
         cfg["channels"][0]["fields"][1]["value"] = json!("room");
         let s = channels(&f, ui, &cfg);
-        assert!(s.settings("stratum_hub:channel").is_null());
+        assert_eq!(
+            s.settings("stratum_hub_title:channel")["text"],
+            "@example_service · Outbound Only · Alerts only"
+        );
         assert!(s.settings("edit_hub_service:channel").is_null());
+        assert!(s.settings("clear_channel_service:channel").is_null());
+        assert!(s.settings("channel_delivery_mode_track:channel").is_null());
         if status == "hub_ready" {
             assert_eq!(
                 s.settings("stratum_user_title:channel")["text"],
@@ -321,7 +328,6 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     cfg["channel_inventory_error"] = json!("Inventory refresh failed");
     let stale = channels(&f, ui, &cfg);
     for id in [
-        "clear_channel_service:channel",
         "edit_hub_service:channel",
         "toggle_channel:channel",
         "unpair_channel:channel",
@@ -335,6 +341,13 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         channels(&f, ui, &cfg).settings("edit_hub_service:channel")["enabled"],
         true
     );
+    control(&f, ui, "edit_hub_service:channel");
+    control(&f, ui, "clear_channel_service:channel");
+    assert_eq!(
+        inspect(&f, ui).settings("clear_channel_service:channel")["text"],
+        "Confirm Clear"
+    );
+    assert_eq!(f.frames_for(ui, "disconnect_human_channel").count(), 0);
     control(&f, ui, "clear_channel_service:channel");
     inspect(&f, ui);
     let action = f.frames_for(ui, "disconnect_human_channel").next().unwrap();
@@ -399,8 +412,8 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     let id = "dir_title:personal:repo-abcdefghijkl";
     assert!(loading.directory(id).is_null());
     assert_eq!(
-        loading.directory("directory_loading")["text"],
-        "Loading Directory…"
+        loading.directory("directory_empty_heading")["text"],
+        "Directory results may be incomplete"
     );
     let mut result = peer("repo-abcdefghijkl");
     result["harness"] = json!("human");
@@ -486,6 +499,7 @@ fn v48_host_hub_and_nonconnected_drawers_gate_only_projected_affordances() {
     }
     control(&f, ui, "open_settings");
     control(&f, ui, "settings_tab:hubs");
+    control(&f, ui, "host_hub_options");
     for (mode, token, enabled, running) in [
         ("none", "retained", true, true),
         ("token", "", true, true),
@@ -504,7 +518,11 @@ fn v48_host_hub_and_nonconnected_drawers_gate_only_projected_affordances() {
             s.settings("copy_host_hub_token")["hidden"],
             mode != "token" || token.is_empty()
         );
-        assert_eq!(s.settings("copy_hub_invite")["enabled"], enabled && running);
+        let invite = s.settings("copy_hub_invite");
+        assert_eq!(invite.is_null(), !enabled && !running);
+        if !invite.is_null() {
+            assert_eq!(invite["enabled"], enabled && running);
+        }
         assert!(!s.settings("login_hub:personal").is_null());
     }
     cfg["hubs"][0]["can_login"] = json!(false);
@@ -582,6 +600,13 @@ fn v48_failed_destructive_receipts_preserve_drafts_and_newer_intent() {
         json!({"op":"test_settings_input","id":"channel_field:channel:account","value":"draft"}),
     );
     for (ok, value) in [(false, "draft"), (true, "newer")] {
+        let before = f.frames_for(ui, "channel_unpair").count();
+        control(&f, ui, "unpair_channel:channel");
+        assert_eq!(
+            inspect(&f, ui).settings("unpair_channel:channel")["text"],
+            "Confirm Unpair"
+        );
+        assert_eq!(f.frames_for(ui, "channel_unpair").count(), before);
         control(&f, ui, "unpair_channel:channel");
         inspect(&f, ui);
         let request = f.frames_for(ui, "channel_unpair").next_back().unwrap();
@@ -725,7 +750,7 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
     let scope = pending.settings("scope:new-inbox");
     assert_eq!(scope["text"], "Updating…");
     assert_eq!(scope["enabled"], false);
-    assert_eq!(pending.settings("toggle_inbox")["text"], "Pause");
+    assert_eq!(pending.settings("toggle_inbox")["text"], "Pause Inbox");
     let action = f.frames_for(ui, "human_inbox_update").next_back().unwrap();
     assert_eq!(action["hub"], "personal");
     assert_eq!(action["scope"], "self");

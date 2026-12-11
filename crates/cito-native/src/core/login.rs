@@ -811,25 +811,33 @@ fn callback(
             let target = words.next()?.strip_prefix('/')?;
             url::Url::parse(&format!("http://127.0.0.1/{target}")).ok()
         });
-    let mut code = None;
-    let valid = parsed.as_ref().is_some_and(|url| {
-        let states: Vec<_> = url
-            .query_pairs()
-            .filter(|(key, _)| key == "state")
-            .map(|(_, value)| value.into_owned())
-            .collect();
-        let codes: Vec<_> = url
-            .query_pairs()
-            .filter(|(key, _)| key == "code")
-            .map(|(_, value)| value.into_owned())
-            .collect();
-        if codes.len() == 1 {
-            code = codes.into_iter().next().filter(|value| !value.is_empty());
+    enum Callback {
+        Unrelated,
+        Malformed,
+        Denied,
+        ProviderError,
+        Code(String),
+    }
+    let outcome = parsed.as_ref().map_or(Callback::Unrelated, |url| {
+        let values = |name: &str| {
+            url.query_pairs()
+                .filter(|(key, _)| key == name)
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>()
+        };
+        // A stray browser request must not be able to end someone else's login.
+        if url.path() != "/callback" || values("state").as_slice() != [state] {
+            return Callback::Unrelated;
         }
-        url.path() == "/callback" && states.len() == 1 && states[0] == state
+        match (values("code").as_slice(), values("error").as_slice()) {
+            ([code], []) if !code.trim().is_empty() => Callback::Code(code.to_string()),
+            ([], [error]) if error == "access_denied" => Callback::Denied,
+            ([], [error]) if !error.trim().is_empty() => Callback::ProviderError,
+            _ => Callback::Malformed,
+        }
     });
-    let (status, title, heading, message, icon, light_accent, dark_accent) = match (valid, &code) {
-        (true, Some(_)) => (
+    let (status, title, heading, message, icon, light_accent, dark_accent) = match &outcome {
+        Callback::Code(_) => (
             "200 OK",
             "Authorization Code Received",
             "Authorization code received",
@@ -838,7 +846,7 @@ fn callback(
             "#0057BF",
             "#8DC9FF",
         ),
-        (true, None) => (
+        Callback::Denied => (
             "400 Bad Request",
             "Sign-In Cancelled",
             "Sign-in was cancelled",
@@ -847,7 +855,16 @@ fn callback(
             "#9C4200",
             "#FFB340",
         ),
-        (false, _) => (
+        Callback::ProviderError => (
+            "502 Bad Gateway",
+            "Sign-In Unavailable",
+            "The identity provider could not complete sign-in",
+            "Try again later. If the problem continues, contact your Hub administrator.",
+            "M22 12v13m0 5v1",
+            "#BD1A24",
+            "#FF706B",
+        ),
+        Callback::Unrelated | Callback::Malformed => (
             "400 Bad Request",
             "Invalid Callback",
             "Sign-in link is no longer valid",
@@ -891,11 +908,18 @@ svg {{ color:var(--accent) }}
             break;
         }
     }
-    if valid && code.is_none() {
-        return Err("UNAUTHORIZED: OIDC login cancelled".into());
-    }
     deadline.remaining()?;
-    Ok(if valid { code } else { None })
+    match outcome {
+        Callback::Code(code) => Ok(Some(code)),
+        Callback::Unrelated => Ok(None),
+        Callback::Denied => Err("UNAUTHORIZED: OIDC login cancelled".into()),
+        Callback::ProviderError => {
+            Err("AUTH_UNAVAILABLE: The identity provider could not complete sign-in".into())
+        }
+        Callback::Malformed => {
+            Err("INVALID_INPUT: Invalid sign-in callback. Start a new sign-in from Cito.".into())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -253,7 +253,7 @@ fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
 }
 
 #[test]
-fn v45_settings_feedback_expiry_fits_without_a_background_rebuild() {
+fn v45_invite_reading_feedback_settles_without_committing_a_hub() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -265,28 +265,16 @@ fn v45_settings_feedback_expiry_fits_without_a_background_rebuild() {
     f.send(p, json!({"op":"test_clipboard","text":"{\"name\":\"shared\",\"url\":\"https://hub.example.com\"}"}));
     control(&f, p, "paste_hub_invite");
     let request = latest(&f, p, "paste_hub_invite");
-    f.send(p, json!({"op":"settings","settings":cfg,"ok":true,"source_op":"setup_save_hub","request_id":request["request_id"]}));
-    let feedback = inspect(&f, p);
-    let button = feedback.settings("paste_hub_invite");
-    assert_eq!(button["text"], "✓ Joined");
-    f.send(p, json!({"op":"settings","settings":cfg}));
-    assert_eq!(
-        inspect(&f, p).settings("paste_hub_invite")["instance"],
-        button["instance"]
-    );
-    f.send(
-        p,
-        json!({"op":"test_expire_copy_feedback","id":"paste_hub_invite"}),
-    );
-    let expired = inspect(&f, p);
-    assert_eq!(
-        expired.settings("paste_hub_invite")["text"],
-        "Join from Clipboard"
-    );
-    assert_eq!(
-        expired.settings("paste_hub_invite")["width"],
-        button["width"]
-    );
+    let pending = inspect(&f, p).settings("paste_hub_invite");
+    assert_eq!(pending["text"], "Reading Invite…");
+    f.send(p, json!({"op":"hub_invite","source_op":"paste_hub_invite","request_id":request["request_id"],"ok":true,"config":{"name":"shared","url":"https://hub.example.com"}}));
+    let reviewed = inspect(&f, p);
+    let button = reviewed.settings("paste_hub_invite");
+    assert_eq!(button["text"], "Join from Clipboard");
+    assert_eq!(button["width"], pending["width"]);
+    assert_eq!(reviewed.settings("settings_hub_name")["text"], "shared");
+    assert_eq!(reviewed.settings("submit_add_hub")["text"], "Join Hub");
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
 }
 
 #[test]
@@ -358,7 +346,7 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
     cfg["channel_inventory_error"] = json!("Channel inventory temporarily unavailable. Try again.");
     send_companion(&f, p, json!({"op":"settings","settings":cfg}));
     let diagnostic = inspect(&f, p);
-    assert_eq!(diagnostic.settings("toggle_inbox")["text"], "Resume");
+    assert_eq!(diagnostic.settings("toggle_inbox")["text"], "Resume Inbox");
     assert!(!diagnostic.settings("channel_inventory_error").is_null());
     assert!(!diagnostic.settings("settings_channel:channel").is_null());
     assert!(diagnostic.settings("settings_channel:inventory").is_null());
@@ -535,6 +523,74 @@ fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
     assert_eq!(counters["unread_count"], 3);
     assert_eq!(counters["directory_online_count"], 0);
     assert!(counters["rebuilds"].as_u64().unwrap() > cleared["rebuilds"].as_u64().unwrap());
+}
+
+#[test]
+fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_activity");
+    let item = json!({"hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":"Preview","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture"}),
+    );
+    assert_eq!(f.frames_for(p, "read_activity_message").count(), 0);
+    control(&f, p, "expand_activity:personal:review");
+    let body = latest(&f, p, "read_activity_message");
+    assert_eq!(body["signal_id"], "review");
+    f.send(p, json!({"op":"activity_message_body","source_op":"read_activity_message","ok":true,"request_id":body["request_id"],"hub":"personal","signal_id":"review","message":"Full message for review"}));
+    assert_eq!(
+        inspect(&f, p).directory("act_msg:personal:review")["tooltip"],
+        "Full message for review"
+    );
+    control(&f, p, "reply_activity:personal:review");
+    f.send(p, json!({"op":"test_composer_input","value":"Approved"}));
+    control(&f, p, "composer_send");
+    let reply = latest(&f, p, "send_signal");
+    assert_eq!(reply["in_reply_to"], "personal:review");
+    f.send(
+        p,
+        json!({"op":"composer_result","request_id":"different-request","ok":true}),
+    );
+    assert_eq!(inspect(&f, p)["composer_open"], true);
+    assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
+    f.send(
+        p,
+        json!({"op":"composer_result","request_id":reply["request_id"],"ok":true}),
+    );
+    assert_eq!(latest(&f, p, "ack_signals")["signal_id"], "review");
+    assert_eq!(inspect(&f, p)["composer_open"], false);
+}
+
+#[test]
+fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_activity");
+    let item = json!({"hub":"personal","signal_id":"long","listener_id":"agent","from_user":"bob","from_host_name":"laptop","target_harness":"fixture","target_title":"Session","message":"Preview","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
+    let projection = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture"});
+    send_fixture(&f, p, projection.clone());
+    let copy = || {
+        control(&f, p, "copy_activity_msg:personal:long");
+        latest(&f, p, "copy_activity_message")
+    };
+    let reply = |request: Value| {
+        f.send(p, json!({"op":"activity_message","request_id":request["request_id"],"message":"Full body"}));
+        inspect(&f, p)
+    };
+    let request = copy();
+    f.send(p, json!({"op":"test_clipboard","text":"External edit"}));
+    assert_eq!(reply(request)["clipboard"], "External edit");
+    let request = copy();
+    control(&f, p, "dir_mode:directory");
+    control(&f, p, "dir_mode:activity");
+    send_fixture(&f, p, projection);
+    assert_eq!(reply(request)["clipboard"], "External edit");
+    assert_eq!(reply(copy())["clipboard"], "Full body");
 }
 
 #[test]
@@ -752,7 +808,10 @@ fn app_receipt_updates_only_its_tab_while_a_channel_editor_is_composing() {
         hub_row["instance"]
     );
     f.send(p, json!({"op":"test_end_editing"}));
-    assert_eq!(inspect(&f, p).settings("toggle_inbox")["text"], "Resume");
+    assert_eq!(
+        inspect(&f, p).settings("toggle_inbox")["text"],
+        "Resume Inbox"
+    );
 }
 
 #[test]
@@ -820,7 +879,7 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     frame["available"] = json!([{"harness":"fixture","session_id":"s1","title":"Available","cwd":"/tmp","endpoint_pid":123,"updated_at_ms":1}]);
     send_ui_fixture(&f, p, frame.clone());
     let before = inspect(&f, p);
-    let height = before.menu("empty")["height"].clone();
+    assert!(before.menu("empty").is_null());
     frame["available"][0]["updated_at_ms"] = json!(2);
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["rebuilds"], before["rebuilds"]);
@@ -828,7 +887,7 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     frame["hubs"][0]["status"] = json!("connecting");
     send_ui_fixture(&f, p, frame.clone());
     let reconnect = inspect(&f, p);
-    assert_eq!(reconnect.menu("empty")["height"], height);
+    assert!(reconnect.menu("empty").is_object());
     assert!(reconnect.menu("open_hub_settings:personal").is_null());
     f.send(p, json!({"op":"test_menu_open"}));
     frame["hubs"][0]["status"] = json!("connected");

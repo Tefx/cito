@@ -276,6 +276,21 @@ fn native_and_hub_manifests_share_validation_and_script_entrypoint_rules() {
     fs::create_dir_all(&dir).unwrap();
     let valid = json!({"id":"sample","kind":"human","displayName":"Sample","command":["./driver"]});
     for (field, invalid) in [
+        ("setupGuide", json!("A step")),
+        ("setupGuide", json!(["A step", "  "])),
+        ("setupGuide", json!([1])),
+        ("setupGuideUrl", json!("http://example.com/steps")),
+        (
+            "setupGuideUrl",
+            json!("https://alice:private@example.com/steps"),
+        ),
+        ("setupGuideUrl", json!("https://@example.com/steps")),
+        ("setupGuideUrl", json!("https:example.com")),
+        ("setupGuideUrl", json!("https://[invalid")),
+        ("inboundModeEnv", json!("9INVALID")),
+        ("inboundModeEnv", json!("HAS SPACE")),
+        ("fields", json!([{"outboundOnlyPlaceholder":false}])),
+        ("pairing", json!({"outboundOnlyHelpText":"  "})),
         ("id", json!("different")),
         ("displayName", json!("x".repeat(65))),
         ("displayName", json!("Bad\n")),
@@ -288,6 +303,9 @@ fn native_and_hub_manifests_share_validation_and_script_entrypoint_rules() {
         assert!(discover(&roots, Some(&root)).unwrap().is_empty());
     }
     let mut script = valid.clone();
+    for key in ["inboundModeEnv", "setupGuide", "setupGuideUrl"] {
+        script[key] = Value::Null;
+    }
     script.as_object_mut().unwrap().remove("command");
     fs::write(dir.join("index.js"), "process.exit(0)").unwrap();
     fs::write(dir.join("plugin.json"), script.to_string()).unwrap();

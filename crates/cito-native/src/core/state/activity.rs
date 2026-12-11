@@ -48,12 +48,44 @@ fn exact_ack_ids<'a>(
         .collect()
 }
 
+pub(super) struct ActivityScope {
+    epoch: String,
+    // None only until a daemon publishes its slots; an empty map admits no history.
+    authorities: Option<HashMap<String, (String, String)>>,
+}
+
+impl ActivityScope {
+    pub(super) fn new() -> Self {
+        Self {
+            epoch: crate::plugins::random_uuid_v4(),
+            authorities: None,
+        }
+    }
+
+    pub(super) fn outbound_is_current(&self, row: &Value) -> bool {
+        let url = string(row, "hub_url");
+        let principal = string(row, "principal_id");
+        !url.is_empty()
+            && !principal.is_empty()
+            && self.authorities.as_ref().is_none_or(|map| {
+                map.get(string(row, "hub"))
+                    .is_some_and(|(endpoint, owner)| {
+                        same_canonical_hub_endpoint(url, endpoint)
+                            && principal_ids_equal(principal, owner)
+                    })
+            })
+    }
+
+    fn invalidate_activity_snapshots(&mut self) {
+        self.epoch = crate::plugins::random_uuid_v4();
+    }
+}
+
 fn visit_activity(
+    scope: &ActivityScope,
     c: &Connection,
-    filter: &str,
-    hub: &str,
-    query: &str,
-    ceiling: i64,
+    (filter, hub, query): (&str, &str, &str),
+    ceiling: (i64, i64),
     signal_id: &str,
     mut visit: impl FnMut(Value) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -62,8 +94,16 @@ fn visit_activity(
     } else {
         ACTIVITY_SEARCH
     };
-    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.seq,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s LEFT JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL)) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4) ORDER BY s.created_at DESC,s.signal_id ASC,s.hub ASC"), &[json!(filter),json!(hub),json!(ceiling),json!(signal_id)], |row| {
-        if joined_signal_is_current(&row) && (query.is_empty() || matches_activity(&row, query)) {
+    let sent_search = if query.is_empty() {
+        ""
+    } else {
+        ",message,from_user,'You',from_host_name,'','human',target_user,target_title"
+    };
+    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.seq,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN},s.created_at,0 AS outbound{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL)) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4)
+        UNION ALL SELECT hub,signal_id,listener_id,NULL,NULL,target_harness,hub_url,principal_id,NULL,NULL,NULL,created_at,1{sent_search} FROM local_outbound_activity WHERE ?1 NOT IN ('me','unread') AND (?2='' OR hub=?2) AND id<=?5 AND (?4='' OR signal_id=?4)
+        ORDER BY created_at DESC,signal_id ASC,hub ASC"), &[json!(filter),json!(hub),json!(ceiling.0),json!(signal_id),json!(ceiling.1)], |row| {
+        let current = if row["outbound"] == 1 { scope.outbound_is_current(&row) } else { joined_signal_is_current(&row) };
+        if current && (query.is_empty() || matches_activity(&row, query)) {
             visit(row)?;
         }
         Ok(true)
@@ -94,7 +134,7 @@ fn activity_signal_key(row: &Value) -> Value {
 }
 
 fn is_human_unread(row: &Value) -> bool {
-    row["target_harness"] == "human" && row["acknowledged_at_ms"].is_null()
+    row["outbound"] != 1 && row["target_harness"] == "human" && row["acknowledged_at_ms"].is_null()
 }
 
 impl LocalState {
@@ -106,25 +146,22 @@ impl LocalState {
     ) -> Result<ActivityPage, String> {
         let query = query.trim().to_lowercase();
         self.db.read(|c| {
-            let ceiling = c.query(
-                "SELECT COALESCE(MAX(rowid),0) AS ceiling FROM local_signals",
-                &[],
-            )?[0]["ceiling"]
-                .as_i64()
-                .ok_or("STATE_ERROR: Invalid Activity ceiling")?;
-            let snapshot = self.activity_snapshot(ceiling)?;
+            let limits = c.query("SELECT (SELECT COALESCE(MAX(rowid),0) FROM local_signals) AS received,(SELECT COALESCE(MAX(id),0) FROM local_outbound_activity) AS sent", &[])?;
+            let ceiling = (limits[0]["received"].as_i64().unwrap_or_default(), limits[0]["sent"].as_i64().unwrap_or_default());
+            let scope = self.activity_scope()?;
+            let snapshot = scope.activity_snapshot(ceiling);
             let mut membership = activity_membership(filter, hub, &query);
             let mut rows = Vec::new();
             let (mut total, mut unread) = (0, 0);
             // Bind the entire filtered membership, not just the displayed page.
-            visit_activity(c, filter, hub, &query, ceiling, "", |row| {
+            visit_activity(&scope, c, (filter, hub, &query), ceiling, "", |row| {
                 add_activity_member(&mut membership, &row);
                 total += 1;
                 unread += u64::from(is_human_unread(&row));
                 if rows.len() < 80 {
                     // The outer statement pins the read snapshot while we fetch this page row.
                     rows.extend(c.query(
-                        "SELECT * FROM local_signals WHERE hub=? AND signal_id=?",
+                        if row["outbound"] == 1 { "SELECT *,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?" } else { "SELECT * FROM local_signals WHERE hub=? AND signal_id=?" },
                         &[row["hub"].clone(), row["signal_id"].clone()],
                     )?);
                 }
@@ -143,38 +180,61 @@ impl LocalState {
     // Ordinary inserts allocate above MAX(rowid), even with a backdated created_at.
     // Purge can allow reuse, so the daemon invalidates ceilings before deleting rows.
     pub(in crate::core) fn invalidate_activity_snapshots(&self) -> Result<(), String> {
-        *self
-            .activity_epoch
-            .lock()
-            .map_err(|_| "Activity epoch lock poisoned")? = crate::plugins::random_uuid_v4();
+        self.activity_scope()?.invalidate_activity_snapshots();
         Ok(())
     }
 
-    fn activity_snapshot(&self, ceiling: i64) -> Result<String, String> {
-        let epoch = self
-            .activity_epoch
+    pub(super) fn activity_scope(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, ActivityScope>, String> {
+        self.activity_scope
             .lock()
-            .map_err(|_| "Activity epoch lock poisoned")?;
-        Ok(format!(
-            "{ceiling}:{}",
-            hash(&json!([*epoch, ceiling]).to_string())
-        ))
+            .map_err(|_| "Activity scope lock poisoned".into())
     }
 
-    fn validate_activity_snapshot<'a>(&self, snapshot: &'a str) -> Result<(i64, &'a str), String> {
+    pub(in crate::core) fn sync_activity_authorities(
+        &self,
+        authorities: HashMap<String, (String, String)>,
+    ) -> Result<(), String> {
+        let mut scope = self.activity_scope()?;
+        if scope.authorities.as_ref() != Some(&authorities) {
+            scope.invalidate_activity_snapshots();
+            scope.authorities = Some(authorities);
+        }
+        Ok(())
+    }
+}
+
+impl ActivityScope {
+    fn activity_snapshot(&self, ceiling: (i64, i64)) -> String {
+        format!(
+            "{},{}:{}",
+            ceiling.0,
+            ceiling.1,
+            hash(&json!([self.epoch, ceiling]).to_string())
+        )
+    }
+
+    fn validate_activity_snapshot<'a>(
+        &self,
+        snapshot: &'a str,
+    ) -> Result<((i64, i64), &'a str), String> {
         let (generation, membership) = snapshot
             .rsplit_once(':')
             .ok_or("INVALID_INPUT: Activity snapshot is required")?;
         let ceiling = generation
             .split_once(':')
-            .and_then(|(rowid, _)| rowid.parse().ok())
+            .and_then(|(limits, _)| limits.split_once(','))
+            .and_then(|(received, sent)| Some((received.parse().ok()?, sent.parse().ok()?)))
             .ok_or("INVALID_INPUT: Activity snapshot is required")?;
-        if generation != self.activity_snapshot(ceiling)? {
+        if generation != self.activity_snapshot(ceiling) {
             return Err("STALE_GENERATION: Activity snapshot has expired".into());
         }
         Ok((ceiling, membership))
     }
+}
 
+impl LocalState {
     pub(in crate::core) fn acknowledge_activity(
         &self,
         action: &Value,
@@ -224,17 +284,26 @@ impl LocalState {
         &self,
         hub: &str,
         signal_id: &Value,
+        snapshot: Option<&str>,
     ) -> Result<Value, String> {
-        let row = self.db
-            .query(
-                "SELECT s.*,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=?",
-                &[json!(hub), signal_id.clone()],
-            )?
-            .into_iter()
-            .next()
-            .filter(crate::core::state::joined_signal_is_current)
-            .ok_or("LISTENER_NOT_FOUND: Message no longer available")?;
-        Ok(row)
+        self.db.read(|db| {
+            let scope = self.activity_scope()?;
+            if let Some(snapshot) = snapshot {
+                scope.validate_activity_snapshot(snapshot)?;
+            }
+            let key = [json!(hub), signal_id.clone()];
+            let received = db.query(
+                "SELECT s.*,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.activity_hidden=0",
+                &key,
+            )?.pop().filter(joined_signal_is_current);
+            if let Some(row) = received {
+                return Ok(row);
+            }
+            db.query("SELECT *,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key)?
+                .pop()
+                .filter(|row| scope.outbound_is_current(row))
+                .ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())
+        })
     }
     pub(in crate::core) fn clear_activity_history(
         &self,
@@ -261,12 +330,18 @@ impl LocalState {
         };
         let snapshot = optional_string(action, "activity_snapshot")?;
         self.db.transaction(|c| {
-            let (ceiling, confirmed_membership) = self.validate_activity_snapshot(snapshot)?;
+            let scope = self.activity_scope()?;
+            let (ceiling, confirmed_membership) = scope.validate_activity_snapshot(snapshot)?;
             let mut membership = bulk.then(|| activity_membership(filter, hub, query));
             let mut groups = HashMap::<_, Vec<_>>::new();
-            visit_activity(c, filter, hub, query, ceiling, signal_id, |row| {
+            let mut outbound = Vec::new();
+            visit_activity(&scope, c, (filter, hub, query), ceiling, signal_id, |row| {
                 if let Some(digest) = &mut membership {
                     add_activity_member(digest, &row);
+                }
+                if row["outbound"] == 1 {
+                    outbound.push([row["hub"].clone(),row["signal_id"].clone(),row["hub_url"].clone(),row["principal_id"].clone()]);
+                    return Ok(());
                 }
                 let ack = is_human_unread(&row);
                 groups
@@ -282,6 +357,9 @@ impl LocalState {
                 .is_some_and(|digest| format!("{:x}", digest.finalize()) != confirmed_membership)
             {
                 return Err("STALE_GENERATION: Activity selection has changed".into());
+            }
+            for key in outbound {
+                c.execute("DELETE FROM local_outbound_activity WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?", &key)?;
             }
             let channel = format!("{host_id}:human");
             for ((hub, node), rows) in groups {

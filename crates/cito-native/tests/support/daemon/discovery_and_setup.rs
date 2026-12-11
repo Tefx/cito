@@ -627,8 +627,7 @@ fn u1_discovery_hides_unconfigured_apps_and_refreshes_setup_lifecycle() {
         f.rows("SELECT user_stopped FROM local_listeners WHERE harness='pi'")[0]["user_stopped"],
         1
     );
-    // Re-enabling requests fresh discovery before restoring agent enrollment,
-    // while preserving the independent Human pause on the same Hub.
+    // Re-enabling refreshes discovery but does not override either explicit stop.
     f.action_ok(
         json!({"op":"unlisten_session","hub":"local","harness":"human","session_id":"default"}),
     );
@@ -637,9 +636,16 @@ fn u1_discovery_hides_unconfigured_apps_and_refreshes_setup_lifecycle() {
         f.rows("SELECT status FROM local_listeners WHERE harness='human'")[0]["status"],
         "UNLISTENED"
     );
-    wait(|| {
-        f.rows("SELECT status FROM local_listeners WHERE harness=\'pi\'")[0]["status"] == "ACTIVE"
-    });
+    f.action_ok(json!({"op":"refresh_available"}));
+    assert_eq!(
+        f.rows("SELECT status,user_stopped FROM local_listeners WHERE harness='pi'"),
+        [json!({"status":"UNLISTENED","user_stopped":1})]
+    );
+    f.action_ok(json!({"op":"listen_session","hub":"local","harness":"pi","session_id":candidate["session_id"],"endpoint_pid":candidate["endpoint_pid"],"cwd":candidate["cwd"]}));
+    assert_eq!(
+        f.rows("SELECT status,user_stopped FROM local_listeners WHERE harness='pi'"),
+        [json!({"status":"ACTIVE","user_stopped":0})]
+    );
     f.action_ok(json!({"op":"unlisten_all"}));
     assert_eq!(f.snapshot()["hubs"][0]["auto_listen"], false);
     f.action_ok(json!({"op":"set_auto_listen","hub":"local","enabled":true}));
@@ -1277,7 +1283,8 @@ fn cold_setup_inspection_projects_checking_before_ready() {
     let ready = app(&f.snapshot());
     assert_eq!(ready["status"], "ready", "{ready}");
     assert_eq!(ready["configured"], true);
-    assert_eq!(ready["detail"], "");
+    assert_eq!(ready["detail"], "Connected");
+    assert_eq!(ready["needs_reload"], false);
 }
 
 #[test]
@@ -1828,6 +1835,8 @@ fn u1_synthetic_sessions_follow_explicit_configuration_without_global_hardcoding
         "UNLISTENED"
     );
     f.action_ok(json!({"op":"set_auto_listen","hub":"local","enabled":true}));
+    assert_eq!(f.rows("SELECT status,user_stopped FROM local_listeners WHERE harness='fixture' AND session_id='live'"), [json!({"status":"UNLISTENED","user_stopped":1})]);
+    f.action_ok(json!({"op":"listen_session","hub":"local","harness":"fixture","session_id":"live","endpoint_pid":std::process::id(),"cwd":"/tmp"}));
     wait(|| {
         snapshot()["listeners"]
             .as_array()
@@ -2599,10 +2608,14 @@ fn lifecycle_setup_repairs_shims_disconnects_listeners_and_keeps_daemon_ui_alive
     f.action_ok(json!({"op":"setup_apply","harness":"pi"}));
     assert!(f.state.join("bin/cito-mcp").is_file());
     assert!(f.state.join("runtime/plugins/pi/plugin.json").is_file());
-    assert!(app(f.snapshot())["detail"]
-        .as_str()
-        .unwrap()
-        .contains("/reload"));
+    assert_eq!(app(f.snapshot())["detail"], "Connected");
+    assert!(ui_frames(&f)
+        .iter()
+        .any(|frame| frame["source_op"] == "setup_apply"
+            && frame["harness"] == "pi"
+            && frame["post_setup_hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("/reload"))));
     enroll(&f, meta.clone());
     f.action_ok(json!({"op":"setup_remove_app","harness":"fixture","request_id":"app-remove"}));
     assert!(f

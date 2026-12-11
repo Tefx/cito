@@ -44,7 +44,13 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
             );
         }
         let baseline = actions(&snapshot);
-        assert_eq!(baseline.len(), 6);
+        assert_eq!(
+            baseline
+                .iter()
+                .map(|action| action[0].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["hub_options:work", "auto_listen_hub:work"]
+        );
         cfg["hubs"][1]
             .as_object_mut()
             .unwrap()
@@ -54,6 +60,7 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
         let rows = inspect_as(&f, p, Some(appearance));
         assert_eq!(actions(&rows), baseline, "{style:?}, {appearance}");
         assert!(rows.settings(copy_id).is_null());
+        control(&f, p, "hub_options:work");
         control(&f, p, "edit_hub:work");
         f.send(p, json!({"op":"test_editor_marked","value":"draft"}));
         let editors = inspect(&f, p)["field_editors"].clone();
@@ -110,6 +117,7 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
         );
         assert_eq!(inspect(&f, p)["clipboard"], url);
         control(&f, p, "cancel_add_hub");
+        control(&f, p, "hub_options:work");
         cfg["hubs"][1]["mcp_enabled"] = json!(false);
         f.send(p, json!({"op":"settings","settings":cfg}));
         assert_eq!(actions(&inspect_as(&f, p, Some(appearance))), baseline);
@@ -117,7 +125,7 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
 }
 
 #[test]
-fn connected_hub_row_mcp_copy_fits_beside_account_and_management_actions() {
+fn connected_hub_row_keeps_copy_and_account_actions_outside_options() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -160,13 +168,13 @@ fn connected_hub_row_mcp_copy_fits_beside_account_and_management_actions() {
                 .unwrap()
                 .contains(&json!("settings_hub:work")));
             assert!(s.settings("copy_hub_mcp_url:personal").is_null());
-            for (id, expected) in [
-                ("login", title),
-                ("edit", "Edit"),
-                ("toggle", "Disable"),
-                ("remove", "Remove"),
-            ] {
-                assert_eq!(s.settings(&format!("{id}_hub:work"))["text"], expected);
+            assert_eq!(s.settings("login_hub:work")["text"], title);
+            assert_eq!(
+                s.settings("hub_options:work")["accessibility_label"],
+                "More options for work"
+            );
+            for id in ["edit_hub", "toggle_hub", "remove_hub", "set_default_hub"] {
+                assert!(s.settings(&format!("{id}:work")).is_null());
             }
             assert!(s.settings("default_hub:work").is_object());
             let hub_name = s.settings("settings_hub_name:work");
@@ -198,7 +206,11 @@ fn connected_hub_row_mcp_copy_fits_beside_account_and_management_actions() {
     }
 
     // Retiling narrows both mounted rows without remounting their actions.
-    // Together the rows include Copy MCP URL, Set Default, and Sign In.
+    // Ensure the legacy scroller actually takes width before testing retile.
+    for name in ["archive", "sandbox", "shared"] {
+        cfg["hubs"].as_array_mut().unwrap().push(json!({"name":name,"url":format!("https://{name}.example.com"),"enabled":false,"auth_mode":"none","status":"disabled"}));
+    }
+    f.send(p, json!({"op":"settings","settings":cfg}));
     let wide = inspect(&f, p);
     f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
     let narrow = inspect(&f, p);
@@ -241,7 +253,7 @@ fn host_name_editor_settles_daemon_projection_and_environment_override() {
         let s = cycle.until(|s| s.settings("host_name_row").is_object());
         assert!(nodes(&s.settings("host_name_row")["children"])
             .iter()
-            .any(|row| row["text"] == "Host Name"));
+            .any(|row| row["text"] == "This Mac · Host Name"));
         if let Some(name) = override_name {
             assert_eq!(s.settings("host_name_override_value")["text"], name);
             assert_eq!(
@@ -284,8 +296,13 @@ fn host_name_editor_settles_daemon_projection_and_environment_override() {
 #[test]
 fn host_name_override_reflows_when_scroller_style_changes() {
     let _lock = serial();
-    let f = Fixture::new(json!({}));
-    let name = "Studio laptop for application design teams";
+    let f = Fixture::new(json!({"hubs":{
+        "local":{"url":"local://"},
+        "archive":{"url":"https://archive.example.com","enabled":false},
+        "sandbox":{"url":"https://sandbox.example.com","enabled":false},
+        "shared":{"url":"https://shared.example.com","enabled":false}
+    }}));
+    let name = "Studio laptop for application work";
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_HOST_NAME", name)]);
     cycle.send_command(json!({"op":"test_tile_scroll_views","style":"overlay"}));
     cycle.open_panel("settings", None);
@@ -491,6 +508,44 @@ fn normal_mode_onboarding_does_not_activate_and_records_only_committed_setup() {
 }
 
 #[test]
+fn settings_auto_listen_changes_only_the_selected_hub() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let (_hub, port) = remote.hub();
+    let f = Fixture::new(json!({"default_hub":"local", "hubs": {
+        "local": {"url":"local://"},
+        "work": {"url":format!("http://127.0.0.1:{port}"), "authMode":"none"}
+    }}));
+    let mut cycle = ClosedLoop::new(&f);
+    cycle.open_panel("settings", None);
+    cycle.control("settings_tab:hubs");
+    let local = "auto_listen_hub:local";
+    let work = "auto_listen_hub:work";
+    cycle.until(|snapshot| {
+        snapshot.settings(local)["text"] == "Auto-Listen: Off"
+            && snapshot.settings(work)["text"] == "Auto-Listen: Off"
+    });
+    cycle.control(work);
+    cycle.until(|snapshot| {
+        snapshot.settings(local)["text"] == "Auto-Listen: Off"
+            && snapshot.settings(work)["text"] == "Auto-Listen: On"
+            && snapshot.settings(work)["enabled"] == true
+    });
+    let stored: Value = read_json(&f.config);
+    assert_eq!(stored["hubs"]["work"]["autoListen"], true);
+    assert_ne!(stored["hubs"]["local"]["autoListen"], true);
+    cycle.control(work);
+    cycle.until(|snapshot| {
+        snapshot.settings(local)["text"] == "Auto-Listen: Off"
+            && snapshot.settings(work)["text"] == "Auto-Listen: Off"
+            && snapshot.settings(work)["enabled"] == true
+    });
+    let stored: Value = read_json(&f.config);
+    assert_ne!(stored["hubs"]["work"]["autoListen"], true);
+    assert_ne!(stored["hubs"]["local"]["autoListen"], true);
+}
+
+#[test]
 fn real_daemon_hub_rows_follow_full_and_state_only_readiness_during_port_composition() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));
@@ -512,6 +567,7 @@ fn real_daemon_hub_rows_follow_full_and_state_only_readiness_during_port_composi
                 .as_str()
                 .is_some_and(|text| text.contains("@alice"))
     });
+    cycle.control("host_hub_options");
     f.send(
         cycle.ui,
         json!({"op":"test_focus_field","id":"host_hub_port"}),
@@ -641,8 +697,8 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
     };
     let dot = "settings_hub_status_dot:work";
     let subtitle = "settings_hub_status:work";
-    let row_prefix = format!("127.0.0.1:{hub_port} · Shared Token · Untrusted");
-    let alice_text = format!("{row_prefix} · @alice");
+    let row_prefix = format!("127.0.0.1:{hub_port} · Shared Token");
+    let alice_text = format!("{row_prefix} · Handle: @alice");
     cycle.until(|s| {
         s.settings(subtitle)["text"] == alice_text && s.settings(dot)["matches_live_status"] == true
     });
@@ -717,7 +773,7 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
     let pending = inspect_as(&f, cycle.ui, Some("light"));
     assert_eq!(
         pending.settings(subtitle)["text"],
-        format!("{row_prefix} · @bob · Connecting…")
+        format!("{row_prefix} · Handle: @bob · Connecting…")
     );
     let fill = pending.settings(dot);
     assert_eq!(fill["background"], json!([0.61, 0.26, 0, 1]));
@@ -728,7 +784,7 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
         cycle.ui,
         wait_for_state(cycle.frames.len(), "bob", "connected"),
     );
-    let bob_text = format!("{row_prefix} · @bob");
+    let bob_text = format!("{row_prefix} · Handle: @bob");
     let live = inspect_as(&f, cycle.ui, Some("light"));
     assert_eq!(live.settings(dot)["background"], connected);
     assert_eq!(live.settings(subtitle)["text"], bob_text);
@@ -762,6 +818,7 @@ fn edit_hub_focus_and_blank_name_match_the_url_derived_save() {
     send_ui_fixture(&f, p, f.snapshot());
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
+    control(&f, p, "hub_options:local");
     control(&f, p, "edit_hub:local");
     assert_eq!(
         inspect(&f, p)["field_editors"][0]["id"],
@@ -770,6 +827,7 @@ fn edit_hub_focus_and_blank_name_match_the_url_derived_save() {
     control(&f, p, "open_add_hub");
     assert_eq!(inspect(&f, p)["field_editors"][0]["id"], "settings_hub_url");
     control(&f, p, "cancel_add_hub");
+    control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
     let editing = inspect(&f, p);
     assert_eq!(editing["field_editors"][0]["id"], "settings_hub_url");
@@ -850,10 +908,15 @@ fn hub_order_controls_follow_authoritative_order_and_default_receipts() {
     };
     let s = inspect(&f, p);
     assert_eq!(order(&s), ["personal", "work", "relay"]);
-    assert_eq!(s.settings("move_hub_up:personal")["enabled"], false);
-    assert_eq!(s.settings("move_hub_down:relay")["enabled"], false);
-    assert!(s.settings("set_default_hub:relay").is_null());
-    assert!(s.settings("set_default_hub:personal").is_null());
+    control(&f, p, "hub_options:personal");
+    let personal = inspect(&f, p);
+    assert_eq!(personal.settings("move_hub_up:personal")["enabled"], false);
+    assert!(personal.settings("set_default_hub:personal").is_null());
+    control(&f, p, "hub_options:relay");
+    let relay = inspect(&f, p);
+    assert_eq!(relay.settings("move_hub_down:relay")["enabled"], false);
+    assert!(relay.settings("set_default_hub:relay").is_null());
+    control(&f, p, "hub_options:work");
     control(&f, p, "move_hub_up:work");
     let s = inspect(&f, p);
     assert_eq!(s.settings("move_hub_down:work")["enabled"], false);
@@ -904,7 +967,11 @@ fn hub_order_controls_follow_authoritative_order_and_default_receipts() {
     assert_eq!(order(&s), ["work", "personal", "relay"]);
     assert_eq!(s.settings("default_hub:work")["text"], "Default");
     assert!(s.settings("set_default_hub:work").is_null());
-    assert_eq!(s.settings("set_default_hub:personal")["enabled"], true);
+    control(&f, p, "hub_options:personal");
+    assert_eq!(
+        inspect(&f, p).settings("set_default_hub:personal")["enabled"],
+        true
+    );
 }
 
 #[test]
@@ -917,6 +984,11 @@ fn deferred_sharing_controls_send_partial_updates_while_stop_is_pending() {
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
+    let collapsed = inspect(&f, p);
+    assert!(collapsed.settings("copy_hub_invite").is_object());
+    assert!(collapsed.settings("copy_host_hub_mcp_url").is_null());
+    assert!(collapsed.settings("host_hub_port").is_null());
+    control(&f, p, "host_hub_options");
     f.send(
         p,
         json!({"op":"test_settings_input","id":"host_hub_port","value":"4292"}),
@@ -928,7 +1000,7 @@ fn deferred_sharing_controls_send_partial_updates_while_stop_is_pending() {
     assert_eq!(stale.settings("toggle_host_hub")["text"], "Stop Sharing");
     assert_eq!(stale["pending_controls"].as_array().unwrap().len(), 1);
 
-    control(&f, p, "toggle_host_hub_auth");
+    control(&f, p, "host_hub_auth:token");
     control(&f, p, "apply_host_hub_port");
     control(&f, p, "host_hub_trust:trusted");
     control(&f, p, "host_hub_trust:trusted");
@@ -981,16 +1053,22 @@ fn deferred_hub_rows_exclude_duplicate_requests_before_repaint() {
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
+    control(&f, p, "host_hub_options");
+    control(&f, p, "hub_options:work");
     f.send(p, json!({"op":"test_focus_field","id":"host_hub_port"}));
     for (id, op) in [
         ("login_hub:work", "hub_action"),
         ("toggle_hub:work", "setup_toggle_hub"),
-        ("remove_hub:work", "setup_remove_hub"),
     ] {
         control(&f, p, id);
-        let stale = inspect(&f, p);
-        assert_eq!(stale["settings_rebuild_deferred"], true);
-        assert_eq!(stale.settings(id)["enabled"], true);
+        let mounted = inspect(&f, p);
+        assert_eq!(mounted["settings_rebuild_deferred"], true);
+        if op == "hub_action" {
+            assert_eq!(mounted.settings(id)["text"], "Signing In…");
+            assert_eq!(mounted.settings(id)["enabled"], false);
+        } else {
+            assert_eq!(mounted.settings(id)["enabled"], true);
+        }
         control(&f, p, id);
         inspect(&f, p);
         let actions: Vec<_> = f.frames_for(p, op).collect();
@@ -1000,7 +1078,7 @@ fn deferred_hub_rows_exclude_duplicate_requests_before_repaint() {
     f.send(p, json!({"op":"test_end_editing"}));
     let repainted = inspect(&f, p);
     assert_eq!(repainted["settings_rebuild_deferred"], false);
-    for id in ["login_hub:work", "toggle_hub:work", "remove_hub:work"] {
+    for id in ["login_hub:work", "toggle_hub:work"] {
         assert_eq!(repainted.settings(id)["enabled"], false);
     }
 }
@@ -1015,6 +1093,7 @@ fn host_hub_failed_projection_and_trailing_error_have_one_error_surface() {
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
+    control(&f, p, "host_hub_options");
     f.send(
         p,
         json!({"op":"test_settings_input","id":"host_hub_port","value":"4292"}),
@@ -1134,6 +1213,8 @@ fn real_hub_admission_keeps_rejected_drafts_and_settles_unreachable_saves() {
     let invite = format!("http://127.0.0.1:{}", port());
     cycle.send_command(json!({"op":"test_clipboard","text":json!({"url":invite,"name":"archive","auth_mode":"none"}).to_string()}));
     cycle.control("paste_hub_invite");
+    cycle.until(|s| s.settings("settings_hub_name")["text"] == "archive");
+    cycle.control("submit_add_hub");
     let joined = cycle.until(|s| {
         s.settings("settings_error_label")["text"] == warning
             && s.settings("settings_hub:archive").is_object()
@@ -1199,6 +1280,7 @@ fn editing_host_port_retires_saved_feedback_in_place() {
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
+    control(&f, p, "host_hub_options");
     let input = |value: &str| {
         f.send(
             p,
@@ -1241,10 +1323,10 @@ fn hub_row_mutations_disable_duplicate_submission_and_settle_correlated_receipts
         inspect(&f, p).settings("login_hub:work")["text"],
         "Switch Account"
     );
+    control(&f, p, "hub_options:work");
     for (id, op) in [
         ("login_hub:work", "hub_action"),
         ("toggle_hub:work", "setup_toggle_hub"),
-        ("remove_hub:work", "setup_remove_hub"),
     ] {
         let before = f.frames(p).len();
         control(&f, p, id);
@@ -1283,6 +1365,33 @@ fn hub_row_mutations_disable_duplicate_submission_and_settle_correlated_receipts
             "Saved; refresh unavailable"
         );
     }
+}
+
+#[test]
+fn remove_hub_confirms_local_effects_but_cannot_remove_the_last_enabled_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    open_settings(&f, p, &cfg, "hubs");
+    control(&f, p, "hub_options:work");
+    control(&f, p, "remove_hub:work");
+    let review = inspect(&f, p);
+    assert_eq!(f.frames_for(p, "setup_remove_hub").count(), 0);
+    let text = review.settings("remove_hub_confirmation:work");
+    assert!(text["text"]
+        .as_str()
+        .unwrap()
+        .contains("Remote Hub data is untouched"));
+    control(&f, p, "cancel_remove_hub:work");
+    assert!(inspect(&f, p).settings("confirm_remove_hub:work").is_null());
+    control(&f, p, "remove_hub:work");
+    control(&f, p, "confirm_remove_hub:work");
+    assert_eq!(latest(&f, p, "setup_remove_hub")["hub"], "work");
+    cfg["hubs"][0]["enabled"] = json!(false);
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    let last = inspect(&f, p);
+    assert!(last.settings("remove_hub:work").is_null());
+    assert!(last.settings("toggle_hub:work").is_null());
 }
 
 #[test]
@@ -1339,7 +1448,7 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
 
     // The row already covers the matching projected auth failure. A stale
     // request must not retire the pending action; the matching receipt does.
-    assert_eq!(snapshot.settings("edit_hub:work")["text"], "Edit Hub…");
+    assert_eq!(snapshot.settings("recover_hub:work")["text"], "Edit Hub…");
     for request in [json!("stale-login"), login["request_id"].clone()] {
         f.send(
             p,
@@ -1355,6 +1464,87 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
             );
             assert_eq!(settled["pending_controls"], json!([]));
         }
+    }
+}
+
+#[test]
+fn mounted_hub_sign_in_settles_without_replacing_the_host_name_editor() {
+    let _lock = serial();
+    let (f, p) = settlement::ui_with_short_receipt_timeout();
+    let mut cfg = settings();
+    cfg["host_name"] = json!({"effective":"Desk","configured":"Desk","os_default":"Desk"});
+    for hub in cfg["hubs"].as_array_mut().unwrap() {
+        hub["can_login"] = json!(true);
+        hub["status"] = json!("disconnected");
+    }
+    let mut state = state_with_settings(cfg.clone());
+    state["hubs"] = cfg["hubs"].clone();
+    send_ui_fixture(&f, p, state);
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:hubs");
+    f.send(p, json!({"op":"test_focus_field","id":"host_name"}));
+    f.send(
+        p,
+        json!({"op":"test_editor_marked","surface":"settings","value":"Studio"}),
+    );
+    let editing = inspect(&f, p);
+    assert_eq!(editing["field_editors"][0]["id"], "host_name");
+    assert_eq!(editing["field_editors"][0]["marked"], true);
+    let check = |s: Value, pending: bool| {
+        let editor = &s["field_editors"][0];
+        for key in [
+            "id",
+            "instance",
+            "attached",
+            "marked",
+            "can_undo",
+            "selection_length",
+            "selection_location",
+        ] {
+            assert_eq!(editor[key], editing["field_editors"][0][key], "{key}");
+        }
+        assert_eq!(
+            s.settings("host_name")["instance"],
+            editing.settings("host_name")["instance"]
+        );
+        let work = s.settings("login_hub:work");
+        assert_eq!(
+            work["text"],
+            if pending {
+                "Signing In…"
+            } else {
+                "Sign In…"
+            }
+        );
+        assert_eq!(work["enabled"], !pending);
+        let other = s.settings("login_hub:personal");
+        assert_eq!(other["text"], "Sign In…");
+        assert_eq!(other["enabled"], true);
+    };
+    control(&f, p, "reconnect:work");
+    let reconnect = latest(&f, p, "hub_action");
+    assert_eq!(reconnect["action"], "reconnect");
+    check(inspect(&f, p), false);
+    f.send(p, json!({"op":"state","source_op":"hub_action","ok":true,"committed":true,"request_id":reconnect["request_id"]}));
+    for expire in [false, true] {
+        control(&f, p, "login_hub:work");
+        let login = latest(&f, p, "hub_action");
+        assert_eq!(login["action"], "login");
+        check(inspect(&f, p), true);
+        if !expire {
+            f.send(p, json!({"op":"state","source_op":"hub_action","ok":true,"committed":true,"request_id":login["request_id"]}));
+        }
+        wait(|| inspect(&f, p)["pending_controls"] == json!([]));
+        let settled = inspect(&f, p);
+        if expire {
+            assert_eq!(
+                settled.settings("settings_error_label")["text"],
+                "No confirmation was received. Refresh before retrying."
+            );
+        } else {
+            assert!(settled.settings("settings_error_banner").is_null());
+        }
+        check(settled, false);
     }
 }
 
@@ -1503,6 +1693,7 @@ fn host_port_timeout_does_not_suppress_an_independent_work_sign_in_timeout() {
     cfg["hubs"][1]["can_login"] = json!(true);
     open_settings(&f, p, &cfg, "hubs");
 
+    control(&f, p, "host_hub_options");
     input(&f, p, "host_hub_port", "4292");
     control(&f, p, "apply_host_hub_port");
     assert_eq!(latest(&f, p, "set_host_hub")["port"], 4292);
@@ -1528,7 +1719,7 @@ fn host_port_and_other_host_targets_keep_independent_timeout_diagnostics() {
     let error = "No confirmation was received. Refresh before retrying.";
     let port_action = "apply_host_hub_port";
     for (peer, patch) in [
-        ("toggle_host_hub_auth", json!({"auth_mode":"token"})),
+        ("host_hub_auth:token", json!({"auth_mode":"token"})),
         ("toggle_host_hub", json!({"enabled":false})),
     ] {
         for order in [[port_action, peer], [peer, port_action]] {
@@ -1536,6 +1727,7 @@ fn host_port_and_other_host_targets_keep_independent_timeout_diagnostics() {
             let mut cfg = settings();
             cfg["host_hub"]["enabled"] = json!(true);
             open_settings(&f, p, &cfg, "hubs");
+            control(&f, p, "host_hub_options");
             input(&f, p, "host_hub_port", "4292");
             for (index, id) in order.into_iter().enumerate() {
                 control(&f, p, id);
@@ -1578,7 +1770,8 @@ fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
     send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
-    for id in ["toggle_host_hub", "toggle_host_hub_auth"] {
+    control(&f, p, "host_hub_options");
+    for id in ["toggle_host_hub", "host_hub_auth:token"] {
         control(&f, p, id);
         let request = latest(&f, p, "set_host_hub");
         assert_eq!(inspect(&f, p).settings(id)["enabled"], false);
@@ -1600,7 +1793,7 @@ fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
 }
 
 #[test]
-fn clipboard_join_errors_stay_outside_an_idle_add_hub_form() {
+fn clipboard_review_owns_only_its_correlated_parse_errors() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
@@ -1613,78 +1806,52 @@ fn clipboard_join_errors_stay_outside_an_idle_add_hub_form() {
         json!({"op":"test_clipboard","text":"https://hub.example.com"}),
     );
     control(&f, p, "paste_hub_invite");
-    latest(&f, p, "paste_hub_invite");
-    f.send(
+    let parse = latest(&f, p, "paste_hub_invite");
+    assert_eq!(parse["parse_only"], true);
+    f.send(p, json!({"op":"error","source_op":"setup_save_hub","request_id":"unrelated","error":"Other request failed"}));
+    let reading = inspect(&f, p);
+    assert!(reading.settings("add_hub_error").is_null());
+    assert!(reading.settings("settings_hub_url").is_null());
+    assert_eq!(reading.settings("submit_add_hub")["enabled"], false);
+    send_ui_fixture(
+        &f,
         p,
-        json!({"op":"error","source_op":"setup_save_hub","request_id":"unrelated","error":"Other request failed"}),
+        json!({"op":"error","source_op":"paste_hub_invite","request_id":parse["request_id"],"error":"Invite could not be read"}),
     );
-    assert_eq!(inspect(&f, p)["hub_invite_pending"], true);
-    for (source, correlated) in [
-        ("setup_save_hub", true),
-        ("paste_hub_invite", true),
-        ("paste_hub_invite", false),
-    ] {
-        control(&f, p, "paste_hub_invite");
-        let current = latest(&f, p, "paste_hub_invite");
-        let mut error = json!({"op":"error","source_op":source,"error":"Join failed"});
-        if correlated {
-            error["request_id"] = current["request_id"].clone();
-        }
-        send_ui_fixture(&f, p, error);
-        let s = inspect(&f, p);
-        assert_eq!(s["hub_invite_pending"], false);
-        assert!(s.settings("add_hub_error").is_null());
-        assert_eq!(s.settings("settings_error_label")["text"], "Join failed");
-    }
+    let settled = inspect(&f, p);
+    assert_eq!(
+        settled.settings("add_hub_error")["text"],
+        "Invite could not be read"
+    );
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
 }
 
 #[test]
-fn add_hub_form_and_clipboard_join_keep_independent_timeout_diagnostics() {
+fn clipboard_review_does_not_replace_a_pending_hub_save() {
     let _lock = serial();
     let error = "No confirmation was received. Refresh before retrying.";
-    let form = ("submit_add_hub", "setup_save_hub", "add_hub_error");
-    let clipboard = (
-        "paste_hub_invite",
-        "paste_hub_invite",
-        "settings_error_label",
-    );
     let mut cfg = settings();
-    cfg["hubs"].as_array_mut().unwrap().pop(); // The form is creating a new work Hub.
-    for order in [[form, clipboard], [clipboard, form]] {
-        let (f, p) = settlement::ui_with_short_receipt_timeout();
-        open_settings(&f, p, &cfg, "hubs");
-        control(&f, p, "open_add_hub");
-        input(&f, p, "settings_hub_url", "https://work.example.com");
-        input(&f, p, "settings_hub_name", "work");
-        let invite = "cito setup --hub personal --url https://personal.example.com";
-        f.send(p, json!({"op":"test_clipboard","text":invite}));
-        for (id, op, diagnostic) in order {
-            control(&f, p, id);
-            let request = latest(&f, p, op);
-            if op == "setup_save_hub" {
-                assert_eq!(request["name"], "work");
-            } else {
-                assert_eq!(request["invite"], invite);
-            }
-            wait(|| inspect(&f, p)["pending_controls"] == json!([]));
-            assert_eq!(
-                inspect(&f, p).settings(diagnostic)["text"],
-                error,
-                "{order:?}"
-            );
-        }
-        let both = inspect(&f, p);
-        assert_eq!(both.settings("add_hub_error")["text"], error, "{order:?}");
-        assert_eq!(
-            both.settings("settings_error_label")["text"],
-            error,
-            "{order:?}"
-        );
-    }
+    cfg["hubs"].as_array_mut().unwrap().pop();
+    let (f, p) = settlement::ui_with_short_receipt_timeout();
+    open_settings(&f, p, &cfg, "hubs");
+    control(&f, p, "open_add_hub");
+    input(&f, p, "settings_hub_url", "https://work.example.com");
+    input(&f, p, "settings_hub_name", "work");
+    control(&f, p, "submit_add_hub");
+    assert_eq!(latest(&f, p, "setup_save_hub")["name"], "work");
+    let previews = f.frames_for(p, "paste_hub_invite").count();
+    f.send(
+        p,
+        json!({"op":"test_clipboard","text":"https://other.example.com"}),
+    );
+    control(&f, p, "paste_hub_invite");
+    wait(|| inspect(&f, p).settings("add_hub_error")["text"] == error);
+    assert_eq!(f.frames_for(p, "paste_hub_invite").count(), previews);
+    assert_eq!(inspect(&f, p).settings("settings_hub_name")["text"], "work");
 }
 
 #[test]
-fn clipboard_join_timeout_restores_its_button_without_ending_marked_text() {
+fn clipboard_review_does_not_end_marked_text() {
     let _lock = serial();
     let (f, p) = settlement::ui_with_short_receipt_timeout();
     open_settings(&f, p, &settings(), "hubs");
@@ -1722,22 +1889,13 @@ fn clipboard_join_timeout_restores_its_button_without_ending_marked_text() {
         json!({"op":"test_clipboard","text":"https://personal.example.com"}),
     );
     control(&f, p, button);
-    latest(&f, p, button);
-    let pending = inspect(&f, p);
-    assert_eq!(pending["hub_invite_pending"], true);
-    assert_eq!(pending.settings(button)["text"], "Joining…");
-    assert_eq!(pending.settings(button)["enabled"], false);
-    same_editor(&pending);
-
-    wait(|| inspect(&f, p)["hub_invite_pending"] == false);
-    let settled = inspect(&f, p);
-    assert_eq!(settled.settings(button)["text"], "Join from Clipboard");
-    assert_eq!(settled.settings(button)["enabled"], true);
+    let blocked = inspect(&f, p);
+    assert_eq!(f.frames_for(p, "paste_hub_invite").count(), 0);
+    same_editor(&blocked);
     assert_eq!(
-        settled.settings(button)["instance"],
-        pending.settings(button)["instance"]
+        blocked.settings("settings_error_label")["text"],
+        "Save or cancel the current Hub draft before reviewing a clipboard invite."
     );
-    same_editor(&settled);
 }
 
 #[test]
@@ -1778,7 +1936,9 @@ fn only_apply_validates_the_port_draft_and_start_uses_the_committed_port() {
     control(&f, p, "toggle_host_hub");
     let s = inspect(&f, p);
     assert_eq!(set_host(), 0);
-    assert_eq!(s.settings("host_hub_port")["text"], "0");
+    assert!(s.settings("host_hub_port").is_null());
+    control(&f, p, "host_hub_options");
+    assert_eq!(inspect(&f, p).settings("host_hub_port")["text"], "0");
 
     cfg["host_hub"]["port"] = json!(4291);
     f.send(p, json!({"op":"settings","settings":cfg}));
@@ -1796,7 +1956,7 @@ fn only_apply_validates_the_port_draft_and_start_uses_the_committed_port() {
     let start = latest(&f, p, "set_host_hub");
     assert_eq!(start["enabled"], true);
     assert!(start.get("port").is_none());
-    control(&f, p, "toggle_host_hub_auth");
+    control(&f, p, "host_hub_auth:token");
     let access = latest(&f, p, "set_host_hub");
     assert_eq!(access["auth_mode"], "token");
     assert!(access.get("port").is_none());
@@ -1899,12 +2059,15 @@ fn v39_invite_parse_receipts_stay_in_the_form_and_modal_return_cannot_submit() {
         inspect(&f, p).settings("settings_hub_url")["text"],
         "https://hub.example.com"
     );
+    control(&f, p, "settings_tab:apps");
     control(&f, p, "open_uninstall_confirm");
+    assert!(inspect(&f, p).settings("uninstall_alert_sheet").is_object());
     let before = f.frames_for(p, "setup_save_hub").count();
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "setup_save_hub").count(), before);
     control(&f, p, "cancel_uninstall_all");
+    control(&f, p, "settings_tab:hubs");
     f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
     inspect(&f, p);
@@ -1934,13 +2097,13 @@ fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
     assert!(rows.settings("settings_hub_status:work")["text"]
         .as_str()
         .unwrap()
-        .contains("· No Auth · Trusted"));
+        .contains("Trusted (Unfenced)"));
     cfg["hubs"][1].as_object_mut().unwrap().remove("trust");
     f.send(p, json!({"op":"settings","settings":cfg}));
     assert!(inspect(&f, p).settings("settings_hub_status:work")["text"]
         .as_str()
         .unwrap()
-        .contains("· No Auth · Untrusted"));
+        .ends_with("· No Auth · Disabled"));
     cfg["hubs"][1]["trust"] = json!("trusted");
     f.send(p, json!({"op":"settings","settings":cfg}));
     let track = "settings_hub_trust_track";
@@ -1970,6 +2133,7 @@ fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
         });
         reply.unwrap()
     };
+    control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
     selected("trusted");
     let form = inspect(&f, p);
@@ -1985,7 +2149,7 @@ fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
     control(&f, p, "submit_add_hub");
     let save = latest(&f, p, "setup_save_hub");
     assert_eq!(save["url"], equivalent);
-    assert!(save.get("expected_url").is_none());
+    assert_eq!(save["expected_url"], cfg["hubs"][1]["url"]);
     assert_eq!(save["trust"], "untrusted");
     assert_eq!(save["trust_url"], url);
     control(&f, p, "cancel_add_hub");
@@ -2314,15 +2478,17 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
         inspect(&f, p).settings("host_hub_error")["text"],
         "Port already in use"
     );
+    control(&f, p, "host_hub_options");
     f.send(
         p,
         json!({"op":"test_settings_input","id":"host_hub_port","value":"5300"}),
     );
     control(&f, p, "apply_host_hub_port");
-    control(&f, p, "toggle_host_hub_auth");
+    control(&f, p, "host_hub_auth:token");
     let access = latest(&f, p, "set_host_hub");
     assert_eq!(access["auth_mode"], "token");
     assert!(access.get("port").is_none());
+    control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
     let collapsed = inspect(&f, p);
     assert_eq!(collapsed.settings("add_hub_form")["height"], 284);
@@ -2438,6 +2604,7 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
         "Hub name must contain a letter or number."
     );
     control(&f, p, "cancel_add_hub");
+    control(&f, p, "settings_tab:apps");
     control(&f, p, "open_uninstall_confirm");
     let modal = inspect(&f, p);
     assert_eq!(
@@ -2498,8 +2665,8 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     control(&f, p, "dir_mode:directory");
     let loading = inspect(&f, p);
     assert_eq!(
-        loading.directory("directory_loading")["text"],
-        "Loading Directory…"
+        loading.directory("directory_empty_heading")["text"],
+        "Directory results may be incomplete"
     );
     assert!(loading.directory("directory_reset_filters").is_null());
     send_fixture(
@@ -2511,13 +2678,17 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     assert_eq!(s.directory("directory_empty_state")["hidden"], false);
     assert_eq!(
         s.directory("directory_empty_heading")["text"],
-        "No matching sessions or people"
+        "Directory results may be incomplete"
     );
     assert_eq!(
-        s.directory("directory_reset_filters")["text"],
-        "Reset Filters"
+        s.directory("dir_empty_hub_settings")["text"],
+        "Hub Settings…"
     );
-    assert_eq!(s.directory("directory_reset_filters")["enabled"], true);
+    control(&f, p, "dir_empty_hub_settings");
+    assert_eq!(inspect(&f, p)["settings_tab"], "hubs");
+    control(&f, p, "close_settings");
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_directory");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
     assert!(inspect(&f, p)
         .directory("directory_reset_filters")
@@ -2556,7 +2727,7 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[peer("one")],"activity":[],"activity_total":0,"activity_unread_count":0,"activity_filter":"unread"}),
+        json!({"op":"directory","peers":[peer("one")],"activity":[],"activity_total":0,"activity_unread_count":0,"activity_has_any":true,"activity_filter":"unread"}),
     );
     send_fixture(
         &f,
@@ -2751,7 +2922,7 @@ fn settings_four_agent_apps_fit_above_remote_connectors() {
 }
 
 #[test]
-fn settings_app_inspection_and_repair_settle_to_connected_without_a_hint() {
+fn settings_app_inspection_repair_and_reload_hint_follow_current_state() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -2805,10 +2976,26 @@ fn settings_app_inspection_and_repair_settle_to_connected_without_a_hint() {
     );
     for appearance in ["light", "dark"] {
         let snapshot = inspect_as(&f, p, Some(appearance));
-        assert_eq!(snapshot.settings(status)["text"], "Connected");
+        assert_eq!(snapshot.settings(status)["text"], "Connected · 1 active");
         assert_eq!(snapshot.settings(setup)["text"], "Check & Repair");
         assert_eq!(snapshot.settings(setup)["enabled"], true);
     }
+    let mut frame = state();
+    frame["available"] = json!([{
+        "harness":"fixture","session_id":"pending","title":"Pending bridge","cwd":"/tmp","needs_reload":true
+    }]);
+    send_ui_fixture(&f, p, frame.clone());
+    assert_eq!(
+        inspect(&f, p).settings(status)["text"],
+        "Connected · Reload or restart the app to pick up setup."
+    );
+    frame["available"][0]["needs_reload"] = json!(false);
+    send_ui_fixture(&f, p, frame);
+    assert_eq!(
+        inspect(&f, p).settings(status)["text"],
+        "Connected · 1 active"
+    );
+
     control(&f, p, setup);
     let check = latest(&f, p, "setup_apply");
     cfg["apps"][0]["configured"] = Value::Null;
@@ -2874,7 +3061,7 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
         let status = s.settings(&format!("settings_app_status:{id}"));
         assert_eq!(status["hidden"], false);
         if configured {
-            assert_eq!(status["text"], "Connected");
+            assert_eq!(status["text"], "Connected · 0 active");
         }
         assert_eq!(
             s.settings(&format!("setup_app:{id}"))["text"],
@@ -2955,14 +3142,15 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
             v["op"] == "channel_save" && v["values"] == json!({"account":"server-account"})
         })
     });
+    control(&f, p, "settings_tab:apps");
     control(&f, p, "open_uninstall_confirm");
     let s = inspect(&f, p);
     assert_eq!(s.settings("uninstall_alert_sheet")["on_screen"], false);
-    assert_eq!(s.settings("settings_channels_tab")["hidden"], false);
+    assert_eq!(s.settings("settings_apps_tab")["hidden"], false);
     assert!(f.frames_for(p, "setup_uninstall_all").next().is_none());
     control(&f, p, "settings_tab:hubs");
     let modal = inspect(&f, p);
-    assert_eq!(modal["settings_tab"], "channels");
+    assert_eq!(modal["settings_tab"], "apps");
     assert_eq!(modal.settings("settings_tab:hubs")["enabled"], true);
     assert!(!modal.settings("uninstall_alert_sheet").is_null());
     control(&f, p, "cancel_uninstall_all");
@@ -3088,7 +3276,10 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
     let client = Fixture::new(json!({}));
     client.daemon(&[]);
     let ui = start(&client);
-    let initial = state_with_settings(settings());
+    let mut config = settings();
+    config["hubs"][0]["is_default"] = json!(false);
+    config["hubs"][1]["is_default"] = json!(true);
+    let initial = state_with_settings(config);
     client.send(ui, initial);
     client.send(ui, json!({"op":"test_settings_key","key":"command-comma"}));
     control(&client, ui, "settings_tab:hubs");
@@ -3100,6 +3291,37 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
     wait(|| client.frames_for(ui, "paste_hub_invite").next().is_some());
     let action = client.frames_for(ui, "paste_hub_invite").next().unwrap();
     assert_eq!(action["invite"], hosted["invite_command"]);
+    assert_eq!(action["parse_only"], true);
+    let before = fs::read(&client.config).ok();
+    let (status, result) = client.action(action.clone());
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(
+        fs::read(&client.config).ok(),
+        before,
+        "review must not write config"
+    );
+    client.send(ui, json!({"op":"hub_invite","source_op":"paste_hub_invite","request_id":action["request_id"],"config":result["config"]}));
+    let review = inspect(&client, ui);
+    assert_eq!(review.settings("settings_hub_name")["text"], "remote");
+    assert_eq!(review.settings("settings_hub_url")["text"], endpoint);
+    assert_eq!(
+        review.settings("settings_hub_auth_track")["selected_id"],
+        "settings_hub_auth:token"
+    );
+    assert_eq!(
+        review.settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:untrusted"
+    );
+    assert_eq!(client.frames_for(ui, "setup_save_hub").count(), 0);
+    // The UI fixture already has a remote default; the user must opt in to replacement.
+    assert_eq!(
+        review.settings("join_hub_set_default")["accessibility_value"],
+        0
+    );
+    control(&client, ui, "join_hub_set_default");
+    control(&client, ui, "submit_add_hub");
+    let action = latest(&client, ui, "setup_save_hub");
+    assert_eq!(action["set_default"], true);
     let (status, result) = client.action(action.clone());
     assert_eq!(status, 200, "{result}");
     let snapshot = client.snapshot();
@@ -3123,6 +3345,7 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
         mcp_url
     );
     control(&client, ui, "settings_tab:hubs");
+    control(&client, ui, "hub_options:remote");
     control(&client, ui, "edit_hub:remote");
     for appearance in ["light", "dark"] {
         let sheet = inspect_as(&client, ui, Some(appearance));
@@ -3227,6 +3450,7 @@ fn changing_default_in_open_settings_refreshes_implicit_channel_hub_without_loop
         vec![json!("personal")]
     );
 
+    control(&f, p, "hub_options:work");
     control(&f, p, "set_default_hub:work");
     let set_default = latest(&f, p, "setup_set_default_hub");
     assert_eq!(set_default["hub"], "work");
@@ -3293,6 +3517,7 @@ fn same_name_hub_url_save_restores_human_channels_subscription() {
     assert_eq!(before, 1);
 
     control(&f, p, "settings_tab:hubs");
+    control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
     input(&f, p, "settings_hub_url", "https://new-work.example.com");
     control(&f, p, "submit_add_hub");
