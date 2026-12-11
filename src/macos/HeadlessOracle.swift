@@ -1309,10 +1309,13 @@ extension Companion {
                     let channels = mounted?.channels ?? []
                     defaultLayout = channelHubReadiness(hub) == .connected && settingsChannels.errors[hub] == nil && channels.count == 1 && channels.allSatisfy { channel in
                         let ui = settingsChannels.editors[channelEditorKey(hub: hub, channel: channel.id)] ?? ChannelUiState()
+                        // A ready gateway can show setup guidance in the unconfigured personal stratum.
+                        let hasPersonalGuide = channel.hub_ready == true && !channel.configured &&
+                            (!(channel.setup_guide ?? []).joined(separator: "\n").isEmpty || channel.setupGuideUrl != nil)
                         return !ui.editingGateway && !ui.editingPersonal && !ui.manualEntry && ui.pairingInstruction.isEmpty &&
                             channel.status != "error" && channel.warning != true && ui.testResult == nil && channel.fields.count <= 2 &&
                             (channel.can_configure_hub != true || channel.hub_ready == true) &&
-                            (channel.configured || channel.reusable_binding == nil)
+                            (channel.configured || channel.reusable_binding == nil) && !hasPersonalGuide
                     }
                 case "settings_hubs_tab":
                     defaultLayout = !hostExpanded && !hubForm.isOpen && settingsRoot?.hubMenu == nil && settingsHubRows.count <= 2 &&

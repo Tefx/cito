@@ -2795,9 +2795,100 @@ fn a_channel_mutation_retires_test_feedback_that_survived_a_passive_refresh() {
 }
 
 #[test]
+fn personal_setup_guide_can_scroll_without_clipping_the_channel_layout() {
+    let _lock = serial();
+    let guide = [
+        "Create a shared service credential, or reuse the credential from your existing service.",
+        "Choose Primary on one Hub to pair your account and receive replies. Choose Alerts Only before saving the same credential on another Hub.",
+        "Pair on the Primary Hub. On another Hub, link that account or enter its destination manually, then choose Send Test.",
+    ];
+    let url = "https://example.com/guide";
+    let tab = "settings_channels_tab";
+    let guide_id = "channel_setup_guide:channel";
+    let link_id = "open_channel_setup_guide:channel";
+    let number = |node: &Value, key: &str| node[key].as_f64().unwrap();
+    for (style, raw_style) in [("overlay", 1), ("legacy", 0)] {
+        let (f, p) = ui_fixture();
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        let mut cfg = settings();
+        open_settings(&f, p, &cfg, "channels");
+        let resting = inspect(&f, p);
+        let scroll = resting.settings(tab);
+        assert_eq!(scroll["scroller_style"], raw_style, "{style}");
+        assert_eq!(scroll["scroll_required"], false, "{style}");
+        assert!(resting.settings(guide_id).is_null());
+        assert!(resting.settings(link_id).is_null());
+
+        cfg["channels"][0]["setup_guide"] = json!(guide);
+        cfg["channels"][0]["setup_guide_url"] = json!(url);
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        // inspect also requires no clipping, overlap, tight padding or truncated labels.
+        let guided = inspect(&f, p);
+        let scroll = guided.settings(tab);
+        assert_eq!(scroll["scroller_style"], raw_style, "{style}");
+        assert_eq!(scroll["scroll_required"], true, "{style}");
+        assert_eq!(scroll["document_width"], scroll["content_width"], "{style}");
+        let top = number(&scroll, "document_height") - number(&scroll, "content_height");
+        assert_eq!(number(&scroll, "content_y"), top, "{style}");
+        f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+        let scrolled = inspect(&f, p);
+        let scroll = scrolled.settings(tab);
+        assert_eq!(scroll["content_y"], 0, "{style}");
+        let card = scrolled.settings("settings_channel:channel");
+        let personal = scrolled.settings("stratum_user:channel");
+        for id in [guide_id, link_id] {
+            let view = scrolled.settings(id);
+            assert_eq!(view["hidden"], false, "{style}: {id}");
+            for (axis, extent, origin, viewport_extent) in [
+                ("x", "width", "content_x", "content_width"),
+                ("y", "height", "content_y", "content_height"),
+            ] {
+                let start = number(&card, axis) + number(&personal, axis) + number(&view, axis)
+                    - number(&scroll, origin);
+                assert!(
+                    start >= 0.0
+                        && start + number(&view, extent) <= number(&scroll, viewport_extent),
+                    "{style}: {id} is clipped on {axis}"
+                );
+            }
+        }
+        assert_eq!(scrolled.settings(guide_id)["text"], guide.join("\n"));
+        assert_eq!(scrolled.settings(link_id)["tooltip"], url);
+        render_png(
+            &f,
+            p,
+            "settings",
+            &format!("personal-setup-guide-{style}.png"),
+        );
+        f.send(p, json!({"op":"test_settings_scroll","offset":top}));
+        assert_eq!(number(&inspect(&f, p).settings(tab), "content_y"), top);
+
+        cfg["channels"][0]["configured"] = json!(true);
+        cfg["channels"][0]["status"] = json!("ready");
+        cfg["channels"][0]["display_label"] = json!("Saved account");
+        f.send(p, json!({"op":"settings","settings":cfg}));
+        let configured = inspect(&f, p);
+        assert_eq!(
+            configured.settings(tab)["scroll_required"],
+            false,
+            "{style}"
+        );
+        assert!(configured.settings(guide_id).is_null());
+        assert!(configured.settings(link_id).is_null());
+    }
+}
+
+#[test]
 fn lifecycle_channel_ui_retains_redacted_secret_and_preserves_pairing_on_refresh() {
     let _lock = serial();
+    for (style, raw_style) in [("overlay", 1), ("legacy", 0)] {
+        assert_channel_lifecycle(style, raw_style);
+    }
+}
+
+fn assert_channel_lifecycle(style: &str, scroller_style: u8) {
     let (f, p) = ui_fixture();
+    f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");
     let ch = &mut cfg["channels"][0];
@@ -2813,8 +2904,14 @@ fn lifecycle_channel_ui_retains_redacted_secret_and_preserves_pairing_on_refresh
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     let s = inspect(&f, p);
+    assert_eq!(
+        s.settings("settings_channels_tab")["scroller_style"],
+        scroller_style,
+        "{style}"
+    );
     assert_eq!(s.settings("stratum_hub:channel")["height"], 36);
     assert!(s.settings("channel_field:channel:secret").is_null());
+    assert_eq!(s.settings("channel_setup_guide:channel")["hidden"], false);
     control(&f, p, "edit_hub_service:channel");
     let s = inspect(&f, p);
     assert_eq!(s.settings("channel_field:channel:secret")["secure"], true);
