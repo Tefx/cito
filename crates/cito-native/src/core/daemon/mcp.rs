@@ -363,7 +363,15 @@ impl ToolCall {
             _ => Err(reason.to_owned()),
         }
     }
-    pub(super) fn current(&self, s: &DaemonService, access: &HubAccess) -> bool {
+    pub(super) fn revalidate(
+        &self,
+        s: &DaemonService,
+        access: &HubAccess,
+        result: Option<&mut Value>,
+    ) -> bool {
+        let mut warnings = result
+            .filter(|_| matches!(self, Self::Find { .. }))
+            .and_then(|v| v["warnings"].as_array_mut());
         !s.closing
             && !s.purging
             && !shutdown_requested()
@@ -376,9 +384,24 @@ impl ToolCall {
                 .iter()
                 .filter(|(hub, _)| self.targets(hub))
                 .all(|(hub, old)| {
-                    !old.closed.load(Ordering::Acquire)
-                        && s.slot(hub)
-                            .is_ok_and(|live| Arc::ptr_eq(&old.closed, &live.closed))
+                    let Ok(live) = s.slot(hub) else { return false };
+                    if !old.closed.load(Ordering::Acquire) && Arc::ptr_eq(&old.closed, &live.closed)
+                    {
+                        return true;
+                    }
+                    // A failed Hub snapshot contributed only a warning, never rows or counts.
+                    // Recovery can replace that slot mid-search. Use its current denial;
+                    // never carry data or diagnostics from the retired authority forward.
+                    if let Some(warning) = warnings
+                        .as_deref_mut()
+                        .and_then(|items| items.iter_mut().find(|w| w["hub"] == *hub))
+                    {
+                        if let Err(denial) = live.rpc_admission() {
+                            warning["message"] = Value::String(denial);
+                            return true;
+                        }
+                    }
+                    false
                 })
     }
     fn targets(&self, name: &str) -> bool {
@@ -563,7 +586,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             };
             let s = (*guard).borrow_mut();
             s.validate_ui_generation(*ui_generation)?;
-            if !work.current(s, &access) || s.registration_targets(action)? != *hubs {
+            if !work.revalidate(s, &access, None) || s.registration_targets(action)? != *hubs {
                 return Err(STALE_HUB.into());
             }
             let hub = action["hub"]
@@ -579,7 +602,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
         };
         let value = result?;
         let s = (*guard).borrow_mut();
-        if !work.current(s, &access) {
+        if !work.revalidate(s, &access, None) {
             return work.degraded(Ok(value), STALE_HUB);
         }
         let mut value = value;
@@ -601,7 +624,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
     }
     let mut retried = false;
     loop {
-        let (result, retry_find_auth) = match work.execute_with_retry_hint(&access) {
+        let (mut result, retry_find_auth) = match work.execute_with_retry_hint(&access) {
             Ok((value, retry)) => (Ok(value), retry),
             Err(error) => (Err(error), false),
         };
@@ -610,9 +633,8 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             Err(_) => return work.degraded(result, "Daemon lock poisoned during settlement"),
         };
         let s = (*guard).borrow_mut();
-        let same = |s: &DaemonService| work.current(s, &access);
         let stale = |result| work.degraded(result, STALE_HUB);
-        if !same(s) {
+        if !work.revalidate(s, &access, result.as_mut().ok()) {
             return stale(result);
         }
         let retry_send_auth = matches!(work, ToolCall::Send { .. } | ToolCall::McpSend { .. })
@@ -620,8 +642,13 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
         if !retried && (retry_send_auth || retry_find_auth) {
             retried = true;
             s.reload_slots()?;
-            if !same(s) {
-                return stale(result);
+            if !work.revalidate(s, &access, None) {
+                // A partial result may still be publishable, but do not retry on a replacement authority.
+                return if work.revalidate(s, &access, result.as_mut().ok()) {
+                    result
+                } else {
+                    stale(result)
+                };
             }
             access = s.access.clone();
             continue;
@@ -631,7 +658,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             if let Err(error) = s.poll() {
                 add_warning(&mut value, "maintenance_warning", &error);
             }
-            if !same(s) {
+            if !work.revalidate(s, &access, None) {
                 return stale(Ok(value));
             }
         }

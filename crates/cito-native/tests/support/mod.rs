@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -66,6 +66,59 @@ pub fn script(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
+pub struct MockRequest {
+    pub line: String,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+// One Content-Length-framed request per connection. Consume the body even on
+// rejection: closing with unread request bytes can reset a loopback response.
+pub fn read_mock_request(stream: &TcpStream) -> io::Result<MockRequest> {
+    const LIMIT: usize = 64 * 1024;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid fixture HTTP request");
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut reader = BufReader::new(stream);
+    let mut lines = reader.by_ref().take(LIMIT as u64).lines();
+    let line = lines.next().ok_or_else(invalid)??;
+    let mut headers = BTreeMap::new();
+    loop {
+        let header = lines.next().ok_or_else(invalid)??;
+        if header.is_empty() {
+            break;
+        }
+        let (key, val) = header.split_once(':').ok_or_else(invalid)?;
+        headers.insert(key.to_ascii_lowercase(), val.trim().to_owned());
+    }
+    let length: usize = headers
+        .get("content-length")
+        .map_or(Ok(0), |s| s.parse())
+        .map_err(|_| invalid())?;
+    if length > LIMIT || headers.contains_key("transfer-encoding") {
+        return Err(invalid());
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    Ok(MockRequest {
+        line,
+        headers,
+        body,
+    })
+}
+
+pub fn reply_mock_http(
+    stream: &mut TcpStream,
+    status: &str,
+    mime: &str,
+    body: &[u8],
+) -> io::Result<()> {
+    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    stream.shutdown(std::net::Shutdown::Write)
+}
+
 pub fn http(port: u16, path: &str, body: Option<&Value>) -> (u16, Value) {
     try_http(port, path, body).unwrap_or_else(|error| panic!("{error}"))
 }
@@ -586,19 +639,8 @@ fn fixture_teardown_failure_worker() {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            if mode.contains("malformed") {
-                let mut reader = BufReader::new(&mut stream);
-                loop {
-                    let mut line = String::new();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) if line == "\r\n" => {
-                            let _ = reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\ninvalid");
-                            break;
-                        }
-                        Ok(_) => {}
-                    }
-                }
+            if mode.contains("malformed") && read_mock_request(&stream).is_ok() {
+                let _ = reply_mock_http(&mut stream, "200 OK", "application/json", b"invalid");
             }
             // Closing immediately also covers a successful TCP preflight followed by EOF.
         }

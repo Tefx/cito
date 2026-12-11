@@ -2030,7 +2030,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let mode = frame.harness_mode ?? (frame.harness == "all" || frame.harness == "human" ? frame.harness : "plugin")
             guard mode == directoryHarnessFilter.wireMode else { return }
             directoryQuerySynchronized = true
-            let hadQueryNotice = directoryQueryNotice != nil
+            var warningsChanged = directoryQueryNotice != nil
             directoryQueryNotice = nil
             if let hasAny = frame.activity_has_any { activityHasAny = hasAny }
             let online = frame.online_count ?? peers.count
@@ -2043,7 +2043,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if activeDirectoryMode == .directory {
                 let warnings = frame.warnings ?? []
                 let kinds = frame.warning_kinds ?? [:]
-                let warningsChanged = warnings != directoryWarnings || kinds != directoryWarningKinds
+                warningsChanged = warningsChanged || warnings != directoryWarnings || kinds != directoryWarningKinds
                 directoryWarnings = warnings
                 directoryWarningKinds = kinds
                 localCandidates = frame.local_candidates ?? []
@@ -2054,11 +2054,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 serverDirectoryHub = hub
                 directoryMatchedCount = frame.matched_count ?? peers.count
                 scopedDirectoryOnlineCount = online
-                if warningsChanged { updateDirectoryWarnings() }
             }
-            if hadQueryNotice { updateDirectoryWarnings() }
             if let u = frame.unread_count { unreadCount = u }
-            if rowsChanged { refreshDirectoryViews(resetDirectoryViewport: selectorChanged) }
+            if directoryDirty || rowsChanged || warningsChanged { refreshDirectoryViews(resetDirectoryViewport: selectorChanged) }
             if hasRenderedState && (menuChanged || settledControl) { rebuild(preservingEditor: true) }
             if headless { diagnostic("directory peers=\(peers.count) matched=\(directoryMatchedCount) online=\(scopedDirectoryOnlineCount)") }
         } else if frame.op == "state" {

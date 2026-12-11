@@ -1755,29 +1755,19 @@ fn claude_hook_routes_alias_and_session_acks_and_requires_confirmed_counts() {
         let result = submit_ack_hook(&f, parent);
         for (sid, batch) in [("claude-42", "alias-batch"), ("session-a", "sid-batch")] {
             wait_for_connection(&listener);
-            let (stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                .unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((key, value)) = line.split_once(':') {
-                    if key.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse::<u64>().unwrap();
-                    }
-                }
-            }
-            let request = read_http_json(&mut reader, length as usize);
+            let (mut stream, _) = listener.accept().unwrap();
+            let request: Value =
+                serde_json::from_slice(&read_mock_request(&stream).unwrap().body).unwrap();
             assert_eq!(request["params"]["_meta"]["claudeSessionId"], sid);
             assert_eq!(request["params"]["arguments"]["ack_ids"], json!([batch]));
             let response = json!({"jsonrpc":"2.0","id":1,"result":{"isError":false,"content":[{"type":"text","text":json!({"ok":true,"acknowledged_count":if confirmed{2}else{1}}).to_string()}]}}).to_string();
-            write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
+            reply_mock_http(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                response.as_bytes(),
+            )
+            .unwrap();
         }
         wait(|| result.exists());
         assert_eq!(read_json(result)["err"], "");
@@ -1794,7 +1784,7 @@ fn claude_hook_routes_alias_and_session_acks_and_requires_confirmed_counts() {
 }
 #[test]
 fn claude_hook_ack_prefers_environment_daemon_port_over_config() {
-    use std::{io::Read, net::TcpListener, time::Duration};
+    use std::{net::TcpListener, time::Duration};
 
     let _lock = serial();
     let mut f = Fixture::new(json!({}));
@@ -1830,41 +1820,18 @@ fn claude_hook_ack_prefers_environment_daemon_port_over_config() {
         }
         Err(e) => panic!("environment listener: {e}"),
     });
-    let stream = connection.unwrap();
-    // Darwin inherits O_NONBLOCK from the listener; accept can precede the HTTP bytes.
-    stream.set_nonblocking(false).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    let mut stream = connection.unwrap();
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert_eq!(line, "POST /mcp HTTP/1.1\r\n");
-    let mut length = None;
-    loop {
-        line.clear();
-        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-        if line == "\r\n" {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                length = Some(value.trim().parse::<u64>().unwrap());
-            }
-        }
-    }
-    let ack: Value = serde_json::from_reader(reader.by_ref().take(length.unwrap())).unwrap();
+    let request = read_mock_request(&stream).unwrap();
+    assert_eq!(request.line, "POST /mcp HTTP/1.1");
+    let ack: Value = serde_json::from_slice(&request.body).unwrap();
     assert_eq!(
         ack,
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_inbox","arguments":{"ack_all":false,"ack_ids":["ack-port"]},"_meta":{"claudeSessionId":"session-a","cwd":"/repo"}}})
     );
-    reader
-        .get_mut()
-        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-        .unwrap();
+    reply_mock_http(&mut stream, "200 OK", "application/json", b"{}").unwrap();
     wait(|| result.exists());
     let hook = read_json(result);
     assert_eq!(

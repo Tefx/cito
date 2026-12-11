@@ -1375,11 +1375,18 @@ impl HubClient {
                     .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < Duration::from_secs(60))))
     }
     pub(super) fn can_schedule_rpc(&self) -> bool {
-        self.local.is_some()
-            || self
-                .credentials
-                .lock()
-                .is_ok_and(|c| self.admit_credentials(&c).is_ok())
+        self.rpc_admission().is_ok()
+    }
+
+    pub(super) fn rpc_admission(&self) -> Result<(), String> {
+        if self.local.is_some() {
+            return Ok(());
+        }
+        let credential = self
+            .credentials
+            .lock()
+            .map_err(|_| "STATE_ERROR: Credentials lock poisoned")?;
+        self.admit_credentials(&credential)
     }
 
     fn admit_credentials(&self, credential: &ActiveCredential) -> Result<(), String> {

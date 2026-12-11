@@ -799,7 +799,6 @@ fn shared_endpoint_oidc_profiles_accept_either_login_order_until_subjects_collid
 #[test]
 fn background_oidc_recovery_does_not_block_health_or_a_healthy_hub() {
     use std::{
-        io::Write,
         net::TcpListener,
         time::{Duration, Instant},
     };
@@ -830,9 +829,9 @@ fn background_oidc_recovery_does_not_block_health_or_a_healthy_hub() {
             .unwrap();
         accepted.send(()).unwrap();
         let _ = released.recv_timeout(Duration::from_secs(5));
-        let _ = stream.write_all(
-            b"HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-        );
+        if read_mock_request(&stream).is_ok() {
+            let _ = reply_mock_http(&mut stream, "503 Unavailable", "application/json", b"{}");
+        }
         let _ = finished.send(());
     });
     let f = Fixture::new(json!({}));
@@ -1119,12 +1118,11 @@ fn lifecycle_sign_in_enables_disabled_hub_before_bounded_discovery_failure() {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = stop.clone();
     let server = std::thread::spawn(move || {
-        use std::io::Write;
         while !flag.load(std::sync::atomic::Ordering::SeqCst) {
             if let Ok((mut stream, _)) = listener.accept() {
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                );
+                if read_mock_request(&stream).is_ok() {
+                    let _ = reply_mock_http(&mut stream, "200 OK", "application/json", b"{}");
+                }
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
@@ -2444,8 +2442,11 @@ class Mount(socketserver.StreamRequestHandler):
    headers.append(line)
    if line.lower().startswith(b'content-length:'):
     length = int(line.split(b':', 1)[1])
+  if not 0 <= length <= 65536: return
+  request_body = self.rfile.read(length)
+  if len(request_body) != length: return
   if path.endswith(b'/health'):
-   print(json.dumps({'op':'health','path':path.decode(),'authenticated':any(line.lower().startswith(b'authorization:') for line in headers)}), flush=True)
+   sys.stdout.write(json.dumps({'op':'health','path':path.decode(),'authenticated':any(line.lower().startswith(b'authorization:') for line in headers)}) + '\n')
   if path == b'/team/health':
    body = json.dumps({'ok':True, 'auth_mode':'none'}).encode()
    self.wfile.write(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
@@ -2454,9 +2455,9 @@ class Mount(socketserver.StreamRequestHandler):
    self.wfile.write(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
    return
   if path == b'/team/%20/v1/events':
-   print(json.dumps({'op':'events'}), flush=True)
+   sys.stdout.write('{"op":"events"}\n')
   with socket.create_connection(('127.0.0.1', int(sys.argv[2])), timeout=5) as remote:
-   remote.sendall(b' '.join((method, path[len(b'/team/%20'):], protocol)) + b'\r\n' + b''.join(headers) + b'\r\n' + self.rfile.read(length))
+   remote.sendall(b' '.join((method, path[len(b'/team/%20'):], protocol)) + b'\r\n' + b''.join(headers) + b'\r\n' + request_body)
    with remote.makefile('rb', buffering=0) as source:
     try:
      shutil.copyfileobj(source, self.wfile)

@@ -3032,6 +3032,9 @@ class Mount(socketserver.StreamRequestHandler):
     headers.append(line)
    if line.lower().startswith(b'content-length:'):
     length = int(line.split(b':', 1)[1])
+  if not 0 <= length <= 65536: return
+  request_body = self.rfile.read(length)
+  if len(request_body) != length: return
   for prefix, backend in ((b'/team/%20', sys.argv[2]), (b'/team', sys.argv[3])):
    if path.startswith(prefix + b'/'):
     suffix = path[len(prefix):]
@@ -3040,12 +3043,13 @@ class Mount(socketserver.StreamRequestHandler):
    self.wfile.write(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
    return
   auth = [h.split(b':', 1)[1].strip() for h in headers if h.lower().startswith(b'authorization:')]
-  print(json.dumps(dict(op='request', path=path.decode('ascii'), mount=prefix.decode(),
-                        auth='none' if not auth else 'control' if auth == [b'Bearer ' + sys.argv[4].encode()] else 'other')), flush=True)
+  # Emit the record and newline in one pipe write; other requests run concurrently.
+  sys.stdout.write(json.dumps(dict(op='request', path=path.decode('ascii'), mount=prefix.decode(),
+                        auth='none' if not auth else 'control' if auth == [b'Bearer ' + sys.argv[4].encode()] else 'other')) + '\n')
   headers.append(b'Host: 127.0.0.1:' + backend.encode('ascii') + b'\r\n')
   with socket.create_connection(('127.0.0.1', int(backend)), timeout=5) as remote:
    remote.settimeout(None)  # An idle SSE stream is still connected.
-   remote.sendall(b' '.join((method, suffix, protocol)) + b'\r\n' + b''.join(headers) + b'\r\n' + self.rfile.read(length))
+   remote.sendall(b' '.join((method, suffix, protocol)) + b'\r\n' + b''.join(headers) + b'\r\n' + request_body)
    with remote.makefile('rb', buffering=0) as source:
     try:
      shutil.copyfileobj(source, self.wfile)

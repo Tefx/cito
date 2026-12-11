@@ -469,12 +469,12 @@ fn run_directory_action(
             let work = guard.prepare_directory_call(action)?;
             (work, guard.access.clone())
         };
-        let result = run_captured(service, access.clone(), &work);
+        let mut result = run_captured(service, access.clone(), &work);
         let guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
         if guard.check_action(ui_generation).is_err()
             || !guard.directory_open
             || guard.directory_request != request
-            || !work.current(&guard, &access)
+            || !work.revalidate(&guard, &access, result.as_mut().ok())
         {
             return Ok(());
         }
@@ -1258,7 +1258,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let request = s.directory_request;
             drop(guard);
             // UI sends publish exactly once; MCP's recovery and poll are specific to tool calls.
-            let result = if send || matches!(work, ToolCall::HubControl { .. }) {
+            let mut result = if send || matches!(work, ToolCall::HubControl { .. }) {
                 work.execute(&access)
             } else {
                 run_captured(owner, access.clone(), &work)
@@ -1266,7 +1266,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
             let s = (*guard).borrow_mut();
             let ui_current = s.check_action(ui).is_ok();
-            let stale = !ui_current || !work.current(s, &access);
+            let stale = !ui_current || !work.revalidate(s, &access, result.as_mut().ok());
             let result = 'settle: {
                 if let Some(before) = lifecycle
                     .as_ref()

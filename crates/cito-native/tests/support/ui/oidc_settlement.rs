@@ -603,7 +603,6 @@ fn real_host_and_invite_receipts_settle_the_initiating_request() {
 
 #[test]
 fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
-    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     let _lock = serial();
     let f = Fixture::new(
@@ -619,27 +618,12 @@ fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        assert!(reader.read_line(&mut line).unwrap() > 0);
-        assert_eq!(line, "GET /health HTTP/1.1\r\n");
-        loop {
-            line.clear();
-            assert!(reader.read_line(&mut line).unwrap() > 0);
-            if line == "\r\n" {
-                break;
-            }
-        }
+        assert_eq!(
+            read_mock_request(&stream).unwrap().line,
+            "GET /health HTTP/1.1"
+        );
         let body = json!({"ok":true,"auth_mode":"oidc","oidc":{"issuer":"https://new-id.example.com","client_id":"new-client","redirect_port":8500}}).to_string();
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
+        reply_mock_http(&mut stream, "200 OK", "application/json", body.as_bytes()).unwrap();
     });
     input(&f, p, "settings_hub_url", &url);
     input(&f, p, "settings_hub_redirect_port", " 8400 ");

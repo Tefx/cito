@@ -4071,9 +4071,41 @@ fn oidc_admission_preserves_rpc_observations_and_defers_due_workers() -> Result<
         )?,
         [json!({"signal_id":"signal"})]
     );
+    // Reap the denied credential between obtaining an all-Hubs result and publishing it.
+    let find = mcp::ToolCall::Find {
+        args: json!({}),
+        harness: None,
+        candidate_hubs: vec!["local".into(), "work".into()],
+        mine: false,
+    };
+    service.listen(
+        "local",
+        &json!({"about":"Directory peer"}),
+        &json!({"harness":"fixture","session_id":"review"}),
+    )?;
+    let captured = service.access.clone();
+    let mut result = find.execute(&captured)?;
+    let peers = result["listeners"].clone();
+    assert!(peers
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["session_id"] == "review"));
     service.reload_slots()?;
     assert!(!service.slot("work")?.has_bearer());
     check_projection(&service, "connected", true)?;
+    assert!(slot.closed.load(Ordering::Acquire));
+    assert!(find.revalidate(&service, &captured, Some(&mut result)));
+    assert_eq!(result["listeners"], peers);
+    assert_eq!(
+        result["warnings"],
+        json!([{"hub":"work","message":format!("FORBIDDEN: {denial}")} ])
+    );
+    // A replacement that can now serve rows cannot be represented by the old warning.
+    service
+        .slot("work")?
+        .set_credentials(Some("new-token".into()), u64::MAX);
+    assert!(!find.revalidate(&service, &captured, Some(&mut result)));
     Ok(())
 }
 

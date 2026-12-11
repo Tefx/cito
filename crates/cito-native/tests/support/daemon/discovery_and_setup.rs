@@ -429,22 +429,9 @@ with open(os.path.join(os.environ['HOME'], 'ui-frames'), 'w') as out:
     assert!(receipt("first").is_none() && receipt("other").is_none());
     assert_eq!(http(f.port, "/health", None).0, 200);
     let fail_discovery = |mut stream: std::net::TcpStream| {
-        use std::io::{BufRead, BufReader, Write};
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
-            .unwrap();
-        stream.set_nonblocking(false).unwrap();
-        let mut reader = BufReader::new(&stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
+        let line = read_mock_request(&stream).unwrap().line;
         assert!(line.contains("/.well-known/openid-configuration"), "{line}");
-        while line != "\r\n" {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-        }
-        stream
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-            .unwrap();
+        reply_mock_http(&mut stream, "200 OK", "application/json", b"{}").unwrap();
     };
     connections.into_iter().flatten().for_each(fail_discovery);
     wait(|| {

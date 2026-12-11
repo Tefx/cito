@@ -42,14 +42,6 @@ pub(super) fn spawn_named_cat(f: &Fixture, argv0: &str) -> usize {
     process
 }
 
-/// Read exactly one JSON body after the fixture has inspected its HTTP headers.
-#[allow(dead_code)] // Adopted by the harness tests in Wave 2.
-pub(super) fn read_http_json(mut reader: impl std::io::Read, content_length: usize) -> Value {
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body).unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
 pub(super) fn wait_for_connection(listener: &impl std::os::fd::AsRawFd) {
     assert!(
         cito_native::support::poll_until(
@@ -81,21 +73,19 @@ pub(super) fn bridge_request(listener: &UnixListener) -> (std::os::unix::net::Un
 fn health_probe(listener: &std::net::TcpListener) -> std::net::TcpStream {
     wait_for_connection(listener);
     let (stream, _) = listener.accept().unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let mut headers = BufReader::new(&stream).lines();
-    assert_eq!(headers.next().unwrap().unwrap(), "GET /health HTTP/1.1");
-    while !headers.next().unwrap().unwrap().is_empty() {}
+    assert_eq!(
+        read_mock_request(&stream).unwrap().line,
+        "GET /health HTTP/1.1"
+    );
     stream
 }
 
 fn reply_health(mut connection: std::net::TcpStream, body: &Value) {
-    let body = body.to_string();
-    write!(
-        connection,
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+    reply_mock_http(
+        &mut connection,
+        "200 OK",
+        "application/json",
+        body.to_string().as_bytes(),
     )
     .unwrap();
 }

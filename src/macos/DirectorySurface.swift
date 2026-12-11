@@ -1178,6 +1178,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             table.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false)
             if revealSelection { table.scrollRowToVisible(selectedRow) }
         }
+        // The coverage banner may have resized the enclosing clip view in this pass.
+        directoryScrollView?.layoutSubtreeIfNeeded()
         table.layoutSubtreeIfNeeded()
         if !revealSelection, let scroll = directoryScrollView {
             let point = offset ?? .zero
@@ -1186,6 +1188,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             bounds.origin = NSPoint(x: point.x, y: y)
             scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        // An offscreen panel does not get a display pass to mount its new viewport.
+        let visible = table.rows(in: table.visibleRect)
+        if visible.length > 0 {
+            for row in visible.location..<NSMaxRange(visible) {
+                _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+            }
         }
         mountedDirectoryMode = activeDirectoryMode
     }

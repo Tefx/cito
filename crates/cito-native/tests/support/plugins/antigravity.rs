@@ -46,36 +46,26 @@ impl AntigravityMock {
                     break;
                 }
                 stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                stream
                     .set_write_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
-                let mut reader = BufReader::new(&mut stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 {
+                let Ok(MockRequest {
+                    line,
+                    headers,
+                    body,
+                }) = read_mock_request(&stream)
+                else {
                     continue;
-                }
-                let request_line = std::mem::take(&mut line);
-                let mut headers = std::collections::BTreeMap::new();
-                loop {
-                    line.clear();
-                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    let (key, val) = line.split_once(':').unwrap();
-                    headers.insert(key.to_ascii_lowercase(), val.trim().to_owned());
-                }
+                };
                 // An unrelated loopback client can still be retrying a port the OS
                 // reassigned. Reject foreign traffic without taking down the fixture.
                 if !headers.contains_key("x-codeium-csrf-token")
                     && !headers.contains_key("x-antigravity-csrf-token")
                 {
-                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    let _ =
+                        reply_mock_http(&mut stream, "403 Forbidden", "application/json", b"{}");
                     continue;
                 }
-                let mut words = request_line.split_ascii_whitespace();
+                let mut words = line.split_ascii_whitespace();
                 assert_eq!(words.next(), Some("POST"));
                 let path = words.next().unwrap();
                 assert_eq!(words.next(), Some("HTTP/1.1"));
@@ -91,16 +81,13 @@ impl AntigravityMock {
                 assert_eq!(headers["connect-protocol-version"], "1");
                 assert_eq!(headers["x-codeium-csrf-token"], "test-token");
                 assert_eq!(headers["x-antigravity-csrf-token"], "test-token");
-                let len = headers["content-length"].parse().unwrap();
                 let request = if method == "JetboxSubscribeToState" {
                     assert_eq!(headers["content-type"], "application/connect+json");
-                    let mut bytes = vec![0; len];
-                    std::io::Read::read_exact(&mut reader, &mut bytes).unwrap();
-                    assert_eq!(bytes, b"\x00\x00\x00\x00\x02{}");
+                    assert_eq!(body, b"\x00\x00\x00\x00\x02{}");
                     json!({})
                 } else {
                     assert_eq!(headers["content-type"], "application/json");
-                    read_http_json(&mut reader, len)
+                    serde_json::from_slice(&body).unwrap()
                 };
                 let (status, mime, body) = match reply(method, request) {
                     ConnectReply::Json(status, body) => {
@@ -116,12 +103,11 @@ impl AntigravityMock {
                     ConnectReply::Disconnect => continue,
                     ConnectReply::WaitForDisconnect => {
                         let mut byte = [0];
-                        assert_eq!(std::io::Read::read(&mut reader, &mut byte).unwrap(), 0);
+                        assert_eq!(std::io::Read::read(&mut stream, &mut byte).unwrap(), 0);
                         continue;
                     }
                 };
-                write!(stream, "HTTP/1.1 {status} Response\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-                stream.write_all(&body).unwrap();
+                reply_mock_http(&mut stream, &format!("{status} Response"), mime, &body).unwrap();
             }
         });
         Self {
@@ -1422,6 +1408,9 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         _ => panic!("Unexpected RPC {method}"),
     });
     assert_eq!(http(mock.port, "/v1/rpc", Some(&json!({}))).0, 403);
+    // Include a body larger than BufReader's prefetch, at the fixture's 64 KiB limit.
+    let body = Value::String("x".repeat(65536 - 2));
+    assert_eq!(http(mock.port, "/v1/rpc", Some(&body)), (403, json!({})));
     let discovery = || f.plugin(ANTIGRAVITY, json!({"op":"discover_sessions"}));
     let rows = discovery();
     let rows = rows["sessions"].as_array().unwrap();
