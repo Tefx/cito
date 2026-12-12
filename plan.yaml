@@ -71657,7 +71657,7 @@ phases:
       (Docker base images uncached).'
   - id: v103.plugin-pi-and-codex
     name: Pi & Codex Agent Host Plugins Experience Rebuild
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71727,6 +71727,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T19:17:55.698902Z'
+    done_at: '2026-12-12T19:33:48.518134+00:00'
+    evidence: 'Integrated rebased commit from ba73d30c788844f6e246c1ca4069b52ef6c0a716
+      on ux/experience-rebuild (worktree removed, pruned, and CodeGraph synced).
+
+      AG-06 (`plugins/pi/cito-bridge.ts`, `tests/support/pi-bridge.mjs`): pending
+      tool output settles in place leading with outcome/Hub/next action, expandable
+      raw details, full wake body + trust preserved, and reload persistence without
+      re-queuing or treating in-memory entries as delivered.
+
+      AG-07 (`plugins/codex/native.rs`, `tests/support/plugins/codex.rs`): queue insertion
+      decoupled from thread resume; separate durable open_batches checkpoint prevents
+      duplicate desktop opens and blocks opening on unknown insertion.
+
+      Verified offline (`CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2`): node pi-bridge.mjs
+      1, cito-plugin-pi 4, cito-plugin-codex 1, native plugins::pi_bridge_ 2, native
+      plugins::codex:: 16, plus 5 Pi setup/multi-Hub/reply/UI checks. Live unstubbed
+      Pi/Codex & E2E remain UNPROVEN.'
   - id: v103.plugin-claude-and-antigravity
     name: Claude Code & Antigravity Agent Host Plugins Experience Rebuild
     status: done
