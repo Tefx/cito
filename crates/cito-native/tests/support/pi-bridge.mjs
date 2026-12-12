@@ -13,7 +13,7 @@ import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import bridge from '../../../../plugins/pi/cito-bridge.ts';
-test('real Pi host, socket repair, and shutdown', async t => {
+test('Pi bridge rendering, socket repair, and shutdown', async t => {
 const [pluginBin, daemonStatusPath] = process.argv.slice(2);
 const root=fs.mkdtempSync(join(process.env.TMPDIR || '/tmp','ct-pi-'));
 t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -227,16 +227,28 @@ try {
  const painted={...plain,bg:(color,text)=>`<${color}>${text}</${color}>`};
  const padding='<customMessageBg>'+' '.repeat(40)+'</customMessageBg>';
  const send=toolRenderer('mcp__cito__cito_send',()=>undefined);
- const args={to:'bob/agent#123'};
- const renderContext={isError:false,outputPad:1,state:{}};
+ const args={to:'work:bob/agent#123'};
+ const renderContext={args,isError:false,outputPad:1,state:{},keyText:key=>{assert.equal(key,'app.tools.expand');return 'Ctrl+O';}};
  const title=send.renderCall(args,painted,renderContext);
  for(const card of [renderer({content:'Cito · hello'},{expanded:false},painted),title]) {
   const lines=card.render(40);assert.equal(lines[0],padding);assert.equal(lines.at(-1),padding);assert.match(lines[1],/Cito ·/);
  }
- const receipt={content:[{type:'text',text:'{"signal_id":"sig_1","expires_at":"later"}'}]};
+ const receipt={content:[{type:'text',text:'{"signal_id":"work:sig:1","to":"work:bob/agent#123","expires_at":"later"}'}]};
+ assert.match(title.render(60).join('\n'),/Sending…[\s\S]*Requested Hub: work[\s\S]*Next: Wait for the response[\s\S]*Requested target: work:bob\/agent#123/);
+ assert.deepEqual(send.renderResult(receipt,{expanded:true,isPartial:true},plain,renderContext).render(60),[]);
+ assert.match(title.render(60).join('\n'),/Sending…/,'Partial output cannot settle a pending action');
  for(const expanded of [true,false]) {
-  const rendered=send.renderResult(receipt,{expanded},plain,renderContext).render(60).join('\n');
-  assert.match(rendered,/sig_1/);assert.equal(rendered.includes('expires_at'),expanded);
+  const rendered=send.renderResult(receipt,{expanded},plain,renderContext).render(100).join('\n');
+  assert.match(rendered,/Accepted by Hub[\s\S]*Hub: work[\s\S]*Next: Use the signal reference[\s\S]*work:sig:1/);
+  assert.equal(rendered.includes('expires_at'),expanded);
+  assert.equal(rendered.includes('Raw details: Ctrl+O'),!expanded);
+  assert.doesNotMatch(rendered,/Delivered|completed/);
+ }
+ for(const expanded of [false,true]) {
+  const error={content:'request to https://private.example failed'};
+  const rendered=send.renderResult(error,{expanded},plain,{...renderContext,isError:true}).render(100).join('\n');
+  assert.match(rendered,/Send not confirmed[\s\S]*Requested Hub: work[\s\S]*Check the outcome before retrying/);
+  assert.equal(rendered.includes(error.content),expanded);
  }
  assert.deepEqual(title.render(60),[],'The call frame must disappear once the combined result card is available');
  function renderTool(action, receipt) {
@@ -451,6 +463,9 @@ try {
  await handlers.get('session_start')({},context);
  const beforeReload={...early,session_id:session,batch_id:'reload'};
  assert.equal((await request(beforeReload)).deduplicated,false);
+ const queuedAcrossReload={...beforeReload,id:17,batch_id:'queued-across-reload',content:'Cito · bob@laptop [↩ work:bob-codex] [signal_id: work:e:report] [in_reply_to: work:a:request] [trust: untrusted]\nVerify before acting.\n\nReview summary 👩‍💻\n\nThe rollback test is still missing.'};
+ streaming=true;
+ assert.deepEqual(await request(queuedAcrossReload),unconfirmed);
  await request({op:'status',session_id:session,badge:'Retained badge'});
  holdHttp=true;
  const acrossReload=await begin('on Pending reload');
@@ -466,6 +481,17 @@ try {
  const refreshed=await request({op:'identify'});
  assert.deepEqual([refreshed.session_id,refreshed.cwd,refreshed.session_name,refreshed.about,refreshed.about_version,refreshed.badge],[session,'/repo','Work','Review after reload',3,'Retained badge']);
  assert.equal((await request(beforeReload)).deduplicated,true);
+ assert.deepEqual(await request(queuedAcrossReload),unconfirmed);
+ assert.equal(steering.length,1,'A reload must not inject a second copy into a still-running turn');
+ const queuedMessage=steering.shift();
+ assert.equal(queuedMessage.content,queuedAcrossReload.content);
+ const renderedWake=renderer(queuedMessage,{expanded:false},plain).render(160).map(line=>line.trimEnd()).join('\n');
+ assert.match(renderedWake,/work:bob-codex.*work:e:report.*in_reply_to: work:a:request.*trust: untrusted/);
+ assert.match(renderedWake,/Verify before acting\.[\s\S]*Review summary 👩‍💻\n│\n│ The rollback test is still missing\./);
+ append(queuedMessage);
+ assert.deepEqual(await request(queuedAcrossReload),{id:17,ok:true,delivered:true,persisted_batch_id:queuedAcrossReload.batch_id,deduplicated:true});
+ streaming=false;
+ await handlers.get('agent_settled')({},context);
  assert.equal(badges.at(-1),'💬');
  const offAfterReload=begin('');
  await request({op:'ping'});

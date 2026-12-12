@@ -1056,8 +1056,9 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
     let mut f = Fixture::new(json!({}));
     let db = cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
     db.execute(
-        "CREATE TABLE threads(id TEXT, cwd TEXT, source TEXT, recency_at_ms INTEGER);
-         INSERT INTO threads VALUES('terminal','/repo','cli',1),('desktop','/repo','vscode',2)",
+        "CREATE TABLE threads(id TEXT, cwd TEXT, source TEXT, recency_at_ms INTEGER, archived INTEGER DEFAULT 0);
+         INSERT INTO threads VALUES('terminal','/repo','cli',1,0),('desktop','/repo','vscode',2,0),
+           ('excluded','/repo','exec',3,0),('archived','/repo','cli',4,1)",
         &[],
     )
     .unwrap();
@@ -1081,11 +1082,28 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
     let queue = f.dir.join("queue");
     script(
         &queue,
-        "#!/bin/sh\nprintf '%s\\n' \"$4\" >> \"$HOME/queued-threads\"\n",
+        "#!/bin/sh\n[ \"$1\" = queue ] && [ \"$2\" = --thread ] && [ \"$4\" = --message ] && [ \"$#\" = 5 ] || exit 9\nprintf '%s\\n' \"$3\" >> \"$HOME/queued-threads\"\nprintf '%s' \"$5\" > \"$HOME/card-$3\"\n",
     );
     f.env
         .insert("CITO_CODEX_BIN".into(), queue.display().to_string());
-    let wake = |sid| json!({"op":"wake","session_id":sid,"text":"Wake","checkpoint_only":true});
+    let request_a = cito_native::core::state::format_wake_card(
+        &json!({"title":"Review"}),
+        &[
+            json!({"from_user":"alice","from_host_name":"laptop","from_listener_id":"alice-pi",
+            "signal_id":"a:request","message":"Review the release.\n\nIs the rollback test present? 👩‍💻"}),
+        ],
+        "work",
+        true,
+    );
+    let wake = |sid| json!({"op":"wake","session_id":sid,"text":request_a,"checkpoint_only":true});
+    for sid in ["excluded", "archived", "missing"] {
+        let mut request = wake(sid);
+        request["batch_id"] = json!(sid);
+        let rejected = f.plugin(CODEX, request);
+        assert_eq!(rejected["outcome"], "driver_unavailable", "{rejected}");
+        assert_eq!(rejected["queue_written"], false, "{rejected}");
+    }
+    assert!(!f.home.join("queued-threads").exists());
     let open_calls = f.home.join("mock-calls");
     // A desktop-sourced thread is still queue-only when only the TUI is running.
     let non_desktop = f.plugin(CODEX, wake("desktop"));
@@ -1110,13 +1128,37 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
     let receipt = f.plugin(CODEX, continuation);
     assert_eq!(receipt["outcome"], "delivered", "{receipt}");
     assert_eq!(receipt["open_confirmed"], true, "{receipt}");
+    for sid in ["terminal", "desktop"] {
+        let inserted = fs::read_to_string(f.home.join(format!("card-{sid}"))).unwrap();
+        assert_eq!(inserted, request_a);
+        assert!(inserted.contains("[↩ work:alice-pi] [signal_id: work:a:request]"));
+    }
     assert_eq!(
         fs::read_to_string(open_calls).unwrap(),
         "-g\ncodex://threads/wake/desktop\n"
     );
+    let answer_d = cito_native::core::state::format_wake_card(
+        &json!({"title":"Review"}),
+        &[json!({"from_user":"alice","from_listener_id":"alice-human","signal_id":"d:answer",
+            "in_reply_to":"c:decision","message":"Hold the release until rollback is covered."})],
+        "work",
+        true,
+    );
+    let mut answer = wake("desktop");
+    answer["text"] = json!(answer_d);
+    answer["wake"] = json!(false);
+    assert_eq!(f.plugin(CODEX, answer), delivered);
+    let inserted = fs::read_to_string(f.home.join("card-desktop")).unwrap();
+    assert_eq!(inserted, answer_d);
+    assert!(inserted.contains("[signal_id: work:d:answer] [in_reply_to: work:c:decision]"));
+    assert_eq!(
+        fs::read_to_string(f.home.join("mock-calls")).unwrap(),
+        "-g\ncodex://threads/wake/desktop\n",
+        "Queue-only delivery must not open or start a turn"
+    );
     assert_eq!(
         fs::read_to_string(f.home.join("queued-threads")).unwrap(),
-        "desktop\nterminal\ndesktop\n"
+        "desktop\nterminal\ndesktop\ndesktop\n"
     );
     f.stop(app);
     f.stop(cli);
@@ -1173,7 +1215,7 @@ fn codex_locked_threads_never_open_desktop() {
     let queue = f.dir.join("queue");
     script(
         &queue,
-        "#!/bin/sh\nprintf '%s\\n' \"$4\" >> \"$HOME/queued-threads\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$3\" >> \"$HOME/queued-threads\"\n",
     );
     f.env
         .insert("CITO_CODEX_BIN".into(), queue.display().to_string());
@@ -1287,7 +1329,12 @@ fn codex_wake_batch_survives_driver_death_and_releases_rejected_reservation() {
     assert_eq!(confirmed["continue_wake"], true, "{confirmed}");
     batches.remove(1);
     batches.push(json!(["recoverable", "confirmed"]));
-    assert_eq!(read_json(&path)["wake_batches"], json!(batches));
+    let checkpoint = read_json(&path);
+    assert_eq!(checkpoint["wake_batches"], json!(batches));
+    assert_eq!(
+        checkpoint["open_batches"],
+        json!([["recoverable", "pending"]])
+    );
     // Lose the host receipt again; the confirmed reservation must lead to the
     // same fenced routing checkpoint without needing the queue executable.
     fs::remove_file(&queue).unwrap();
@@ -1295,7 +1342,29 @@ fn codex_wake_batch_survives_driver_death_and_releases_rejected_reservation() {
     assert!(!f.home.join("mock-calls").exists());
     request["queue_written"] = confirmed["queue_written"].clone();
     request["queue_confirmed"] = confirmed["queue_confirmed"].clone();
-    assert_eq!(f.plugin(CODEX, request)["open_confirmed"], true);
+    let open = std::path::Path::new(&f.env["CITO_OPEN_BIN"]);
+    let original_open = fs::read_to_string(open).unwrap();
+    script(open, "#!/bin/sh\nexit 1\n");
+    let failed_open = f.plugin(CODEX, request.clone());
+    assert_eq!(failed_open["delivered"], false, "{failed_open}");
+    assert_eq!(failed_open["queue_confirmed"], true, "{failed_open}");
+    assert_eq!(failed_open["open_confirmed"], false, "{failed_open}");
+    script(open, &original_open);
+    f.stop(app);
+    let offline = f.plugin(CODEX, request.clone());
+    assert_eq!(offline["delivered"], false, "{offline}");
+    assert_eq!(
+        offline["reason"], "Codex desktop is not running",
+        "{offline}"
+    );
+    assert!(!f.home.join("mock-calls").exists());
+    let app = spawn_codex_desktop(&f);
+    let completed = f.plugin(CODEX, request.clone());
+    assert_eq!(completed["open_confirmed"], true, "{completed}");
+    let opens = fs::read(f.home.join("mock-calls")).unwrap();
+    request["queue_written"] = json!(false); // Lost the host's open receipt too.
+    assert_eq!(f.plugin(CODEX, request), completed);
+    assert_eq!(fs::read(f.home.join("mock-calls")).unwrap(), opens);
     assert_eq!(fs::read_to_string(&calls).unwrap(), "insert\ninsert\n");
     fs::remove_file(f.home.join("mock-calls")).unwrap();
     // A nonzero exit can come after insertion (for example, during resume).
@@ -1392,7 +1461,7 @@ fn codex_queue_literal_arguments_and_open_retry_do_not_duplicate_insertion() {
     );
     assert_eq!(
         fs::read_to_string(f.home.join("queue-args")).unwrap(),
-        "queue\n--resume\n--thread\nthread/a?# b\n--message\na message with spaces\n"
+        "queue\n--thread\nthread/a?# b\n--message\na message with spaces\n"
     );
     assert!(fs::read_to_string(f.home.join("mock-calls"))
         .unwrap()
@@ -1412,13 +1481,13 @@ fn codex_queue_literal_arguments_and_open_retry_do_not_duplicate_insertion() {
             .unwrap()
             .lines()
             .count(),
-        12
+        10
     );
     let mut retry = request;
     retry["queue_written"] = json!(true);
     let result = f.plugin(CODEX, retry.clone());
     assert_eq!(result["outcome"], "delivered_unconfirmed");
-    assert_eq!(result["open_confirmed"], true);
+    assert!(result["open_confirmed"].is_null(), "{result}");
     retry["queue_confirmed"] = json!(true);
     assert_eq!(f.plugin(CODEX, retry.clone())["outcome"], "delivered");
     script(
@@ -1431,7 +1500,7 @@ fn codex_queue_literal_arguments_and_open_retry_do_not_duplicate_insertion() {
             .unwrap()
             .lines()
             .count(),
-        12
+        10
     );
 }
 #[test]
@@ -1491,13 +1560,8 @@ send(0x01, answer[:17])
 send(0x89, b'ping')
 assert receive(10) == b'ping'
 send(0x80, answer[17:])
-status = request()
-assert status['method'] == 'thread/read'
-reply(status, {'thread': {'status': {'type': 'notLoaded'}}})
-resume = request()
-assert resume['method'] == 'thread/resume'
-(root / 'resumed').touch()
-reply(resume, {})
+if reader.read(1):
+    (root / 'unexpected-after-queue').touch()
 "#,
     );
     for (key, value) in [
@@ -1513,7 +1577,7 @@ reply(resume, {})
     assert_eq!(receipt["outcome"], "delivered", "{receipt}");
     assert_eq!(receipt["queue_confirmed"], true, "{receipt}");
     assert_eq!(fs::read_to_string(f.dir.join("card")).unwrap(), text);
-    assert!(f.dir.join("resumed").exists());
+    assert!(!f.dir.join("unexpected-after-queue").exists());
     f.env.insert("DROP_QUEUE_RESPONSE".into(), "1".into());
     let mut request = request;
     request["batch_id"] = json!("lost-proxy-receipt");
