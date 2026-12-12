@@ -70067,7 +70067,7 @@ phases:
   - id: v101.hub-mechanism
     name: Hub Engine Identity, Per-Signal Trust, Channel Return Quoting & Settlement
       Policy
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70153,6 +70153,27 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T16:42:31.417794Z'
+    done_at: '2026-12-12T17:09:53.772869+00:00'
+    evidence: 'Integrated commit: 8aa467bb89c0e80086f6475eeb256d5336d8e51b on ux/experience-rebuild.
+
+      Files modified: crates/cito-native/src/core/hub.rs, crates/cito-native/src/core/hub/regression_tests.rs,
+      crates/cito-native/tests/hub/cases.rs.
+
+      Parity: Single HubEngine identity & trust separation (UX-02/03), hosted receipt
+      spelling & exact route retention (AG-03..05), composite delivery_msgs PK + outcome_ms
+      7-day inclusive quote lookup without fallback or fabricated pruned-parent acked_at_ms
+      (returns parent_pruned_at_ms instead, TG-04), and settlement-only auto-read
+      policy & prefix/fencing invariants (TG-05). Covers E2E-07 and E2E-10 (Hub cases).
+
+      Checks run (CARGO_BUILD_JOBS=3, --test-threads=2): cargo test --locked -p cito-native
+      --lib core::hub:: (155 passed); --lib core::hub::tests:: (101 passed); --test
+      native daemon::human_and_channels:: (21 passed); --test native daemon::mcp_and_inbox::
+      (72 passed). Note: tests/hub/cases.rs runs under core::hub::tests:: (native
+      hub::cases:: filter selects 0 tests).
+
+      Remaining gaps: live Mac UI and Telegram formatting-upgrade prefix resumption
+      deferred to v101.telegram-channel and v102; forward SQLite migration compatibility
+      verified (old Hub binary against migrated DB unsupported due to PK change).'
   - id: v101.daemon-mechanism
     name: Daemon Routing, Exact Correlated composer_result Receipts & Transactional
       Protected Bulk Activity
