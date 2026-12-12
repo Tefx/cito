@@ -72232,7 +72232,7 @@ phases:
   - id: v103.fix-gate-findings
     name: Fix v103 Gate Findings (Hosted MCP Legacy Hub Alias, Singleton Rebind Draft
       Fence, Setup Preview & Partial Receipts, E2E-02 Profile Proof)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -72332,6 +72332,8 @@ phases:
     depends_on:
     - v103.fix-verify-findings
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T20:56:58.208881Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
