@@ -70177,7 +70177,7 @@ phases:
   - id: v101.daemon-mechanism
     name: Daemon Routing, Exact Correlated composer_result Receipts & Transactional
       Protected Bulk Activity
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70278,6 +70278,28 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T16:42:31.417353Z'
+    done_at: '2026-12-12T17:09:55.628483+00:00'
+    evidence: 'Integrated commit: 8f8c949bdc363bf48961ae3f4e3d1634d6ac2ed9 (rebased
+      cleanly onto 8aa467bb) on ux/experience-rebuild.
+
+      Files modified: crates/cito-native/src/core/daemon/{mcp,http_actions,projection,tests}.rs,
+      crates/cito-native/src/core/{state.rs,state/activity.rs,state_tests.rs}, crates/cito-native/tests/support/daemon/mcp_and_inbox.rs.
+
+      Parity: Explicit Hub-qualified wake return route & reply_address without fallback
+      on chosen Hub (AG-03/04); exact publishing hub & scoped signal_id in composer_result
+      frames even without local history (AG-05); parent_pruned_at_ms & legacy acked_at_ms
+      local-only convergence without queuing Hub ACK; transactional protected bulk
+      Activity (activity_bulk.version=1, mark_read_snapshot / clear_history_snapshot,
+      mark_activity_read / clear_activity_history_protected) rejecting backdated/stale/account-switched/duplicate
+      confirms with bidirectional old/new peer compatibility (MAC-05 backend, SHIP-04).
+
+      Checks run (CARGO_BUILD_JOBS=3, --test-threads=2): cargo test --locked -p cito-native
+      --lib core::state::tests:: (57 passed); --lib core::daemon:: (155 passed); --test
+      native daemon::mcp_and_inbox:: (72 passed); --test native daemon::human_and_channels::
+      (21 passed).
+
+      Remaining gaps: combined post-rebase cross-crate verify & Mac consumer UI verification
+      deferred to v101.verify-core and v102.'
   - id: v101.telegram-channel
     name: Telegram Human Channel UX, Safe Formatting & Upgrade-Safe In-Flight Prefix
       Resumption
