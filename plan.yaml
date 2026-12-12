@@ -71608,7 +71608,7 @@ phases:
       (Docker base images uncached).'
   - id: v103.plugin-pi-and-codex
     name: Pi & Codex Agent Host Plugins Experience Rebuild
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71676,9 +71676,11 @@ phases:
     depends_on:
     - v103.setup-and-plugin-sdk
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T19:17:55.698902Z'
   - id: v103.plugin-claude-and-antigravity
     name: Claude Code & Antigravity Agent Host Plugins Experience Rebuild
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71737,6 +71739,8 @@ phases:
     depends_on:
     - v103.setup-and-plugin-sdk
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T19:17:55.699277Z'
   - id: v103.consolidate
     name: Phase v103 Cross-Host, MCP, CLI & Service Pages Consolidation
     status: pending
