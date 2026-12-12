@@ -71384,7 +71384,7 @@ phases:
     agent: uiux-auditor
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -71431,8 +71431,6 @@ phases:
     depends_on:
     - v102.mac-consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-12T22:44:14.895896Z'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
