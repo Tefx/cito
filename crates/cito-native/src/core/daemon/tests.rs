@@ -2239,6 +2239,100 @@ fn advertised_explicit_hub_names_reach_standalone_health() -> Result<(), String>
 }
 
 #[test]
+fn invite_preview_and_save_reject_invalid_drafts_before_discovery() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let before = service.raw_config()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut invites = Vec::new();
+    for (key, invalid) in [
+        ("authMode", json!(42)),
+        ("auth_mode", json!(42)),
+        ("auth", json!("unknown")),
+        ("user", json!("self")),
+        ("user", json!(false)),
+        ("redirectPort", json!(65536)),
+        ("oidcRedirectPort", json!(-1)),
+        ("redirect_port", json!("443")),
+        ("token", json!(42)),
+        ("token", Value::Null),
+        ("token", json!("")),
+        ("token", json!("invalid token")),
+        ("url", json!(42)),
+    ] {
+        let mut draft = json!({"url":url});
+        draft[key] = invalid;
+        let error = service
+            .action(&json!({"op":"setup_save_hub","config":draft}))
+            .unwrap_err();
+        assert!(error.starts_with("INVALID_INPUT:"), "{key}: {error}");
+        invites.push((draft.to_string(), error.clone()));
+        draft["name"] = json!("work");
+        invites.push((draft.to_string(), error));
+    }
+    for option in ["--user self", "--auth unknown", "--redirect-port 65536"] {
+        let invite = format!("cito\tsetup --url {url} {option}");
+        let error = super::host_hub::parse_hub_invite(&invite).unwrap_err();
+        invites.push((invite, error));
+    }
+    for (invite, error) in invites {
+        for parse_only in [true, false] {
+            let action = json!({"op":"paste_hub_invite","parse_only":parse_only,"invite":invite});
+            assert_eq!(service.action(&action).unwrap_err(), error, "{action}");
+        }
+    }
+    assert_eq!(service.raw_config()?, before);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn invite_preview_and_save_agree_on_normalized_fields() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let url = "https://hub.example.com";
+    for (fields, port) in [
+        (json!({"auth_mode":"none","redirectPort":0}), json!(0)),
+        (
+            json!({"auth":"none","oidcRedirectPort":65535}),
+            json!(65535),
+        ),
+        (
+            json!({"authMode":"NONE","auth_mode":42,"redirect_port":443,"oidcRedirectPort":-1}),
+            json!(443),
+        ),
+        (json!({"auth_mode":"none","redirectPort":null}), Value::Null),
+    ] {
+        let mut draft = fields;
+        draft["url"] = json!(format!(" {url} "));
+        draft["name"] = json!("work");
+        draft["enabled"] = json!(false);
+        let mut action =
+            json!({"op":"paste_hub_invite","parse_only":true,"invite":draft.to_string()});
+        let before = service.raw_config()?;
+        let preview = service.action(&action)?;
+        let parsed = &preview["config"];
+        assert_eq!(parsed["op"], "setup_save_hub");
+        assert_eq!(parsed["url"], url);
+        assert_eq!(parsed["endpoint"], url);
+        assert_eq!(parsed["auth_mode"], "none");
+        assert_eq!(parsed["redirect_port"], port);
+        assert_eq!(parsed["set_default"], true);
+        assert_eq!(service.raw_config()?, before);
+        action["parse_only"] = json!(false);
+        assert_eq!(service.action(&action)?["committed"], true);
+        let saved = &service.raw_config()?["hubs"]["work"];
+        assert_eq!(saved["url"], parsed["url"]);
+        assert_eq!(saved["authMode"], parsed["auth_mode"]);
+        assert_eq!(saved["redirectPort"], parsed["redirect_port"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn hub_invite_parser_drops_inactive_edit_fields() -> Result<(), String> {
     use super::host_hub::parse_hub_invite;
 
@@ -7426,7 +7520,10 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
         if target.is_object() {
             assert_eq!(payload["to"], target["canonical_listener_id"]);
         } else {
-            assert_eq!(payload["to"], crate::core::identity::listener_id("none#alice", "human", "default"));
+            assert_eq!(
+                payload["to"],
+                crate::core::identity::listener_id("none#alice", "human", "default")
+            );
         }
         assert_eq!(
             payload["in_reply_to"],
@@ -8046,11 +8143,9 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
             &receipts[0]["parent_pruned_at_ms"],
             &receipts[1]["acked_at_ms"],
         ];
-        assert!(
-            timestamps
-                .iter()
-                .all(|at| at.as_i64().is_some_and(|at| at > 0))
-        );
+        assert!(timestamps
+            .iter()
+            .all(|at| at.as_i64().is_some_and(|at| at > 0)));
         assert_eq!(
             local_parents()?,
             [
@@ -8058,24 +8153,20 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
                 json!({"signal_id":parents[1],"acknowledged_at_ms":timestamps[1]}),
             ]
         );
-        assert!(
-            hub.query("SELECT 1 FROM hub_audit_log WHERE action='ack'", &[])?
-                .is_empty()
-        );
-        assert!(
-            hub.query(
+        assert!(hub
+            .query("SELECT 1 FROM hub_audit_log WHERE action='ack'", &[])?
+            .is_empty());
+        assert!(hub
+            .query(
                 "SELECT 1 FROM hub_signals WHERE acked_at_ms IS NOT NULL",
                 &[]
             )?
-            .is_empty()
-        );
-        assert!(
-            service
-                .state
-                .db
-                .query("SELECT 1 FROM pending_hub_acks", &[])?
-                .is_empty()
-        );
+            .is_empty());
+        assert!(service
+            .state
+            .db
+            .query("SELECT 1 FROM pending_hub_acks", &[])?
+            .is_empty());
         Ok(())
     })
 }

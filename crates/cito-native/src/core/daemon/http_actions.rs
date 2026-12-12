@@ -772,21 +772,6 @@ fn run_login(
     )
 }
 
-// A structured invite can carry whitespace inside the URL field. Admit the
-// submitted spelling before the invite parser checks its destination.
-fn parse_submitted_invite(raw: &str) -> Result<Value, String> {
-    if raw.trim_start().starts_with('{') {
-        let mut invite: Value =
-            serde_json::from_str(raw).map_err(|_| "INVALID_INPUT: Invalid hub invite")?;
-        if let Some(url) = invite["url"].as_str() {
-            invite["url"] = json!(crate::plugins::validate_nats_url(url)?);
-        }
-        parse_hub_invite(&invite.to_string())
-    } else {
-        parse_hub_invite(raw)
-    }
-}
-
 fn save_hub_base(
     service: &DaemonService,
     before: &Value,
@@ -1100,7 +1085,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         };
         let invite = op == "paste_hub_invite";
         let mut submitted = if invite {
-            parse_submitted_invite(string(action, "invite"))?
+            parse_hub_invite(string(action, "invite"))?
         } else {
             action.clone()
         };
@@ -2816,10 +2801,14 @@ impl DaemonService {
             }
             "paste_hub_invite" => {
                 let trimmed = string(action, "invite").trim();
-                let parse_only = action["parse_only"] == true;
-                let structured = trimmed.starts_with('{') || trimmed.starts_with("cito ");
-                let mut invite = if !parse_only || structured {
-                    parse_submitted_invite(trimmed)?
+                let structured = trimmed.starts_with('{')
+                    || trimmed
+                        .strip_prefix("cito")
+                        .is_some_and(|s| s.starts_with(char::is_whitespace));
+                let mut invite = if structured {
+                    let mut invite = parse_hub_invite(trimmed)?;
+                    invite["endpoint"] = json!(canonical_hub_endpoint(string(&invite, "url"))?);
+                    invite
                 } else {
                     match canonical_hub_endpoint(trimmed) {
                         Ok(endpoint) if endpoint == "local://" => {
@@ -2829,20 +2818,10 @@ impl DaemonService {
                         Err(_) => json!({"url":trimmed,"endpoint":""}),
                     }
                 };
-                if let Some(port) = invite
-                    .get("redirectPort")
-                    .or_else(|| invite.get("oidcRedirectPort"))
-                    .cloned()
-                {
-                    invite["redirect_port"] = port;
-                }
-                if parse_only && structured {
-                    invite["endpoint"] = json!(canonical_hub_endpoint(string(&invite, "url")).ok());
-                }
                 let raw = self.raw_config()?;
                 let (default, profiles, _) =
                     crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
-                if parse_only && !matches!(string(&invite, "endpoint"), "" | "local://") {
+                if !matches!(string(&invite, "endpoint"), "" | "local://") {
                     let editing = action["original_name"].as_str().filter(|s| !s.is_empty());
                     let resolved = available_hub_name(
                         None,

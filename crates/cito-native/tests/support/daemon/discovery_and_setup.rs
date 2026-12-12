@@ -1226,10 +1226,31 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     let f = Fixture::new(json!({}));
     let endpoint = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     endpoint.set_nonblocking(true).unwrap();
-    let invite = format!(
-        "cito setup --url http://{} --hub work",
-        endpoint.local_addr().unwrap()
-    );
+    let url = format!("http://{}", endpoint.local_addr().unwrap());
+    let mut cases = vec![
+        (format!("cito setup --url {url} --hub work"), None),
+        ("not-an-invite".into(), Some("Invalid hub invite")),
+        (format!("cito setup --url {url} --user self"), Some("User must")),
+        (format!("cito setup --url {url} --auth unknown"), Some("access mode")),
+        (format!("cito setup --url {url} --redirect-port 65536"), Some("Invalid hub invite")),
+        (json!({"url":format!(" {url} "),"auth_mode":"none","redirectPort":0}).to_string(), None),
+        (json!({"url":url,"authMode":"none","auth_mode":42,"redirect_port":65535,"oidcRedirectPort":-1}).to_string(), None),
+    ];
+    for (key, invalid, error) in [
+        ("authMode", json!(42), "access mode"),
+        ("auth_mode", json!(42), "access mode"),
+        ("auth", json!("unknown"), "access mode"),
+        ("user", json!("self"), "User must"),
+        ("redirectPort", json!(65536), "redirectPort"),
+        ("redirect_port", json!(-1), "redirectPort"),
+        ("oidcRedirectPort", json!("443"), "redirectPort"),
+        ("token", json!(42), "token must be a string"),
+        ("url", json!(42), "URL must be a string"),
+    ] {
+        let mut draft = json!({"url":url});
+        draft[key] = invalid;
+        cases.push((draft.to_string(), Some(error)));
+    }
     let entries = |dir| {
         let mut names: Vec<_> = fs::read_dir(dir)
             .unwrap()
@@ -1243,24 +1264,30 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
         entries(&f.state),
         entries(&f.home),
     );
-    for (input, valid) in [(invite.as_str(), true), ("not-an-invite", false)] {
+    for (input, error) in cases {
         let output = f
-            .command_builder(NATIVE, &["setup", "--dry-run", "--json", "--invite", input])
+            .command_builder(
+                NATIVE,
+                &["setup", "--dry-run", "--json", "--invite", &input],
+            )
             .output()
             .unwrap();
         assert_eq!(
             output.status.code(),
-            Some(if valid { 0 } else { 1 }),
-            "{output:?}"
+            Some(if error.is_some() { 1 } else { 0 }),
+            "{input}: {output:?}"
         );
-        if valid {
+        if let Some(error) = error {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(error),
+                "{input}: {output:?}"
+            );
+        } else {
             let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(receipt["ok"], true);
             assert_eq!(receipt["op"], "paste_hub_invite");
             assert_eq!(receipt["dry_run"], true);
-        } else {
-            assert!(output.stdout.is_empty(), "{output:?}");
-            assert!(String::from_utf8_lossy(&output.stderr).contains("Invalid hub invite"));
         }
         assert_eq!(
             (

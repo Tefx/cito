@@ -855,7 +855,7 @@ pub fn discover_hub_config(mut config: Value) -> Result<Value, String> {
     apply_hub_auth(config, &health)
 }
 
-fn validate_hub_draft(config: &mut Value) -> Result<(), String> {
+fn prepare_hub_metadata(config: &mut Value) -> Result<(), String> {
     if !valid_profile_user(&config["user"]) {
         return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
     }
@@ -865,13 +865,22 @@ fn validate_hub_draft(config: &mut Value) -> Result<(), String> {
         fields.remove("discovered_name");
     }
     crate::plugins::validate_nats_url(config["url"].as_str().unwrap_or_default())?;
-    if config
-        .get("authMode")
-        .is_some_and(|value| !value.is_string())
-    {
-        return Err("INVALID_INPUT: Choose a valid access mode.".into());
-    }
     Ok(())
+}
+
+/// Validate supplied fields before discovery. Missing credentials and OIDC
+/// settings can still come from a saved profile or the Hub's health response.
+pub(super) fn validate_hub_draft(config: &mut Value) -> Result<(), String> {
+    prepare_hub_metadata(config)?;
+    if let Some(mode) = config.get_mut("authMode") {
+        let mode_name = mode
+            .as_str()
+            .and_then(|raw| canonical_auth_mode(raw).ok())
+            .ok_or("INVALID_INPUT: Choose a valid access mode.")?;
+        *mode = json!(mode_name);
+    }
+    redirect_port(config)?;
+    validate_hub_token(config.get("token"))
 }
 
 /// Probe before the write lock. A pre-read health result can also select an unnamed profile.
@@ -883,14 +892,15 @@ pub(super) fn admit_hub_config(
     rediscover: bool,
     health: Option<HubProbeOutcome>,
 ) -> Result<(Value, Option<&'static str>, HubProbeOutcome), String> {
-    validate_hub_draft(&mut config)?;
-    let url = configured_hub_url(&config);
     let mut base = base.clone();
     canonicalize_hub_aliases(&mut base);
     if !rediscover
         && health.is_none()
         && base.is_object()
-        && crate::plugins::same_canonical_hub_endpoint(configured_hub_url(&base), url)
+        && crate::plugins::same_canonical_hub_endpoint(
+            configured_hub_url(&base),
+            configured_hub_url(&config),
+        )
         && hub_enabled(&base) == hub_enabled(&config)
         && [
             "authMode",
@@ -903,10 +913,12 @@ pub(super) fn admit_hub_config(
         .iter()
         .all(|key| base.get(*key) == config.get(*key))
     {
+        prepare_hub_metadata(&mut config)?;
         return Ok((config, None, HubProbeOutcome::Skipped));
     }
+    validate_hub_draft(&mut config)?;
     let health = if hub_enabled(&config) {
-        health.unwrap_or_else(|| probe_hub_health(url, true))
+        health.unwrap_or_else(|| probe_hub_health(configured_hub_url(&config), true))
     } else {
         HubProbeOutcome::Skipped
     };
@@ -1086,22 +1098,19 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
         config["discovered_name"] = json!(name);
     }
     let nonempty = |key: &str| config[key].as_str().is_some_and(|s| !s.trim().is_empty());
-    validate_hub_token(config.get("token"))?;
     if config["url"] == "local://" {
-        redirect_port(&config)?;
         config["authMode"] = json!("none");
         return Ok(config);
     }
     let mode = config["authMode"]
         .as_str()
-        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| match health {
             HubProbeOutcome::Healthy { auth_mode, .. } => auth_mode,
             _ if nonempty("token") => "token",
             _ if nonempty("issuer") || nonempty("clientId") => "oidc",
             _ => "none",
         })
-        .to_ascii_lowercase();
+        .to_owned();
     if let HubProbeOutcome::Healthy {
         oidc, auth_mode, ..
     } = health
@@ -1120,17 +1129,12 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
             }
         }
     }
-    if !matches!(mode.as_str(), "none" | "token" | "oidc") {
-        return Err("INVALID_INPUT: Choose a valid access mode.".into());
-    }
     config["authMode"] = json!(mode);
     if mode == "token" && config["token"].as_str().is_none_or(|s| s.trim().is_empty()) {
         return Err("INVALID_INPUT: A shared access token is required.".into());
     }
     if mode == "oidc" {
         super::login::Settings::new(&config)?;
-    } else {
-        redirect_port(&config)?;
     }
     Ok(config)
 }
@@ -1703,19 +1707,20 @@ mod tests {
         .unwrap();
         let legacy = &hubs["work"];
         assert_eq!(legacy["token"], "");
+        let admit = |base: &Value, patch: Value| {
+            let merged = merge_hub_config(base, &patch).unwrap();
+            admit_hub_config(base, merged, false, true, Some(HubProbeOutcome::Skipped))
+                .map(|(config, _, _)| config)
+        };
         for (base, patch) in [
             (legacy, json!({"user":"alice"})),
             (&Value::Null, json!({"url":legacy["url"],"token":""})),
         ] {
-            assert!(apply_hub_auth(
-                merge_hub_config(base, &patch).unwrap(),
-                &HubProbeOutcome::Skipped
-            )
-            .unwrap_err()
-            .contains("token is required"));
+            assert!(admit(base, patch)
+                .unwrap_err()
+                .contains("token is required"));
         }
-        let repaired = merge_hub_config(legacy, &json!({"token":"replacement"})).unwrap();
-        let repaired = apply_hub_auth(repaired, &HubProbeOutcome::Skipped).unwrap();
+        let repaired = admit(legacy, json!({"token":"replacement"})).unwrap();
         assert_eq!(repaired["token"], "replacement");
         assert_eq!(
             merge_hub_config(&repaired, &json!({"token":""})).unwrap(),
