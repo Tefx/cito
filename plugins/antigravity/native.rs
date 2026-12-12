@@ -139,6 +139,21 @@ impl Hub {
                 read_rpc_body(response).ok_or(RpcFailure::Uncertain)?
             }
             Ok(_) => return Err(RpcFailure::Uncertain),
+            Err(ureq::Error::Status(status, response)) if send => {
+                // After handing off a write, release its reservation only for
+                // a definite rejection. A gateway failure or an unrecognized
+                // response can arrive after the host has submitted the message.
+                let body = read_rpc_body(response);
+                let code = body.as_ref().and_then(|v| str_at(v, "code"));
+                return Err(match (status, code) {
+                    (400, Some("invalid_argument" | "failed_precondition"))
+                    | (401, Some("unauthenticated"))
+                    | (403, Some("permission_denied"))
+                    | (501, Some("unimplemented")) => RpcFailure::Rejected,
+                    (404, Some("not_found")) => RpcFailure::NotFound,
+                    _ => RpcFailure::Uncertain,
+                });
+            }
             Err(ureq::Error::Status(404, _)) => return Err(RpcFailure::NotFound),
             Err(ureq::Error::Status(status, response)) => {
                 let body = read_rpc_body(response);
@@ -228,14 +243,19 @@ impl Hub {
         if let Some(conversation) = response.get_mut("conversation") {
             response = conversation.take();
         }
-        if rpc_id(&response).map_or_else(
-            || {
-                !["metadata", "annotations", "state"]
+        // Some host versions omit the ID on an exact GetConversation. If
+        // identity is reported, every supplied field must match this request.
+        let reported = [
+            response.get("conversationId"),
+            response["metadata"].get("conversationId"),
+            response.get("id"),
+        ];
+        if reported.iter().flatten().any(|id| id.as_str() != Some(sid))
+            || (reported.iter().all(Option::is_none)
+                && !["metadata", "annotations", "state"]
                     .iter()
-                    .any(|key| response[key].is_object())
-            },
-            |reported| reported != sid,
-        ) {
+                    .any(|key| response[key].is_object()))
+        {
             return Err(RpcFailure::Uncertain);
         }
         Ok(response)

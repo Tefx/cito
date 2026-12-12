@@ -875,14 +875,16 @@ impl WakeRoute {
                 json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude messaging socket is unavailable"})
             }
             Self::Queued { .. } => {
-                json!({"ok":true,"outcome":"delivered_unconfirmed","reason":"Queued for the next hook event"})
+                json!({"ok":true,"outcome":"delivered_unconfirmed","queue_written":true,"queue_confirmed":true,"reason":"Queued for the next hook event"})
             }
-            Self::Delivered => json!({"ok":true,"outcome":"delivered"}),
+            Self::Delivered => {
+                json!({"ok":true,"outcome":"delivered","queue_written":true,"queue_confirmed":true})
+            }
             Self::Expired => {
                 json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude bridge delivery deadline expired"})
             }
             Self::Unknown => {
-                json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude messaging delivery could not be confirmed; not replayed"})
+                json!({"ok":true,"outcome":"delivered_unconfirmed","queue_written":true,"queue_confirmed":false,"insertion_unknown":true,"reason":"Claude messaging delivery could not be confirmed; not replayed"})
             }
         }
     }
@@ -1073,21 +1075,36 @@ fn bridge(req: &Value) -> std::result::Result<Value, BridgeFailure> {
     Err(BridgeFailure::Uncertain)
 }
 fn wake(req: &Value) -> Result<Value> {
+    let sid = validate_session(raw_str_at(req, "session_id").ok_or("Session ID is required")?)?;
+    let batch = str_at(req, "batch_id").ok_or("Batch ID is required")?;
+    {
+        let _lock = queue_lock(req, &sid)?;
+        // A confirmed UDS receipt is stronger than the daemon's insertion
+        // checkpoint, which may only refer to a queued hook wake.
+        match receipts(req, &sid) {
+            Ok((_, ledger)) => {
+                if let Some(route) = receipt_route(&ledger, batch) {
+                    return Ok(route.response());
+                }
+            }
+            Err(error) if req["queue_written"] != true => return Err(error),
+            Err(_) => {} // A daemon checkpoint still forbids another submission.
+        }
+        if req["queue_written"] == true {
+            return Ok(if req["queue_confirmed"] == true {
+                WakeRoute::Queued { appended: false }.response()
+            } else {
+                WakeRoute::Unknown.response()
+            });
+        }
+    }
     let endpoint = pid(req);
     if endpoint.is_some_and(|p| !interactive_candidate(req, p)) {
         return Ok(
             json!({"ok":true,"outcome":"driver_unavailable","reason":"Endpoint is not an interactive Claude process"}),
         );
     }
-    let sid = validate_session(raw_str_at(req, "session_id").ok_or("Session ID is required")?)?;
-    let batch = str_at(req, "batch_id").ok_or("Batch ID is required")?;
     let content = req["text"].as_str().ok_or("Wake text is required")?;
-    {
-        let _lock = queue_lock(req, &sid)?;
-        if let Some(route) = receipt_route(&receipts(req, &sid)?.1, batch) {
-            return Ok(route.response());
-        }
-    }
     let fallback = || Ok(append_wake(req, &sid, req, None)?.response());
     let Some(p) = endpoint else { return fallback() };
     let path = state(req).join(format!("sockets/claude-pid-{p}.sock"));
@@ -1120,7 +1137,13 @@ fn wake(req: &Value) -> Result<Value> {
     };
     let endpoint = match bridge(req) {
         Ok(endpoint) => endpoint,
-        Err(BridgeFailure::Uncertain) => return Ok(WakeRoute::Unknown.response()),
+        Err(BridgeFailure::Uncertain) => {
+            // Identify did not submit anything, but a live unresponsive bridge
+            // is not permission to bypass its session check.
+            return Ok(
+                json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude bridge did not identify the session"}),
+            );
+        }
         Err(BridgeFailure::DeadSocket) => return dead_socket_fallback(),
     };
     if endpoint["ok"] != true {
@@ -1172,8 +1195,18 @@ fn wake(req: &Value) -> Result<Value> {
         Ok(reply) if reply["via"] == "uds" && reply["ok"] == true => {
             Ok(WakeRoute::Delivered.response())
         }
-        Ok(reply) if reply["ok"] == true => {
-            Ok(json!({"ok":true,"outcome":"delivered_unconfirmed","reason":null}))
+        Ok(reply) if reply["ok"] == true && reply["delivered"] == true => {
+            Ok(WakeRoute::Queued { appended: false }.response())
+        }
+        // Persistence can fail after the queue changes (for example, on fsync).
+        Ok(reply)
+            if reply["ok"] == true
+                || matches!(
+                    reply["error"].as_str(),
+                    Some("DELIVERY_UNKNOWN" | "DELIVERY_FAILED")
+                ) =>
+        {
+            Ok(WakeRoute::Unknown.response())
         }
         Ok(reply) => Ok(
             json!({"ok":true,"outcome":"driver_unavailable","reason":response_diagnostic(&reply,"Claude bridge rejected delivery")}),

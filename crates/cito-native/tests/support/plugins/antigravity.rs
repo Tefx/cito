@@ -1371,6 +1371,10 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
             "missing" => ConnectReply::Json(404, json!({})),
             "missing-code" => ConnectReply::Json(500, json!({"code":"not_found"})),
             "transient" => ConnectReply::Json(503, json!({"code":"unavailable"})),
+            "conflicting" => ConnectReply::Json(
+                200,
+                json!({"conversationId":"conflicting","metadata":{"conversationId":"outside"},"state":{"stepCount":1}}),
+            ),
             "rpc-archived" => ConnectReply::Json(
                 200,
                 json!({"conversationId":"rpc-archived","annotations":{"archived":true}}),
@@ -1401,6 +1405,9 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
                 .push((recipient.to_owned(), text.to_owned()));
             match text {
                 "Uncertain delivery" => ConnectReply::Disconnect,
+                "Gateway failure after submission" => {
+                    ConnectReply::Json(503, json!({"code":"not_found"}))
+                }
                 "Rejected delivery" => ConnectReply::Json(400, json!({"code":"invalid_argument"})),
                 _ => ConnectReply::Json(200, json!({})),
             }
@@ -1470,6 +1477,7 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         ("archived", "closed_definitive"),
         ("rpc-archived", "closed_definitive"),
         ("transient", "transient_error"),
+        ("conflicting", "transient_error"),
     ] {
         let result = request(json!({"op":"probe","session_id":sid}));
         assert_eq!(result["status"], status, "{result}");
@@ -1554,6 +1562,9 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         activity(sid),
         json!({"kind":"user_turn","revision":at+1,"at_ms":at+1})
     );
+    let gateway = wake(sid, "gateway", "Gateway failure after submission");
+    assert_eq!(gateway["insertion_unknown"], true, "{gateway}");
+    assert_eq!(wake(sid, "gateway", "Do not replay"), gateway);
     let unknown = wake(sid, "interrupted", "Uncertain delivery");
     assert_eq!(unknown["insertion_unknown"], true, "{unknown}");
     assert_eq!(wake(sid, "interrupted", "Do not replay"), unknown);
@@ -1595,12 +1606,16 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
             ("open", "Rejected delivery"),
             ("open", "Second attempt"),
             ("rpc-clockless", "Clockless wake"),
+            ("rpc-clockless", "Gateway failure after submission"),
             ("rpc-clockless", "Uncertain delivery"),
         ]
     );
     let empty =
         request(json!({"op":"wake","session_id":"empty","batch_id":"empty","text":"Do not send"}));
     assert_eq!(empty["outcome"], "driver_unavailable");
+    let conflicting = wake("conflicting", "ambiguous", "Do not send");
+    assert_eq!(conflicting["outcome"], "driver_unavailable");
+    assert_eq!(conflicting["queue_written"], false);
     f.stop(mock.process);
     assert_eq!(discovery()["sessions"], json!([]));
     assert_eq!(

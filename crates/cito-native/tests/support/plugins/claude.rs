@@ -36,17 +36,29 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
                 writeln!(stream, "{reply}").unwrap();
             }
         });
-        let reply = f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":"session-a","batch_id":"batch-a","text":"Wake content"}));
+        let mut request = json!({"op":"wake","endpoint_pid":pid,"session_id":"session-a","batch_id":"batch-a","text":"Wake content"});
+        let reply = f.plugin(CLAUDE, request.clone());
         server.join().unwrap();
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(
             reply["outcome"],
             match mode {
                 "mismatch" => "session_switched",
+                "lost_reply" => "delivered_unconfirmed",
                 _ => "driver_unavailable",
             },
             "{reply}"
         );
+        if mode == "lost_reply" {
+            assert_eq!(reply["insertion_unknown"], true, "{reply}");
+            assert_eq!(reply["queue_written"], true, "{reply}");
+            assert_eq!(reply["queue_confirmed"], false, "{reply}");
+            // The old bridge is gone. Round-trip its daemon checkpoint into
+            // a fresh plugin process, where a dead socket usually permits fallback.
+            request["queue_written"] = reply["queue_written"].clone();
+            request["queue_confirmed"] = reply["queue_confirmed"].clone();
+            assert_eq!(f.plugin(CLAUDE, request), reply);
+        }
         assert!(!f.state.join("claude/wakes/session-a.jsonl").exists());
     }
 }
@@ -297,10 +309,9 @@ for await (const input of createInterface({input:process.stdin})) {
     fs::remove_file(&bridge_path).unwrap();
     fs::write(&bridge_path, "not a socket").unwrap();
     let receive = server("Unconfirmed message", false);
-    assert_eq!(
-        wake("unknown-batch", "Unconfirmed message")["outcome"],
-        "driver_unavailable"
-    );
+    let uncertain = wake("unknown-batch", "Unconfirmed message");
+    assert_eq!(uncertain["outcome"], "delivered_unconfirmed");
+    assert_eq!(uncertain["insertion_unknown"], true);
     receive.join().unwrap();
     listener.set_nonblocking(true).unwrap();
     assert_eq!(
@@ -312,10 +323,7 @@ for await (const input of createInterface({input:process.stdin})) {
         wake("direct-batch", "still not reposted")["outcome"],
         "delivered"
     );
-    assert_eq!(
-        wake("unknown-batch", "must not fall back")["outcome"],
-        "driver_unavailable"
-    );
+    assert_eq!(wake("unknown-batch", "must not fall back"), uncertain);
     assert!(!queue.exists());
     assert_eq!(hook("Stop"), json!({}));
     assert_eq!(
@@ -1563,7 +1571,11 @@ fn claude_flock_torn_lines_concurrent_drain_and_passive_stop() {
         );
     }
     f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"passive","text":"next prompt","wake":false}));
-    f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"wake","text":"continue","wake":true}));
+    let mut request = json!({"op":"wake","session_id":"session-a","batch_id":"wake","text":"continue","wake":true});
+    let queued = f.plugin(CLAUDE, request.clone());
+    assert_eq!(queued["outcome"], "delivered_unconfirmed");
+    assert_eq!(queued["queue_written"], true);
+    assert_eq!(queued["queue_confirmed"], true);
     assert_eq!(
         hook("Stop"),
         json!({"decision":"block","reason":"continue"})
@@ -1572,6 +1584,9 @@ fn claude_flock_torn_lines_concurrent_drain_and_passive_stop() {
         hook("UserPromptSubmit")["hookSpecificOutput"]["additionalContext"],
         "next prompt"
     );
+    request["queue_written"] = queued["queue_written"].clone();
+    request["queue_confirmed"] = queued["queue_confirmed"].clone();
+    assert_eq!(f.plugin(CLAUDE, request), queued);
     assert_eq!(hook("Stop"), json!({}));
     assert!(
         !f.state.join("state.sqlite").exists(),

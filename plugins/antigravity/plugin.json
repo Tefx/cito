@@ -18,6 +18,6 @@
   ],
   "command": ["./bin/cito-plugin-antigravity"],
   "version": "0.32.0",
-  "postSetupHint": "Active and new Antigravity conversations can listen",
+  "postSetupHint": "Open the intended conversation in agy or Antigravity.app, then listen from Cito.",
   "postDisconnectHint": "Disconnected · Active Antigravity listeners stopped"
 }
