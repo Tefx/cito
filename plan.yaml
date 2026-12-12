@@ -72004,6 +72004,7 @@ phases:
     - v103.consolidate
     - v103.fix-verify-findings
     - v103.fix-gate-findings
+    - v103.fix-invite-preview-parity
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72067,6 +72068,7 @@ phases:
     - v103.consolidate
     - v103.fix-verify-findings
     - v103.fix-gate-findings
+    - v103.fix-invite-preview-parity
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72118,6 +72120,7 @@ phases:
     - v103.consolidate
     - v103.fix-verify-findings
     - v103.fix-gate-findings
+    - v103.fix-invite-preview-parity
     agent: gate-reviewer
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
@@ -72361,6 +72364,69 @@ phases:
       1 passed; plugins:: 113 passed; daemon::discovery_and_setup:: 43 passed; v0.32.0
       upgrade test 1 passed; native Hub HTTP test passed; rustfmt --check and git
       diff --check exited 0.'
+  - id: v103.fix-invite-preview-parity
+    name: Fix OPS-04 Invite Preview & Execution Pre-Network Admission Parity (v103)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- OPS-04 (`v103.gate` DELTA FAIL on `f6851294`):\
+      \ Unify pure offline invite parsing and pre-network draft admission into one\
+      \ shared pure path (downward projection, retiring the duplicate `parse_submitted_invite`\
+      \ divergence in `crates/cito-native/src/core/daemon/http_actions.rs:777` by\
+      \ unifying in `parse_hub_invite` / shared `core::config` validation) so CLI\
+      \ `cito setup --dry-run --invite` (`crates/cito-native/src/core/setup.rs:1776`),\
+      \ daemon `paste_hub_invite` (`parse_only: true`, `http_actions.rs:2822`), and\
+      \ invite execution (`paste_hub_invite` / `setup_save_hub`, `http_actions.rs:1103`\
+      \ -> `canonicalize_hub_aliases` -> `merge_hub_config` -> `validate_hub_draft`\
+      \ in `config.rs:708,858`) admit and reject the exact same pre-network inputs\
+      \ without probing the Hub or starting a daemon during `--dry-run`:\n  1. Valid\
+      \ structured JSON invites with whitespace around `\"url\"` (e.g., `\"http://127.0.0.1:9999\
+      \ \"`) are trimmed/normalized identically in `--dry-run --invite`, `parse_only:\
+      \ true`, and execution rather than rejected in `--dry-run` while accepted on\
+      \ execution.\n  2. Invalid pre-network draft fields in structured JSON or CLI\
+      \ invites (such as `\"authMode\": 42` / non-string `authMode` or `auth_mode`\
+      \ alias, non-string `url` or `token`, invalid `user`, invalid `redirectPort`\
+      \ / `oidcRedirectPort` / `redirect_port`, or other `canonicalize_hub_aliases`\
+      \ + `merge_hub_config` + `validate_hub_draft` rejections) are rejected identically\
+      \ in `--dry-run --invite`, `parse_only: true`, and execution rather than returning\
+      \ `ok: true` in `--dry-run` and failing before Hub contact on execution.\n \
+      \ 3. Preserve existing non-structured live-typing UI `parse_only: true` handling\
+      \ where applicable and keep `--dry-run --invite` strictly offline (zero daemon\
+      \ start, zero Hub probe, zero disk mutation).\n- Add parameterized parity tests\
+      \ across CLI `setup --dry-run --invite` (`crates/cito-native/tests/support/plugins/mod.rs`\
+      \ and/or `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`) and\
+      \ daemon `paste_hub_invite` (`crates/cito-native/src/core/daemon/tests.rs`)\
+      \ covering both directions (`\"authMode\": 42`, JSON `\"url\"` with trailing\
+      \ whitespace, invalid `user`, invalid `redirectPort`, non-string `token`/`url`,\
+      \ and `auth_mode` / `redirectPort` aliases).\n\nBoundary:\n- scope.allowed_paths:\
+      \ `crates/cito-native/src/core/setup.rs`, `crates/cito-native/src/core/daemon/host_hub.rs`,\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs`, `crates/cito-native/src/core/config.rs`,\
+      \ `crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/tests/support/plugins/mod.rs`,\
+      \ `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`.\n- scope.blocked_paths:\
+      \ `plan.yaml`, `src/macos/**`, `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`,\
+      \ `plugins/*/bin/**`.\n\nAdmit:\n- All targeted Rust unit and integration suites\
+      \ (`core::config::`, `core::setup::`, `core::daemon::tests::`, `plugins::`,\
+      \ `daemon::discovery_and_setup::`) pass cleanly with zero warnings; scoped `rustfmt\
+      \ --check` and `git diff --check` clean; zero `parse_submitted_invite` / `parse_hub_invite`\
+      \ pre-network validation divergence remains.\n\nRecovery:\n- Repair in place\
+      \ within `allowed_paths` without weakening assertions or touching blocked paths."
+    verification: 'cargo test --locked -p cito-native --lib core::config:: -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::setup:: -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::daemon::tests:: -- --test-threads=2
+      && cargo test --locked -p cito-native --test native plugins:: -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::discovery_and_setup::
+      -- --test-threads=2'
+    refs:
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v103.fix-gate-findings
+    agent: senior-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
