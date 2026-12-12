@@ -70461,7 +70461,7 @@ phases:
     - crates/cito-native/tests/support/daemon/human_and_channels.rs
     - crates/cito-native/src/core/state_tests.rs
     depends_on:
-    - v101.telegram-channel
+    - v101.fix-peer-parity
     agent: integration-verifier
   - id: v101.gate
     name: Phase v101 Shared Core Mechanism Gate
@@ -70518,8 +70518,70 @@ phases:
     - crates/cito-native/src/core/state/activity.rs
     - plugins/telegram/native.rs
     depends_on:
-    - v101.telegram-channel
+    - v101.fix-peer-parity
     agent: gate-reviewer
+  - id: v101.fix-peer-parity
+    name: Fix Bidirectional Pruned-Parent Receipt Parity & Telegram Host Disambiguation
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [TG-04, E2E-07,\
+      \ SHIP-04] `crates/cito-native/src/core/hub.rs` (`publish_human_reply`, ~line\
+      \ 3105), `crates/cito-native/src/core/daemon/mcp.rs` (~lines 671, 2688): Preserve\
+      \ `TG-04` (\"without claiming a new Hub ACK for a missing record\") for capable\
+      \ new peers while restoring `v0.32.0` wire compatibility for legacy callers\
+      \ on pruned-parent replies (`in_reply_to.is_some() && !source_retained`).\n\
+      \  - Have `daemon/mcp.rs` opt in via an explicit request flag (`pruned_parent_receipt:\
+      \ true`) on `send_reply_from_human`, and have `hub.rs` return `acked_at_ms:\
+      \ null` + `parent_pruned_at_ms: now_ms()` when `pruned_parent_receipt == true`\
+      \ (zero Hub `node_ack`, `hub_audit_log` ACK, or ACK event).\n  - When a legacy\
+      \ caller (`v0.32.0` daemon) omits `pruned_parent_receipt: true`, return `acked_at_ms:\
+      \ now_ms()` (still zero Hub `node_ack`, `hub_audit_log` ACK, or ACK event) so\
+      \ legacy daemons reading `published[\"acked_at_ms\"]` converge their matching\
+      \ local copy (`local_signals.acknowledged_at_ms`).\n  - Keep `daemon/mcp.rs`\
+      \ `human_reply_read_time` accepting both `acked_at_ms` (from old `v0.32.0` Hub)\
+      \ and `parent_pruned_at_ms` (from opt-in new Hub), proving bidirectional peer\
+      \ compatibility (`old Hub <-> new daemon` and `new Hub <-> old daemon`).\n \
+      \ - Update `crates/cito-native/tests/hub/cases.rs` and `crates/cito-native/src/core/daemon/tests.rs`\
+      \ to test both opt-in v2 (`pruned_parent_receipt: true`) and legacy-caller (opt-in\
+      \ omitted) pruned-parent paths, verifying local read convergence and zero Hub\
+      \ ACK/audit/event in both modes.\n- [TG-03] `plugins/telegram/native.rs` (`sender_line`,\
+      \ `format_sender`, `shorten`, ~lines 28-100, and check sibling `safe_header`\
+      \ at ~line 1431): Preserve device disambiguation on `host_name` when shortening\
+      \ long device names (e.g., middle-ellipsis `head…tail` preserving prefix and\
+      \ distinguishing suffix within UTF-16 budget, stripping `.local` before shortening\
+      \ and preserving UTF-16 surrogate safety) so two valid 62+ character device\
+      \ names with a shared prefix and different suffixes (`runner-xxx...-alpha` vs\
+      \ `runner-xxx...-bravo`) produce distinct headers as in `v0.32.0`, while keeping\
+      \ `title`/`harness`/`user` safe, single-line, Bidi/control-stripped, and retaining\
+      \ existing `<= 64` UTF-16 bounds for normal `Work… · desk` cases and upgrade-safe\
+      \ prefix resumption. Add unit tests in `plugins/telegram/native.rs` covering\
+      \ long shared-prefix distinct-suffix hosts, `.local` stripping on long hosts,\
+      \ and surrogate-pair safety.\n\nBoundary:\n- scope.allowed_paths: `crates/cito-native/src/core/hub.rs`,\
+      \ `crates/cito-native/src/core/daemon/mcp.rs`, `crates/cito-native/tests/hub/cases.rs`,\
+      \ `crates/cito-native/src/core/daemon/tests.rs`, `plugins/telegram/native.rs`\n\
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`\n\
+      - Hermetic sandbox fixtures only; no external network calls, git push, tag,\
+      \ or version bump.\n\nAdmit:\n- Targeted Hub, Daemon, and Telegram tests pass\
+      \ proving both opt-in v2 and legacy-caller pruned-parent convergence (zero Hub\
+      \ ACK/audit) and distinct Telegram headers for long shared-prefix host names\
+      \ while preserving `<= 64` UTF-16 bounds and upgrade-safe prefix resumption.\n\
+      \nRecovery:\n- Revert step-local edits on failure; report BLOCKED if an uncontracted\
+      \ wire change conflicts with `docs/DESIGN.md`."
+    verification: 'cargo test --locked -p cito-native --lib core::hub:: -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::daemon:: -- --test-threads=2
+      && cargo test --locked -p cito-native --bin cito-plugin-telegram -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::human_and_channels::
+      -- --test-threads=2'
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - plugins/telegram/native.rs
+    depends_on:
+    - v101.telegram-channel
+    agent: software-engineer
 - id: v102
   name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
     Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
