@@ -71484,7 +71484,7 @@ phases:
   - id: v103.hosted-app-push-pages
     name: Sandboxed Hosted Listener App, Event Push, Deployment Ops & Service-Owned
       Hub/Login Pages
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71565,6 +71565,29 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T19:04:39.467862Z'
+    done_at: '2026-12-12T19:17:28.282284+00:00'
+    evidence: 'Integrated commit be0eda7d69db292dcad741fd89d11652d34091f8 on ux/experience-rebuild
+      (worktree removed and pruned).
+
+      AG-09 (`hub/mcp_app.rs`, `tests/support/mcp-app.mjs`): rebuilt ui://cito/listener
+      single-draft staging, explicit refusal vs unknown outcome distinction, copy
+      fallback clearing/fencing on ack/expiry/binding switch, and polling/staging
+      never ACK.
+
+      OPS-05 (`hub/event_push.rs`, `deploy/hub/{README.md,docker-compose.yml}`): push
+      list scopes output to queried database and rejects missing DB instead of empty
+      list; separated client/host/backup/restore guidance.
+
+      WEB-08 (`hub/http.rs`, `login.rs`, `tests/hub/{auth_cases,login_cases}.rs`):
+      Hub landing card exposes Join from Clipboard + Add Hub with CSP header and zero
+      private identity; loopback callback preserves 200/400/502/400 + Cache-Control:
+      no-store + Referrer-Policy + CSP.
+
+      Verified offline: distribution::listener_app 1, core::auth 22, core::login 24
+      (1 subprocess helper ignored), core::hub::http 3, event_push 7 + 3 push DB checks,
+      loopback restart, SQLite backup/restore, packaging/release.py check, and compose
+      config validation. Live MCP chat host and container restart/restore remain unverified
+      (Docker base images uncached).'
   - id: v103.plugin-pi-and-codex
     name: Pi & Codex Agent Host Plugins Experience Rebuild
     status: pending
