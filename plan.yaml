@@ -70303,7 +70303,7 @@ phases:
   - id: v101.telegram-channel
     name: Telegram Human Channel UX, Safe Formatting & Upgrade-Safe In-Flight Prefix
       Resumption
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70381,6 +70381,27 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T17:10:41.708543Z'
+    done_at: '2026-12-12T17:28:15.082778+00:00'
+    evidence: 'Integrated commit: aa77841b0a0fe34506ce267069bec79403ff683e on ux/experience-rebuild.
+
+      Files modified: plugins/telegram/native.rs, plugins/telegram/plugin.json, crates/cito-native/tests/support/telegram-api.py,
+      crates/cito-native/tests/support/plugins/mod.rs.
+
+      Parity: Single Primary vs Alerts Only copy & pairing guard (TG-01/02, E2E-09);
+      safe compact device-disambiguated sender line & sanitized Bot error strings
+      without leaking credentials (TG-03); upgrade-safe in-flight prefix resumption
+      preserving v0.32.0 partition for <=4096 UTF-16 headers and applying shortened
+      safe_header + shifted entities to part 1 after boundary computation, plus fail-closed
+      effect_unknown on >4096 legacy raw headers (TG-04/05, E2E-10).
+
+      Checks run (CARGO_BUILD_JOBS=4, CARGO_NET_OFFLINE=true, --test-threads=2): cargo
+      test --locked -p cito-native --bin cito-plugin-telegram (31 passed); --lib core::hub_plugins::tests::
+      (10 passed, 2 ignored); --test native telegram (8 passed); --lib core::hub::
+      (155 passed); --test native daemon::human_and_channels:: (21 passed); plus real
+      v0.32.0 -> candidate loopback upgrade probe.
+
+      Remaining gaps: live Telegram Bot API & native Mac account-switch UI deferred
+      to UNPROVEN/v102; raw >4096 UTF-16 legacy sender lines fail closed as effect_unknown.'
   - id: v101.verify-core
     name: Verify Core Hub, Daemon, Bulk Activity & Telegram Channel Runtime Seams
     status: pending
