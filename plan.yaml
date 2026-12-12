@@ -70052,3 +70052,1954 @@ phases:
       \ 03s`), 8/8 strict `codesign --verify --deep --strict`, 0 `HeadlessOracle`\
       \ symbols in `bin/cito-ui-darwin-arm64`, `./bin/cito --version` == `cito v0.32.0`,\
       \ `git tag -l v0.32.0` empty."
+- id: v101
+  name: 'V101 Shared Core Mechanisms, Exact Receipts, Protected Bulk Activity & Channel
+    Settlement [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
+  status: pending
+  gate: All v101 steps DONE; Hub, daemon, activity store, and Telegram channel satisfy
+    UX-02, UX-03, AG-03..05, MAC-05 (backend), TG-01..05, and E2E-06/07/08(backend)/09(channel)/10
+    with zero regressions against baseline v0.32.0 (da9d385612c1db838bd81e563066ac8b7aada39e),
+    bidirectional old/new peer compatibility proven, and independent verify-core +
+    gate PASS.
+  depends_on:
+  - v100
+  steps:
+  - id: v101.hub-mechanism
+    name: Hub Engine Identity, Per-Signal Trust, Channel Return Quoting & Settlement
+      Policy
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [UX-02, UX-03] `crates/cito-native/src/core/hub.rs`, `hub/mcp.rs`: Keep one
+      Human or agent session node per existing Hub identity on the single HubEngine
+      with no window-jump bypass; keep requested spelling distinct from resolved destination,
+      route trust distinct from per-signal trust, and trust distinct from authorization;
+      never parse titles or bodies into commands/permissions.
+
+      - [AG-03..05] Preserve hosted Hub-local `to`/`signal_id` spelling, `acked_count`,
+      `seq`, `wake_accepted`, expiry/held reason/warnings, and exact route/parent
+      retention on human replies.
+
+      - [TG-04] `hub.rs`: Enforce generic inbound resolution in `HubEngine`: require
+      an enabled binding matching external sender/chat and revalidate the return route;
+      resolve explicit quotes strictly to their own valid mapping (including confirmed
+      in-progress parts); apply the owning delivery''s 7-day inclusive settlement
+      window from recorded Hub outcome to existing and new records at lookup independent
+      of cleanup (upgrade/reservation/reply do not extend it); never fall back on
+      unknown/malformed/expired/orphaned/ambiguous quotes; without a quote, allow
+      only the latest settled delivery within 7 days for the unique current binding
+      without skipping an unavailable newest sender; couple publication, retained-source
+      ACK, and update dedup atomically; when original payload is pruned but return
+      route is valid, preserve parent reference without claiming a new Hub ACK.
+
+      - [TG-05] `hub.rs`: Honor shared auto-read setting strictly at settlement (all
+      eligible deliveries settle and >=1 succeeds; partial progress, all failures,
+      or policy toggle alone cannot sweep earlier unread rows); preserve per-destination
+      confirmed prefix metadata, fencing, rate limits, and unknown outcomes.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect `hub.rs:1495` (`send_reply_from_human`), `hub.rs:2398..2575` (delivery
+      reservation/settlement & `hub_channel_delivery_msgs`), `hub.rs:2813..2850` (inbound
+      quote lookup — currently `hub_channel_delivery_msgs` lacks delivery settlement
+      window enforcement at lookup), and `hub.rs:3120..3145`.
+
+      - Preserve baseline `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`) SQLite
+      migration compatibility and all existing Hub tests before retiring superseded
+      branches (`SHIP-01`, `SHIP-02`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/hub/mcp.rs`,
+      `crates/cito-native/src/core/hub/regression_tests.rs`, `crates/cito-native/tests/hub/cases.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+      - No git push, tag, version bump, external send, or production credential use.
+
+
+      Admit:
+
+      - Targeted Hub unit & integration tests pass covering `E2E-07` (Hub/channel
+      trace) and `E2E-10` (out-of-order deliveries, first/middle/last & partial confirmed
+      quotes, pruned parent, 7-day boundary before cleanup, malformed/expired quotes,
+      update replay, read policy).
+
+
+      Recovery:
+
+      - Revert step-local changes on test failure; report BLOCKED if an uncontracted
+      wire change conflicts with `docs/DESIGN.md`.'
+    verification: 'cargo test --locked -p cito-native --lib hub:: -- --test-threads=2
+      && cargo test --locked -p cito-native --test hub cases:: -- --test-threads=2'
+    evidence_template: Commands run (targeted cargo test hub suites) + pass/fail counts
+      + parity checks against v0.32.0 for UX-02, UX-03, TG-04, TG-05, E2E-07/10 +
+      gaps/UNPROVEN items.
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    agent: software-engineer
+  - id: v101.daemon-mechanism
+    name: Daemon Routing, Exact Correlated composer_result Receipts & Transactional
+      Protected Bulk Activity
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [AG-03, UX-02, UX-03] `daemon/mcp.rs`, `daemon/projection.rs`, `daemon/companion_projection.rs`:
+      Preserve discovery filters, counts, availability, scoped warnings, healthy results,
+      and separation of local enrollment candidates vs network matches. Keep the existing
+      unqualified resolver ONLY for public calls with no Hub context; never extend
+      fallback to a chosen route, never pick a lookalike on access denial, and never
+      drop a bound destination. Ensure Cito-generated replies explicitly bind known
+      Hub, exact sender route, and parent (even for bare IDs). Preserve 65,536 Unicode-scalar
+      admission, sanitization, nonblank checks, and transport budgets.
+
+      - [AG-04] Keep confirmed local wake auto-ack, pending-page defaults, explicit
+      ID/batch selection, direct Hub pull, and Human inbox policy separate; preserve
+      batch isolation, byte limits, oversized recovery, checkpoints, and original
+      bytes; never ACK from preview.
+
+      - [AG-05] `daemon/mcp.rs`, `daemon/http_actions.rs`: Preserve MCP `to`/`signal_id`
+      spelling and local `acknowledged_count` vs hosted `acked_count`. Project the
+      exact publishing Hub and committed `signal_id` (complete Mac scoped reference)
+      from `daemon/mcp.rs` into correlated `composer_result` frames in `daemon/http_actions.rs`,
+      even with no local history row or failed refresh; never substitute parent ID,
+      request ID, or latest row; remain backward-compatible with older UI peers without
+      extra sends.
+
+      - [MAC-05 backend] `state/activity.rs`, `state.rs`, `daemon/projection.rs`,
+      `daemon/http_actions.rs`: Expose explicit positive capability evidence in daemon
+      projection for strengthened protected bulk activity actions. Bind Mark All Read
+      to full eligible unread Human membership across pages (endpoint + principal
+      per Hub, including unread state) and Clear History to both selected history
+      and its unread Human subset; serialize competing bulk actions; validate affected
+      memberships, mutate local history (never removing agent work), and enqueue ACKs
+      in one local SQLite transaction; exclude later arrivals even when backdated;
+      reject stale ceiling/membership/authority/duplicate confirms without partial
+      effects. Preserve legacy request semantics for old callers without presenting
+      legacy mutations as protected; prove bidirectional old/new peer compatibility.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Hazard anchor `state/activity.rs:117-130, 206-210`: `add_activity_member`
+      currently omits unread bit and `acknowledge_activity` lacks snapshot/membership
+      binding.
+
+      - Hazard anchor `daemon/http_actions.rs:2212-2222`: `emit_composer_result` currently
+      omits the committed scoped reference already known in `daemon/mcp.rs`.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/daemon/mcp.rs`, `crates/cito-native/src/core/daemon/http_actions.rs`,
+      `crates/cito-native/src/core/daemon/projection.rs`, `crates/cito-native/src/core/daemon/companion_projection.rs`,
+      `crates/cito-native/src/core/state/activity.rs`, `crates/cito-native/src/core/state.rs`,
+      `crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/src/core/state_tests.rs`,
+      `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `crates/cito-native/tests/support/daemon/human_and_channels.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+      - Do not widen unqualified fallback or alter unrelated MCP result spelling.
+
+
+      Admit:
+
+      - Targeted daemon/state tests pass covering `E2E-06`, `E2E-07` (daemon trace,
+      old peer, late success), and `E2E-08` (backend bulk races: backdated arrival,
+      same-count replacement, other-device read, same-name account change, duplicate
+      confirm, old/new peer compatibility).
+
+
+      Recovery:
+
+      - Revert step-local edits on failure; escalate if a SQLite schema version bump
+      (`PRAGMA user_version`) becomes unavoidable.'
+    verification: 'cargo test --locked -p cito-native --lib state_tests -- --test-threads=2
+      && cargo test --locked -p cito-native --lib daemon:: -- --test-threads=2 &&
+      cargo test --locked -p cito-native --test native daemon::mcp_and_inbox -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::human_and_channels
+      -- --test-threads=2'
+    evidence_template: Commands run (state_tests, daemon unit/integration tests) +
+      pass/fail counts + exact composer_result & protected-bulk capability wire proof
+      (old/new peers) + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    agent: software-engineer
+  - id: v101.telegram-channel
+    name: Telegram Human Channel UX, Safe Formatting & Upgrade-Safe In-Flight Prefix
+      Resumption
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [TG-01, TG-02] `plugins/telegram/plugin.json`, `plugins/telegram/native.rs`:
+      Enforce single Primary polling/pairing while Alerts Only never polls or pairs
+      and clearly explains plain text can reach the Primary; separate service health
+      from personal destination; support eligible reuse or manual setup, private launch
+      and pairing command fallback, cancel, expiry, explicit test, and scoped removal
+      with zero credential echo or account discovery through rejection.
+
+      - [TG-03] `plugins/telegram/native.rs`: Render a short safe sender line and
+      intact question without hash or bot chrome; preserve device disambiguation,
+      Markdown, links, tables, math, literal fallback, valid UTF-16 entities, and
+      nonempty chunks <= 4,096 UTF-16 units; preserve native quoted replies, caption
+      handling, textless guidance, and silent success.
+
+      - [TG-04, TG-05] `plugins/telegram/native.rs`: Fix upgrade-safe in-flight prefix
+      resumption so an upgrade across a header or formatting change resumes at the
+      exact first unconfirmed body position—never skipping a count of newly rendered
+      chunks; preserve original partition or compatible framing until safe; reconcile
+      uncertain outcomes without blind retries.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Hazard anchor `plugins/telegram/native.rs:1385-1393`: currently skips `hub_prefix_len`
+      chunks by count from the newly rendered stream, where a 7-unit header change
+      shifts every subsequent body boundary. Test with an actual v0.32.0 old rendered
+      prefix containing emoji and a changed header (`E2E-10`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `plugins/telegram/native.rs`, `plugins/telegram/plugin.json`,
+      `crates/cito-native/tests/support/telegram-api.py`, `crates/cito-native/tests/hub/hub_plugin_cases.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+      - No real Telegram bot token or external network calls; hermetic local `telegram-api.py`
+      fixture only.
+
+
+      Admit:
+
+      - Telegram plugin unit tests and `hub_plugin_cases` pass covering `TG-01..05`,
+      `E2E-09` (channel fixture), and `E2E-10` (actual old rendered prefix + emoji
+      + changed header upgrade resume, no gaps/duplicates/misrouting).
+
+
+      Recovery:
+
+      - Revert step-local changes on failure; if an additional Hub-side prefix field
+      is required in `hub.rs`, pause and report the exact seam mismatch.'
+    verification: 'cargo test --locked -p cito-native --bin cito-plugin-telegram --
+      --test-threads=2 && cargo test --locked -p cito-native --test hub hub_plugin_cases::
+      -- --test-threads=2'
+    evidence_template: Commands run (cito-plugin-telegram unit tests + hub_plugin_cases)
+      + pass/fail counts + old-prefix emoji header-change upgrade proof (E2E-10) +
+      gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - plugins/telegram/native.rs
+    - plugins/telegram/plugin.json
+    - crates/cito-native/tests/support/telegram-api.py
+    - crates/cito-native/tests/hub/hub_plugin_cases.rs
+    depends_on:
+    - v101.hub-mechanism
+    - v101.daemon-mechanism
+    agent: software-engineer
+  - id: v101.verify-core
+    name: Verify Core Hub, Daemon, Bulk Activity & Telegram Channel Runtime Seams
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - Independently execute real-seam Rust integration suites for Hub, Daemon, State,
+      and Telegram channel (`cases`, `hub_plugin_cases`, `state_tests`, `daemon::mcp_and_inbox`,
+      `daemon::human_and_channels`, `cito-plugin-telegram`) and verify `UX-02`, `UX-03`,
+      `AG-03..05`, `MAC-05` (backend), `TG-01..05`, and `E2E-06`, `E2E-07` (daemon/channel),
+      `E2E-08` (backend), `E2E-10`.
+
+      - Verify bidirectional old/new peer compatibility for `composer_result` and
+      protected bulk activity actions, and confirm no unqualified-fallback regression
+      or MCP spelling drift (`acknowledged_count` vs `acked_count`).
+
+      - Mark any live Telegram API or external network check explicitly `UNPROVEN`
+      rather than simulated pass.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`); hermetic sandbox fixtures only; zero repo edits,
+      git mutations, or external sends.
+
+
+      Admit:
+
+      - `verifier.report.v2` with exact commands, exit codes, observed outputs, baseline
+      `v0.32.0` comparison, and explicit `UNPROVEN` list.
+
+
+      Recovery:
+
+      - Report failing mechanisms with minimal counterexamples without modifying repository
+      files.'
+    verification: cargo test --locked -p cito-native --lib state_tests -- --test-threads=2
+      && cargo test --locked -p cito-native --bin cito-plugin-telegram -- --test-threads=2
+      && cargo test --locked -p cito-native --test hub -- --test-threads=2 && cargo
+      test --locked -p cito-native --test native daemon::mcp_and_inbox -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::human_and_channels
+      -- --test-threads=2
+    evidence_template: 'verifier.report.v2: commands, exit codes, E2E-06/07/08/10
+      observations, old/new peer results, explicit UNPROVEN items.'
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/src/core/state_tests.rs
+    depends_on:
+    - v101.telegram-channel
+    agent: integration-verifier
+  - id: v101.gate
+    name: Phase v101 Shared Core Mechanism Gate
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - Terminal acceptance gate for `v101`: inspect `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`
+      across all `v101` files plus `v101.verify-core` evidence.
+
+      - Verify DSE closure across Hub, Daemon, Activity, and Telegram seams: per-signal
+      trust, exact `composer_result` reference with old-peer safety, transactional
+      protected bulk capability with unread-bit membership & legacy-peer safety, 7-day
+      settlement-window quote resolution, auto-read settlement policy, and upgrade-safe
+      in-flight prefix resumption.
+
+      - Confirm zero gauge redundancy, zero silent capability/test loss from `v0.32.0`,
+      and zero unauthorized version/git/external mutations.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`); inspect actual diff and verification receipts.
+
+
+      Admit:
+
+      - `gate.report.v2` emitting `PASS` or `FAIL` with exact path:line findings and
+      parity disposition.
+
+
+      Recovery:
+
+      - On `FAIL`, list minimal grouped repair obligations so parent can defer peer
+      terminal steps and schedule bounded repair.'
+    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD &&
+      cargo clippy --workspace --all-targets --locked -- -D warnings
+    evidence_template: 'gate.report.v2: verdict, cross-version diff audit vs v0.32.0,
+      DSE & simplicity checks, parity disposition, gaps/UNPROVEN.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - plugins/telegram/native.rs
+    depends_on:
+    - v101.telegram-channel
+    agent: gate-reviewer
+- id: v102
+  name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
+    Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
+  status: locked
+  gate: All v102 steps DONE; native macOS client rebuilt (not reskinned) with single
+    keyboard/interaction authority, extracted deterministic view state, adaptive message-first
+    Inbox/Reader/Inline Composer, Quick Picker/Directory, lightweight Menu, Settings/First-Run/Updates,
+    zero old/new parallel stack, UX-01/04/05 & MAC-01..10 & E2E-02..09/12..14/18(native)
+    proven against v0.32.0, and peer verify-ui-runtime + audit-uiux + gate PASS.
+  depends_on:
+  - v101
+  steps:
+  - id: v102.mac-foundation
+    name: 'Mac B2 Foundation: Design Tokens, Scoped State Reducers, Single Keyboard
+      Authority & Adaptive Shell'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [B2 SIMPLIFY_SURFACE, UX-01] `src/macos/Companion.swift`, `WorkspaceState.swift`
+      (and scoped state modules): Extract scoped deterministic interaction state and
+      pure `(State, Event, now) -> (State'', Effects)` reducers out of `Companion.swift`
+      separating navigation/selection, editable draft, submitted attempt, and background
+      projection; keep `Companion.swift` strictly as app/window lifecycle and ordered
+      IPC coordinator; never maintain an old/new parallel UI stack or Classic flag.
+
+      - [B2 Keyboard Authority] `src/macos/GlobalHotKey.swift`, `HeadlessOracle.swift`:
+      Retire the duplicate `resolveDirectoryReturnAction` test-only oracle split so
+      production input handling and headless UI tests execute the single real-event
+      keyboard/focus decision path (native editing & marked text take precedence;
+      ignore stale results, unassigned modifiers, repeating submit keys, disabled
+      actions).
+
+      - [UX-04, UX-05] `src/macos/PaletteAndMetrics.swift`, `UIPrimitives.swift`:
+      Replace legacy fixed-size metrics/card chrome with native reference typography
+      (13 pt row, 11-12 pt supporting, 15-17 pt reader, larger question, 4 pt spacing
+      rhythm), semantic system colors, 4.5:1/3:1 contrast, visible focus rings, accessibility
+      role/name/value helpers, and reduced motion/transparency/increased contrast
+      support.
+
+      - [AG-05, MAC-05 wire seam] `src/macos/Models.swift`: Decode correlated `composer_result`
+      exact Mac scoped ID (with graceful old-daemon fallback omitting unavailable
+      details) and explicit positive protected-bulk capability evidence.
+
+      - [MAC-01, MAC-02] `main.swift`, `RelocationAlert.swift`, `Companion.swift`:
+      Preserve pre-startup move/quit and permitted open-in-place; establish independent
+      adaptive Workspace & Settings windows, native chrome, Spaces, placement, minimize,
+      Dock reopen, standard Edit/Window commands, ⌘K, ⌘,, ⌘1/2, Settings ⌘1/2/3, and
+      Close vs Quit.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `build.rs` compiles all `src/macos/*.swift` together (`-warnings-as-errors`)
+      and excludes ONLY `HeadlessOracle.swift` in release builds; wrap any surface-local
+      test hooks in `#if CITO_HEADLESS_ORACLE`.
+
+      - Hazard anchor `GlobalHotKey.swift:1-14`: real copy-and-stay normal Return
+      wins over the stale oracle model.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/Models.swift`, `src/macos/PaletteAndMetrics.swift`,
+      `src/macos/UIPrimitives.swift`, `src/macos/GlobalHotKey.swift`, `src/macos/Companion.swift`,
+      `src/macos/main.swift`, `src/macos/RelocationAlert.swift`, `src/macos/HeadlessOracle.swift`,
+      `src/macos/WorkspaceState.swift`, `src/macos/SurfaceStates.swift`, `crates/cito-native/tests/support/ui/settlement.rs`,
+      `crates/cito-native/tests/support/ui/lazy_rendering.rs`, `crates/cito-native/tests/support/ui/render_stability.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - Swift compiles warning-free (`-warnings-as-errors`) and `settlement`, `lazy_rendering`,
+      and `render_stability` UI tests pass (`E2E-14` core settlement & no hidden rebuild
+      storm).
+
+
+      Recovery:
+
+      - Revert step-local edits on failure; preserve existing Wave 2 surface compilation
+      cleanly before finishing Wave 1.'
+    verification: CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui::settlement -- --test-threads=2 && CITO_UI_HEADLESS=1 cargo test --locked
+      -p cito-native --test native ui::lazy_rendering -- --test-threads=2 && CITO_UI_HEADLESS=1
+      cargo test --locked -p cito-native --test native ui::render_stability -- --test-threads=2
+    evidence_template: Commands run (swift build via cargo test ui::settlement/lazy_rendering/render_stability)
+      + pass/fail counts + summary of extracted state reducers & retired duplicate
+      keyboard oracle + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/Companion.swift
+    - src/macos/Models.swift
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/GlobalHotKey.swift
+    - src/macos/main.swift
+    - src/macos/RelocationAlert.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    agent: frontend-engineer
+  - id: v102.mac-workspace
+    name: 'Mac Workspace: Message-First Inbox, Reader, Inline Reply Composer & Shared-Ranking
+      Directory/Picker'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [UX-01, UX-04, UX-05, MAC-02] `DirectorySurface.swift`, `DirectoryCell.swift`
+      (plus dedicated inbox/reader/composer view files in `src/macos/`): Replace the
+      fixed-size row-as-reader layout, repeated address chips, and per-row action
+      walls with an adaptive message-first workspace (navigation, concise two-line
+      list, and spacious message reader; in compact width show one reading surface
+      with Back restoring selection; collapse secondary navigation before squeezing
+      text).
+
+      - [MAC-04] Quick picker (`⌃⌥K` / custom shortcut) and full Directory share daemon
+      ranking, selection, and independent All/Mine, People/app, and Hub filters; separate
+      In Network and Available on This Mac; disambiguate before composing; show Message
+      on selection and accessible contextual actions; preserve exact copy, ID search,
+      and supplied reload command (never fabricated). Enforce Search keyboard precedence:
+      arrows skip headers; Return copies & stays in open workspace, closes & reactivates
+      caller only for newly opened external quick picker; copy failure keeps focus
+      with selectable fallback; ⇧Return opens unsent draft; ready candidates listen
+      or listen-then-compose, never send.
+
+      - [MAC-05] Inbox (For Me) / Unread / All Activity, Hub and search, independent
+      global badge count, selection by Hub + complete signal ID under current authority;
+      reading never marks read; reader displays original text, sender, destination,
+      time, available parent context, held reason/recovery, Mark Read, details, Copy
+      (clipboard change wins over delayed copy), removal, and scoped bulk Mark All
+      Read & Clear History with explicit Hub/account/filter/search/affected-count/consequence
+      confirmation and legacy-daemon disablement when positive bulk capability is
+      absent.
+
+      - [MAC-06] Unified composer for new messages and inline replies: visible destination,
+      require `can_reply` and actual route for replies; clicking a replyable Inbox
+      message opens reader with empty inline editor ready for IME; Return submits
+      once, ⇧/⌥Return newline, Escape dismisses innermost confirmation/draft first;
+      preserve 1 MiB encoded action limit; show copyable committed `composer_result`
+      reference in details (old-peer graceful omission) or one actionable diagnostic.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Mark any cross-surface `HeadlessOracle.swift` / `Companion.swift` cleanup
+      `[DEFER_TO_CONSOLIDATE]` rather than editing files outside `allowed_paths`.
+
+      - Port proven behavioral assertions in `tests/support/ui/directory.rs` and `capabilities.rs`
+      before deleting retired row-as-reader branches (`SHIP-02`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/DirectorySurface.swift`, `src/macos/DirectoryCell.swift`,
+      `src/macos/InboxSurface.swift`, `src/macos/MessageReaderView.swift`, `src/macos/ComposerView.swift`,
+      `crates/cito-native/tests/support/ui/directory.rs`, `crates/cito-native/tests/support/ui/capabilities.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - `ui::directory` and `ui::capabilities` pass covering `E2E-03` (workspace),
+      `E2E-04`, `E2E-06`, `E2E-07` (Mac A-E, inline reply, receipt copy, delayed success
+      behind new edit, old peer), and `E2E-08` (bulk confirmation & unsupported peer).
+
+
+      Recovery:
+
+      - Revert step-local edits on failure; escalate if a Wave 1 state seam blocks
+      compilation.'
+    verification: CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui::directory -- --test-threads=2 && CITO_UI_HEADLESS=1 cargo test --locked
+      -p cito-native --test native ui::capabilities -- --test-threads=2
+    evidence_template: Commands run (ui::directory, ui::capabilities) + pass/fail
+      counts + parity map entries for MAC-02/04/05/06 & E2E-03/04/06/07/08 + deferred
+      consolidate notes.
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/capabilities.rs
+    depends_on:
+    - v102.mac-foundation
+    agent: frontend-engineer
+  - id: v102.mac-menu
+    name: Mac Lightweight Status Menu Rebuild
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [MAC-03, UX-01, UX-04, UX-05] `src/macos/MenuSurface.swift`: Rebuild the status
+      menu as a quiet, scannable surface prioritizing actionable connection warnings,
+      Human unread badge (99+), pause state, and listening status, with one-action
+      entrances to Inbox, Quick Search, and Settings.
+
+      - Preserve keyboard-accessible Hub/account switching, per-device fleet, local
+      candidates, enrollment, rename, pin, scope, message, copy, and distinct stop
+      scopes (session, device detach, stop this Mac).
+
+      - Never reorder tracked actions under the pointer during passive refreshes;
+      keep local management available while remote Hubs are offline.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Consume Wave 1 extracted `MenuState` and design tokens; defer any shared `HeadlessOracle.swift`
+      adjustments with `[DEFER_TO_CONSOLIDATE]`.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/MenuSurface.swift`, `crates/cito-native/tests/support/ui/menu.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - `ui::menu` passes covering `MAC-03`, `E2E-05` (two Hubs, local/remote, pinned/automatic,
+      Auto-Listen cycle after explicit stop, unpin & stop this Mac while filtered
+      to remote), and `E2E-14` menu tracking stability.
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui::menu -- --test-threads=2
+    evidence_template: Commands run (ui::menu) + pass/fail counts + parity map entries
+      for MAC-03 & E2E-05 + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    depends_on:
+    - v102.mac-foundation
+    agent: frontend-engineer
+  - id: v102.mac-settings
+    name: Mac Settings (Apps, Channels, Hubs), First-Run Guidance & Updates Rebuild
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [MAC-01] `SettingsSurface.swift`: Provide a dismissible first-run guided flow
+      taking one inspected app through setup, projected reload/restart, Listen, local
+      `@self` test, and Inbox—zero focus theft, automatic send, remote sign-in, or
+      completion before committed setup.
+
+      - [MAC-07] `SettingsAppsTab.swift`: Preserve global shortcut recording/change/clear/reset
+      keeping old preference on conflict; inspect, set up, repair, or disconnect per
+      projected capability; show reload guidance, login preference only after commitment,
+      and eligible credential-free connector URL in both relevant settings locations.
+
+      - [MAC-08] `SettingsChannelsTab.swift`: Lead with active Hub/account and Human
+      inbox; separate personal destinations from administrator service settings; keep
+      pause inbox, pause destination, auto-read, pairing, test, unpair, and service
+      removal distinct by effect and permission; mask credentials, keep state fresh,
+      preserve non-admin recovery, and guard unsaved Hub forms when opening recovery
+      (`E2E-09`).
+
+      - [MAC-09] `SettingsHubsTab.swift`: Support Join from Clipboard preview, Add,
+      edit, enable, adjacent reorder, default, and remove independently; keep discovery,
+      access modes, Prompt Guard, Sign In vs Switch Account, protected remote defaults,
+      sharing, committed port (ignoring invalid unsaved port), invite & connector
+      copy; explain local loss and preserve remote data, last enabled Hub, and local
+      service when stopping sharing (`E2E-12`).
+
+      - [MAC-10, OPS-04] `UpdateSurface.swift`, `SettingsSurface.swift`: Preserve
+      Updates ownership-specific upgrade, version/verification states, retry, cancel;
+      distinct single-use reversible major-update and unsaved-draft confirmations;
+      single/all disconnect, retain-data default, and explicit purge; Close leaves
+      service running while Quit requests shutdown once (`E2E-13`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Ensure same-name account switch with different subject invalidates old pairing
+      codes, edits, clipboard, and receipts (`E2E-09`).
+
+      - Defer cross-surface `HeadlessOracle.swift` reconciliation with `[DEFER_TO_CONSOLIDATE]`.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/SettingsSurface.swift`, `src/macos/SettingsAppsTab.swift`,
+      `src/macos/SettingsChannelsTab.swift`, `src/macos/SettingsHubsTab.swift`, `src/macos/UpdateSurface.swift`,
+      `crates/cito-native/tests/support/ui/settings_channels.rs`, `crates/cito-native/tests/support/ui/settings_hubs.rs`,
+      `crates/cito-native/tests/support/ui/oidc_settlement.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - `ui::settings_channels`, `ui::settings_hubs`, and `ui::oidc_settlement` pass
+      covering `MAC-01/07/08/09/10`, `E2E-02`, `E2E-09`, `E2E-12`, `E2E-13`, and `E2E-18`
+      (native sign-in).
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui::settings_channels -- --test-threads=2 && CITO_UI_HEADLESS=1 cargo test --locked
+      -p cito-native --test native ui::settings_hubs -- --test-threads=2 && CITO_UI_HEADLESS=1
+      cargo test --locked -p cito-native --test native ui::oidc_settlement -- --test-threads=2
+    evidence_template: Commands run (ui::settings_channels, ui::settings_hubs, ui::oidc_settlement)
+      + pass/fail counts + parity map for MAC-01/07/08/09/10 & E2E-02/09/12/13/18
+      + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/UpdateSurface.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/oidc_settlement.rs
+    depends_on:
+    - v102.mac-foundation
+    agent: frontend-engineer
+  - id: v102.mac-consolidate
+    name: Mac Cross-Surface Consolidation, Deletion Closure & Closed-Loop E2E Parity
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [B2, SHIP-02, SHIP-03] Reconcile `Companion.swift`, `HeadlessOracle.swift`,
+      and `tests/support/ui/oracle_e2e.rs` across Workspace, Menu, and Settings after
+      merging Wave 2; close all `[DEFER_TO_CONSOLIDATE]` items; delete all superseded
+      legacy fixed-size/row-as-reader/duplicate-oracle branches and redundant tests
+      strictly after proving behavioral parity.
+
+      - [E2E-03, E2E-14] Verify real daemon/UI closed-loop pipe (`ClosedLoop`), both
+      appearances (dark/light), 1x/2x Retina, compact & enlarged layouts, both scrollbar
+      styles, many Hubs, 64-char tokens & long labels, keyboard/VoiceOver accessibility
+      announcements, reduced motion/transparency/contrast, minimize, display removal,
+      reordered snapshots around receipts with malformed projections, reopen, quit,
+      and pipe close.
+
+      - Capture redacted real dark/light Retina PNG snapshots of rebuilt Inbox/Reader,
+      Quick Picker/Directory, Menu, and Settings tabs to an inspectable temp/evidence
+      path for `v102.audit-uiux` (do not commit scratch PNGs outside `site/assets/screenshots/`
+      yet; `v104.site-redesign-and-assets` owns live site assets).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/**`, `crates/cito-native/tests/support/ui/**`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`,
+      `site/**`
+
+
+      Admit:
+
+      - Full `support::ui::*` suite passes with zero Swift compiler warnings (`-warnings-as-errors`),
+      zero duplicate keyboard oracles, zero legacy stack residue, and complete Mac
+      Parity Map entries (`baseline -> new entry -> unavailable/recovery -> inherited/new
+      tests`).
+
+
+      Recovery:
+
+      - Fix cross-surface regressions in place; clean up transient scratch artifacts
+      before completing.'
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2'
+    evidence_template: Commands run (full ui::* suite) + pass/fail counts + deletion-ledger
+      proof + Mac parity map + redacted screenshot paths for audit-uiux + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v102.mac-workspace
+    - v102.mac-menu
+    - v102.mac-settings
+    agent: frontend-engineer
+  - id: v102.verify-ui-runtime
+    name: Verify Mac Native Client Runtime, Real Daemon/UI Pipe & Accessibility Seams
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - Independently run the full native macOS daemon/UI suite (`support::ui::*`)
+      including `ClosedLoop` real-pipe tests, keyboard/IME/focus precedence, and `E2E-02..09`,
+      `E2E-12..14`, `E2E-18` (native sign-in).
+
+      - Verify baseline-vs-candidate parity against `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`),
+      ensuring every retired control has a keyboard-reachable replacement, zero recipient
+      lookup is needed to reply to an Inbox message, zero hidden rebuild storms occur,
+      and any unrun live display/VoiceOver hardware check is tagged `UNPROVEN`.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`); hermetic headless sandbox only.
+
+
+      Admit:
+
+      - `verifier.report.v2` with exact commands, exit codes, E2E observations, baseline
+      comparison, and `UNPROVEN` list.
+
+
+      Recovery:
+
+      - Report reproducible counterexamples without editing repository files.'
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2'
+    evidence_template: 'verifier.report.v2: commands, exit codes, E2E-02..09/12..14/18(native)
+      observations, baseline diff checks, UNPROVEN list.'
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v102.mac-consolidate
+    agent: integration-verifier
+  - id: v102.audit-uiux
+    name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
+    status: pending
+    description: 'step_type: review
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Multimodal visual and interaction audit of the rebuilt macOS client captures
+      (dark/light, compact & enlarged, long titles/64-char token, multi-Hub, Inbox/Reader/Inline
+      Composer, Quick Picker/Directory, Menu, Settings Apps/Channels/Hubs, Updates)
+      against `UX-01`, `UX-04`, `UX-05`, and `MAC-01..10`.
+
+      - Explicitly falsify reskinning: verify message-first reader + inline reply
+      without view switching or recipient lookup, absence of repeated address chips
+      / per-row action walls / nested card clutter, 4.5:1 / 3:1 contrast, typography
+      hierarchy, compact single-surface + Back navigation, and semantic accessibility
+      states.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`).
+
+
+      Admit:
+
+      - `verifier.report.v2` with pass/fail per surface, contrast/layout/hierarchy
+      observations, and any blocking visual or UX defects.
+
+
+      Recovery:
+
+      - Report blocking visual/accessibility defects with exact surface & state repros.'
+    verification: Inspect real rendered PNG captures from v102.mac-consolidate plus
+      src/macos/ token, layout, and accessibility definitions.
+    evidence_template: 'verifier.report.v2: inspected dark/light/compact/enlarged
+      captures, UX-01/04/05 & MAC-01..10 visual/contrast/accessibility verdict, blocking
+      defects.'
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsSurface.swift
+    depends_on:
+    - v102.mac-consolidate
+    agent: uiux-auditor
+  - id: v102.gate
+    name: Phase v102 Native macOS Rebuild Gate
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - Terminal acceptance gate for `v102`: audit `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD
+      -- src/macos crates/cito-native/tests/support/ui` alongside `v102.verify-ui-runtime`
+      and `v102.audit-uiux` reports.
+
+      - Verify true redesign (`UX-01`), complete deletion ledger (`B2`: retired fixed-size
+      row-as-reader layout, retired duplicate keyboard oracle, extracted scoped view
+      state, zero old/new parallel stack), Mac Parity Map completeness (`SHIP-02`),
+      and inherited regression coverage (`SHIP-03`).
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`).
+
+
+      Admit:
+
+      - `gate.report.v2` emitting `PASS` or `FAIL` with exact path:line findings.
+
+
+      Recovery:
+
+      - On `FAIL`, group defects by mechanism for bounded Wave 4 repair without reopening
+      DONE steps.'
+    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD --
+      src/macos crates/cito-native/tests/support/ui
+    evidence_template: 'gate.report.v2: verdict, cross-version diff vs v0.32.0, B2
+      deletion/simplicity audit, parity map verification, gaps/UNPROVEN.'
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/Companion.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/GlobalHotKey.swift
+    - src/macos/HeadlessOracle.swift
+    depends_on:
+    - v102.mac-consolidate
+    agent: gate-reviewer
+- id: v103
+  name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
+    & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
+  status: locked
+  gate: All v103 steps DONE; dual MCP transports, CLI/setup/plugin SDK, all agent
+    host plugins (Pi, Codex, Claude, Antigravity), sandboxed hosted MCP App, event
+    push, and service-owned Hub/login pages satisfy AG-01/02/06..10, OPS-01..05, WEB-08,
+    and E2E-02/05/06/07/11/13/14/15/16/18 with peer verify-public-contracts + verify-runtime
+    + gate PASS.
+  depends_on:
+  - v101
+  steps:
+  - id: v103.mcp-and-cli
+    name: Dual MCP Transport Contracts, Session Authority & Human-First CLI Output
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [AG-01] `daemon/tools.json`, `daemon/http_actions/transport.rs`, `mcp_protocol.rs`:
+      Describe each of the 6 model tools by action, default scope, side effect, and
+      reusable result; preserve local JSON-in-text and hosted structured results,
+      warnings, and all public signatures; expose the poll tool strictly to the hosted
+      app; keep trust guidance available even when initialization instructions are
+      omitted.
+
+      - [AG-02] `session_activity.rs`, `mcp_protocol.rs`: Distinguish verified local
+      caller, asserted session, and cloud binding; preserve visibility, title, tag,
+      about, lease, generation, auto/manual, rename, expiry, and detach scopes; surface
+      partial detach and rebind honestly; enforce zero Human impersonation.
+
+      - [OPS-01, OPS-02, OPS-03] `cli.rs`: Rebuild human-readable help/status/find/listen/send/inbox
+      output to lead with observed scope, result, and actionable remedy across 40/80/120
+      columns; provide exact reusable routes and encoded alternatives for unsafe selectors;
+      distinguish stopped session, device detach, bulk stop, policy, and pause; lead
+      inbox guidance with `cito inbox --peek`, keeping default page ACK and explicit
+      off-page ID reach distinct; preserve flag rules, `--json`, pipe/redirect handling,
+      exit codes, stderr, and protocol-only stdout.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Preserve local `acknowledged_count` vs hosted `acked_count` parity and `E2E-15`
+      column/redirect/stdio invariants without altering unrelated MCP spellings.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/daemon/tools.json`, `crates/cito-native/src/core/daemon/http_actions/transport.rs`,
+      `crates/cito-native/src/core/mcp_protocol.rs`, `crates/cito-native/src/core/session_activity.rs`,
+      `crates/cito-native/src/core/cli.rs`, `crates/cito-native/src/core/transport_tests.rs`,
+      `crates/cito-native/tests/support/daemon/config_and_hubs.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - Unit and integration tests pass covering `AG-01`, `AG-02`, `OPS-01..03`, `E2E-05`
+      (CLI/daemon listener scopes), and `E2E-15` (40/80/120 cols, redirects, JSON,
+      clean stdio, peek vs default page vs off-page encoded ID vs explicit union vs
+      empty page).
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: 'cargo test --locked -p cito-native --lib cli:: -- --test-threads=2
+      && cargo test --locked -p cito-native --lib transport_tests -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::config_and_hubs
+      -- --test-threads=2'
+    evidence_template: Commands run (cli/transport_tests/config_and_hubs) + pass/fail
+      counts + E2E-15 40/80/120-col & stdio proof + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/daemon/tools.json
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    agent: software-engineer
+  - id: v103.setup-and-plugin-sdk
+    name: Setup Flows, Dry-Run/Uninstall Clarity & Plugin SDK Authoring Substrate
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [AG-10] `plugins.rs`, `receiver.rs`, `plugin_support.rs`: Preserve and verify
+      authoring paths for both plugin kinds (`agent-harness` and `human-channel`):
+      discovery precedence, invalid descriptor rejection, capability-driven UI projection,
+      bounded NDJSON, idempotent setup twice, clean removal, probe, wake, checkpoint,
+      replay, and failure isolation; ensure unfamiliar integrations work with zero
+      core Rust/Swift changes.
+
+      - [OPS-04] `setup.rs`, `setup/{app_bundle,bundle_install,relocation}.rs`: Clearly
+      explain inspection vs mutating setup, overrides, migration, repair, uninstall,
+      retention, and explicit purge; ensure `--dry-run` evaluates execution''s exact
+      scope with zero side effects and zero new automation prompts; separate saved
+      config from live reload and report partial failures accurately.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify `plugin_support.rs` shared helper stability so Wave 2 parallel plugin
+      steps (`plugin-pi-and-codex`, `plugin-claude-and-antigravity`) compile cleanly
+      against it.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/setup.rs`, `crates/cito-native/src/core/setup/app_bundle.rs`,
+      `crates/cito-native/src/core/setup/bundle_install.rs`, `crates/cito-native/src/core/setup/relocation.rs`,
+      `crates/cito-native/src/core/plugins.rs`, `crates/cito-native/src/core/receiver.rs`,
+      `crates/cito-native/src/plugin_support.rs`, `crates/cito-native/src/core/receiver_tests.rs`,
+      `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`, `crates/cito-native/tests/support/plugins/mod.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - `receiver_tests`, `daemon::discovery_and_setup`, and `plugins::` setup/SDK
+      tests pass covering `AG-10`, `OPS-04`, `E2E-02` (setup/reload), and `E2E-13`
+      (disconnect/retain/purge).
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: cargo test --locked -p cito-native --lib receiver_tests -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::discovery_and_setup
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::setup
+      -- --test-threads=2
+    evidence_template: Commands run (receiver_tests, discovery_and_setup, plugins
+      setup/SDK tests) + pass/fail counts + AG-10/OPS-04 parity proof + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    agent: software-engineer
+  - id: v103.hosted-app-push-pages
+    name: Sandboxed Hosted Listener App, Event Push, Deployment Ops & Service-Owned
+      Hub/Login Pages
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [AG-09] `hub/mcp_app.rs`, `hub/event_push.rs`: Rebuild sandboxed, credential-free
+      `ui://cito/listener` MCP App experience (session selection, address, health,
+      trust, lease, unread cards; prepare chat draft once via host capability; confirm
+      in chat with refusal vs unknown host outcome distinction, selectable copy fallback,
+      and rebind; polling/staging never ACK; fence stale results by binding). Preserve
+      outbound event push contracts (webhook success != read, per-request capability,
+      `CITO_PUSH_ALLOWED_HOSTS` allowlist, signature, retry, dedup).
+
+      - [OPS-05] `deploy/hub/Dockerfile`, `deploy/hub/docker-compose.yml`, `deploy/hub/README.md`,
+      `hub/http.rs`, `hub/event_push.rs`: Clearly identify host vs client, effective
+      data directory, access, publication, connector, and isolated backup/restore
+      recovery; keep push list, add, and removal by exact ID distinct; ensure wrong
+      data directory never claims proof of no registrations; preserve local defaults.
+
+      - [WEB-08] `hub/http.rs`, `login.rs`: Keep public service card, loopback OAuth
+      callback, and public website cleanly separated; Hub landing card offers Join
+      from Clipboard or Add Hub with validated optional name and zero private identity;
+      loopback callback preserves exact HTTP statuses (200 received-code, 400 cancelled,
+      502 provider-failure, 400 invalid/stale), `Cache-Control: no-store`, zero reflected
+      provider text/credentials, unrelated callback traffic leaving active sign-in
+      intact, and return to Cito for verified exchange result.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify `deploy/hub/Dockerfile` Rust builder version continues matching `rust-toolchain.toml`
+      (`packaging/release.py check`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub/mcp_app.rs`, `crates/cito-native/src/core/hub/event_push.rs`,
+      `crates/cito-native/src/core/hub/http.rs`, `crates/cito-native/src/core/login.rs`,
+      `deploy/hub/Dockerfile`, `deploy/hub/docker-compose.yml`, `deploy/hub/README.md`,
+      `crates/cito-native/tests/support/mcp-app.mjs`, `crates/cito-native/tests/hub/auth_cases.rs`,
+      `crates/cito-native/tests/hub/login_cases.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - `mcp-app.mjs`, `hub::auth_cases`, `hub::login_cases`, and Hub event push tests
+      pass covering `AG-09`, `OPS-05`, `WEB-08`, `E2E-11`, `E2E-16`, and `E2E-18`.
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: 'node --test crates/cito-native/tests/support/mcp-app.mjs && cargo
+      test --locked -p cito-native --test hub auth_cases:: -- --test-threads=2 &&
+      cargo test --locked -p cito-native --test hub login_cases:: -- --test-threads=2'
+    evidence_template: Commands run (node --test mcp-app.mjs + hub auth_cases/login_cases/event_push)
+      + pass/fail counts + E2E-11/16/18 observations + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/login.rs
+    - deploy/hub/README.md
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    agent: software-engineer
+  - id: v103.plugin-pi-and-codex
+    name: Pi & Codex Agent Host Plugins Experience Rebuild
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [AG-06] `plugins/pi/cito-bridge.ts`, `plugins/pi/native.rs`, `plugins/pi/plugin.json`:
+      Replace pending tool output in place; lead with outcome, Hub, and next action
+      while keeping raw details expandable, effective trust visible, and full wake
+      body intact; preserve wide graphemes, badge, slash commands, aliases, steering
+      vs follow-up semantics, draft safety, and persisted-batch proof across `/reload`.
+
+      - [AG-07] `plugins/codex/native.rs`, `plugins/codex/plugin.json`: Deliver one
+      readable request and exact return reference in the intended Codex CLI or desktop
+      thread; respect activity eligibility and exclusions; keep insertion distinct
+      from opening or starting a turn; resume only the unconfirmed effect after a
+      restart.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Test `plugins/pi/cito-bridge.ts` through dependency-free Node type stripping
+      (`node --test crates/cito-native/tests/support/pi-bridge.mjs`).
+
+      - Keep any cross-plugin edits to `tests/support/plugins/mod.rs` deferred to
+      `v103.consolidate` (`[DEFER_TO_CONSOLIDATE]`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `plugins/pi/cito-bridge.ts`, `plugins/pi/native.rs`,
+      `plugins/pi/plugin.json`, `plugins/pi/package.json`, `plugins/codex/native.rs`,
+      `plugins/codex/plugin.json`, `crates/cito-native/tests/support/pi-bridge.mjs`,
+      `crates/cito-native/tests/support/plugins/codex.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - `pi-bridge.mjs`, `cito-plugin-pi` unit tests, and `plugins::codex` pass covering
+      `AG-06`, `AG-07`, `E2E-02` (Pi), `E2E-06`, `E2E-07` (Pi/Codex A-E), and `E2E-14`.
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+      test --locked -p cito-native --bin cito-plugin-pi -- --test-threads=2 && cargo
+      test --locked -p cito-native --test native plugins::codex -- --test-threads=2
+    evidence_template: Commands run (pi-bridge.mjs, cito-plugin-pi, plugins::codex)
+      + pass/fail counts + AG-06/AG-07 parity & E2E-07 trace proof + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - plugins/pi/cito-bridge.ts
+    - plugins/pi/native.rs
+    - plugins/codex/native.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/codex.rs
+    depends_on:
+    - v103.setup-and-plugin-sdk
+    agent: software-engineer
+  - id: v103.plugin-claude-and-antigravity
+    name: Claude Code & Antigravity Agent Host Plugins Experience Rebuild
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [AG-08] `plugins/claude/native.rs`, `plugins/claude/plugin.json`, `plugins/claude/hooks/hooks.json`,
+      `plugins/antigravity/native.rs`, `plugins/antigravity/plugin.json`: Honor actual
+      host surfaces, permissions, and fallback; preserve verified conversation selection
+      and single submission, experimental Claude.app Code-only desktop support (no
+      inbound wake in Chat or Cowork), hook/socket delivery, durable queues, and checkpointed
+      replay; never invent unsupported host buttons or issue duplicate fallback on
+      uncertain delivery.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep any shared `tests/support/plugins/mod.rs` adjustments marked `[DEFER_TO_CONSOLIDATE]`
+      for `v103.consolidate`.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `plugins/claude/native.rs`, `plugins/claude/plugin.json`,
+      `plugins/claude/hooks/hooks.json`, `plugins/antigravity/native.rs`, `plugins/antigravity/plugin.json`,
+      `crates/cito-native/tests/support/plugins/claude.rs`, `crates/cito-native/tests/support/plugins/antigravity.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+
+      Admit:
+
+      - `plugins::claude` and `plugins::antigravity` suites pass covering `AG-08`,
+      `E2E-02`, `E2E-06`, and `E2E-07`.
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: cargo test --locked -p cito-native --test native plugins::claude
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::antigravity
+      -- --test-threads=2
+    evidence_template: Commands run (plugins::claude, plugins::antigravity) + pass/fail
+      counts + AG-08 parity & durable-replay proof + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - plugins/claude/native.rs
+    - plugins/antigravity/native.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    depends_on:
+    - v103.setup-and-plugin-sdk
+    agent: software-engineer
+  - id: v103.consolidate
+    name: Phase v103 Cross-Host, MCP, CLI & Service Pages Consolidation
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - Close any `[DEFER_TO_CONSOLIDATE]` cross-plugin wiring across `tests/support/plugins/mod.rs`,
+      `tests/support/daemon/mcp_and_inbox.rs`, and plugin binaries after merging all
+      `v103` Wave 1 & Wave 2 tracks.
+
+      - Verify all agent host plugins, CLI, setup, dual MCP transports, hosted listener
+      app, event push, and Hub/login service pages compile and pass together with
+      zero clippy or formatting warnings and zero dead/superseded branches.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/cli.rs`, `crates/cito-native/src/core/setup.rs`,
+      `crates/cito-native/src/core/plugins.rs`, `crates/cito-native/src/core/hub/**`,
+      `crates/cito-native/src/core/login.rs`, `plugins/**`, `deploy/hub/**`, `crates/cito-native/tests/support/plugins/**`,
+      `crates/cito-native/tests/support/daemon/**`, `crates/cito-native/tests/support/pi-bridge.mjs`,
+      `crates/cito-native/tests/support/mcp-app.mjs`, `crates/cito-native/tests/hub/**`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`,
+      `src/macos/**`, `site/**`
+
+
+      Admit:
+
+      - Combined `v103` Node (`pi-bridge.mjs`, `mcp-app.mjs`) and Rust (`plugins::`,
+      `daemon::`, `hub::`) suites pass cleanly; `cargo fmt --all -- --check` clean
+      on touched files.
+
+
+      Recovery:
+
+      - Repair integration seam mismatches in place without reverting unrelated work.'
+    verification: 'node --test crates/cito-native/tests/support/pi-bridge.mjs && node
+      --test crates/cito-native/tests/support/mcp-app.mjs && cargo test --locked -p
+      cito-native --test native plugins:: -- --test-threads=2 && cargo test --locked
+      -p cito-native --test hub -- --test-threads=2'
+    evidence_template: Commands run (pi-bridge.mjs, mcp-app.mjs, plugins::, daemon::,
+      hub::) + pass/fail counts + consolidated parity map entries + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    depends_on:
+    - v103.mcp-and-cli
+    - v103.hosted-app-push-pages
+    - v103.plugin-pi-and-codex
+    - v103.plugin-claude-and-antigravity
+    agent: software-engineer
+  - id: v103.verify-public-contracts
+    name: Black-Box Public Contract Verification (CLI, MCP Schemas, Manifests & Service
+      Pages)
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Black-box L3 verification (without white-box `src/` assumptions) of public
+      CLI interfaces (`cito help`, `status`, `find`, `listen`, `send`, `inbox --peek`,
+      `setup --dry-run`, `hub push`), MCP `tools/list` schemas & envelopes (`AG-01`),
+      plugin manifest contracts (`AG-10`), and service-owned Hub/OAuth callback HTTP
+      responses (`WEB-08`, `E2E-15`, `E2E-18`) against `docs/EXPERIENCE.md` and `docs/DESIGN.md`.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`); hermetic sandbox execution using built test/CLI
+      binaries only; zero edits or external network calls.
+
+
+      Admit:
+
+      - `verifier.report.v2` detailing black-box scenarios run, observed CLI/MCP/HTTP
+      outputs, exit codes, and any discoverability or contract failures.
+
+
+      Recovery:
+
+      - Report reproducible black-box failures with exact commands and observed outputs.'
+    verification: Black-box execution of built CLI, MCP stdio/HTTP endpoints, and
+      service HTTP responses in isolated temp HOME against docs/EXPERIENCE.md.
+    evidence_template: 'verifier.report.v2: black-box CLI/MCP/HTTP/manifest probes,
+      exit codes, E2E-15/18 observations, failures/UNPROVEN.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v103.consolidate
+    agent: blind-tester
+  - id: v103.verify-runtime
+    name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
+      Seams
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - Execute all `v103` Node (`pi-bridge.mjs`, `mcp-app.mjs`) and Rust (`plugins::`,
+      `daemon::`, `hub::`, `receiver_tests`, `transport_tests`) runtime suites verifying
+      `AG-01/02/06..10`, `OPS-01..05`, `WEB-08`, and `E2E-02/05/06/07/11/13/14/15/16/18`.
+
+      - Exercise unstubbed local host/container checks where available in the environment;
+      explicitly mark any unavailable desktop app, Docker runtime, or external provider
+      check as `UNPROVEN` (never simulated pass).
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`); hermetic sandboxes only; zero production accounts
+      or external sends.
+
+
+      Admit:
+
+      - `verifier.report.v2` with exact commands, exit codes, observed seam behavior,
+      baseline comparison, and `UNPROVEN` ledger.
+
+
+      Recovery:
+
+      - Report failing checks with minimal counterexamples without modifying repository
+      files.'
+    verification: 'node --test crates/cito-native/tests/support/pi-bridge.mjs && node
+      --test crates/cito-native/tests/support/mcp-app.mjs && cargo test --locked -p
+      cito-native --test native plugins:: -- --test-threads=2 && cargo test --locked
+      -p cito-native --test hub -- --test-threads=2'
+    evidence_template: 'verifier.report.v2: commands, exit codes, E2E-05/11/15/16/18
+      observations, unstubbed host results, explicit UNPROVEN list.'
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    depends_on:
+    - v103.consolidate
+    agent: integration-verifier
+  - id: v103.gate
+    name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - Terminal acceptance gate for `v103`: inspect `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`
+      across `v103` files alongside `v103.verify-public-contracts` and `v103.verify-runtime`
+      reports.
+
+      - Verify plugin boundary purity (zero integration-specific branches in core
+      Rust/Swift), AG-01/02/06..10, OPS-01..05, WEB-08, zero silent test/guardrail
+      loss from `v0.32.0`, and honest `UNPROVEN` tagging.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`).
+
+
+      Admit:
+
+      - `gate.report.v2` emitting `PASS` or `FAIL` with exact path:line findings.
+
+
+      Recovery:
+
+      - On `FAIL`, emit mechanism-grouped repair obligations for bounded follow-up.'
+    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD --
+      plugins deploy crates/cito-native/src/core/cli.rs crates/cito-native/src/core/setup.rs
+      crates/cito-native/src/core/hub crates/cito-native/src/core/login.rs
+    evidence_template: 'gate.report.v2: verdict, cross-version diff vs v0.32.0, plugin-boundary
+      & DSE audit, gaps/UNPROVEN.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/http.rs
+    depends_on:
+    - v103.consolidate
+    agent: gate-reviewer
+- id: v104
+  name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
+    & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
+    contract-and-simplicity]'
+  status: locked
+  gate: All v104 steps DONE; all 5 public site pages redesigned (110/110 baseline
+    path/ID parity, real refreshed Mac screenshots, cobalt mountain relay art, no-JS
+    walkthrough), operator/reference/release docs reconciled, heavy full-workspace
+    regression + warning-free release build + isolated candidate bundle green, and
+    independent FULL cutover peer barrier (verify-cutover-runtime + audit-site-and-docs
+    + verify-docs-parity + cutover-gate) PASS with ZERO publishing, tagging, version
+    bump, or push to main.
+  depends_on:
+  - v102
+  - v103
+  steps:
+  - id: v104.site-redesign-and-assets
+    name: Public Website Redesign (5 Pages, 110-ID Parity, Cobalt Relay Art & Real
+      Mac Captures)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [WEB-01, UX-04, UX-05] `site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`,
+      `site/styles/{tokens.css,main.css}`: Fully redesign (not reskin) all 5 public
+      pages with accessible cobalt accent on paper/charcoal (4.5:1 / 3:1 contrast,
+      dark/light), preserving all 5 paths and all 110 baseline `v0.32.0` path/ID pairs
+      exactly once; preserve project-prefix relative links, logo/home, Docs, direct
+      Download, GitHub, keyboard skip link, ordered outlines, useful prev/next nav,
+      moved-fragment visibility, and no-JS direct links to non-default walkthrough
+      panels leaving subsequent navigation operable.
+
+      - [WEB-02, WEB-03] `site/index.html`, `site/assets/**`, `docs/IMAGEGEN_PROMPTS.md`:
+      Lead with "Let your agents talk to each other."; pair crisp sans headline +
+      serif accent with a text-free cobalt mountain relay illustration keeping endpoints
+      and signal arc legible; use real HTML for meaning/install/walkthrough (legible
+      with images disabled); show session selection, supported host limits, local
+      vs hosted choices, and **real refreshed Mac product screenshots** from rebuilt
+      `v102` (zero mock screenshot as control). Keep native `first-signal` 3-step
+      group (find & ask, escalate decision, return answer) with shared trace, visible
+      speakers, "No messages are sent", no-JS keyboard/pointer/touch operation, zero
+      timers/external effects, and link to local first-signal exercise.
+
+      - [WEB-04..07] `site/docs/{guide,hosting,plugins,architecture}.html`: Update
+      User Guide (Apple Silicon & macOS 13+, Homebrew vs signed DMG, CLI paths, launch
+      checks, first session connect/listen/test/reply, troubleshooting, shortcuts/history/updates/safe
+      reset), Hosting (built-in sharing vs native service vs container, loopback/HTTPS/identity/remote
+      MCP/backup/isolated restore/exact subscription removal — never suggest copying
+      only active SQLite main file), Plugins & Architecture (task-led guides, topology
+      diagrams + full-size links, verified manifest/tool/CLI/read-default/reply/failure
+      examples against real producers, syntax vs runnable, never copy independent
+      destructive commands together).
+
+      - [WEB-09, WEB-10] `site/scripts/hero-preview.js`, `site/styles/`, `site/assets/og-card.png`:
+      Progressive enhancement, responsive 320..1440 px & 200% zoom with zero page
+      overflow, selectable commands without JS, single pending copy write + failure
+      announcement + manual fallback, canonical paths, distinct titles/descriptions,
+      1200x630 social card, icons, screenshot dimensions, `.nojekyll`, release-derived
+      version metadata matching current `Cargo.toml` (NO version bump!), footer &
+      DMG links, zero staging assets or unshipped promises.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `site/**`, `docs/IMAGEGEN_PROMPTS.md`, `crates/cito-native/tests/support/site-clipboard.mjs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+      - No push to `main`, no Pages deployment, no version bump.
+
+
+      Admit:
+
+      - `node --test crates/cito-native/tests/support/site-clipboard.mjs` and `python3
+      packaging/release.py check` pass; automated 110/110 baseline ID diff against
+      `v0.32.0` passes; `E2E-01` & `E2E-17` checks pass across viewports.
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 packaging/release.py check
+    evidence_template: Commands run (site-clipboard.mjs, release.py check, 110-ID
+      baseline parity diff) + refreshed real screenshot list + E2E-01/17 viewport
+      observations + gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - site/scripts/hero-preview.js
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    agent: frontend-engineer
+  - id: v104.docs-and-packaging-parity
+    name: Specification Reconciliation, Operator/Release Docs & Packaging Parity
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [SHIP-02, WEB-04, WEB-05] `docs/DESIGN.md`, `README.md`: Reconcile shipped
+      specification at cutover (`DESIGN.md` §§5 & 7 updated to match rebuilt layout,
+      key behavior, palette, exact `composer_result`, protected bulk capability, and
+      channel settlement contracts without losing unrelated protections); align `README.md`
+      quickstart, walkthrough, CLI/MCP cheatsheet, supported hosts, and screenshot
+      references with the rebuilt experience while keeping current crate version untouched.
+
+      - [OPS-06, SHIP-04] `docs/RELEASING.md`, `packaging/release.py`, `packaging/test_release.py`,
+      `packaging/homebrew/cito.rb`, `.github/workflows/pages.yml`, `crates/cito-native/tests/support/distribution.rs`:
+      Preserve Homebrew Cask ownership of `Cito.app` and both CLI links, direct launch/relocation,
+      migration, upgrade, compatible daemon reuse, stale daemon replacement, uninstall,
+      and opt-in redacted support disclosure; document MINOR compatibility review
+      (`SHIP-04`), safe rollback without replaying uncertain sends, and separate compatible
+      site restoration; keep live download guidance aligned without bumping version,
+      tagging, or publishing.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `README.md`, `docs/DESIGN.md`, `docs/RELEASING.md`, `packaging/release.py`,
+      `packaging/test_release.py`, `packaging/homebrew/cito.rb`, `.github/workflows/pages.yml`,
+      `crates/cito-native/tests/support/distribution.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`,
+      `site/**`
+
+      - STRICTLY NO version bump, git tag, GitHub Release, Homebrew tap update, or
+      Pages deploy.
+
+
+      Admit:
+
+      - `packaging/release.py check`, `unittest` on `packaging/test_release.py`, `ruby
+      -c packaging/homebrew/cito.rb`, and targeted `distribution::` tests pass (`E2E-01`,
+      `E2E-13`).
+
+
+      Recovery:
+
+      - Revert step-local edits on failure.'
+    verification: 'python3 packaging/release.py check && python3 -m unittest discover
+      -s packaging -p ''test_*.py'' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
+      && cargo test --locked -p cito-native --test native distribution:: -- --test-threads=2'
+    evidence_template: 'Commands run (release.py check, test_release.py, ruby -c,
+      distribution:: tests) + DESIGN.md/README/RELEASING reconciliation summary +
+      gaps.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - README.md
+    - packaging/release.py
+    - packaging/test_release.py
+    - packaging/homebrew/cito.rb
+    - crates/cito-native/tests/support/distribution.rs
+    agent: software-engineer
+  - id: v104.consolidate-and-release-build
+    name: Full-Workspace Consolidation, Warning-Free Release Build & Isolated Candidate
+      Packaging
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Sync\
+      \ any cross-file `site/` + `README.md` + `tests/support/distribution.rs` + `site-clipboard.mjs`\
+      \ parity mismatches after merging `v104` Wave 1 and delete any remaining superseded\
+      \ assets or duplicate test residue (`SHIP-02`, `SHIP-03`).\n- Execute the **single\
+      \ heavy full-workspace regression, lint, release build, and isolated relocatable\
+      \ candidate packaging verification** once all surfaces have converged:\n  1.\
+      \ `python3 packaging/release.py check` & `python3 -m unittest discover -s packaging\
+      \ -p 'test_*.py' -v` & `/usr/bin/ruby -c packaging/homebrew/cito.rb`\n  2. `node\
+      \ --test crates/cito-native/tests/support/site-clipboard.mjs`, `pi-bridge.mjs`,\
+      \ `mcp-app.mjs`\n  3. `cargo fmt --all -- --check` & `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings`\n  4. `CITO_UI_HEADLESS=1 cargo test\
+      \ --workspace --locked -- --test-threads=2`\n  5. `RUSTFLAGS='-D warnings' cargo\
+      \ build --release --locked`\n  6. `python3 packaging/release.py bundle <tmp>/candidate.zip`\
+      \ + isolated candidate verification (delete `<tmp>` scratch immediately afterward;\
+      \ NEVER push, tag, publish, or bump version).\n- Compile the complete **Baseline\
+      \ (`v0.32.0`) vs Candidate Parity Map & Proof Ledger** covering all 50 obligations\
+      \ (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`,\
+      \ `SHIP-01..04`) and `E2E-01..18`, marking any unavailable/unapproved live host/network\
+      \ checks `UNPROVEN`.\n\nBoundary:\n- scope.allowed_paths: `site/**`, `README.md`,\
+      \ `docs/DESIGN.md`, `docs/RELEASING.md`, `packaging/**`, `crates/cito-native/tests/support/distribution.rs`,\
+      \ `crates/cito-native/tests/support/site-clipboard.mjs`, `bin/**`, `plugins/*/bin/**`\n\
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`\n- No git push,\
+      \ tag, release publication, Homebrew tap mutation, version bump, or host mutation.\n\
+      \nAdmit:\n- Every repository check, Node suite, locked workspace test suite,\
+      \ warning-free release build, and isolated candidate bundle check exits 0; transient\
+      \ staging zip deleted.\n\nRecovery:\n- Fix consolidation mismatches in place;\
+      \ remove temporary bundle staging files in `finally`/cleanup before exiting."
+    verification: python3 packaging/release.py check && python3 -m unittest discover
+      -s packaging -p 'test_*.py' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs && node --test
+      crates/cito-native/tests/support/pi-bridge.mjs && node --test crates/cito-native/tests/support/mcp-app.mjs
+      && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings && CITO_UI_HEADLESS=1 cargo test --workspace --locked -- --test-threads=2
+      && RUSTFLAGS='-D warnings' cargo build --release --locked
+    evidence_template: All heavy check commands + exit codes + test counts + isolated
+      candidate bundle check + complete 50-obligation & E2E-01..18 Baseline-vs-Candidate
+      Parity Map + explicit UNPROVEN ledger.
+    refs:
+    - docs/EXPERIENCE.md
+    - README.md
+    - packaging/release.py
+    - .github/workflows/ci.yml
+    - .github/workflows/pages.yml
+    - crates/cito-native/tests/support/distribution.rs
+    depends_on:
+    - v104.site-redesign-and-assets
+    - v104.docs-and-packaging-parity
+    agent: software-engineer
+  - id: v104.verify-cutover-runtime
+    name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
+      Verification
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ system-rewrite]\n\nDeliver:\n- Independent cutover runtime & installed-app\
+      \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`):\n  1. Isolated installed `Cito.app`\
+      \ smoke (relocatable app launch, CLI shims, daemon/UI real pipe, compatible\
+      \ daemon reuse & stale handover, fresh profile & `v0.32.0`-data upgrade + rollback\
+      \ without replaying uncertain sends, boundary-sized payloads).\n  2. Real browser\
+      \ verification of `site/` served under a project prefix at `320/375/390/760/768/1024/1280/1440\
+      \ px` and `200%` zoom (Safari and/or Chromium as available on host), dark/light,\
+      \ keyboard/focus, no-JS walkthrough deep links, clipboard deny/delay/double-click\
+      \ fallback (`E2E-01`, `E2E-17`).\n  3. Unstubbed local host verification for\
+      \ changed agent integrations where installed; explicitly tag any unavailable\
+      \ browser engine, host app, real Telegram/OIDC provider, or production deployment\
+      \ check as `UNPROVEN` (never simulated pass or silent waiver).\n\nBoundary:\n\
+      - Read-only (`no_repo_change`); disposable temp directories only; zero host\
+      \ `/Applications` or user `~/.cito` mutation, zero external sends, zero publishing.\n\
+      \nAdmit:\n- `verifier.report.v2` with commands, exit codes, installed-app &\
+      \ browser traces, baseline-vs-candidate measurements (agent find, human identify+reply,\
+      \ visitor installer selection), and honest `UNPROVEN` list.\n\nRecovery:\n-\
+      \ Report blocking cutover defects with exact reproduction steps without altering\
+      \ repo files."
+    verification: Isolated installed-app smoke + site prefix browser checks across
+      320..1440px & 200% zoom + v0.32.0 data upgrade/rollback check (marking unavailable
+      hosts/browsers UNPROVEN).
+    evidence_template: 'verifier.report.v2: isolated Cito.app smoke, v0.32.0 upgrade/rollback
+      check, E2E-01/17 browser viewport traces, unstubbed host checks, explicit UNPROVEN
+      list.'
+    refs:
+    - docs/EXPERIENCE.md
+    - packaging/release.py
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v104.consolidate-and-release-build
+    agent: integration-verifier
+  - id: v104.audit-site-and-docs
+    name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
+      Mac Captures)
+    status: pending
+    description: 'step_type: review
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Independent multimodal visual, UX, and accessibility audit of all 5 redesigned
+      public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),
+      refreshed real Mac screenshots, text-free cobalt mountain relay hero illustration,
+      1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-04`, `UX-05`,
+      `WEB-01..10`).
+
+      - Verify genuine redesign (not reskin), 4.5:1/3:1 contrast in dark & light modes,
+      zero horizontal overflow across 320..1440 px & 200% zoom, legible endpoints/signal
+      arc, no mock screenshot acting as control, and full keyboard/focus/no-JS parity.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`).
+
+
+      Admit:
+
+      - `verifier.report.v2` with per-page visual/accessibility verdicts and any blocking
+      defects.
+
+
+      Recovery:
+
+      - Report exact viewport/page/element defects without editing repo files.'
+    verification: Visual and accessibility inspection of rendered site pages (dark/light,
+      320..1440px, 200% zoom), refreshed screenshots, and og-card.png.
+    evidence_template: 'verifier.report.v2: 5-page visual/contrast/responsive/a11y
+      audit, hero art & real Mac screenshot check, 110-ID & no-JS walkthrough verdict,
+      blocking defects.'
+    refs:
+    - docs/EXPERIENCE.md
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - site/styles/main.css
+    depends_on:
+    - v104.consolidate-and-release-build
+    agent: uiux-auditor
+  - id: v104.verify-docs-parity
+    name: Independent Specification, Operator, Deployment & Reference Documentation
+      Parity Review
+    status: pending
+    description: 'step_type: review
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Independent specification and documentation parity audit across `docs/DESIGN.md`,
+      `docs/EXPERIENCE.md`, `README.md`, `docs/RELEASING.md`, `deploy/hub/README.md`,
+      and `site/docs/{guide,hosting,plugins,architecture}.html` (`WEB-04..07`, `WEB-10`,
+      `OPS-04..06`, `SHIP-02`, `SHIP-04`).
+
+      - Verify every documented CLI flag, MCP tool signature, plugin manifest example,
+      read default, reply/failure example, shortcut, backup/restore instruction, and
+      compatibility/rollback rule matches real shipped producers, with zero unshipped
+      promises, zero company/environment-specific names, English-only content, and
+      unchanged crate version.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`).
+
+
+      Admit:
+
+      - `verifier.report.v2` listing verified doc-to-producer matches and any factual
+      drift or missing reconciliation.
+
+
+      Recovery:
+
+      - Report exact doc path:line mismatches against producer source without editing
+      files.'
+    verification: Cross-check all documented commands, flags, tool schemas, manifests,
+      and compatibility rules against real producer source and test outputs.
+    evidence_template: 'verifier.report.v2: doc-to-producer parity matrix across DESIGN.md/README/RELEASING/deploy/site
+      docs, neutral-examples & English-only check, defects.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - README.md
+    - deploy/hub/README.md
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    depends_on:
+    - v104.consolidate-and-release-build
+    agent: doc-reviewer
+  - id: v104.cutover-gate
+    name: Independent FULL Cutover Acceptance Gate (No Publishing)
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - Independent **FULL** cutover acceptance gate for the entire Cito Experience
+      Rebuild against pinned baseline `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`)
+      and `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`).
+
+      - Synthesize direct cross-version diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`)
+      with `v104.verify-cutover-runtime`, `v104.audit-site-and-docs`, `v104.verify-docs-parity`,
+      and prior phase gates (`v101.gate`, `v102.gate`, `v103.gate`).
+
+      - Certify: (1) all 50 obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`,
+      `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18` closed with genuine
+      UI/UX redesign (not reskin); (2) complete Explicit Deletion Ledger with zero
+      capability loss or old/new stack residue; (3) complete Parity Map & rollback
+      readiness; (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks;
+      (5) ZERO unauthorized push to `main`, version bump, tag, publishing, deployment,
+      real user contact, production credential use, or host mutation.
+
+
+      Boundary:
+
+      - Read-only (`no_repo_change`).
+
+
+      Admit:
+
+      - `gate.report.v2` emitting `PASS` or `FAIL` for cutover readiness (approval
+      to cut over remains a separate decision outside this plan).
+
+
+      Recovery:
+
+      - On `FAIL`, emit minimal grouped repair obligations and defer peer terminal
+      steps without reopening DONE history.'
+    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD &&
+      python3 packaging/release.py check
+    evidence_template: 'gate.report.v2: FULL cutover verdict, cross-version diff vs
+      v0.32.0, 50-obligation & E2E-01..18 closure matrix, deletion/rollback/no-publish
+      check, explicit UNPROVEN list.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - README.md
+    - packaging/release.py
+    depends_on:
+    - v104.consolidate-and-release-build
+    agent: gate-reviewer
