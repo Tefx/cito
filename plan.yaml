@@ -71856,7 +71856,7 @@ phases:
       Full live host apps remain UNPROVEN.'
   - id: v103.consolidate
     name: Phase v103 Cross-Host, MCP, CLI & Service Pages Consolidation
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71921,6 +71921,28 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T19:39:24.380830Z'
+    done_at: '2026-12-12T20:04:26.370606+00:00'
+    evidence: 'Integrated rebased commit 893cf298476ec1b977331b383cdb55ecbc4f5370
+      (from 230cebf522af57615960482ae0dfb3a891aaaf43) on ux/experience-rebuild (worktree
+      removed, pruned, and CodeGraph synced across 17 files).
+
+      Closed all 12 Admitted Findings from 2D discovery (`pathway-auditor` + `structural-auditor`):
+      Listener App poll/renew listener_id + generation binding (`hub/mcp.rs`, `hub/mcp_app.rs`),
+      correlated draft settlement across tab switches (`mcp_app.rs`, `mcp-app.mjs`),
+      expired card retirement (`mcp_app.rs`), Codex host_queued ledger check + lookup-error
+      open deferral + MAX_WAKE_RECEIPTS/unique-key `open_effects` (`plugins/codex/native.rs`,
+      `tests/support/plugins/codex.rs`), Claude pre-write DEADLINE_EXPIRED/socket-type
+      distinction (`plugins/claude/native.rs`), Antigravity multi-field ID + workspace
+      recheck (`plugins/antigravity/native.rs`), setup --build-app parent/icon readability
+      preflight + committed plugin receipts on daemon refresh failure (`core/setup.rs`,
+      `core/setup/app_bundle.rs`), Pi HUB_PATTERN deduplication (`plugins/pi/cito-bridge.ts`),
+      and stale #[allow(dead_code)] cleanup (`tests/support/plugins/mod.rs`).
+
+      Verified offline with 0 warnings and clean scoped rustfmt --check / git diff
+      --check: Pi bridge 1, Listener App 1, native plugins:: 112, CLI 19, setup 39,
+      auth 22, login 24, hub 156, codex/claude/antigravity bins 1/4/10, discovery_and_setup
+      41, cloud listener binding regression 1 (2 existing subprocess workers ignored
+      by design).'
   - id: v103.verify-public-contracts
     name: Black-Box Public Contract Verification (CLI, MCP Schemas, Manifests & Service
       Pages)
