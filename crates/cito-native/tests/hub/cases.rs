@@ -5189,25 +5189,58 @@ fn reply_mappings_outlive_payloads_for_seven_days_without_acking_missing_sources
     e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture',?1,'aged',1,'delivered','sender',?2,?2)",&[json!(pid),json!(settlement)]).unwrap();
     e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES('fixture',?,'chunk','aged','sender')",&[json!(pid)]).unwrap();
     e.inner.db.transaction(prune).unwrap();
+    let events = e.subscribe(None).unwrap();
+    let assert_publication_only = |receipt: &Value| {
+        assert_eq!(receipt["ok"], true);
+        let published = events.try_recv().unwrap();
+        assert_eq!(published["type"], "signal");
+        let payload: Value =
+            serde_json::from_slice(&B64.decode(s(&published, "data_b64")).unwrap()).unwrap();
+        assert_eq!(payload["signal_id"], receipt["signal_id"]);
+        assert_eq!(payload["to"], "sender");
+        assert_eq!(payload["in_reply_to"], "aged");
+        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    };
     let mut frame = json!({"update_id":"quoted","external_chat_id":"room","external_user_id":"user","reply_to_external_msg_id":"chunk","text":"Reply after a day"});
-    let quote = e.inbound_reply("fixture", &frame).unwrap();
-    assert_eq!(quote["ok"], true);
-    let desktop = e
-        .rpc(
-            "send_reply_from_human",
-            &json!({"to":"sender","message":"Desktop reply","in_reply_to":"aged"}),
-            Some(&principal("alice")),
-        )
-        .unwrap();
-    assert!(desktop["acked_at_ms"].is_null());
-    assert!(desktop["parent_pruned_at_ms"].is_i64());
-    assert_eq!(e.inner.db.query("SELECT json_extract(CAST(data AS TEXT),'$.in_reply_to') AS parent FROM hub_signals WHERE signal_id IN (?,?) ORDER BY seq", &[quote["signal_id"].clone(),desktop["signal_id"].clone()]).unwrap(), vec![json!({"parent":"aged"}); 2]);
-    assert!(e
-        .inner
-        .db
-        .query("SELECT id FROM hub_audit_log WHERE action='ack'", &[])
-        .unwrap()
-        .is_empty());
+    assert_publication_only(&e.inbound_reply("fixture", &frame).unwrap());
+    for opt_in in [false, true] {
+        let mut request = json!({"to":"sender","message":"Desktop reply","in_reply_to":"aged"});
+        if opt_in {
+            request["pruned_parent_receipt"] = json!(true);
+        }
+        let desktop = e
+            .rpc("send_reply_from_human", &request, Some(&principal("alice")))
+            .unwrap();
+        if opt_in {
+            assert_eq!(desktop.get("acked_at_ms"), Some(&Value::Null));
+            assert!(
+                desktop["parent_pruned_at_ms"]
+                    .as_i64()
+                    .is_some_and(|at| at > 0)
+            );
+        } else {
+            assert!(desktop["acked_at_ms"].as_i64().is_some_and(|at| at > 0));
+            assert!(desktop.get("parent_pruned_at_ms").is_none());
+        }
+        assert_publication_only(&desktop);
+    }
+    assert!(
+        e.inner
+            .db
+            .query(
+                "SELECT 1 FROM hub_signals WHERE signal_id='aged' OR acked_at_ms IS NOT NULL",
+                &[]
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        e.inner
+            .db
+            .query("SELECT id FROM hub_audit_log WHERE action='ack'", &[])
+            .unwrap()
+            .is_empty()
+    );
 
     e.inner
         .db

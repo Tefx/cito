@@ -7815,6 +7815,173 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
 }
 
 #[test]
+fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Result<(), String> {
+    use crate::core::http_boundary::{accept_test_client, read_head};
+
+    let dir = TestDirectory(std::env::temp_dir().join(format!("cito-reply-{}", random_uuid_v4())));
+    let engine = TestEngine(HubEngine::open(&dir.join("hub"))?);
+    engine.pause_worker();
+    let hub = super::super::database::Database::open(&dir.join("hub/hub.sqlite"))?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let url = format!(
+        "http://{}",
+        listener.local_addr().map_err(|e| e.to_string())?
+    );
+    let config = profile_config(
+        &dir,
+        json!({"hubs":{"local":{"url":"local://"},"work":{"url":url}}}),
+    );
+    let principal = HubClient::new("work".into(), json!({"url":url}), "alice", None).identity;
+    let parents = ["parent-opt-in", "parent-legacy"];
+    thread::scope(|scope| -> Result<(), String> {
+        let peer = scope.spawn(|| -> Result<_, String> {
+            let mut receipts = Vec::new();
+            while receipts.len() < parents.len() {
+                let mut stream = accept_test_client(&listener)?;
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .map_err(|e| e.to_string())?;
+                let mut reader = BufReader::new(&stream);
+                let head = read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
+                if head.target == "/health" {
+                    respond(&mut stream, 200, &json!({"ok":true,"auth_mode":"none"}));
+                    continue;
+                }
+                if head.target == "/v1/events" {
+                    // The test observes events directly on the Hub subscription.
+                    respond(&mut stream, 503, &json!({"ok":false}));
+                    continue;
+                }
+                assert_eq!(head.target, "/v1/rpc");
+                let mut bytes = vec![0; head.length];
+                reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+                let mut request: Value =
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let mut params = request["params"].take();
+                let op = string(&request, "op");
+                if op == "send_reply_from_human" {
+                    assert_eq!(params["pruned_parent_receipt"], true);
+                    // Match v0.32.0, which ignores the new request field. The
+                    // real Hub produces the legacy receipt, not this adapter.
+                    if params["in_reply_to"] == parents[1] {
+                        params
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("pruned_parent_receipt");
+                    }
+                }
+                match engine.rpc(op, &params, Some(&principal)) {
+                    Ok(result) => {
+                        respond(&mut stream, 200, &json!({"ok":true,"result":result}));
+                        if op == "send_reply_from_human" {
+                            receipts.push(result);
+                        }
+                    }
+                    Err(error) => respond(&mut stream, 400, &json!({"ok":false,"error":error})),
+                }
+            }
+            Ok(receipts)
+        });
+        let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+        if let Some(worker) = service
+            .workers
+            .remove(&("work".into(), HubWorker::AutoHuman))
+        {
+            worker.join().unwrap();
+        }
+        let target = service.listen(
+            "work",
+            &json!({"about":"Review"}),
+            &json!({"harness":"fixture","session_id":"review"}),
+        )?;
+        let slot = service.slot("work")?;
+        let human_row = registration::local_node(&service.state, slot, "human", "default")?
+            .ok_or("Missing Human listener")?;
+        let human = string(&human_row, "listener_id");
+        for parent in parents {
+            engine.rpc("js_publish", &json!({"subject":format!("cito.signal.{human}"),"data":{"signal_id":parent,"to":human,"message":"Please reply","from":{"principal_id":principal["principal_id"],"user":"alice","host_name":"desk","harness":"fixture","listener_id":target["listener_id"]}}}), None)?;
+        }
+        poll_listener(
+            &service.state,
+            slot,
+            &human_row,
+            None,
+            &config.state_dir,
+            |_| {},
+        )?;
+        let local_parents = || {
+            service.state.db.query(
+            "SELECT signal_id,acknowledged_at_ms FROM local_signals WHERE hub='work' AND listener_id=? ORDER BY seq",
+            &[json!(human)],
+        )
+        };
+        assert_eq!(
+            local_parents()?,
+            parents.map(|id| json!({"signal_id":id,"acknowledged_at_ms":null}))
+        );
+        assert_eq!(
+            hub.execute(
+                "DELETE FROM hub_signals WHERE subject=? AND acked_at_ms IS NULL",
+                &[json!(format!("cito.signal.{human}"))]
+            )?,
+            2
+        );
+        let events = engine.subscribe(None)?;
+        for parent in parents {
+            let reply = service.send_from(
+                "work",
+                &json!({"to":target["listener_id"],"message":"Approved","in_reply_to":parent}),
+                Some(json!({"harness":"human","session_id":"default"})),
+            )?;
+            assert_eq!(reply["ok"], true);
+            assert_eq!(events.try_recv().unwrap()["type"], "signal");
+            assert!(matches!(
+                events.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ));
+        }
+        let receipts = peer.join().unwrap()?;
+        assert_eq!(receipts[0].get("acked_at_ms"), Some(&Value::Null));
+        assert!(receipts[1].get("parent_pruned_at_ms").is_none());
+        let timestamps = [
+            &receipts[0]["parent_pruned_at_ms"],
+            &receipts[1]["acked_at_ms"],
+        ];
+        assert!(
+            timestamps
+                .iter()
+                .all(|at| at.as_i64().is_some_and(|at| at > 0))
+        );
+        assert_eq!(
+            local_parents()?,
+            [
+                json!({"signal_id":parents[0],"acknowledged_at_ms":timestamps[0]}),
+                json!({"signal_id":parents[1],"acknowledged_at_ms":timestamps[1]}),
+            ]
+        );
+        assert!(
+            hub.query("SELECT 1 FROM hub_audit_log WHERE action='ack'", &[])?
+                .is_empty()
+        );
+        assert!(
+            hub.query(
+                "SELECT 1 FROM hub_signals WHERE acked_at_ms IS NOT NULL",
+                &[]
+            )?
+            .is_empty()
+        );
+        assert!(
+            service
+                .state
+                .db
+                .query("SELECT 1 FROM pending_hub_acks", &[])?
+                .is_empty()
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
     for (status, expected) in [
         (

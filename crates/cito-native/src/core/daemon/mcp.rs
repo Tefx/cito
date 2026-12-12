@@ -666,8 +666,8 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
     }
 }
 
-// The Hub may acknowledge a retained parent or report that it was already
-// pruned. Both can converge a matching local copy, but neither queues an ACK.
+// Older Hubs use acked_at_ms for both retained and pruned parents. Newer
+// Hubs distinguish them on request. Neither receipt queues another ACK.
 fn human_reply_read_time(result: &Value) -> Option<i64> {
     ["acked_at_ms", "parent_pruned_at_ms"]
         .into_iter()
@@ -2685,7 +2685,7 @@ impl HubAccess {
             let published = if human {
                 // The Hub owns reply publication and source acknowledgment in one
                 // transaction. Human sends without a source use the same publication path.
-                slot.rpc("send_reply_from_human", &json!({"to":canonical,"message":message,"in_reply_to":reply_to,"in_reply_to_is_raw":true,"reply_signal_id":signal_id,"msg_id":dedup,"host_id":self.host_id,"host_name":host_name}))?
+                slot.rpc("send_reply_from_human", &json!({"to":canonical,"message":message,"in_reply_to":reply_to,"in_reply_to_is_raw":true,"reply_signal_id":signal_id,"msg_id":dedup,"host_id":self.host_id,"host_name":host_name,"pruned_parent_receipt":true}))?
             } else {
                 let local_sender = match from_id.as_deref() {
                     Some(id) => self.state.listener(hub, id)?,

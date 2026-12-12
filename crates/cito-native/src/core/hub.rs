@@ -2850,7 +2850,7 @@ impl HubEngine {
         let chat=required(f,"external_chat_id")?;
         let user=required(f,"external_user_id")?;
         let (binding, target) = channel_return(c, id, chat, user, thread, now_ms())?;
-        let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true});
+        let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true,"pruned_parent_receipt":true});
         let context = Caller { principal: Some(&binding), remote_ingress: stored_remote_ingress(&binding) };
         let (reply, request)=publish_human_reply(c,context,id,&request,&mut events)?;
         if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
@@ -3113,8 +3113,14 @@ fn publish_human_reply(
     };
     let mut receipt = json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"acked_at_ms":acked_at_ms,"error":null});
     if in_reply_to.is_some() && !source_retained {
-        // A matching local copy can converge without treating this as a Hub ACK.
-        receipt["parent_pruned_at_ms"] = json!(now_ms());
+        // Both wire formats let a matching local copy converge. The legacy
+        // field is a compatibility timestamp, not a Hub ACK for a missing row.
+        let field = if p["pruned_parent_receipt"] == true {
+            "parent_pruned_at_ms"
+        } else {
+            "acked_at_ms"
+        };
+        receipt[field] = json!(now_ms());
     }
     Ok((receipt, ack_request))
 }

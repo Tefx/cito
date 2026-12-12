@@ -25,9 +25,12 @@ fn bot_identity(config: &Value) -> Option<String> {
 fn clean_inline(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-fn sender_line(from: &Value, inline: impl Fn(&str) -> String, legacy: bool) -> String {
+// None preserves the v0.32.0 header exactly for chunk partitioning.
+fn sender_line(from: &Value, limit: Option<usize>) -> String {
+    let legacy = limit.is_none();
+    let clean = if legacy { clean_inline } else { safe_inline };
     let host = str_at(from, "host_name")
-        .map(&inline)
+        .map(clean)
         .map(|mut host| {
             if host.len() > 6 && host.to_ascii_lowercase().ends_with(".local") {
                 host.truncate(host.len() - 6);
@@ -40,32 +43,56 @@ fn sender_line(from: &Value, inline: impl Fn(&str) -> String, legacy: bool) -> S
                     .iter()
                     .any(|placeholder| host.eq_ignore_ascii_case(placeholder))
         });
-    let title = str_at(from, "title").map(&inline);
+    let inline = |text: &str| {
+        let text = clean(text);
+        match limit {
+            Some(limit) => shorten(&text, limit.min(56), false),
+            None => text,
+        }
+    };
+    let title = str_at(from, "title").map(inline);
     let harness = str_at(from, "harness")
-        .map(&inline)
+        .map(inline)
         .filter(|s| !s.is_empty());
-    let user = str_at(from, "user").map(&inline).filter(|s| !s.is_empty());
-    match (
+    let user = str_at(from, "user").map(inline).filter(|s| !s.is_empty());
+    let with_host = |label: &str, separator: &str, host: &str| {
+        let Some(limit) = limit else {
+            return format!("{label}{separator}{host}");
+        };
+        let host = shorten(host, limit.min(56), true);
+        let remaining = limit
+            .saturating_sub(host.encode_utf16().count() + separator.encode_utf16().count());
+        if remaining == 0 {
+            host
+        } else {
+            format!("{}{separator}{host}", shorten(label, remaining, false))
+        }
+    };
+    let label = match (
         title.filter(|s| legacy || !s.is_empty()),
         harness,
         host,
         user,
     ) {
         (Some(title), _, Some(host), _) if !title.contains(&host) => {
-            format!("{title} · {host}")
+            return with_host(&title, " · ", &host);
         }
         (Some(title), _, _, _) => title,
-        (None, Some(h), Some(host), _) => format!("{h}@{host}"),
+        (None, Some(h), Some(host), _) => return with_host(&h, "@", &host),
         (None, Some(h), None, Some(u)) => format!("{u} ({h})"),
         (None, Some(h), None, None) => h,
-        (None, None, Some(host), Some(u)) => format!("{u}@{host}"),
+        (None, None, Some(host), Some(u)) => return with_host(&u, "@", &host),
         (None, None, None, Some(u)) => u,
-        (None, None, Some(host), None) if !legacy => host,
+        (None, None, Some(host), None) if !legacy => return with_host("", "", &host),
         _ if legacy => str_at(from, "listener_id")
             .map(clean_inline)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "sender".into()),
         _ => "Sender".into(),
+    };
+    match limit {
+        Some(limit) => shorten(&label, limit, false),
+        None => label,
     }
 }
 
@@ -76,26 +103,33 @@ fn safe_inline(text: &str) -> String {
     }).collect()
 }
 
-fn shorten(text: &str, limit: usize) -> String {
+fn shorten(text: &str, limit: usize, keep_suffix: bool) -> String {
     if text.encode_utf16().count() <= limit {
         return text.into();
     }
-    let mut left = limit.saturating_sub(1);
-    let prefix: String = text
-        .chars()
-        .take_while(|c| {
-            let width = c.len_utf16();
-            let fits = width <= left;
-            left = left.saturating_sub(width);
-            fits
-        })
-        .collect();
-    format!("{}…", prefix.trim_end())
-}
-
-fn format_sender(from: &Value) -> String {
-    // Bound each component so a long title cannot crowd out the device.
-    sender_line(from, |text| shorten(&safe_inline(text), 56), false)
+    if limit == 0 {
+        return String::new();
+    }
+    fn fitting_bytes(chars: impl Iterator<Item = char>, mut budget: usize) -> usize {
+        chars
+            .take_while(|c| match budget.checked_sub(c.len_utf16()) {
+                Some(remaining) => {
+                    budget = remaining;
+                    true
+                }
+                None => false,
+            })
+            .map(char::len_utf8)
+            .sum()
+    }
+    let tail = if keep_suffix { limit / 2 } else { 0 };
+    let head_bytes = fitting_bytes(text.chars(), limit - 1 - tail);
+    let tail_bytes = fitting_bytes(text.chars().rev(), tail);
+    format!(
+        "{}…{}",
+        text[..head_bytes].trim_end(),
+        text[text.len() - tail_bytes..].trim_start()
+    )
 }
 #[derive(PartialEq, Eq)]
 struct DeliveryKey {
@@ -1426,9 +1460,9 @@ fn delivery_with_emit(
             return Err("Delivery reservation deadline is required".into());
         }
         let from = &signal["from"];
-        let legacy_header = format!("Cito · {}", sender_line(from, clean_inline, true));
+        let legacy_header = format!("Cito · {}", sender_line(from, None));
         let legacy_units = legacy_header.encode_utf16().count();
-        let safe_header = shorten(&format_sender(from), legacy_units);
+        let safe_header = sender_line(from, Some(legacy_units));
         let body = signal["message"].as_str().unwrap_or("");
         // The Hub stores message IDs, not render versions or body offsets. Keep
         // the v0.32.0 partition for both old and new prefixes: apply the visual
@@ -3629,7 +3663,7 @@ mod tests {
 
     #[test]
     fn sender_title_is_disambiguated_by_meaningful_host() {
-        let sender = |from| format_sender(&from);
+        let sender = |from| sender_line(&from, Some(usize::MAX));
         assert_eq!(sender(json!({"title":"work"})), "work");
         assert_eq!(
             sender(json!({"title":"  work\nreview  ","host_name":"  desk.LoCaL  "})),
@@ -3660,6 +3694,40 @@ mod tests {
         assert!(safe.starts_with("Work 😀") && safe.ends_with("… · desk"));
         assert!(safe.encode_utf16().count() <= 64);
         assert!(!safe.contains(['\n', '\u{202e}']));
+    }
+
+    #[test]
+    fn sender_preserves_distinct_long_host_suffixes_within_the_legacy_budget() {
+        let stem = format!("runner-{}-", "x".repeat(50));
+        for suffix in ["alpha", "bravo"] {
+            let device = format!("{stem}{suffix}");
+            for mut from in [
+                json!({"title":format!("Review on {device}")}),
+                json!({"title":"Review"}),
+                json!({"harness":"assistant"}),
+                json!({"user":"alice"}),
+                json!({}),
+            ] {
+                from["host_name"] = json!(device);
+                let units = "Cito · ".encode_utf16().count()
+                    + sender_line(&from, None).encode_utf16().count();
+                let label = sender_line(&from, Some(units));
+                assert!(label.contains("runner") && label.contains('…'), "{label}");
+                assert!(label.ends_with(suffix), "{label}");
+                assert!(label.encode_utf16().count() <= units);
+                from["host_name"] = json!(format!("{device}.LoCaL"));
+                assert_eq!(sender_line(&from, Some(units)), label);
+            }
+        }
+    }
+
+    #[test]
+    fn sender_shortens_hosts_without_splitting_utf16_surrogate_pairs() {
+        let from = json!({"harness":"assistant","host_name":format!("{}{}", "😀".repeat(30), "🚀".repeat(30))});
+        let label = sender_line(&from, Some(56));
+        // The 27-unit head budget must stop before the next two-unit scalar.
+        assert_eq!(label, format!("{}…{}", "😀".repeat(13), "🚀".repeat(14)));
+        assert_eq!(label.encode_utf16().count(), 55);
     }
 
     #[test]
