@@ -38,52 +38,58 @@ fn sender_line(from: &Value, limit: Option<usize>) -> String {
             host
         })
         .filter(|host| {
+            // Admit both configured labels (64 Unicode scalars) and OS
+            // names (up to 255 bytes), not arbitrary multi-part metadata.
             !host.is_empty()
+                && (legacy || host.len() <= 64 * char::MAX.len_utf8())
                 && !["hub", "local", "mac"]
                     .iter()
                     .any(|placeholder| host.eq_ignore_ascii_case(placeholder))
         });
-    let inline = |text: &str| {
-        let text = clean(text);
-        match limit {
-            Some(limit) => shorten(&text, limit.min(56), false),
-            None => text,
-        }
+    let compact = |text: String| match limit {
+        Some(limit) => shorten(&text, limit.min(56)),
+        None => text,
     };
-    let title = str_at(from, "title").map(inline);
-    let harness = str_at(from, "harness")
-        .map(inline)
-        .filter(|s| !s.is_empty());
-    let user = str_at(from, "user").map(inline).filter(|s| !s.is_empty());
     let with_host = |label: &str, separator: &str, host: &str| {
         let Some(limit) = limit else {
             return format!("{label}{separator}{host}");
         };
-        let host = shorten(host, limit.min(56), true);
-        let remaining = limit
-            .saturating_sub(host.encode_utf16().count() + separator.encode_utf16().count());
+        let remaining =
+            limit.saturating_sub(host.encode_utf16().count() + separator.encode_utf16().count());
         if remaining == 0 {
-            host
+            host.to_owned()
         } else {
-            format!("{}{separator}{host}", shorten(label, remaining, false))
+            format!("{}{separator}{host}", shorten(label, remaining))
         }
     };
-    let label = match (
-        title.filter(|s| legacy || !s.is_empty()),
-        harness,
-        host,
-        user,
-    ) {
-        (Some(title), _, Some(host), _) if !title.contains(&host) => {
-            return with_host(&title, " · ", &host);
+    if let Some(title) = str_at(from, "title")
+        .map(clean)
+        .filter(|s| legacy || !s.is_empty())
+    {
+        let Some(host) = host else {
+            return compact(title);
+        };
+        if !title.contains(&host) {
+            return with_host(&compact(title), " · ", &host);
         }
-        (Some(title), _, _, _) => title,
-        (None, Some(h), Some(host), _) => return with_host(&h, "@", &host),
-        (None, Some(h), None, Some(u)) => format!("{u} ({h})"),
-        (None, Some(h), None, None) => h,
-        (None, None, Some(host), Some(u)) => return with_host(&u, "@", &host),
-        (None, None, None, Some(u)) => u,
-        (None, None, Some(host), None) if !legacy => return with_host("", "", &host),
+        let label = compact(title);
+        return if label.contains(&host) { label } else { host };
+    }
+    let inline = |key| {
+        str_at(from, key)
+            .map(clean)
+            .map(compact)
+            .filter(|s| !s.is_empty())
+    };
+    let label = match (inline("harness"), host, inline("user")) {
+        (Some(h), Some(host), _) => return with_host(&h, "@", &host),
+        (Some(h), None, Some(u)) => format!("{u} ({h})"),
+        (Some(h), None, None) => h,
+        (None, Some(host), Some(u)) => return with_host(&u, "@", &host),
+        (None, None, Some(u)) => u,
+        // Only here did the legacy sender omit a host in favor of a
+        // possibly shorter listener ID or "sender". Use all physical space.
+        (None, Some(host), None) if !legacy => host,
         _ if legacy => str_at(from, "listener_id")
             .map(clean_inline)
             .filter(|s| !s.is_empty())
@@ -91,45 +97,31 @@ fn sender_line(from: &Value, limit: Option<usize>) -> String {
         _ => "Sender".into(),
     };
     match limit {
-        Some(limit) => shorten(&label, limit, false),
+        Some(limit) => shorten(&label, limit),
         None => label,
     }
 }
 
 fn safe_inline(text: &str) -> String {
-    let clean = clean_inline(text);
-    clean.chars().filter(|c| {
+    let mut clean = clean_inline(text);
+    clean.retain(|c| {
         !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }).collect()
+    });
+    clean.trim().to_owned()
 }
 
-fn shorten(text: &str, limit: usize, keep_suffix: bool) -> String {
-    if text.encode_utf16().count() <= limit {
-        return text.into();
-    }
+fn shorten(text: &str, limit: usize) -> String {
     if limit == 0 {
         return String::new();
     }
-    fn fitting_bytes(chars: impl Iterator<Item = char>, mut budget: usize) -> usize {
-        chars
-            .take_while(|c| match budget.checked_sub(c.len_utf16()) {
-                Some(remaining) => {
-                    budget = remaining;
-                    true
-                }
-                None => false,
-            })
-            .map(char::len_utf8)
-            .sum()
+    let mut units = 0;
+    for (offset, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units >= limit && (units > limit || offset + c.len_utf8() < text.len()) {
+            return format!("{}…", text[..offset].trim_end());
+        }
     }
-    let tail = if keep_suffix { limit / 2 } else { 0 };
-    let head_bytes = fitting_bytes(text.chars(), limit - 1 - tail);
-    let tail_bytes = fitting_bytes(text.chars().rev(), tail);
-    format!(
-        "{}…{}",
-        text[..head_bytes].trim_end(),
-        text[text.len() - tail_bytes..].trim_start()
-    )
+    text.into()
 }
 #[derive(PartialEq, Eq)]
 struct DeliveryKey {
@@ -627,7 +619,7 @@ fn plain_chunks(text: &str) -> impl Iterator<Item = &str> {
 fn message_chunks<'a>(
     text: &'a str,
     entities: &'a [MessageEntity],
-) -> impl Iterator<Item = (&'a str, Vec<MessageEntity>)> {
+) -> impl Iterator<Item = (&'a str, Vec<MessageEntity>, usize)> {
     let mut start = 0;
     let mut upcoming = entities.iter().peekable();
     let mut active = Vec::new();
@@ -649,7 +641,7 @@ fn message_chunks<'a>(
                 })
                 .collect();
             sort_entities(&mut projected);
-            (chunk, projected)
+            (chunk, projected, start)
         });
         active.retain(|e| e.end() > end);
         start = end;
@@ -1462,23 +1454,10 @@ fn delivery_with_emit(
         let from = &signal["from"];
         let legacy_header = format!("Cito · {}", sender_line(from, None));
         let legacy_units = legacy_header.encode_utf16().count();
-        let safe_header = sender_line(from, Some(legacy_units));
         let body = signal["message"].as_str().unwrap_or("");
-        // The Hub stores message IDs, not render versions or body offsets. Keep
-        // the v0.32.0 partition for both old and new prefixes: apply the visual
-        // change to part one only, *after* determining the compatible boundary.
-        let compatible = legacy_units <= 4096;
-        if !compatible && !ids.is_empty() {
-            return Err(unknown(
-                "Cannot reconcile a Telegram prefix with an oversized legacy sender line",
-            ));
-        }
-        let header = if compatible {
-            &legacy_header
-        } else {
-            &safe_header
-        };
-        let (text, entities) = render_message(header, body);
+        // The Hub stores only confirmed message IDs. Partition exactly once,
+        // with the v0.32.0 header, before changing any visible sender context.
+        let (text, entities) = render_message(&legacy_header, body);
         let mut chunks = message_chunks(&text, &entities).peekable();
         for _ in 0..hub_prefix_len {
             if chunks.next().is_none() {
@@ -1487,21 +1466,40 @@ fn delivery_with_emit(
                 ));
             }
         }
-        while let Some((part, mut entities)) = chunks.next() {
-            let first;
-            let text = if compatible && ids.is_empty() {
-                first = format!("{safe_header}{}", &part[legacy_header.len()..]);
-                let removed = legacy_units - safe_header.encode_utf16().count();
-                // The header is the only entity before the body. No entity
-                // crosses from the header into the Markdown parser's output.
-                for entity in &mut entities {
-                    if entity.offset == 0 {
-                        entity.length -= removed;
-                    } else {
-                        entity.offset -= removed;
-                    }
+        // Reuse the compact label across arbitrarily many pure-header parts.
+        let full_label = std::cell::LazyCell::new(|| sender_line(from, Some(4096)));
+        while let Some((part, mut entities, start)) = chunks.next() {
+            let projected;
+            let text = if start < legacy_units {
+                // The legacy sender is a single bold line. Keep the exact
+                // separator and clipped body, even across a split newline.
+                let rest = &part[part.find('\n').unwrap_or(part.len())..];
+                let headroom = 4096 - rest.encode_utf16().count();
+                let header = if start == 0 && rest.is_empty() {
+                    full_label.clone()
+                } else if start == 0 {
+                    sender_line(from, Some(headroom))
+                } else if rest.trim().is_empty() {
+                    shorten(
+                        &format!("{} (cont. {})", &*full_label, ids.len() + 1),
+                        headroom,
+                    )
+                } else {
+                    String::new()
+                };
+                let old = entities[0].length;
+                let new = header.encode_utf16().count();
+                for entity in &mut entities[1..] {
+                    entity.offset = entity.offset - old + new;
                 }
-                &first
+                if new == 0 {
+                    entities.remove(0);
+                    rest
+                } else {
+                    entities[0].length = new;
+                    projected = format!("{header}{rest}");
+                    &projected
+                }
             } else {
                 part
             };
@@ -2670,13 +2668,13 @@ mod tests {
             assert_eq!(parts[1].0.encode_utf16().count(), 4096);
             assert_eq!(parts[0].1[1].offset, 15);
             assert_eq!(parts[0].1[1].length, 2602);
-            for (part, projected) in &parts[1..] {
+            for (part, projected, _) in &parts[1..] {
                 assert_eq!(projected.len(), 1);
                 assert_eq!(projected[0].kind, parts[0].1[1].kind);
                 assert_eq!(projected[0].offset, 0);
                 assert_eq!(projected[0].length, part.encode_utf16().count());
             }
-            for (part, projected) in parts {
+            for (part, projected, _) in parts {
                 spans(part, &projected);
             }
         }
@@ -3181,15 +3179,84 @@ mod tests {
     }
 
     #[test]
-    fn oversized_legacy_prefix_is_not_blindly_replayed() {
+    fn split_sender_prefix_resumes_with_a_safe_continuation_and_exact_body_entities() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let title = "x".repeat(8193 - 7);
+        let body = format!("{}😀", "a".repeat(4091));
+        let mut request = mock_delivery(&format!("**{body}**"));
+        request["signal"]["from"] = json!({"title":title});
+        let (text, entities) = render_message(
+            &format!("Cito · {title}"),
+            request["signal"]["message"].as_str().unwrap(),
+        );
+        let mut old = message_chunks(&text, &entities);
+        let (prefix, styles, _) = old.next().unwrap();
+        let mut ids = Vec::new();
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                send_message(
+                    &config,
+                    "123",
+                    prefix,
+                    &styles,
+                    Duration::from_secs(5),
+                    None,
+                )
+            });
+            let (stream, sent) = mock_request(&listener);
+            assert_eq!(sent["text"], format!("Cito · {}", "x".repeat(4089)));
+            mock_reply(
+                stream,
+                "200 OK",
+                json!({"ok":true,"result":{"message_id":101}}),
+            );
+            ids.push(client.join().unwrap().unwrap());
+        });
+        request["already_sent_ids"] = json!(ids);
+        request["retry_safe"] = json!(true);
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| delivery(&config, &request, None));
+            let (stream, sent) = mock_request(&listener);
+            let continuation = format!("{}… (cont. 2)", "x".repeat(55));
+            assert_eq!(sent["text"], continuation);
+            assert_eq!(
+                sent["entities"],
+                json!([{"type":"bold","offset":0,"length":66}])
+            );
+            mock_reply(
+                stream,
+                "200 OK",
+                json!({"ok":true,"result":{"message_id":102}}),
+            );
+            let (stream, sent) = mock_request(&listener);
+            assert_eq!(sent["text"], format!("\n\n{body}"));
+            assert_eq!(
+                sent["entities"],
+                json!([{"type":"bold","offset":2,"length":4093}])
+            );
+            mock_reply(
+                stream,
+                "200 OK",
+                json!({"ok":true,"result":{"message_id":103}}),
+            );
+            let result = client.join().unwrap();
+            assert_eq!(result["external_msg_ids"], json!(["101", "102", "103"]));
+            assert_eq!(result["ok"], true);
+        });
+        assert_no_sends(&listener);
+    }
+
+    #[test]
+    fn oversized_header_still_rejects_an_unprovable_prefix_without_sending() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let config = mock_config(&listener);
         let mut request = mock_delivery(&"😀".repeat(2400));
         request["signal"]["from"] = json!({"title":"x".repeat(4096)});
         request["retry_safe"] = json!(true);
-        request["already_sent_ids"] = json!(["101"]);
+        request["already_sent_ids"] = json!(["101", "102", "103", "104"]);
         let result = delivery(&config, &request, None);
-        assert_eq!(result["external_msg_ids"], json!(["101"]));
+        assert_eq!(result["external_msg_ids"], request["already_sent_ids"]);
         assert_eq!(result["effect_unknown"], true);
         assert_eq!(result["retryable"], false);
         assert_no_sends(&listener);
@@ -3673,7 +3740,11 @@ mod tests {
             sender(json!({"title":"work at desk","host_name":"desk.local"})),
             "work at desk"
         );
-        for host in [" ", "HUB.local", "local", "MAC"] {
+        assert_eq!(
+            sender(json!({"title":"\u{202e} \u{2066}","listener_id":"private"})),
+            "Sender"
+        );
+        for host in [" ", "HUB.local", "local", "MAC", "\u{202e} mac\u{2069}"] {
             assert_eq!(sender(json!({"title":"work","host_name":host})), "work");
         }
         assert_eq!(
@@ -3697,10 +3768,15 @@ mod tests {
     }
 
     #[test]
-    fn sender_preserves_distinct_long_host_suffixes_within_the_legacy_budget() {
-        let stem = format!("runner-{}-", "x".repeat(50));
-        for suffix in ["alpha", "bravo"] {
-            let device = format!("{stem}{suffix}");
+    fn sender_preserves_full_device_names_across_label_fallbacks() {
+        for device in [
+            format!("runner-{}-alpha", "x".repeat(50)),
+            format!("runner-{}-bravo", "x".repeat(50)),
+            format!("{}a{}", "x".repeat(31), "y".repeat(31)),
+            format!("{}b{}", "x".repeat(31), "y".repeat(31)),
+            "😀".repeat(64),
+            format!("{}.example.org", "x".repeat(60)),
+        ] {
             for mut from in [
                 json!({"title":format!("Review on {device}")}),
                 json!({"title":"Review"}),
@@ -3709,25 +3785,78 @@ mod tests {
                 json!({}),
             ] {
                 from["host_name"] = json!(device);
-                let units = "Cito · ".encode_utf16().count()
-                    + sender_line(&from, None).encode_utf16().count();
-                let label = sender_line(&from, Some(units));
-                assert!(label.contains("runner") && label.contains('…'), "{label}");
-                assert!(label.ends_with(suffix), "{label}");
-                assert!(label.encode_utf16().count() <= units);
+                let units = device.encode_utf16().count();
+                let label = sender_line(&from, Some(4096));
+                assert!(label.contains(&device), "{label}");
+                if from["title"].as_str().is_some_and(|s| s.contains(&device)) {
+                    assert_eq!(label, device, "Do not repeat part of a clipped host");
+                }
+                assert_eq!(sender_line(&from, Some(units)), device);
                 from["host_name"] = json!(format!("{device}.LoCaL"));
-                assert_eq!(sender_line(&from, Some(units)), label);
+                assert_eq!(sender_line(&from, Some(4096)), label);
             }
         }
     }
 
     #[test]
-    fn sender_shortens_hosts_without_splitting_utf16_surrogate_pairs() {
-        let from = json!({"harness":"assistant","host_name":format!("{}{}", "😀".repeat(30), "🚀".repeat(30))});
-        let label = sender_line(&from, Some(56));
-        // The 27-unit head budget must stop before the next two-unit scalar.
-        assert_eq!(label, format!("{}…{}", "😀".repeat(13), "🚀".repeat(14)));
-        assert_eq!(label.encode_utf16().count(), 55);
+    fn sends_distinct_devices_at_the_first_part_capacity_without_splitting_scalars() {
+        let host = "😀".repeat(64);
+        let mut cases = vec![
+            (json!({"host_name":host}), host.clone(), 3966),
+            (
+                json!({"host_name":host}),
+                format!("{}…", "😀".repeat(6)),
+                4081,
+            ),
+            (
+                json!({"host_name":host,"listener_id":"private"}),
+                host.clone(),
+                10,
+            ),
+        ];
+        for device in [
+            format!("{}a", "x".repeat(61)),
+            format!("{}b", "x".repeat(61)),
+            format!("{}a{}", "x".repeat(31), "y".repeat(31)),
+            format!("{}b{}", "x".repeat(31), "y".repeat(31)),
+            host,
+        ] {
+            let label = format!("Review · {device}");
+            let capacity = 4096 - format!("Cito · {label}\n\n").encode_utf16().count();
+            cases.push((
+                json!({"title":"Review","host_name":device}),
+                label,
+                capacity,
+            ));
+        }
+        for (from, header, size) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let config = mock_config(&listener);
+            let body = "a".repeat(size);
+            let mut request = mock_delivery(&format!("**{body}**"));
+            request["signal"]["from"] = from;
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| delivery(&config, &request, None));
+                let (stream, sent) = mock_request(&listener);
+                let units = header.encode_utf16().count();
+                assert_eq!(sent["text"], format!("{header}\n\n{body}"));
+                assert_eq!(
+                    sent["entities"],
+                    json!([
+                        {"type":"bold","offset":0,"length":units},
+                        {"type":"bold","offset":units+2,"length":size}
+                    ])
+                );
+                assert!(sent["text"].as_str().unwrap().encode_utf16().count() <= 4096);
+                mock_reply(
+                    stream,
+                    "200 OK",
+                    json!({"ok":true,"result":{"message_id":101}}),
+                );
+                assert_eq!(client.join().unwrap()["ok"], true);
+            });
+            assert_no_sends(&listener);
+        }
     }
 
     #[test]

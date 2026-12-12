@@ -70055,7 +70055,7 @@ phases:
 - id: v101
   name: 'V101 Shared Core Mechanisms, Exact Receipts, Protected Bulk Activity & Channel
     Settlement [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: All v101 steps DONE; Hub, daemon, activity store, and Telegram channel satisfy
     UX-02, UX-03, AG-03..05, MAC-05 (backend), TG-01..05, and E2E-06/07/08(backend)/09(channel)/10
     with zero regressions against baseline v0.32.0 (da9d385612c1db838bd81e563066ac8b7aada39e),
@@ -70404,46 +70404,30 @@ phases:
       to UNPROVEN/v102; raw >4096 UTF-16 legacy sender lines fail closed as effect_unknown.'
   - id: v101.verify-core
     name: Verify Core Hub, Daemon, Bulk Activity & Telegram Channel Runtime Seams
-    status: pending
-    description: 'step_type: verification
-
-      repo_change_policy: no_repo_change
-
-      [REQUIRES_SKILL: system-rewrite]
-
-
-      Deliver:
-
-      - Independently execute real-seam Rust integration suites for Hub, Daemon, State,
-      and Telegram channel (`cases`, `hub_plugin_cases`, `state_tests`, `daemon::mcp_and_inbox`,
-      `daemon::human_and_channels`, `cito-plugin-telegram`) and verify `UX-02`, `UX-03`,
-      `AG-03..05`, `MAC-05` (backend), `TG-01..05`, and `E2E-06`, `E2E-07` (daemon/channel),
-      `E2E-08` (backend), `E2E-10`.
-
-      - Verify bidirectional old/new peer compatibility for `composer_result` and
-      protected bulk activity actions, and confirm no unqualified-fallback regression
-      or MCP spelling drift (`acknowledged_count` vs `acked_count`).
-
-      - Mark any live Telegram API or external network check explicitly `UNPROVEN`
-      rather than simulated pass.
-
-
-      Boundary:
-
-      - Read-only (`no_repo_change`); hermetic sandbox fixtures only; zero repo edits,
-      git mutations, or external sends.
-
-
-      Admit:
-
-      - `verifier.report.v2` with exact commands, exit codes, observed outputs, baseline
-      `v0.32.0` comparison, and explicit `UNPROVEN` list.
-
-
-      Recovery:
-
-      - Report failing mechanisms with minimal counterexamples without modifying repository
-      files.'
+    status: done
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ system-rewrite]\n\nDeliver:\n- Independently execute real-seam Rust integration\
+      \ suites for Hub, Daemon, State, and Telegram channel (`cases`, `hub_plugin_cases`,\
+      \ `state_tests`, `daemon::mcp_and_inbox`, `daemon::human_and_channels`, `cito-plugin-telegram`)\
+      \ and verify `UX-02`, `UX-03`, `AG-03..05`, `MAC-05` (backend), `TG-01..05`,\
+      \ and `E2E-06`, `E2E-07` (daemon/channel), `E2E-08` (backend), `E2E-09` (channel),\
+      \ `E2E-10`.\n- Verify bidirectional old/new peer compatibility for `composer_result`,\
+      \ protected bulk activity actions, pruned-parent receipts, and Telegram single-partition\
+      \ upgrade-safe prefix resumption, and confirm no unqualified-fallback regression\
+      \ or MCP spelling drift (`acknowledged_count` vs `acked_count`).\n- Phase scope\
+      \ boundary (`INTERNAL_CONTRACT_REPAIR`, zero cross-phase reverse dependencies):\n\
+      \  - `AG-05` in `v101` certifies the daemon receipt producer + legacy-consumer\
+      \ safety (native Mac `Models.swift` consumer deferred to `v102`).\n  - `UX-02`\
+      \ certifies the combined core `A–E` + unavailable selected route trace (Mac/external\
+      \ host UI deferred to `v102`/`v103`).\n  - `E2E-09` certifies the channel-side\
+      \ in-flight switch (`pair`/`test`/`save`) + stale result fencing + sibling service\
+      \ continuity (native Mac UI deferred to `v102`).\n- Mark any live Telegram API\
+      \ or external network check explicitly `UNPROVEN` rather than simulated pass.\n\
+      \nBoundary:\n- Read-only (`no_repo_change`); hermetic sandbox fixtures only;\
+      \ zero repo edits, git mutations, or external sends.\n\nAdmit:\n- `verifier.report.v2`\
+      \ with exact commands, exit codes, observed outputs, baseline `v0.32.0` comparison,\
+      \ and explicit `UNPROVEN` list.\n\nRecovery:\n- Report failing mechanisms with\
+      \ minimal counterexamples without modifying repository files."
     verification: 'cargo test --locked -p cito-native --lib core::state::tests:: --
       --test-threads=2 && cargo test --locked -p cito-native --lib core::hub:: --
       --test-threads=2 && cargo test --locked -p cito-native --lib core::hub_plugins::tests::
@@ -70461,48 +70445,58 @@ phases:
     - crates/cito-native/tests/support/daemon/human_and_channels.rs
     - crates/cito-native/src/core/state_tests.rs
     depends_on:
-    - v101.fix-peer-parity
+    - v101.fix-telegram-and-gaps
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-12T18:48:27.210425Z'
+    done_at: '2026-12-12T19:03:17.416361+00:00'
+    evidence: 'Validated verifier.report.v2 at /tmp/cito-v101-verify-core.report.json
+      against /tmp/cito-v101-verify-core.binding.json (target_ref=git:8590947416f407ed1bd8bd76090f8b5f1b88f4f3):
+      exit 0, valid=true, binding_checked=true, evidence_disposition=POSITIVE_EVIDENCE
+      (16/16 bound requirements PROVEN).
+
+      216 fresh passes on 85909474 + 294 reused passes on unchanged suites (2 ignored),
+      0 failed; all 18 Telegram restart/upgrade/rollback scenarios passed against
+      independently built da9d3856 baseline and candidate plugins.
+
+      UX-02 combined two-Hub A-E + unavailable selected route refusal, AG-05 legacy
+      Swift decoder compatibility with candidate composer receipt, E2E-09 same-name
+      OIDC subject switch fencing + sibling service continuity, TG-03 full cleaned
+      host retention (including middle-differing 63-char, 64 non-BMP, and saturated
+      4096-unit fallback), and TG-05/E2E-10 single-partition prefix resumption all
+      verified.
+
+      Exclusions preserved honestly: live Telegram Bot API, v102 native macOS UI (src/macos/*.swift),
+      v103 host/MCP surfaces, and in-place Hub DB downgrade remain UNPROVEN outside
+      v101.'
   - id: v101.gate
     name: Phase v101 Shared Core Mechanism Gate
-    status: pending
-    description: 'step_type: gate
-
-      repo_change_policy: no_repo_change
-
-      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
-
-
-      Deliver:
-
-      - Terminal acceptance gate for `v101`: inspect `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`
-      across all `v101` files plus `v101.verify-core` evidence.
-
-      - Verify DSE closure across Hub, Daemon, Activity, and Telegram seams: per-signal
-      trust, exact `composer_result` reference with old-peer safety, transactional
-      protected bulk capability with unread-bit membership & legacy-peer safety, 7-day
-      settlement-window quote resolution, auto-read settlement policy, and upgrade-safe
-      in-flight prefix resumption.
-
-      - Confirm zero gauge redundancy, zero silent capability/test loss from `v0.32.0`,
-      and zero unauthorized version/git/external mutations.
-
-
-      Boundary:
-
-      - Read-only (`no_repo_change`); inspect actual diff and verification receipts.
-
-
-      Admit:
-
-      - `gate.report.v2` emitting `PASS` or `FAIL` with exact path:line findings and
-      parity disposition.
-
-
-      Recovery:
-
-      - On `FAIL`, list minimal grouped repair obligations so parent can defer peer
-      terminal steps and schedule bounded repair.'
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Terminal\
+      \ acceptance gate for `v101`: inspect `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`\
+      \ across all `v101` files plus `v101.verify-core` evidence.\n- Verify DSE closure\
+      \ across Hub, Daemon, Activity, and Telegram seams: per-signal trust, exact\
+      \ `composer_result` reference with old-peer safety, transactional protected\
+      \ bulk capability with unread-bit membership & legacy-peer safety, 7-day settlement-window\
+      \ quote resolution, auto-read settlement policy, full cleaned `host` retention\
+      \ (TG-03, up to 64 Rust chars / 128 UTF-16 units without `56` cap), and single-partition\
+      \ `v0.32.0` upgrade-safe in-flight prefix resumption with 1-to-1 header-span\
+      \ display projection (TG-05 / E2E-10, zero new Hub DB columns, wire framing\
+      \ fields, shadow cursors, or second partitioner).\n- Phase scope boundary (`INTERNAL_CONTRACT_REPAIR`,\
+      \ zero cross-phase reverse dependencies):\n  - `AG-05` in `v101` certifies the\
+      \ daemon receipt producer + legacy-consumer safety (native Mac `Models.swift`\
+      \ consumer deferred to `v102`).\n  - `UX-02` certifies the combined core `A–E`\
+      \ + unavailable selected route trace (Mac/external host UI deferred to `v102`/`v103`).\n\
+      \  - `E2E-09` certifies the channel-side in-flight switch (`pair`/`test`/`save`)\
+      \ + stale result fencing + sibling service continuity (native Mac UI deferred\
+      \ to `v102`).\n- Confirm zero gauge redundancy, zero silent capability/test\
+      \ loss from `v0.32.0`, and zero unauthorized version/git/external mutations.\n\
+      \nBoundary:\n- Read-only (`no_repo_change`); inspect actual diff and verification\
+      \ receipts.\n\nAdmit:\n- `gate.report.v2` emitting `PASS` or `FAIL` with exact\
+      \ path:line findings and parity disposition.\n\nRecovery:\n- On `FAIL`, list\
+      \ minimal grouped repair obligations so parent can defer peer terminal steps\
+      \ and schedule bounded repair."
     verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD --
       crates/cito-native/src/core/hub.rs crates/cito-native/src/core/hub/ crates/cito-native/src/core/daemon/
       crates/cito-native/src/core/state.rs crates/cito-native/src/core/state/ plugins/telegram/
@@ -70518,8 +70512,23 @@ phases:
     - crates/cito-native/src/core/state/activity.rs
     - plugins/telegram/native.rs
     depends_on:
-    - v101.fix-peer-parity
+    - v101.fix-telegram-and-gaps
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-12T18:48:27.210775Z'
+    done_at: '2026-12-12T19:03:19.272851+00:00'
+    evidence: 'Validated gate.report.v2 at /tmp/cito-v101-gate.report.json against
+      /tmp/cito-v101-gate.binding.json (review_mode=DELTA, target_ref=git:8590947416f407ed1bd8bd76090f8b5f1b88f4f3):
+      exit 0, valid=true, binding_checked=true, evidence_disposition=POSITIVE_GATE_EVIDENCE
+      (PASS, 16/16 scoped requirements PROVEN).
+
+      Verified zero new Hub DB columns, zero new wire framing markers, zero shadow
+      cursors/second partitioner, zero silent capability/test loss vs da9d3856, and
+      zero unauthorized edits to Cargo.toml, Cargo.lock, bin/**, src/macos/**, or
+      main.
+
+      Exclusions disclosed: v102 Mac UI, v103 host/MCP surfaces, live Telegram Bot
+      API, and in-place Hub DB downgrade.'
   - id: v101.fix-peer-parity
     name: Fix Bidirectional Pruned-Parent Receipt Parity & Telegram Host Disambiguation
     status: done
@@ -70603,10 +70612,149 @@ phases:
       Checks run (CARGO_NET_OFFLINE=true, CARGO_BUILD_JOBS=4, --test-threads=2): core::hub::
       (155 passed); core::daemon:: (156 passed); cito-plugin-telegram (33 passed);
       native daemon::human_and_channels:: (21 passed).'
+  - id: v101.fix-telegram-and-gaps
+    name: Fix Telegram Host Retention, Single-Partition Prefix Resumption & v101 UX-02/E2E-09
+      Test Gaps (v101)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Upstream `software-architect` Tier 2 arbitration ruling (`PIVOT_PI_DOWN + INTERNAL_CONTRACT_REPAIR`).
+
+      Hard architecture constraints: NO new Hub DB columns, NO new wire framing fields,
+      NO shadow cursors or second partitioner.
+
+
+      Deliver:
+
+      - **TG-03 (`plugins/telegram/native.rs`)**: `crates/cito-native/src/core/config.rs:338–350`
+      allows 64 Rust `char`s (up to 128 UTF-16 units), NOT 64 UTF-16 units. Remove
+      the `56` head+tail truncation on `host` (do not merely raise the same cap).
+      Preserve full valid cleaned configured `host` name while compressing optional
+      labels (`title`/`harness`/`user`) first when needed; keep `.local`, control/Bidi,
+      and secret-leak sanitization. Audit all branches (`title` containing `host`,
+      `harness`, `user`, `host`-only, legacy fallbacks) so old title budgets never
+      crowd out `host`, while physically satisfying `<= 4096` UTF-16 units per chunk
+      and body boundaries. Add suffix-diff, middle-diff, 64 non-BMP char, identical-title,
+      and Part-1 capacity boundary tests; update private tests that previously asserted
+      ellipses on valid host names to assert full retention and distinguishability
+      without losing behavioral coverage.
+
+      - **TG-05 / E2E-10 (`plugins/telegram/native.rs`)**: Eliminate the `legacy_units
+      > 4096` second body partition (`plugins/telegram/native.rs:1462–1505`). Keep
+      `v0.32.0` `render_message(legacy_header, body) + message_chunks` (including
+      line breaks, whitespace filtering, and entity clipping) as the **single partition
+      authority**, regardless of header length, initial send, or retry. Advance past
+      `hub_prefix_len` along that exact sequence first, then project ONLY the display
+      of every chunk intersecting the legacy header (`legacy_header` span, NOT only
+      chunk 0): each original sendable chunk maps 1-to-1 to one non-empty safe chunk;
+      pure-header chunks emit short safe sender context (distinguishable continuation
+      across multi-chunk pure headers, zero whitespace/fake body/raw long header);
+      mixed chunks strip/replace only the header intersection while preserving body
+      text, separator position, entity offsets, and `<= 4096` UTF-16 capacity; subsequent
+      pure-body chunks remain untouched. Do not assume chunk 0 contains the entire
+      header or invent a second chunker. Preserve `retry_safe` / `unsettled`, `effect_unknown`,
+      bounds checks, destination isolation, and fencing. Replace temporary unit tests
+      asserting `legacy_units > 4096` prefix retries are unconditionally `effect_unknown`
+      with real old-producer-prefix → new-consumer exact resumption tests while keeping
+      genuinely unprovable prefix rejections (0 POSTs). Add real loopback tests (`old->new`,
+      `new->new` restart, `new->old` with isolated DBs) covering header lengths `4095/4096/4097`,
+      multi-chunk pure headers, surrogate-pair/emoji boundaries, entities, line breaks/whitespace,
+      and Part 1/mid-chunk confirmation followed by HTTP 408 retry asserting exact
+      body concatenation, citable IDs, and zero overflow/duplicate sends.
+
+      - **UX-02 & E2E-09 (`v101` gaps)**: Add one combined sandbox core test (`UX-02`:
+      two-Hub same-title `A–E` trace + unavailable selected route refusing without
+      fallback in one run) and one real channel-action test (`E2E-09`: in-flight `pair`/`test`/`save`
+      across switch to a different authenticated subject with the same display name,
+      asserting stale result fencing and sibling service continuity, leaving native
+      Mac UI for `v102`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `plugins/telegram/native.rs`, `crates/cito-native/src/core/daemon/tests.rs`,
+      `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `crates/cito-native/tests/support/daemon/human_and_channels.rs`,
+      `crates/cito-native/tests/hub/cases.rs`, `crates/cito-native/tests/hub/hub_plugin_cases.rs`,
+      `crates/cito-native/tests/support/telegram-api.py`, `crates/cito-native/tests/support/plugins/mod.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`
+
+      - NO new Hub DB columns, NO new wire framing fields, NO shadow cursors or second
+      partitioner. Hermetic sandbox fixtures only; no external network calls, git
+      push, tag, or version bump.
+
+
+      Admit:
+
+      - All targeted Telegram, Hub, and Daemon unit + integration tests pass, proving
+      full cleaned `host` retention (up to 64 Rust chars / 128 UTF-16 units) across
+      all sender branches, single `v0.32.0` partition authority with 1-to-1 header-span
+      display projection and real loopback upgrade/retry parity (`4095/4096/4097`,
+      multi-chunk pure headers, emojis/entities/line breaks/HTTP 408), combined `UX-02`
+      core trace, and `E2E-09` channel-action stale-result fencing + sibling service
+      continuity.
+
+
+      Recovery:
+
+      - Revert step-local edits on failure; raise an evidence-backed design objection
+      if any constraint requires a Hub DB column or wire framing field.'
+    verification: 'cargo test --locked -p cito-native --bin cito-plugin-telegram --
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub_plugins::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::mcp_and_inbox::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::human_and_channels::
+      -- --test-threads=2'
+    refs:
+    - plugins/telegram/native.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v101.fix-peer-parity
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-12T18:22:10.556366Z'
+    done_at: '2026-12-12T18:48:25.351170+00:00'
+    evidence: 'Integrated commit 12339747e3951092ee1f297ef925c84dd7d1c845 on ux/experience-rebuild
+      (worktree removed and pruned).
+
+      TG-03 (`plugins/telegram/native.rs:29`): removed host 56-unit truncation; preserves
+      full valid cleaned host names up to 64 Rust chars (256 UTF-8 bytes / up to 128
+      UTF-16 units) across all sender branches, compressing optional labels first
+      and capping only physically saturated legacy fallback frames to actual chunk
+      headroom.
+
+      TG-05 / E2E-10 (`plugins/telegram/native.rs:1460`): removed second body partitioner;
+      retains v0.32.0 render_message(legacy_header, body) + message_chunks as single
+      partition authority with 1-to-1 header-span display projection across pure-header
+      continuations and mixed header+body slices.
+
+      UX-02 & E2E-09: added combined two-Hub same-title A-E + unavailable route trace
+      (`crates/cito-native/src/core/daemon/tests.rs:7358`), same-name OIDC subject
+      switch fencing + sibling continuity (`human_and_channels.rs:868`), and 18-scenario
+      cross-version Telegram restart/retry matrix (`human_and_channels.rs:1295`, `telegram-api.py:55`).
+
+      Verified offline (`CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=4 --test-threads=2`):
+      `--bin cito-plugin-telegram` 34 passed, `--lib core::daemon::` 157 passed, `--lib
+      core::hub::` 155 passed, `--lib core::hub_plugins::tests::` 10 passed / 2 ignored,
+      `--test native daemon::mcp_and_inbox::` 72 passed, `--test native daemon::human_and_channels::`
+      23 passed, `--test native telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract`
+      1 passed (total 452 passed, 0 failed, 2 ignored) + 18-scenario da9d3856<->candidate
+      loopback matrix passed.'
 - id: v102
   name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
     Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: locked
+  status: pending
   gate: All v102 steps DONE; native macOS client rebuilt (not reskinned) with single
     keyboard/interaction authority, extracted deterministic view state, adaptive message-first
     Inbox/Reader/Inline Composer, Quick Picker/Directory, lightweight Menu, Settings/First-Run/Updates,
@@ -71169,7 +71317,7 @@ phases:
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: locked
+  status: pending
   gate: All v103 steps DONE; dual MCP transports, CLI/setup/plugin SDK, all agent
     host plugins (Pi, Codex, Claude, Antigravity), sandboxed hosted MCP App, event
     push, and service-owned Hub/login pages satisfy AG-01/02/06..10, OPS-01..05, WEB-08,

@@ -7355,6 +7355,105 @@ fn directory_history_records_only_explicit_copy_and_successful_send_or_reply() -
 }
 
 #[test]
+fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_selection(
+) -> Result<(), String> {
+    let dir = TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+    let engine = TestEngine(HubEngine::open(&dir.join("work"))?);
+    let server = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let config = profile_config(
+        &dir,
+        json!({"default_hub":"work","hubs":{
+        "work":{"url":format!("http://{}",server.address)},"local":{"url":"local://"}}}),
+    );
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    let requester = json!({"harness":"pi","session_id":"requester","title":"Review"});
+    let reviewer = json!({"harness":"codex","session_id":"reviewer","title":"Review"});
+    let listen = |hub, agent| service.listen(hub, &json!({"about":"Review"}), agent);
+    let pi = listen("work", &requester)?;
+    let codex = listen("work", &reviewer)?;
+    let sibling = listen("local", &reviewer)?;
+    assert_eq!(pi["title"], "Review");
+    assert_eq!(pi["title"], codex["title"]);
+    assert_ne!(pi["canonical_listener_id"], codex["canonical_listener_id"]);
+    assert_eq!(
+        sibling["canonical_listener_id"],
+        codex["canonical_listener_id"]
+    );
+    let send = |caller: &Value, to: &Value, text: &str, parent: &Value| {
+        service.send_from(
+            "work",
+            &json!({"to":to,"message":text,"in_reply_to":parent["signal_id"]}),
+            Some(caller.clone()),
+        )
+    };
+    let a = send(
+        &requester,
+        &codex["listener_id"],
+        "Review the release",
+        &Value::Null,
+    )?;
+    let b = send(&reviewer, &pi["listener_id"], "Review started", &a)?;
+    let c = send(
+        &reviewer,
+        &json!("work:@self"),
+        "Hold for the missing rollback test?",
+        &Value::Null,
+    )?;
+    let d = service.action(
+        &json!({"op":"send_signal","hub":"work","to":codex["listener_id"],
+        "message":"Wait for tomorrow's test run.","in_reply_to":c["signal_id"]}),
+    )?;
+    let e = service.send_from("work", &json!({"to":pi["listener_id"],"message":"Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer))?;
+    let work = crate::core::database::Database::open(&dir.join("work/hub.sqlite"))?;
+    let rows = work.query(
+        "SELECT signal_id, CAST(data AS TEXT) AS payload FROM hub_signals ORDER BY seq",
+        &[],
+    )?;
+    assert_eq!(rows.len(), 5);
+    for (row, (receipt, parent, sender, target)) in rows.iter().zip([
+        (&a, None, "pi", &codex),
+        (&b, Some(&a), "codex", &pi),
+        (&c, None, "codex", &Value::Null),
+        (&d, Some(&c), "human", &codex),
+        (&e, Some(&a), "codex", &pi),
+    ]) {
+        let payload: Value = serde_json::from_str(string(row, "payload")).unwrap();
+        assert_eq!(
+            receipt["signal_id"],
+            format!("work:{}", string(row, "signal_id"))
+        );
+        assert_eq!(payload["from"]["harness"], sender);
+        if target.is_object() {
+            assert_eq!(payload["to"], target["canonical_listener_id"]);
+        } else {
+            assert_eq!(payload["to"], crate::core::identity::listener_id("none#alice", "human", "default"));
+        }
+        assert_eq!(
+            payload["in_reply_to"],
+            json!(parent.map(|p| string(p, "signal_id").strip_prefix("work:").unwrap()))
+        );
+    }
+    drop(server);
+    let error = service
+        .send_from(
+            "work",
+            &json!({"to":codex["listener_id"],"message":"Follow up"}),
+            Some(requester),
+        )
+        .unwrap_err();
+    assert!(error.starts_with("HUB_UNAVAILABLE:"), "{error}");
+    let local = crate::core::database::Database::open(&config.state_dir.join("hub.sqlite"))?;
+    assert!(local
+        .query("SELECT signal_id FROM hub_signals", &[])?
+        .is_empty());
+    assert_eq!(
+        work.query("SELECT signal_id FROM hub_signals", &[])?.len(),
+        5
+    );
+    Ok(())
+}
+
+#[test]
 fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fails(
 ) -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;

@@ -52,9 +52,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             attempts[chat] = attempts.get(chat, 0) + 1
             # Exercise immediate chunk resume without the separate 429 cooldown.
             status = int(chat.split(':')[1]) if chat.startswith('status:') else (408 if chat == 'partial' and attempts[chat] == 2 else None)
-            # Reject the second POST once, leaving a confirmed multipart prefix.
-            if chat.startswith('reject-once:') and attempts[chat] == 2:
-                status = int(chat.split(':')[1])
+            # Reject one POST after a chosen number of confirmed parts.
+            if chat.startswith('reject-once:'):
+                _, code, *prefix = chat.split(':')
+                if attempts[chat] == 1 + (int(prefix[0]) if prefix else 1):
+                    status = int(code)
             if status:
                 delay = 0 if chat.startswith('reject-once:') else 7
                 data = json.dumps(dict(ok=False, description='Rejected by fixture', error_code=status, parameters={'retry_after': delay} if status == 429 else {})).encode()

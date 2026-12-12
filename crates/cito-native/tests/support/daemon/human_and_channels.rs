@@ -865,6 +865,161 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     assert_eq!(f.action(json!({"op":"disconnect_human_channel","hub":"shared","channel_id":"remote-channel","reset_hub":true})).1["channels"][0]["status"],"not_configured");
 }
 #[test]
+fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_service() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::net::TcpStream;
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
+    let plugin = host.state.join("hub/plugins/channel");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.json"), json!({"id":"channel","kind":"human-channel","displayName":"Channel",
+        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"pairing":{"supported":true},
+        "fields":[{"key":"credential","scope":"hub","type":"secret","required":true},
+                  {"key":"address","scope":"user","type":"string","required":true}]}).to_string()).unwrap();
+    let hub_port = port();
+    let server = host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            host.state.join("hub").to_str().unwrap(),
+            "--auth",
+            "oidc",
+            "--issuer",
+            &issuer,
+            "--client-id",
+            "client",
+        ],
+        &[(
+            "CITO_OIDC_ADMIN_USERS",
+            "channel_pair,channel_test,channel_save",
+        )],
+    );
+    wait(|| {
+        assert!(!host.exited(server), "{}", host.output(server, true));
+        TcpStream::connect(("127.0.0.1", hub_port)).is_ok()
+    });
+    let hub = host.db("hub/hub.sqlite");
+    let proxy = port();
+    host.inventory_proxy(proxy, hub_port);
+    let key =
+        EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fixture".into());
+    for op in ["channel_pair", "channel_test", "channel_save"] {
+        let mut f = Fixture::new(
+            json!({"hubs":{"work":{"url":format!("http://127.0.0.1:{proxy}"),
+            "authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0,"autoListen":false}},"default_hub":"local"}),
+        );
+        // Both the daemon and the standalone Hub verify this first identity
+        // against the same signing key as the interactive replacement login.
+        let now = cito_native::plugins::now_ms() / 1000;
+        let token = encode(&header, &json!({"iss":issuer,"sub":op,"aud":"client","iat":now,"exp":now+600,"preferred_username":"alice"}), &key).unwrap();
+        let old = format!("oidc:{issuer}|{op}");
+        let cache = f.state.join("oidc-token-work.json");
+        fs::write(&cache, json!({"id_token":token,"issuer":issuer,"client_id":"client","expires_at":now+600,
+            "verified_user":"alice","verified_principal_id":old,"token_sha256":cito_native::core::identity::hash(&token)}).to_string()).unwrap();
+        fs::set_permissions(cache, fs::Permissions::from_mode(0o600)).unwrap();
+        let browser = f.dir.join("browser");
+        script(&browser, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nassert p['prompt']==['select_account']\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
+        f.env
+            .insert("CITO_BROWSER_BIN".into(), browser.display().to_string());
+        f.recording_daemon();
+        let authenticated = |subject: &str| {
+            f.snapshot()["hubs"].as_array().unwrap().iter().any(|h| {
+                h["name"] == "work"
+                    && h["user"] == "alice"
+                    && h["principal_id"] == subject
+                    && h["capabilities"]["auth_valid"] == true
+            })
+        };
+        wait(|| authenticated(&old));
+        f.action_ok(json!({"op":"save_hub_service","hub":"work","channel_id":"channel","values":{"credential":"saved"}}));
+        let probe = || {
+            f.action_ok(json!({"op":"channel_test","hub":"work","channel_id":"channel","values":{"address":"probe"}}))
+        };
+        let pid = probe()["pid"].clone();
+        assert!(pid.is_number());
+        // Gate the real post-commit inventory, not the action's schema lookup.
+        assert_eq!(
+            http(
+                proxy,
+                "/gate",
+                Some(&json!({"name":op,"token":token,"configured":op == "channel_save"}))
+            )
+            .0,
+            200
+        );
+        let daemon = f.port;
+        let mut action = json!({"op":op,"hub":"work","channel_id":"channel","request_id":op});
+        if op == "channel_save" {
+            action["values"] = json!({"address":"old-room"});
+        }
+        let (status, result) = std::thread::scope(|scope| {
+            let pending = scope.spawn(move || http(daemon, "/ui", Some(&action)));
+            wait(|| http(proxy, "/status", None).1["waiting"] == json!([op]));
+            assert!(!pending.is_finished());
+            let switched =
+                f.action_ok(json!({"op":"hub_action","action":"switch_account","hub":"work"}));
+            assert_eq!(switched["user"], "alice");
+            pending.join().unwrap()
+        });
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["committed"], true, "{result}");
+        assert_eq!(result["authority_changed"], true, "{result}");
+        wait(|| authenticated(&format!("oidc:{issuer}|shared")));
+        f.action_ok(json!({"op":"open_settings","hub":"work"}));
+        assert_eq!(probe()["pid"], pid);
+        assert_eq!(http(proxy, &format!("/release/{op}"), None).0, 200);
+        wait(|| {
+            http(proxy, "/status", None).1["completed"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(op))
+        });
+        wait(|| ui_frames(&f).iter().any(|frame| frame["request_id"] == op));
+        let frames: Vec<_> = ui_frames(&f)
+            .into_iter()
+            .filter(|frame| frame["request_id"] == op)
+            .collect();
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["op"], "settings");
+        assert_eq!(frames[0]["hub"], "work");
+        assert_eq!(frames[0]["action"], op);
+        assert_eq!(frames[0]["committed"], true);
+        assert_eq!(frames[0]["authority_changed"], true);
+        assert!(frames[0].get("settings").is_none());
+        assert!(frames[0].get("code").is_none());
+        assert!(frames[0].get("detail").is_none());
+        let current = f.snapshot()["settings"]["channels"][0].clone();
+        assert_eq!(current["status"], "hub_ready", "{current}");
+        assert_eq!(current["configured"], false);
+        match op {
+            "channel_pair" => {
+                let code = hub.query("SELECT code FROM hub_pairing_codes WHERE principal_id=? AND consumed_ms IS NULL", &[json!(old)]).unwrap();
+                assert_eq!(code[0]["code"], result["code"]);
+                assert!(!current
+                    .to_string()
+                    .contains(result["code"].as_str().unwrap()));
+            }
+            "channel_test" => assert_eq!(result["pid"], pid),
+            _ => {
+                let rows = hub.query("SELECT principal_id FROM hub_human_channels WHERE json_extract(user_config_json,'$.address')='old-room'", &[]).unwrap();
+                assert_eq!(rows, [json!({"principal_id":old})]);
+                assert!(!current.to_string().contains("old-room"));
+            }
+        }
+    }
+}
+
+#[test]
 fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
@@ -1133,6 +1288,153 @@ fn standalone_hub_rejects_explicit_invalid_admission_settings_before_open() {
             f.output(child, true)
         );
         assert!(!dir.exists());
+    }
+}
+
+#[test]
+fn telegram_restarts_resume_the_confirmed_hub_partition_across_sender_versions() {
+    let _lock = serial();
+    // Supply an independently built da9d3856 plugin at compile time for the
+    // upgrade and rollback legs. Ordinary builds always exercise cold restart.
+    let mut legs = vec![(TELEGRAM, TELEGRAM)];
+    if let Some(old) = option_env!("CITO_TEST_TELEGRAM_V0320") {
+        legs.extend([(old, TELEGRAM), (TELEGRAM, old)]);
+    }
+    for (producer, consumer) in legs {
+        for (units, prefix) in [
+            (4095, 1),
+            (4096, 2),
+            (4097, 1),
+            (4097, 2),
+            (8194, 1),
+            (8194, 3),
+        ] {
+            let f = Fixture::new(json!({}));
+            let api = root().join("crates/cito-native/tests/support/telegram-api.py");
+            let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
+            wait(|| !f.frames(server).is_empty());
+            let endpoint = format!("http://127.0.0.1:{}", f.frames(server)[0]["port"]);
+            let plugin = f.state.join("hub/plugins/telegram");
+            fs::create_dir_all(&plugin).unwrap();
+            let start = |binary: &str| {
+                let mut manifest = read_json(root().join("plugins/telegram/plugin.json"));
+                manifest["command"] = json!([binary]);
+                manifest["fields"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"key":"apiBaseUrl","scope":"hub","type":"string"}));
+                fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+                f.hub()
+            };
+            let (first, port) = start(producer);
+            let db = f.db("hub/hub.sqlite");
+            let chat = format!("reject-once:408:{prefix}");
+            rpc(
+                port,
+                "human_channels_configure",
+                json!({"plugin_id":"telegram","inbound_mode":"outbound_only",
+                "hub_config":{"botToken":"123:test","apiBaseUrl":endpoint},"user_config":{"chatId":chat},"enabled":true}),
+            );
+            let target = db.query("SELECT key FROM hub_kv WHERE json_extract(CAST(value AS TEXT),'$.harness')='human'", &[]).unwrap()[0]["key"].clone();
+            db.execute("CREATE TRIGGER hold_retry AFTER UPDATE OF status ON hub_channel_deliveries WHEN NEW.status='failed' BEGIN UPDATE hub_channel_deliveries SET next_retry_ms=9223372036854775807 WHERE rowid=NEW.rowid; END", &[]).unwrap();
+            let title = if units == 8194 {
+                format!("{}😀{}", "x".repeat(4088), "x".repeat(4097))
+            } else {
+                "x".repeat(units - 7)
+            };
+            let legacy = format!("Cito · {title}");
+            assert_eq!(legacy.encode_utf16().count(), units);
+            let body = format!(
+                "{}😀🚀{}\n{}",
+                "a".repeat(4091),
+                "b".repeat(2100),
+                "c".repeat(2300)
+            );
+            // A one-unit header tail and the separator leave exactly 4093
+            // body units before a full blank slice, which owns no message ID.
+            let markdown = if units == 4097 {
+                body.replace('🚀', &format!("{}🚀", " ".repeat(4096)))
+            } else {
+                body.clone()
+            };
+            rpc(
+                port,
+                "js_publish",
+                json!({"subject":format!("cito.signal.{}",target.as_str().unwrap()),
+                "data":{"signal_id":"review","from":{"title":title,"listener_id":"alice-0123456789abcdef"},"message":format!("**{markdown}**")}}),
+            );
+            let row = || {
+                db.query("SELECT status,last_error,attempts FROM hub_channel_deliveries WHERE signal_id='review'",&[]).unwrap().pop().unwrap_or(Value::Null)
+            };
+            let ids = || {
+                db.query("SELECT external_msg_id FROM hub_channel_delivery_msgs WHERE signal_id='review' AND from_listener_id='alice-0123456789abcdef' ORDER BY rowid",&[]).unwrap()
+            };
+            wait(|| row()["status"] == "failed");
+            assert!(row()["last_error"].as_str().unwrap().contains("408"));
+            assert_eq!(ids().len(), prefix);
+            f.stop(first);
+            db.execute("DROP TRIGGER hold_retry", &[]).unwrap();
+            db.execute("UPDATE hub_channel_deliveries SET next_retry_ms=0", &[])
+                .unwrap();
+            let (second, _) = start(consumer);
+            wait(|| row()["status"] == "delivered");
+            assert_eq!(row()["attempts"], 2);
+            f.stop(second);
+            let sends = fs::read_to_string(f.home.join("api-sends.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|s| serde_json::from_str::<Value>(s).unwrap())
+                .collect::<Vec<_>>();
+            let count = if units == 8194 { 5 } else { 4 };
+            assert_eq!(sends.len(), count);
+            assert_eq!(
+                ids(),
+                (1..=count)
+                    .map(|i| json!({"external_msg_id":(100+i).to_string()}))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                fs::read_to_string(f.home.join("api-methods.jsonl"))
+                    .unwrap()
+                    .lines()
+                    .filter(|l| *l == "\"sendMessage\"")
+                    .count(),
+                count + 1
+            );
+            let mut received = String::new();
+            for (i, send) in sends.iter().enumerate() {
+                let new = (if i < prefix { producer } else { consumer }) == TELEGRAM;
+                let text = send["text"].as_str().unwrap();
+                assert_eq!(send["chat_id"], chat);
+                assert!(!text.trim().is_empty() && text.encode_utf16().count() <= 4096);
+                let header = match (i, units, new) {
+                    (0, _, true) => format!("{}…", "x".repeat(55)),
+                    (1, 8194, true) => format!("{}… (cont. 2)", "x".repeat(55)),
+                    (0, 8194, false) => format!("Cito · {}", "x".repeat(4088)),
+                    (0, _, false) => legacy.chars().take(4096).collect(),
+                    (1, 8194, false) => format!("😀{}", "x".repeat(4094)),
+                    (2, 8194, false) => "xxx".into(),
+                    (1, 4097, false) => "x".into(),
+                    _ => String::new(),
+                };
+                let rest = text.strip_prefix(&header).unwrap();
+                let mut expected = Vec::new();
+                let length = header.encode_utf16().count();
+                if length > 0 {
+                    expected.push(json!({"type":"bold","offset":0,"length":length}));
+                }
+                let separator = (2usize.saturating_sub(received.len())).min(rest.len());
+                if rest.len() > separator {
+                    expected.push(json!({"type":"bold","offset":length+separator,"length":rest.encode_utf16().count()-separator}));
+                }
+                assert_eq!(send["entities"], json!(expected));
+                if i == count - 2 {
+                    assert!(rest.ends_with('\n'), "Must break at the eligible line");
+                }
+                received.push_str(rest);
+            }
+            assert_eq!(received, format!("\n\n{body}"));
+        }
     }
 }
 
