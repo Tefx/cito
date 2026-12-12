@@ -26,6 +26,8 @@ struct WorkspaceNavigation {
 }
 
 struct ActivityProjection {
+    var scopeRevision: Int?
+    var visit: Int?
     var activityAllItems: [ActivityItem] = []
     var activityTotal: Int?
     var activityUnreadCount: Int = 0
@@ -35,7 +37,8 @@ struct ActivityProjection {
     var activitySnapshot: String?
     var protectedBulk: ProtectedActivityBulk?
 
-    func applying(_ frame: Frame, in scope: WorkspaceNavigation.Scope) -> (Self, Bool) {
+    func applying(_ frame: Frame, in navigation: WorkspaceNavigation) -> (Self, Bool) {
+        let scope = navigation.scope
         let hub = frame.activity_hub ?? ""
         let query = frame.activity_query ?? ""
         guard let items = frame.activity, hub == scope.directoryHub else { return (self, false) }
@@ -44,14 +47,14 @@ struct ActivityProjection {
             guard frame.activity_filter == scope.activeActivityFilter.rawValue,
                   query == (scope.activeDirectoryMode == .activity ? scope.directoryQuery : "") else { return (self, false) }
         }
-        let next = Self(activityAllItems: items, activityTotal: frame.activity_total,
+        let next = Self(scopeRevision: navigation.scopeRevision, visit: navigation.visit, activityAllItems: items, activityTotal: frame.activity_total,
                         activityUnreadCount: frame.activity_unread_count ?? 0, serverActivityHub: hub,
                         serverActivityFilter: frame.activity_filter.flatMap(ActivityFilter.init(rawValue:)),
                         serverActivityQuery: query, activitySnapshot: frame.activity_snapshot,
                         protectedBulk: frame.activity_bulk.flatMap { $0.supported ? $0 : nil })
-        let changed = activityAllItems != items || activityTotal != next.activityTotal || activityUnreadCount != next.activityUnreadCount ||
+        let changed = scopeRevision != next.scopeRevision || visit != next.visit || activityAllItems != items || activityTotal != next.activityTotal || activityUnreadCount != next.activityUnreadCount ||
             serverActivityHub != hub || serverActivityFilter != next.serverActivityFilter || serverActivityQuery != query ||
-            (activitySnapshot == nil) != (next.activitySnapshot == nil) || (protectedBulk == nil) != (next.protectedBulk == nil)
+            activitySnapshot != next.activitySnapshot || protectedBulk != next.protectedBulk
         return (next, changed)
     }
 }
@@ -68,11 +71,12 @@ struct ComposerAttempts {
 
     enum Event {
         case timeout(request: String, deadline: Date)
-        case receipt(ReceiptEnvelope)
+        case receipt(ReceiptEnvelope, hubs: [Hub])
     }
     enum Effect {
         case unknown(Companion.PendingComposerSend)
         case accepted(Companion.PendingComposerSend, reference: ComposerReference?, warning: String?)
+        case settledOutsideAuthority
         case rejected(Companion.PendingComposerSend, String?)
     }
 
@@ -84,10 +88,10 @@ struct ComposerAttempts {
             next.pending = nil
             next.uncertain = pending
             return (next, .unknown(pending))
-        case .receipt(let receipt):
+        case let .receipt(receipt, hubs):
             guard let request = receipt.request_id,
                   receipt.operation == nil || receipt.operation == "send_signal" else { return (self, nil) }
-            let succeeded = !receipt.failed && (receipt.ok == true || receipt.committed == true)
+            let succeeded = receipt.ok == true || receipt.committed == true
             guard receipt.failed || receipt.op == "composer_result" || (receipt.operation == "send_signal" && succeeded)
             else { return (self, nil) }
             let submission: Companion.PendingComposerSend
@@ -101,7 +105,11 @@ struct ComposerAttempts {
                 next.uncertain = nil
             }
             let message = (receipt.error ?? receipt.warning).flatMap { $0.isEmpty ? nil : $0 }
-            guard succeeded && receipt.authority_changed != true else { return (next, .rejected(submission, message)) }
+            let ownsAuthority = receipt.authority_changed != true && submission.authority.map { authority in
+                authority.sharesChannelAuthority(with: hubs.first { $0.name == authority.name && $0.enabled })
+            } == true
+            guard ownsAuthority else { return (next, .settledOutsideAuthority) }
+            guard succeeded else { return (next, .rejected(submission, message)) }
             let reference = receipt.composerReference.flatMap { $0.hub == submission.owner.hub ? $0 : nil }
             if submission.authority != nil, pending?.requestId == request || next.reference == nil {
                 next.reference = reference.map { .init(value: $0, scope: submission.owner.scope, revision: submission.scopeRevision) }
@@ -219,8 +227,7 @@ extension Companion {
         var deltaY: CGFloat = 0
     }
     struct ActivityClearConfirmation {
-        let snapshot: String
-        let count: Int
+        let invoker: MenuControl
     }
     struct PendingComposerSend {
         struct ReplyAck {
@@ -325,12 +332,10 @@ extension Companion {
         case .unknown(let submission):
             showComposerFailure("Send outcome unknown. Check Activity before retrying.", for: submission)
         case .rejected(let submission, let message):
-            showComposerFailure(message, for: submission)
+            if submission.authority != nil { showComposerFailure(message, for: submission) }
+        case .settledOutsideAuthority:
+            break
         case let .accepted(submission, reference, warning):
-            guard let authority = submission.authority,
-                  authority.sharesChannelAuthority(with: hubs.first { $0.name == authority.name && $0.enabled }) else {
-                return true
-            }
             // Previous producers may require a separate local acknowledgement.
             // A producer supplying a committed reference already reconciles the reply.
             if reference == nil, let ack = submission.replyAck {
@@ -338,7 +343,10 @@ extension Companion {
             }
             if ownsComposerDraft(submission) {
                 let editor = composerInputField?.currentEditor() as? NSTextView
-                if editor?.hasMarkedText() != true && composerDraftText.utf8.elementsEqual(submission.text.utf8) { closeComposer() }
+                if editor?.hasMarkedText() != true && composerDraftText.utf8.elementsEqual(submission.text.utf8) {
+                    let focused = directoryPanel?.firstResponder
+                    closeComposer(restoringFocus: focused === editor || focused === composerInputField || focused === composerSendButton)
+                }
                 else { composerState.draft?.idempotencyKey = UUID().uuidString }
             }
             guard ownsCurrentComposerScope(submission.owner.scope, revision: submission.scopeRevision) else { return true }
@@ -353,7 +361,7 @@ extension Companion {
     }
 
     func updateActivity(_ frame: Frame) -> Bool {
-        let (next, changed) = activityProjection.applying(frame, in: workspaceNavigation.scope)
+        let (next, changed) = activityProjection.applying(frame, in: workspaceNavigation)
         activityProjection = next
         return changed
     }

@@ -146,9 +146,6 @@ extension Companion {
         var error: HubInlineError?
         var draft: String?
     }
-    struct HubInviteState: Equatable {
-        var requestId: String?
-    }
     struct SettingsChannelsState {
         var selectedHub = ""
         var subscribedHub = ""
@@ -290,23 +287,8 @@ extension Companion {
         }
         guard activeSettingsTab == .hubs,
               let window = settingsPanel, let root = window.contentView else { return }
-        if hubForm.hasUnsavedDraft {
-            if edit && hubForm.initialHub?.name != name {
-                hubForm.error = .init("Save or cancel the current Hub draft before editing \(name).")
-                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
-                if let error: NSView = findView(in: root, id: "add_hub_error") {
-                    error.scrollToVisible(error.bounds)
-                }
-                return
-            }
-            if !edit {
-                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
-                if let submit: NSView = findView(in: root, id: "submit_add_hub") {
-                    submit.scrollToVisible(submit.bounds)
-                }
-                return
-            }
-        }
+        if (!edit || hubForm.initialHub?.name != name),
+           !allowReplacingHubDraft("opening settings for \(name)") { return }
         if edit, let hub = resolvedSettingsHubs.first(where: { $0.name == name }) {
             if hubForm.initialHub?.name != name {
                 guard window.makeFirstResponder(nil) else { return }
@@ -380,7 +362,7 @@ extension Companion {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.flushDeferredSettings()
-            if self.menuRebuildDeferred { self.rebuild(preservingEditor: true) }
+            if self.menuState.rebuildDeferred { self.rebuild(preservingEditor: true) }
         }
     }
 

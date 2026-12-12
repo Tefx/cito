@@ -1,5 +1,14 @@
 import AppKit
 
+private final class AgentAppCard: SurfaceView {
+    var layoutHeader: ((NSView) -> Void)? { didSet { layoutHeader?(self) } }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if bounds.width != oldSize.width { layoutHeader?(self) }
+    }
+}
+
 private struct ConnectorHub: Equatable {
     let name: String
     let url: String
@@ -191,13 +200,13 @@ extension Companion {
             let surfaces = app.surfaces.flatMap { $0.isEmpty ? nil : $0 }
             let cardHeight: CGFloat = surfaces == nil ? 68 : 73
             appTop -= cardHeight
-            let card = roundedView(NSRect(x:inset,y:appTop,width:cardWidth,height:cardHeight),radius:10,
+            let card = AgentAppCard(frame: NSRect(x:inset,y:appTop,width:cardWidth,height:cardHeight),radius:10,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
             card.autoresizingMask = [.width]
             card.identifier = NSUserInterfaceItemIdentifier("settings_app:\(app.id)")
             let barY: CGFloat = cardHeight - 34
             card.addSubview(makeHarnessBadge(NSRect(x:12,y:barY-2,width:28,height:28),radius:7,iconInset:6,harness:app.id,harnesses:map))
-            let titleW = min(app.isConfigured ? 184 : 180, measureTextWidth(app.display_name,font:.systemFont(ofSize:13,weight:.semibold)) + 2)
+            let titleW = min(app.isConfigured ? 184 : 180, ceil(measureTextWidth(app.display_name,font:.systemFont(ofSize:13,weight:.semibold))) + 6)
             let title = textLabel(app.display_name,NSRect(x:50,y:barY+3.5,width:titleW,height:17),size:13,weight:.semibold)
             title.toolTip = app.display_name; title.lineBreakMode = .byTruncatingMiddle
             card.addSubview(title)
@@ -259,7 +268,7 @@ extension Companion {
             default:
                 (actionTitle, pendingTitle) = app.isConfigured ? (checkTitle, checkingTitle) : (setupTitle, settingUpTitle)
             }
-            let btn = MenuControl(actionTitle,frame:NSRect(x:0,y:0,width:0,height:24),paddingX:8)
+            let btn = MenuControl(actionTitle,frame:NSRect(x:0,y:0,width:0,height:24),paddingX:6)
             btn.identifier = NSUserInterfaceItemIdentifier("setup_app:\(app.id)")
             btn.style = app.isConfigured ? .neutral : .prominent
             let applying = isPending("setup_apply", target: app.id)
@@ -282,7 +291,7 @@ extension Companion {
             card.addSubview(btn)
             var trailing: [NSView] = [btn]
             if canDisconnect {
-                let remove = MenuControl("Disconnect",frame:NSRect(x:0,y:0,width:0,height:24),paddingX:8)
+                let remove = MenuControl("Disconnect",frame:NSRect(x:0,y:0,width:0,height:24),paddingX:6)
                 remove.identifier = NSUserInterfaceItemIdentifier("remove_app:\(app.id)"); remove.style = .destructiveHover
                 remove.isEnabled = !applying && !disconnecting
                 remove.reservedTitles = [("Disconnect", nil), ("Disconnecting…", nil)]
@@ -290,12 +299,14 @@ extension Companion {
                 remove.pressed = { [weak self] in self?.emit(["op":"setup_remove_app","harness":app.id]) }
                 card.addSubview(remove); trailing.append(remove)
             }
-            let barSpacing: CGFloat = 5
-            layoutBar(in:card,insetLeft:50,y:barY,height:24,spacing:barSpacing,trailing:trailing)
-            let right = (trailing.first?.frame.minX ?? cardWidth - 12) - allowance - barSpacing
-            let tierWidth = tier.map { $0.frame.width + barSpacing } ?? 0
-            title.frame.size.width = max(0,min(titleW,right - title.frame.minX - tierWidth))
-            if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + barSpacing, y: barY + (24 - tier.frame.height) / 2) }
+            card.layoutHeader = { [trailing] card in
+                let spacing: CGFloat = 5
+                layoutBar(in: card, insetLeft: 50, y: barY, height: 24, spacing: spacing, trailing: trailing)
+                let right = trailing[0].frame.minX - spacing
+                let tierWidth = tier.map { $0.frame.width + spacing } ?? 0
+                title.frame.size.width = max(0, min(titleW, right - title.frame.minX - tierWidth))
+                if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + spacing, y: barY + (24 - tier.frame.height) / 2) }
+            }
             appsView.addSubview(card); appTop -= cardGap
         }
         appsView.addSubview(makeRemoteMCPCard(frame: NSRect(x: inset, y: appTop - RemoteMCPCard.height,
@@ -318,7 +329,8 @@ extension Companion {
         let preferenceText: String
         switch globalHotKeyPreference {
         case .default:
-            preferenceText = activeGlobalHotKeyBinding.map { "Default · \($0.title)" } ?? "Off · Reset to \(GlobalHotKey.Binding.standard.title)"
+            let standard = GlobalHotKey.Binding.standard.title
+            preferenceText = activeGlobalHotKeyBinding == nil ? "Off · Reset to \(standard)" : "Default · \(standard)"
         case .disabled: preferenceText = "Disabled · Off"
         case .custom(let binding): preferenceText = "\(binding.title) · Open Directory"
         }

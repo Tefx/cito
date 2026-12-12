@@ -218,7 +218,11 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                         assert_eq!(button["y"], message["y"]);
                     }
                     let title = s.menu(&format!("session_title:{id}"));
-                    assert!(title["width"].as_f64().unwrap() >= 195.0, "{title}");
+                    assert!(title["width"].as_f64().unwrap() >= 150.0, "{title}");
+                    assert!(title["tooltip"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(title["text"].as_str().unwrap()));
                     if !hub_auto {
                         control(&f, p, &format!("more:{id}"));
                         assert_eq!(inspect(&f, p).menu(&format!("session:{id}"))["height"], 46);
@@ -424,7 +428,7 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
                     .is_some_and(|text| text.starts_with("Fixture · Cannot scan"))
             })
             .unwrap();
-        assert_eq!(label["width"], 322);
+        assert_eq!(label["width"], 282);
         assert_eq!(label["tooltip"], format!("Fixture · {}", clean.trim()));
         assert!(label["height"].as_f64().unwrap() > 26.0);
         assert!(row["height"].as_f64().unwrap() >= label["height"].as_f64().unwrap() + 8.0);
@@ -734,8 +738,11 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     let id = project("connected", true);
     cycle.control("open_settings");
     cycle.control("settings_tab:channels");
+    cycle.control("channel_hub_selector:work");
     cycle.until(|s| s.settings("inbox_control_title")["text"] == "Inbox · @alice");
     cycle.open_panel("directory", None);
+    cycle.until(|s| s.directory(&format!("dir_title:{id}")).is_object());
+    cycle.control(&format!("dir_peer:{id}"));
     let message = format!("msg_dir:{id}");
     cycle.until(|s| s.directory(&message)["hidden"] == false);
     cycle.control(&message);
@@ -1075,7 +1082,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     let quit = s.menu("quit");
     assert_eq!(
         quit["x"].as_f64().unwrap() + quit["width"].as_f64().unwrap(),
-        368.0
+        328.0
     );
     assert_eq!(
         f.rows("SELECT title, about FROM local_listeners WHERE harness='human'"),
@@ -1156,14 +1163,13 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
         s.directory(&format!("dir_title:{id}"))["text"],
         "@alice (You)"
     );
-    let host = s.directory(&format!("dir_meta:{id}"))["text"]
+    let meta = s.directory(&format!("dir_meta:{id}"));
+    let host = meta["text"]
         .as_str()
         .unwrap()
-        .strip_prefix(" · Human · ")
-        .unwrap()
-        .to_owned();
+        .strip_prefix("@alice · Human · ")
+        .unwrap();
     assert!(!host.is_empty());
-    assert_eq!(s.directory(&format!("dir_user:{id}"))["text"], "@alice");
     f.action_ok(json!({"op":"human_inbox_update","hub":"local","about":"Release approvals"}));
     let revision = f.snapshot()["hubs"][0]["human_control_revision"].clone();
     wait(|| {
@@ -1551,13 +1557,16 @@ fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
         let snapshot = inspect(&f, p);
         let strip = snapshot.menu("header_hub_strip");
         assert!(snapshot.menu("header_subtitle").is_null());
-        assert_eq!(strip["width"], 320);
+        assert_eq!(strip["width"], 280);
         assert_eq!(strip["selected_id"], format!("hub:{name}"));
         let offset = strip["content_x"].as_f64().unwrap();
         let selected = snapshot.menu(&format!("hub:{name}"));
         let x = selected["x"].as_f64().unwrap();
         let right = x + selected["width"].as_f64().unwrap();
-        assert!(x >= offset && right <= offset + 320.0, "{selected}");
+        assert!(
+            x >= offset && right <= offset + strip["width"].as_f64().unwrap(),
+            "{selected}"
+        );
         for name in names {
             let pill = snapshot.menu(&format!("hub:{name}"));
             assert!(pill["accessibility_label"].as_str().unwrap().contains(name));
@@ -1565,7 +1574,8 @@ fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
             if name == wide {
                 assert!(measured >= 295.0, "{pill}");
             }
-            assert!(measured <= pill["label_width"].as_f64().unwrap(), "{pill}");
+            assert!(pill["tooltip"].as_str().unwrap().starts_with(name));
+            assert!(pill["label_width"].as_f64().unwrap() >= 250.0, "{pill}");
         }
     }
     control(&f, p, "open_settings");
@@ -1733,7 +1743,7 @@ fn narrow_header_fits_both_hub_pills_without_squeezing_the_short_name() {
         let short = s.menu("hub:work");
         let wide = s.menu(&format!("hub:{long}"));
         let width = |n: &Value| n["width"].as_f64().unwrap();
-        assert_eq!(width(&strip), 230.0);
+        assert_eq!(width(&strip), 190.0);
         assert_eq!(strip["content_x"], 0);
         assert_eq!(strip["document_width"], strip["content_width"]);
         assert!(short["label_measured_width"].as_f64() <= short["label_width"].as_f64());
@@ -1934,7 +1944,8 @@ fn hub_drawer_wraps_status_when_packed_actions_need_the_width() {
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "hub:personal");
     let short = inspect(&f, p);
-    assert_eq!(short.menu("account_drawer:personal")["height"], 32);
+    assert_eq!(short.menu("account_drawer:personal")["height"], 54);
+    assert_eq!(short.menu("menu_account_status")["wraps"], true);
     assert_eq!(short.menu("login:personal")["text"], "Switch Account");
     let detail =
         "This Hub cannot reach its identity provider. Try again once the network is available.";
@@ -2119,7 +2130,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert_eq!(candidate["height"], 44);
     let title = s.menu("candidate_title:fixture:candidate-0");
     let path = s.menu("candidate_cwd:fixture:candidate-0");
-    assert_eq!(title["width"], 245);
+    assert_eq!(title["width"], 205);
     assert_eq!(title["x"], 46);
     assert_eq!(path["width"], title["width"]);
     assert_eq!(path["x"], 46);
@@ -2223,7 +2234,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         assert_eq!(auto_after["x"], auto_before["x"]);
         assert_eq!(
             auto_after["x"].as_f64().unwrap() + auto_after["width"].as_f64().unwrap(),
-            368.0
+            328.0
         );
         assert!(
             toggle["x"].as_f64().unwrap() + toggle["width"].as_f64().unwrap()
@@ -2469,11 +2480,11 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         .as_array()
         .unwrap()
         .iter()
-        .all(|v| v["width"] == 380));
+        .all(|v| v["width"] == 340));
     assert_eq!(s.menu("plugin_icon:fixture")["tint"], json!([]));
     for id in ["toggle_fleet_host:remote", "toggle_fleet_host:this-mac"] {
         assert_eq!(s.menu(id)["x"], 12);
-        assert_eq!(s.menu(id)["width"], 356);
+        assert_eq!(s.menu(id)["width"], 316);
     }
     assert_eq!(s.menu("header")["height"], 40);
     assert_eq!(s.menu("footer")["height"], 36);
@@ -2486,9 +2497,16 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     );
     control(&f, p, "hub:personal");
     assert!(inspect(&f, p).menu("account_drawer:personal").is_null());
-    control(&f, p, "copy:personal:repo-abcdefghijkl");
+    f.send(
+        p,
+        json!({"op":"test_menu_command","id":"copy:personal:repo-abcdefghijkl"}),
+    );
     let copied = inspect(&f, p);
     assert_eq!(copied["clipboard"], "alice/fixture#abcd");
+    assert_eq!(
+        copied.menu("copy:personal:repo-abcdefghijkl")["native_command_title"],
+        "✓ Copied"
+    );
     assert_eq!(
         copied.menu("copy:personal:repo-abcdefghijkl")["text"],
         "✓ Copied"
@@ -2735,7 +2753,9 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         let shown = chip["text"].as_str().unwrap();
         assert!(shown.contains('…') && shown.starts_with("work:") && shown.ends_with("#abcd"));
         assert_eq!(chip["tooltip"], full);
-        assert!(chip["width"].as_f64().unwrap() <= 190.0);
+        assert!(
+            chip["label_measured_width"].as_f64().unwrap() <= chip["label_width"].as_f64().unwrap()
+        );
         render_png_as(
             &f,
             p,

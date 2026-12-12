@@ -163,6 +163,12 @@ fn state_replaces_collections_and_updates_scalars() {
         "unread":true,"for_me":true}]);
     before["settings"] = settings();
     send_ui_fixture(&f, p, before.clone());
+    control(&f, p, "open_activity");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":before["activity"]}),
+    );
     let initial = render_state(&f, p);
     assert_eq!(initial["listeners"], 1);
     for key in ["activity", "available", "discovery"] {
@@ -187,6 +193,12 @@ fn state_replaces_collections_and_updates_scalars() {
     update["settings"]["launch_at_login"] = json!(true);
     update["unread_count"] = json!(2);
     send_ui_fixture(&f, p, update);
+    assert_eq!(
+        render_state(&f, p)["collection_counts"]["activity"],
+        0,
+        "Authority removal invalidates cached Activity immediately"
+    );
+    send_fixture(&f, p, json!({"op":"directory","peers":[],"activity":[]}));
     let projection = render_state(&f, p);
     assert_eq!(projection["listeners"], 0);
     assert_eq!(projection["unread_count"], 2);
@@ -538,15 +550,21 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
         json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture"}),
     );
     assert_eq!(f.frames_for(p, "read_activity_message").count(), 0);
-    control(&f, p, "expand_activity:personal:review");
+    control(&f, p, "activity_row:personal:review");
+    let awaiting = latest(&f, p, "read_activity_message");
+    assert_eq!(
+        inspect(&f, p).directory("expand_activity:personal:review")["enabled"],
+        false
+    );
     let body = latest(&f, p, "read_activity_message");
+    assert_eq!(body, awaiting);
     assert_eq!(body["signal_id"], "review");
     f.send(p, json!({"op":"activity_message_body","source_op":"read_activity_message","ok":true,"request_id":body["request_id"],"hub":"personal","signal_id":"review","message":"Full message for review"}));
-    assert_eq!(
-        inspect(&f, p).directory("act_msg:personal:review")["tooltip"],
-        "Full message for review"
-    );
-    control(&f, p, "reply_activity:personal:review");
+    assert!(inspect(&f, p).directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with("Full message for review"));
+    control(&f, p, "reader_reply:personal:review");
     f.send(p, json!({"op":"test_composer_input","value":"Approved"}));
     control(&f, p, "composer_send");
     let reply = latest(&f, p, "send_signal");
@@ -574,25 +592,57 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
     let caller = f.provider("delivered_unconfirmed");
     f.recording_daemon();
     f.tool("cito_listen", json!({"about":"Receipt target"}), caller);
-    let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "0.35")]);
+    let ui = f.spawn(
+        test_ui_binary(),
+        &[],
+        &[("CITO_UI_RECEIPT_TIMEOUT", "0.35")],
+    );
     f.send(ui, f.snapshot());
     f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
     let page = f.action_ok(latest(&f, ui, "open_directory"));
-    let target = page["peers"].as_array().unwrap().iter()
-        .find(|p| p["harness"] == "fixture").unwrap()["scoped_id"].as_str().unwrap();
+    let target = page["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["harness"] == "fixture")
+        .unwrap()["scoped_id"]
+        .as_str()
+        .unwrap();
     let message = format!("msg_dir:{target}");
     f.send(ui, page.clone());
+    control(&f, ui, &format!("dir_peer:{target}"));
     control(&f, ui, &message);
     f.send(ui, json!({"op":"test_focus_field","id":"composer_input"}));
-    let press_return = || f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}));
-    f.send(ui, json!({"op":"test_editor_marked","surface":"directory","value":"編集中"}));
-    assert!(inspect(&f, ui)["field_editors"].as_array().unwrap().iter()
+    let press_return = || {
+        f.send(
+            ui,
+            json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+        )
+    };
+    f.send(
+        ui,
+        json!({"op":"test_editor_marked","surface":"directory","value":"編集中"}),
+    );
+    assert!(inspect(&f, ui)["field_editors"]
+        .as_array()
+        .unwrap()
+        .iter()
         .any(|editor| editor["id"] == "composer_input" && editor["marked"] == true));
+    control(&f, ui, "composer_send"); // AXPress uses the same IME guard.
+    f.send(
+        ui,
+        json!({"op":"test_control","id":"composer_send","pointer":true}),
+    );
+    assert_eq!(inspect(&f, ui)["composer_open"], true);
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
     press_return();
     assert_eq!(inspect(&f, ui)["composer_open"], true);
     assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
     f.send(ui, json!({"op":"test_end_editing"}));
-    f.send(ui, json!({"op":"test_composer_input","value":"Submitted text"}));
+    f.send(
+        ui,
+        json!({"op":"test_composer_input","value":"Submitted text"}),
+    );
     f.send(ui, json!({"op":"test_focus_field","id":"composer_input"}));
     press_return();
     let submitted = latest(&f, ui, "send_signal");
@@ -606,18 +656,31 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
     });
     let receipt = receipt.unwrap();
     assert_eq!(receipt["ok"], true);
-    let published = f.db("hub.sqlite")
-        .query("SELECT signal_id FROM hub_signals WHERE signal_id IS NOT NULL", &[])
+    let published = f
+        .db("hub.sqlite")
+        .query(
+            "SELECT signal_id FROM hub_signals WHERE signal_id IS NOT NULL",
+            &[],
+        )
         .unwrap();
     assert_eq!(published.len(), 1);
     let raw = published[0]["signal_id"].as_str().unwrap();
     assert_eq!(receipt["signal_id"], format!("local:{raw}"));
 
-    wait(|| inspect(&f, ui).directory("composer_error")["text"] == "Send outcome unknown. Check Activity before retrying.");
+    wait(|| {
+        inspect(&f, ui).directory("composer_error")["text"]
+            == "Send outcome unknown. Check Activity before retrying."
+    });
     assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
-    f.send(ui, json!({"op":"test_composer_input","value":"A newer edit"}));
+    f.send(
+        ui,
+        json!({"op":"test_composer_input","value":"A newer edit"}),
+    );
     f.send(ui, receipt.clone());
-    assert_eq!(inspect(&f, ui).directory("composer_input")["text"], "A newer edit");
+    assert_eq!(
+        inspect(&f, ui).directory("composer_input")["text"],
+        "A newer edit"
+    );
     assert_eq!(
         render_state(&f, ui)["composer_reference"],
         json!({"hub":"local","signal_id":receipt["signal_id"]})
@@ -639,7 +702,7 @@ fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
     let projection = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture"});
     send_fixture(&f, p, projection.clone());
     let copy = || {
-        control(&f, p, "copy_activity_msg:personal:long");
+        control(&f, p, "reader_copy:personal:long");
         latest(&f, p, "copy_activity_message")
     };
     let reply = |request: Value| {
@@ -664,9 +727,9 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
     let item = json!({"hub":"personal","signal_id":"stable","listener_id":"agent","from_user":"bob","from_host_name":"laptop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true});
-    let mut frame = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture","warnings":[]});
+    let mut frame = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture","activity_bulk":{"version":1,"clear_history_snapshot":"fixture-clear"},"warnings":[]});
     send_fixture(&f, p, frame.clone());
-    control(&f, p, "copy_activity_msg:personal:stable");
+    control(&f, p, "reader_copy:personal:stable");
     control(&f, p, "activity_clear");
     f.send(
         p,
@@ -685,8 +748,11 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
         after.directory("activity_clear_confirm_cancel")["hovered"],
         true
     );
+    let underlying = after.directory("reader_copy:personal:stable");
+    assert!(underlying.is_null() || underlying["enabled"] == false);
+    control(&f, p, "activity_clear_confirm_cancel");
     assert_eq!(
-        after.directory("copy_activity_msg:personal:stable")["text"],
+        inspect(&f, p).directory("reader_copy:personal:stable")["text"],
         "✓ Copied"
     );
     assert!(
@@ -696,7 +762,7 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
             > 0.0
     );
     // Switching away forces a peer cell to replace the activity row before it returns.
-    control(&f, p, "copy_activity_msg:personal:stable");
+    control(&f, p, "reader_copy:personal:stable");
     control(&f, p, "dir_mode:directory");
     send_fixture(
         &f,
@@ -708,7 +774,7 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     send_fixture(&f, p, frame);
     let copied = inspect(&f, p);
     assert_eq!(
-        copied.directory("copy_activity_msg:personal:stable")["text"],
+        copied.directory("reader_copy:personal:stable")["text"],
         "✓ Copied"
     );
     let remaining = copied["directory_copy_remaining"]["personal:replacement"]

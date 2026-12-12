@@ -40,7 +40,9 @@ extension Companion {
     }
 
     func confirmActivityBulk(_ intent: ActivityBulkIntent) {
-        guard !activityClearConfirm, let bar = directoryFacetBar, let snapshot = intent.token(in: activityProjection.protectedBulk),
+        let invokerID = intent == .markRead ? "activity_mark_all_read" : "activity_clear"
+        guard !activityClearConfirm, let bar = directoryFacetBar, let invoker = directoryFacetControls[invokerID],
+              let snapshot = intent.token(in: activityProjection.protectedBulk),
               activityBulkCount(intent) > 0 else { return }
         let count = activityBulkCount(intent)
         let unread = activityUnreadCount
@@ -66,7 +68,7 @@ extension Companion {
         label.identifier = NSUserInterfaceItemIdentifier("activity_clear_confirm_label")
         label.isSelectable = true
         label.maximumNumberOfLines = 0
-        label.lineBreakMode = .byCharWrapping
+        label.lineBreakMode = .byWordWrapping
         label.toolTip = description
         let document = NSView()
         document.addSubview(label)
@@ -79,9 +81,8 @@ extension Companion {
         if intent == .clearHistory { commit.style = .destructive }
         commit.pressed = { [weak self] in
             guard let self, self.activityClearConfirm else { return }
-            self.activityClearConfirmation = nil
-            defer { self.updateDirectoryFacetStyles() }
-            guard self.directoryVisible, self.workspaceNavigation.scopeRevision == revision,
+            self.dismissActivityBulkConfirmation()
+            guard self.directoryVisible, self.matchesActivityProjection, self.workspaceNavigation.scopeRevision == revision,
                   self.directoryVisitGeneration == visit, self.pendingBulkActivityRequest == nil,
                   self.activityProjection.protectedBulk?.supported == true,
                   self.activityAuthorities.count == authorities.count,
@@ -91,29 +92,24 @@ extension Companion {
             }
             self.submitActivityBulk(intent, snapshot: snapshot, scope: scope)
         }
-        activityClearConfirmation = .init(snapshot: snapshot, count: count)
+        activityClearConfirmation = .init(invoker: invoker)
         for view in [viewport, cancel, commit] { bar.addSubview(view) }
         updateDirectoryFacetStyles()
         directoryPanel?.makeFirstResponder(cancel)
     }
 
+    func dismissActivityBulkConfirmation() {
+        guard let confirmation = activityClearConfirmation else { return }
+        activityClearConfirmation = nil
+        updateDirectoryFacetStyles()
+        directoryPanel?.makeFirstResponder(confirmation.invoker)
+    }
+
     private func submitActivityBulk(_ intent: ActivityBulkIntent, snapshot: String, scope: WorkspaceNavigation.Scope) {
         let request = UUID().uuidString
         pendingBulkActivityRequest = request
-        directoryActionOwner = bannerOwner(surface: .directory, op: intent.operation, hub: scope.directoryHub,
-                                           requestID: request, inlineTarget: .directoryAction)
-        clearDirectoryActionError()
         emit(["op": intent.operation, "request_id": request, "hub": scope.directoryHub,
               "filter": scope.activeActivityFilter.rawValue, "query": scope.directoryQuery, "activity_snapshot": snapshot], from: .directory)
-        // [DEFER_TO_CONSOLIDATE] Add both protected operations to Companion's
-        // receipt-expiry registry and remove this step-local deadline.
-        let timeout = headless ? ProcessInfo.processInfo.environment["CITO_UI_RECEIPT_TIMEOUT"].flatMap(Double.init) ?? 120 : 120
-        DispatchQueue.main.asyncAfter(deadline: .now() + (timeout.isFinite && timeout > 0 ? timeout : 120)) { [weak self] in
-            guard let self, self.pendingBulkActivityRequest == request else { return }
-            self.pendingBulkActivityRequest = nil
-            guard self.latestDirectoryActionRequestId == request else { return }
-            self.settleDirectoryAction("No confirmation was received. Check Activity before retrying.")
-        }
     }
 
     func layoutBulkConfirmation(in bar: NSView) {
@@ -169,7 +165,7 @@ extension Companion {
         let identity = item.activityIdentity
         func command(_ name: String, _ id: String, enabled: Bool = true,
                      run: @escaping (Companion, ActivityItem, MenuControl) -> Void) -> MessageReaderView.Action {
-            .init(title: name, id: "\(id):\(identity)", enabled: enabled) { [weak self] control in
+            .init(title: name, id: "\(id):\(identity)", enabled: enabled && !activityClearConfirm) { [weak self] control in
                 guard let self, self.directoryVisible, self.matchesActivityProjection, !self.activityClearConfirm,
                       let current = self.selectedActivity, current.activityIdentity == identity else { return }
                 run(self, self.presentedActivity(current), control)
@@ -177,7 +173,7 @@ extension Companion {
         }
         var commands = [
             command("Reply", "reader_reply", enabled: item.replyTarget != nil) { app, item, _ in app.replyToActivity(item) },
-            command("Copy", "reader_copy") { $0.copyActivity($1, control: $2) },
+            command("Copy", "reader_copy", enabled: pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)) { app, item, _ in app.copyActivity(item) },
             command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) },
             command("Remove", "reader_remove", enabled: canDeleteActivity) { app, item, _ in app.deleteActivity(item) }
         ]
@@ -190,6 +186,7 @@ extension Companion {
             commands.append(command("Load Full Message", "expand_activity", enabled: !waiting && activitySnapshot != nil) { app, item, _ in app.requestActivityBody(item) })
         }
         reader.show(item, waiting: waiting, commands: commands)
+        reader.copyButton(for: identity)?.showFeedback(key: item.copyFeedbackKey)
     }
 
     private func showActivityDetails(_ item: ActivityItem) {

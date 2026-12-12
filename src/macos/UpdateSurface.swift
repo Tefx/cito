@@ -44,6 +44,7 @@ extension Companion {
         recordingGlobalHotKey = false
         let surface = mountedUpdates ?? UpdateSurface(companion: self)
         if surface.superview == nil {
+            disarmSettingsConfirmations()
             root.addSubview(surface)
             rebuild(preservingEditor: true)
         }

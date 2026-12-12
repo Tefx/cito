@@ -24,6 +24,11 @@ enum DirectoryHarnessSelection: Equatable {
     }
 }
 
+private final class DirectoryCopyField: NSTextField {
+    override var acceptsFirstResponder: Bool { isEnabled && isSelectable && !isHiddenOrHasHiddenAncestor }
+    override var canBecomeKeyView: Bool { acceptsFirstResponder }
+}
+
 private final class DirectorySearchField: NSSearchField {
     var searchShortcut: (() -> Void)?
 
@@ -62,7 +67,7 @@ private final class DirectoryTableView: NSTableView {
     }
 }
 
-private extension DirectoryRow {
+extension DirectoryRow {
     enum ID: Hashable {
         case section(String), peer(String), candidate(hub: String, harness: String, session: String, endpoint: UInt64?)
     }
@@ -97,7 +102,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         return directoryRow(at: directorySelectedIndex)?.isSection == false ? directorySelectedIndex : nil
     }
 
-    private var selectedDirectoryResult: DirectoryRow? {
+    var selectedDirectoryResult: DirectoryRow? {
         guard activeDirectoryMode == .directory, let row = selectedDirectoryTableRow else { return nil }
         return directoryRow(at: row)
     }
@@ -109,6 +114,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func resetDirectoryActionContext() {
         activityClearConfirmation = nil
+        listenAndCompose = nil
+        removeAddressFallback()
         pendingMessageCopy = nil
         activityBody = nil
         directoryActionOwner = nil
@@ -206,16 +213,31 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func layoutWorkspaceChrome() {
         guard let root = workspaceView, let searchBar = directorySearchField?.superview, let facets = directoryFacetBar else { return }
         let width = root.bounds.width
+        let placeholder = directorySearchPlaceholder
+        if directorySearchField?.placeholderAttributedString != placeholder { directorySearchField?.placeholderAttributedString = placeholder }
         searchBar.frame = NSRect(x: 0, y: root.bounds.height - 46, width: width, height: 46)
         searchBar.subviews.first(where: { $0 is SurfaceView })?.frame.size.width = width
         if let track = searchBar.subviews.first(where: { $0 is SegmentedPillStrip }), let field = directorySearchField {
             layoutBar(in: searchBar, insetLeft: 78, insetRight: 14, y: 9, height: 28, leading: [track], flexible: field)
         }
         let reading = activeDirectoryMode == .activity && root.compact && root.reading && selectedActivity != nil && matchesActivityProjection
-        let height: CGFloat = activityClearConfirm ? 112 : reading ? 0 : Self.facetRowHeight
+        let track = facets.subviews.first { $0.identifier?.rawValue == "activity_filter_track" }
+        let hub = directoryFacetControls["dir_hub_filter"]
+        let bulk = ["activity_mark_all_read", "activity_clear"].compactMap { directoryFacetControls[$0] }
+        let trailing = ([hub].compactMap { $0 } + bulk).filter { !$0.isHidden }
+        let trailingWidth = trailing.reduce(CGFloat.zero) { $0 + $1.reservedWidth + 4 }
+        let wrap = track?.isHidden == false && (track?.frame.maxX ?? 0) + trailingWidth + 16 > width
+        let height: CGFloat = activityClearConfirm ? 112 : reading ? 0 : Self.facetRowHeight * (wrap ? 2 : 1)
         facets.isHidden = height == 0
         facets.frame = NSRect(x: 0, y: searchBar.frame.minY - height, width: width, height: height)
         layoutBulkConfirmation(in: facets)
+        track?.frame.origin.y = 3 + (wrap ? Self.facetRowHeight : 0)
+        if wrap {
+            layoutBar(in: facets, insetRight: 16, y: Self.facetRowHeight + 5, height: 22, trailing: [hub].compactMap { $0 })
+            layoutBar(in: facets, insetRight: 16, y: 5, height: 22, trailing: bulk)
+        } else {
+            layoutBar(in: facets, insetRight: 16, y: 5, height: 22, spacing: 4, trailing: trailing)
+        }
         if let warning = directoryWarningLabel?.superview { warning.frame.size.width = width }
         if let strip = facets.subviews.first(where: { $0.identifier?.rawValue == "directory_harness_scroll" }) as? SegmentedPillStrip {
             let hub = directoryFacetControls["dir_hub_filter"]
@@ -234,7 +256,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let width = root.bounds.width
         let listWidth = split ? root.listWidth : width
         let readerX = split ? listWidth + 1 : 0
-        let composerX = split && composerReplySignalId != nil ? readerX : 0
+        let replyingToSelection = selectedActivity.map { $0.hub == composerState.draft?.hub && $0.signal_id == composerReplySignalId } == true
+        let composerX = split && replyingToSelection ? readerX : 0
         let footer: CGFloat = 28
         let hasComposer = composerState.draft != nil
         if let composer = directoryComposerBar {
@@ -245,17 +268,18 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let actionBar = root.selectionActions
         let actionsVisible = !activity && !actionBar.subviews.isEmpty
         actionBar.isHidden = !actionsVisible
-        actionBar.frame = NSRect(x: 0, y: composerTop, width: width, height: actionsVisible ? 36 : 0)
+        let fallback = actionBar.subviews.first { $0 is NSTextField }
+        actionBar.frame = NSRect(x: 0, y: composerTop, width: width, height: actionsVisible ? (fallback == nil ? 36 : 64) : 0)
         if actionsVisible {
             let controls = actionBar.subviews.filter { $0 is MenuControl }
-            let fallback = actionBar.subviews.first { $0 is NSTextField }
-            layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 6, height: 24, flexible: fallback, trailing: controls)
+            layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 6, height: 24, trailing: controls)
+            layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 34, height: 24, flexible: fallback)
         }
         let listBottom = composerX > 0 ? footer : actionBar.frame.maxY
-        scroll.isHidden = reading || (activity ? activityFilteredItems.isEmpty : directoryRows.isEmpty)
-        root.subviews.first { $0.identifier?.rawValue == "directory_empty_state" }?.isHidden = !scroll.isHidden || reading || split
+        scroll.isHidden = activityClearConfirm || reading || (activity ? activityFilteredItems.isEmpty : directoryRows.isEmpty)
+        root.subviews.first { $0.identifier?.rawValue == "directory_empty_state" }?.isHidden = activityClearConfirm || !scroll.isHidden || reading || split
         scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, top - listBottom))
-        root.reader.isHidden = !(reading || split)
+        root.reader.isHidden = activityClearConfirm || !(reading || split)
         root.reader.back.isHidden = !reading
         root.reader.frame = NSRect(x: readerX, y: composerTop, width: width - readerX, height: max(0, top - composerTop))
         root.reader.layoutReader()
@@ -381,17 +405,27 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         return true
     }
 
+    private func removeAddressFallback() {
+        workspaceView?.selectionActions.subviews.first { $0.identifier?.rawValue == "directory_copy_fallback" }?.removeFromSuperview()
+    }
+
     private func showAddressFallback(_ address: String) {
         guard let bar = workspaceView?.selectionActions else { return }
-        bar.subviews.filter { $0.identifier?.rawValue == "directory_copy_fallback" }.forEach { $0.removeFromSuperview() }
-        let field = textLabel(address, NSRect(x: 0, y: 0, width: 0, height: 22), size: 12)
+        removeAddressFallback()
+        let field = DirectoryCopyField(string: address)
+        field.frame = NSRect(x: 0, y: 0, width: 0, height: 24)
         field.identifier = NSUserInterfaceItemIdentifier("directory_copy_fallback")
+        field.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        field.isEditable = false
         field.isSelectable = true
+        field.isBezeled = true
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
         field.toolTip = address
         field.setAccessibilityLabel("Address to copy manually")
-        field.lineBreakMode = .byTruncatingMiddle
         bar.addSubview(field)
         settleDirectoryAction("Could not copy the address. Select and copy it manually.")
+        directoryPanel?.recalculateKeyViewLoop()
     }
 
     func showWorkspaceText(title: String, text value: String, recovery: (() -> Void)? = nil) {
@@ -418,21 +452,23 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func showMessageCopyError(_ message: String) {
-        let ownsFeedback = latestDirectoryActionRequestId != nil && pendingMessageCopy?.requestId == latestDirectoryActionRequestId
+        let copy = pendingMessageCopy
+        let ownsFeedback = latestDirectoryActionRequestId != nil && copy?.requestId == latestDirectoryActionRequestId
         pendingMessageCopy = nil
+        refreshMessageReader()
+        if matchesActivityProjection, let copy, let item = selectedActivity,
+           item.hub == copy.hub, item.signal_id == copy.signalId {
+            setReaderCopyHelp(message, for: item)
+        }
         guard ownsFeedback else { return }
         settleDirectoryAction(message)
     }
     func queryDirectory(op: String = "query_directory") {
-        // [DEFER_TO_CONSOLIDATE] Companion owns the Listen & Message receipt.
-        // Fence that receipt by scopeRevision as well as visit so a later query
-        // cannot open a draft for a selection the user has left.
         let directoryRequestId = UUID().uuidString
         directoryQueryOwner = bannerOwner(surface: .directory, op: op, hub: directoryHub,
                                           requestID: directoryRequestId, inlineTarget: .directoryQuery)
         directoryQuerySynchronized = false
         if let bar = workspaceView?.selectionActions {
-            bar.subviews.filter { $0.identifier?.rawValue == "directory_copy_fallback" }.forEach { $0.removeFromSuperview() }
             for case let control as MenuControl in bar.subviews { control.isEnabled = matchesDirectoryProjection }
         }
         emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":activeDirectoryScope.rawValue,"harness":directoryHarnessFilter.wireHarness,"harness_mode":directoryHarnessFilter.wireMode,"mode":activeDirectoryMode.rawValue,"filter":activeActivityFilter.rawValue])
@@ -461,7 +497,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         target.isHidden = authorityChanged
         input.isHidden = authorityChanged
         input.isEditable = !authorityChanged && !draftEditFenceActive
-        let message = availabilityError ?? composerState.draft?.error ?? ""
+        let otherReply = draft.replySignalId != nil && selectedActivity.map {
+            $0.signal_id != draft.replySignalId || $0.hub != draft.hub
+        } != false
+        let error = availabilityError ?? draft.error
+        let message = error.isEmpty && otherReply ? "This reply belongs to a different message. The destination has not changed." : error
+        composerErrorLabel?.textColor = error.isEmpty ? CitoPalette.secondaryText : CitoPalette.dangerText
         let width = bar.bounds.width - 32
         let detailHeight = message.isEmpty ? 0 : max(15, measureWrappedHeight(message, width: width,
             font: composerErrorLabel?.font ?? .systemFont(ofSize: 10.5)))
@@ -514,7 +555,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private static let facetRowHeight: CGFloat = 32
 
     private var directorySearchPlaceholder: NSAttributedString {
-        let title = activeDirectoryMode == .activity ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
+        let title: String
+        if workspaceView?.bounds.width ?? Self.directoryWidth < 520 {
+            title = activeDirectoryMode == .activity ? "Search messages…" : "Search Directory…"
+        } else {
+            title = activeDirectoryMode == .activity ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
+        }
         return NSAttributedString(string: title, attributes: [.foregroundColor: CitoPalette.secondaryText])
     }
 
@@ -609,7 +655,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         clear.pressed = { [weak self] in self?.confirmActivityBulk(.clearHistory) }
         facetBar.addSubview(clear); directoryFacetControls["activity_clear"] = clear
 
-        facetBar.addSubview(roundedView(NSRect(x: 0, y: 0, width: width, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
+        let facetDivider = roundedView(NSRect(x: 0, y: 0, width: width, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
+        facetDivider.autoresizingMask = [.width]
+        facetBar.addSubview(facetDivider)
         directoryFacetBar = facetBar
         root.addSubview(facetBar)
         updateDirectoryModePills()
@@ -904,7 +952,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let showHub = enabledDirectoryHubs.count > 1 && !draft.hub.isEmpty
         let shownTarget = showHub && !draft.displayTarget.hasPrefix("\(draft.hub):")
             ? "\(draft.hub): \(draft.displayTarget)" : draft.displayTarget
-        let displayTargetText="To: \(shownTarget)"
+        let displayTargetText = draft.replySignalId == nil ? "To: \(shownTarget)" : "Reply to: \(shownTarget)"
         let targetWidth = min(152, MenuControl.intrinsicWidth(displayTargetText, font:.systemFont(ofSize:11,weight:.medium), minWidth:104))
         composerTargetPill?.frame.size.width=targetWidth
         composerTargetLabel?.stringValue = compactAddressLabel(displayTargetText, maxWidth: targetWidth - 2,
@@ -958,7 +1006,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func submitComposer() {
-        guard !activityClearConfirm, !draftEditFenceActive, pendingComposer == nil else { return }
+        guard !activityClearConfirm, !draftEditFenceActive, pendingComposer == nil,
+              (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true else { return }
         refreshComposerAvailability()
         guard let submission = composerState.draft, let authority = submission.authority, composerAvailabilityError == nil else {
             updateDirectoryWarnings()
@@ -1049,7 +1098,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     var matchesActivityProjection: Bool {
-        serverActivityHub == directoryHub && serverActivityFilter == activeActivityFilter && serverActivityQuery == directoryQuery
+        activityProjection.scopeRevision == workspaceNavigation.scopeRevision && activityProjection.visit == directoryVisitGeneration &&
+            serverActivityHub == directoryHub && serverActivityFilter == activeActivityFilter && serverActivityQuery == directoryQuery
     }
 
     private var matchesCurrentProjection: Bool {
@@ -1102,7 +1152,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             }
             markRead.isHidden = !isActivity || activityClearConfirm
             clear.isHidden = markRead.isHidden
-            layoutBar(in: bar, insetRight: 16, y: 5, height: 22, spacing: 4, trailing: [hub, markRead, clear])
         }
         layoutWorkspaceChrome()
         refreshMessageReader()
@@ -1453,6 +1502,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 ?? rows[..<position].lastIndex { !$0.isSection } ?? 0
         }
         let selectionChanged = selected?.id != selectedDirectoryResult?.id
+        if selectionChanged { listenAndCompose = nil; removeAddressFallback() }
         directoryDirty = false
         updateDirectoryEmptyState()
         let matched = serverDirectoryHub == directoryHub ? directoryMatchedCount : 0
@@ -1511,11 +1561,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 confirm.performClick(nil)
                 return
             }
-            if key == "escape" || key == "return" {
-                activityClearConfirmation = nil
-                updateDirectoryFacetStyles()
-                focusDirectorySearch()
-            }
+            if key == "escape" { dismissActivityBulkConfirmation() }
             return
         }
         guard allowPanelKey(key, in: directoryPanel), !handleTextEditShortcut(key, in: directoryPanel) else { return }
@@ -1589,25 +1635,48 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             showAddressFallback(address)
             return false
         }
+        if workspaceView?.selectionActions.subviews.contains(where: { $0.identifier?.rawValue == "directory_copy_fallback" }) == true {
+            removeAddressFallback()
+            clearDirectoryActionError()
+        }
         recordDirectoryReference(scopedID: peer.scoped_id)
         return true
     }
 
-    func copyActivity(_ item: ActivityItem, control: MenuControl) {
-        guard !activityClearConfirm, selectedActivity?.activityIdentity == item.activityIdentity, matchesActivityProjection else { return }
+    private func setReaderCopyHelp(_ message: String?, for item: ActivityItem) {
+        let button = workspaceView?.reader.copyButton(for: item.activityIdentity)
+        button?.toolTip = message ?? "Copy message"
+        button?.setAccessibilityHelp(message)
+    }
+
+    func copyReaderText(_ text: String, for item: ActivityItem) {
+        let control = workspaceView?.reader.copyButton(for: item.activityIdentity)
+        if !copyText(text, control: control, key: item.copyFeedbackKey) {
+            let message = "Could not copy the message. Select and copy it in the reader."
+            setReaderCopyHelp(message, for: item)
+            settleDirectoryAction(message)
+        } else { setReaderCopyHelp(nil, for: item) }
+        refreshMessageReader()
+    }
+
+    func copyActivity(_ item: ActivityItem) {
+        guard !activityClearConfirm, selectedActivity?.activityIdentity == item.activityIdentity, matchesActivityProjection,
+              pendingMessageCopy == nil else { return }
+        setReaderCopyHelp(nil, for: item)
         if item.message_truncated != true {
             directoryActionOwner = nil
             clearDirectoryActionError()
-            copyText(item.message, control: control, key: item.copyFeedbackKey)
+            copyReaderText(item.message, for: item)
             return
         }
         guard matchesActivityProjection, let snapshot = activitySnapshot else { return }
         let request = UUID().uuidString
         pendingMessageCopy = .init(requestId: request, hub: item.hub, signalId: item.signal_id, changeCount: appPasteboard.changeCount)
         emit(["op":"copy_activity_message", "request_id":request, "hub":item.hub, "signal_id":item.signal_id, "activity_snapshot":snapshot], from: .directory)
+        refreshMessageReader()
     }
     func requestActivityBody(_ item: ActivityItem) {
-        guard directoryVisible, activeDirectoryMode == .activity, matchesActivityProjection,
+        guard directoryVisible, activeDirectoryMode == .activity, matchesActivityProjection, !activityClearConfirm,
               let snapshot = activitySnapshot else { return }
         let request = UUID().uuidString
         activityBody = .pending(identity: item.activityIdentity, request: request)
@@ -1624,12 +1693,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         emit(["op":"ack_signals", "hub":item.hub, "signal_id":item.signal_id], from: .directory)
     }
 
-    // [DEFER_TO_CONSOLIDATE] Companion's body receipt callback keeps the old
-    // name; the reader, rather than the selected table row, now owns rendering.
-    func repaintActivityBody(_ identity: String) {
-        if selectedActivity?.activityIdentity == identity { refreshMessageReader() }
-    }
-
     func presentedActivity(_ item: ActivityItem) -> ActivityItem {
         guard case let .expanded(identity, message?) = activityBody, identity == item.activityIdentity else { return item }
         var result = item
@@ -1644,7 +1707,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        activeDirectoryMode == .activity || directoryRow(at: row)?.isSection == false
+        !activityClearConfirm && (activeDirectoryMode == .activity || directoryRow(at: row)?.isSection == false)
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
@@ -1686,7 +1749,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             let item = activityFilteredItems[row]
             let cell = tableView.makeView(withIdentifier: DirectoryActivityCellView.reuseID, owner: self) as? DirectoryActivityCellView
                 ?? DirectoryActivityCellView(frame: NSRect(x: 0, y: 0, width: width, height: 52))
-            cell.reader = workspaceView?.reader
             cell.configure(with: item, harnesses: harnessMap)
             return cell
         }
@@ -1805,12 +1867,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let row = table.selectedRow
         guard row >= 0, row != directorySelectedIndex, self.tableView(table, shouldSelectRow: row) else { return }
         directorySelectedIndex = row
+        listenAndCompose = nil
+        removeAddressFallback()
         if activeDirectoryMode == .activity {
             activityBody = nil
             if pendingMessageCopy?.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
             pendingMessageCopy = nil
             activityClearConfirmation = nil
             if composerReplySignalId != nil, !hasUnsavedComposerText { closeComposer(restoringFocus: false) }
+            layoutComposer()
             refreshMessageReader()
         }
         updateDirectoryFacetStyles()

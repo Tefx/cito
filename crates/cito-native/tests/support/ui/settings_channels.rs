@@ -1653,7 +1653,7 @@ fn inbox_recovery_preserves_an_unsaved_add_or_edit_draft_on_another_tab() {
         assert_eq!(blocked.settings("add_hub_error")["hidden"], false);
         assert_eq!(
             blocked.settings("add_hub_error")["text"],
-            "Save or cancel the current Hub draft before editing work."
+            "Save or cancel the current Hub draft before opening settings for work."
         );
         control(&f, p, "cancel_add_hub");
     }
@@ -1796,7 +1796,11 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         cycle.ui,
         json!({"op":"test_open_panel","surface":"directory"}),
     );
-    cycle.until(|s| s.directory(&message)["hidden"] == false && s.menu(&more).is_object());
+    cycle.until(|s| {
+        s.directory(&format!("dir_title:{id}")).is_object() && s.menu(&more).is_object()
+    });
+    cycle.control(&format!("dir_peer:{id}"));
+    assert_eq!(inspect(&f, cycle.ui).directory(&message)["hidden"], false);
     cycle.control(&message);
     f.send(
         cycle.ui,
@@ -1865,7 +1869,11 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         .contains("account changed"));
     assert!(changed.menu(&rename).is_null());
     cycle.control("settings_tab:channels");
-    let fresh = cycle.until(|s| s.settings(field).is_object() && s.directory(&message).is_object());
+    let fresh = cycle.until(|s| {
+        s.settings(field).is_object() && s.directory(&format!("dir_title:{id}")).is_object()
+    });
+    cycle.control(&format!("dir_peer:{id}"));
+    assert!(inspect(&f, cycle.ui).directory(&message).is_object());
     assert_eq!(fresh.settings(field)["text"], "");
     let fresh_badge = fresh.settings(badge);
     assert!(
@@ -2586,16 +2594,18 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
         let label = inspect(&f, p).settings(id);
         assert_eq!(label["maximum_lines"], 0);
 
-        // Retile the mounted label without rebuilding its height. A tooltip
-        // alone must not exempt an unbounded label that now needs another line.
-        f.send(p, json!({"op":"test_resize_settings_scroll","width":400}));
+        // Resizing to the admitted minimum keeps the mounted wrapping label complete.
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
+        );
         let narrow = inspect_unchecked(&f, p, None);
         let resized = narrow.settings(id);
         assert_eq!(resized["instance"], label["instance"]);
         assert_eq!(resized["height"], label["height"]);
         assert!(resized["width"].as_f64().unwrap() < label["width"].as_f64().unwrap());
         assert!(
-            narrow["truncated_labels"]
+            !narrow["truncated_labels"]
                 .as_array()
                 .unwrap()
                 .contains(&json!(id)),

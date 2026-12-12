@@ -454,10 +454,12 @@ fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
         p,
         json!({"op":"directory","peers":[peer("one"),peer("two"),peer("three")],"matched_count":3,"online_count":3}),
     );
-    let spectator = "msg_dir:personal:three";
+    let spectator = "dir_mode:directory";
     f.send(p, json!({"op":"test_hover","id":spectator,"hovered":true}));
     let before = inspect(&f, p);
     assert_eq!(before.directory(spectator)["hovered"], true);
+    assert_eq!(before.directory("msg_dir:personal:one")["enabled"], true);
+    assert!(before.directory("msg_dir:personal:three").is_null());
     let reloads = render_state(&f, p)["directory_reloads"].clone();
     assert!(reloads.as_u64().unwrap() > 0);
     for (key, selected) in [("up", "one"), ("down", "two"), ("up", "one")] {
@@ -476,6 +478,10 @@ fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
             );
         }
         assert_eq!(after.directory(spectator)["hovered"], true);
+        assert_eq!(
+            after.directory(&format!("msg_dir:personal:{selected}"))["enabled"],
+            true
+        );
         assert_eq!(render_state(&f, p)["directory_reloads"], reloads);
     }
 }

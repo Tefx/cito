@@ -42,17 +42,16 @@ extension Companion {
         guard headless else { return }
         renderingForInspection = true
         defer { renderingForInspection = false }
-        if menuDirty && hasRenderedState { rebuild(preservingEditor: true) }
+        if menuState.dirty && hasRenderedState { rebuild(preservingEditor: true) }
         if settingsDirty, settingsPanel != nil { rebuildSettingsPanel(preservingEditor: true) }
         flushDeferredSettings()
         if directoryDirty, directoryPanel != nil { refreshDirectoryViews() }
     }
 
-    private func activityControlSelection(_ id: String) -> (Int, Bool)? {
-        guard let prefix = ["activity_row:", "reply_activity:", "delete_activity:", "copy_activity_msg:"].first(where: { id.hasPrefix($0) }) else { return nil }
-        let identity = id.dropFirst(prefix.count)
-        let row = directoryMode == "activity" ? activityFilteredItems.firstIndex { $0.activityIdentity == identity } : nil
-        return (row ?? -1, prefix == "activity_row:")
+    private func activityControlSelection(_ id: String) -> Int? {
+        guard id.hasPrefix("activity_row:") else { return nil }
+        let identity = id.dropFirst("activity_row:".count)
+        return directoryMode == "activity" ? activityFilteredItems.firstIndex { $0.activityIdentity == identity } ?? -1 : -1
     }
 
     private func appearanceTargets() -> [any NSAppearanceCustomization] {
@@ -160,6 +159,15 @@ extension Companion {
                 return true
             }
             if op == "test_open_quick_select" { openQuickSelect(); return true }
+            if op == "test_resize_panel", let width = object["width"] as? CGFloat, let height = object["height"] as? CGFloat {
+                let panel = object["surface"] as? String == "settings" ? settingsPanel : directoryPanel
+                panel?.setContentSize(NSSize(width: width, height: height))
+                return true
+            }
+            if op == "test_clipboard_writes", let enabled = object["enabled"] as? Bool {
+                testClipboardWritesEnabled = enabled
+                return true
+            }
             if op == "test_open_panel" {
                 if object["surface"] as? String == "settings" { openSettingsPanel() }
                 else {
@@ -173,7 +181,7 @@ extension Companion {
                 // Enter the event loop after the current IPC delivery has returned.
                 // A new frame must arrive through stdin, not through direct injection.
                 RunLoop.main.perform { [weak self] in
-                    guard let self, self.menuOpen else { return }
+                    guard let self, self.menuState.isOpen else { return }
                     let initial = self.unreadCount
                     let deadline = Date().addingTimeInterval(4)
                     diagnostic("menu-tracking-start")
@@ -191,7 +199,7 @@ extension Companion {
                 let windows = [settingsPanel, directoryPanel].compactMap { $0 }
                 let effects = windows.flatMap { $0.contentView?.subviews.compactMap { $0 as? NSVisualEffectView } ?? [] }
                 let snapshot: [String: Any] = [
-                    "menu_open": menuOpen, "menu_dirty": menuDirty, "menu_rebuilds": rebuildCount,
+                    "menu_open": menuState.isOpen, "menu_dirty": menuState.dirty, "menu_rebuilds": rebuildCount,
                     "mounted_rename": cardMenu.items.compactMap { $0.view }.contains(where: containsRename),
                     "directory_open": directoryVisible, "directory_dirty": directoryDirty, "directory_reloads": directoryReloadCount,
                     "quick_select_return_pid": previousFrontmostApp.map { Int($0.processIdentifier) } ?? 0,
@@ -406,21 +414,18 @@ extension Companion {
                 return true
             }
             if op == "test_tracked_row_press", let id = object["id"] as? String, let window = directoryPanel,
-               let table = directoryTableView, case let (row, false)? = activityControlSelection(id), row >= 0,
-               let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true),
-               let control: MenuControl = findView(in: cell, id: id),
-               let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control),
-               let root = window.contentView {
+               let root = window.contentView, let control: MenuControl = findView(in: root, id: id),
+               !control.isHiddenOrHasHiddenAncestor,
+               let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control) {
                 let parentPoint = root.convert(down.locationInWindow, from: nil)
                 let hit = root.hitTest(root.convert(parentPoint, to: root.superview))
                 let timer = Timer(timeInterval: 0, repeats: false) { _ in
                     if let refresh = object["refresh"], let data = try? JSONSerialization.data(withJSONObject: refresh) {
                         self.receive(data)
                     }
-                    let row = table.row(at: table.convert(up.locationInWindow, from: nil))
-                    let replacement = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DirectoryPeerCellView
                     if object["refresh"] != nil {
-                        diagnostic("tracked-row-press \(RunLoop.current.currentMode == .eventTracking) \(replacement?.deleteControl === control) \(replacement?.inspectionId ?? "")")
+                        let mounted: MenuControl? = self.findView(in: root, id: id)
+                        diagnostic("tracked-row-press \(RunLoop.current.currentMode == .eventTracking) \(mounted === control) \(self.selectedActivity?.activityIdentity ?? "")")
                     }
                     NSApp.postEvent(up, atStart: true)
                 }
@@ -432,6 +437,15 @@ extension Companion {
             }
             if op == "test_menu_open" { menuWillOpen(cardMenu); return true }
             if op == "test_menu_close" { menuDidClose(cardMenu); return true }
+            if op == "test_menu_command", let id = object["id"] as? String {
+                flushDirtyViews()
+                if let control = cardMenu.items.compactMap(\.view).lazy.compactMap({ self.findView(in: $0, id: id, as: MenuControl.self) }).first,
+                   let command = control.nativeMenuCommand, let menu = command.menu, let index = menu.items.firstIndex(of: command),
+                   command.isEnabled {
+                    menu.performActionForItem(at: index)
+                }
+                return true
+            }
             if op == "test_hover", let id = object["id"] as? String, let hovered = object["hovered"] as? Bool {
                 let roots = cardMenu.items.compactMap { $0.view } + [directoryPanel?.contentView, settingsPanel?.contentView].compactMap { $0 }
                 roots.lazy.compactMap { self.findView(in: $0, id: id, as: MenuControl.self) }.first?.setHovered(hovered)
@@ -612,18 +626,15 @@ extension Companion {
                 }
                 let id = requestedId.hasPrefix("target_hub:") ? "hub:" + requestedId.dropFirst("target_hub:".count) : requestedId
                 let roots: [NSView]
-                if let (row, selectsRow) = activityControlSelection(id) {
-                    guard row >= 0, let table = directoryTableView else { return true }
-                    if selectsRow {
-                        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                        return true
-                    }
-                    roots = table.view(atColumn: 0, row: row, makeIfNecessary: true).map { [$0] } ?? []
-                } else {
-                    roots = cardMenu.items.filter { !$0.isHidden }.compactMap(\.view) +
-                        [directoryVisible ? directoryPanel?.contentView : nil,
-                         settingsVisible ? settingsInteractionWindow?.contentView : nil].compactMap { $0 }
+                if let row = activityControlSelection(id) {
+                    guard row >= 0, !activityClearConfirm, let table = directoryTableView else { return true }
+                    table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    openActivitySelection(row, editing: false)
+                    return true
                 }
+                roots = cardMenu.items.filter { !$0.isHidden }.compactMap(\.view) +
+                    [directoryVisible ? directoryPanel?.contentView : nil,
+                     settingsVisible ? settingsInteractionWindow?.contentView : nil].compactMap { $0 }
                 if let control = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: NSControl.self) })
                     .first(where: { !$0.isHiddenOrHasHiddenAncestor }) {
                     if object["focus_only"] as? Bool == true {
@@ -784,7 +795,7 @@ extension Companion {
         else if surface == "menu" {
             let rows=cardMenu.items.filter { !$0.isHidden }
             let height=rows.reduce(CGFloat(8)) { $0 + ($1.view?.frame.height ?? 9) }
-            let composite=FlippedView(frame:NSRect(x:0,y:0,width:380,height:height))
+            let composite=FlippedView(frame:NSRect(x:0,y:0,width:CitoMetrics.menuWidth,height:height))
             composite.wantsLayer=true
             composite.appearance = appearance
             composite.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -1071,6 +1082,11 @@ extension Companion {
             }
             var contrast: CGFloat?
             var placeholderContrast: CGFloat?
+            if visible, enabled, opacity > 0.6, let control = view as? MenuControl, control.pressed != nil,
+               let layer = control.layer, layer.borderWidth > 0, let color = layer.borderColor.flatMap(NSColor.init(cgColor:)) {
+                let ratio = contrastRatio(color, over: base, opacity: opacity, in: view.effectiveAppearance)
+                if ratio < 3 { lowContrastLabels.append("\(name(control)) outline: \(String(format: "%.2f", Double(ratio)))") }
+            }
             if visible, enabled, opacity > 0.6, let label = view as? NSTextField,
                label.identifier?.rawValue == "directory_search", label.stringValue.isEmpty,
                (label.currentEditor()?.string ?? "").isEmpty {
@@ -1150,7 +1166,7 @@ extension Companion {
                 if id.hasPrefix("act_title:"), let item = (label.superview as? DirectoryPeerCellView)?.activityItem {
                     // Provenance comes from the rendered cell, including its Hub. Remove
                     // only verified user spans; generated targets and held suffixes remain.
-                    let senderSpan = item.senderPrefix(showHub: showDirectoryRowHub)
+                    let senderSpan = item.senderPrefix
                     if generatedText.hasPrefix(senderSpan) {
                         var target = String(generatedText.dropFirst(senderSpan.count))
                         if item.target_harness != "human", target.hasPrefix(item.target_title) {
@@ -1158,6 +1174,17 @@ extension Companion {
                         }
                         generatedText = "→ " + target
                     }
+                }
+                if id == "activity_clear_confirm_label" {
+                    // Account identities and search terms are user data. Keep the fixed
+                    // prefixes and consequence sentence in the audit.
+                    generatedText = generatedText.components(separatedBy: "\n").map { line in
+                        if line.hasPrefix("Hub and account: ") { return "Hub and account:" }
+                        if let search = line.range(of: " · Search: "), line.hasPrefix("Filter: ") {
+                            return String(line[..<search.upperBound])
+                        }
+                        return line
+                    }.joined(separator: "\n")
                 }
                 if id == "hub_oidc_discovery_summary", generatedText.hasPrefix("OIDC: ") {
                     // The issuer is server metadata, not UI copy.
@@ -1323,8 +1350,8 @@ extension Companion {
                 let count = min(table.numberOfRows, 100)
                 childViews = (0..<count).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: true) }
             } else if let scroll = view as? NSScrollView, let doc = scroll.documentView {
-                if let table = doc as? NSTableView {
-                    childViews = [table]
+                if doc is NSTableView || doc is NSTextView {
+                    childViews = [doc]
                 } else {
                     childViews = doc.subviews
                 }
@@ -1545,12 +1572,13 @@ extension Companion {
                     }
                     var rows: [(String,CGFloat)] = []
                     if let top = barItems.map({ $0.frame.midY }).max() { rows.append(("top",top)) }
-                    if stratum, let bottom = barItems.map({ $0.frame.midY }).min(), bottom != rows.first?.1 { rows.append(("bottom",bottom)) }
+                    let wrappedFacets = id == "directory_facet_bar" && view.bounds.height == 2 * 32
+                    if stratum || wrappedFacets, let bottom = barItems.map({ $0.frame.midY }).min(), bottom != rows.first?.1 { rows.append(("bottom",bottom)) }
                     for (row,y) in rows {
                         // Cards contain authored title, field, and action rows.
                         // Single-row bars/footers must retain every sibling,
                         // including controls displaced beyond a row tolerance.
-                        let singleRow = ["inbox_control_bar","footer","settings_footer","directory_footer","directory_facet_bar"].contains(id)
+                        let singleRow = !wrappedFacets && ["inbox_control_bar","footer","settings_footer","directory_footer","directory_facet_bar"].contains(id)
                         let items = singleRow ? barItems : barItems.filter { abs($0.frame.midY-y) <= 8 }
                         let leadingClearOnly = id.hasPrefix("stratum_hub:") && row == "bottom" && items.count == 1 && name(items[0]).hasPrefix("clear_channel_service:")
                         let unanchored = leadingClearOnly ? abs(items[0].frame.minX - CitoMetrics.cardInset) > 1.5 :
@@ -1695,6 +1723,10 @@ extension Companion {
                 result["selection_emphasized"] = tableRow.isSelected && tableRow.isEmphasized
                 result["row_height"] = tableRow.frame.height
             }
+            if name(view) == "reader_text", let reader = view as? NSTextView {
+                result["text"] = reader.string
+                result["selectable"] = reader.isSelectable
+            }
             if let label = view as? NSTextField {
                 if ["settings_error_label", "host_hub_error", "directory_warning_label", "channel_inventory_error"].contains(name(label)) ||
                     name(label).hasPrefix("settings_channel_detail:") || label.superview?.identifier?.rawValue == "menu_error_row" {
@@ -1775,6 +1807,7 @@ extension Companion {
             }
             if let control = view as? MenuControl {
                 result["text"] = control.label.stringValue; result["tooltip"] = control.toolTip ?? ""
+                if let command = control.nativeMenuCommand, command.menu != nil { result["native_command_title"] = command.title }
                 result["accessibility_label"] = control.accessibilityLabel() ?? ""
                 result["label_width"] = control.label.frame.width
                 result["label_measured_width"] = measureTextWidth(control.label.stringValue,font:control.label.font ?? .systemFont(ofSize:12))
@@ -1966,7 +1999,7 @@ extension Companion {
             "settings_open": settingsVisible, "settings_tab": settingsActiveTab,
             "active_global_shortcut": activeGlobalHotKeyBinding?.title as Any? ?? NSNull(),
             "pending_hub_save": hubForm.pendingSave?.requestId ?? "",
-            "hub_invite_pending": hubInvite.requestId != nil, "host_hub_port_pending": hostPort.pending,
+            "host_hub_port_pending": hostPort.pending,
             "pending_app_checks": pendingControls.filter { $0.value.appCheck }.keys.sorted(),
             "pending_channel_saves": pendingControls.filter { $0.value.channelSave != nil }.keys.sorted(),
             "pending_channel_resets": pendingControls.filter { $0.value.channelReset.map { $0.hub || $0.user } == true }.keys.sorted(),

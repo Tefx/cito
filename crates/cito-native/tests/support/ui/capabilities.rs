@@ -25,7 +25,20 @@ pub(super) fn update_fixture(
 fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() {
     let _lock = serial();
     let (f, ui) = ui_fixture();
-    f.daemon(&[]);
+    f.recording_daemon();
+    let commit = |action: &Value| {
+        f.action_ok(action.clone());
+        let mut receipt = None;
+        wait(|| {
+            receipt = ui_frames(&f).into_iter().find(|frame| {
+                frame["source_op"] == "set_global_shortcut"
+                    && frame["request_id"] == action["request_id"]
+                    && frame["committed"] == true
+            });
+            receipt.is_some()
+        });
+        f.send(ui, receipt.unwrap());
+    };
     let project = || {
         let mut frame = state_with_settings(settings());
         frame["global_shortcut"] = f.snapshot()["global_shortcut"].clone();
@@ -106,24 +119,32 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
         inspect(&f, ui).settings("global_shortcut_status")["text"],
         "Default · ⌃⌥K"
     );
+    commit(&save);
+    assert_eq!(project()["active_global_shortcut"], "⌃⌥J");
+
     f.send(
         ui,
-        json!({"op":"test_unavailable_global_shortcut","key_code":38,"carbon_modifiers":6144}),
+        json!({"op":"test_unavailable_global_shortcut","key_code":40,"carbon_modifiers":6144}),
     );
-    f.action_ok(save.clone());
-    let conflicted = project();
-    assert_eq!(conflicted["active_global_shortcut"], Value::Null);
+    let action_count = f.frames_for(ui, "set_global_shortcut").count();
+    control(&f, ui, "reset_global_shortcut");
+    let conflicted = inspect(&f, ui);
+    assert_eq!(conflicted["active_global_shortcut"], "⌃⌥J");
+    assert_eq!(
+        f.frames_for(ui, "set_global_shortcut").count(),
+        action_count
+    );
     assert_eq!(
         conflicted.settings("global_shortcut_status")["text"],
-        "⌃⌥J is unavailable. Choose another shortcut."
+        "⌃⌥K is unavailable. Choose another shortcut."
     );
     assert_eq!(
-        conflicted.menu("directory_global_shortcut_badge")["hidden"],
-        true
+        conflicted.menu("directory_global_shortcut_badge")["text"],
+        "⌃⌥J"
     );
     assert_eq!(
         conflicted.menu("open_directory")["tooltip"],
-        "Search Directory (⌘K in Cito)"
+        "Quick Search (⌘K in Cito · ⌃⌥J anywhere)"
     );
     assert_eq!(
         conflicted.settings("reset_global_shortcut")["enabled"],
@@ -184,7 +205,7 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
             action["global_shortcut"],
             json!({"key_code":code,"modifiers":4096})
         );
-        f.action_ok(action);
+        commit(&action);
         let committed = project();
         assert_eq!(committed["active_global_shortcut"], format!("⌃{label}"));
     }
@@ -192,7 +213,7 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
     control(&f, ui, "clear_global_shortcut");
     let clear = super::settlement::latest(&f, ui, "set_global_shortcut");
     assert_eq!(clear["global_shortcut"], "disabled");
-    f.action_ok(clear);
+    commit(&clear);
     let disabled = project();
     assert_eq!(
         disabled.settings("global_shortcut_status")["text"],
@@ -208,10 +229,11 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
         true
     );
 
+    f.send(ui, json!({"op":"test_unavailable_global_shortcut"}));
     control(&f, ui, "reset_global_shortcut");
     let reset = super::settlement::latest(&f, ui, "set_global_shortcut");
     assert_eq!(reset["global_shortcut"], "default");
-    f.action_ok(reset);
+    commit(&reset);
     assert_eq!(f.snapshot()["global_shortcut"], "default");
     let restored = project();
     assert_eq!(restored["active_global_shortcut"], "⌃⌥K");
@@ -221,7 +243,7 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
     );
     assert_eq!(
         restored.menu("open_directory")["tooltip"],
-        "Search Directory (⌘K in Cito · ⌃⌥K anywhere)"
+        "Quick Search (⌘K in Cito · ⌃⌥K anywhere)"
     );
     assert_eq!(
         restored.menu("directory_global_shortcut_badge")["text"],

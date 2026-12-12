@@ -514,7 +514,7 @@ final class SegmentedPillStrip: NSScrollView {
             if let indicator = pill.segmentIndicator {
                 let dot = CALayer(); dot.frame = doc.convert(indicator.bounds, from: indicator)
                 dot.cornerRadius = indicator.cornerRadiusValue; dot.cornerCurve = .continuous
-                dot.backgroundColor = NSColor.white.cgColor
+                dot.backgroundColor = pill.selectedSegmentIndicatorColor.cgColor
                 overlay.addSublayer(dot)
             }
             pill.paintsSegmentThumb = false
@@ -885,6 +885,20 @@ final class MenuTitleField: NSTextField {
 }
 final class MenuControl: NSControl {
     let label: NSTextField
+    weak var nativeMenuCommand: NSMenuItem?
+
+    func syncNativeMenuCommand() {
+        guard let item = nativeMenuCommand else { return }
+        item.title = accessibilityLabel() ?? label.stringValue
+        item.toolTip = toolTip
+        item.isEnabled = isEnabled
+    }
+
+    override func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        super.setAccessibilityLabel(accessibilityLabel)
+        syncNativeMenuCommand()
+    }
+
     enum Style { case neutral, prominent, subtleHeader, destructiveHover, destructive }
     override var frame: NSRect { didSet { if oldValue.size != frame.size { layoutContents() } } }
     static func intrinsicWidth(_ title: String, font: NSFont = .systemFont(ofSize: 11, weight: .medium),
@@ -950,6 +964,7 @@ final class MenuControl: NSControl {
     var segmentArrow: ((Int) -> Void)?
     var segmentIndicator: SurfaceView? { didSet { layoutContents(); applyVisualState() } }
     var segmentIndicatorColor: NSColor = .labelColor
+    var selectedSegmentIndicatorColor: NSColor = .white
     var paintsSegmentThumb = true { didSet { if oldValue != paintsSegmentThumb { applyVisualState() } } }
     var restingTitle: String?
     var restingAccessibilityLabel: String?
@@ -1152,6 +1167,7 @@ final class MenuControl: NSControl {
                 invalidatePress()
                 if !isEnabled && isHovered { setHovered(false) }
             }
+            syncNativeMenuCommand()
             applyVisualState()
         }
     }
@@ -1165,7 +1181,7 @@ final class MenuControl: NSControl {
         leadingSymbolView?.contentTintColor = visual.symbol
         centerSymbolView?.contentTintColor = visual.symbol
         accessorySymbolView?.contentTintColor = visual.accessory
-        segmentIndicator?.fillColor = renderedStyle == .prominent ? .white : segmentIndicatorColor
+        segmentIndicator?.fillColor = renderedStyle == .prominent ? selectedSegmentIndicatorColor : segmentIndicatorColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
             guard let layer else { return }
             let presentation = layer.presentation() ?? layer
@@ -1182,7 +1198,7 @@ final class MenuControl: NSControl {
                 layer.backgroundColor = visual.fill.cgColor
             }
             let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            let border = (increasedContrast && visual.border != nil) ? visual.foreground : (isCopied ? CitoPalette.copiedBorder : visual.border)
+            let border = (increasedContrast && visual.border != nil) ? visual.foreground : (isCopied ? CitoPalette.controlOutline : visual.border)
             layer.borderColor = border?.cgColor
             layer.borderWidth = border == nil ? 0 : 1
             // Destructive hover switches the foreground and fill atomically for contrast.
@@ -1259,7 +1275,7 @@ private struct ControlVisuals {
         let resolved = style == .destructiveHover && (hovered || pressed) ? MenuControl.Style.destructive : style
         if emphasized && (resolved == .neutral || resolved == .destructiveHover || resolved == .subtleHeader) {
             fill = .black.withAlphaComponent(pressed ? 0.36 : hovered ? 0.28 : 0.20)
-            border = resolved == .subtleHeader ? nil : .white.withAlphaComponent(0.18)
+            border = resolved == .subtleHeader ? nil : .white
             foreground = .alternateSelectedControlTextColor; symbol = foreground; accessory = foreground
             return
         }
@@ -1268,7 +1284,7 @@ private struct ControlVisuals {
             let destructive = resolved == .destructive
             fill = destructive ? (pressed ? CitoPalette.destructivePressedFill : CitoPalette.destructiveFill)
                 : (pressed ? CitoPalette.prominentPressedFill : CitoPalette.prominentFill)
-            border = .white.withAlphaComponent(hovered ? 0.36 : 0.22)
+            border = CitoPalette.controlOutline
             foreground = .white; symbol = .white; accessory = .white
         case .subtleHeader:
             fill = pressed || hovered ? .labelColor.withAppearanceAlpha(pressed ? 0.18 : 0.10) : .clear
@@ -1278,7 +1294,7 @@ private struct ControlVisuals {
             accessory = symbol
         case .neutral, .destructiveHover:
             fill = .labelColor.withAppearanceAlpha(pressed ? 0.24 : hovered ? 0.16 : 0.08)
-            border = .labelColor.withAppearanceAlpha(pressed ? 0.36 : hovered ? 0.28 : 0.14)
+            border = CitoPalette.controlOutline
             foreground = hovered ? .labelColor : normal
             symbol = foreground
             accessory = hovered ? .labelColor : CitoPalette.secondaryText

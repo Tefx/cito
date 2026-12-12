@@ -31,7 +31,13 @@ final class SettingsCheckbox: NSButton {
 final class SettingsRootView: NSView {
     var sharingOptionsExpanded = false
     var hubMenu: String?
-    var hubRemoval: HubFormProfile?
+    var hubRemoval: Hub?
+    var layoutChrome: (() -> Void)?
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        layoutChrome?()
+    }
     var connectorHub: String?
     enum JoinReview { case implicit, explicit(Bool) }
     var joinReview: JoinReview?
@@ -85,11 +91,12 @@ func mountSettingsPills(in container: NSView, frame: NSRect, id: String, geometr
         geometry: geometry, pills: pills, selected: selected, handoff: handoff, clipView: SettingsPillClipView(frame: .zero))
 }
 
-// Reserve wrapping height and intrinsic-width siblings at the narrowest
-// viewport this fixed-size panel can have under either scroller style.
+// Reserve wrapping height at the narrowest supported viewport, including
+// a legacy scrollbar, without replacing mounted editors during resize.
 func settingsScrollerAllowance(_ scroll: NSScrollView) -> CGFloat {
     let legacy = NSScroller.scrollerWidth(for: scroll.verticalScroller?.controlSize ?? .regular, scrollerStyle: .legacy)
-    return max(0, scroll.contentSize.width - (scroll.bounds.width - legacy))
+    let minimum = scroll.window?.contentMinSize.width ?? scroll.bounds.width
+    return max(0, scroll.contentSize.width - (min(scroll.bounds.width, minimum) - legacy))
 }
 
 // Compare the presentation inputs around a received frame, not its envelope:
@@ -200,7 +207,7 @@ extension Companion {
             guard !FileManager.default.fileExists(atPath: marker) else { return }
             pendingOnboardingMarker = marker
             settingsRoot?.firstSignal = FirstSignalFlow(app: first.id)
-            if !headless && settingsPanel == nil && directoryPanel == nil && !menuOpen {
+            if !headless && settingsPanel == nil && directoryPanel == nil && !menuState.isOpen {
                 openSettingsPanel(tab: .apps, activate: false)
             }
             return
@@ -355,6 +362,9 @@ extension Companion {
         guard settingsPanel == nil else { return }
         ensureEditMainMenu()
         let window = makeKeyWindow(title: "Settings", width: 520, height: 460, headerHeight: 48, appearance: testAppearance)
+        window.styleMask.insert(.resizable)
+        window.contentMinSize = NSSize(width: 480, height: 360)
+        window.standardWindowButton(.zoomButton)?.isEnabled = true
         window.delegate = self
         window.onKey = { [weak self] key in self?.handleSettingsKey(key) }
         window.handlesNativeShortcuts = headless
@@ -365,7 +375,11 @@ extension Companion {
         }
         let effect = NSVisualEffectView(frame:root.bounds)
         effect.material = .windowBackground; effect.blendingMode = .behindWindow; effect.state = .followsWindowActiveState
+        effect.autoresizingMask = [.width, .height]
         root.addSubview(effect); window.contentView = root
+        root.layoutChrome = { [weak self, weak root] in
+            if let root { self?.layoutSettingsChrome(in: root) }
+        }
         if !headless { window.restorePlacement(named: "CitoSettingsWindow") }
         window.layoutWindowButtons()
         settingsPanel = window
@@ -377,10 +391,14 @@ extension Companion {
         if let tab, tab != activeSettingsTab,
            settingsPanel?.firstResponder is NSTextView ? settingsPanel?.makeFirstResponder(nil) == true : true {
             if !hubForm.isOpen { hubForm.error = nil }
+            disarmSettingsConfirmations()
             activeSettingsTab = tab
             changed = true
         }
-        if let channelHub { settingsChannels.selectedHub = channelHub }
+        if let channelHub {
+            if channelHub != previousHub { disarmSettingsConfirmations() }
+            settingsChannels.selectedHub = channelHub
+        }
         if tab != nil { closeUpdates(restoringFocus: false) }
         if changed || effectiveChannelHub != previousHub || (opening && !settingsVisible) {
             settingsVisible = true
@@ -403,7 +421,12 @@ extension Companion {
             guard let tab: SettingsTab = ["command-1": .apps, "command-2": .channels, "command-3": .hubs][key] else { return }
             navigateSettings(to: tab)
         case "escape":
-            if let updates = mountedUpdates {
+            if let hub = settingsRoot?.hubRemoval {
+                settingsRoot?.hubRemoval = nil
+                repaintHubOptions(focus: "remove_hub:\(hub.name)")
+            } else if mountedChannelsSettings?.cancelInlineConfirmation(restoringFocus: true) == true {
+                return
+            } else if let updates = mountedUpdates {
                 if !updates.cancelConfirmation() { closeUpdates() }
             }
             else if !draftEditFenceActive && activeSettingsTab == .hubs && hubForm.isOpen {
@@ -582,10 +605,7 @@ extension Companion {
             mountSettingsChrome(in: root, handoff: handoffs["settings_tab_track"])
         }
         // Size replacement documents against the mounted chrome before updating its height.
-        func contentTop() -> CGFloat {
-            root.subviews.contains { $0.identifier?.rawValue == "settings_error_banner" } ? 364 : 412
-        }
-        let mountedTop = contentTop()
+        let mountedTop = settingsContentTop(in: root)
         let appsScroll = root.subviews.first { $0.identifier?.rawValue == SettingsTab.apps.scrollId } as? NSScrollView
         let appsWasAtTop = appsScroll.map { scroll in
             (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height - scroll.contentView.bounds.origin.y < 1
@@ -624,21 +644,13 @@ extension Companion {
         if !targets.contains(.apps) { refreshMountedRemoteMCPCard(in: root) }
         let chromeChanged = updateSettingsChrome(in: root)
         if !targets.isEmpty || chromeChanged { settingsRebuildCount += 1 }
-        if chromeChanged {
-            let top = contentTop()
-            hubBar?.frame.origin.y = top - CitoMetrics.settingsHubBarHeight
-            for case let scroll as SettingsScrollView in root.subviews {
-                layoutSettingsScroll(scroll, top: scroll.identifier?.rawValue == SettingsTab.channels.scrollId ? hubBar?.frame.minY ?? top : top,
-                                     keepTop: scroll.identifier?.rawValue == SettingsTab.apps.scrollId && appsWasAtTop)
-            }
-        }
+        layoutSettingsChrome(in: root, keepAppsAtTop: chromeChanged && appsWasAtTop)
         let updates = mountedUpdates
         for case let scroll as SettingsScrollView in root.subviews {
             scroll.isHidden = updates != nil || scroll.identifier?.rawValue != active.scrollId
         }
         hubBar?.isHidden = updates != nil
         if let updates {
-            updates.frame = NSRect(x: 0, y: 44, width: root.bounds.width, height: contentTop() - 44)
             updates.refresh()
         }
         if !targets.isEmpty || chromeChanged || replacedHubRows || tabs?.isEmpty == true { window.recalculateKeyViewLoop() }
@@ -718,10 +730,50 @@ extension Companion {
         // Showing or dismissing a banner changes the viewport's top edge. Keep
         // the same document origin (and mounted editor position) where possible.
         let origin = scroll.contentView.bounds.origin
+        let appsAtTop = scroll.identifier?.rawValue == SettingsTab.apps.scrollId &&
+            origin.y + scroll.contentSize.height >= (scroll.documentView?.frame.height ?? 0) - 1
         scroll.setFrameSize(NSSize(width: scroll.frame.width, height: height))
         let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
-        scroll.contentView.scroll(to: NSPoint(x: origin.x, y: keepTop ? maxY : min(maxY, max(0, origin.y))))
+        scroll.contentView.scroll(to: NSPoint(x: origin.x, y: keepTop || appsAtTop ? maxY : min(maxY, max(0, origin.y))))
         scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func settingsContentTop(in root: NSView) -> CGFloat {
+        let banner = root.subviews.first { $0.identifier?.rawValue == "settings_error_banner" }
+        return banner.map { $0.frame.minY - 4 } ?? (root.bounds.height - 48)
+    }
+
+    private func layoutSettingsChrome(in root: NSView, keepAppsAtTop: Bool = false) {
+        let width = root.bounds.width
+        if let header: NSView = findView(in: root, id: "settings_header") {
+            header.frame = NSRect(x: 0, y: root.bounds.height - 48, width: width, height: 48)
+            if let track: SegmentedPillStrip = findView(in: header, id: "settings_tab_track") {
+                track.frame.origin.x = max(78, floor((width - track.frame.width) / 2))
+            }
+        }
+        if let footer: NSView = findView(in: root, id: "settings_footer") { footer.frame.size.width = width }
+        if let banner: NSView = findView(in: root, id: "settings_error_banner"),
+           let label: NSTextField = findView(in: banner, id: "settings_error_label"),
+           let dismiss: MenuControl = findView(in: banner, id: "dismiss_settings_error") {
+            let bannerWidth = width - 2 * CitoMetrics.settingsInset
+            let textHeight = label.measuredHeight(forWidth: bannerWidth - 26 - dismiss.reservedWidth)
+            let height = max(40, textHeight + 14)
+            banner.frame = NSRect(x: CitoMetrics.settingsInset, y: root.bounds.height - 52 - height, width: bannerWidth, height: height)
+            layoutBar(in: banner, insetLeft: 10, insetRight: 8, y: 7, height: height - 14,
+                      spacing: 8, flexible: label, trailing: [dismiss])
+        }
+        let top = settingsContentTop(in: root)
+        let hubBar = root.subviews.first { $0.identifier?.rawValue == "settings_channel_hub_bar" }
+        if let hubBar {
+            hubBar.frame.origin.y = top - CitoMetrics.settingsHubBarHeight
+            hubBar.frame.size.width = width
+        }
+        for case let scroll as SettingsScrollView in root.subviews {
+            let channels = scroll.identifier?.rawValue == SettingsTab.channels.scrollId
+            layoutSettingsScroll(scroll, top: channels ? hubBar?.frame.minY ?? top : top,
+                                 keepTop: keepAppsAtTop && scroll.identifier?.rawValue == SettingsTab.apps.scrollId)
+        }
+        mountedUpdates?.frame = NSRect(x: 0, y: 44, width: width, height: top - 44)
     }
 
     private func mountSettingsChrome(in root: NSView, handoff: SegmentedPillStrip.Handoff?) {
@@ -745,11 +797,15 @@ extension Companion {
         mountSettingsPills(in: header, frame: NSRect(x: max(78, floor((520 - width) / 2)), y: 10, width: width, height: 28),
             id: "settings_tab_track", geometry: PillTrackGeometry(pillHeight: 24, pillRadius: 7), pills: pills,
             selected: pills.first { $0.identifier?.rawValue == "settings_tab:\(activeSettingsTab.rawValue)" }, handoff: handoff)
-        header.addSubview(roundedView(NSRect(x: 0, y: 0, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
+        let headerDivider = roundedView(NSRect(x: 0, y: 0, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
+        headerDivider.autoresizingMask = [.width]
+        header.addSubview(headerDivider)
         // Persistent Footer (520 × 44 pt, y: 0)
         let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 44))
         footerBar.identifier = NSUserInterfaceItemIdentifier("settings_footer")
-        footerBar.addSubview(roundedView(NSRect(x: 0, y: 43, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
+        let footerDivider = roundedView(NSRect(x: 0, y: 43, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
+        footerDivider.autoresizingMask = [.width]
+        footerBar.addSubview(footerDivider)
         let loginBtn = SettingsCheckbox(title: "Start Cito at Login", target: self, action: #selector(toggleLaunchAtLogin(_:)))
         loginBtn.identifier = NSUserInterfaceItemIdentifier("settings_launch_at_login")
         loginBtn.focusRingType = .default
@@ -779,7 +835,7 @@ extension Companion {
         login?.isEnabled = loginVisible && !draftEditFenceActive && !isPending("set_launch_at_login")
         let existing = root.subviews.first { $0.identifier?.rawValue == "settings_error_banner" }
         let label: NSTextField? = existing.flatMap { findView(in: $0, id: "settings_error_label") }
-        let notice = visibleSettingsBanner
+        let notice = mountedUpdates == nil ? visibleSettingsBanner : nil
         let ink = notice?.advisory == true ? CitoPalette.warningText : CitoPalette.dangerText
         guard label?.stringValue != notice?.message || (notice != nil && label?.textColor != ink) else { return loginChanged }
         existing?.removeFromSuperview()
@@ -788,7 +844,9 @@ extension Companion {
             banner.identifier=NSUserInterfaceItemIdentifier("settings_error_banner")
             let label=textLabel(message,.zero,size:10,color:ink)
             label.maximumNumberOfLines = 2; label.lineBreakMode = .byWordWrapping
-            label.cell?.truncatesLastVisibleLine = true; label.toolTip = label.stringValue
+            label.cell?.truncatesLastVisibleLine = true
+            label.toolTip = label.stringValue
+            label.isSelectable = true
             label.identifier=NSUserInterfaceItemIdentifier("settings_error_label"); banner.addSubview(label)
             let dismiss=MenuControl("Dismiss",frame:NSRect(x:450,y:10,width:22,height:20),symbol:"xmark")
             dismiss.identifier=NSUserInterfaceItemIdentifier("dismiss_settings_error")
@@ -801,10 +859,9 @@ extension Companion {
                 rebuildSettingsPanel(tabs: restoreHostError ? [.hubs] : [])
             }
             banner.addSubview(dismiss)
-            layoutBar(in: banner, insetLeft: 10, insetRight: 8, y: 7, height: 26, spacing: 8,
-                      flexible: label, trailing: [dismiss])
             root.addSubview(banner)
         }
+        layoutSettingsChrome(in: root)
         return true
     }
 
@@ -826,7 +883,14 @@ extension Companion {
         }
     }
 
+    func disarmSettingsConfirmations() {
+        settingsRoot?.hubMenu = nil
+        settingsRoot?.hubRemoval = nil
+        _ = mountedChannelsSettings?.cancelInlineConfirmation()
+    }
+
     func closeSettingsPanel() {
+        disarmSettingsConfirmations()
         MenuControl.clearHoverWhere { $0.window === self.settingsPanel }
         settingsVisible = false
         if let request = draftRestartRequest { decideRestart(request, confirm: false) }

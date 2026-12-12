@@ -1198,7 +1198,8 @@ extension Companion {
             let readiness = hub.readiness
             let canDisable = !hub.enabled || enabledCount > 1
             let menuOpen = settingsRoot?.hubMenu == name
-            let confirming = menuOpen && canDisable && settingsRoot?.hubRemoval == hub.formProfile
+            let removal = settingsRoot?.hubRemoval
+            let confirming = menuOpen && canDisable && removal?.formProfile == hub.formProfile && removal?.sharesChannelAuthority(with: hub) == true
             let row = roundedView(NSRect(x: inset, y: 0, width: cardWidth, height: 0), radius: 9,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
             row.identifier = NSUserInterfaceItemIdentifier("settings_hub:\(name)")
@@ -1219,7 +1220,8 @@ extension Companion {
                         guard !live.enabled || resolvedSettingsHubs.filter(\.enabled).count > 1 else { return }
                     }
                     if op == "setup_remove_hub" {
-                        guard live.is_builtin != true, settingsRoot?.hubRemoval == live.formProfile else { return }
+                        guard live.is_builtin != true, let removal = settingsRoot?.hubRemoval,
+                              removal.formProfile == live.formProfile, removal.sharesChannelAuthority(with: live) else { return }
                         settingsRoot?.hubRemoval = nil
                     }
                     emit(fields.merging(["op":op, "hub":name]) { _, value in value }, from: .settings)
@@ -1291,7 +1293,7 @@ extension Companion {
                     maintenance.append(mutation(hub.enabled ? "Disable" : "Enable", "toggle_hub", "setup_toggle_hub", fields: ["enabled": !hub.enabled]))
                     if hub.is_builtin != true {
                         let remove = action("Remove…", "remove_hub") { [weak self] in
-                            self?.settingsRoot?.hubRemoval = hub.formProfile
+                            self?.settingsRoot?.hubRemoval = hub
                             self?.repaintHubOptions(focus: "cancel_remove_hub:\(name)")
                         }
                         remove.style = .destructiveHover
@@ -1377,7 +1379,7 @@ extension Companion {
         document.renderedRows = hubs
     }
 
-    private func repaintHubOptions(focus id: String) {
+    func repaintHubOptions(focus id: String) {
         rebuildSettingsPanel(tabs: [.hubs])
         if let root = settingsRoot, let control: MenuControl = findView(in: root, id: id), control.isEnabled {
             control.scrollToVisible(control.bounds)

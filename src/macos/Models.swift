@@ -377,18 +377,20 @@ struct ShortcutRegistration {
     private(set) var activeBinding: GlobalHotKey.Binding?
     private(set) var conflict: String?
 
+    @discardableResult
     mutating func apply(_ next: GlobalHotKey.Preference, force: Bool = false,
-                        bind: (GlobalHotKey.Binding?) -> Bool) {
-        guard next != preference || force else { return }
-        preference = next
-        activeBinding = nil
-        _ = bind(nil)
-        if let binding = next.binding {
-            activeBinding = bind(binding) ? binding : nil
-            conflict = activeBinding == nil ? "\(binding.title) is unavailable. Choose another shortcut." : nil
-        } else {
-            conflict = nil
+                        bind: (GlobalHotKey.Binding?) -> Bool) -> Bool {
+        guard next != preference || force else { return true }
+        let binding = next.binding
+        let sameChord = activeBinding?.keyCode == binding?.keyCode && activeBinding?.modifiers == binding?.modifiers
+        guard sameChord || bind(binding) else {
+            conflict = binding.map { "\($0.title) is unavailable. Choose another shortcut." }
+            return false
         }
+        activeBinding = binding
+        preference = next
+        conflict = nil
+        return true
     }
 
     mutating func purge(bind: (GlobalHotKey.Binding?) -> Bool) {
@@ -706,7 +708,7 @@ struct ReceiptEnvelope: Decodable {
     @OptionalProjection var signal_id: String?
 
     var composerReference: ComposerReference? {
-        guard op == "composer_result", request_id?.isEmpty == false, ok == true,
+        guard op == "composer_result", request_id?.isEmpty == false, ok == true || committed == true,
               let hub, !hub.isEmpty, let signal_id, !signal_id.isEmpty else { return nil }
         return .init(hub: hub, scopedID: signal_id)
     }
@@ -844,7 +846,7 @@ struct FrameProjection: Decodable {
 final class TransientFeedbackStore {
     static let shared = TransientFeedbackStore()
 
-    enum Action { case control, menuCopy, directoryCopy, activityCopy, appCheck, hostPort, invite, channelPair, channelSave }
+    enum Action { case control, menuCopy, directoryCopy, activityCopy, appCheck, hostPort, channelPair, channelSave }
     struct Key: Hashable {
         let action: Action
         let target: String

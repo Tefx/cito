@@ -1382,8 +1382,17 @@ fn remove_hub_confirms_local_effects_but_cannot_remove_the_last_enabled_hub() {
         .as_str()
         .unwrap()
         .contains("Remote Hub data is untouched"));
-    control(&f, p, "cancel_remove_hub:work");
+    f.send(p, json!({"op":"test_settings_key","key":"escape"}));
+    let cancelled = inspect(&f, p);
+    assert!(cancelled.settings("confirm_remove_hub:work").is_null());
+    assert_eq!(cancelled.settings("remove_hub:work")["focused"], true);
+    assert_eq!(cancelled["settings_tab"], "hubs");
+    control(&f, p, "remove_hub:work");
+    cfg["hubs"][1]["authority_epoch"] = json!(2);
+    f.send(p, json!({"op":"settings","settings":cfg}));
     assert!(inspect(&f, p).settings("confirm_remove_hub:work").is_null());
+    control(&f, p, "confirm_remove_hub:work");
+    assert_eq!(f.frames_for(p, "setup_remove_hub").count(), 0);
     control(&f, p, "remove_hub:work");
     control(&f, p, "confirm_remove_hub:work");
     assert_eq!(latest(&f, p, "setup_remove_hub")["hub"], "work");
@@ -1923,6 +1932,28 @@ fn a_late_parse_failure_cannot_consume_the_current_invite() {
     let edited = inspect(&f, p);
     assert_eq!(edited.settings("settings_hub_name")["text"], "corrected");
     assert_eq!(edited.settings("settings_hub_token")["secure"], true);
+    f.send(
+        p,
+        json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
+    );
+    let token = "a".repeat(64);
+    for style in ["legacy", "overlay"] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        input(&f, p, "settings_hub_token", &token);
+        f.send(
+            p,
+            json!({"op":"test_focus_field","id":"settings_hub_token"}),
+        );
+        let resized = inspect(&f, p);
+        assert_eq!(resized.settings("settings_panel")["width"], 480);
+        assert_eq!(resized.settings("settings_hub_token")["secure"], true);
+        assert!(resized["field_editors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|editor| editor["id"] == "settings_hub_token"));
+        assert!(!resized.to_string().contains(&token));
+    }
 }
 
 #[test]

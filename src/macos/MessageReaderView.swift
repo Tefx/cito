@@ -58,8 +58,6 @@ final class MessageReaderView: NSView {
         text.sizeToFit()
     }
 
-    // [DEFER_TO_CONSOLIDATE] Companion's delayed copy settlement currently
-    // finds feedback through the selected cell; the reader owns the control.
     func copyButton(for identity: String) -> MenuControl? {
         guard self.identity == identity else { return nil }
         return actions.subviews.first { $0.identifier?.rawValue == "reader_copy:\(identity)" } as? MenuControl

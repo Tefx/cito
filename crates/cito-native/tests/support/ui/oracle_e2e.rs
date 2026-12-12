@@ -1899,7 +1899,7 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
     assert_eq!(ack["text"], title);
     assert_eq!(
         ack["tooltip"],
-        "Clear unread badges on your Macs once an alert is delivered to an enabled external channel"
+        "Mark an inbox message read after all eligible external deliveries settle and at least one succeeds. This does not mark earlier messages read."
     );
     cfg["channels"][0]["warning"] = json!(true);
     cfg["channels"][0]["detail"] = json!(detail.trim());
@@ -2063,7 +2063,7 @@ fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":activity,"activity_filter":"me","activity_total":1,"activity_snapshot":"1:fixture"}),
+        json!({"op":"directory","peers":[],"activity":activity,"activity_filter":"me","activity_total":1,"activity_bulk":{"version":1,"clear_history_snapshot":"1:fixture"}}),
     );
     f.send(p, json!({"op":"test_directory_key","key":"cmd-f","via":"panel","characters":"f","key_code":3}));
     assert!(inspect(&f, p)["field_editors"]
@@ -2183,7 +2183,13 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     );
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
-    control(&f, p, "reply_activity:personal:review");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":activity_items,"activity_total":3,"activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
+    );
+    control(&f, p, "activity_row:personal:review");
+    control(&f, p, "reader_reply:personal:review");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"Approved. Please continue."}),
@@ -2196,14 +2202,17 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
     control(&f, p, "activity_clear");
     let confirm = inspect(&f, p);
-    assert_eq!(
-        confirm.directory("activity_clear_confirm_label")["text"],
-        "Clear 3 All Activity messages?"
-    );
+    let text = confirm.directory("activity_clear_confirm_label");
+    let text = text["text"].as_str().unwrap();
+    assert!(text.contains("Filter: All Activity · Search: None"));
+    assert!(text.contains("Remove 3 local history records"));
     assert!(!confirm.directory("activity_clear_confirm_commit").is_null());
     control(&f, p, "activity_clear_confirm_cancel");
     inspect(&f, p);
-    assert!(f.frames_for(p, "clear_activity_history").next().is_none());
+    assert!(f
+        .frames_for(p, "clear_activity_history_protected")
+        .next()
+        .is_none());
     f.send(
         p,
         json!({"op":"test_directory_query","query":"Build passed"}),
@@ -2218,13 +2227,13 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":2,"activity_filter":"all","activity_query":"Build passed","activity_snapshot":"3:fixture"}),
+        json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":2,"activity_filter":"all","activity_query":"Build passed","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
     control(&f, p, "activity_clear");
-    assert_eq!(
-        inspect(&f, p).directory("activity_clear_confirm_label")["text"],
-        "Clear 2 matching messages?"
-    );
+    let text = inspect(&f, p).directory("activity_clear_confirm_label");
+    let text = text["text"].as_str().unwrap();
+    assert!(text.contains("Search: Build passed"));
+    assert!(text.contains("Remove 2 local history records"));
     control(&f, p, "activity_clear_confirm_cancel");
     f.send(
         p,
@@ -2233,13 +2242,14 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":1,"activity_filter":"all","activity_query":"Build passed on","activity_snapshot":"3:fixture"}),
+        json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":1,"activity_filter":"all","activity_query":"Build passed on","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
     control(&f, p, "activity_clear");
-    assert_eq!(
-        inspect(&f, p).directory("activity_clear_confirm_label")["text"],
-        "Clear 1 matching message?"
-    );
+    let text = inspect(&f, p).directory("activity_clear_confirm_label");
+    let text = text["text"].as_str().unwrap();
+    assert!(text.contains("Search: Build passed on"));
+    assert!(text.contains("Remove 1 local history record"));
+    control(&f, p, "activity_clear_confirm_cancel");
     send_fixture(
         &f,
         p,
@@ -2250,11 +2260,14 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     assert_eq!(reset["directory_query"], "");
     assert!(reset.directory("activity_clear_confirm_commit").is_null());
     assert_eq!(reset.directory("activity_clear")["enabled"], false);
-    assert!(f.frames_for(p, "clear_activity_history").next().is_none());
+    assert!(f
+        .frames_for(p, "clear_activity_history_protected")
+        .next()
+        .is_none());
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":activity_items,"activity_total":3,"activity_filter":"all","activity_query":"","activity_snapshot":"3:fixture"}),
+        json!({"op":"directory","peers":[],"activity":activity_items,"activity_total":3,"activity_filter":"all","activity_query":"","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
     control(&f, p, "activity_clear");
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
@@ -2266,7 +2279,11 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     control(&f, p, "activity_clear");
     control(&f, p, "activity_clear_confirm_commit");
     inspect(&f, p);
-    let cleared = f.frames_for(p, "clear_activity_history").next().unwrap();
+    let cleared = f
+        .frames_for(p, "clear_activity_history_protected")
+        .next()
+        .unwrap();
+    assert_eq!(cleared["activity_snapshot"], "3:fixture");
     assert_eq!(cleared["filter"], "all");
     assert_eq!(cleared["query"], "");
 }
@@ -2461,9 +2478,14 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
         let table = s.directory("directory_table");
         assert_eq!(table["column_width"], directory["content_width"]);
         let message = s.directory("msg_dir:personal:one");
+        let copy = s.directory("copy_dir:personal:one");
+        assert!(
+            message["x"].as_f64().unwrap() + message["width"].as_f64().unwrap()
+                < copy["x"].as_f64().unwrap()
+        );
         assert_eq!(
-            message["x"].as_f64().unwrap() + message["width"].as_f64().unwrap(),
-            directory_width - 16.0
+            copy["x"].as_f64().unwrap() + copy["width"].as_f64().unwrap(),
+            s.directory("directory_panel")["width"].as_f64().unwrap() - 16.0
         );
         for panel in [s.settings("settings_panel"), s.directory("directory_panel")] {
             assert_eq!(panel["radius"], 0);
@@ -2475,11 +2497,11 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
         s["key_panels"],
         json!([{
             "titled":true,"full_size_content":true,"hidden_title":true,"transparent_titlebar":true,"automatic_key_view_loop":true,
-            "closable":true,"miniaturizable":true,"visible_window_buttons":true,"close_enabled":true,"miniaturize_enabled":true,"zoom_disabled":true,
+            "closable":true,"miniaturizable":true,"visible_window_buttons":true,"close_enabled":true,"miniaturize_enabled":true,"zoom_disabled":false,
             "close_and_minimize_hit_test":true,"window_button_positions":[[14,24],[34,24],[54,24]]
         }, {
             "titled":true,"full_size_content":true,"hidden_title":true,"transparent_titlebar":true,"automatic_key_view_loop":true,
-            "closable":true,"miniaturizable":true,"visible_window_buttons":true,"close_enabled":true,"miniaturize_enabled":true,"zoom_disabled":true,
+            "closable":true,"miniaturizable":true,"visible_window_buttons":true,"close_enabled":true,"miniaturize_enabled":true,"zoom_disabled":false,
             "close_and_minimize_hit_test":true,"window_button_positions":[[14,23],[34,23],[54,23]]
         }])
     );
@@ -2593,6 +2615,8 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
         ("composer_input", "test_directory_key", "directory_items"),
     ] {
         if id == "composer_input" {
+            send_fixture(&f, p, json!({"op":"directory","peers":[peer("one")]}));
+            control(&f, p, "dir_peer:personal:one");
             control(&f, p, "msg_dir:personal:one");
         }
         focus(id);
@@ -3752,7 +3776,11 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         .to_owned();
     let msg = format!("msg_dir:{target}");
     l.control("open_directory");
-    l.until(|s| s["directory_open"] == true && s.directory(&msg)["hidden"] == false);
+    l.until(|s| {
+        s["directory_open"] == true && s.directory(&format!("dir_title:{target}")).is_object()
+    });
+    l.control(&format!("dir_peer:{target}"));
+    assert_eq!(inspect(&f, l.ui).directory(&msg)["hidden"], false);
     l.snapshot("directory", "r5_real_directory.png");
     let db = f.db("hub.sqlite");
     db.execute("CREATE TRIGGER reject_send BEFORE INSERT ON hub_signals BEGIN SELECT RAISE(ABORT,'message storage unavailable'); END", &[]).unwrap();
@@ -4689,8 +4717,13 @@ fn address_validation_and_activity_titles_use_projected_data() {
         user_titles["listeners"][0]["title"] = json!("Human Node");
         user_titles["listeners"][0]["about"] = json!("[Passive] build");
         user_titles["activity"] = json!([{"hub":"personal","signal_id":"user-title","listener_id":"target","from_user":"alice","from_host_name":"host","from_title":"[Passive] Worker","target_harness":"fixture","target_title":"Human Node","target_scoped_id":"personal:target","message":"[Passive] build","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}]);
-        send_ui_fixture(&f, p, user_titles);
         control(&f, p, "act_filter:all");
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":user_titles["activity"]}),
+        );
+        send_ui_fixture(&f, p, user_titles);
         let s = inspect_as(&f, p, Some(appearance));
         assert!(s.directory("act_title:personal:user-title")["text"]
             .as_str()
@@ -4702,6 +4735,11 @@ fn address_validation_and_activity_titles_use_projected_data() {
                 {"hub":"personal","signal_id":"shared","listener_id":"first","from_user":"Session","from_host_name":"host","from_title":"[Passive] Worker","target_harness":"fixture","target_title":"Review","target_scoped_id":"personal:first","message":"Message","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true},
                 {"hub":"work","signal_id":"shared","listener_id":"second","from_user":"alice","from_host_name":"host","from_title":"Sender","target_harness":"fixture","target_title":title,"target_scoped_id":"work:second","message":"Message","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true}
             ]);
+            send_fixture(
+                &f,
+                p,
+                json!({"op":"directory","peers":[],"activity":shared["activity"]}),
+            );
             send_ui_fixture(&f, p, shared.clone());
             let s = inspect_as(&f, p, Some(appearance));
             for hub in ["personal", "work"] {
@@ -5109,7 +5147,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
                 let subtitle = snapshot.menu("header_subtitle");
                 let allocated = subtitle["width"]
                     .as_f64()
-                    .map_or(320.0, |width| (368.0 - (54.0 + width).max(138.0)).max(44.0));
+                    .map_or(280.0, |width| (328.0 - (54.0 + width).max(138.0)).max(44.0));
                 Some(("items", "header_hub_strip", 4.0, allocated))
             }
             "directory" => {
@@ -5175,7 +5213,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
                 }
                 let x = view["x"].as_f64().unwrap();
                 match surface {
-                    "menu" => assert!((x + width - 368.0).abs() < 0.5),
+                    "menu" => assert!((x + width - 328.0).abs() < 0.5),
                     "directory" => {
                         let separator = snapshot.directory("directory_facet_separator");
                         assert!(
@@ -5354,11 +5392,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert!(!projected.directory(inbox).is_null());
     assert_eq!(
         projected.directory("dir_meta:local:alice-76e846d115ce642f")["text"],
-        " · Human · local · Office-Mac"
-    );
-    assert_eq!(
-        projected.directory("dir_user:local:alice-76e846d115ce642f")["text"],
-        "@alice"
+        "@alice · Human · local · Office-Mac"
     );
     assert_eq!(projected.directory("directory_empty_state")["hidden"], true);
     send_fixture(
@@ -5371,6 +5405,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(s.directory(&agent_icon)["tint"], json!([]));
     assert_eq!(s.directory(&agent_icon)["width"], 28);
     capture("directory", "directory");
+    control(&f, p, "dir_peer:local:review");
     control(&f, p, "msg_dir:local:review");
     f.send(
         p,
@@ -5387,7 +5422,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     );
     let s = inspect(&f, p);
     assert_eq!(s["directory_selected_id"], "local:short");
-    assert_eq!(s.directory("activity_row:local:local:short")["height"], 60);
+    assert_eq!(s.directory("activity_row:local:local:short")["height"], 52);
     assert_eq!(s.directory(&agent_icon)["tint"], json!([]));
     assert_eq!(s.directory(&agent_icon)["x"], 0);
     let mut clean = activity.clone();
@@ -5397,7 +5432,8 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         p,
         json!({"op":"directory","peers":peers,"activity":clean,"matched_count":2,"online_count":2,"unread_count":2}),
     );
-    control(&f, p, "reply_activity:local:local:short");
+    control(&f, p, "activity_row:local:local:short");
+    control(&f, p, "reader_reply:local:local:short");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"Ship v2.4 now — docs can follow."}),
@@ -5406,50 +5442,49 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(reply["composer_open"], true);
     assert_eq!(reply["composer_target"], "local:review");
     assert_eq!(
-        reply.directory("composer_target")["text"],
-        format!("To: local: {agent_address}")
+        reply.directory("composer_target")["tooltip"],
+        format!("local: {agent_address}")
     );
     assert_eq!(
         reply.directory("composer_input")["text"],
         "Ship v2.4 now — docs can follow."
     );
     capture("directory", "activity");
+    f.send(p, json!({"op":"test_composer_input","value":""}));
     control(&f, p, "composer_cancel");
-    f.send(p, json!({"op":"test_directory_key","key":"down"}));
+    control(&f, p, "activity_row:local:local:expanded");
     let s = inspect(&f, p);
     assert_eq!(s["directory_selected_id"], "local:expanded");
-    let height = s.directory("activity_row:local:local:expanded")["height"]
-        .as_f64()
-        .unwrap();
-    assert!(height > 60.0 && height < 108.0, "{height}");
     assert_eq!(
-        s.directory("act_msg:local:local:expanded")["height"],
-        height - 42.0
+        s.directory("activity_row:local:local:expanded")["height"],
+        52
     );
-    let message = s.directory("act_msg:local:local:expanded");
     assert_eq!(
-        message["y"].as_f64().unwrap() + message["height"].as_f64().unwrap(),
-        height - 34.0
+        s.directory("act_msg:local:local:expanded")["maximum_lines"],
+        1
     );
-    for id in [
-        "reply_activity:local:local:expanded",
-        "copy_activity_msg:local:local:expanded",
-        "delete_activity:local:local:expanded",
-    ] {
-        assert!(
-            s.directory(id)["y"].as_f64().unwrap()
-                - (message["y"].as_f64().unwrap() + message["height"].as_f64().unwrap())
-                >= 4.0
+    control(&f, p, "activity_row:local:local:expanded");
+    let reader = inspect(&f, p);
+    assert_eq!(reader.directory("reader_text")["selectable"], true);
+    assert!(reader.directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .contains(clean[1]["message"].as_str().unwrap()));
+    for prefix in ["reader_reply", "reader_copy", "reader_remove"] {
+        assert_eq!(
+            reader.directory(&format!("{prefix}:local:local:expanded"))["hidden"],
+            false
         );
     }
     capture("directory", "activity_expanded");
-    control(&f, p, "reply_activity:local:local:expanded");
+    control(&f, p, "reader_reply:local:local:expanded");
     f.send(
         p,
         json!({"op":"test_composer_input","value":"Thanks for the review"}),
     );
     assert_eq!(inspect(&f, p)["composer_reply_signal_id"], "local:expanded");
     capture("directory", "activity_composer");
+    f.send(p, json!({"op":"test_composer_input","value":""}));
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
     assert_eq!(inspect(&f, p)["directory_open"], false);
@@ -5686,7 +5721,7 @@ fn generate_site_screenshots() {
                 "fit_settings_document":matches!(name, "settings-apps" | "settings-hubs")}),
         );
         let (width, height) = match surface {
-            "menu" => (760, None), // Expanded native rows determine the height.
+            "menu" => (680, None), // Expanded native rows determine the height.
             "directory" => (1472, Some(880)),
             "settings" => (1040, (name == "settings-channels").then_some(920)),
             _ => unreachable!(),
@@ -5962,24 +5997,22 @@ fn generate_site_screenshots() {
             item["hub"].as_str().unwrap(),
             item["signal_id"].as_str().unwrap()
         );
-        let children = stream.directory(&format!("activity_row:{row}"))["children"].clone();
-        let unread_bar = children
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|child| child["id"] == "unread_accent_bar")
-            .unwrap();
+        let preview = stream.directory(&format!("act_msg:{row}"));
         assert_eq!(
-            unread_bar["hidden"],
-            item["unread"] == false,
-            "Unread bar: {row}"
+            preview["text"].as_str().unwrap().starts_with("Unread · "),
+            item["unread"] == true && item["target_harness"] == "human" && item["outbound"] != true
+        );
+        control(&f, p, &format!("activity_row:{row}"));
+        let reader = inspect_as(&f, p, Some("dark"));
+        assert_eq!(
+            reader.directory(&format!("reader_reply:{row}"))["enabled"],
+            item["can_reply"] == true && item["from_scoped_id"].is_string()
         );
         assert_eq!(
-            stream.directory(&format!("reply_activity:{row}"))["hidden"],
-            item["can_reply"] == false,
-            "Reply: {row}"
+            reader.directory(&format!("reader_copy:{row}"))["enabled"],
+            true
         );
-        for prefix in ["act_title", "act_msg", "copy_activity_msg"] {
+        for prefix in ["act_title", "act_msg"] {
             let view = stream.directory(&format!("{prefix}:{row}"));
             assert_eq!(view["hidden"], false, "Activity: {prefix}:{row}");
             if let (Some(needed), Some(width)) = (
@@ -6468,12 +6501,15 @@ with open(os.environ['HOME'] + '/ui-frames', 'a') as out:
             .filter(|frame| frame["op"] == "composer_result")
             .cloned()
             .collect::<Vec<_>>(),
-        vec![
-            json!({"op":"composer_result","ok":true,"error":null,"request_id":null}),
-            json!({"op":"composer_result","ok":true,"error":null,"request_id":null}),
-            json!({"op":"composer_result","ok":true,"error":null,"request_id":null}),
-            json!({"op":"composer_result","ok":true,"error":null,"request_id":null}),
-        ]
+        f.db("hub.sqlite")
+            .query("SELECT signal_id FROM hub_signals ORDER BY seq", &[])
+            .unwrap()
+            .iter()
+            .map(
+                |row| json!({"op":"composer_result","ok":true,"error":null,"request_id":null,
+                "hub":"local","signal_id":format!("local:{}", row["signal_id"].as_str().unwrap())})
+            )
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         frames
@@ -6699,7 +6735,7 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
             assert!(nodes(&act["directory_items"]).iter().any(|n| {
                 n["id"]
                     .as_str()
-                    .is_some_and(|id| id.starts_with("copy_activity_msg:"))
+                    .is_some_and(|id| id.starts_with("reader_copy:"))
             }));
         } else {
             assert!(act["directory_selected_activity"].is_null());
@@ -6826,7 +6862,7 @@ fn closed_loop_matrix_connected_covers_menu_directory_activity_and_settings() {
         .find_map(|n| {
             n["id"]
                 .as_str()
-                .filter(|id| id.starts_with("copy_activity_msg:"))
+                .filter(|id| id.starts_with("reader_copy:"))
                 .map(str::to_owned)
         })
         .unwrap();
@@ -6950,6 +6986,9 @@ fn closed_loop_matrix_offline_and_disabled_cover_four_surfaces_and_toggle() {
     assert_row(&mut cycle, HubMatrixState::Disabled);
 
     cycle.control("settings_tab:hubs");
+    if cycle.inspect().settings("toggle_hub:work").is_null() {
+        cycle.control("hub_options:work");
+    }
     cycle.control("toggle_hub:work");
     let reenabled = cycle.until(|s| s.settings("toggle_hub:work")["text"] == "Disable");
     assert!(!reenabled.menu("hub:work").is_null());
@@ -6984,6 +7023,12 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "open_activity");
     control(&f, p, "act_filter:all");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":frame["activity"]}),
+    );
+    control(&f, p, "activity_row:personal:user-auth-text");
     control(&f, p, "open_settings");
 
     let is_green_bg = |node: &Value| {

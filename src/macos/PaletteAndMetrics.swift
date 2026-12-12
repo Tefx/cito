@@ -6,7 +6,7 @@ enum CitoMetrics {
     static let rowText: CGFloat = 13
     static let readerText: CGFloat = 16
     static let questionText: CGFloat = 20
-    static let menuWidth: CGFloat = 380
+    static let menuWidth: CGFloat = 340
     static let menuInset: CGFloat = 12
     static let menuRailWidth = menuWidth - 2 * menuInset
     static let sessionCardHeight: CGFloat = 42
@@ -74,9 +74,6 @@ enum CitoPalette {
     static let copiedFill = adaptive(
         NSColor(srgbRed: 0.04, green: 0.43, blue: 0.16, alpha: 0.14),
         NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 0.22))
-    static let copiedBorder = adaptive(
-        NSColor(srgbRed: 0.04, green: 0.43, blue: 0.16, alpha: 0.34),
-        NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 0.45))
     static let warningFill = adaptive(
         NSColor(srgbRed: 0.64, green: 0.28, blue: 0.00, alpha: 0.14),
         NSColor(srgbRed: 1.00, green: 0.62, blue: 0.04, alpha: 0.18))
@@ -96,6 +93,9 @@ enum CitoPalette {
     static let surfaceBackground = adaptive(
         NSColor(srgbRed: 236/255, green: 239/255, blue: 243/255, alpha: 1),
         NSColor(srgbRed: 30/255, green: 32/255, blue: 36/255, alpha: 1))
+    static let controlOutline = adaptive(
+        NSColor(srgbRed: 0.34, green: 0.36, blue: 0.39, alpha: 1),
+        NSColor(srgbRed: 0.71, green: 0.73, blue: 0.76, alpha: 1))
     static let channelCardFill = NSColor.clear
     static let channelCardBorder = NSColor.separatorColor
     // Filled controls keep white titles, so their fill stays dark in either appearance.

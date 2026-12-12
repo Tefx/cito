@@ -15,7 +15,9 @@ pub(super) fn input(f: &Fixture, p: usize, id: &str, value: &str) {
 
 pub(super) fn latest(f: &Fixture, p: usize, op: &str) -> Value {
     inspect(f, p);
-    f.frames_for(p, op).next_back().unwrap()
+    f.frames_for(p, op)
+        .next_back()
+        .unwrap_or_else(|| panic!("missing {op}; emitted {:?}", f.frames(p)))
 }
 
 pub(super) fn rejected_work_sign_in(f: &Fixture, p: usize) -> Value {
@@ -93,13 +95,15 @@ let legacy = try JSONEncoder().encode(custom)
 defaults.set(legacy, forKey: key)
 receive() // daemon startup, with default shortcut and ownership
 precondition(c.updateState?.install_ownership == .unmanaged && c.updateState?.state == .unmanaged)
-precondition(c.activeGlobalHotKeyBinding == .standard)
-c.testUnavailableGlobalHotKey = custom
+precondition(c.globalHotKeyPreference == .default && c.activeGlobalHotKeyBinding == custom)
 receive() // repeat projection while migration is in flight
 precondition(defaults.data(forKey: key) == legacy)
 receive() // correlated set_global_shortcut receipt
 precondition(c.globalHotKeyPreference == .custom(custom) && defaults.data(forKey: key) == nil)
-precondition(c.activeGlobalHotKeyBinding == nil && c.globalHotKeyRegistrationConflict != nil)
+precondition(c.activeGlobalHotKeyBinding == custom && c.globalHotKeyRegistrationConflict == nil)
+c.testUnavailableGlobalHotKey = .standard
+c.setGlobalHotKeyDefault()
+precondition(c.activeGlobalHotKeyBinding == custom && c.globalHotKeyPreference == .custom(custom) && c.globalHotKeyRegistrationConflict != nil)
 c.openSettingsPanel(activate: false)
 let appsTab: NSScrollView = c.findView(in: c.settingsPanel!.contentView!, id: SettingsTab.apps.scrollId)!
 let mountedApps = appsTab.documentView!
@@ -115,7 +119,7 @@ var reg = ShortcutRegistration()
 reg.apply(.default) { _ in true }
 precondition(reg.activeBinding == .standard)
 reg.apply(.custom(custom)) { _ in false }
-precondition(reg.activeBinding == nil && reg.preference == .custom(custom) && reg.conflict == "\(custom.title) is unavailable. Choose another shortcut.")
+precondition(reg.activeBinding == .standard && reg.preference == .default && reg.conflict == "\(custom.title) is unavailable. Choose another shortcut.")
 reg.apply(.disabled) { binding in precondition(binding == nil); return true }
 precondition(reg.conflict == nil && reg.preference == .disabled)
 var binds: [GlobalHotKey.Binding?] = []
@@ -124,7 +128,7 @@ precondition(reg.activeBinding == custom && reg.conflict == nil)
 reg.purge { binds.append($0); return true }
 precondition(reg.activeBinding == nil && reg.preference == .default)
 reg.apply(.default) { binds.append($0); return true }
-precondition(reg.activeBinding == nil && binds == [nil, custom, nil])
+precondition(reg.activeBinding == nil && binds == [custom, nil])
 for path in ["/Applications/Cito.app", NSHomeDirectory() + "/Applications/Cito.app"] {
     let detail = "Cito is installed at \(path). Open it there to finish setup."
     let text = relocationResultText(installed: true, detail: detail)
@@ -146,11 +150,14 @@ precondition(!c.recordGlobalHotKey(esc, in: w) && c.recordingGlobalHotKey)
 editor.unmarkText()
 precondition(c.recordGlobalHotKey(esc, in: w) && !c.recordingGlobalHotKey && c.globalHotKeyPreference == .custom(custom))
 c.settingsPanel = nil
+c.ensureDirectoryPanel()
 c.directoryVisible = true
 c.queryDirectory()
 receive() // real Directory query result
 let row = c.localCandidates.first { $0.harness == "fixture" }!
 precondition(row.ready_to_listen && row.session_id == "session-1" && !row.harness_label.isEmpty)
+let index = c.directoryRows.firstIndex(of: .candidate(row))!
+c.directoryTableView!.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
 c.listenToCandidate(row, compose: true)
 receive() // wrong request id
 precondition(c.composerTarget.isEmpty)
@@ -396,11 +403,10 @@ fn quick_select_copies_and_records_only_the_settled_directory_slice() {
     press_return();
     assert_eq!(inspect(&f, p)["directory_open"], true);
     assert_eq!(render_state(&f, p)["quick_select_return_pid"], return_pid);
-    assert!(
-        f.frames_for(p, "record_directory_reference")
-            .next()
-            .is_none()
-    );
+    assert!(f
+        .frames_for(p, "record_directory_reference")
+        .next()
+        .is_none());
 
     let selected = peer("new");
     send_fixture(
@@ -415,11 +421,9 @@ fn quick_select_copies_and_records_only_the_settled_directory_slice() {
     assert_eq!(render_state(&f, p)["quick_select_return_pid"], 0);
     let recorded = latest(&f, p, "record_directory_reference");
     assert_eq!(recorded["scoped_id"], selected["scoped_id"]);
-    assert!(
-        recorded["request_id"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty())
-    );
+    assert!(recorded["request_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
 }
 
 #[test]
@@ -868,6 +872,78 @@ fn control_reopen_opens_settings_before_remote_inventory_settles() {
     wait(|| f.snapshot()["settings"]["channels"][0]["id"] == "remote-channel");
     l.control("settings_tab:channels");
     l.until(|s| s.settings("settings_channel:remote-channel").is_object());
+}
+
+#[test]
+fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
+    let _lock = serial();
+    for transition in ["none", "search", "filter", "selection", "authority"] {
+        let (f, p) = ui_fixture();
+        let mut frame = state();
+        frame["hubs"][0]["authority_epoch"] = json!(1);
+        send_ui_fixture(&f, p, frame.clone());
+        control(&f, p, "open_directory");
+        let candidate = |session: &str| {
+            json!({"hub":"personal","harness":"fixture","harness_label":"Fixture",
+            "session_id":session,"title":session,"cwd":"/workspace","repo":"acme/service","branch":"main","ready_to_listen":true,"needs_reload":false})
+        };
+        let publish = || {
+            send_fixture(
+                &f,
+                p,
+                json!({"op":"directory","peers":[],"local_candidates":[candidate("review"),candidate("build")]}),
+            )
+        };
+        publish();
+        let listen = || f.send(p, json!({"op":"test_directory_key","key":"shift-return"}));
+        listen();
+        listen();
+        inspect(&f, p);
+        assert_eq!(f.frames_for(p, "listen_session").count(), 1, "{transition}");
+        let request = latest(&f, p, "listen_session");
+        assert_eq!(request["session_id"], "review");
+        match transition {
+            "search" => {
+                for query in ["review", ""] {
+                    f.send(p, json!({"op":"test_directory_query","query":query}));
+                    publish();
+                }
+            }
+            "filter" => {
+                for filter in ["mine", "all"] {
+                    control(&f, p, &format!("dir_scope:{filter}"));
+                    publish();
+                }
+            }
+            "selection" => f.send(p, json!({"op":"test_directory_key","key":"down"})),
+            "authority" => {
+                frame["hubs"][0]["authority_epoch"] = json!(2);
+                send_ui_fixture(&f, p, frame);
+                publish();
+            }
+            _ => {}
+        }
+        let before = inspect(&f, p);
+        assert_eq!(
+            before["directory_selected_id"],
+            if transition == "selection" {
+                "candidate:personal:fixture:build"
+            } else {
+                "candidate:personal:fixture:review"
+            },
+            "{transition}"
+        );
+        f.send(p, json!({"op":"state","source_op":"listen_session","request_id":request["request_id"],
+            "hub":"personal","ok":true,"committed":true,"scoped_id":"personal:review","display_address":"alice/fixture#abcd"}));
+        let settled = inspect(&f, p);
+        assert_eq!(
+            settled["composer_open"],
+            transition == "none",
+            "{transition}"
+        );
+        assert_eq!(settled["pending_controls"], json!([]), "{transition}");
+        assert_eq!(f.frames_for(p, "send_signal").count(), 0, "{transition}");
+    }
 }
 
 #[test]

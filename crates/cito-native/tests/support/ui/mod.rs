@@ -284,7 +284,7 @@ fn capture_png(
         ("settings", Some(size)) => assert_eq!((width, height), size),
         ("settings", None) => assert_eq!((width, height), (1040, 920)),
         ("directory", _) => assert_eq!((width, height), (1472, 880)),
-        ("menu", _) => assert_eq!(width, 760),
+        ("menu", _) => assert_eq!(width, 680),
         _ => panic!("Unexpected screenshot surface: {surface}"),
     }
     assert!(height > 100);
@@ -484,8 +484,19 @@ fn send_fixture(f: &Fixture, p: usize, mut frame: Value) {
             .rev()
             .find(|a| matches!(a["op"].as_str(), Some("query_directory" | "open_directory")))
         {
-            for key in ["request_id", "query", "scope", "harness"] {
+            for key in ["request_id", "query", "scope", "harness", "harness_mode"] {
                 frame[key] = request[key].clone();
+            }
+            if frame["activity"].is_array() && request["mode"] == "activity" {
+                for (coordinate, request_key) in [
+                    ("activity_hub", "hub"),
+                    ("activity_filter", "filter"),
+                    ("activity_query", "query"),
+                ] {
+                    if frame.get(coordinate).is_none() {
+                        frame[coordinate] = request[request_key].clone();
+                    }
+                }
             }
         }
     }

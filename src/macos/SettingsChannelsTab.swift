@@ -67,6 +67,12 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     var settlementFocus: [String]?
     private weak var companion: Companion?
     private var actionRefreshes: [() -> Void] = []
+    private struct InlineConfirmation {
+        let control: MenuControl
+        let title: String
+        let help: String?
+    }
+    private var inlineConfirmation: InlineConfirmation?
     fileprivate var deliveryModes: [String: ChannelDeliveryMode] = [:]
 
     init(hub: String, authority: Hub?, channels: [ChannelSetupItem], companion: Companion) {
@@ -403,18 +409,30 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     fileprivate func confirmInline(_ control: MenuControl, as title: String, perform: @escaping () -> Void) {
         // The second activation is required on the same mounted, authorized control.
         control.reservedTitles.append((title, nil))
-        let original = control.label.stringValue
-        control.pressed = { [weak control] in
-            guard let control else { return }
-            if control.label.stringValue == title {
-                control.clearFeedback(title: original, accessibilityLabel: original)
-                control.toolTip = nil
+        control.pressed = { [weak self, weak control] in
+            guard let self, let control, let companion, companion.mountedChannelsSettings === self,
+                  companion.settingsVisible, companion.activeSettingsTab == .channels, companion.mountedUpdates == nil,
+                  ownsAuthority(in: companion) else { return }
+            if inlineConfirmation?.control === control {
+                cancelInlineConfirmation()
                 perform()
             } else {
+                cancelInlineConfirmation()
+                inlineConfirmation = .init(control: control, title: control.label.stringValue, help: control.toolTip)
                 control.clearFeedback(title: title, accessibilityLabel: title)
-                control.toolTip = "Activate again to confirm, or leave this view to cancel."
+                control.toolTip = "Activate again to confirm, or press Escape to cancel."
             }
         }
+    }
+
+    @discardableResult
+    func cancelInlineConfirmation(restoringFocus: Bool = false) -> Bool {
+        guard let confirmation = inlineConfirmation else { return false }
+        inlineConfirmation = nil
+        confirmation.control.clearFeedback(title: confirmation.title, accessibilityLabel: confirmation.title)
+        confirmation.control.toolTip = confirmation.help
+        if restoringFocus { window?.makeFirstResponder(confirmation.control) }
+        return true
     }
 
     func settleFocus(channel id: String, scope: String) {
@@ -780,8 +798,10 @@ extension Companion {
                               size: 11, weight: .semibold, color: CitoPalette.secondaryText)
         label.identifier = NSUserInterfaceItemIdentifier("settings_channel_hub_label")
         bar.addSubview(label)
-        bar.addSubview(roundedView(NSRect(x: 0, y: 0, width: bar.bounds.width, height: 1), radius: 0,
-                                   color: .labelColor.withAppearanceAlpha(0.08)))
+        let divider = roundedView(NSRect(x: 0, y: 0, width: bar.bounds.width, height: 1), radius: 0,
+                                   color: .labelColor.withAppearanceAlpha(0.08))
+        divider.autoresizingMask = [.width]
+        bar.addSubview(divider)
         let stripX = inset + 34
         let stripWidth = bar.bounds.width - stripX - inset
         let pills = hubs.map { name in
@@ -790,7 +810,8 @@ extension Companion {
             pill.toolTip = name; pill.setAccessibilityLabel(name)
             pill.identifier = NSUserInterfaceItemIdentifier("channel_hub_selector:\(name)")
             pill.pressed = { [weak self] in
-                guard let self else { return }
+                guard let self, settingsChannels.selectedHub != name else { return }
+                disarmSettingsConfirmations()
                 settingsChannels.selectedHub = name
                 emit(["op": "open_settings", "hub": name])
                 rebuildSettingsPanel(preservingEditor: false, tabs: [.channels])
@@ -801,6 +822,8 @@ extension Companion {
         mountSettingsPills(in: bar, frame: NSRect(x: stripX, y: (height - 26) / 2, width: stripWidth, height: 26),
             id: "channel_hub_strip", geometry: CitoMetrics.hubSegments, pills: pills,
             selected: pills.first { $0.identifier?.rawValue == "channel_hub_selector:\(renderedHub)" }, handoff: handoff)
+        let strip: SegmentedPillStrip? = findView(in: bar, id: "channel_hub_strip")
+        strip?.autoresizingMask.insert(.width)
     }
 
     private func makeInboxScopeControl(id: String, inbox: ChannelsPresentation, enabled: Bool, pending: Bool) -> MenuControl {
@@ -871,7 +894,7 @@ extension Companion {
         let inboxTitle = textLabel("Inbox · @\(inbox.user)", .zero, size: 11, weight: .semibold)
         inboxTitle.identifier = NSUserInterfaceItemIdentifier("inbox_control_title")
         let inboxContext = "\(inboxTitle.stringValue) on \(inboxHub)"
-        inboxTitle.toolTip = inboxContext
+        inboxTitle.toolTip = inboxTitle.stringValue
         inboxTitle.setAccessibilityLabel(inboxPaused ? inboxContext + " (Paused)" : inboxContext)
         inboxTitle.lineBreakMode = .byTruncatingMiddle
         let inboxDetail = textLabel(delivery.text, .zero, size: 10, color: pausedAppearance || !inbox.current ? delivery.color : CitoPalette.secondaryText)
@@ -899,13 +922,6 @@ extension Companion {
                 frame: NSRect(x: 0, y: 0, width: 0, height: 22), from: .settings) { [weak self] in
                     self?.effectiveChannelHub == inboxHub && self?.channelHubReadiness(inboxHub).recovery == recovery
                 }
-            if recovery.hubAction == nil && recovery != .editHub {
-                button.pressed = { [weak self] in
-                    guard let self, effectiveChannelHub == inboxHub, channelHubReadiness(inboxHub).recovery == recovery else { return }
-                    openHubSettings(hub: inboxHub, edit: false)
-                    _ = allowReplacingHubDraft("opening settings for \(inboxHub)")
-                }
-            }
             button.isEnabled = button.isEnabled && effectiveChannelHub == inboxHub
             inboxBar.addSubview(button); inboxActions.append(button)
         }
@@ -1253,12 +1269,13 @@ extension Companion {
             }
             let showPair = ch.can_pair == true && (!personalCollapsed || ch.can_edit_personal != true) && gatewayActive && instruction.isEmpty
             // A collapsed read-only binding can show Test, Re-pair, Pause and Unpair on one row.
-            let pairingActionPadding: CGFloat = personalCollapsed && showPair ? CitoMetrics.gap : 11
+            let pairingActionPadding: CGFloat = personalCollapsed ? 8 : 11
             if showPair {
                 let pairTitle = ch.configured ? "Re-pair…" : (ch.pairing_action_label ?? "Pair Account…")
-                let pairBtn = MenuControl(pairTitle, frame: NSRect(x: 12, y: 6, width: 0, height: 24), leadingSymbol: "link", radius: 6, paddingX: pairingActionPadding)
+                let pairSymbol = personalCollapsed ? nil : "link"
+                let pairBtn = MenuControl(pairTitle, frame: NSRect(x: 12, y: 6, width: 0, height: 24), leadingSymbol: pairSymbol, radius: 6, paddingX: pairingActionPadding)
                 if personalCollapsed { pairBtn.label.font = .systemFont(ofSize: 10.5) }
-                pairBtn.reservedTitles = [(pairTitle, "link"), ("Pairing…", nil)]
+                pairBtn.reservedTitles = [(pairTitle, pairSymbol), ("Pairing…", nil)]
                 pairBtn.toolTip = ch.pairing_help_text
                 pairBtn.identifier = NSUserInterfaceItemIdentifier("pair_channel:\(ch.id)")
                 pairBtn.pressed = { [weak channelsView] in channelsView?.submit(.pair, channel: chId) }
@@ -1319,7 +1336,8 @@ extension Companion {
                         compactAddressLabel(title, maxWidth: toggleWidth, font: toggleFont, paddingX: 11, leadingSymbol: nil)
                     }
                     let pause = compact(pauseTitle), resume = compact(resumeTitle)
-                    let toggle = MenuControl(ch.enabled ? pause : resume, frame: NSRect(x: 130, y: 6, width: 0, height: 24), radius: 6)
+                    let toggle = MenuControl(ch.enabled ? pause : resume, frame: NSRect(x: 130, y: 6, width: 0, height: 24),
+                                             radius: 6, paddingX: personalCollapsed ? 6 : 11)
                     toggle.label.font = toggleFont
                     toggle.toolTip = toggleTitle; toggle.setAccessibilityLabel(toggleTitle)
                     toggle.reservedTitles = [pause, resume, pausingTitle, resumingTitle].map { ($0, nil) }
@@ -1404,8 +1422,8 @@ extension Companion {
                 testBtn.label.font = .systemFont(ofSize: 10.5)
                 edit.label.font = .systemFont(ofSize: 10.5)
                 let actions = [testBtn] + personalActions.dropLast() + [edit] + personalActions.suffix(1)
-                fitActionRow(actions, width: stratumTextWidth - allowance, spacing: 8)
-                layoutBar(in:userStratum,y:7,height:24,spacing:8,trailing:actions)
+                fitActionRow(actions, width: stratumTextWidth + 12 - allowance, spacing: 4)
+                layoutBar(in: userStratum, insetLeft: 6, insetRight: 6, y: 7, height: 24, spacing: 4, trailing: actions)
             } else if gatewayActive {
                 var topActions: [MenuControl] = []
                 if ch.configured {

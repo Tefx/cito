@@ -15,9 +15,7 @@ extension ActivityItem {
     var activityIdentity: String { "\(hub):\(signal_id)" }
     var copyFeedbackKey: TransientFeedbackStore.Key { .init(.activityCopy, activityIdentity) }
 
-    // [DEFER_TO_CONSOLIDATE] HeadlessOracle uses the list's sender prefix
-    // to distinguish authored text from presentation diagnostics.
-    func senderPrefix(showHub _: Bool) -> String { readerSender + " → " }
+    var senderPrefix: String { readerSender + " → " }
 
     var isUnreadHuman: Bool { unread && outbound != true && target_harness == "human" }
 
@@ -182,13 +180,8 @@ class DirectoryPeerCellView: DirectoryResultCellView {
     let subtitle = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
     private let badge = roundedView(NSRect(x: 14, y: 12, width: 28, height: 28), radius: 7, color: .clear)
     private let icon = NSImageView(frame: NSRect(x: 6, y: 6, width: 16, height: 16))
-    // [DEFER_TO_CONSOLIDATE] Receipt and inspection callers still bind to
-    // this base class. The activity list no longer mounts row actions.
-    private let unmountedCopy = MenuControl("Copy", frame: .zero)
-    var copyControl: MenuControl { unmountedCopy }
     var inspectionId = ""
     var activityItem: ActivityItem? { nil }
-    var deleteControl: MenuControl? { nil }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -249,8 +242,6 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("DirectoryActivityCell")
     private var item: ActivityItem?
     override var activityItem: ActivityItem? { item }
-    weak var reader: MessageReaderView?
-    override var copyControl: MenuControl { item.flatMap { reader?.copyButton(for: $0.activityIdentity) } ?? super.copyControl }
 
     func configure(with item: ActivityItem, harnesses: [String: HarnessMeta]) {
         self.item = item
@@ -258,7 +249,7 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         let id = item.activityIdentity
         inspectionId = "activity_row:\(id)"
         let harness = item.from_harness ?? item.target_harness
-        let headline = [item.senderPrefix(showHub: true) + item.readerDestination,
+        let headline = [item.senderPrefix + item.readerDestination,
                         item.hub, relativeTime(item.created_at)].joined(separator: " · ")
         let excerpt = (item.isUnreadHuman ? "Unread · " : "") + item.message.singleLineActivityText
         setLabels(title: headline, subtitle: excerpt, titleID: "act_title:\(id)", detailID: "act_msg:\(id)",

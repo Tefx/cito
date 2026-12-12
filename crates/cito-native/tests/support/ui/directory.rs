@@ -1084,7 +1084,33 @@ fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
     control(&f, p, "reader_reply:personal:two");
     assert_eq!(inspect(&f, p)["composer_target"], "personal:two");
-    assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
+    f.send(
+        p,
+        json!({"op":"test_composer_input","value":"A draft for Bob"}),
+    );
+    control(&f, p, "composer_send");
+    inspect(&f, p);
+    let send = latest(&f, p, "send_signal");
+    f.send(
+        p,
+        json!({"op":"test_composer_input","value":"A newer draft for Bob"}),
+    );
+    let receipt = json!({"op":"composer_result","request_id":send["request_id"],"ok":true,"committed":true,
+        "hub":"personal","signal_id":"published","authority_changed":true});
+    for _ in 0..2 {
+        f.send(p, receipt.clone());
+        let settled = inspect(&f, p);
+        assert_eq!(
+            settled.directory("composer_input")["text"],
+            "A newer draft for Bob"
+        );
+        assert_eq!(settled.directory("composer_error")["hidden"], true);
+        assert_eq!(
+            super::lazy_rendering::render_state(&f, p)["composer_reference"],
+            Value::Null
+        );
+        assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
+    }
 }
 
 #[test]
@@ -1220,6 +1246,27 @@ fn directory_copy_feedback_is_keyed_to_the_selected_route_and_survives_reselecti
     let other = inspect(&f, p);
     assert_eq!(other["clipboard"], two["display_address"]);
     assert_eq!(other.directory("copy_dir:personal:two")["text"], "✓ Copied");
+
+    f.send(p, json!({"op":"test_clipboard_writes","enabled":false}));
+    control(&f, p, "copy_dir:personal:two");
+    let fallback = "directory_copy_fallback";
+    let failed = inspect(&f, p);
+    assert_eq!(failed.directory(fallback)["text"], two["display_address"]);
+    assert_eq!(failed.directory(fallback)["can_become_key_view"], true);
+    send_ui_fixture(&f, p, state());
+    send_fixture(&f, p, json!({"op":"directory","peers":[one,two]}));
+    assert_eq!(
+        inspect(&f, p).directory(fallback)["instance"],
+        failed.directory(fallback)["instance"]
+    );
+    select("up");
+    assert!(inspect(&f, p).directory(fallback).is_null());
+    select("down");
+    control(&f, p, "copy_dir:personal:two");
+    assert!(!inspect(&f, p).directory(fallback).is_null());
+    f.send(p, json!({"op":"test_clipboard_writes","enabled":true}));
+    control(&f, p, "copy_dir:personal:two");
+    assert!(inspect(&f, p).directory(fallback).is_null());
 }
 
 #[test]
@@ -1400,7 +1447,7 @@ fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
     let hint = snapshot.menu("candidate_hint:fixture:reload");
     assert_eq!(hint["tooltip"], "Restart the session to connect");
     assert_eq!(hint["text"], hint["tooltip"]);
-    assert_eq!(hint["width"], 245);
+    assert_eq!(hint["width"], 205);
     assert_eq!(hint["x"], 46);
     control(&f, p, "open_activity");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
@@ -1694,9 +1741,12 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         (" @BOB (mE) ", "@bob → Agent"),
         ("Release review", "Release review · @bob → Agent"),
     ] {
-        let mut frame = state();
-        frame["activity"] = json!([{"hub":"personal","signal_id":"legacy-human","listener_id":"target","from_user":"bob","from_host_name":"laptop","from_harness":"human","from_title":title,"target_harness":"fixture","target_title":"Agent","target_scoped_id":"personal:target","message":"Review complete","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":false}]);
-        send_companion(&f, p, frame);
+        let activity = json!([{"hub":"personal","signal_id":"legacy-human","listener_id":"target","from_user":"bob","from_host_name":"laptop","from_harness":"human","from_title":title,"target_harness":"fixture","target_title":"Agent","target_scoped_id":"personal:target","message":"Review complete","created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":false}]);
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":activity,"activity_filter":"all"}),
+        );
         let act = inspect(&f, p);
         assert_eq!(
             act.directory("act_title:personal:legacy-human")["text"],
@@ -1805,8 +1855,6 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
 
 #[test]
 fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_row() {
-    // [DEFER_TO_CONSOLIDATE] Port the real event-tracking stimulus in
-    // HeadlessOracle.swift from a reused cell to the mounted reader control.
     let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
@@ -1823,10 +1871,13 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
         p,
         json!({"op":"directory","peers":[],"activity":activity(["a", "b", "c"]),"activity_filter":"all","activity_snapshot":"3:fixture"}),
     );
+    control(&f, p, "activity_row:personal:a");
     let original = inspect(&f, p);
     assert_eq!(original["directory_selected_index"], 0);
-    assert!(original.directory("delete_activity:personal:a").is_object(),
-        "[DEFER_TO_CONSOLIDATE] The tracked press hook still requires a row subview; Remove now lives in the reader.");
+    assert_eq!(
+        original.directory("reader_remove:personal:a")["hidden"],
+        false
+    );
     let request = latest(&f, p, "query_directory");
     let mut refresh = json!({"op":"directory","peers":[],"activity":activity(["b", "c", "d"]),"activity_filter":"all","activity_snapshot":"4:fixture"});
     for key in ["request_id", "query", "scope", "harness"] {
@@ -1834,17 +1885,18 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
     }
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"delete_activity:personal:a","refresh":refresh}),
+        json!({"op":"test_tracked_row_press","id":"reader_remove:personal:a","refresh":refresh}),
     );
     wait(|| f.output(p, true).contains("tracked-row-release"));
     let refreshed = inspect(&f, p);
-    assert!(refreshed.directory("delete_activity:personal:a").is_null());
-    assert!(refreshed
-        .directory("delete_activity:personal:d")
-        .is_object());
+    assert!(refreshed.directory("reader_remove:personal:a").is_null());
+    assert_eq!(
+        refreshed.directory("reader_remove:personal:b")["enabled"],
+        true
+    );
     assert!(
         f.output(p, true)
-            .contains("tracked-row-press true false activity_row:personal:b"),
+            .contains("tracked-row-press true false personal:b"),
         "{}",
         f.output(p, true)
             .lines()
@@ -1860,9 +1912,10 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
         super::lazy_rendering::render_state(&f, p)["directory_reloads"],
         reloads
     );
+    control(&f, p, "activity_row:personal:b");
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"delete_activity:personal:b"}),
+        json!({"op":"test_tracked_row_press","id":"reader_remove:personal:b"}),
     );
     wait(|| f.frames_for(p, "clear_activity_history").count() == 1);
     assert_eq!(latest(&f, p, "clear_activity_history")["signal_id"], "b");
@@ -1974,6 +2027,11 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     frame["unread_count"] = json!(1);
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_activity");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[activity[0]],"activity_filter":"me","activity_snapshot":"2:fixture"}),
+    );
     let s = inspect(&f, p);
     assert_eq!(s["directory_mode"], "activity");
     assert!(
@@ -2030,6 +2088,11 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     let short_row = "activity_row:personal:personal:sig_unread";
     let long_row = "activity_row:personal:personal:sig_read";
     let long_message = "act_msg:personal:personal:sig_read";
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":activity,"activity_filter":"all","activity_snapshot":"2:fixture"}),
+    );
     let before = inspect(&f, p);
     assert_eq!(before.directory(short_row)["selected"], true);
     assert_eq!(before.directory(long_row)["selected"], false);
@@ -2514,6 +2577,14 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     frame["activity"]=json!((0..12).map(|i|json!({"hub":"personal","signal_id":format!("sig-{i}"),"listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Review","from_scoped_id":"personal:one","target_harness":"human","target_title":"Me","target_scoped_id":"personal:me","message":"Review ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":true})).collect::<Vec<_>>());
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_activity");
+    let project_activity = |rows: &Value| {
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":rows,"activity_filter":"me","activity_snapshot":"12:fixture"}),
+        )
+    };
+    project_activity(&frame["activity"]);
     f.send(
         p,
         json!({"op":"test_scroll","id":"directory_scroll","offset":120}),
@@ -2523,7 +2594,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         120
     );
     frame["activity"][11]["message"] = json!("New details");
-    send_ui_fixture(&f, p, frame.clone());
+    project_activity(&frame["activity"]);
     let refreshed = inspect(&f, p);
     assert_eq!(refreshed["directory_selected_id"], "sig-0");
     assert_eq!(
@@ -2537,14 +2608,14 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .as_array_mut()
         .unwrap()
         .insert(0, inserted);
-    send_ui_fixture(&f, p, frame.clone());
+    project_activity(&frame["activity"]);
     assert_eq!(
         inspect(&f, p).directory("directory_scroll")["content_y"],
         120 + 52,
         "Insertion above the viewport preserves the viewed Activity row"
     );
     frame["activity"].as_array_mut().unwrap().remove(0);
-    send_ui_fixture(&f, p, frame.clone());
+    project_activity(&frame["activity"]);
     assert_eq!(
         inspect(&f, p).directory("directory_scroll")["content_y"],
         120,
@@ -4352,7 +4423,17 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     passive["activity_snapshot"] = json!("3:fixture");
     passive["activity_bulk"] = json!({"version":1,"clear_history_snapshot":"new-clear-fence"});
     passive["activity"] = json!([item]);
+    // An uncorrelated passive projection cannot replace the authorized page.
     send_ui_fixture(&f, p, passive.clone());
+    assert_eq!(
+        inspect(&f, p).directory("directory_summary")["text"],
+        "1 message · 1 unread"
+    );
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","hub":"work","peers":[],"activity":passive["activity"],"activity_hub":"work","activity_filter":"me","activity_query":"","activity_total":2,"activity_unread_count":0,"activity_snapshot":"3:fixture","activity_bulk":passive["activity_bulk"]}),
+    );
     let tracking = inspect(&f, p);
     assert_eq!(
         tracking.directory("directory_summary")["text"],
@@ -4523,6 +4604,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         p,
         json!({"op":"directory","peers":[],"activity":[item("thread:source", "Hello"), item("sibling", "Other")],"activity_filter":"all","activity_snapshot":"2:fixture","activity_total":2,"activity_bulk":{"version":1,"clear_history_snapshot":"protected-clear"}}),
     );
+    control(&f, p, "activity_row:work:thread:source");
     control(&f, p, "reader_reply:work:thread:source");
     f.send(p, json!({"op":"test_composer_input","value":"Reply body"}));
     control(&f, p, "composer_send");
@@ -4535,8 +4617,9 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         json!({"op":"composer_result","ok":true,"request_id":reply["request_id"]}),
     );
 
-    // 5. Block row × Delete during Clear N… confirm, and preserve unchanged row press
-    // across passive sibling updates.
+    // 5. Block Remove during confirmation, cancel only on Escape, then preserve an
+    // unchanged reader press across a correlated sibling update.
+    control(&f, p, "reader_back");
     control(&f, p, "activity_clear");
     assert_eq!(
         inspect(&f, p).directory("reader_remove:work:thread:source")["enabled"],
@@ -4550,6 +4633,13 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         true
     );
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    assert_eq!(
+        inspect(&f, p).directory("activity_clear_confirm_commit")["enabled"],
+        true
+    );
+    f.send(p, json!({"op":"test_directory_key","key":"escape"}));
+    assert_eq!(inspect(&f, p).directory("activity_clear")["focused"], true);
+    control(&f, p, "activity_row:work:thread:source");
     let cancelled = inspect(&f, p);
     assert_eq!(cancelled["composer_open"], false);
     assert_eq!(
@@ -4559,8 +4649,6 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
 
-    // [DEFER_TO_CONSOLIDATE] HeadlessOracle's tracked press hooks must
-    // observe the reader-owned Remove control, no longer a row subview.
     let request = latest(&f, p, "query_directory");
     let mut sibling_update = json!({"op":"directory","peers":[],"activity":[item("thread:source", "Hello"), item("sibling", "Updated sibling")],"activity_filter":"all","activity_snapshot":"2:fixture","activity_total":2});
     for key in ["request_id", "query", "scope", "harness"] {
@@ -4568,7 +4656,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     }
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"delete_activity:work:thread:source","refresh":sibling_update}),
+        json!({"op":"test_tracked_row_press","id":"reader_remove:work:thread:source","refresh":sibling_update}),
     );
     inspect(&f, p);
     assert_eq!(
@@ -4586,12 +4674,12 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
 #[test]
 fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_widths() {
     let _lock = serial();
-    for (compact, expected_width) in [(true, 560.0), (false, 736.0)] {
+    for (compact, expected_width) in [(true, 480.0), (false, 736.0)] {
         let (f, p) = ui_fixture();
         send_ui_fixture(&f, p, state());
         f.send(
             p,
-            json!({"op":"test_open_panel","surface":"directory","mode":"activity","width":if compact { 560 } else { 736 }}),
+            json!({"op":"test_open_panel","surface":"directory","mode":"activity","width":expected_width}),
         );
         send_fixture(
             &f,
@@ -4621,9 +4709,36 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                 "activity_hub": "",
                 "activity_filter": "me",
                 "activity_snapshot": "1:fixture",
-                "activity_total": 1
+                "activity_total": 1,
+                "activity_unread_count": 1,
+                "activity_bulk": {"version":1,"mark_read_snapshot":"fixture-read","clear_history_snapshot":"fixture-clear"}
             }),
         );
+        if compact {
+            f.send(
+                p,
+                json!({"op":"test_resize_panel","surface":"directory","width":480,"height":420}),
+            );
+            for style in ["legacy", "overlay"] {
+                f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+                let chrome = inspect(&f, p);
+                for id in [
+                    "act_filter:me",
+                    "act_filter:unread",
+                    "act_filter:all",
+                    "dir_hub_filter",
+                    "activity_mark_all_read",
+                    "activity_clear",
+                ] {
+                    assert_eq!(chrome.directory(id)["enabled"], true, "{style}: {id}");
+                    assert_eq!(
+                        chrome.directory(id)["can_become_key_view"],
+                        true,
+                        "{style}: {id}"
+                    );
+                }
+            }
+        }
         let s = inspect(&f, p);
         assert_eq!(s.directory("directory_panel")["width"], expected_width);
         assert_eq!(s.directory("message_reader")["hidden"], compact);
