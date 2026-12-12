@@ -70754,7 +70754,7 @@ phases:
 - id: v102
   name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
     Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: All v102 steps DONE; native macOS client rebuilt (not reskinned) with single
     keyboard/interaction authority, extracted deterministic view state, adaptive message-first
     Inbox/Reader/Inline Composer, Quick Picker/Directory, lightweight Menu, Settings/First-Run/Updates,
@@ -70766,7 +70766,7 @@ phases:
   - id: v102.mac-foundation
     name: 'Mac B2 Foundation: Design Tokens, Scoped State Reducers, Single Keyboard
       Authority & Adaptive Shell'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70859,6 +70859,8 @@ phases:
     - src/macos/HeadlessOracle.swift
     - crates/cito-native/tests/support/ui/settlement.rs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-12T19:04:39.466914Z'
   - id: v102.mac-workspace
     name: 'Mac Workspace: Message-First Inbox, Reader, Inline Reply Composer & Shared-Ranking
       Directory/Picker'
@@ -71317,7 +71319,7 @@ phases:
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: All v103 steps DONE; dual MCP transports, CLI/setup/plugin SDK, all agent
     host plugins (Pi, Codex, Claude, Antigravity), sandboxed hosted MCP App, event
     push, and service-owned Hub/login pages satisfy AG-01/02/06..10, OPS-01..05, WEB-08,
@@ -71328,7 +71330,7 @@ phases:
   steps:
   - id: v103.mcp-and-cli
     name: Dual MCP Transport Contracts, Session Authority & Human-First CLI Output
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71403,9 +71405,11 @@ phases:
     - crates/cito-native/src/core/cli.rs
     - crates/cito-native/src/core/transport_tests.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T19:04:39.467266Z'
   - id: v103.setup-and-plugin-sdk
     name: Setup Flows, Dry-Run/Uninstall Clarity & Plugin SDK Authoring Substrate
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71475,10 +71479,12 @@ phases:
     - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
     - crates/cito-native/tests/support/plugins/mod.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T19:04:39.467568Z'
   - id: v103.hosted-app-push-pages
     name: Sandboxed Hosted Listener App, Event Push, Deployment Ops & Service-Owned
       Hub/Login Pages
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71557,6 +71563,8 @@ phases:
     - crates/cito-native/tests/hub/auth_cases.rs
     - crates/cito-native/tests/hub/login_cases.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T19:04:39.467862Z'
   - id: v103.plugin-pi-and-codex
     name: Pi & Codex Agent Host Plugins Experience Rebuild
     status: pending
