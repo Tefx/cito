@@ -70885,7 +70885,7 @@ phases:
   - id: v102.mac-workspace
     name: 'Mac Workspace: Message-First Inbox, Reader, Inline Reply Composer & Shared-Ranking
       Directory/Picker'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70976,6 +70976,21 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-12T19:28:39.029371Z'
+    done_at: '2026-12-12T20:26:20.273374+00:00'
+    evidence: 'Integrated rebased commit f04dc494feab4ddda803f7da1f26bfa47352215f
+      (from 1d33717640fe70ba27b445278b33df1c3fd7c5bb) on ux/experience-rebuild (worktree
+      removed, pruned, and CodeGraph synced across 7 files).
+
+      Rebuilt Directory and Inbox workspace in src/macos/{DirectorySurface,DirectoryCell,InboxSurface,MessageReaderView,ComposerView}.swift
+      and tests/support/ui/{directory,capabilities}.rs: adaptive list/reader split
+      (WorkspaceView + MessageReaderView), shared selection bar, IME-safe DirectoryComposerField
+      + discard confirmation, scoped protected bulk actions, and clean 2-line cells.
+
+      Checks: ui::capabilities 10/10 passed; production Swift build (-warnings-as-errors,
+      excluding HeadlessOracle.swift) passed; ui::directory 36 passed / 2 failed on
+      retained HeadlessOracle.swift table-cell Remove hook assertions marked [DEFER_TO_CONSOLIDATE]
+      along with Companion.swift Listen & Message scopeRevision fence, delayed reader
+      copy feedback, and bulk receipt expiry registry for v102.mac-consolidate.'
   - id: v102.mac-menu
     name: Mac Lightweight Status Menu Rebuild
     status: done
