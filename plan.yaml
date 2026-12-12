@@ -70465,7 +70465,7 @@ phases:
     agent: integration-verifier
   - id: v101.gate
     name: Phase v101 Shared Core Mechanism Gate
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -70520,8 +70520,6 @@ phases:
     depends_on:
     - v101.fix-peer-parity
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-12T18:01:21.232499Z'
   - id: v101.fix-peer-parity
     name: Fix Bidirectional Pruned-Parent Receipt Parity & Telegram Host Disambiguation
     status: done
