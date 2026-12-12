@@ -70404,7 +70404,7 @@ phases:
       to UNPROVEN/v102; raw >4096 UTF-16 legacy sender lines fail closed as effect_unknown.'
   - id: v101.verify-core
     name: Verify Core Hub, Daemon, Bulk Activity & Telegram Channel Runtime Seams
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -70463,9 +70463,11 @@ phases:
     depends_on:
     - v101.telegram-channel
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-12T17:28:21.161912Z'
   - id: v101.gate
     name: Phase v101 Shared Core Mechanism Gate
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -70520,6 +70522,8 @@ phases:
     depends_on:
     - v101.telegram-channel
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-12T17:28:21.162255Z'
 - id: v102
   name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
     Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
