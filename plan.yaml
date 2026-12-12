@@ -70885,7 +70885,7 @@ phases:
   - id: v102.mac-workspace
     name: 'Mac Workspace: Message-First Inbox, Reader, Inline Reply Composer & Shared-Ranking
       Directory/Picker'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70974,9 +70974,11 @@ phases:
     depends_on:
     - v102.mac-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-12T19:28:39.029371Z'
   - id: v102.mac-menu
     name: Mac Lightweight Status Menu Rebuild
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71033,9 +71035,11 @@ phases:
     depends_on:
     - v102.mac-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-12T19:28:39.029747Z'
   - id: v102.mac-settings
     name: Mac Settings (Apps, Channels, Hubs), First-Run Guidance & Updates Rebuild
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71124,6 +71128,8 @@ phases:
     depends_on:
     - v102.mac-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-12T19:28:39.030087Z'
   - id: v102.mac-consolidate
     name: Mac Cross-Surface Consolidation, Deletion Closure & Closed-Loop E2E Parity
     status: pending
