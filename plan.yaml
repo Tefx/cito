@@ -72000,6 +72000,7 @@ phases:
     - docs/DESIGN.md
     depends_on:
     - v103.consolidate
+    - v103.fix-verify-findings
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72061,6 +72062,7 @@ phases:
     - crates/cito-native/tests/hub/login_cases.rs
     depends_on:
     - v103.consolidate
+    - v103.fix-verify-findings
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72110,7 +72112,93 @@ phases:
     - crates/cito-native/src/core/hub/http.rs
     depends_on:
     - v103.consolidate
+    - v103.fix-verify-findings
     agent: gate-reviewer
+  - id: v103.fix-verify-findings
+    name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
+      Again & Landing Copy Test)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      1. WEB-08 / E2E-18 (`crates/cito-native/src/core/auth.rs:721-740`, `crates/cito-native/tests/hub/auth_cases.rs:53-135`):
+      Remove the `os_host_name()` fallback from `HubAuth::advertise_name(None)` while
+      preserving explicit `--name` (`Some(raw)`) and OIDC issuer `domain_slug`, so
+      unnamed `cito hub` and `Share This Mac` (`host_hub_server_config`) with `"none"`/`"token"`
+      auth omit `name` from `/health` and omit any OS hostname from unauthenticated
+      `GET /`. Audit sibling callers (`core/daemon/host_hub.rs:70`, `core/hub.rs:5209`,
+      `core/hub/mcp.rs:223`, `core/hub/http.rs:438`, `core/config.rs:1042`) for any
+      dependent invariant during DSE closure. Extend `crates/cito-native/tests/hub/auth_cases.rs`
+      (`health_advertises_names_without_disclosing_credentials` and `hub_landing_page_displays_the_advertised_name_in_an_adaptive_card`)
+      to call `advertise_name(None)` on `"none"`/`"token"` auth and assert `/health`
+      omits `name` and unauthenticated `GET /` omits any machine OS hostname while
+      explicit `--name` still renders the validated name.
+
+      2. AG-09 (`crates/cito-native/src/core/hub/mcp_app.rs:97-107`, `crates/cito-native/tests/support/mcp-app.mjs:90-95,260-264`):
+      Per `docs/DESIGN.md:156` and baseline `v0.32.0`, keep `item.deliver` visible
+      (`hidden = !host.canMessage`) and enabled with label `''Send Again''` once `item.delivery
+      === ''staged''`, suppressing duplicate in-flight submission only while `!!draftAttempt`
+      / `pending`. Update `crates/cito-native/tests/support/mcp-app.mjs` (including
+      both the post-`staged` check near line 92 and the post-rebound `poll()` check
+      near line 262) to assert both in-flight suppression while `pending` and explicit
+      post-`staged` `''Send Again''` redo submission.
+
+      3. WEB-08 Stale Suite Copy Assertion (`crates/cito-native/tests/support/daemon/config_and_hubs.rs:1774`):
+      Replace the stale `assert!(landing.contains("On another Mac"))` assertion with
+      checks for the new `WEB-08` landing copy (`Cito → Settings → Hubs &amp; Network`,
+      `Join from Clipboard`, `Add Hub`) and zero OS hostname leakage when unnamed,
+      preserving all subsequent assertions in that test.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/auth.rs`, `crates/cito-native/src/core/hub/mcp_app.rs`,
+      `crates/cito-native/tests/hub/auth_cases.rs`, `crates/cito-native/tests/support/mcp-app.mjs`,
+      `crates/cito-native/tests/support/daemon/config_and_hubs.rs` (plus any sibling
+      caller in `crates/cito-native/src/core/` ONLY if `advertise_name(None)` exposes
+      a dependent invariant during DSE closure).
+
+      - scope.blocked_paths: `plan.yaml`, `src/macos/**`, `site/**`, `Cargo.toml`,
+      `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.
+
+
+      Admit:
+
+      - All targeted Rust and Node/Listener App suites (`core::auth::tests::`, `distribution::listener_app_fences_reordered_host_messages_and_binding_loss`,
+      `daemon::config_and_hubs::`, `core::hub::`) pass cleanly with zero warnings;
+      scoped `rustfmt --check` and `git diff --check` clean.
+
+
+      Recovery:
+
+      - Repair in place within `allowed_paths` without weakening assertions or touching
+      blocked paths.'
+    verification: 'cargo test --locked -p cito-native --lib core::auth::tests:: --
+      --test-threads=2 && cargo test --locked -p cito-native --test native distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::config_and_hubs::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon::tests::advertised_explicit_hub_names_reach_standalone_health
+      -- --test-threads=2'
+    evidence_template: Commit SHA, exact test commands and pass/fail counts for auth_cases,
+      listener_app (mcp-app.mjs), daemon::config_and_hubs, and core::hub::, plus DSE
+      sibling closure confirmation for advertise_name(None) callers.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v103.consolidate
+    agent: software-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
