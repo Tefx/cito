@@ -71055,7 +71055,7 @@ phases:
       test expectation noted for mac-consolidate.'
   - id: v102.mac-settings
     name: Mac Settings (Apps, Channels, Hubs), First-Run Guidance & Updates Rebuild
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71146,6 +71146,22 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-12T19:28:39.030087Z'
+    done_at: '2026-12-12T19:57:47.788025+00:00'
+    evidence: 'Integrated rebased commit from 7ff6ecfbd59abf37aa07e97708883fb5e0d1f70d
+      on ux/experience-rebuild (worktree removed, pruned, and CodeGraph synced).
+
+      MAC-01/07/08/09/10 & OPS-04 (`SettingsSurface.swift`, `SettingsAppsTab.swift`,
+      `SettingsChannelsTab.swift`, `SettingsHubsTab.swift`, `UpdateSurface.swift`,
+      `settings_{channels,hubs}.rs`): added dismissible first-run guided flow; pairing
+      clipboard ownership across account switch; remote default retention, hub removal
+      confirmation & local-data-preserved sharing stop; separated major-update/draft
+      confirmations & Back/Close staged-restart semantics.
+
+      Verified offline (`CITO_UI_HEADLESS=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2`):
+      ui::settings_channels 38/38, ui::settings_hubs 53/53, ui::oidc_settlement 15/15,
+      updates/restart/quit 7/7, and arm64 Swift compile (`-warnings-as-errors`, HeadlessOracle
+      excluded). [DEFER_TO_CONSOLIDATE]: Companion.swift:294 & Models.swift:380 global-shortcut
+      conflict retention deferred to v102.mac-consolidate.'
   - id: v102.mac-consolidate
     name: Mac Cross-Surface Consolidation, Deletion Closure & Closed-Loop E2E Parity
     status: pending
