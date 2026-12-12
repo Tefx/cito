@@ -72003,6 +72003,7 @@ phases:
     depends_on:
     - v103.consolidate
     - v103.fix-verify-findings
+    - v103.fix-gate-findings
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72065,6 +72066,7 @@ phases:
     depends_on:
     - v103.consolidate
     - v103.fix-verify-findings
+    - v103.fix-gate-findings
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72115,6 +72117,7 @@ phases:
     depends_on:
     - v103.consolidate
     - v103.fix-verify-findings
+    - v103.fix-gate-findings
     agent: gate-reviewer
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
@@ -72226,6 +72229,109 @@ phases:
       1 passed; daemon::config_and_hubs:: 41 passed (1 ignored); core::hub:: 156 passed;
       core::setup:: 39 passed (1 ignored); rustfmt --edition 2021 --check and git
       diff --check exited 0.'
+  - id: v103.fix-gate-findings
+    name: Fix v103 Gate Findings (Hosted MCP Legacy Hub Alias, Singleton Rebind Draft
+      Fence, Setup Preview & Partial Receipts, E2E-02 Profile Proof) (v103)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      1. AG-01 (`v103.gate.hosted-mcp-scope-compatibility`, `crates/cito-native/src/core/hub/mcp.rs:136-151,
+      222-225, 458-460, 527-558, 614-635, 698-718`): Inside authenticated `hub/mcp.rs`
+      ONLY when `health["name"].is_none()` (unnamed Hub), admit that unnamed Hub''s
+      legacy `os_host_name()` slug as an incoming Hub alias across `require_hub` (`cito_find`,
+      `cito_status`, `cito_listen`, `cito_unlisten`, `cito_send`, `cito_poll`, `cito_inbox`)
+      so previously issued `v0.32.0` unnamed-Hub addresses and signal references (`<legacy-os-slug>:<public-id>`,
+      `signal/<legacy-os-slug>:<id>`, `hub: "<legacy-os-slug>"`) remain accepted after
+      upgrade, while keeping unauthenticated `GET /` and `/health` free of machine
+      hostname, retaining explicit `--name` and OIDC naming, and still rejecting arbitrary
+      unknown prefixes. Add a two-version/baseline-captured test under `crates/cito-native/tests/hub/`
+      reusing `v0.32.0`-style unnamed-Hub addresses and signal references across upgrade
+      on the same store and endpoint.
+
+      2. AG-09 / E2E-11 (`v103.gate.hosted-draft-singleton-rebind`, `crates/cito-native/src/core/hub/mcp_app.rs:134-151,
+      229-239`, `crates/cito-native/tests/support/mcp-app.mjs`): In `bind(result)`,
+      only prune absent decks when `Array.isArray(payload?.nodes)` (authoritative
+      `cito_status` list); on singleton `cito_listen` results (`!Array.isArray(payload?.nodes)`),
+      update/evict ONLY `payload.scoped_id` when its `binding_generation` changed,
+      keeping sibling decks intact—and settle `item.deliver` on its captured `(attemptId,
+      attempt.deck, attempt.item)` even if the user temporarily switched to `B` before
+      `ui/message` resolved. Cover both picker and singleton `A -> B -> A` (`cito_listen(B)`
+      then `cito_listen(A)` with unchanged `A` listener/generation) with delayed success,
+      refusal, and unknown outcomes in `crates/cito-native/tests/support/mcp-app.mjs`,
+      and verify headless Chromium (`distribution::listener_app_fences_reordered_host_messages_and_binding_loss`).
+
+      3. OPS-04 (`v103.gate.setup-preview-admission`, `crates/cito-native/src/core/setup.rs:1745-1787`):
+      Validate `invite` with pure `super::daemon::host_hub::parse_hub_invite(invite)?`
+      in `setup.rs` `--dry-run --invite` before printing preview success (no daemon
+      start, no provider contact, no disk mutation). Add tests covering both valid
+      and malformed non-empty invites with the daemon stopped.
+
+      4. OPS-04 (`v103.gate.setup-partial-effect-receipt`, `crates/cito-native/src/core/setup.rs:2057-2083,
+      2501-2574`): In `only_disable`, the main `enable`/`disable` loop, and mixed
+      `disable` + `enable` paths, capture any later plugin setup/disconnect error
+      cleanly after tracking `actions` and `plugin_committed`, halt remaining mutating
+      steps, emit `emit_setup_result(..., Err(err))` whenever `committed || plugin_committed`
+      (ensuring `committed: false` / no false commit claim when 0 prior effects succeeded),
+      and preserve non-zero exit + error output. Test enable, disable, and mixed two-plugin
+      sequences with real CLI + fixture plugins (`crates/cito-native/tests/support/plugins/mod.rs`
+      / `core::setup::tests`).
+
+      5. E2E-02 Joined Profile Proof (closing the `v103.gate` `E2E-02` `UNPROVEN`
+      warning within `v103` scope): Add an isolated hermetic test in `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`
+      (or `crates/cito-native/tests/support/plugins/mod.rs`) joining failed setup
+      + retry + reload + local `@self` enrollment + one `@self` send/return in the
+      same disposable profile.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub/mcp.rs`, `crates/cito-native/src/core/hub/mcp_app.rs`,
+      `crates/cito-native/src/core/setup.rs`, `crates/cito-native/tests/hub/**`, `crates/cito-native/tests/support/mcp-app.mjs`,
+      `crates/cito-native/tests/support/plugins/mod.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `src/macos/**`, `site/**`, `Cargo.toml`,
+      `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.
+
+
+      Admit:
+
+      - All targeted Rust and Node/Listener App suites (`core::hub::`, `core::setup::`,
+      `distribution::listener_app_fences_reordered_host_messages_and_binding_loss`,
+      `plugins::`, `daemon::discovery_and_setup::`) pass cleanly with zero warnings;
+      scoped `rustfmt --check` and `git diff --check` clean.
+
+
+      Recovery:
+
+      - Repair in place within `allowed_paths` without weakening assertions or touching
+      blocked paths.'
+    verification: 'cargo test --locked -p cito-native --lib core::hub:: -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::setup:: -- --test-threads=2
+      && cargo test --locked -p cito-native --test native distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::discovery_and_setup::
+      -- --test-threads=2'
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v103.fix-verify-findings
+    agent: software-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
