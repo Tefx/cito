@@ -70522,7 +70522,7 @@ phases:
     agent: gate-reviewer
   - id: v101.fix-peer-parity
     name: Fix Bidirectional Pruned-Parent Receipt Parity & Telegram Host Disambiguation
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [TG-04, E2E-07,\
       \ SHIP-04] `crates/cito-native/src/core/hub.rs` (`publish_human_reply`, ~line\
@@ -70582,6 +70582,8 @@ phases:
     depends_on:
     - v101.telegram-channel
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T17:49:16.104535Z'
 - id: v102
   name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
     Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
