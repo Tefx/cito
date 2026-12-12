@@ -18,8 +18,10 @@ services:
       CITO_OIDC_REQUIRED_ROLE:
       CITO_PLUGIN_TELEGRAM_BOT_TOKEN: ${CITO_PLUGIN_TELEGRAM_BOT_TOKEN:-}
     ports:
+      # Container bind and host publication are independent. Keep this loopback-only by default.
       - "127.0.0.1:4291:4291"
     volumes:
+      # Push administration inside this service reads /data/hub.sqlite.
       - cito-hub-data:/data
 
 volumes:

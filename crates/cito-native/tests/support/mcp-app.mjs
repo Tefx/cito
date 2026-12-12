@@ -8,7 +8,7 @@ class Element {
   children = []; textContent = ''; disabled = false;
   append(child) { child.parent = this; this.children.push(child); }
   remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
-  replaceChildren(...children) { this.children = children; }
+  replaceChildren(...children) { this.children = []; for (const child of children) this.append(child); }
   add(child) { this.append(child); }
   setAttribute() {}
   focus() { activeElement = this; }
@@ -17,17 +17,18 @@ class Element {
 const elements = new Map([...html.matchAll(/\bid="(\w+)"/g)].map(([,id]) => [id, new Element()]));
 const el = id => elements.get(id);
 const frames = [];
-let receive, tick, resolveCopy, rejectCopy;
+let receive, tick, resolveCopy, rejectCopy, requestTimeout;
+const waitForHost = () => new Promise(setImmediate);
 const parent = {postMessage: f => frames.push(f)};
 const boot = () => vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
   window:{parent, addEventListener:(_,cb) => {receive = cb;}},
   document:{getElementById:el,createElement:() => new Element()}, Option:Element,
   navigator:{clipboard:{writeText:() => new Promise((resolve,reject) => {resolveCopy = resolve; rejectCopy = reject;})}},
-  setTimeout(){}, clearTimeout(){}, setInterval(cb){ tick = cb; }, clearInterval(){ tick = null; }
+  setTimeout(cb){ requestTimeout = cb; }, clearTimeout(){}, setInterval(cb){ tick = cb; }, clearInterval(){ tick = null; }
 });
 boot();
 const emit = f => receive({source:parent,origin:'https://host.example.com',data:{jsonrpc:'2.0',...f}});
-const reply = async (request, result) => { emit({id:request.id,result}); await new Promise(setImmediate); };
+const reply = async (request, result) => { emit({id:request.id,result}); await waitForHost(); };
 await reply(frames.shift(), {hostCapabilities:{message:{}}});
 assert.equal(frames.shift().method,'ui/notifications/initialized');
 const nodes = ['A','B'].map(session => ({session,listener_id:session,binding_generation:1,
@@ -58,26 +59,36 @@ const sending = frames.shift();
 assert.equal(sending.method,'ui/message');
 tick(); await reply(frames.shift(),state('current'));
 assert.equal(deliver.disabled,true); // Polling cannot submit a second delivery while the first is pending.
-await reply(sending,{});
-const sentLabel = card.children[2].textContent;
-assert.match(sentLabel,/^Sent to chat input/);
-tick(); await reply(frames.shift(),state('current'));
-assert.equal(card.children[2].textContent,sentLabel);
-assert.equal(deliver.textContent,'Send Again');
-assert.equal(deliver.disabled,false);
+deliver.onclick();
+assert.deepEqual(frames,[]);
+await reply(sending,{isError:true});
+assert.match(card.children[2].textContent,/refused to prepare a draft/);
+assert.equal(deliver.textContent,'Try preparing again');
+const uncertain = deliver.onclick();
+const timedOut = frames.shift();
+requestTimeout(); await uncertain;
+assert.match(card.children[2].textContent,/outcome unknown.*Check chat/);
+assert.equal(deliver.textContent,'I checked chat — try again');
+await reply(timedOut,{});
+assert.match(card.children[2].textContent,/outcome unknown/);
 const trusted = state('current'); trusted.structuredContent.route_trust = 'trusted';
 tick(); await reply(frames.shift(),trusted);
 assert.match(el('summary').textContent,/Trusted \(Unfenced\)/);
-const retry = deliver.onclick();
-emit({id:frames.shift().id,error:{message:'Host declined'}}); await retry;
-assert.match(card.children[2].textContent,/Host could not deliver/);
-assert.equal(deliver.textContent,'Send Again');
 tick(); emit({id:frames.shift().id,error:{message:'Hub temporarily offline'}}); await new Promise(setImmediate);
 assert.equal(deliver.disabled,true);
 assert.match(el('notice').textContent,/Retrying automatically/);
+assert.equal(el('signals').children.length,0);
+assert.equal(el('copyNode').disabled,true);
 tick(); await reply(frames.shift(),state('current'));
 assert.equal(deliver.disabled,false);
-assert.equal(deliver.textContent,'Send Again');
+assert.equal(deliver.textContent,'I checked chat — try again');
+const staged = deliver.onclick();
+await reply(frames.shift(),{}); await staged;
+assert.match(card.children[2].textContent,/Draft ready.*confirm it in chat/);
+assert.equal(deliver.disabled,true);
+deliver.onclick(); assert.deepEqual(frames,[]);
+tick(); await reply(frames.shift(),state('current'));
+assert.match(card.children[2].textContent,/Draft ready/);
 const lost = {isError:true,structuredContent:{error_code:'BINDING_REQUIRED',message:'Select a session'}};
 await reply(choose('B'),lost);
 assert.equal(el('sessions').disabled,true);
@@ -87,10 +98,19 @@ assert.equal(el('copyNode').disabled,true);
 assert.match(el('notice').textContent,/binding lost/i);
 tick(); assert.deepEqual(frames,[]);
 status('A'); await reply(frames.shift(),state('current'));
+assert.match(el('signals').children[0].children[2].textContent,/Draft ready/);
 bind(lost);
 assert.equal(el('sessions').children.length,1);
 assert.equal(el('signals').children.length,0);
 status('A'); await reply(frames.shift(),state('current'));
+
+const interrupted = el('signals').children[0].children.at(-1).children[0].onclick();
+const lateStage = frames.shift();
+await reply(choose('B'),state('other'));
+assert.equal(el('signals').children[0].children.at(-1).children[0].disabled,true);
+await reply(choose('A'),state('current'));
+await reply(lateStage,{}); await interrupted;
+assert.match(el('signals').children[0].children[2].textContent,/outcome unknown/);
 
 for (const complete of [() => resolveCopy(), () => rejectCopy(Error('Clipboard unavailable'))]) {
   const copy = el('signals').children[0].children.at(-1).children[2].onclick();
@@ -171,6 +191,11 @@ if (url) {
   const cards = [...el('signals').children];
   assert.deepEqual(cards.map(c => c.children[3].textContent),['expired','active','acknowledged']);
   const button = card => card.children.at(-1).children[0];
+  const prepare = button(cards[1]).onclick();
+  const draft = frames.shift();
+  assert.equal(draft.method,'ui/message');
+  await reply(draft,{}); await prepare;
+  assert.equal((await tool('cito_inbox',{session:'inbox',ack_all:false})).structuredContent.signals.length,3);
   const {DatabaseSync} = await import('node:sqlite');
   const expireSoon = db => {
     const until = Date.now()+60_000;
@@ -197,6 +222,7 @@ if (url) {
     assert.deepEqual(frames,[]);
     tick(); assert.equal((await poll(otherUrl)).error_code,'BINDING_REQUIRED');
     assert.ok(cards.every(card => button(card).disabled));
+    assert.equal(el('signals').children.length,0);
     assert.equal(el('sessions').disabled,true);
     assert.equal(el('sessions').children.length,1);
     assert.equal(db.prepare('UPDATE hub_signals SET created_ms=0 WHERE signal_id=?').run(sent[0]).changes,1);
@@ -213,7 +239,8 @@ if (url) {
   assert.equal(el('signals').children[1],cards[1]);
   assert.equal(cards[0].children[2].textContent,'Expired — not confirmed as handled');
   assert.equal(button(cards[0]).disabled,true);
-  assert.equal(button(cards[1]).disabled,false);
+  assert.equal(button(cards[1]).disabled,true);
+  assert.match(cards[1].children[2].textContent,/Draft ready/);
 
   const expiry = new DatabaseSync(dbPath);
   try { expireSoon(expiry); } finally { expiry.close(); }
@@ -236,6 +263,21 @@ emit({id:90,method:'ui/resource-teardown'});
 await reply(last,state('late'));
 assert.equal(el('signals').children.length,0);
 assert.equal(frames.shift().id,90);
+boot();
+await reply(frames.shift(), {hostCapabilities:{}});
+assert.equal(frames.shift().method,'ui/notifications/initialized');
+status('A'); await reply(frames.shift(),state('no host draft capability'));
+const [unsupported,copyInstead] = el('signals').children[0].children.at(-1).children;
+assert.equal(unsupported.hidden,true);
+unsupported.onclick(); assert.deepEqual(frames,[]);
+assert.match(el('notice').textContent,/cannot prepare chat drafts/);
+const manualCopy = copyInstead.onclick();
+rejectCopy(Error('Clipboard unavailable')); await manualCopy;
+assert.equal(el('copyText').value,'Wake: no host draft capability');
+emit({id:92,method:'ui/resource-teardown'});
+assert.equal(frames.shift().id,92);
+assert.equal(el('copyText').value,'');
+
 for (const response of [{result:{hostCapabilities:{}}},{error:{message:'Late initialize failure'}}]) {
   boot();
   const init = frames.shift();

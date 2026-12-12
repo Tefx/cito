@@ -104,7 +104,7 @@ fn hub_landing_page_displays_the_advertised_name_in_an_adaptive_card() {
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        write!(stream, "GET / HTTP/1.1\r\nHost: {}\r\n\r\n", server.address).unwrap();
+        write!(stream, "GET /?identity=private-subject HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer private-token\r\n\r\n", server.address).unwrap();
         let response = crate::plugins::read_http_response(&mut stream).unwrap();
         assert_eq!(response.status, 200);
         let body = response.body;
@@ -115,7 +115,10 @@ fn hub_landing_page_displays_the_advertised_name_in_an_adaptive_card() {
             "place-items:center",
             "border-radius:14px",
             "This Hub is running.",
-            "Your shared inbox connects all attached Macs and channels.",
+            "Join from Clipboard",
+            "review the Hub before joining",
+            "Add Hub",
+            "enter the Hub URL",
         ] {
             assert!(body.contains(part), "missing {part}");
         }
@@ -123,7 +126,13 @@ fn hub_landing_page_displays_the_advertised_name_in_an_adaptive_card() {
             body.contains("<strong>Acme-Cloud</strong>"),
             advertised.is_some()
         );
-        assert!(!body.contains("private-token"));
+        for private in [
+            "private-token",
+            "private-subject",
+            "Authorization code received",
+        ] {
+            assert!(!body.contains(private));
+        }
     }
 }
 

@@ -443,11 +443,12 @@ fn handle_http(
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cito Hub</title><style>{CITO_CARD_STYLE}</style></head>
 <body><main><h1>Cito Hub</h1>{name}
-<p>This Hub is running. On another Mac, open Cito → Settings… → Hubs &amp; Network → Join from Clipboard to connect using a copied invite.</p>
-<p>Your shared inbox connects all attached Macs and channels. Incoming messages appear in the menu bar unread badge and Activity, where you can reply in one line.</p>
+<p>This Hub is running. To connect, open <strong>Cito → Settings → Hubs &amp; Network</strong> on your Mac.</p>
+<p><strong>Have an invite?</strong> Copy it, choose <strong>Join from Clipboard</strong>, and review the Hub before joining.</p>
+<p><strong>Have a Hub URL?</strong> Choose <strong>Add Hub</strong>, enter the Hub URL, and use the access method provided by your operator.</p>
 </main></body></html>"#
             );
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }

@@ -859,7 +859,7 @@ fn callback(
             "502 Bad Gateway",
             "Sign-In Unavailable",
             "The identity provider could not complete sign-in",
-            "Try again later. If the problem continues, contact your Hub administrator.",
+            "Return to Cito and try again later. If the problem continues, contact your Hub administrator.",
             "M22 12v13m0 5v1",
             "#BD1A24",
             "#FF706B",
@@ -888,7 +888,7 @@ svg {{ color:var(--accent) }}
         .map_err(|e| e.to_string())?;
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.flush();

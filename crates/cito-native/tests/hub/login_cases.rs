@@ -175,6 +175,18 @@ impl Provider {
                                     state.nonce = params["nonce"].clone();
                                     assert_eq!(params["code_challenge_method"], "S256");
                                     let mut callback = url::Url::parse(&state.redirect).unwrap();
+                                    if state.reject_code {
+                                        // Send unrelated requests to the same active callback before the legitimate redirect.
+                                        let address = callback.socket_addrs(|| None).unwrap()[0];
+                                        for target in ["/favicon.ico", "/callback?state=stale&code=private-stale-code"] {
+                                            let mut socket = TcpStream::connect(address).unwrap();
+                                            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                                            write!(socket, "GET {target} HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
+                                            let response = crate::plugins::read_http_response(&mut socket).unwrap();
+                                            assert_eq!(response.status, 400);
+                                            assert!(!response.body.contains("private-stale-code"));
+                                        }
+                                    }
                                     callback.query_pairs_mut().append_pair("state", &params["state"]).append_pair("code", "authorization-code");
                                     reply(&mut stream,302,"",Some(callback.as_str()));
                                 }
@@ -839,7 +851,7 @@ fn scopes_and_cache_identity_validation_are_hub_local() {
 fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
     for (query, status, title, heading, detail, light_accent, dark_accent) in [
         (
-            "state=expected&code=ok",
+            "state=expected&code=private-authorization-code",
             200,
             "Authorization Code Received",
             "Authorization code received",
@@ -932,6 +944,7 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
         for header in [
             "Content-Type: text/html; charset=utf-8",
             "Cache-Control: no-store",
+            "Referrer-Policy: no-referrer",
             "Connection: close",
             &format!("Content-Length: {}", body.len()),
         ] {
@@ -951,11 +964,22 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
         ] {
             assert!(body.contains(part), "missing {part}");
         }
+        for private in [
+            "private-authorization-code",
+            "state=expected",
+            "temporarily_unavailable",
+            "untrusted-description",
+        ] {
+            assert!(!body.contains(private));
+        }
         let outcome = server.join().unwrap();
         match title {
             "Authorization Code Received" => {
                 assert!(!body.contains("login complete"));
-                assert_eq!(outcome.unwrap().as_deref(), Some("ok"));
+                assert_eq!(
+                    outcome.unwrap().as_deref(),
+                    Some("private-authorization-code")
+                );
             }
             "Sign-In Cancelled" => assert!(outcome.unwrap_err().contains("cancelled")),
             "Sign-In Unavailable" => {

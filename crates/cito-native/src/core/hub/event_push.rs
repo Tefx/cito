@@ -791,11 +791,10 @@ pub(super) fn admin_cli(
                     .symlink_metadata()
                     .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
         {
-            return if action == "list" {
-                Ok(json!({"subscriptions":[]}))
-            } else {
-                Err("Hub database not found".into())
-            };
+            return Err(format!(
+                "Hub database not found at {}. Use the running Hub's data directory; registrations were not checked.",
+                path.display()
+            ));
         }
         Err(e) => return Err(e.to_string()),
     };
@@ -814,7 +813,8 @@ pub(super) fn admin_cli(
                     r["delivery_mode"] = json!(SIGNED);
                 }
             }
-            Ok(json!({"subscriptions":rows}))
+            // Scope even an empty successful result to the database actually queried.
+            Ok(json!({"database":path,"subscriptions":rows}))
         }
         "remove" => {
             let id = opts.get("--id").ok_or("--id is required")?;
@@ -870,5 +870,38 @@ pub(super) fn admin_cli(
             .map(|(res, _)| res)
             .map_err(message)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_list_distinguishes_an_empty_database_from_a_missing_one() {
+        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let list = |path: &Path| {
+            admin_cli(
+                &[
+                    "list".into(),
+                    "--data-dir".into(),
+                    path.to_str().unwrap().into(),
+                ],
+                |_| Ok(None),
+                EgressClient::default(),
+            )
+        };
+        let missing = dir.join("wrong");
+        let error = list(&missing).unwrap_err();
+        assert!(error.contains(missing.to_str().unwrap()));
+        assert!(error.contains("registrations were not checked"));
+        assert!(!missing.exists());
+        let _db = HubEngine::open_database(&dir).unwrap();
+        assert_eq!(
+            list(&dir).unwrap(),
+            json!({
+                "database": dir.join("hub.sqlite").canonicalize().unwrap(), "subscriptions": []
+            })
+        );
     }
 }
