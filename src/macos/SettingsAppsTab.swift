@@ -158,6 +158,15 @@ extension Companion {
         }
     }
 
+    func projectedAppReloadHint(for app: AppSetupItem, candidate: Candidate?) -> String {
+        let command = harnesses.first(where: { $0.id == app.id })?.reload_command ?? candidate?.reload_command
+        if let command, !command.isEmpty, candidate?.reload_command.map({ $0 == command }) != false {
+            return "Run \(command) in \(app.display_name), or restart the app."
+        }
+        return candidate?.reload_hint ?? (app.detail.isEmpty || app.detail == "Connected"
+            ? "Reload or restart the app to pick up setup." : app.detail)
+    }
+
     func buildAppsTab(in scroll: NSScrollView) {
         let inset = CitoMetrics.settingsInset
         let cardWidth = scroll.contentSize.width - 2 * inset
@@ -172,6 +181,12 @@ extension Companion {
         appsView.addSubview(shortcut)
         let cardGap: CGFloat = 5
         var appTop = shortcut.frame.minY - cardGap
+        if let guide = makeFirstSignalGuide(width: cardWidth, allowance: allowance) {
+            appTop -= guide.frame.height
+            guide.setFrameOrigin(NSPoint(x: inset, y: appTop))
+            appsView.addSubview(guide)
+            appTop -= CitoMetrics.gap
+        }
         for app in resolvedSettingsApps {
             let surfaces = app.surfaces.flatMap { $0.isEmpty ? nil : $0 }
             let cardHeight: CGFloat = surfaces == nil ? 68 : 73
@@ -219,10 +234,10 @@ extension Companion {
             let hintKey = appSetupHintKey(app.id)
             let showActiveCount = app.isConfigured && (app.detail.isEmpty || app.detail == "Connected")
             let justConfigured = showActiveCount && feedback.deadline(hintKey) != nil
-            let needsReload = available.contains { $0.harness == app.id && $0.needs_reload == true }
-            let showReloadHint = justConfigured || needsReload
+            let reloadCandidate = available.first { $0.harness == app.id && $0.needs_reload == true }
+            let reloadHint = projectedAppReloadHint(for: app, candidate: reloadCandidate)
             let detailText = checking ? "" : showActiveCount
-                ? (showReloadHint ? "Reload or restart the app to pick up setup." : activeText) : app.detail
+                ? (justConfigured || reloadCandidate != nil ? reloadHint : activeText) : app.detail
             let status=textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),NSRect(x:62,y:statusY,width:cardWidth-74,height:statusHeight),size:11,color:statusColor)
             status.autoresizingMask = [.width]
             status.identifier=NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)"); status.lineBreakMode = .byTruncatingMiddle
@@ -254,10 +269,15 @@ extension Companion {
             if applying { btn.setPending(pendingTitle) }
             else if app.hasCleanInspection { btn.showFeedback(checkedTitle, key: .init(.appCheck, app.id)) }
             btn.pressed = { [weak self] in
-                guard let self, !self.isPending("setup_apply", target: app.id),
-                      !self.isPending("setup_remove_app", target: app.id) else { return }
-                self.feedback.expire(.init(.appCheck, app.id))
-                self.emit(["op":"setup_apply","harness":app.id], appCheck: app.hasCleanInspection)
+                guard let self, let current = resolvedSettingsApps.first(where: { $0.id == app.id }),
+                      current.status != "checking", !isPending("setup_disconnect_all"), !isPending("setup_apply", target: app.id),
+                      !isPending("setup_remove_app", target: app.id) else { return }
+                if current.status == "not_configured", case .setup = firstSignalStep,
+                   !resolvedSettingsApps.contains(where: { self.isPending("setup_apply", target: $0.id) }) {
+                    settingsRoot?.firstSignal = FirstSignalFlow(app: current.id)
+                }
+                feedback.expire(.init(.appCheck, current.id))
+                emit(["op":"setup_apply","harness":current.id], appCheck: current.hasCleanInspection)
             }
             card.addSubview(btn)
             var trailing: [NSView] = [btn]

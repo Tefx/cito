@@ -57,6 +57,8 @@ extension Companion {
 
     func closeUpdates(restoringFocus: Bool = true) {
         guard let surface = mountedUpdates else { return }
+        // Back allows edits in Settings; only an explicit cancel or window dismissal
+        // rejects the daemon's staged restart request.
         MenuControl.clearHoverWhere { $0.isDescendant(of: surface) }
         surface.removeFromSuperview()
         rebuild(preservingEditor: true)
@@ -118,7 +120,7 @@ final class UpdateSurface: NSView {
               UpdateCandidate(companion.updateState) == candidate else { return }
         companion.syncLiveDraftEditors()
         if candidate.major { confirmation = .major(candidate) }
-        else if hasDrafts { confirmation = .drafts(candidate) }
+        else if hasDrafts || companion.hasUnsavedDrafts { confirmation = .drafts(candidate) }
         else { companion.installUpdate(version: candidate.version, confirmMajor: false) }
         refresh()
         focusPrimary()
@@ -138,6 +140,16 @@ final class UpdateSurface: NSView {
         }
         refresh()
         focusPrimary()
+    }
+
+    @discardableResult
+    func cancelConfirmation() -> Bool {
+        guard let companion, confirmation != nil || companion.draftRestartRequest != nil else { return false }
+        confirmation = nil
+        if let request = companion.draftRestartRequest { companion.decideRestart(request, confirm: false) }
+        refresh()
+        focusPrimary()
+        return true
     }
 
     private static func validatedReleaseURL(_ raw: String?) -> URL {
@@ -218,7 +230,9 @@ final class UpdateSurface: NSView {
         case .checking: status = "Checking for updates…"
         case .installing: status = "Downloading and installing…"
         case .verifying: status = "Verifying update…"
-        case .staged: status = "Update staged. Cito is preparing to restart…"
+        case .staged: status = view.restart == nil
+            ? "Update staged. Cito is preparing to restart…"
+            : "Update verified. Waiting for restart approval."
         case .failed: status = "Update failed"
         case .idle:
             switch state?.state {
@@ -245,16 +259,18 @@ final class UpdateSurface: NSView {
             let prompt = label(message, "update_confirmation", down: 150, height: 44)
             prompt.maximumNumberOfLines = 2
             prompt.lineBreakMode = .byWordWrapping
-            let cancel = button(restart == nil ? "Cancel" : "Cancel Update", "cancel_update_confirmation") { [weak self] in
-                if let restart { self?.companion?.decideRestart(restart, confirm: false); return }
-                self?.companion?.syncLiveDraftEditors()
-                self?.confirmation = nil
-                self?.refresh()
-                self?.focusPrimary()
+            let cancel = button(restart == nil ? "Cancel" : "Cancel Update", "cancel_update_confirmation") {}
+            cancel.pressed = { [weak self, weak cancel] in
+                guard let self, cancel?.superview === self, rendered == view else { return }
+                cancelConfirmation()
             }
-            let accept = button(action, "confirm_update") { [weak self] in
-                if let restart { self?.companion?.decideRestart(restart, confirm: true) }
-                else { self?.confirmInstall() }
+            let accept = button(action, "confirm_update") {}
+            accept.pressed = { [weak self, weak accept] in
+                guard let self, accept?.superview === self, rendered == view else { return }
+                if let restart {
+                    guard companion.draftRestartRequest == restart else { return }
+                    companion.decideRestart(restart, confirm: true)
+                } else { confirmInstall() }
             }
             accept.style = .prominent
             layoutBar(in: self, insetLeft: inset, y: top - 229, height: 24, leading: [cancel, accept])

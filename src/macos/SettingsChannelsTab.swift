@@ -503,7 +503,32 @@ struct ChannelsPresentation: Equatable {
     }
 }
 
+struct PairingClipboard {
+    let editor: String
+    let text: String
+    let changeCount: Int
+}
+
 extension Companion {
+    // Called before the visibility gate: a copied pairing command can outlive
+    // the Settings window, but it must not outlive its account or code.
+    func reconcilePairingClipboard(receivedChannel: String?) {
+        guard let root = settingsRoot else { return }
+        if let owned = root.pairingClipboard {
+            let pairing = settingsChannels.editors[owned.editor]?.pairing
+            if (pairing?.command ?? pairing?.instruction) != owned.text {
+                if appPasteboard.changeCount == owned.changeCount { appPasteboard.clearContents() }
+                root.pairingClipboard = nil
+            }
+        }
+        guard let receivedChannel else { return }
+        let editor = channelEditorKey(hub: effectiveChannelHub, channel: receivedChannel)
+        guard let pairing = settingsChannels.editors[editor]?.pairing, case .displayed = pairing.origin,
+              let command = pairing.command, feedback.contains(.init(.channelPair, editor)),
+              readPasteboardString().utf8.elementsEqual(command.utf8) else { return }
+        root.pairingClipboard = .init(editor: editor, text: command, changeCount: appPasteboard.changeCount)
+    }
+
     func hubMatchesMountedChannels(_ action: [String: Any]) -> Bool {
         (action["hub"] as? String ?? effectiveChannelHub) == effectiveChannelHub
     }
@@ -845,8 +870,9 @@ extension Companion {
         inboxBar.addSubview(dot)
         let inboxTitle = textLabel("Inbox · @\(inbox.user)", .zero, size: 11, weight: .semibold)
         inboxTitle.identifier = NSUserInterfaceItemIdentifier("inbox_control_title")
-        inboxTitle.toolTip = inboxTitle.stringValue
-        inboxTitle.setAccessibilityLabel(inboxPaused ? inboxTitle.stringValue + " (Paused)" : inboxTitle.stringValue)
+        let inboxContext = "\(inboxTitle.stringValue) on \(inboxHub)"
+        inboxTitle.toolTip = inboxContext
+        inboxTitle.setAccessibilityLabel(inboxPaused ? inboxContext + " (Paused)" : inboxContext)
         inboxTitle.lineBreakMode = .byTruncatingMiddle
         let inboxDetail = textLabel(delivery.text, .zero, size: 10, color: pausedAppearance || !inbox.current ? delivery.color : CitoPalette.secondaryText)
         inboxDetail.identifier = NSUserInterfaceItemIdentifier("inbox_control_summary")
@@ -873,6 +899,13 @@ extension Companion {
                 frame: NSRect(x: 0, y: 0, width: 0, height: 22), from: .settings) { [weak self] in
                     self?.effectiveChannelHub == inboxHub && self?.channelHubReadiness(inboxHub).recovery == recovery
                 }
+            if recovery.hubAction == nil && recovery != .editHub {
+                button.pressed = { [weak self] in
+                    guard let self, effectiveChannelHub == inboxHub, channelHubReadiness(inboxHub).recovery == recovery else { return }
+                    openHubSettings(hub: inboxHub, edit: false)
+                    _ = allowReplacingHubDraft("opening settings for \(inboxHub)")
+                }
+            }
             button.isEnabled = button.isEnabled && effectiveChannelHub == inboxHub
             inboxBar.addSubview(button); inboxActions.append(button)
         }
@@ -921,7 +954,7 @@ extension Companion {
         let ack = SettingsCheckbox(title: ackTitle, target: channelsView,
                                    action: #selector(ChannelsSettingsView.toggleInboxAcknowledgement(_:)))
         ack.identifier = NSUserInterfaceItemIdentifier("inbox_ack_on_delivery")
-        ack.toolTip = "Clear unread badges on your Macs once an alert is delivered to an enabled external channel"
+        ack.toolTip = "Mark an inbox message read after all eligible external deliveries settle and at least one succeeds. This does not mark earlier messages read."
         ack.setAccessibilityLabel(ackTitle)
         ack.state = inbox.ackOnDelivery ? .on : .off
         ack.isEnabled = inbox.current && !inboxUpdatePending(hub: renderedHub)
@@ -1245,7 +1278,10 @@ extension Companion {
                 copy.pressed = { [weak self, weak copy] in
                     guard let self, let live = settingsChannels.editors[channelKey],
                           live.pairingInstruction == instruction, live.pairingCommand == channelUi.pairingCommand else { return }
-                    copyText(live.pairingCommand ?? instruction, control: copy, key: key)
+                    let text = live.pairingCommand ?? instruction
+                    if copyText(text, control: copy, key: key) {
+                        settingsRoot?.pairingClipboard = .init(editor: channelKey, text: text, changeCount: appPasteboard.changeCount)
+                    }
                 }
                 channelsView.bindAction(copy, channel: chId) { _, companion in
                     companion.settingsChannels.editors[channelKey]?.pairingInstruction == instruction

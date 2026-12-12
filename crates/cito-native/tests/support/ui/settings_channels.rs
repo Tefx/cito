@@ -925,7 +925,8 @@ fn same_name_channel_authority_change_discards_edits_pairing_and_test_receipts()
         input(&f, p, field, "previous account");
         control(&f, p, "pair_channel:channel");
         let pair = latest(&f, p, "channel_pair");
-        f.send(p, json!({"op":"pair_code","hub":"personal","channel_id":"channel","request_id":pair["request_id"],"instruction":"Previous account pairing code"}));
+        let command = "/start previous-account";
+        f.send(p, json!({"op":"pair_code","hub":"personal","channel_id":"channel","request_id":pair["request_id"],"instruction":"Previous account pairing code","pairing_command":command}));
         control(&f, p, "test_channel:channel");
         let request = latest(&f, p, "channel_test");
         let result = json!({"op":"channel_test_result","hub":"personal","channel_id":"channel","request_id":request["request_id"],"ok":true,"detail":"Previous account test"});
@@ -943,6 +944,12 @@ fn same_name_channel_authority_change_discards_edits_pairing_and_test_receipts()
             before.settings("pairing_instruction:channel")["text"],
             "Previous account pairing code"
         );
+        assert_eq!(before["clipboard"], command);
+        // An unrelated user copy wins, even if it contains exactly the same text.
+        let user_replaced_clipboard = key == "url";
+        if user_replaced_clipboard {
+            f.send(p, json!({"op":"test_clipboard","text":command}));
+        }
         cfg["hubs"][0][key] = json!(next);
         if key == "auth_mode" {
             cfg["hubs"][0]
@@ -971,6 +978,10 @@ fn same_name_channel_authority_change_discards_edits_pairing_and_test_receipts()
         assert!(fresh.settings("pairing_instruction:channel").is_null());
         assert!(fresh.settings("settings_channel_detail:channel").is_null());
         assert!(fresh.settings("settings_error_banner").is_null());
+        assert_eq!(
+            fresh["clipboard"],
+            if user_replaced_clipboard { command } else { "" }
+        );
         assert_eq!(fresh["pending_controls"], json!([]));
     }
 }
@@ -1627,7 +1638,10 @@ fn inbox_recovery_preserves_an_unsaved_add_or_edit_draft_on_another_tab() {
         assert_eq!(settings.settings("add_hub_form")["hidden"], false);
         assert_eq!(settings.settings(field)["text"], value);
         assert_eq!(settings.settings("submit_add_hub")["text"], submit);
-        assert!(settings.settings("add_hub_error").is_null());
+        assert_eq!(
+            settings.settings("add_hub_error")["text"],
+            "Save or cancel the current Hub draft before opening settings for work."
+        );
 
         project("auth_required");
         control(&f, p, "settings_tab:channels");

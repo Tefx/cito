@@ -2409,7 +2409,83 @@ fn hub_save_preserves_newer_drafts_and_rejects_a_late_error_on_retry() {
 }
 
 #[test]
-fn d12_onboarding_uses_inline_guidance_without_redundant_controls() {
+fn first_signal_guide_waits_for_setup_and_uses_only_the_builtin_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["apps"] = json!([
+        {"id":"fixture","display_name":"Fixture","tier":"stable","configured":false,
+         "status":"not_configured","detail":"Click Set Up to connect","paths":[]}
+    ]);
+    cfg["hubs"][0]["is_default"] = json!(false);
+    cfg["hubs"][1]["is_default"] = json!(true);
+    let projection = |cfg: &Value, listeners: Value| {
+        let mut frame = state_with_settings(cfg.clone());
+        frame["hubs"] = cfg["hubs"].clone();
+        frame["listeners"] = listeners;
+        frame["harnesses"][0]["reload_command"] = json!("/reload");
+        frame
+    };
+    send_ui_fixture(&f, p, projection(&cfg, json!([])));
+    control(&f, p, "open_settings");
+    let setup = inspect(&f, p);
+    assert_eq!(
+        setup.settings("first_signal_step")["text"],
+        "First Signal · Set Up an App"
+    );
+    assert!(setup.settings("first_signal_continue").is_null());
+    control(&f, p, "setup_app:fixture");
+    let request = latest(&f, p, "setup_apply");
+    f.send(p, json!({"op":"error","source_op":"setup_apply","request_id":request["request_id"],"error":"Setup did not complete"}));
+    assert_eq!(
+        inspect(&f, p).settings("first_signal_step")["text"],
+        setup.settings("first_signal_step")["text"]
+    );
+    control(&f, p, "setup_app:fixture");
+    let retry = latest(&f, p, "setup_apply");
+    assert_ne!(retry["request_id"], request["request_id"]);
+    cfg["apps"][0]["configured"] = json!(true);
+    cfg["apps"][0]["status"] = json!("ready");
+    let mut configured = projection(&cfg, json!([]));
+    configured["source_op"] = json!("setup_apply");
+    configured["request_id"] = retry["request_id"].clone();
+    configured["committed"] = json!(true);
+    send_ui_fixture(&f, p, configured);
+    let listen = inspect(&f, p);
+    assert_eq!(
+        listen.settings("first_signal_step")["text"],
+        "First Signal · Listen Locally"
+    );
+    assert!(nodes(&listen["settings_items"]).iter().any(|n| {
+        n["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Run /reload in Fixture"))
+    }));
+    control(&f, p, "first_signal_continue");
+    assert_eq!(latest(&f, p, "open_directory")["hub"], "personal");
+    assert_eq!(latest(&f, p, "open_directory")["harness"], "fixture");
+    send_ui_fixture(&f, p, projection(&cfg, json!([listener()])));
+    assert_eq!(
+        inspect(&f, p).settings("first_signal_step")["text"],
+        "First Signal · Try the Local Inbox"
+    );
+    control(&f, p, "copy_first_signal_test");
+    assert_eq!(
+        inspect(&f, p)["clipboard"],
+        "cito send --hub personal --to @self --message 'Hello from Cito'"
+    );
+    control(&f, p, "first_signal_continue");
+    let inbox = latest(&f, p, "open_directory");
+    assert_eq!(inbox["mode"], "activity");
+    assert_eq!(inbox["hub"], "personal");
+    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+    assert_eq!(f.frames_for(p, "hub_action").count(), 0);
+    control(&f, p, "dismiss_first_signal");
+    assert!(inspect(&f, p).settings("first_signal_step").is_null());
+}
+
+#[test]
+fn settings_navigation_after_setup_keeps_channel_selection_current() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();

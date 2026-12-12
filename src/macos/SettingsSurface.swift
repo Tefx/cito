@@ -9,7 +9,7 @@ enum SettingsTab: String, CaseIterable {
         if Companion.channelControlOps.contains(operation) || operation == "human_inbox_update" { return .channels }
         if Companion.hubOrderOps.contains(operation) { return .hubs }
         switch operation {
-        case "setup_apply", "setup_remove_app", "setup_disconnect_all": return .apps
+        case "setup_apply", "setup_remove_app", "setup_disconnect_all", "set_launch_at_login": return .apps
         case "set_host_name", "set_host_hub", "hub_action", "setup_toggle_hub", "setup_remove_hub", "set_auto_listen": return .hubs
         default: return nil
         }
@@ -35,6 +35,16 @@ final class SettingsRootView: NSView {
     var connectorHub: String?
     enum JoinReview { case implicit, explicit(Bool) }
     var joinReview: JoinReview?
+    var firstSignal: FirstSignalFlow?
+    var pairingClipboard: PairingClipboard?
+}
+
+struct FirstSignalFlow: Equatable {
+    let app: String
+
+    enum Step: Equatable {
+        case setup(String), listen(name: String, hub: String?, reload: String), test(hub: String)
+    }
 }
 
 private final class SettingsScrollView: NSScrollView {
@@ -103,11 +113,12 @@ struct SettingsPresentation {
     var pending: [SettingsTab: Set<String>]
     var banner: Companion.Diagnostic?
     var launchAtLogin: Bool
+    var firstSignal: FirstSignalFlow.Step?
 
     func changedTabs(from old: Self) -> Set<SettingsTab> {
         var tabs: Set<SettingsTab> = []
         if apps != old.apps || harnesses != old.harnesses || activeAppSessions != old.activeAppSessions ||
-            reloadRequiredHarnesses != old.reloadRequiredHarnesses || appChecks != old.appChecks {
+            reloadRequiredHarnesses != old.reloadRequiredHarnesses || appChecks != old.appChecks || firstSignal != old.firstSignal {
             tabs.insert(.apps)
         }
         if hostName != old.hostName || hostNameEditor != old.hostNameEditor ||
@@ -153,7 +164,8 @@ extension Companion {
             appChecks: feedback.deadlines(for: .appCheck), hostName: hostNameSettings,
             hostNameEditor: hostNameEditor, hubRows: resolvedSettingsHubs, host: settings?.host_hub, hostNotice: hostError, hubForm: hubForm,
             hostPort: hostPort, hostPortFeedback: feedback.deadline(.init(.hostPort)),
-            channels: channel, mountedChannels: mounted, pending: pending, banner: visibleSettingsBanner, launchAtLogin: settings?.launch_at_login == true)
+            channels: channel, mountedChannels: mounted, pending: pending, banner: visibleSettingsBanner,
+            launchAtLogin: settings?.launch_at_login == true, firstSignal: firstSignalStep)
     }
 
     func acceptSettings(_ value: SettingsPayload, hub: String? = nil, channelSave: PendingControl? = nil, savedRequest: String? = nil, sourceOp: String? = nil, confirmHubSave: Bool = false, savedHub: String? = nil, projectedHostAction: DiagnosticOwner? = nil) {
@@ -182,20 +194,20 @@ extension Companion {
         if !hasCheckedFirstLaunchOnboarding {
             guard !apps.isEmpty, !apps.contains(where: { $0.status == "checking" }) else { return }
             hasCheckedFirstLaunchOnboarding = true
-            guard !headless, !apps.contains(where: { $0.isConfigured || $0.status == "error" }) else { return }
-            let stateDir = ProcessInfo.processInfo.environment["CITO_STATE_DIR"] ?? "~/.cito"
-            let marker = (stateDir as NSString).expandingTildeInPath + "/onboarding-shown"
+            guard !apps.contains(where: \.isConfigured),
+                  let first = apps.first(where: { $0.status == "not_configured" }) else { return }
+            let marker = onboardingMarker
             guard !FileManager.default.fileExists(atPath: marker) else { return }
             pendingOnboardingMarker = marker
-            // A previously mounted panel records navigation even after it closes.
-            // Automatic presentation must not activate Cito or queue a focus change.
-            if settingsPanel == nil && directoryPanel == nil && !menuOpen {
+            settingsRoot?.firstSignal = FirstSignalFlow(app: first.id)
+            if !headless && settingsPanel == nil && directoryPanel == nil && !menuOpen {
                 openSettingsPanel(tab: .apps, activate: false)
             }
             return
         }
         // Only the daemon's committed setup projection can complete onboarding.
         guard let marker = pendingOnboardingMarker, apps.contains(where: \.isConfigured) else { return }
+        if headless { pendingOnboardingMarker = nil; return }
         do {
             try FileManager.default.createDirectory(atPath: (marker as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             try "1\n".write(toFile: marker, atomically: true, encoding: .utf8)
@@ -203,6 +215,136 @@ extension Companion {
         } catch {
             diagnostic("Could not record completion of initial setup.")
         }
+    }
+
+    private var onboardingMarker: String {
+        let stateDir = ProcessInfo.processInfo.environment["CITO_STATE_DIR"] ?? "~/.cito"
+        return (stateDir as NSString).expandingTildeInPath + "/onboarding-shown"
+    }
+
+    func allowReplacingHubDraft(_ nextAction: String) -> Bool {
+        let composing = settingsFieldControls.contains { id, field in
+            HubFormState.fieldKeys[id] != nil && (field.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true
+        }
+        if !composing { syncAddHubFieldsFromControls() }
+        guard hubForm.hasUnsavedDraft || composing else { return true }
+        hubForm.error = .init("Save or cancel the current Hub draft before \(nextAction).")
+        rebuildSettingsPanel(preservingEditor: true, revealAddHub: true, syncFields: false, tabs: [.hubs])
+        return false
+    }
+
+    var firstSignalStep: FirstSignalFlow.Step? {
+        guard let flow = settingsRoot?.firstSignal,
+              let app = resolvedSettingsApps.first(where: { $0.id == flow.app }) else { return nil }
+        guard app.hasCleanInspection else { return .setup(app.display_name) }
+        let local = resolvedSettingsHubs.first { $0.is_builtin == true && $0.enabled }
+        if let local, local.readiness == .connected,
+           listeners.contains(where: { $0.hub == local.name && $0.harness == app.id }) {
+            return .test(hub: local.name)
+        }
+        let candidate = available.first { $0.harness == app.id && $0.needs_reload == true }
+        return .listen(name: app.display_name, hub: local?.name, reload: projectedAppReloadHint(for: app, candidate: candidate))
+    }
+
+    func makeFirstSignalGuide(width: CGFloat, allowance: CGFloat) -> NSView? {
+        guard let step = firstSignalStep else { return nil }
+        let title: String
+        let detail: String
+        var action: (title: String, run: () -> Void)?
+        var testCommand: String?
+        switch step {
+        case .setup(let app):
+            title = "First Signal · Set Up an App"
+            detail = "Set up \(app) below, or choose another inspected app. Setup connects that app to Cito; it does not send a message."
+        case .listen(_, nil, let reload):
+            title = "First Signal · Listen Locally"
+            detail = "\(reload) Enable the built-in Hub in Hubs & Network to continue locally. No remote sign-in is needed."
+        case .listen(let name, .some(let hub), let reload):
+            title = "First Signal · Listen Locally"
+            detail = "\(reload) In Directory, choose Listen next to your \(name) session under Available on This Mac, then return here."
+            action = ("Open Local Directory…", { [weak self] in
+                guard let self, let app = settingsRoot?.firstSignal?.app else { return }
+                directoryHub = hub
+                directoryHarnessFilter = .plugin(app)
+                activeDirectoryScope = .all
+                directoryQuery = ""
+                directorySearchField?.stringValue = ""
+                openDirectoryPanel()
+                refreshDirectoryViews(resetDirectoryViewport: true)
+            })
+        case .test(let hub):
+            title = "First Signal · Try the Local Inbox"
+            detail = "Run this command in Terminal, then open Inbox to read your test."
+            testCommand = "cito send --hub \(hub) --to @self --message 'Hello from Cito'"
+            action = ("Open Local Inbox", { [weak self] in
+                guard let self else { return }
+                directoryHub = hub
+                directoryQuery = ""
+                directorySearchField?.stringValue = ""
+                activeActivityFilter = .me
+                openDirectoryPanel(mode: .activity)
+                refreshDirectoryViews(resetDirectoryViewport: true)
+            })
+        }
+        let inset = CitoMetrics.cardInset
+        let textWidth = width - 2 * inset
+        let height = max(16, measureWrappedHeight(detail, width: textWidth - allowance, font: .systemFont(ofSize: CitoMetrics.supportingText)))
+        let commandFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let commandHeight = testCommand.map { max(16, measureWrappedHeight($0, width: textWidth - allowance, font: commandFont)) } ?? 0
+        let commandSpace = commandHeight > 0 ? commandHeight + CitoMetrics.gap : 0
+        let guide = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height + commandSpace + 66))
+        guide.identifier = NSUserInterfaceItemIdentifier("first_signal_guide")
+        guide.autoresizingMask = [.width]
+        let heading = textLabel(title, NSRect(x: inset, y: height + commandSpace + 42, width: textWidth, height: 18), size: CitoMetrics.rowText, weight: .semibold)
+        heading.identifier = NSUserInterfaceItemIdentifier("first_signal_step")
+        let body = textLabel(detail, NSRect(x: inset, y: 34 + commandSpace, width: textWidth, height: height), size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+        body.maximumNumberOfLines = 0
+        body.lineBreakMode = .byWordWrapping
+        body.isSelectable = true
+        for label in [heading, body] { label.autoresizingMask = [.width]; guide.addSubview(label) }
+        let dismiss = MenuControl("Dismiss Guide", frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+        dismiss.identifier = NSUserInterfaceItemIdentifier("dismiss_first_signal")
+        dismiss.pressed = { [weak self] in
+            guard let self else { return }
+            settingsRoot?.firstSignal = nil
+            rebuildSettingsPanel(tabs: [.apps])
+            if let root = settingsRoot, let tab: MenuControl = findView(in: root, id: "settings_tab:apps") {
+                settingsPanel?.makeFirstResponder(tab)
+            }
+        }
+        guide.addSubview(dismiss)
+        var actions = [dismiss]
+        if let testCommand {
+            let command = textLabel(testCommand, NSRect(x: inset, y: 34, width: textWidth, height: commandHeight))
+            command.font = commandFont
+            command.identifier = NSUserInterfaceItemIdentifier("first_signal_test_command")
+            command.isSelectable = true
+            command.maximumNumberOfLines = 0
+            command.lineBreakMode = .byWordWrapping
+            command.autoresizingMask = [.width]
+            guide.addSubview(command)
+            let copy = MenuControl("Copy Test Command", frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+            copy.identifier = NSUserInterfaceItemIdentifier("copy_first_signal_test")
+            copy.pressed = { [weak self, weak copy] in
+                guard let self, firstSignalStep == step else { return }
+                copyText(testCommand, control: copy)
+            }
+            guide.addSubview(copy)
+            actions.append(copy)
+        }
+        if let action {
+            let next = MenuControl(action.title, frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+            next.identifier = NSUserInterfaceItemIdentifier("first_signal_continue")
+            next.style = .prominent
+            next.pressed = { [weak self] in
+                guard self?.firstSignalStep == step else { return }
+                action.run()
+            }
+            guide.addSubview(next)
+            actions.append(next)
+        }
+        layoutBar(in: guide, insetRight: inset, y: 6, height: 22, trailing: actions)
+        return guide
     }
 
     // MARK: - Surface 3: Native AppKit Settings Window (520 × 460 pt)
@@ -218,6 +360,9 @@ extension Companion {
         window.handlesNativeShortcuts = headless
         let root = SettingsRootView(frame:NSRect(x:0,y:0,width:520,height:460))
         root.identifier = NSUserInterfaceItemIdentifier("settings_panel")
+        if pendingOnboardingMarker != nil, let first = resolvedSettingsApps.first(where: { $0.status == "not_configured" }) {
+            root.firstSignal = FirstSignalFlow(app: first.id)
+        }
         let effect = NSVisualEffectView(frame:root.bounds)
         effect.material = .windowBackground; effect.blendingMode = .behindWindow; effect.state = .followsWindowActiveState
         root.addSubview(effect); window.contentView = root
@@ -258,7 +403,9 @@ extension Companion {
             guard let tab: SettingsTab = ["command-1": .apps, "command-2": .channels, "command-3": .hubs][key] else { return }
             navigateSettings(to: tab)
         case "escape":
-            if mountedUpdates != nil { closeUpdates() }
+            if let updates = mountedUpdates {
+                if !updates.cancelConfirmation() { closeUpdates() }
+            }
             else if !draftEditFenceActive && activeSettingsTab == .hubs && hubForm.isOpen {
                 hubForm = HubFormState(); settingsRoot?.joinReview = nil; rebuildSettingsPanel()
             }
@@ -360,6 +507,7 @@ extension Companion {
     }
 
     func rebuildSettingsPanel(preservingEditor: Bool? = nil, revealAddHub: Bool = false, revealChannel: String? = nil, revealPairing: Bool = false, revealEditorScope: String = "hub", syncFields: Bool = true, scrollerStyle: NSScroller.Style? = nil, tabs: Set<SettingsTab>? = nil) {
+        reconcilePairingClipboard(receivedChannel: revealPairing ? revealChannel : nil)
         if let scrollerStyle {
             // A style notification changes geometry, not the mounted Settings state.
             for case let scroll as SettingsScrollView in settingsPanel?.contentView?.subviews ?? [] {
@@ -624,8 +772,11 @@ extension Companion {
         }
         let login: NSButton? = findView(in: root, id: "settings_launch_at_login")
         let state: NSControl.StateValue = settings?.launch_at_login == true ? .on : .off
-        let loginChanged = login?.state != state
-        if loginChanged { login?.state = state }
+        let loginVisible = resolvedSettingsApps.contains(where: \.isConfigured) || state == .on
+        let loginChanged = login?.state != state || login?.isHidden == loginVisible
+        login?.state = state
+        login?.isHidden = !loginVisible
+        login?.isEnabled = loginVisible && !draftEditFenceActive && !isPending("set_launch_at_login")
         let existing = root.subviews.first { $0.identifier?.rawValue == "settings_error_banner" }
         let label: NSTextField? = existing.flatMap { findView(in: $0, id: "settings_error_label") }
         let notice = visibleSettingsBanner
@@ -661,7 +812,9 @@ extension Companion {
         let enabled = sender.state == .on
         // The settings receipt, not the local click, owns the committed value.
         sender.state = settings?.launch_at_login == true ? .on : .off
+        guard !sender.isHidden, !draftEditFenceActive, !isPending("set_launch_at_login") else { return }
         emit(["op": "set_launch_at_login", "enabled": enabled])
+        sender.isEnabled = !isPending("set_launch_at_login")
     }
 
     func openSettingsPanel(tab: SettingsTab? = nil, channelHub: String? = nil, activate: Bool = true) {
@@ -676,6 +829,7 @@ extension Companion {
     func closeSettingsPanel() {
         MenuControl.clearHoverWhere { $0.window === self.settingsPanel }
         settingsVisible = false
+        if let request = draftRestartRequest { decideRestart(request, confirm: false) }
         if let updates = mountedUpdates {
             updates.removeFromSuperview()
             rebuild(preservingEditor: true)

@@ -706,6 +706,9 @@ extension Companion {
         toggleHostBtn.reservedTitles = [startTitle, stopTitle, startingTitle, stoppingTitle].map { ($0, nil) }
         toggleHostBtn.identifier = NSUserInterfaceItemIdentifier("toggle_host_hub")
         toggleHostBtn.style = .neutral
+        toggleHostBtn.toolTip = hostHub.enabled
+            ? "Stop network sharing. This Mac's local Hub and its data stay available."
+            : "Start network sharing using the saved port (\(hostHub.port))."
         let hostStatus=roundedView(NSRect(x:0,y:0,width:6,height:6),radius:3,color:hubError != nil ? CitoPalette.dangerText : hostHub.running ? CitoPalette.successText : CitoPalette.secondaryText)
         hostStatus.identifier=NSUserInterfaceItemIdentifier("host_hub_status")
         hostStatus.toolTip=hubError ?? (hostHub.running ? "Sharing is running" : hostHub.enabled ? "Sharing is starting" : "Sharing is stopped")
@@ -855,6 +858,7 @@ extension Companion {
         addBtn.identifier = NSUserInterfaceItemIdentifier("open_add_hub")
         addBtn.pressed = { [weak self] in
             guard let self, !draftEditFenceActive else { return }
+            guard allowReplacingHubDraft("adding another Hub") else { return }
             let open = self.hubForm.isEditing || !self.hubForm.isOpen
             self.hubForm = HubFormState(mode: open ? .add : .closed)
             self.settingsRoot?.joinReview = nil
@@ -1081,7 +1085,7 @@ extension Companion {
                 var action: [String: Any] = [
                     "op": "setup_save_hub",
                     "name": name,
-                    "set_default": self.reviewedJoinDefault ?? !self.hubForm.isEditing
+                    "set_default": self.reviewedJoinDefault ?? !self.hasEnabledRemoteDefault
                 ]
                 if self.hubForm.urlChanged { action["url"] = url }
                 if let initial = self.hubForm.initialHub, !self.editingBuiltinHub { action["expected_url"] = initial.url }
@@ -1136,10 +1140,14 @@ extension Companion {
         mountSettingsCards(hubsView, on: scroll)
     }
 
+    private var hasEnabledRemoteDefault: Bool {
+        resolvedSettingsHubs.contains { $0.enabled && $0.is_default && $0.is_builtin != true }
+    }
+
     private var reviewedJoinDefault: Bool? {
         guard !hubForm.isEditing, let review = settingsRoot?.joinReview else { return nil }
         switch review {
-        case .implicit: return !resolvedSettingsHubs.contains { $0.enabled && $0.is_default && $0.is_builtin != true }
+        case .implicit: return !hasEnabledRemoteDefault
         case .explicit(let selected): return selected
         }
     }
@@ -1210,7 +1218,10 @@ extension Companion {
                     if op == "setup_toggle_hub" || op == "setup_remove_hub" {
                         guard !live.enabled || resolvedSettingsHubs.filter(\.enabled).count > 1 else { return }
                     }
-                    if op == "setup_remove_hub" { settingsRoot?.hubRemoval = nil }
+                    if op == "setup_remove_hub" {
+                        guard live.is_builtin != true, settingsRoot?.hubRemoval == live.formProfile else { return }
+                        settingsRoot?.hubRemoval = nil
+                    }
                     emit(fields.merging(["op":op, "hub":name]) { _, value in value }, from: .settings)
                     if op == "set_auto_listen" { rebuildSettingsPanel(tabs: [.hubs]) }
                 }
@@ -1240,9 +1251,12 @@ extension Companion {
             }
             primary.append(overflow)
             var lower: [NSView] = []
-            if let url = hub.advertisedMCPURL {
+            if hub.enabled, let url = hub.advertisedMCPURL {
                 let copy = makeMCPCopyControl(id: "copy_hub_mcp_url:\(name)", height: 22)
-                copy.pressed = { [weak self, weak copy] in self?.copyText(url, control: copy, feedback: copiedMCPTitle) }
+                copy.pressed = { [weak self, weak copy] in
+                    guard let self, resolvedSettingsHubs.contains(where: { $0.name == name && $0.enabled && $0.advertisedMCPURL == url }) else { return }
+                    copyText(url, control: copy, feedback: copiedMCPTitle)
+                }
                 row.addSubview(copy); lower.append(copy)
             }
             if hub.enabled {
