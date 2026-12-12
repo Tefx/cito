@@ -503,6 +503,310 @@ fn cli_raw_and_encoded_references_do_not_share_a_prefix_namespace() {
     let (ok, out, err) = inbox(&["--ack-encoded", &URL_SAFE_NO_PAD.encode(decoy)]);
     assert!(ok && err.is_empty(), "{out} {err}");
     assert!(!unread(decoy));
+
+    // A page and an explicit selector are independent ACK coordinates.
+    let human_unread = || {
+        f.rows("SELECT s.signal_id FROM local_signals s JOIN local_listeners l USING(hub, listener_id) WHERE l.harness='human' AND s.acknowledged_at_ms IS NULL ORDER BY s.seq")
+    };
+    wait(|| human_unread().len() >= 4);
+    let other_inbox = human_unread();
+    for id in [
+        "page:first",
+        "page:next",
+        "gap:middle",
+        "off:page!",
+        "union:off!",
+    ] {
+        publish(id);
+        wait(|| unread(id));
+    }
+    let (ok, out, err) = inbox(&["--peek", "--json"]);
+    assert!(ok && err.is_empty(), "{out} {err}");
+    let all: Value = serde_json::from_str(&out).unwrap();
+    let selector = |i: usize| all["signals"][i]["signal_id"].as_str().unwrap();
+    let read = |flags: &[&str], first: Option<&str>, count| {
+        let (ok, out, err) = inbox(&[&["--json", "--limit", "1"], flags].concat());
+        assert!(ok && err.is_empty(), "{out} {err}");
+        let page: Value = serde_json::from_str(&out).unwrap();
+        assert!(page.get("acked_count").is_none(), "{page}");
+        assert_eq!(
+            page["signals"].as_array().unwrap().len(),
+            usize::from(first.is_some())
+        );
+        assert_eq!(page["signals"][0]["signal_id"].as_str(), first);
+        assert_eq!(page["acknowledged_count"], count);
+    };
+    read(&["--peek"], Some(selector(0)), 0);
+    read(&[], Some(selector(0)), 1);
+    assert!(!unread("page:first") && unread("page:next"));
+    read(
+        &["--ack-encoded", &URL_SAFE_NO_PAD.encode(selector(3))],
+        Some(selector(1)),
+        1,
+    );
+    assert!(unread("page:next") && !unread("off:page!"));
+    read(
+        &[
+            "--ack-all",
+            "--ack-encoded",
+            &URL_SAFE_NO_PAD.encode(selector(4)),
+        ],
+        Some(selector(1)),
+        2,
+    );
+    assert!(!unread("page:next") && !unread("union:off!") && unread("gap:middle"));
+    read(&[], Some(selector(2)), 1);
+    read(&[], None, 0);
+    assert_eq!(human_unread(), other_inbox);
+}
+
+#[test]
+fn cli_terminal_routes_and_redirected_protocol_output() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let (ok, help, err) = f.command(NATIVE, &["help", "inbox"], "");
+    assert!(
+        ok && err.is_empty()
+            && help
+                .lines()
+                .find(|line| !line.starts_with(' ') && !line.starts_with("Usage:"))
+                .is_some_and(|line| line == "Preview safely: cito inbox --peek"),
+        "{help} {err}"
+    );
+    assert!(help.contains("outside that page"));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let target = enroll(&f, meta);
+    let exact = format!("local:{}", target["listener_id"].as_str().unwrap());
+    let pty = r#"
+import errno, fcntl, os, struct, subprocess, sys, termios
+master, slave = os.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, int(sys.argv[1]), 0, 0))
+    with subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=slave) as child:
+        os.close(slave)
+        slave = None
+        try:
+            while True:
+                try:
+                    data = os.read(master, 8192)
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        break
+                    raise
+                if not data:
+                    break
+                sys.stdout.buffer.write(data)
+        finally:
+            if child.poll() is None:
+                child.wait(timeout=5)
+        sys.exit(child.returncode)
+finally:
+    os.close(master)
+    if slave is not None:
+        os.close(slave)
+"#;
+    for width in ["40", "80", "120"] {
+        let (ok, out, err) = f.command(
+            "python3",
+            &["-c", pty, width, NATIVE, "find", "--harness", "fixture"],
+            "",
+        );
+        assert!(ok && err.is_empty(), "{out} {err}");
+        assert!(out.starts_with("Find: network"), "{out}");
+        assert!(out.contains("1 listener (1 online)"), "{out}");
+        assert!(out.lines().any(|line| line.trim() == exact), "{out}");
+        let guidance = "  Use an exact route with cito send --to.";
+        assert_eq!(
+            out.lines().any(|line| line == guidance),
+            guidance.len() <= width.parse().unwrap(),
+            "{out}"
+        );
+        let (ok, status, err) = f.command(
+            "python3",
+            &["-c", pty, width, NATIVE, "status", "--hub", "local"],
+            "",
+        );
+        assert!(ok && err.is_empty(), "{status} {err}");
+        assert!(status.starts_with("LISTENING AGENT SESSIONS (local)"));
+        assert!(status.contains("This device") && status.contains("Auto-Listen:"));
+    }
+    let (ok, redirected, err) = f.command(NATIVE, &["find", "--harness", "fixture"], "");
+    assert!(
+        ok && err.is_empty() && redirected.starts_with("1 listener"),
+        "{redirected} {err}"
+    );
+    let (ok, routes, err) = f.command(
+        "python3",
+        &["-c", pty, "40", NATIVE, "find", "--harness", "human"],
+        "",
+    );
+    assert!(ok && err.is_empty(), "{routes} {err}");
+    let copied = routes
+        .lines()
+        .find(|line| line.starts_with("    local:"))
+        .unwrap()
+        .trim();
+    let (ok, sent, err) = f.command(
+        NATIVE,
+        &[
+            "send",
+            "--harness",
+            "fixture",
+            "--session",
+            "session-1",
+            "--to",
+            copied,
+            "-m",
+            "Use the exact route",
+            "--json",
+        ],
+        "",
+    );
+    assert!(ok && err.is_empty(), "{sent} {err}");
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["status"], "wake_accepted");
+    wait(|| {
+        !f.rows("SELECT signal_id FROM local_signals WHERE message='Use the exact route'")
+            .is_empty()
+    });
+
+    let request = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"cito_find\"}}\n",
+    );
+    for args in [&[][..], &["mcp-stdio"][..]] {
+        let (ok, stdout, stderr) = f.command(NATIVE, args, request);
+        assert!(ok && stderr.is_empty(), "{stdout} {stderr}");
+        let frames: Vec<Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 2, "{stdout}");
+        let list = frames.iter().find(|frame| frame["id"] == 1).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+        let result = &frames.iter().find(|frame| frame["id"] == 2).unwrap()["result"];
+        assert!(result.get("structuredContent").is_none());
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(!body["listeners"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn cli_stop_and_human_controls_keep_their_hub_and_device_scopes() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (hub_child, port) = host.hub();
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}")}
+    }}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let run = |args: &[&str]| {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(ok && err.is_empty(), "{args:?}: {out} {err}");
+        out
+    };
+    let listen = |hub| {
+        f.tool(
+            "cito_listen",
+            json!({"hub":hub,"about":"Review","title":"Reviewer","tag":"review"}),
+            meta.clone(),
+        )
+    };
+    let on_work = listen("work");
+    let on_local = listen("local");
+    assert_eq!(on_work["listen_mode"], "manual");
+    assert_eq!(on_local["listen_mode"], "manual");
+    for hub in ["work", "local"] {
+        f.action_ok(json!({"op":"set_auto_listen","hub":hub,"enabled":true}));
+    }
+    let auto = |name: &str| {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == name)
+            .unwrap()["auto_listen"]
+            .as_bool()
+    };
+    let active_agents = || {
+        f.rows("SELECT hub FROM local_listeners WHERE harness='fixture' AND status='ACTIVE' ORDER BY hub")
+    };
+    let stopped = run(&[
+        "unlisten",
+        "--hub",
+        "work",
+        "--harness",
+        "fixture",
+        "--session",
+        "session-1",
+    ]);
+    assert!(
+        stopped.contains("Hub Auto-Listen unchanged") && stopped.contains("on work"),
+        "{stopped}"
+    );
+    assert_eq!(active_agents(), [json!({"hub":"local"})]);
+    assert_eq!(auto("work"), Some(true));
+    for enabled in [false, true] {
+        f.action_ok(json!({"op":"set_auto_listen","hub":"work","enabled":enabled}));
+        assert_eq!(auto("work"), Some(enabled));
+        assert_eq!(active_agents(), [json!({"hub":"local"})]);
+    }
+    let restored = listen("work");
+    assert_eq!(
+        restored["canonical_listener_id"],
+        on_work["canonical_listener_id"]
+    );
+    assert!(restored["binding_generation"].as_u64() > on_work["binding_generation"].as_u64());
+
+    let attached = run(&["listen", "--harness", "human", "--hub", "local"]);
+    assert!(attached.starts_with("Human device attached on local"));
+    let paused = run(&["inbox", "pause", "--hub", "local"]);
+    assert!(paused.contains("delivery paused") && paused.contains("attachment was not changed"));
+    let detached = run(&["unlisten", "--harness", "human", "--hub", "local"]);
+    assert!(detached.starts_with("This Human device detached on local"));
+    let status = run(&["status", "--hub", "local"]);
+    assert!(
+        status.contains("Paused") && status.contains("This device detached"),
+        "{status}"
+    );
+
+    let bulk = run(&["unlisten", "--all", "--hub", "work"]);
+    assert!(
+        bulk.contains("this Mac's agent listeners on work")
+            && bulk.contains("Auto-Listen turned off"),
+        "{bulk}"
+    );
+    assert_eq!(auto("work"), Some(false));
+    assert_eq!(auto("local"), Some(true));
+    assert_eq!(active_agents(), [json!({"hub":"local"})]);
+
+    listen("work");
+    host.stop(hub_child);
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &[
+            "unlisten",
+            "--hub",
+            "work",
+            "--harness",
+            "fixture",
+            "--session",
+            "session-1",
+        ],
+        "",
+    );
+    assert!(
+        !ok && out.is_empty() && err.contains("Stop or detach incomplete"),
+        "{out} {err}"
+    );
+    assert_eq!(active_agents(), [json!({"hub":"local"})]);
+    assert_eq!(
+        f.rows("SELECT DISTINCT hub FROM pending_hub_detaches"),
+        [json!({"hub":"work"})]
+    );
 }
 
 #[test]
@@ -1851,15 +2155,40 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
         .unwrap()
         .into_json()
         .unwrap();
+    let hosted = |method, params: Value| -> Value {
+        let result: Value = http
+            .post(&format!("{url}/mcp"))
+            .set(
+                "Authorization",
+                &format!("Bearer {}", credential["id_token"].as_str().unwrap()),
+            )
+            .send_json(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert!(result.get("error").is_none(), "{result}");
+        result["result"].clone()
+    };
     let tool = |name, args: Value| {
-        let result: Value = http.post(&format!("{url}/mcp"))
-            .set("Authorization", &format!("Bearer {}", credential["id_token"].as_str().unwrap()))
-            .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
-            .unwrap().into_json().unwrap();
-        let payload = &result["result"]["structuredContent"];
+        let result = hosted("tools/call", json!({"name":name,"arguments":args}));
+        let payload = &result["structuredContent"];
         assert_eq!(payload["ok"], true, "{result}");
+        let text: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(&text, payload);
         payload.clone()
     };
+    let inventory = hosted("tools/list", json!({}));
+    assert!(hosted("initialize", json!({}))
+        .get("instructions")
+        .is_none());
+    let hosted_tools = inventory["tools"].as_array().unwrap();
+    assert_eq!(hosted_tools.len(), 7);
+    assert_eq!(hosted_tools[6]["_meta"]["ui"]["visibility"], json!(["app"]));
+    assert!(hosted_tools[5]["description"]
+        .as_str()
+        .unwrap()
+        .contains("ask the local user"));
     let mut expected = tool(
         "cito_listen",
         json!({"about":"Review requests","title":"Reviewer"}),
@@ -1874,6 +2203,59 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
         expected["scope"] = json!(scope);
         assert_eq!(tool("cito_status", json!({}))["nodes"], json!([expected]));
     }
+    let local_poll = f.tool_result("cito_poll", json!({}), json!({}));
+    assert_eq!(local_poll["isError"], true);
+    assert!(local_poll.get("structuredContent").is_none());
+    let session = &expected["session"];
+    // An identically spelled session assertion cannot turn into a native caller.
+    for meta in [json!({}), json!({"expected_harness":"human"})] {
+        let result = f.tool_result("cito_inbox", json!({"session":session}), meta.clone());
+        let text: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            text["error"]["code"],
+            if meta.is_null() || meta == json!({}) {
+                "BINDING_REQUIRED"
+            } else {
+                "FORBIDDEN"
+            }
+        );
+    }
+    let source = tool(
+        "cito_listen",
+        json!({"session":"source","about":"Sends review requests"}),
+    );
+    assert_ne!(source["session"], *session);
+    let sent = tool(
+        "cito_send",
+        json!({"session":"source","to":expected["display_address"],"message":"Review the release"}),
+    );
+    let peek = tool("cito_inbox", json!({"session":session,"ack_all":false}));
+    assert_eq!(peek["acked_count"], 0);
+    assert!(peek.get("acknowledged_count").is_none());
+    let reference = peek["signals"][0]["signal_id"].as_str().unwrap();
+    assert!(reference.ends_with(sent["signal_id"].as_str().unwrap()));
+    let read = tool("cito_inbox", json!({"session":session}));
+    assert_eq!(read["signals"], peek["signals"]);
+    assert_eq!(read["acked_count"], 1);
+    assert_eq!(
+        tool("cito_inbox", json!({"session":session}))["signals"],
+        json!([])
+    );
+    let detached = tool("cito_unlisten", json!({"session":session}));
+    assert_eq!(detached["availability"], "UNLISTENED");
+    let rebound = tool("cito_listen", json!({"session":session,"about":"Rebound"}));
+    assert!(rebound["binding_generation"].as_u64() > detached["binding_generation"].as_u64());
+    let stale = hosted(
+        "tools/call",
+        json!({"name":"cito_poll","arguments":{"session":session},"_meta":{"cito/bindingGeneration":expected["binding_generation"]}}),
+    );
+    assert_eq!(stale["isError"], true);
+    assert_eq!(stale["structuredContent"]["error_code"], "BINDING_REQUIRED");
+    assert_eq!(
+        stale["structuredContent"]["message"],
+        "Listener binding was replaced"
+    );
     f.stop(daemon);
     server.shutdown();
     engine.shutdown();

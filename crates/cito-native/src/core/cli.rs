@@ -2,20 +2,21 @@ use super::http_boundary::{coded_error, ErrorCode};
 use crate::plugins::{ensure_daemon, http_post_mcp, LoadedPlugins, NativeConfig};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
-use std::time::Duration;
+use std::{io::IsTerminal, time::Duration};
+use unicode_width::UnicodeWidthStr;
 
 pub const USAGE: &str = "Usage: cito <command> [options]
        cito help [command]
        cito --version | -v
 
 Commands:
-  status     Show host name, listeners, available sessions, and Hubs
-  listen     Register a session or attach this Human device
-  unlisten   Unregister sessions or detach this Human device
+  status     Check this Mac and its Hubs
+  find       Find a route on the network
+  listen     Pin this agent or attach this Human device
+  send       Publish a signal to an exact route
+  inbox      Preview with cito inbox --peek
+  unlisten   Stop a session or detach this Human device
   rename     Rename the current session across its Hubs
-  find       Search for listeners
-  send       Send a signal to a listener
-  inbox      Read signals or update Human inbox policy
   setup      Configure Cito, Hubs, and app integrations
   hub        Run a standalone Hub
   daemon     Run the local daemon
@@ -26,29 +27,42 @@ standard input, cito runs mcp-stdio.";
 
 pub fn command_usage(command: &str) -> Option<&'static str> {
     Some(match command {
-        "status" => "Usage: cito status [--hub <hub>] [--json]",
+        "status" => {
+            "Usage: cito status [--hub <hub>] [--json]
+Check agent sessions on this Mac and connection and Human inbox state.
+Use --hub to inspect one Hub. This does not change any policy."
+        }
         "listen" => {
             "Usage: cito listen [description] [--hub <hub>] [--harness <id> [--session <id>]]
                    [--title <title> | -t <title>] [--tag <tag>] [--json]
                    [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
-       cito listen --harness human [--hub <hub>] [--json]"
+       cito listen --harness human [--hub <hub>] [--json]
+Pins the agent session on the default or selected Hub; it does not send.
+The Human form attaches this device only. Use cito inbox for policy."
         }
         "unlisten" => {
             "Usage: cito unlisten [--hub <hub>] [--json]
                      [--all | --harness <id> [--session <id>]]
-Use --harness human to detach this Human device, or --all to unregister Agent sessions."
+Stops one agent session on the selected Hub, or across its Hubs.
+This leaves Auto-Listen unchanged. --all stops agents on this Mac
+and turns off local Auto-Listen on the selected or all configured Hubs.
+--harness human detaches this device; cito inbox pause pauses delivery."
         }
         "rename" => "Usage: cito rename <title> [--harness <id> [--session <id>]] [--json]",
         "find" => {
             "Usage: cito find [query] [--hub <hub>] [--harness <id>] [--json]
                  [--user <user> | -u <user>] [--host <host>] [--repo <repo>]
-                 [--query <query> | -q <query>] [--limit <1-50>]"
+                 [--query <query> | -q <query>] [--limit <1-50>]
+Search visible network listeners without enrolling a session.
+Pass the Hub-qualified route to cito send --to."
         }
         "send" => {
             "Usage: cito send --to <address> (--message <text> | -m <text>) [--hub <hub>]
                  [--harness <id> [--session <id>]] [--json]
                  [--reply-to <signal-id> | --in-reply-to <signal-id> | --reply-to-encoded <b64>]
-                 [--idempotency-key <key>]"
+                 [--idempotency-key <key>]
+Use the exact route from cito find. Acceptance is not delivery.
+For replies, reuse the sender route and original signal reference."
         }
         "inbox" => {
             "Usage: cito inbox [--hub <hub>] [--harness <id> [--session <id>]] [--json]
@@ -57,10 +71,16 @@ Use --harness human to detach this Human device, or --all to unregister Agent se
        cito inbox [pause|resume] [--hub <hub>] [--about <description>] [--json]
                   [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
                   [--ack-on-delivery | --keep-unread]
+Preview safely: cito inbox --peek
+Default reads acknowledge only the returned page.
 Do not combine --unread, --peek, or --no-ack with --ack-all, --ack, or --ack-encoded.
-Pass raw selectors from --peek to --ack unchanged. Copy --ack-encoded <b64> as shown.
-Use a scope flag, --about, pause/resume, or a delivery flag to update Human inbox policy.
-Use --ack-on-delivery to acknowledge signals on delivery or --keep-unread to leave them unread."
+--ack and --ack-encoded can select IDs outside that page.
+Add --ack-all to also acknowledge the returned page.
+Pass raw selectors unchanged (use --ack=<id> for a leading dash)
+or copy the --ack-encoded argument shown in the preview.
+Pause/resume changes Human delivery, not this device's attachment.
+Scope, description and delivery-read policy can be edited separately.
+--ack-on-delivery marks read on external delivery; --keep-unread does not."
         }
         "setup" => super::setup::USAGE,
         "hub" => super::hub::USAGE,
@@ -820,9 +840,7 @@ pub(super) fn format_host_name_status(host: &Value) -> String {
 
 pub fn format_status(payload: &Value) -> String {
     use std::fmt::Write;
-    let mut text = payload
-        .get("host_name")
-        .map_or_else(String::new, format_host_name_status);
+    let mut text = String::new();
     let label = |row: &Value| {
         payload["harnesses"]
             .as_array()
@@ -835,7 +853,7 @@ pub fn format_status(payload: &Value) -> String {
     };
     let hub_label = payload["hub"]
         .as_str()
-        .map_or_else(String::new, |hub| format!(" ({hub})"));
+        .map_or_else(|| " (This Mac)".into(), |hub| format!(" ({hub})"));
     let _ = writeln!(text, "LISTENING AGENT SESSIONS{hub_label}");
     let mut listeners = payload["listeners"]
         .as_array()
@@ -853,7 +871,7 @@ pub fn format_status(payload: &Value) -> String {
             text,
             "  {} · {} · {}",
             label(row),
-            row["title"].as_str().unwrap_or("Session"),
+            super::state::header_label(row["title"].as_str().unwrap_or("Session")),
             row["display_address"].as_str().unwrap_or("")
         );
     }
@@ -919,8 +937,8 @@ pub fn format_status(payload: &Value) -> String {
             text,
             "  {} · {} · {}{}",
             app,
-            title,
-            compact_cwd.as_deref().unwrap_or(cwd),
+            super::state::header_label(title),
+            super::state::header_label(compact_cwd.as_deref().unwrap_or(cwd)),
             if row["needs_reload"] == true {
                 " · Reload the app integration to listen"
             } else {
@@ -996,6 +1014,9 @@ pub fn format_status(payload: &Value) -> String {
             }
         }
         let _ = write!(text, "{}", trust_label(&hub["trust"]));
+        if let Some(on) = hub["auto_listen"].as_bool().filter(|_| !hub_disabled(hub)) {
+            let _ = write!(text, " · Auto-Listen: {}", if on { "on" } else { "off" });
+        }
         if hub["status"] == "connected"
             && !hub_disabled(hub)
             && hub["capabilities"]["auth_valid"] != false
@@ -1017,10 +1038,17 @@ pub fn format_status(payload: &Value) -> String {
             let _ = write!(text, " · {hint}");
         }
         text.push('\n');
+        if hub["status"] == "disconnected" && !hub_disabled(hub) {
+            text.push_str("  Check this Hub in Settings → Hubs & Network.\n");
+        }
     }
     let sharing = trust_label(&payload["host_hub"]["trust"]);
     if !sharing.is_empty() {
         let _ = writeln!(text, "  Share This Mac HTTP ingress{sharing}");
+    }
+    if let Some(host) = payload.get("host_name") {
+        text.push('\n');
+        text.push_str(&format_host_name_status(host));
     }
     text
 }
@@ -1074,7 +1102,13 @@ fn decode_inbox_reference(encoded: &str) -> Result<String, String> {
         .ok_or_else(|| "INVALID_INPUT: Invalid encoded signal reference".into())
 }
 
-fn format_receipt(cmd: &str, payload: &Value) -> String {
+fn format_receipt(
+    cmd: &str,
+    payload: &Value,
+    input: &Value,
+    meta: &Value,
+    interactive: bool,
+) -> String {
     use std::fmt::Write;
     let string = |key: &str| payload[key].as_str().unwrap_or("");
     let count = |key: &str| payload[key].as_u64().unwrap_or(0);
@@ -1083,20 +1117,73 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
             .as_str()
             .unwrap_or_else(|| string("listener_id"))
     };
+    let selected = input["hub"].as_str();
+    let default_scope = selected.unwrap_or("default Hub");
     match cmd {
         "status" => format_status(payload),
         "listen" => {
-            let mut output = format!("Listening as {} ({})", address(), string("scope"));
-            let about = string("about");
-            if !about.is_empty() {
-                let _ = write!(output, ": {about}");
+            let hub = payload["hub"].as_str().unwrap_or(default_scope);
+            let route = payload["hub"].as_str().map_or_else(
+                || address().to_owned(),
+                |hub| {
+                    super::identity::qualify_address(
+                        hub,
+                        payload["canonical_listener_id"]
+                            .as_str()
+                            .unwrap_or_else(address)
+                            .into(),
+                    )
+                },
+            );
+            if payload["harness"] == "human" || meta["expected_harness"] == "human" {
+                return format!("Human device attached on {hub}\n  Route: {}\n  Inbox policy was not changed.\n", address());
             }
-            output.push('\n');
+            let mut output = format!(
+                "Listening as {}\n  Hub: {hub} · Visibility: {}\n",
+                address(),
+                string("scope")
+            );
+            let _ = writeln!(output, "  Exact route: {route}");
+            for (label, field) in [("Title", "title"), ("About", "about")] {
+                if !string(field).is_empty() {
+                    let _ = writeln!(
+                        output,
+                        "  {label}: {}",
+                        super::state::header_label(string(field))
+                    );
+                }
+            }
+            if !receipt_warnings(payload).is_empty() {
+                output.push_str("  Check cito status before relying on the binding.\n");
+            }
             output
         }
-        "unlisten" => format!("Unlistened ({} removed)\n", count("removed")),
+        "unlisten" if input["all"] == true => {
+            let scope = selected.unwrap_or("all configured Hubs");
+            let policy = if receipt_warnings(payload).is_empty() {
+                "Local Auto-Listen turned off."
+            } else {
+                "Check warnings for incomplete changes."
+            };
+            format!("Stopped this Mac's agent listeners on {scope}\n  Removed: {}\n  {policy}\n  Human delivery and remote agents are unaffected.\n", count("removed"))
+        }
+        "unlisten" if meta["expected_harness"] == "human" => {
+            let result = if count("removed") == 0 {
+                "was not attached"
+            } else {
+                "detached"
+            };
+            format!("This Human device {result} on {default_scope}\n  Inbox delivery policy was not changed.\n")
+        }
+        "unlisten" => {
+            let scope = selected.unwrap_or("this session's Hubs");
+            format!("Stopped this agent session on {scope}\n  Removed: {} · Hub Auto-Listen unchanged\n  Use cito listen to pin the session again.\n", count("removed"))
+        }
         "rename" => format!("Renamed session to {}\n", string("title")),
-        "send" => format!("Sent to {} ({})\n", string("to"), string("signal_id")),
+        "send" => {
+            let reference = terminal_reference(string("signal_id"), "--reply-to-encoded");
+            format!("Hub accepted signal for {}\n  Signal: {reference}\n  Acceptance does not confirm delivery.\n", string("to"))
+        }
         "find" => {
             let rows = payload["listeners"]
                 .as_array()
@@ -1114,9 +1201,45 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
             } else {
                 format!("{matched} {noun} ({online} online)\n")
             };
+            if interactive {
+                let scope = selected.unwrap_or("network");
+                output.insert_str(0, &format!("Find: {scope}\n"));
+                if rows.is_empty() {
+                    let guidance = if receipt_warnings(payload).is_empty() {
+                        "Try a broader query or choose another Hub."
+                    } else {
+                        "Check Hub warnings before retrying."
+                    };
+                    let _ = writeln!(output, "  {guidance}");
+                } else {
+                    output.push_str("  Use an exact route with cito send --to.\n");
+                }
+            }
             for row in rows {
-                if let Some(address) = row["display_address"].as_str() {
+                if let Some(mut address) = row["display_address"].as_str().map(str::to_owned) {
+                    if let Some(hub) = row["hub"].as_str().or(selected) {
+                        address = super::identity::qualify_address(hub, address);
+                    }
                     let _ = writeln!(output, "  {address}");
+                }
+                if interactive {
+                    if let Some(title) = row["display_title"]
+                        .as_str()
+                        .or_else(|| row["title"].as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let _ = writeln!(output, "  Title: {}", super::state::header_label(title));
+                    }
+                    for route in row["addresses"].as_array().into_iter().flatten() {
+                        if let Some(exact) = route["scoped_id"].as_str() {
+                            let availability = if route["availability"] == "DISCONNECTED_RETAINED" {
+                                " (reconnecting)"
+                            } else {
+                                ""
+                            };
+                            let _ = writeln!(output, "    {exact}{availability}");
+                        }
+                    }
                 }
             }
             output
@@ -1129,6 +1252,21 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
                     "{total} {noun} ({} acknowledged)\n",
                     count("acknowledged_count")
                 );
+                let mode = match (input["ack_all"].as_bool(), input["ack_ids"].is_array()) {
+                    (Some(false), _) => "Preview only; nothing marked read.",
+                    (Some(true), true) => "Returned page and explicit IDs selected.",
+                    (None, true) => "Only explicit IDs selected (may be off-page).",
+                    _ => "Only the returned page selected.",
+                };
+                let scope = selected.unwrap_or(if meta["expected_harness"] == "human" {
+                    "Human inboxes"
+                } else {
+                    "eligible inboxes"
+                });
+                let _ = writeln!(output, "  Scope: {scope}\n  {mode}");
+                if input["ack_all"] != false {
+                    output.push_str("  Preview without ACK: cito inbox --peek\n");
+                }
                 for signal in signals {
                     let from = &signal["from"];
                     let sender = from["title"]
@@ -1136,10 +1274,8 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
                         .or_else(|| from["user"].as_str())
                         .unwrap_or("Unknown sender");
                     let sender = super::state::header_label(sender);
-                    let reference = terminal_reference(
-                        signal["signal_id"].as_str().unwrap_or(""),
-                        "--ack-encoded",
-                    );
+                    let id = signal["signal_id"].as_str().unwrap_or("");
+                    let reference = terminal_reference(id, "--ack-encoded");
                     let _ = write!(
                         output,
                         "  {sender} ({reference}){}",
@@ -1154,6 +1290,15 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
                         );
                     }
                     output.push('\n');
+                    if let Some(route) = from["reply_address"].as_str().filter(|_| !id.is_empty()) {
+                        let parent = terminal_reference(id, "--reply-to-encoded");
+                        let _ = writeln!(output, "  Reply route: {route}");
+                        if parent == id {
+                            let _ = writeln!(output, "  Reply selector: --reply-to={parent}");
+                        } else {
+                            let _ = writeln!(output, "  Reply selector: {parent}");
+                        }
+                    }
                     if let Some(message) = signal["message"].as_str() {
                         for line in message
                             .lines()
@@ -1184,9 +1329,14 @@ fn format_receipt(cmd: &str, payload: &Value) -> String {
                 } else {
                     "disabled"
                 };
-                format!("Human inbox {status} ({scope}; acknowledge on delivery: {ack})\n")
+                let pause_state = match input["paused"].as_bool() {
+                    Some(true) => "; delivery paused",
+                    Some(false) => "; delivery resumed",
+                    None => "",
+                };
+                format!("Human inbox policy updated on {default_scope}{pause_state}\n  Inbox: {status} · Visibility: {scope}\n  Acknowledge on external delivery: {ack}\n  This device's attachment was not changed.\n")
             } else {
-                "Human inbox updated\n".into()
+                format!("Human inbox policy updated on {default_scope}\n")
             }
         }
         _ => format!("{payload}\n"),
@@ -1230,6 +1380,59 @@ fn terminal_text(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
+}
+
+fn terminal_columns() -> Option<usize> {
+    if !std::io::stdout().is_terminal() {
+        return None;
+    }
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ writes a winsize to the supplied local buffer.
+    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
+    Some(if ok && size.ws_col > 0 {
+        size.ws_col.into()
+    } else {
+        80
+    })
+}
+
+fn wrap_receipt(text: &str, columns: usize) -> String {
+    use std::fmt::Write;
+    let mut output = String::new();
+    for line in text.lines() {
+        // Keep the bytes of message lines and literal route/reference tokens.
+        // The terminal itself soft-wraps a token wider than its viewport.
+        if line.starts_with("    ") || line.contains("-encoded ") || line.width() <= columns {
+            let _ = writeln!(output, "{line}");
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        output.push_str(&line[..indent]);
+        let continuation = (indent + 2).min(4);
+        let mut used = indent;
+        for (i, word) in line.split_whitespace().enumerate() {
+            let width = word.width();
+            if i != 0 {
+                if used + 1 + width > columns {
+                    output.push('\n');
+                    output.push_str(&"    "[..continuation]);
+                    used = continuation;
+                } else {
+                    output.push(' ');
+                    used += 1;
+                }
+            }
+            output.push_str(word);
+            used += width;
+        }
+        output.push('\n');
+    }
+    output
 }
 
 pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugins: &LoadedPlugins) {
@@ -1299,7 +1502,19 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
         if args.iter().any(|a| a == "--json") {
             println!("{payload}");
         } else {
-            print!("{}", terminal_text(&format_receipt(cmd, &payload)));
+            let columns = terminal_columns();
+            let text = terminal_text(&format_receipt(
+                cmd,
+                &payload,
+                &input,
+                &meta,
+                columns.is_some(),
+            ));
+            if let Some(columns) = columns {
+                print!("{}", wrap_receipt(&text, columns));
+            } else {
+                print!("{text}");
+            }
             for warning in receipt_warnings(&payload) {
                 eprintln!("Warning: {}", terminal_text(&warning));
             }
@@ -1310,6 +1525,9 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
         if args.iter().any(|a| a == "--json") {
             eprintln!("{e}");
         } else {
+            if cmd == "unlisten" && coded_error(&e).0 == "DETACH_PENDING" {
+                eprintln!("Stop or detach incomplete. Some changes may have applied. Check cito status before retrying.");
+            }
             eprintln!("{}", presentation_error(&e));
         }
         std::process::exit(1);
@@ -1318,6 +1536,10 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn format_receipt(cmd: &str, payload: &Value) -> String {
+        super::format_receipt(cmd, payload, &Value::Null, &Value::Null, false)
+    }
 
     #[test]
     fn status_projects_only_cli_fields_and_scopes_hub_rows() {
@@ -1414,7 +1636,7 @@ mod tests {
         let formatted = format_receipt("inbox", &payload);
         assert_eq!(
             formatted,
-            "1 signal (0 acknowledged)\n  alice (sig_1)\n    Review\n"
+            "1 signal (0 acknowledged)\n  Scope: eligible inboxes\n  Only the returned page selected.\n  Preview without ACK: cito inbox --peek\n  alice (sig_1)\n    Review\n"
         );
         payload["replay_gap_detected"] = json!(true);
         assert_eq!(format_receipt("inbox", &payload), formatted);
@@ -1425,15 +1647,15 @@ mod tests {
         for (record, expected) in [
             (
                 json!({"human_paused":true,"scope":"self","human_ack_on_delivery":true}),
-                "Human inbox paused (self; acknowledge on delivery: enabled)\n",
+                "Human inbox policy updated on default Hub\n  Inbox: paused · Visibility: self\n  Acknowledge on external delivery: enabled\n  This device's attachment was not changed.\n",
             ),
             (
                 json!({"human_paused":false,"scope":"workspace","human_ack_on_delivery":false}),
-                "Human inbox active (workspace; acknowledge on delivery: disabled)\n",
+                "Human inbox policy updated on default Hub\n  Inbox: active · Visibility: workspace\n  Acknowledge on external delivery: disabled\n  This device's attachment was not changed.\n",
             ),
             (
                 json!({"scope":"self"}),
-                "Human inbox active (self; acknowledge on delivery: enabled)\n",
+                "Human inbox policy updated on default Hub\n  Inbox: active · Visibility: self\n  Acknowledge on external delivery: enabled\n  This device's attachment was not changed.\n",
             ),
         ] {
             assert_eq!(format_receipt("inbox", &json!({"record":record})), expected);
@@ -1914,7 +2136,7 @@ mod tests {
         );
         assert_eq!(
             format_receipt("send", &json!({"to":"alice","signal_id":"signal-a"})),
-            "Sent to alice (signal-a)\n"
+            "Hub accepted signal for alice\n  Signal: signal-a\n  Acceptance does not confirm delivery.\n"
         );
         assert_eq!(
             format_receipt("rename", &json!({"title":"Review"})),
@@ -1923,7 +2145,7 @@ mod tests {
         let inbox = json!({"signals":[{"signal_id":"signal-a","from":{"user":"alice"},"message":"Review\nReady"}],"acknowledged_count":1});
         assert_eq!(
             format_receipt("inbox", &inbox),
-            "1 signal (1 acknowledged)\n  alice (signal-a)\n    Review\n    Ready\n"
+            "1 signal (1 acknowledged)\n  Scope: eligible inboxes\n  Only the returned page selected.\n  Preview without ACK: cito inbox --peek\n  alice (signal-a)\n    Review\n    Ready\n"
         );
         for (n, listener, signal) in [
             (0, "listeners", "signals"),
@@ -1947,7 +2169,7 @@ mod tests {
             "warnings":[{"hub":"work","message":"UNAVAILABLE: Reconciliation pending"},"Retry deferred"],"maintenance_warning":"Cleanup pending"});
         assert_eq!(
             format_receipt("unlisten", &receipt),
-            "Unlistened (1 removed)\n"
+            "Stopped this agent session on this session's Hubs\n  Removed: 1 · Hub Auto-Listen unchanged\n  Use cito listen to pin the session again.\n"
         );
         assert_eq!(
             receipt_warnings(&receipt),

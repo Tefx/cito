@@ -917,16 +917,20 @@ impl SessionActivity {
                 continue;
             }
             if let Some(worker) = provider.flight.worker.take() {
-                provider.error = None;
                 changed = true;
                 let completion = worker.join();
-                if provider.revision.as_ref().is_some_and(|revision| {
-                    revision.load(Ordering::SeqCst) != provider.flight.started_revision
-                }) {
+                // Keep retained display data, but never use a superseded refresh
+                // to authorize enrollment while its replacement waits for a worker.
+                if provider.requested_generation != provider.flight.started_generation
+                    || provider.revision.as_ref().is_some_and(|revision| {
+                        revision.load(Ordering::SeqCst) != provider.flight.started_revision
+                    })
+                {
                     provider.stale = true;
                     provider.due = Instant::now();
                     continue;
                 }
+                provider.error = None;
                 let rows = match completion {
                     Ok(Ok(rows)) => Some(rows),
                     Ok(Err(error)) => {
@@ -944,9 +948,7 @@ impl SessionActivity {
                     || provider.revision.as_ref().is_some_and(|revision| {
                         revision.load(Ordering::SeqCst) != provider.flight.started_revision
                     });
-                let invalidated = provider.requested_generation
-                    != provider.flight.started_generation
-                    || (provider.stale && rows.is_some());
+                let invalidated = provider.stale && rows.is_some();
                 if rows.is_none() {
                     provider.cached.clear();
                 }
@@ -1729,6 +1731,14 @@ print(json.dumps(response), flush=True)
         )
         .map_err(|e| e.to_string())?;
         activity.refresh_discovery();
+        // With the provider temporarily ineligible for a new worker, reaping
+        // the old completion must not make its candidate enrollable or visible.
+        activity.discovery_demand(false, HashSet::new());
+        pump(&mut activity, &f, &[], |a| !a.discovery_pending())?;
+        assert_eq!(f.calls("agent", "discover_sessions").len(), 1);
+        assert_eq!(activity.candidates().count(), 0);
+        assert!(activity.available(&[], 1).is_empty());
+        activity.discovery_demand(false, HashSet::from(["agent".to_owned()]));
         pump(&mut activity, &f, &[], |a| {
             a.candidates().any(|r| r["session_id"] == "new")
         })?;
