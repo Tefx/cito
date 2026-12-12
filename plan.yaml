@@ -72127,7 +72127,7 @@ phases:
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
       Seams
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -72190,8 +72190,6 @@ phases:
     - v103.unify-invite-admission
     - v103.fix-clipboard-rejoin-confirm
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-12T23:17:06.812233Z'
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
     status: claimed
