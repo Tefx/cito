@@ -25,9 +25,9 @@ fn bot_identity(config: &Value) -> Option<String> {
 fn clean_inline(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-fn format_sender(from: &Value) -> String {
+fn sender_line(from: &Value, inline: impl Fn(&str) -> String, legacy: bool) -> String {
     let host = str_at(from, "host_name")
-        .map(clean_inline)
+        .map(&inline)
         .map(|mut host| {
             if host.len() > 6 && host.to_ascii_lowercase().ends_with(".local") {
                 host.truncate(host.len() - 6);
@@ -40,29 +40,62 @@ fn format_sender(from: &Value) -> String {
                     .iter()
                     .any(|placeholder| host.eq_ignore_ascii_case(placeholder))
         });
-    if let Some(cleaned) = str_at(from, "title").map(clean_inline) {
-        return match host {
-            Some(h) if !cleaned.contains(&h) => format!("{cleaned} · {h}"),
-            _ => cleaned,
-        };
-    }
+    let title = str_at(from, "title").map(&inline);
     let harness = str_at(from, "harness")
-        .map(clean_inline)
+        .map(&inline)
         .filter(|s| !s.is_empty());
-    let user = str_at(from, "user")
-        .map(clean_inline)
-        .filter(|s| !s.is_empty());
-    match (harness, host, user) {
-        (Some(h), Some(host), _) => format!("{h}@{host}"),
-        (Some(h), None, Some(u)) => format!("{u} ({h})"),
-        (Some(h), None, None) => h,
-        (None, Some(host), Some(u)) => format!("{u}@{host}"),
-        (None, None, Some(u)) => u,
-        _ => str_at(from, "listener_id")
+    let user = str_at(from, "user").map(&inline).filter(|s| !s.is_empty());
+    match (
+        title.filter(|s| legacy || !s.is_empty()),
+        harness,
+        host,
+        user,
+    ) {
+        (Some(title), _, Some(host), _) if !title.contains(&host) => {
+            format!("{title} · {host}")
+        }
+        (Some(title), _, _, _) => title,
+        (None, Some(h), Some(host), _) => format!("{h}@{host}"),
+        (None, Some(h), None, Some(u)) => format!("{u} ({h})"),
+        (None, Some(h), None, None) => h,
+        (None, None, Some(host), Some(u)) => format!("{u}@{host}"),
+        (None, None, None, Some(u)) => u,
+        (None, None, Some(host), None) if !legacy => host,
+        _ if legacy => str_at(from, "listener_id")
             .map(clean_inline)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "sender".into()),
+        _ => "Sender".into(),
     }
+}
+
+fn safe_inline(text: &str) -> String {
+    let clean = clean_inline(text);
+    clean.chars().filter(|c| {
+        !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }).collect()
+}
+
+fn shorten(text: &str, limit: usize) -> String {
+    if text.encode_utf16().count() <= limit {
+        return text.into();
+    }
+    let mut left = limit.saturating_sub(1);
+    let prefix: String = text
+        .chars()
+        .take_while(|c| {
+            let width = c.len_utf16();
+            let fits = width <= left;
+            left = left.saturating_sub(width);
+            fits
+        })
+        .collect();
+    format!("{}…", prefix.trim_end())
+}
+
+fn format_sender(from: &Value) -> String {
+    // Bound each component so a long title cannot crowd out the device.
+    sender_line(from, |text| shorten(&safe_inline(text), 56), false)
 }
 #[derive(PartialEq, Eq)]
 struct DeliveryKey {
@@ -275,10 +308,7 @@ fn api_with_timeout(
             let effect_unknown = method == "sendMessage"
                 && (!complete || (is_5xx && !(v["ok"] == false && v["error_code"] == status)));
             return Err(ApiFailure {
-                message: format!(
-                    "Telegram {method} HTTP {status}: {}",
-                    str_at(&v, "description").unwrap_or("Telegram rejected the request")
-                ),
+                message: format!("Telegram {method} HTTP {status}: {}", rejection_detail(&v)),
                 status: Some(status),
                 retryable: !effect_unknown && (matches!(status, 408 | 429) || is_5xx),
                 effect_unknown,
@@ -364,6 +394,24 @@ fn api_with_timeout(
     })
 }
 
+// Remote descriptions can contain request data, including credentials.
+fn rejection_detail(response: &Value) -> &'static str {
+    let detail = str_at(response, "description")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if detail.contains("chat not found") {
+        "Bad Request: chat not found"
+    } else if detail.contains("can't initiate") {
+        "Bot can't initiate conversation"
+    } else if detail.contains("blocked by the user") {
+        "Bot blocked by the user"
+    } else if detail.contains("user is deactivated") {
+        "The user is deactivated"
+    } else {
+        "Telegram rejected the request"
+    }
+}
+
 fn api_result(method: &str, mut v: Value) -> std::result::Result<Value, ApiFailure> {
     if v["ok"] != true {
         let Some(code) = v["error_code"].as_u64().filter(|_| v["ok"] == false) else {
@@ -378,10 +426,7 @@ fn api_result(method: &str, mut v: Value) -> std::result::Result<Value, ApiFailu
         let status = u16::try_from(code).ok();
         let is_5xx = (500..=599).contains(&code);
         return Err(ApiFailure {
-            message: format!(
-                "Telegram {method} API {code}: {}",
-                str_at(&v, "description").unwrap_or("Telegram API returned an error")
-            ),
+            message: format!("Telegram {method} API {code}: {}", rejection_detail(&v)),
             status,
             retryable: matches!(code, 408 | 429) || is_5xx,
             effect_unknown: false,
@@ -799,9 +844,9 @@ fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> String 
     table
 }
 
-fn render_message(from: &str, body: &str) -> (String, Vec<MessageEntity>) {
+fn render_message(header: &str, body: &str) -> (String, Vec<MessageEntity>) {
     let mut out = Markdown::default();
-    out.styled(&format!("Cito · {from}"), EntityKind::Bold);
+    out.styled(header, EntityKind::Bold);
     out.append("\n\n");
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_MATH;
     let mut events = Parser::new_ext(body, options);
@@ -1380,17 +1425,52 @@ fn delivery_with_emit(
         if claim_until.is_none() {
             return Err("Delivery reservation deadline is required".into());
         }
-        let from = format_sender(&signal["from"]);
-        let (text, entities) = render_message(&from, signal["message"].as_str().unwrap_or(""));
+        let from = &signal["from"];
+        let legacy_header = format!("Cito · {}", sender_line(from, clean_inline, true));
+        let legacy_units = legacy_header.encode_utf16().count();
+        let safe_header = shorten(&format_sender(from), legacy_units);
+        let body = signal["message"].as_str().unwrap_or("");
+        // The Hub stores message IDs, not render versions or body offsets. Keep
+        // the v0.32.0 partition for both old and new prefixes: apply the visual
+        // change to part one only, *after* determining the compatible boundary.
+        let compatible = legacy_units <= 4096;
+        if !compatible && !ids.is_empty() {
+            return Err(unknown(
+                "Cannot reconcile a Telegram prefix with an oversized legacy sender line",
+            ));
+        }
+        let header = if compatible {
+            &legacy_header
+        } else {
+            &safe_header
+        };
+        let (text, entities) = render_message(header, body);
         let mut chunks = message_chunks(&text, &entities).peekable();
-        for _ in 0..ids.len() {
+        for _ in 0..hub_prefix_len {
             if chunks.next().is_none() {
                 return Err(unknown(
-                    "Telegram message ID prefix exceeds the rendered chunk count",
+                    "Telegram message ID prefix exceeds the compatible partition",
                 ));
             }
         }
-        while let Some((text, entities)) = chunks.next() {
+        while let Some((part, mut entities)) = chunks.next() {
+            let first;
+            let text = if compatible && ids.is_empty() {
+                first = format!("{safe_header}{}", &part[legacy_header.len()..]);
+                let removed = legacy_units - safe_header.encode_utf16().count();
+                // The header is the only entity before the body. No entity
+                // crosses from the header into the Markdown parser's output.
+                for entity in &mut entities {
+                    if entity.offset == 0 {
+                        entity.length -= removed;
+                    } else {
+                        entity.offset -= removed;
+                    }
+                }
+                &first
+            } else {
+                part
+            };
             let budget = budget_ms();
             if budget == 0 {
                 return Err(retry("Delivery reservation expired before send"));
@@ -1459,6 +1539,17 @@ fn delivery_frame(
         "external_msg_ids":ids,"error":error.map(|e| &e.message),"retry_after":error.and_then(|e| e.retry_after)})
 }
 
+fn bot_username(me: &Value, config: &Value) -> Option<String> {
+    let username = str_at(me, "username")?;
+    (!username.is_empty()
+        && username.len() <= 32
+        && username
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && str_at(config, "botToken") != Some(username))
+    .then(|| username.to_owned())
+}
+
 fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -> Value {
     let c = if req["hub_config"].is_object() {
         &req["hub_config"]
@@ -1470,7 +1561,7 @@ fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -
         .unwrap_or_else(|| now_ms() + 8000);
     let result = (|| -> std::result::Result<Value, ApiFailure> {
         let me = api_with_timeout(c, "getMe", json!({}), control_budget(deadline)?)?;
-        let username = str_at(&me, "username").ok_or("Bot username is unavailable")?;
+        let username = bot_username(&me, c).ok_or("Bot username is unavailable")?;
         if req["op"] == "format_pair" {
             return Ok(
                 json!({"pairing_command":format!("/start {}",str_at(req,"code").ok_or("Pairing code is required")?),"instruction":format!("Send \"/start {}\" to @{username}",str_at(req,"code").ok_or("Pairing code is required")?),"bot_username":username,"service_label":format!("@{username}"),"pairing_url":format!("https://t.me/{username}?start={}",str_at(req,"code").ok_or("Pairing code is required")?)}),
@@ -1488,7 +1579,7 @@ fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -
                 deadline,
                 state,
             )?;
-            format!("Sent test message to chat {chat}")
+            "Test alert sent to your destination".to_owned()
         } else {
             format!("Bot @{username} verified")
         };
@@ -1997,6 +2088,10 @@ impl Runtime {
                     self.pair_chats.clear();
                 }
             }
+            "format_pair" if self.inbound_mode == "outbound_only" => emit(&json!({
+                "op":"rpc_result","req_id":r["req_id"],"ok":false,
+                "error":"Pair on the Primary Hub, or link or enter a destination here."
+            })),
             "format_pair" | "test" | "deliver" | "on_acked" | "delivery_settled" => {
                 self.outbound.submit(&self.config, r)
             }
@@ -2028,10 +2123,7 @@ impl Runtime {
                                     .unwrap_or("user");
                                 format!("Paired with Cito as @{owner}")
                             } else {
-                                format!(
-                                    "Pairing failed: {}",
-                                    str_at(&r, "error").unwrap_or("Invalid or expired code")
-                                )
+                                "Could not pair this account. Check the code or request a new one from the Primary Hub.".into()
                             };
                             self.outbound.submit(
                                 &self.config,
@@ -2060,8 +2152,9 @@ impl PollBackoff {
         let delay = 500u64.saturating_mul(1 << self.failures.saturating_sub(1).min(6));
         (
             self.failures >= 3,
-            Duration::from_millis(delay + jitter_ms.min(499))
-                .max(Duration::from_secs(error.retry_after.unwrap_or(0))),
+            Duration::from_millis(delay + jitter_ms.min(499)).max(Duration::from_secs(
+                error.retry_after.unwrap_or(0).min(u32::MAX.into()),
+            )),
         )
     }
     fn succeeded(&mut self) {
@@ -2072,7 +2165,7 @@ impl PollBackoff {
 enum Event {
     Request(Value),
     Poll(u64, bool, std::result::Result<Value, ApiFailure>),
-    ServiceLabel(Value, Option<String>),
+    ServiceLabel(Value, std::result::Result<String, ApiFailure>),
 }
 pub fn main() {
     let (tx, rx) = mpsc::channel::<Event>();
@@ -2095,11 +2188,16 @@ pub fn main() {
     let mut poll_generation = 0u64;
     let mut label_emitted = false;
     let mut label_pending = false;
-    let mut label_requested = false;
+    let mut next_label = None;
     loop {
         let can_poll = !polling && !paused && runtime.can_poll();
-        let event = if can_poll {
-            match rx.recv_timeout(next_poll.saturating_duration_since(std::time::Instant::now())) {
+        let wake_at = can_poll
+            .then_some(next_poll)
+            .into_iter()
+            .chain(next_label.filter(|_| !label_pending))
+            .min();
+        let event = if let Some(wake_at) = wake_at {
+            match rx.recv_timeout(wake_at.saturating_duration_since(Instant::now())) {
                 Ok(event) => Some(event),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(_) => return,
@@ -2130,32 +2228,44 @@ pub fn main() {
                     label_emitted = false;
                 }
                 if configured {
-                    label_requested = str_at(&runtime.config, "botToken").is_some()
-                        && (!label_emitted || runtime.inbound_mode == "outbound_only");
+                    next_label = (str_at(&runtime.config, "botToken").is_some()
+                        && (!label_emitted || runtime.inbound_mode == "outbound_only"))
+                        .then(Instant::now);
                 }
             }
             Some(Event::ServiceLabel(config, label)) => {
                 label_pending = false;
                 if config == runtime.config {
-                    if let Some(label) = label {
-                        let username = label.trim_start_matches('@').to_owned();
-                        let switched = bot_identity(&config).is_some_and(|bot| {
-                            runtime.outbound.state.lock().is_ok_and(|mut state| {
-                                state.set_bot_username(bot, username.clone())
-                            })
-                        });
-                        let mut health =
-                            json!({"op":"health","service_label":label,"bot_username":username});
-                        if switched {
-                            health["delivery_unverified"] = json!(true);
+                    match label {
+                        Ok(username) => {
+                            let label = format!("@{username}");
+                            let switched = bot_identity(&config).is_some_and(|bot| {
+                                runtime.outbound.state.lock().is_ok_and(|mut state| {
+                                    state.set_bot_username(bot, username.clone())
+                                })
+                            });
+                            let mut health = json!({"op":"health","service_label":label,"bot_username":username});
+                            if switched {
+                                health["delivery_unverified"] = json!(true);
+                            }
+                            // Credential lookup cannot prove that inbound polling is healthy.
+                            if runtime.inbound_mode == "outbound_only" {
+                                backoff.succeeded();
+                                health["error"] = Value::Null;
+                            }
+                            emit(&health);
+                            label_emitted = true;
+                            next_label = None;
                         }
-                        // Credential lookup cannot prove that inbound polling is healthy.
-                        if runtime.inbound_mode == "outbound_only" {
-                            health["error"] = Value::Null;
+                        Err(error) if runtime.inbound_mode == "outbound_only" => {
+                            let (_, delay) = backoff.failed(&error, now_ms() % 500);
+                            next_label =
+                                (!permanent_poll_error(&error)).then(|| Instant::now() + delay);
+                            emit(
+                                &json!({"op":"health","error":"Could not verify the bot. Check the Bot Token and connection, then try Send Test."}),
+                            );
                         }
-                        emit(&health);
-                        label_emitted = true;
-                        label_requested = false;
+                        Err(_) => {}
                     }
                 }
             }
@@ -2175,7 +2285,7 @@ pub fn main() {
                             eprintln!("Telegram polling: {e}");
                             let conflict = e.status == Some(409);
                             let guidance = if conflict {
-                                "Inbound polling conflict: this bot is active on another Hub or webhook. Outbound alerts still work; switch to Outbound-Only or use a dedicated bot token."
+                                "Inbound polling conflict: this bot is active on another Hub or webhook. Alerts still work. Use Alerts Only on this Hub or configure a dedicated bot."
                             } else if e.status == Some(401) {
                                 "Check or replace the Bot Token in Human Channels Settings."
                             } else {
@@ -2198,15 +2308,17 @@ pub fn main() {
         }
         // Single-flight identity lookup; configure frames remain responsive even
         // when the network stalls or credentials change during a lookup.
-        if label_requested && !label_pending {
-            label_requested = false;
+        if !label_pending && next_label.is_some_and(|at| Instant::now() >= at) {
+            next_label = None;
             label_pending = true;
             let config = runtime.config.clone();
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let label = api_with_timeout(&config, "getMe", json!({}), Duration::from_secs(8))
-                    .ok()
-                    .and_then(|me| str_at(&me, "username").map(|name| format!("@{name}")));
+                    .and_then(|me| {
+                        bot_username(&me, &config)
+                            .ok_or_else(|| "Bot username is unavailable".into())
+                    });
                 let _ = tx.send(Event::ServiceLabel(config, label));
             });
         }
@@ -2261,7 +2373,7 @@ mod tests {
 
     #[test]
     fn renders_commonmark_with_utf16_offsets_and_bounded_links() {
-        let (text, entities) = render_message("ℋ𝒮", concat!(
+        let (text, entities) = render_message("Cito · ℋ𝒮", concat!(
             "## Head\n\n", "ℋ😀 **bold** *élan* ~~old~~ snake_case_ident\n\n",
             "[web](https://example.com) [mail](mailto:alice@example.com) [tg](tg://resolve?domain=alice) ",
             "[relative](/docs) [bad](https://) [denied](ftp://example.com) [](http://example.com)",
@@ -2295,7 +2407,7 @@ mod tests {
     #[test]
     fn renders_lists_flat_quotes_tables_and_fences() {
         let (text, entities) = render_message(
-            "sender",
+            "Cito · sender",
             concat!(
                 "- parent\n  - child\n  - sibling\n- last\n\n",
                 "7. seventh\n   1. inner\n   2. next\n8. eighth\n\n",
@@ -2423,7 +2535,7 @@ mod tests {
     #[test]
     fn transpiles_tex_symbols_alphabets_and_all_or_nothing_scripts() {
         let (text, entities) = render_message(
-            "sender",
+            "Cito · sender",
             r"$\Delta \mathcal{H}_{\text{surface}} \le 0$; $\mathcal{U} \times \{D, S, E\}$; $x_{t+1}^2$; $\Pi_{\downarrow}$",
         );
         assert_eq!(
@@ -2467,7 +2579,7 @@ mod tests {
         let matrix = r"\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}";
         let nested = r"\frac{\frac{1}{2}}{3}";
         let (text, entities) = render_message(
-            "sender",
+            "Cito · sender",
             &format!("Before $$ {matrix} $$ after ${nested}$\n\n$$\\sqrt{{x}}$$\n\nDone"),
         );
         assert_eq!(
@@ -2515,7 +2627,7 @@ mod tests {
                 "𝒮".repeat(2100)
             ),
         ] {
-            let (text, entities) = render_message("sender", &body);
+            let (text, entities) = render_message("Cito · sender", &body);
             let parts: Vec<_> = message_chunks(&text, &entities).collect();
             assert_eq!(parts.len(), 3);
             assert_eq!(parts.iter().map(|p| p.0).collect::<String>(), text);
@@ -2685,7 +2797,7 @@ mod tests {
             std::thread::scope(|scope| {
                 let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
                 let (mut stream, sent) = mock_request(&listener);
-                assert_eq!(sent["text"].as_str().unwrap().encode_utf16().count(), 4095);
+                assert_eq!(sent["text"], format!("Sender\n\n{}", "😀".repeat(2040)));
                 if let Some(body) = body {
                     mock_reply(stream, status, body);
                 } else {
@@ -2898,7 +3010,7 @@ mod tests {
                 "Bad Request: can't parse entities",
                 Some((
                     "400 Bad Request",
-                    json!({"ok":false,"description":"Bad request after fallback"}),
+                    json!({"ok":false,"description":"Invalid request to /bottesting:secret/sendMessage after fallback"}),
                 )),
                 false,
             ),
@@ -2913,8 +3025,8 @@ mod tests {
                 let (stream, formatted) = mock_request(&listener);
                 assert_eq!(
                     formatted,
-                    json!({"chat_id":"123","text":"Cito · sender\n\nhello","entities":[
-                        {"type":"bold","offset":0,"length":13},{"type":"bold","offset":15,"length":5}
+                    json!({"chat_id":"123","text":"Sender\n\nhello","entities":[
+                        {"type":"bold","offset":0,"length":6},{"type":"bold","offset":8,"length":5}
                     ]})
                 );
                 mock_reply(
@@ -2950,7 +3062,10 @@ mod tests {
                         "Telegram sendMessage HTTP 400: Bad Request: chat not found Delivery unverified: send /start to the bot or click Send Test to verify delivery."
                     );
                 } else {
-                    assert!(result["error"].as_str().unwrap().contains("after fallback"));
+                    assert_eq!(
+                        result["error"],
+                        "Telegram sendMessage HTTP 400: Telegram rejected the request"
+                    );
                 }
                 let mut settled = state.lock().unwrap();
                 assert!(settled.in_flight.is_empty());
@@ -2999,6 +3114,54 @@ mod tests {
     }
 
     #[test]
+    fn legacy_emoji_prefix_resumes_at_the_same_body_and_entity_boundary() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let already_sent = format!("{}😀", "a".repeat(4072));
+        let tail = format!("{} end", "🚀".repeat(30));
+        let mut request = mock_delivery(&format!("**{already_sent}{tail}**"));
+        request["signal"]["from"] = json!({"title":"Review","host_name":"desk.local"});
+        // v0.32.0 emitted this body prefix after `Cito · Review · desk\n\n`
+        // before the second POST was rejected. Only its ID survives on the Hub.
+        request["retry_safe"] = json!(true);
+        request["already_sent_ids"] = json!(["101"]);
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| delivery(&config, &request, None));
+            let (stream, sent) = mock_request(&listener);
+            assert_eq!(
+                sent,
+                json!({"chat_id":"123","text":tail,"entities":[
+                    {"type":"bold","offset":0,"length":64}
+                ]})
+            );
+            mock_reply(
+                stream,
+                "200 OK",
+                json!({"ok":true,"result":{"message_id":102}}),
+            );
+            let outcome = client.join().unwrap();
+            assert_eq!(outcome["ok"], true);
+            assert_eq!(outcome["external_msg_ids"], json!(["101", "102"]));
+        });
+        assert_no_sends(&listener);
+    }
+
+    #[test]
+    fn oversized_legacy_prefix_is_not_blindly_replayed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let mut request = mock_delivery(&"😀".repeat(2400));
+        request["signal"]["from"] = json!({"title":"x".repeat(4096)});
+        request["retry_safe"] = json!(true);
+        request["already_sent_ids"] = json!(["101"]);
+        let result = delivery(&config, &request, None);
+        assert_eq!(result["external_msg_ids"], json!(["101"]));
+        assert_eq!(result["effect_unknown"], true);
+        assert_eq!(result["retryable"], false);
+        assert_no_sends(&listener);
+    }
+
+    #[test]
     fn delivery_skips_blank_slices_and_resumes_at_the_next_nonblank_slice() {
         for (prefix, blank, tail, expected) in [
             (
@@ -3032,14 +3195,14 @@ mod tests {
                 let client = scope.spawn(|| delivery(&config, &request, Some(&state)));
                 let (stream, sent) = mock_request(&listener);
                 let first_text = format!(
-                    "Cito · sender\n\n{}{}",
+                    "Sender\n\n{}{}",
                     "a".repeat(prefix),
                     if prefix == 4080 { "\n" } else { "" }
                 );
                 assert_eq!(
                     sent,
                     json!({"chat_id":"123","text":first_text,"entities":[
-                        {"type":"bold","offset":0,"length":13}, {"type":"pre","offset":15,"length":4081}
+                        {"type":"bold","offset":0,"length":6}, {"type":"pre","offset":8,"length":4081}
                     ]})
                 );
                 mock_reply(
@@ -3101,10 +3264,10 @@ mod tests {
                 json!({
                     "chat_id":"123",
                     "text":concat!(
-                        "Cito · sender\n\n(a/b)²; (a/b)ᵢ; (a/b)²; (a/b)²ᵢ; (a/b)ᵢ²; a/(b²); a/(bᵢ); a/b + 1; ",
+                        "Sender\n\n(a/b)²; (a/b)ᵢ; (a/b)²; (a/b)²ᵢ; (a/b)ᵢ²; a/(b²); a/(bᵢ); a/b + 1; ",
                         "(a/b)²; (a/b)ᵢ; (a/b)ᵢ; (a/b)²; (a/b)²ᵢ; a/(b²); a ²; (a/b)²ᵢ;  a  b "
                     ),
-                    "entities":[{"type":"bold","offset":0,"length":13}]
+                    "entities":[{"type":"bold","offset":0,"length":6}]
                 })
             );
             mock_reply(
@@ -3487,7 +3650,16 @@ mod tests {
             sender(json!({"harness":"assistant","host_name":"mac"})),
             "assistant"
         );
-        assert_eq!(sender(json!({})), "sender");
+        assert_eq!(
+            sender(json!({"listener_id":"c_0123456789abcdef"})),
+            "Sender"
+        );
+        let safe = sender(
+            json!({"title":format!("Work\n\u{202e}{}", "😀".repeat(100)),"host_name":"desk.local"}),
+        );
+        assert!(safe.starts_with("Work 😀") && safe.ends_with("… · desk"));
+        assert!(safe.encode_utf16().count() <= 64);
+        assert!(!safe.contains(['\n', '\u{202e}']));
     }
 
     #[test]

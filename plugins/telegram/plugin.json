@@ -49,15 +49,16 @@
     "privateIdentityLabelPrefix": "Chat ",
     "deliveryVerificationHelpText": "Send /start to the bot or click Send Test to verify delivery.",
     "outboundOnlyDeliveryVerificationHelpText": "Choose Send Test to verify delivery to your saved Chat ID.",
-    "outboundOnlyHelpText": "Link a destination from the Primary Hub or enter its Chat ID, then choose Send Test.",
+    "outboundOnlyHelpText": "This Hub sends alerts but does not receive replies or pair accounts. Plain text sent to a shared bot can reach its Primary Hub. Link an eligible destination or enter its Chat ID, then choose Send Test.",
     "actionLabel": "Pair Account…",
-    "helpText": "Generate a one-time /start code to link your Telegram chat (expires in 10 minutes)."
+    "helpText": "Open the bot's private chat or paste the one-time command there. You can cancel pairing; unused codes expire after 10 minutes."
   },
   "version": "0.32.0",
   "setupGuide": [
     "Create a bot with @BotFather using /newbot, or use your existing bot token.",
-    "Choose Primary on one Hub for pairing and replies. Choose Outbound Only before saving the same token on other Hubs.",
-    "Pair on the Primary Hub. On other Hubs, link the same destination or enter its Chat ID, then choose Send Test."
+    "For each bot, configure only one Primary Hub for replies and pairing. Select Alerts Only before saving the same token on any other Hub.",
+    "Pair in the bot's private chat on the Primary Hub. On an Alerts Only Hub, link an eligible destination or enter its Chat ID, then choose Send Test.",
+    "Plain text sent to a shared bot can reach its Primary Hub. To stop alerts for yourself, remove your personal destination rather than clearing the shared token."
   ],
   "setupGuideUrl": "https://core.telegram.org/bots/tutorial#obtain-your-bot-token"
 }

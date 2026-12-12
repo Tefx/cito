@@ -35,6 +35,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         result = True
         if method == 'getMe':
+            if token == 'botverify-once:fixture-secret':
+                attempts[token] = attempts.get(token, 0) + 1
+                if attempts[token] == 1:
+                    data = json.dumps(dict(ok=False, error_code=503, description=f'Could not reach {self.path}')).encode()
+                    self.send_response(503)
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
             result = dict(username='example_bot')
         elif method == 'sendMessage':
             chat = str(body['chat_id'])

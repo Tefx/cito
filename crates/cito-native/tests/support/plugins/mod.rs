@@ -3252,6 +3252,25 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
     wait(|| !f.frames(server).is_empty());
     let port = f.frames(server)[0]["port"].as_u64().unwrap();
     let config = json!({"botToken":"test","apiBaseUrl":format!("http://127.0.0.1:{port}")});
+    let alerts = f.spawn(TELEGRAM, &[], &[]);
+    f.send(alerts, json!({"op":"configure","inbound_mode":"outbound_only","hub_config":{
+        "apiBaseUrl":config["apiBaseUrl"],"botToken":"verify-once:fixture-secret"
+    }}));
+    f.send(alerts, json!({"op":"format_pair","req_id":"blocked","code":"cito-abcdefghij"}));
+    wait(|| f.frames_for(alerts, "rpc_result").any(|v| v["req_id"] == "blocked"));
+    let blocked = f.frames_for(alerts, "rpc_result").next().unwrap();
+    assert_eq!(blocked["ok"], false);
+    assert!(blocked.get("pairing_url").is_none());
+    wait(|| f.frames_for(alerts, "health").any(|v| v["service_label"] == "@example_bot"));
+    let health: Vec<_> = f.frames_for(alerts, "health").collect();
+    assert!(health.first().unwrap()["error"].is_string());
+    assert!(health.last().unwrap()["error"].is_null());
+    assert!(!f.output(alerts, false).contains("fixture-secret"));
+    assert!(!f.output(alerts, true).contains("fixture-secret"));
+    assert!(!f.home.join("api-polls.jsonl").exists());
+    f.eof(alerts);
+    wait(|| f.exited(alerts));
+
     let p = f.spawn(TELEGRAM, &[], &[]);
     f.send(
         p,
@@ -3301,7 +3320,7 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
         "b".repeat(4090),
         "🚀".repeat(850)
     );
-    let expected = format!("Cito · work\n\n{message}");
+    let expected = format!("work\n\n{message}");
     f.send(p,json!({"op":"deliver","delivery_id":"large","claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":"large"},"signal":{"from":{"title":"work"},"message":message}}));
     wait(|| {
         f.frames(p)
@@ -3356,7 +3375,7 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
         );
         assert_eq!(
             frame["error"],
-            format!("Telegram sendMessage HTTP {status}: Rejected by fixture")
+            format!("Telegram sendMessage HTTP {status}: Telegram rejected the request")
         );
     }
     f.send(p,json!({"op":"deliver","delivery_id":"uncertain","claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":"uncertain"},"signal":{"message":"Review"}}));
@@ -3368,7 +3387,7 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
         "a".repeat(4070),
         "b".repeat(4800)
     );
-    let expected = format!("Cito · sender\n\n{message}");
+    let expected = format!("Sender\n\n{message}");
     f.send(p,json!({"op":"deliver","delivery_id":"partial","claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":"partial"},"signal":{"signal_id":"multipart","message":message}}));
     let partial = outcome("partial");
     assert_eq!(partial["ok"], false);
@@ -3394,7 +3413,10 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
     assert_eq!(chunks.concat(), expected);
     assert_eq!(
         chunks[1..].concat(),
-        expected.chars().skip(4096).collect::<String>()
+        expected
+            .chars()
+            .skip(4096 - "Cito · ".encode_utf16().count())
+            .collect::<String>()
     );
     f.eof(p);
     wait(|| f.exited(p));
