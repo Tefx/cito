@@ -71179,7 +71179,7 @@ phases:
       conflict retention deferred to v102.mac-consolidate.'
   - id: v102.mac-consolidate
     name: Mac Cross-Surface Consolidation, Deletion Closure & Closed-Loop E2E Parity
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71245,6 +71245,45 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-12T20:38:24.720173Z'
+    done_at: '2026-12-12T22:43:57.057938+00:00'
+    evidence: 'Artifact:
+
+      - Branch/Commit: ux/experience-rebuild @ c0f515507c474280c13aa022b706c6b34e52045c
+      (rebased from 3619c692f32fc7286ca23e42cd6ea9d8df975663; zero overlap with v103
+      files; worktree .vectl/worktrees/v102.mac-consolidate removed & pruned; 27 files
+      in `src/macos/*.swift` & `crates/cito-native/tests/support/ui/*.rs`).
+
+
+      Changes & Consolidation:
+
+      - Resolved compact 480x420 Inbox, Menu (340pt keeping Inbox/Quick Search/Settings
+      visible with tooltip/accessibility fallback), Settings responsive layout & contrast/read-only
+      feedback, inline reply context/IME/focus preservation, Listen & Message request/selection/scopeRevision/visit/authority
+      fencing, unified protected bulk confirmation/timeout/Esc stacking, reader Copy
+      fallback/error fencing, live menu tracking visibility, global shortcut conflict
+      preservation, and dead shim/state cleanup across `src/macos/*.swift` and migrated
+      UI tests to real mounted controls.
+
+      - Remaining cross-stack daemon follow-up preserved explicitly for daemon/UI
+      step: `send_signal` receipt producer at `crates/cito-native/src/core/daemon/http_actions.rs:1301,2214`
+      still omits `committed`/`authority_changed` in `composer_result`.
+
+
+      Verification:
+
+      - `CITO_UI_HEADLESS=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 cargo test --locked
+      -p cito-native --test native ui:: -- --test-threads=2`: **308 passed, 0 failed,
+      1 ignored** (opt-in website screenshot generator), log `/tmp/cito-v102-ui-acceptance.log`.
+
+      - Production Swift & headless-oracle Swift builds passed with `-warnings-as-errors`;
+      scoped `rustfmt --check` and `git diff --check` clean; 30 fixture-based Retina
+      captures generated in `/tmp/cito-v102-captures/`.
+
+
+      Spec link:
+
+      - docs/EXPERIENCE.md; docs/DESIGN.md; v102.mac-consolidate consolidation & pre-gate
+      audit findings.'
   - id: v102.verify-ui-runtime
     name: Verify Mac Native Client Runtime, Real Daemon/UI Pipe & Accessibility Seams
     status: pending
