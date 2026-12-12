@@ -192,6 +192,24 @@ pub fn ensure_single_plugin_staged(
     ensure_plugins_staged(state_dir, std::iter::once(plugin).filter(|p| p.is_builtin))
 }
 
+fn check_staging_paths(state_dir: &Path) -> Result<(), String> {
+    for path in [state_dir.join("runtime"), state_dir.join("bin")] {
+        match fs::metadata(&path) {
+            Ok(meta) if !meta.is_dir() => {
+                return Err(format!("Not a directory: {}", path.display()))
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    if super::plugins::same_plugin_root(&staged_plugins_dir(state_dir), &state_dir.join("plugins"))
+    {
+        return Err("Runtime staging cannot share the user plugin directory".into());
+    }
+    Ok(())
+}
+
 fn ensure_plugins_staged<'a>(
     state_dir: &Path,
     plugins: impl Iterator<Item = &'a PluginDescriptor>,
@@ -199,6 +217,7 @@ fn ensure_plugins_staged<'a>(
     let runtime = state_dir.join("runtime");
     fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
     let _lock = crate::support::FileLock::acquire(&runtime.join("staging.lock"))?;
+    check_staging_paths(state_dir)?;
     super::plugins::cleanup_retired_companion(state_dir)?;
     let candidate = runtime.join(format!(".staging-{}", try_random_hex(12)?));
     fs::create_dir(&candidate).map_err(|e| e.to_string())?;
@@ -213,9 +232,6 @@ fn ensure_plugins_staged<'a>(
     let exe = stable_path(&exe);
     let exe_str = exe.to_string_lossy();
     let plugins_dir = staged_plugins_dir(state_dir);
-    if super::plugins::same_plugin_root(&plugins_dir, &state_dir.join("plugins")) {
-        return Err("Runtime staging cannot share the user plugin directory".into());
-    }
     let mut written = Vec::new();
     let mut publications = Vec::new();
     let package = resolve_package_root();
@@ -631,13 +647,6 @@ fn plugin_setup_actions(
             ) {
                 return Err("Unknown plugin setup action status".into());
             }
-            if op == "setup_remove" && status == "conflict" && !dry_run {
-                return Err(format!(
-                    "Plugin removal conflict in {}: {}",
-                    text("path")?,
-                    text("detail")?
-                ));
-            }
             Ok(SetupAction {
                 target: text("target")?,
                 path: text("path")?,
@@ -661,7 +670,17 @@ pub fn apply_plugin_setup(
 }
 
 pub fn remove_plugin_setup(plugin: &PluginDescriptor) -> Result<Vec<SetupAction>, String> {
-    plugin_setup_actions(plugin, "setup_remove", false, false)
+    plugin_setup_actions(plugin, "setup_remove", false, false).and_then(check_removal_actions)
+}
+
+fn check_removal_actions(actions: Vec<SetupAction>) -> Result<Vec<SetupAction>, String> {
+    if let Some(conflict) = actions.iter().find(|action| action.status == "conflict") {
+        return Err(format!(
+            "Plugin removal conflict in {}: {}",
+            conflict.path, conflict.detail
+        ));
+    }
+    Ok(actions)
 }
 
 fn cleanup_warning(target: &str, path: &Path, error: &str) -> SetupAction {
@@ -675,7 +694,7 @@ fn cleanup_warning(target: &str, path: &Path, error: &str) -> SetupAction {
 }
 
 pub(super) struct IntegrationRemoval<'a> {
-    ready: Vec<&'a PluginDescriptor>,
+    ready: Vec<(&'a PluginDescriptor, Vec<SetupAction>)>,
     actions: Vec<SetupAction>,
 }
 
@@ -686,27 +705,28 @@ impl<'a> IntegrationRemoval<'a> {
             actions: Vec::new(),
         };
         for plugin in plugins.agent_plugins() {
-            let plan = plugin_setup_actions(plugin, "setup_remove", false, true);
-            let error = match plan {
-                Ok(plan) => plan
-                    .iter()
-                    .find(|a| a.status == "conflict")
-                    .map(|a| format!("Plugin removal conflict in {}: {}", a.path, a.detail)),
-                Err(error) => Some(error),
-            };
-            if let Some(error) = error {
-                removal
-                    .actions
-                    .push(cleanup_warning(&plugin.id, &plugin.plugin_dir, &error));
-            } else {
-                removal.ready.push(plugin);
+            match plugin_setup_actions(plugin, "setup_remove", false, true)
+                .and_then(check_removal_actions)
+            {
+                Ok(plan) => removal.ready.push((plugin, plan)),
+                Err(error) => {
+                    removal
+                        .actions
+                        .push(cleanup_warning(&plugin.id, &plugin.plugin_dir, &error))
+                }
             }
         }
         removal
     }
 
+    fn preview(mut self) -> Vec<SetupAction> {
+        self.actions
+            .extend(self.ready.into_iter().flat_map(|(_, plan)| plan));
+        self.actions
+    }
+
     pub(super) fn apply(mut self) -> Vec<SetupAction> {
-        for plugin in self.ready {
+        for (plugin, _) in self.ready {
             match remove_plugin_setup(plugin) {
                 Ok(removed) => self.actions.extend(removed),
                 Err(error) => {
@@ -973,7 +993,7 @@ pub(super) fn validate_purge_target(
     config: &crate::plugins::NativeConfig,
     target: &Path,
 ) -> Result<(), String> {
-    let state = fs::canonicalize(&config.state_dir).map_err(|e| e.to_string())?;
+    let state = crate::support::profile_target(&config.state_dir, |_| {})?;
     let deletes_config = |path: &Path| {
         path.starts_with(state.join("activity"))
             || path.starts_with(state.join(super::updater::WORK))
@@ -1133,7 +1153,7 @@ pub fn uninstall_setup_native(
         let mut keep = keep;
         if !purge_data {
             keep.extend(crate::support::profile_keep(config_path, &state)?);
-            keep.push(resolved_config.clone());
+            keep.extend([resolved_config.clone(), state.join("activity")]);
         }
         if !purge_data {
             actions.extend(retire_offline(&config, plugins)?);
@@ -1402,8 +1422,8 @@ fn setup_mcp_url(
 
 pub(super) const USAGE: &str = "Usage: cito setup [options]
 
-Inspect or configure Cito:
-  --status                         Show configuration and integration status
+  --status                         Inspect saved configuration and app integrations
+  (no options)                    Set up or repair stable app integrations
   --print-mcp-url [--hub <name>]    Print the credential-free MCP URL for an enabled Hub
   --host-name <name>               Set this host's display name; pass an empty string to clear
   --url <url> [--hub <name>]        Add or update a Hub
@@ -1419,10 +1439,19 @@ Inspect or configure Cito:
   --login-item | --no-login-item    Enable or disable launch at login
   --invite <invite> | --print-invite
   --build-app [path] | --open-app
-  --disconnect-all | --uninstall   Disconnect or uninstall managed integrations
-    [--purge-data]                 Also delete local Cito data
+  --disconnect-all                 Stop local agent listeners and remove their integrations
+  --uninstall                      Also stop the daemon and remove Cito-managed runtime files
+    [--purge-data]                  Explicitly delete local history, inbox data, and credentials
 
-Other options: --dry-run, --force, --json";
+Disconnect and uninstall retain local data unless you pass --purge-data.
+Use the package manager to uninstall a package-managed app.
+Use --enable <id> again to repair one integration, or --force to replace a
+conflicting registration. Mutating setup can migrate legacy configuration.
+CITO_STATE_DIR and CITO_CONFIG_PATH select the profile; CITO_PLUGIN_PATH and
+CITO_PLUGIN_DIR override plugin discovery. CITO_HOST_NAME overrides the saved name.
+A saved change does not confirm a live reload. Follow the app's reload guidance.
+
+Other options: --dry-run (preview, no writes or daemon startup), --force, --json";
 
 pub fn run_setup_cli(args: &[String]) {
     let run = || -> Result<bool, String> {
@@ -1722,7 +1751,38 @@ pub fn run_setup_cli(args: &[String]) {
                 json!({"op":"setup_disconnect_all","purge_data":purge_data})
             };
             if dry_run {
-                println!("{}", json!({"ok":true,"dry_run":true,"op":action["op"]}));
+                if disconnect_all {
+                    let target = crate::support::publication_target(&config_path)?;
+                    let before = ConfigSnapshot::read(&config_path)?;
+                    let config =
+                        daemon_control_config(&state_dir, &config_path, &home_dir, Some(&before))?;
+                    if purge_data {
+                        validate_purge_target(&config, &target)?;
+                    }
+                    let plugins = crate::plugins::load_plugins_readonly(&state_dir);
+                    let actions = IntegrationRemoval::preflight(&plugins).preview();
+                    let mut receipt = json!({"ok":true,"dry_run":true,"op":action["op"],
+                        "purge_data":purge_data,"configPath":config_path,"stateDir":state_dir,
+                        "actions":actions.iter().map(SetupAction::to_json).collect::<Vec<_>>()});
+                    receipt["detail"] = json!(if purge_data {
+                        "Disconnect local agent integrations, reset configuration and delete local data"
+                    } else {
+                        "Disconnect local agent integrations; retain configuration and local data"
+                    });
+                    println!("{receipt}");
+                } else {
+                    read_normalized_config(&config_path)?;
+                    let detail = if print_invite {
+                        "Print an invite from the running shared Hub; live availability not checked"
+                    } else {
+                        "Import an invite into this profile; invite admission requires the daemon"
+                    };
+                    println!(
+                        "{}",
+                        json!({"ok":true,"dry_run":true,"op":action["op"],
+                        "configPath":config_path,"stateDir":state_dir,"detail":detail})
+                    );
+                }
                 return Ok(false);
             }
             let config = if disconnect_all {
@@ -1788,9 +1848,14 @@ pub fn run_setup_cli(args: &[String]) {
             let action = SetupAction {
                 target: "cito".to_string(),
                 path: if build_app {
-                    resolve_app_bundle_path(build_app_dest.as_deref(), &state_dir)?
-                        .to_string_lossy()
-                        .into_owned()
+                    app_bundle::bundle_inputs(
+                        build_app_dest.as_deref(),
+                        &state_dir,
+                        &resolve_package_root(),
+                    )?
+                    .destination
+                    .to_string_lossy()
+                    .into_owned()
                 } else {
                     state_dir.to_string_lossy().into_owned()
                 },
@@ -1802,14 +1867,18 @@ pub fn run_setup_cli(args: &[String]) {
                     "Unlisten all, stop daemon, remove integrations and purge local data"
                         .to_string()
                 } else {
-                    "Unlisten all, stop daemon and remove integrations".to_string()
+                    "Stop local agent listeners and daemon, remove integrations and runtime files; retain local data".to_string()
                 },
             };
+            let mut actions = vec![action];
+            if uninstall {
+                actions.extend(IntegrationRemoval::preflight(&plugins).preview());
+            }
             emit_setup_result(
                 &config_path,
                 &current_default,
                 true,
-                &[action],
+                &actions,
                 json_output,
                 None,
             );
@@ -1925,6 +1994,7 @@ pub fn run_setup_cli(args: &[String]) {
                 } else {
                     crate::plugins::ensure_daemon(&config)?;
                 }
+                let mut failures = Vec::new();
                 for op in [
                     host_edit.then_some("set_host_hub"),
                     refresh_apps.then_some("refresh_available"),
@@ -1932,13 +2002,27 @@ pub fn run_setup_cli(args: &[String]) {
                 .into_iter()
                 .flatten()
                 {
-                    let result = super::cli::control_request(&config, &json!({"op":op}))?;
-                    if let Some(warning) = result["warning"]
-                        .as_str()
-                        .or_else(|| result["maintenance_warning"].as_str())
-                    {
-                        return Err(warning.to_owned());
+                    let problem = match super::cli::control_request(&config, &json!({"op":op})) {
+                        Ok(result) => result["warning"]
+                            .as_str()
+                            .or_else(|| result["maintenance_warning"].as_str())
+                            .map(str::to_owned),
+                        Err(error) => Some(error),
+                    };
+                    if let Some(problem) = problem {
+                        let stage = if op == "set_host_hub" {
+                            "Hub reload"
+                        } else {
+                            "App discovery refresh"
+                        };
+                        failures.push(format!(
+                            "{stage}: {}",
+                            super::cli::presentation_error(&problem)
+                        ));
                     }
+                }
+                if !failures.is_empty() {
+                    return Err(failures.join("; "));
                 }
             }
             Ok(())
@@ -2399,6 +2483,7 @@ pub fn run_setup_cli(args: &[String]) {
             && launch_at_login.is_none()
             && !host_edit;
         let plugins = if dry_run {
+            check_staging_paths(&state_dir)?;
             plugins
         } else {
             ensure_cli_shims_native(&state_dir, &plugins).map_err(setup_error)?;
@@ -2451,7 +2536,7 @@ pub fn run_setup_cli(args: &[String]) {
         }
 
         if !dry_run {
-            reconcile(None).map_err(setup_error)?;
+            reconcile(None).map_err(|error| if committed { saved_error(error) } else { error })?;
         }
 
         emit_setup_result(
@@ -2460,7 +2545,7 @@ pub fn run_setup_cli(args: &[String]) {
             dry_run,
             &actions,
             json_output,
-            hub_warning.filter(|_| !dry_run),
+            hub_warning,
         );
         Ok(!dry_run)
     };
@@ -2503,7 +2588,9 @@ fn emit_setup_result(
         });
         if let Some(warning) = advisory {
             out["warning"] = json!(warning);
-            out["committed"] = json!(true);
+            if !dry_run {
+                out["committed"] = json!(true);
+            }
         }
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
@@ -2908,10 +2995,11 @@ mod tests {
         fs::write(&ui, "#!/bin/sh\nexit 0\n").unwrap();
         for (mode, expected) in [(0o000, "os error 13"), (0o655, "executable by its owner")] {
             fs::set_permissions(&ui, fs::Permissions::from_mode(mode)).unwrap();
+            let preview = app_bundle::bundle_inputs(None, &root, &root).err().unwrap();
             let error = build_mac_app_bundle_from_root(None, &root, &plugins, &root).unwrap_err();
+            assert_eq!(error, preview);
             assert!(error.contains(expected), "{error}");
-            assert!(!root.join("Applications/Cito.app").exists());
-            assert_eq!(fs::read_dir(root.join("Applications")).unwrap().count(), 0);
+            assert!(!root.join("Applications").exists());
         }
         fs::remove_dir_all(root).unwrap();
     }

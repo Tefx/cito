@@ -1328,8 +1328,17 @@ fn setup_unlinks_symlinked_legacy_entries_without_removing_the_target() {
     std::os::unix::fs::symlink(&absent, &legacy).unwrap();
     let removed = f.plugin(PI, json!({"op":"setup_remove"}));
     assert_eq!(removed["ok"], true, "{removed}");
-    assert!(fs::symlink_metadata(legacy).is_err());
+    assert!(fs::symlink_metadata(&legacy).is_err());
     assert!(!absent.exists());
+
+    // A real directory is not a legacy file (unlike a symlink to one).
+    fs::create_dir(&legacy).unwrap();
+    fs::write(legacy.join("keep"), "keep").unwrap();
+    for dry_run in [true, false] {
+        let rejected = f.plugin(PI, json!({"op":"setup_remove","dry_run":dry_run}));
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert_eq!(fs::read(legacy.join("keep")).unwrap(), b"keep");
+    }
 }
 
 #[test]
@@ -1411,6 +1420,17 @@ fn setup_uses_selected_plugin_sources_and_rejects_stale_registrations() {
     );
     let configured: Value = read_json(&settings);
     assert_eq!(configured["packages"], json!(["npm:other", package]));
+    let saved = fs::read(&settings).unwrap();
+    let modified = settings.metadata().unwrap().modified().unwrap();
+    let repeated = f.plugin(PI, json!({"op":"setup_apply","plugin_dir":"~/custom/pi"}));
+    assert_eq!(repeated["ok"], true);
+    assert!(repeated["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["status"] == "unchanged"));
+    assert_eq!(fs::read(&settings).unwrap(), saved);
+    assert_eq!(settings.metadata().unwrap().modified().unwrap(), modified);
     assert_eq!(
         f.plugin(PI, json!({"op":"setup_inspect","plugin_dir":"~/custom/pi"}))["configured"],
         true
@@ -2140,6 +2160,10 @@ fn setup_reports_committed_config_after_staging_failure() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     fs::write(f.state.join("runtime"), "not a directory").unwrap();
+    let before = fs::read(&f.config).unwrap();
+    let (ok, _, err) = f.command(NATIVE, &["setup", "--share-port", "3421", "--dry-run"], "");
+    assert!(!ok && err.contains("Not a directory") && !err.contains("Configuration saved"), "{err}");
+    assert_eq!(fs::read(&f.config).unwrap(), before);
     let (ok, _, err) = f.command(NATIVE, &["setup", "--share-port", "3421"], "");
     assert!(!ok && err.contains("Configuration saved"), "{err}");
     let config: Value = read_json(&f.config);
@@ -2197,13 +2221,26 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
             .count(),
         3
     );
-    let (ok, _, err) = f.command(NATIVE, &["setup", "--share-port", "3021"], "");
+    let (ok, _, err) = f.command(
+        NATIVE,
+        &["setup", "--share-port", "3021", "--enable", "pi"],
+        "",
+    );
     assert!(
-        !ok && err.contains("Configuration saved") && err.contains("Reload refused"),
+        !ok && err.contains("Configuration saved; daemon update incomplete")
+            && err.contains("Hub reload: Reload refused"),
         "{err}"
     );
     let config: Value = read_json(&f.config);
     assert_eq!(config["host_hub"]["port"], 3021);
+    assert_eq!(
+        f.output(daemon, false)
+            .lines()
+            .filter(|line| *line == "refresh_available")
+            .count(),
+        4,
+        "Hub reload failure must not skip app discovery refresh"
+    );
 
     fs::write(f.dir.join("stale"), "").unwrap();
     let (ok, out, err) = f.command(NATIVE, &["setup", "--build-app", "--json"], "");

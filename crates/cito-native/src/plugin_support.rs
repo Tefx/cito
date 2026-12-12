@@ -1075,7 +1075,13 @@ pub fn mutate_with_mode(
 pub fn remove_legacy_file(req: &Value, id: &str, path: &Path) -> Result<Value> {
     let dry = req["dry_run"] == true;
     let result = if dry {
-        fs::symlink_metadata(path).map(|_| ())
+        fs::symlink_metadata(path).and_then(|entry| {
+            if entry.is_dir() {
+                Err(std::io::Error::from(std::io::ErrorKind::IsADirectory))
+            } else {
+                Ok(())
+            }
+        })
     } else {
         fs::remove_file(path)
     };

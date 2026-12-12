@@ -42,13 +42,80 @@ pub fn build_mac_app_bundle_native(
     build_mac_app_bundle_from_root(dest_dir, state_dir, plugins, &resolve_package_root())
 }
 
+pub(super) struct BundleInputs {
+    pub(super) destination: PathBuf,
+    ui: PathBuf,
+    icon: PathBuf,
+    shipped: Vec<crate::plugins::PluginDescriptor>,
+}
+
+/// Resolve the same distribution and destination for preview and publication.
+pub(super) fn bundle_inputs(
+    dest_dir: Option<&str>,
+    state_dir: &Path,
+    pkg_root: &Path,
+) -> Result<BundleInputs, String> {
+    let destination = resolve_app_bundle_path(dest_dir, state_dir)?;
+    let ui_relative = "Cito.app/Contents/MacOS/cito-ui";
+    let ui = [
+        pkg_root.join("bin/cito-ui-darwin-arm64"),
+        pkg_root.join("Helpers").join(ui_relative),
+        pkg_root.join("Helpers/cito-ui"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .ok_or("App bundle requires cito-ui")?;
+    let ui_file = fs::File::open(&ui).map_err(|e| e.to_string())?;
+    if ui_file
+        .metadata()
+        .map_err(|e| e.to_string())?
+        .permissions()
+        .mode()
+        & 0o100
+        == 0
+    {
+        return Err("App bundle requires cito-ui to be executable by its owner".into());
+    }
+    let icon = [
+        pkg_root.join("bin/AppIcon.icns"),
+        pkg_root.join("Resources/AppIcon.icns"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .ok_or("App bundle requires AppIcon.icns")?;
+    // Package the distribution for each ID, never user overrides or staging.
+    let roots: Vec<_> = distribution_roots(pkg_root, Some(state_dir))
+        .map(|dir| (dir, true))
+        .collect();
+    let shipped = load_plugins_from_roots(&roots, None, false, |_, _| true).plugins;
+    for plugin in &shipped {
+        if !valid_plugin_command(&plugin.plugin_dir, &plugin.command[0]) {
+            return Err(format!(
+                "PLUGIN_LOAD_ERROR: Invalid bundle executable for {}",
+                plugin.id
+            ));
+        }
+    }
+    Ok(BundleInputs {
+        destination,
+        ui,
+        icon,
+        shipped,
+    })
+}
+
 pub(super) fn build_mac_app_bundle_from_root(
     dest_dir: Option<&str>,
     state_dir: &Path,
     plugins: &LoadedPlugins,
     pkg_root: &Path,
 ) -> Result<(PathBuf, u64), String> {
-    let destination = resolve_app_bundle_path(dest_dir, state_dir)?;
+    let BundleInputs {
+        destination,
+        ui,
+        icon,
+        shipped,
+    } = bundle_inputs(dest_dir, state_dir, pkg_root)?;
     let app_path =
         destination.with_file_name(format!(".Cito-{}.app", crate::plugins::random_hex(8)));
     let _candidate = Candidate(app_path.clone());
@@ -143,17 +210,9 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
     let ui_relative = "Cito.app/Contents/MacOS/cito-ui";
     let ui_contents = helpers_dir.join("Cito.app/Contents");
     let helper_ui = helpers_dir.join(ui_relative);
-    let ui_source = [
-        pkg_root.join("bin/cito-ui-darwin-arm64"),
-        pkg_root.join("Helpers").join(ui_relative),
-        pkg_root.join("Helpers/cito-ui"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())
-    .ok_or("App bundle requires cito-ui")?;
     fs::create_dir_all(ui_contents.join("MacOS")).map_err(|e| e.to_string())?;
     fs::create_dir_all(ui_contents.join("Resources")).map_err(|e| e.to_string())?;
-    fs::copy(&ui_source, &helper_ui).map_err(|e| e.to_string())?;
+    fs::copy(&ui, &helper_ui).map_err(|e| e.to_string())?;
     if fs::metadata(&helper_ui)
         .map_err(|e| e.to_string())?
         .permissions()
@@ -171,25 +230,9 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
     // Preserve the daemon and release tooling's existing helper path without a second binary.
     symlink(ui_relative, helpers_dir.join("cito-ui")).map_err(|e| e.to_string())?;
 
-    for icon_cand in [
-        pkg_root.join("bin/AppIcon.icns"),
-        pkg_root.join("Resources/AppIcon.icns"),
-    ] {
-        if icon_cand.is_file() {
-            fs::copy(&icon_cand, resources_dir.join("AppIcon.icns")).map_err(|e| e.to_string())?;
-            break;
-        }
-    }
+    fs::copy(&icon, resources_dir.join("AppIcon.icns")).map_err(|e| e.to_string())?;
 
-    if !resources_dir.join("AppIcon.icns").is_file() {
-        return Err("App bundle requires AppIcon.icns".into());
-    }
-
-    // Package the distribution for each ID, never the user's selected override or staging tree.
-    let roots: Vec<_> = distribution_roots(pkg_root, Some(state_dir))
-        .map(|dir| (dir, true))
-        .collect();
-    for plugin in load_plugins_from_roots(&roots, None, false, |_, _| true).plugins {
+    for plugin in shipped {
         let destination = resources_dir.join("plugins").join(&plugin.id);
         copy_dir_recursive(&plugin.plugin_dir, &destination, plugin_source_only)?;
         if !valid_plugin_command(&destination, &plugin.command[0]) {

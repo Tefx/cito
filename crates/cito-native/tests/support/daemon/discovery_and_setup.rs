@@ -1162,6 +1162,34 @@ op = json.load(sys.stdin)['op']
 message = {'update_badge': 'Badge endpoint unavailable', 'setup_remove': 'Plugin settings unavailable'}.get(op)
 print(json.dumps({'ok': False, 'message': message} if message else {'ok': True}))
 "#).unwrap();
+    let config_before = fs::read(&f.config).unwrap();
+    let (ok, out, error) = f.command(
+        NATIVE,
+        &["setup", "--disconnect-all", "--json", "--dry-run"],
+        "",
+    );
+    assert!(ok, "{out} {error}");
+    let preview: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["purge_data"], false);
+    assert!(preview.get("committed").is_none());
+    let actions = preview["actions"].as_array().unwrap();
+    assert!(actions.iter().any(|action| action["target"] == "fixture"
+        && action["status"] == "warning"
+        && action["detail"] == "Plugin settings unavailable"));
+    assert!(actions
+        .iter()
+        .any(|action| action["target"] == "pi" && action["status"] == "updated"));
+    assert_eq!(fs::read(&f.config).unwrap(), config_before);
+    assert!(f.rows("SELECT * FROM pending_hub_detaches").is_empty());
+    assert_eq!(
+        f.rows("SELECT status FROM local_listeners WHERE harness='fixture'")[0]["status"],
+        "ACTIVE"
+    );
+    assert_eq!(
+        f.plugin(PI, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
     let (ok, out, error) = f.command(NATIVE, &args, "");
     assert!(ok, "{out} {error}");
     let receipt: Value = serde_json::from_str(&out).unwrap();

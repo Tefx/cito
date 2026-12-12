@@ -2196,52 +2196,55 @@ mod tests {
         let roots: Vec<_> = std::iter::once((builtin.clone(), true))
             .chain(external.iter().cloned().map(|root| (root, false)))
             .collect();
-        for (dir, _) in &roots {
-            let plugin = dir.join("sample");
-            fs::create_dir_all(&plugin).unwrap();
-            let name = dir.file_name().unwrap().to_str().unwrap();
-            fs::write(
-                plugin.join("plugin.json"),
-                json!({"id":"sample","kind":"agent","tier":"stable",
+        for kind in ["agent-harness", "human-channel"] {
+            for (dir, _) in &roots {
+                let plugin = dir.join("sample");
+                fs::create_dir_all(&plugin).unwrap();
+                let name = dir.file_name().unwrap().to_str().unwrap();
+                fs::write(
+                    plugin.join("plugin.json"),
+                    json!({"id":"sample","kind":kind,"tier":"stable",
                 "displayName":name,"command":[format!("./{name}.sh")]})
-                .to_string(),
-            )
-            .unwrap();
-        }
-        let run = builtin.join("sample/bundled.sh");
-        fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
-        let selected = load_plugins_from_roots(&roots, None, false, |_, _| true);
-        assert!(selected.find_by_id("sample").unwrap().is_builtin);
-        assert!(external[0].join("sample/plugin.json").is_file());
-        fs::remove_file(run).unwrap();
-        for (index, name) in ["first", "second", "user", "bundled"]
-            .into_iter()
-            .enumerate()
-        {
-            let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
-            assert_eq!(loaded.plugins.len(), 1);
-            let plugin = loaded.find_by_id("sample").unwrap();
-            assert_eq!(plugin.display_name, name);
-            assert_eq!(plugin.command, [format!("./{name}.sh")]);
-            assert_eq!(plugin.is_builtin, index == 3);
-            assert!(loaded.rejected_ids.is_empty());
-            if index < 3 {
-                fs::remove_dir_all(external[index].join("sample")).unwrap();
+                    .to_string(),
+                )
+                .unwrap();
             }
+            let run = builtin.join("sample/bundled.sh");
+            fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+            let selected = load_plugins_from_roots(&roots, None, false, |_, _| true);
+            assert!(selected.find_by_id("sample").unwrap().is_builtin);
+            assert!(external[0].join("sample/plugin.json").is_file());
+            fs::remove_file(run).unwrap();
+            for (index, name) in ["first", "second", "user", "bundled"]
+                .into_iter()
+                .enumerate()
+            {
+                let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
+                assert_eq!(loaded.plugins.len(), 1);
+                let plugin = loaded.find_by_id("sample").unwrap();
+                assert_eq!(plugin.display_name, name);
+                assert_eq!(plugin.kind, kind);
+                assert_eq!(plugin.command, [format!("./{name}.sh")]);
+                assert_eq!(plugin.is_builtin, index == 3);
+                assert!(loaded.rejected_ids.is_empty());
+                if index < 3 {
+                    fs::remove_dir_all(external[index].join("sample")).unwrap();
+                }
+            }
+            // Invalid high-priority copies do not reject a valid lower-priority descriptor.
+            let invalid = external[0].join("sample");
+            fs::create_dir_all(&invalid).unwrap();
+            fs::write(invalid.join("plugin.json"), "{").unwrap();
+            let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
+            assert!(loaded.find_by_id("sample").unwrap().is_builtin);
+            assert!(!loaded.rejected_ids.contains("sample"));
+            fs::remove_dir_all(builtin.join("sample")).unwrap();
+            assert!(load_plugins_from_roots(&roots, None, false, |_, _| true)
+                .rejected_ids
+                .contains("sample"));
+            fs::remove_dir_all(&root).unwrap();
         }
-        // Invalid high-priority copies do not reject a valid lower-priority descriptor.
-        let invalid = external[0].join("sample");
-        fs::create_dir_all(&invalid).unwrap();
-        fs::write(invalid.join("plugin.json"), "{").unwrap();
-        let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
-        assert!(loaded.find_by_id("sample").unwrap().is_builtin);
-        assert!(!loaded.rejected_ids.contains("sample"));
-        fs::remove_dir_all(builtin.join("sample")).unwrap();
-        assert!(load_plugins_from_roots(&roots, None, false, |_, _| true)
-            .rejected_ids
-            .contains("sample"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
