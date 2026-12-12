@@ -72117,7 +72117,7 @@ phases:
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
       Again & Landing Copy Test)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -72201,6 +72201,29 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T20:30:14.072632Z'
+    done_at: '2026-12-12T20:38:22.762987+00:00'
+    evidence: 'Integrated f5336ed32b7220ef3b2249861afd07d753378e06 on ux/experience-rebuild
+      (worktree removed, pruned, and CodeGraph synced across 5 files).
+
+      Removed os_host_name() fallback from HubAuth::advertise_name(None) in core/auth.rs
+      so unnamed standalone/shared Hubs omit machine hostname on /health and unauthenticated
+      GET / (covered by auth_cases::health_advertises_names_without_disclosing_credentials,
+      hub_landing_page_displays_the_advertised_name_in_an_adaptive_card, and standalone_hub_advertises_only_an_explicit_name_in_no_auth_mode).
+
+      Restored visible enabled ''Send Again'' after confirmed staging in core/hub/mcp_app.rs
+      while blocking duplicate in-flight ui/message clicks during !!draftAttempt;
+      updated tests/support/mcp-app.mjs to assert both in-flight suppression and explicit
+      post-staged/post-poll Send Again.
+
+      Updated tests/support/daemon/config_and_hubs.rs:1821 (formerly 1774) to assert
+      the WEB-08 landing copy and unnamed privacy instead of retired ''On another
+      Mac''.
+
+      Verified offline (CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 --test-threads=2):
+      core::auth::tests:: 22 passed; distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      1 passed; daemon::config_and_hubs:: 41 passed (1 ignored); core::hub:: 156 passed;
+      core::setup:: 39 passed (1 ignored); rustfmt --edition 2021 --check and git
+      diff --check exited 0.'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
