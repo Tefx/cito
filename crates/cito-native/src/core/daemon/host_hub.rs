@@ -423,7 +423,7 @@ pub(crate) fn hub_name_from_url(raw: &str) -> String {
         .unwrap_or_else(|| "remote".into())
 }
 
-pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
+pub(in crate::core) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     let invalid = || "INVALID_INPUT: Invalid hub invite".to_owned();
     let mut value = if raw.starts_with('{') {

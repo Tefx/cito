@@ -2155,6 +2155,117 @@ fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
 }
 
 #[test]
+fn setup_reports_partial_plugin_commits_and_stops_at_first_error() {
+    let _lock = serial();
+    for (first_op, second_op) in [
+        ("--enable", "--enable"),
+        ("--disable", "--disable"),
+        ("--disable", "--enable"),
+        ("--enable", "--disable"),
+    ] {
+        let f = Fixture::new(json!({}));
+        // Seed canonical configuration and shims so only the requested plugins can commit.
+        let (ok, out, err) = f.command(NATIVE, &["setup", "--host-name", "work", "--json"], "");
+        assert!(ok, "{out} {err}");
+        let config = fs::read(&f.config).unwrap();
+        let install = |id| {
+            let plugin = install_builtin_override(
+                &f,
+                id,
+                json!({"id":id,"kind":"agent-harness",
+                "tier":"experimental","displayName":id,"command":["python3","./driver.py"]}),
+            );
+            fs::write(
+                plugin.join("driver.py"),
+                r#"
+import json, pathlib, sys
+root = pathlib.Path(__file__).parent
+op = json.load(sys.stdin)['op']
+marker = root / 'installed'
+if op in ['setup_apply', 'setup_remove']:
+    if (root / 'fail').exists():
+        print(json.dumps({'ok': False, 'message': f'{root.name} refused setup'}))
+    else:
+        if op == 'setup_apply':
+            marker.touch()
+        else:
+            marker.unlink()
+        print(json.dumps({'ok': True, 'actions': [{'target': root.name, 'path': str(marker),
+            'status': 'created' if op == 'setup_apply' else 'removed', 'detail': op}]}))
+else:
+    print(json.dumps({'ok': True, 'installed': True, 'configured': marker.exists(), 'paths': []}))
+"#,
+            )
+            .unwrap();
+            plugin
+        };
+        let first = install("alpha");
+        let second = install("beta");
+        f.daemon(&[]);
+        let args = ["setup", first_op, "alpha", second_op, "beta", "--json"];
+        for fail_first in [true, false] {
+            for (plugin, op) in [(&first, first_op), (&second, second_op)] {
+                if op == "--disable" {
+                    fs::write(plugin.join("installed"), "").unwrap();
+                } else if plugin.join("installed").exists() {
+                    fs::remove_file(plugin.join("installed")).unwrap();
+                }
+            }
+            let failed = if fail_first { &first } else { &second };
+            fs::write(failed.join("fail"), "").unwrap();
+            let output = f.command_builder(NATIVE, &args).output().unwrap();
+            fs::remove_file(failed.join("fail")).unwrap();
+            let error = if fail_first {
+                "alpha refused setup"
+            } else {
+                "beta refused setup"
+            };
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(error),
+                "{output:?}"
+            );
+            assert_eq!(fs::read(&f.config).unwrap(), config);
+            assert_eq!(
+                first.join("installed").exists(),
+                if fail_first {
+                    first_op == "--disable"
+                } else {
+                    first_op == "--enable"
+                }
+            );
+            assert_eq!(second.join("installed").exists(), second_op == "--disable");
+            if fail_first {
+                assert!(output.stdout.is_empty(), "{output:?}");
+            } else {
+                let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(receipt["ok"], false, "{receipt}");
+                assert_eq!(receipt["committed"], true, "{receipt}");
+                assert_eq!(receipt["error"], error, "{receipt}");
+                let statuses: Vec<_> = receipt["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|a| a["target"] == "alpha" || a["target"] == "beta")
+                    .map(|a| (a["target"].as_str().unwrap(), a["status"].as_str().unwrap()))
+                    .collect();
+                assert_eq!(
+                    statuses,
+                    [(
+                        "alpha",
+                        if first_op == "--enable" {
+                            "created"
+                        } else {
+                            "updated"
+                        }
+                    )]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn setup_reports_committed_config_after_staging_failure() {
     let _lock = serial();
     let f = Fixture::new(json!({}));

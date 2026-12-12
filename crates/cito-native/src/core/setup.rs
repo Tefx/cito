@@ -1772,10 +1772,11 @@ pub fn run_setup_cli(args: &[String]) {
                     println!("{receipt}");
                 } else {
                     read_normalized_config(&config_path)?;
-                    let detail = if print_invite {
-                        "Print an invite from the running shared Hub; live availability not checked"
+                    let detail = if let Some(invite) = action["invite"].as_str() {
+                        super::daemon::host_hub::parse_hub_invite(invite)?;
+                        "Import an invite into this profile; live availability not checked"
                     } else {
-                        "Import an invite into this profile; invite admission requires the daemon"
+                        "Print an invite from the running shared Hub; live availability not checked"
                     };
                     println!(
                         "{}",
@@ -2056,19 +2057,23 @@ pub fn run_setup_cli(args: &[String]) {
 
         if only_disable {
             let mut actions = Vec::new();
-            for h in &disable_harnesses {
+            let disconnect = disable_harnesses.iter().try_for_each(|h| {
                 if let Some(p) = plugins.find_by_id(h) {
                     actions.extend(disconnect_plugin(p, dry_run)?);
                 }
-            }
-            let report = if dry_run { Ok(()) } else { reconcile(None) }.map_err(|error| {
-                if actions.is_empty() {
-                    error
-                } else {
-                    format!("Integration changes saved; daemon update incomplete: {error}")
-                }
+                Ok::<_, String>(())
             });
-            if report.is_ok() || !actions.is_empty() {
+            let plugin_committed = !dry_run && !actions.is_empty();
+            let report = disconnect.and_then(|()| {
+                if dry_run { Ok(()) } else { reconcile(None) }.map_err(|error| {
+                    if plugin_committed {
+                        format!("Integration changes saved; daemon update incomplete: {error}")
+                    } else {
+                        error
+                    }
+                })
+            });
+            if report.is_ok() || plugin_committed {
                 emit_setup_result(
                     &config_path,
                     &default_hub,
@@ -2499,64 +2504,68 @@ pub fn run_setup_cli(args: &[String]) {
         let disabled_set: HashSet<String> = disable_harnesses.into_iter().collect();
 
         let mut plugin_committed = false;
-        for plugin in plugins.agent_plugins() {
-            if disabled_set.contains(&plugin.id) {
-                let removed = disconnect_plugin(plugin, dry_run).map_err(setup_error)?;
-                plugin_committed |= !dry_run && !removed.is_empty();
-                actions.extend(removed);
-                continue;
-            }
-            let should_cfg = should_setup_harness(plugin, &enabled_set, bare_setup);
-            if !should_cfg {
-                let (paths, inspection_error) = match try_inspect_plugin_setup(plugin) {
-                    Ok((_, _, paths)) => (paths, None),
-                    Err(error) => (Vec::new(), Some(error)),
-                };
-                if paths.is_empty() && !plugin.is_builtin && inspection_error.is_none() {
+        let plugin_result = (|| {
+            for plugin in plugins.agent_plugins() {
+                if disabled_set.contains(&plugin.id) {
+                    let removed = disconnect_plugin(plugin, dry_run).map_err(setup_error)?;
+                    plugin_committed |= !dry_run && !removed.is_empty();
+                    actions.extend(removed);
                     continue;
                 }
-                actions.push(SetupAction {
-                    target: plugin.id.clone(),
-                    path: paths.first().cloned().unwrap_or_else(|| plugin.id.clone()),
-                    status: if inspection_error.is_some() {
-                        "warning"
-                    } else {
-                        "skipped"
+                let should_cfg = should_setup_harness(plugin, &enabled_set, bare_setup);
+                if !should_cfg {
+                    let (paths, inspection_error) = match try_inspect_plugin_setup(plugin) {
+                        Ok((_, _, paths)) => (paths, None),
+                        Err(error) => (Vec::new(), Some(error)),
+                    };
+                    if paths.is_empty() && !plugin.is_builtin && inspection_error.is_none() {
+                        continue;
                     }
-                    .into(),
-                    backup_path: None,
-                    detail: inspection_error
-                        .map(|error| {
-                            format!(
-                                "Plugin inspection failed: {}",
-                                super::cli::presentation_error(&error)
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            format!(
-                                "Skipped {} harness '{}' (pass --enable {} to configure)",
-                                plugin.tier, plugin.id, plugin.id
-                            )
-                        }),
-                });
-                continue;
+                    actions.push(SetupAction {
+                        target: plugin.id.clone(),
+                        path: paths.first().cloned().unwrap_or_else(|| plugin.id.clone()),
+                        status: if inspection_error.is_some() {
+                            "warning"
+                        } else {
+                            "skipped"
+                        }
+                        .into(),
+                        backup_path: None,
+                        detail: inspection_error
+                            .map(|error| {
+                                format!(
+                                    "Plugin inspection failed: {}",
+                                    super::cli::presentation_error(&error)
+                                )
+                            })
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "Skipped {} harness '{}' (pass --enable {} to configure)",
+                                    plugin.tier, plugin.id, plugin.id
+                                )
+                            }),
+                    });
+                    continue;
+                }
+                let applied = apply_plugin_setup(plugin, force, dry_run).map_err(setup_error)?;
+                plugin_committed |= !dry_run
+                    && applied
+                        .iter()
+                        .any(|a| matches!(a.status.as_str(), "created" | "updated" | "removed"));
+                actions.extend(applied);
             }
-            let applied = apply_plugin_setup(plugin, force, dry_run).map_err(setup_error)?;
-            plugin_committed |= !dry_run
-                && applied
-                    .iter()
-                    .any(|a| matches!(a.status.as_str(), "created" | "updated" | "removed"));
-            actions.extend(applied);
-        }
-
-        let report = if dry_run { Ok(()) } else { reconcile(None) }.map_err(|error| {
-            if committed {
-                saved_error(error)
-            } else if plugin_committed {
-                format!("Integration changes saved; daemon update incomplete: {error}")
-            } else {
-                error
-            }
+            Ok(())
+        })();
+        let report = plugin_result.and_then(|()| {
+            if dry_run { Ok(()) } else { reconcile(None) }.map_err(|error| {
+                if committed {
+                    saved_error(error)
+                } else if plugin_committed {
+                    format!("Integration changes saved; daemon update incomplete: {error}")
+                } else {
+                    error
+                }
+            })
         });
         if report.is_ok() || committed || plugin_committed {
             emit_setup_result(

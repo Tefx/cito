@@ -118,16 +118,44 @@ assert.equal(el('sessions').children.length,1);
 assert.equal(el('signals').children.length,0);
 status('A'); await reply(frames.shift(),state('current'));
 
-const interrupted = el('signals').children[0].children.at(-1).children[0].onclick();
-const lateStage = frames.shift();
-await reply(choose('B'),state('other'));
-assert.equal(el('signals').children[0].children.at(-1).children[0].disabled,true);
-await reply(choose('A'),state('current'));
-assert.match(el('signals').children[0].children[2].textContent,/Preparing draft/);
-el('signals').children[0].children.at(-1).children[0].onclick();
-assert.deepEqual(frames,[]);
-await reply(lateStage,{}); await interrupted;
-assert.match(el('signals').children[0].children[2].textContent,/Draft ready/);
+const singleton = node => bind({structuredContent:{ok:true,...node}});
+const draftButton = card => card.children.at(-1).children[0];
+for (const selectSession of [choose, session => {
+  singleton(nodes.find(node => node.session === session));
+  return frames.shift();
+}]) {
+  status('A'); await reply(frames.shift(),state('current'));
+  for (const [receipt,label] of [[{},'Send Again'],[{isError:true},'Try preparing again'],
+    [undefined,'I checked chat — try again']]) {
+    const [a] = el('signals').children;
+    const interrupted = draftButton(a).onclick();
+    const attempt = frames.shift();
+    assert.equal(attempt.method,'ui/message');
+    assert.match(a.children[2].textContent,/Preparing draft/);
+    const pollB = selectSession('B');
+    assert.equal(pollB.params.arguments.session,'B');
+    assert.ok([...pollB.params.arguments.watched_signal_ids].every(ref => ref === 'other'));
+    await reply(pollB,state('other'));
+    const [b] = el('signals').children;
+    assert.deepEqual(el('signals').children.map(c => c.children[3].textContent),['other']);
+    assert.equal(draftButton(b).disabled,true);
+    draftButton(a).onclick(); draftButton(b).onclick();
+    assert.deepEqual(frames,[]); // No duplicate draft or implicit acknowledgement.
+    await reply(attempt,receipt); await interrupted; // Settle while B is on screen.
+    assert.equal(b.children[2].textContent,'Unread');
+    assert.equal(draftButton(b).disabled,false);
+
+    const pollA = selectSession('A');
+    assert.equal(pollA.params.arguments.session,'A');
+    assert.deepEqual([...pollA.params.arguments.watched_signal_ids],['current']);
+    await reply(pollA,state('current'));
+    assert.deepEqual(el('signals').children,[a]);
+    assert.equal(draftButton(a).textContent,label);
+    assert.equal(draftButton(a).disabled,false);
+    assert.deepEqual(frames,[]);
+  }
+}
+status('A'); await reply(frames.shift(),state('current')); // Restore the picker for clipboard tests.
 
 for (const complete of [() => resolveCopy(), () => rejectCopy(Error('Clipboard unavailable'))]) {
   const copy = el('signals').children[0].children.at(-1).children[2].onclick();
@@ -176,8 +204,7 @@ await reply(choose('B'),state('other'));
 const oldCard = el('signals').children[0];
 const retired = oldCard.children.at(-1).children[0].onclick();
 const retiredAttempt = frames.shift();
-const replacementNodes = [nodes[0],{...nodes[1],binding_generation:2}];
-bind({structuredContent:{ok:true,session:'B',nodes:replacementNodes}});
+singleton({...nodes[1],binding_generation:2});
 await reply(frames.shift(),state('other'));
 const freshCard = el('signals').children[0];
 assert.notEqual(freshCard,oldCard);
@@ -185,6 +212,16 @@ assert.equal(freshCard.children.at(-1).children[0].disabled,true);
 await reply(retiredAttempt,{}); await retired;
 assert.equal(freshCard.children[2].textContent,'Unread');
 assert.equal(freshCard.children.at(-1).children[0].disabled,false);
+
+const newB = {...nodes[1],binding_generation:2};
+bind({structuredContent:{ok:true,session:'B',nodes:[newB]}});
+await reply(frames.shift(),state('other'));
+assert.deepEqual(el('signals').children,[freshCard]);
+singleton(nodes[0]);
+const reintroduced = frames.shift();
+assert.deepEqual([...reintroduced.params.arguments.watched_signal_ids],[]); // Status removed A.
+await reply(reintroduced,state('current'));
+assert.equal(el('signals').children[0].children[2].textContent,'Unread');
 
 const [url,otherUrl,dbPath] = process.argv.slice(2);
 if (url) {

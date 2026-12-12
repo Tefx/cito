@@ -133,11 +133,22 @@ fn session(name: &str, args: &Value, meta: &Value) -> Result<Option<String>, Str
     }))
 }
 
-fn require_hub(requested: Option<&str>, hub: &str) -> Result<(), String> {
-    if requested.is_some_and(|name| name != "local" && name != hub) {
-        Err("NOT_FOUND: Unknown Hub".into())
-    } else {
-        Ok(())
+struct HubNames<'a> {
+    canonical: &'a str,
+    legacy: Option<String>,
+}
+
+impl HubNames<'_> {
+    fn accepts(&self, name: &str) -> bool {
+        name == "local" || name == self.canonical || self.legacy.as_deref() == Some(name)
+    }
+
+    fn require(&self, requested: Option<&str>) -> Result<(), String> {
+        if requested.is_some_and(|name| !self.accepts(name)) {
+            Err("NOT_FOUND: Unknown Hub".into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -221,14 +232,26 @@ fn tool_call(
     }
     let health = auth.health();
     let hub = health["name"].as_str().unwrap_or("local");
-    require_hub(args["hub"].as_str(), hub)?;
+    // Accept the pre-upgrade spelling only on authenticated tool input. Never advertise it.
+    let legacy = if health.get("name").is_none() {
+        identity::normalize_hub_name(&identity::os_host_name())
+            .map(|name| name.to_ascii_lowercase())
+            .filter(|name| name != "local" && super::super::config::valid_advertised_name(name))
+    } else {
+        None
+    };
+    let names = HubNames {
+        canonical: hub,
+        legacy,
+    };
+    names.require(args["hub"].as_str())?;
     let requested = session(name, args, &params["_meta"])?;
     let mut events = Vec::new();
-    let watched = watched_signals(args, hub)?;
+    let watched = watched_signals(args, &names)?;
     let run = |c: &Connection| {
         let now = now_ms();
         if name == "cito_find" {
-            return tool_result(find(c, principal, hub, args, now)?);
+            return tool_result(find(c, principal, &names, args, now)?);
         }
         let mut selected = requested;
         if selected.is_none() || name == "cito_status" {
@@ -275,8 +298,8 @@ fn tool_call(
                 r["ok"] = json!(true);
                 r
             }
-            "cito_send" => send(c, principal, hub, args, &reg, now, &mut events)?,
-            "cito_inbox" => inbox(c, principal, hub, args, &reg, now, &mut events)?,
+            "cito_send" => send(c, principal, &names, args, &reg, now, &mut events)?,
+            "cito_inbox" => inbox(c, principal, &names, args, &reg, now, &mut events)?,
             _ => return Err("INVALID_INPUT: Unknown tool".into()),
         };
         tool_result(payload)
@@ -449,15 +472,15 @@ fn visit_directory(
 fn find(
     c: &Connection,
     principal: &Value,
-    hub: &str,
+    names: &HubNames<'_>,
     args: &Value,
     now: i64,
 ) -> Result<Value, String> {
     let query = s(args, "query");
     let folded = query.to_lowercase();
-    let tokens = protocol::directory_tokens(query, &folded, |h| require_hub(Some(h), hub).is_ok());
+    let tokens = protocol::directory_tokens(query, &folded, |h| names.accepts(h));
     for token in &tokens {
-        require_hub(token.hub(), hub)?;
+        names.require(token.hub())?;
     }
     let terms = tokens.iter().filter_map(|t| t.text()).collect::<Vec<_>>();
     let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(20) as usize;
@@ -504,7 +527,7 @@ fn find(
         ) {
             hits.insert(
                 (tier, s(&reg, "listener_id").to_owned()),
-                projection(&reg, hub, now),
+                projection(&reg, names.canonical, now),
             );
             if hits.len() > limit {
                 hits.pop_last();
@@ -518,7 +541,7 @@ fn find(
 fn send(
     c: &Connection,
     principal: &Value,
-    hub: &str,
+    names: &HubNames<'_>,
     args: &Value,
     reg: &Value,
     now: i64,
@@ -528,7 +551,7 @@ fn send(
     let (prefix, to) = to
         .split_once(':')
         .map_or((None, to), |(h, to)| (Some(h), to));
-    require_hub(prefix, hub)?;
+    names.require(prefix)?;
     let address =
         protocol::NodeAddress::parse(to).ok_or("INVALID_INPUT: Invalid target address")?;
     let registration = |id: &str| -> Result<Option<Value>, String> {
@@ -553,9 +576,9 @@ fn send(
     let reply = args["in_reply_to"]
         .as_str()
         .map(|raw| {
-            let (h, id) = identity::signal_reference(raw, |h| require_hub(Some(h), hub).is_ok())
+            let (h, id) = identity::signal_reference(raw, |h| names.accepts(h))
                 .ok_or("INVALID_INPUT: Invalid reply reference")?;
-            require_hub(h, hub)?;
+            names.require(h)?;
             Ok::<_, String>(id)
         })
         .transpose()?;
@@ -613,7 +636,7 @@ fn send(
 // Keep the caller's spelling in the response while matching the Hub's opaque row key.
 fn watched_signals<'a>(
     args: &'a Value,
-    hub: &str,
+    names: &HubNames<'_>,
 ) -> Result<BTreeMap<&'a str, Vec<&'a str>>, String> {
     let mut watched = BTreeMap::<_, Vec<_>>::new();
     if let Some(values) = args.get("watched_signal_ids") {
@@ -625,10 +648,9 @@ fn watched_signals<'a>(
             let spelling = value
                 .as_str()
                 .ok_or("INVALID_INPUT: Invalid watched signal ID")?;
-            let (prefix, id) =
-                identity::signal_reference(spelling, |h| require_hub(Some(h), hub).is_ok())
-                    .ok_or("INVALID_INPUT: Invalid watched signal ID")?;
-            require_hub(prefix, hub)?;
+            let (prefix, id) = identity::signal_reference(spelling, |h| names.accepts(h))
+                .ok_or("INVALID_INPUT: Invalid watched signal ID")?;
+            names.require(prefix)?;
             watched.entry(id).or_default().push(spelling);
         }
     }
@@ -691,12 +713,13 @@ fn poll_inbox(
 fn inbox(
     c: &Connection,
     principal: &Value,
-    hub: &str,
+    names: &HubNames<'_>,
     args: &Value,
     reg: &Value,
     now: i64,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
+    let hub = names.canonical;
     let mut signals = Vec::new();
     let mut requested = BTreeSet::new();
     for raw in args["ack_ids"]
@@ -706,14 +729,14 @@ fn inbox(
         .filter_map(Value::as_str)
     {
         use identity::InboxAckSelector::*;
-        match identity::InboxAckSelector::parse(raw, |h| require_hub(Some(h), hub).is_ok())
+        match identity::InboxAckSelector::parse(raw, |h| names.accepts(h))
             .ok_or("INVALID_INPUT: Invalid ack ID")?
         {
             Signal { hub: h, id } | LegacyBatchOrSignal { hub: h, id } => {
-                require_hub(h, hub)?;
+                names.require(h)?;
                 requested.insert(id);
             }
-            Batch { hub: h, .. } => require_hub(Some(h), hub)?, // Direct pull has no wake batches.
+            Batch { hub: h, .. } => names.require(Some(h))?, // Direct pull has no wake batches.
         }
     }
     let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(50) as usize;

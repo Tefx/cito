@@ -133,8 +133,8 @@ function showSignal(signal) {
   const item = {card,state,seq:signal.seq,delivery:'unread'}; items.set(ref,item);
   item.deliver = button('',actions,async () => {
     if (items.get(ref) !== item || item.deliver.disabled) return;
-    const id = binding.target.scoped_id, deck = decks.get(id);
-    const attempt = draftAttempt = {deck,item};
+    const attemptId = binding.target.scoped_id;
+    const attempt = draftAttempt = {deck:decks.get(attemptId),item};
     item.delivery = 'pending'; items.forEach(updateDelivery);
     let delivery = 'unknown';
     try {
@@ -145,7 +145,7 @@ function showSignal(signal) {
     } catch { /* No staging receipt. The host may already have acted. */ }
     if (draftAttempt !== attempt) return;
     draftAttempt = undefined;
-    if (decks.get(id) === attempt.deck && deck.items.get(ref) === attempt.item) item.delivery = delivery;
+    if (decks.get(attemptId) === attempt.deck && attempt.deck.items.get(ref) === attempt.item) attempt.item.delivery = delivery;
     items.forEach(updateDelivery);
   });
   item.copyPrompt = button('Copy Prompt for Chat',actions,() => { if (items.get(ref) === item && !item.copyPrompt.disabled) return copy(signal.wake_prompt,item); });
@@ -228,9 +228,12 @@ function select(target) {
 }
 function bind(result) {
   const payload = result.structuredContent;
-  const nodes = payload?.ok ? payload.nodes || [payload] : [];
-  const generations = new Map(nodes.map(n => [n.scoped_id,n.binding_generation]));
-  for (const [id,deck] of decks) if (generations.get(id) !== deck.generation) decks.delete(id);
+  const authoritative = Array.isArray(payload?.nodes);
+  const nodes = payload?.ok ? (authoritative ? payload.nodes : [payload]) : [];
+  if (authoritative) {
+    const generations = new Map(nodes.map(n => [n.scoped_id,n.binding_generation]));
+    for (const [id,deck] of decks) if (generations.get(id) !== deck.generation) decks.delete(id);
+  }
   pickerOptions(nodes);
   const target = nodes.find(n => n.session === payload.session) ?? (nodes.length === 1 ? nodes[0] : null);
   if (target) el('sessions').value = target.session;

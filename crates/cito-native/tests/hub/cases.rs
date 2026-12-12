@@ -5845,6 +5845,243 @@ fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String
     Ok(())
 }
 
+// Run the libtest executable directly with CITO_V032_HUB set to an absolute path
+// (the Cargo test runner clears the environment). On macOS arm64, extract the
+// executable from v0.32.0:bin/cito-native-darwin-arm64 and make it executable.
+#[test]
+#[ignore = "requires CITO_V032_HUB pointing to a v0.32.0 executable"]
+fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
+    use std::net::TcpListener;
+    use std::process::{Child, Command};
+    use std::time::Instant;
+
+    struct Baseline(Child);
+    impl Drop for Baseline {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let binary =
+        std::env::var_os("CITO_V032_HUB").expect("Set CITO_V032_HUB to the baseline executable");
+    assert!(Path::new(&binary).is_absolute());
+    let legacy_host = super::super::identity::os_host_name().to_ascii_lowercase();
+    for mode in ["none", "token"] {
+        let dir = temp();
+        let db = dir.join("hub");
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let base = format!("http://127.0.0.1:{port}");
+        let mut command = Command::new(&binary);
+        command
+            .env_clear()
+            .env("HOME", &dir.0)
+            .env("CITO_PLUGIN_DIR", dir.join("plugins"))
+            .args([
+                "hub",
+                "--auth",
+                mode,
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--data-dir",
+            ])
+            .arg(&db);
+        if mode == "token" {
+            command.args(["--token", "fixture"]);
+        }
+        let mut baseline = Baseline(command.spawn().unwrap());
+        let health = || {
+            ureq::get(&format!("{base}/health"))
+                .timeout(Duration::from_secs(2))
+                .call()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let before: Value = loop {
+            if let Ok(ready) = health() {
+                break ready.into_json().unwrap();
+            }
+            assert!(
+                baseline.0.try_wait().unwrap().is_none(),
+                "Baseline exited before serving health"
+            );
+            assert!(Instant::now() < deadline, "Baseline health timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(before["version"], "0.32.0");
+        let legacy = s(&before, "name");
+        assert!(
+            !legacy.is_empty() && legacy != "local",
+            "Baseline did not advertise a legacy hostname"
+        );
+        let tool = |name, args: Value| {
+            let mut request = ureq::post(&format!("{base}/mcp")).timeout(Duration::from_secs(3));
+            if mode == "token" {
+                request = request.set("Authorization", "Bearer fixture");
+            }
+            let frame: Value = request
+                .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":args}}))
+                .unwrap()
+                .into_json()
+                .unwrap();
+            assert!(frame["result"]["structuredContent"].is_object(), "{frame}");
+            frame["result"]["structuredContent"].clone()
+        };
+        let success = |name, args| {
+            let payload = tool(name, args);
+            assert_eq!(payload["ok"], true, "{name}: {payload}");
+            payload
+        };
+        let listen = |session| json!({"session":session,"about":"Upgrade fixture"});
+        let sender = success("cito_listen", listen("sender"));
+        let receiver = success("cito_listen", listen("receiver"));
+        for node in [&sender, &receiver] {
+            assert_eq!(
+                s(node, "display_address").split_once(':').unwrap().0,
+                legacy
+            );
+        }
+        let send =
+            |session, to: &Value, message| json!({"session":session,"to":to,"message":message});
+        let sent = success(
+            "cito_send",
+            send("sender", &receiver["display_address"], "Before upgrade"),
+        );
+        let old_poll = tool("cito_poll", json!({"session":"receiver"}));
+        let original = &old_poll["unread_signals"][0];
+        let reference = s(original, "signal_ref");
+        assert_eq!(
+            reference,
+            format!("signal/{legacy}:{}", s(&sent, "signal_id"))
+        );
+
+        // Stop the old binary cleanly and reopen the same SQLite store and endpoint.
+        // SAFETY: the live Child owns this PID until it is reaped below.
+        assert_eq!(
+            unsafe { libc::kill(baseline.0.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(crate::support::wait_child_exit(&baseline.0, Duration::from_secs(5)).unwrap());
+        assert!(baseline.0.wait().unwrap().success());
+        let engine = TestEngine(HubEngine::open_with_auth_mode(&db, mode).unwrap());
+        let auth = || {
+            HubAuth::new(
+                mode,
+                (mode == "token").then(|| "fixture".into()),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let server = engine.start_server("127.0.0.1", port, auth()).unwrap();
+        let after: Value = health().unwrap().into_json().unwrap();
+        assert!(after.get("name").is_none(), "{after}");
+        let landing = ureq::get(&base)
+            .timeout(Duration::from_secs(2))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        assert!(!landing.to_ascii_lowercase().contains(&legacy_host));
+        assert!(!landing.contains(legacy));
+
+        let status = success("cito_status", json!({"hub":legacy}));
+        assert_eq!(status["hub"], "local");
+        assert_eq!(status["nodes"].as_array().unwrap().len(), 2);
+        let found = success(
+            "cito_find",
+            json!({"hub":legacy,"query":receiver["display_address"]}),
+        );
+        assert_eq!(found["listeners"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(
+            found["listeners"][0]["listener_id"],
+            receiver["listener_id"]
+        );
+        let mut again = listen("receiver");
+        again["hub"] = json!(legacy);
+        assert_eq!(
+            success("cito_listen", again)["binding_generation"],
+            receiver["binding_generation"]
+        );
+
+        let watch = |ids| json!({"session":"receiver","watched_signal_ids":ids});
+        let poll = tool("cito_poll", watch(json!([reference])));
+        assert_eq!(poll["expired_signal_ids"], json!([]), "{poll}");
+        assert_eq!(
+            poll["unread_signals"][0]["signal_ref"],
+            format!("signal/local:{}", s(&sent, "signal_id"))
+        );
+        let mut reply = send("receiver", &sender["display_address"], "After upgrade");
+        reply["in_reply_to"] = json!(reference);
+        let reply_id = success("cito_send", reply)["signal_id"].clone();
+        let inbox = success("cito_inbox", json!({"session":"sender","ack_all":false}));
+        assert_eq!(inbox["signals"][0]["signal_id"], reply_id);
+        assert_eq!(inbox["signals"][0]["in_reply_to"], sent["signal_id"]);
+        let ack = success(
+            "cito_inbox",
+            json!({"session":"receiver","ack_ids":[reference]}),
+        );
+        assert_eq!(ack["acked_count"], 1);
+        let unmarked = reference.strip_prefix("signal/").unwrap();
+        let poll = tool("cito_poll", watch(json!([reference, unmarked])));
+        assert_eq!(
+            poll["acked_signal_ids"],
+            json!([reference, unmarked]),
+            "{poll}"
+        );
+        assert_eq!(poll["total_unread_count"], 0);
+
+        let unrelated = if legacy == "unrelated" {
+            "another-hub"
+        } else {
+            "unrelated"
+        };
+        let wrong_address = format!("{unrelated}:{}", s(&receiver, "public_id"));
+        let wrong_ref = format!("signal/{unrelated}:{}", s(&sent, "signal_id"));
+        let mut wrong_reply = send("receiver", &sender["display_address"], "Not sent");
+        wrong_reply["in_reply_to"] = json!(wrong_ref);
+        for (name, args) in [
+            ("cito_status", json!({"hub":unrelated})),
+            ("cito_find", json!({"query":wrong_address})),
+            (
+                "cito_send",
+                send("sender", &json!(wrong_address), "Not sent"),
+            ),
+            ("cito_send", wrong_reply),
+            ("cito_poll", watch(json!([wrong_ref]))),
+            (
+                "cito_inbox",
+                json!({"session":"receiver","ack_ids":[wrong_ref]}),
+            ),
+        ] {
+            let rejected = tool(name, args);
+            assert_eq!(rejected["error_code"], "NOT_FOUND", "{name}: {rejected}");
+            assert_eq!(rejected["message"], "Unknown Hub");
+        }
+        success("cito_unlisten", json!({"session":"receiver","hub":legacy}));
+        server.shutdown();
+
+        let mut named = auth();
+        let explicit = if legacy == "work" { "personal" } else { "work" };
+        named.advertise_name(Some(explicit)).unwrap();
+        let server = engine.start_server("127.0.0.1", port, named).unwrap();
+        assert_eq!(
+            success("cito_status", json!({"hub":explicit}))["hub"],
+            explicit
+        );
+        assert_eq!(
+            tool("cito_status", json!({"hub":legacy}))["error_code"],
+            "NOT_FOUND"
+        );
+        server.shutdown();
+    }
+}
+
 #[test]
 fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), String> {
     let dir = temp();

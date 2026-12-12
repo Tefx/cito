@@ -1221,6 +1221,64 @@ print(json.dumps({'ok': False, 'message': message} if message else {'ok': True})
 }
 
 #[test]
+fn setup_invite_preview_admits_input_without_network_or_writes() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let endpoint = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    endpoint.set_nonblocking(true).unwrap();
+    let invite = format!(
+        "cito setup --url http://{} --hub work",
+        endpoint.local_addr().unwrap()
+    );
+    let entries = |dir| {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = (
+        fs::read(&f.config).unwrap(),
+        entries(&f.state),
+        entries(&f.home),
+    );
+    for (input, valid) in [(invite.as_str(), true), ("not-an-invite", false)] {
+        let output = f
+            .command_builder(NATIVE, &["setup", "--dry-run", "--json", "--invite", input])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(if valid { 0 } else { 1 }),
+            "{output:?}"
+        );
+        if valid {
+            let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(receipt["ok"], true);
+            assert_eq!(receipt["op"], "paste_hub_invite");
+            assert_eq!(receipt["dry_run"], true);
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("Invalid hub invite"));
+        }
+        assert_eq!(
+            (
+                fs::read(&f.config).unwrap(),
+                entries(&f.state),
+                entries(&f.home)
+            ),
+            before
+        );
+        assert!(std::net::TcpStream::connect(("127.0.0.1", f.port)).is_err());
+        assert_eq!(
+            endpoint.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
 fn setup_print_invite_requires_running_shared_hub() {
     let _lock = serial();
     let blocked = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1246,6 +1304,103 @@ fn setup_print_invite_requires_running_shared_hub() {
         .as_str()
         .unwrap()
         .contains(&format!(":{port}")));
+}
+
+#[test]
+fn setup_retry_reloads_profile_and_round_trips_a_local_self_signal() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    let plugin = f.state.join("plugins/fixture");
+    fs::rename(plugin.join("driver.py"), plugin.join("provider.py")).unwrap();
+    fs::write(
+        plugin.join("driver.py"),
+        r#"
+import io, json, pathlib, runpy, sys
+root = pathlib.Path(__file__).parent
+line = sys.stdin.readline()
+if json.loads(line)['op'] == 'setup_apply' and (root / 'fail').exists():
+    print(json.dumps({'ok': False, 'message': 'Fixture setup refused'}))
+else:
+    sys.stdin = io.StringIO(line)
+    runpy.run_path(str(root / 'provider.py'))
+"#,
+    )
+    .unwrap();
+    fs::write(plugin.join("fail"), "").unwrap();
+    let disconnected = plugin.join("disconnected");
+    fs::write(&disconnected, "").unwrap();
+    let daemon = f.daemon(&[]);
+    assert_initial_fixture_setup(&f, false);
+
+    let setup = || {
+        f.command_builder(NATIVE, &["setup", "--enable", "fixture", "--json"])
+            .output()
+            .unwrap()
+    };
+    let failed = setup();
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Fixture setup refused"));
+    assert!(disconnected.exists());
+    assert_initial_fixture_setup(&f, false);
+
+    fs::remove_file(plugin.join("fail")).unwrap();
+    let retried = setup();
+    assert!(retried.status.success(), "{retried:?}");
+    let receipt: Value = serde_json::from_slice(&retried.stdout).unwrap();
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert!(!disconnected.exists());
+    f.stop(daemon);
+    let reloaded = f.daemon(&[]);
+    assert_ne!(f.pid(reloaded), f.pid(daemon));
+    assert_initial_fixture_setup(&f, true);
+
+    let agent = enroll(&f, meta.clone());
+    enroll(&f, human());
+    let original = f.tool(
+        "cito_send",
+        json!({"hub":"local","to":"@self","message":"Review this"}),
+        meta.clone(),
+    );
+    assert_eq!(original["ok"], true, "{original}");
+    let human_message = || {
+        f.rows("SELECT signal_id,listener_id FROM local_signals WHERE hub='local' AND message='Review this'")
+    };
+    wait(|| !human_message().is_empty());
+    let received = human_message();
+    assert_eq!(received.len(), 1);
+    let human = f.rows("SELECT listener_id FROM local_listeners WHERE hub='local' AND harness='human' AND status='ACTIVE'");
+    assert_eq!(human, [json!({"listener_id":received[0]["listener_id"]})]);
+    let returned = f.action_ok(
+        json!({"op":"send_signal","hub":"local","to":agent["listener_id"],
+        "message":"Reviewed","in_reply_to":received[0]["signal_id"]}),
+    );
+    assert_eq!(returned["ok"], true, "{returned}");
+    wait(|| {
+        f.rows("SELECT signal_id FROM local_signals WHERE hub='local' AND message='Reviewed'")
+            .len()
+            == 1
+    });
+    let inbox = f.tool("cito_inbox", json!({"hub":"local","ack_all":false}), meta);
+    let signals = inbox["signals"].as_array().unwrap();
+    assert_eq!(signals.len(), 1, "{inbox}");
+    assert_eq!(signals[0]["message"], "Reviewed");
+    let hub = f.db("hub.sqlite");
+    let rows = hub
+        .query(
+            "SELECT seq, CAST(data AS TEXT) AS data FROM hub_signals ORDER BY seq",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0]["seq"], original["seq"]);
+    assert_eq!(rows[1]["seq"], returned["seq"]);
+    let original_row: Value = serde_json::from_str(rows[0]["data"].as_str().unwrap()).unwrap();
+    let return_row: Value = serde_json::from_str(rows[1]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(original_row["to"], received[0]["listener_id"]);
+    assert_eq!(original_row["from"]["listener_id"], agent["listener_id"]);
+    assert_eq!(return_row["to"], agent["canonical_listener_id"]);
+    assert_eq!(return_row["in_reply_to"], original_row["signal_id"]);
 }
 
 // Health is available before initial setup inspections finish. Establish the
