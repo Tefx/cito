@@ -72231,7 +72231,7 @@ phases:
       diff --check exited 0.'
   - id: v103.fix-gate-findings
     name: Fix v103 Gate Findings (Hosted MCP Legacy Hub Alias, Singleton Rebind Draft
-      Fence, Setup Preview & Partial Receipts, E2E-02 Profile Proof) (v103)
+      Fence, Setup Preview & Partial Receipts, E2E-02 Profile Proof)
     status: pending
     description: 'step_type: implementation
 
