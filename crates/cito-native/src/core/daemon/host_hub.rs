@@ -430,7 +430,7 @@ pub(crate) fn hub_name_from_url(raw: &str) -> String {
 pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     let invalid = || "INVALID_INPUT: Invalid hub invite".to_owned();
-    let mut value = if raw.starts_with('{') {
+    let value = if raw.starts_with('{') {
         let mut value: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
         if value["edit"] == true || !value["original_name"].is_null() || value["reset_name"] == true
         {
@@ -489,6 +489,11 @@ pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
         }
         value
     };
+    normalize_hub_invite(value)
+}
+
+fn normalize_hub_invite(mut value: Value) -> Result<Value, String> {
+    let invalid = || "INVALID_INPUT: Invalid hub invite".to_owned();
     if value["name"].is_null() {
         value["name"] = value["hub"].clone();
     }
@@ -517,15 +522,73 @@ pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
 }
 
 /// Only an unnamed, unmatched invite may take its name from discovery.
-/// The draft can contain saved secrets; only the submitted patch is public.
-pub(in crate::core) struct HubInvite {
+/// Both the patch and the draft can contain secrets. Project review fields explicitly.
+pub(in crate::core) struct HubInvite<'a> {
     pub(super) patch: Value,
     pub(super) draft: Value,
     pub(super) target: Option<String>,
+    pub(super) base: Option<&'a Value>,
 }
 
-pub(in crate::core) fn admit_hub_invite(text: &str, raw: &Value) -> Result<HubInvite, String> {
-    let patch = parse_hub_invite(text)?;
+pub(in crate::core) fn admit_hub_invite<'a>(
+    text: &str,
+    raw: &'a Value,
+) -> Result<HubInvite<'a>, String> {
+    admit_invite_patch(parse_hub_invite(text)?, raw)
+}
+
+/// Clipboard text is untrusted. Only fields represented by the review are writable;
+/// in particular it cannot inject policy, client secrets or profile extensions.
+pub(super) fn admit_invite_review<'a>(
+    intent: &Value,
+    raw: &'a Value,
+) -> Result<HubInvite<'a>, String> {
+    let mut patch = parse_hub_invite(string(intent, "invite"))?;
+    let fields = patch.as_object_mut().unwrap();
+    const EDITABLE: &[&str] = &[
+        "url",
+        "name",
+        "authMode",
+        "user",
+        "issuer",
+        "clientId",
+        "redirectPort",
+        "token",
+    ];
+    fields.retain(|key, _| {
+        EDITABLE.contains(&key.as_str())
+            || matches!(key.as_str(), "op" | "set_default" | "enabled" | "disabled")
+    });
+    for key in ["enabled", "disabled", "set_default"] {
+        if fields
+            .get(key)
+            .is_some_and(|value| !value.is_boolean() && !value.is_null())
+        {
+            return Err(format!("INVALID_INPUT: Hub {key} must be a boolean"));
+        }
+    }
+    if let Some(changes) = intent.get("changes") {
+        let changes = changes
+            .as_object()
+            .ok_or("INVALID_INPUT: Invalid invite changes")?;
+        if let Some(url) = changes.get("url").and_then(Value::as_str) {
+            if !crate::plugins::same_canonical_hub_endpoint(fields["url"].as_str().unwrap(), url) {
+                fields.remove("token");
+            }
+        }
+        for (key, value) in changes {
+            if !EDITABLE.contains(&key.as_str()) {
+                return Err("INVALID_INPUT: Invalid invite changes".into());
+            }
+            fields.insert(key.clone(), value.clone());
+        }
+        // Reuse URL, name and alias admission for edited input as well.
+        patch = normalize_hub_invite(patch)?;
+    }
+    admit_invite_patch(patch, raw)
+}
+
+fn admit_invite_patch(patch: Value, raw: &Value) -> Result<HubInvite<'_>, String> {
     let hubs = raw["hubs"].as_object();
     let requested = string(&patch, "name");
     let target = if requested.is_empty() {
@@ -541,20 +604,23 @@ pub(in crate::core) fn admit_hub_invite(text: &str, raw: &Value) -> Result<HubIn
             HubNameUse::Rejoin,
         ))
     };
-    let base = target
-        .as_ref()
-        .and_then(|name| raw["hubs"].get(name))
-        .unwrap_or(&Value::Null);
-    let mut draft = merge_hub_config(base, &patch)?;
+    let base = target.as_ref().and_then(|name| raw["hubs"].get(name));
+    let mut draft = merge_hub_config(base.unwrap_or(&Value::Null), &patch)?;
     validate_hub_draft(&mut draft)?;
     Ok(HubInvite {
         patch,
         draft,
         target,
+        base,
     })
 }
 
-impl HubInvite {
+impl HubInvite<'_> {
+    // Same-principal comparison only; save_hub still compares the pre-image under config.lock.
+    pub(super) fn review_revision(&self, raw: &Value) -> String {
+        crate::core::identity::hash(&serde_json::to_string(&(raw, &self.patch)).unwrap())
+    }
+
     pub(super) fn resolved_name(&self, raw: &Value, advertised: Option<&str>) -> String {
         self.target.clone().unwrap_or_else(|| {
             available_hub_name(

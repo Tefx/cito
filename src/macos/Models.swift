@@ -679,7 +679,7 @@ struct SettingsPayload: Decodable, Equatable {
     }
 }
 // Invite ports accept both daemon numeric values and clipboard string aliases.
-enum InvitePort: Decodable {
+enum InvitePort: Decodable, Equatable {
     case number(Int), string(String)
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -690,9 +690,15 @@ enum InvitePort: Decodable {
         switch self { case .number(let port): return String(port); case .string(let port): return port }
     }
 }
-struct HubInviteConfig: Decodable {
+struct HubInviteConfig: Decodable, Equatable {
+    struct Review: Decodable, Equatable {
+        var revision: String
+        let rejoin: Bool, enabled: Bool, has_saved_token: Bool, has_invite_token: Bool
+    }
+    var review: Review?
+    let trust: String?, set_default: Bool?
     let url: String?, endpoint: String?, name: String?, resolved_name: String?, authMode: String?, auth_mode: String?
-    let token: String?, user: String?, issuer: String?, oidcIssuer: String?
+    let user: String?, issuer: String?, oidcIssuer: String?
     let clientId: String?, client_id: String?, oidcClientId: String?
     let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
 }

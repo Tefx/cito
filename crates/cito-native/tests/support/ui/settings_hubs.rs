@@ -1802,6 +1802,216 @@ fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
 }
 
 #[test]
+fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes() {
+    let _lock = serial();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let work = format!("{root}/work");
+    let private = format!("{root}/personal");
+    let team = format!("{root}/team");
+    let token = "saved-private-token";
+    let secret = "saved-private-secret";
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://"},
+        "Work":{"url":work,"authMode":"none","disabled":true,"user":"alice","trust":"trusted"},
+        "personal":{"url":private,"authMode":"token","token":token,"user":"alice","enabled":false},
+        "team":{"url":team,"authMode":"oidc","issuer":"https://id.example.com","clientId":"desktop",
+            "redirectPort":4321,"clientSecret":secret,"enabled":false,"trust":"untrusted"},
+        "first":{"url":root,"enabled":false,"user":"alice"},
+        "second":{"url":root,"enabled":false,"user":"bob"}
+    }}));
+    let mut ui = ClosedLoop::new(&f);
+    ui.open_panel("settings", None);
+    ui.control("settings_tab:hubs");
+    let paste = |ui: &mut ClosedLoop, text: &str| {
+        ui.send_command(json!({"op":"test_clipboard","text":text}));
+        ui.control("paste_hub_invite");
+    };
+    let confirm = |ui: &mut ClosedLoop| {
+        ui.control("submit_add_hub");
+        ui.until(|s| s.settings("add_hub_form").is_null());
+        read_json(&f.config)
+    };
+    let before = read_json(&f.config);
+    paste(&mut ui, &work);
+    let review = ui.until(|s| s.settings("settings_hub_name")["text"] == "Work");
+    assert_eq!(review.settings("settings_hub_user")["text"], "alice");
+    assert_eq!(
+        review.settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:trusted"
+    );
+    assert!(review.settings("hub_visibility_caption")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Saved Hub · Disabled"));
+    assert_eq!(read_json(&f.config), before);
+    ui.send_command(json!({"op":"test_clipboard","text":root}));
+    let saved = confirm(&mut ui);
+    assert_eq!(saved["hubs"]["Work"]["user"], "alice");
+    assert_eq!(saved["hubs"]["Work"]["enabled"], false);
+    assert_eq!(saved["hubs"]["Work"]["trust"], "trusted");
+    assert_eq!(saved["default_hub"], "local");
+
+    ui.control("open_add_hub");
+    ui.input(
+        "settings_hub_url",
+        &json!({"url":private,"token":""}).to_string(),
+    );
+    let review = ui.until(|s| s.settings("settings_hub_name")["text"] == "personal");
+    assert_eq!(review.settings("settings_hub_user")["text"], "alice");
+    assert_eq!(review.settings("settings_hub_token")["secure"], true);
+    assert!(review.settings("join_hub_set_default").is_object());
+    ui.control("settings_hub_trust:trusted");
+    let saved = confirm(&mut ui);
+    assert_eq!(saved["hubs"]["personal"]["token"], token);
+    assert_eq!(saved["hubs"]["personal"]["trust"], "trusted");
+    assert_eq!(saved["hubs"]["personal"]["enabled"], false);
+
+    // A new endpoint cannot inherit the saved name, handle, shared token or trust.
+    paste(&mut ui, &private);
+    ui.until(|s| s.settings("settings_hub_name")["text"] == "personal");
+    ui.control("settings_hub_trust:trusted");
+    ui.input("settings_hub_url", &format!("{root}/another"));
+    ui.control("submit_add_hub");
+    let fresh = ui.until(|s| {
+        s.settings("hub_visibility_caption")["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("New Hub · Enabled"))
+    });
+    assert_eq!(fresh.settings("settings_hub_name")["text"], "");
+    assert_eq!(fresh.settings("settings_hub_user")["text"], "");
+    assert_eq!(
+        fresh.settings("settings_hub_auth_track")["selected_id"],
+        "settings_hub_auth:auto"
+    );
+    assert_eq!(
+        fresh.settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:untrusted"
+    );
+    ui.control("cancel_add_hub");
+    assert_eq!(read_json(&f.config), saved);
+
+    paste(&mut ui, &format!("cito setup --url {team}"));
+    let review = ui.until(|s| s.settings("settings_hub_name")["text"] == "team");
+    assert_eq!(
+        review.settings("settings_hub_issuer")["text"],
+        "https://id.example.com"
+    );
+    assert_eq!(review.settings("settings_hub_client_id")["text"], "desktop");
+    assert_eq!(
+        review.settings("settings_hub_redirect_port")["text"],
+        "4321"
+    );
+    let saved = confirm(&mut ui);
+    assert_eq!(saved["hubs"]["team"], before["hubs"]["team"]);
+
+    for (input, reason) in [
+        (root.clone(), "Multiple saved Hub profiles"),
+        (
+            json!({"url":format!("{root}/new"),"name":"work","token":""}).to_string(),
+            "non-empty Hub token",
+        ),
+    ] {
+        paste(&mut ui, &input);
+        ui.until(|s| {
+            s.settings("add_hub_error")["text"]
+                .as_str()
+                .is_some_and(|t| t.contains(reason))
+        });
+        ui.control("cancel_add_hub");
+        assert_eq!(read_json(&f.config), saved);
+    }
+    let fresh =
+        json!({"url":format!("{root}/new"),"name":"work","enabled":false,"auth_mode":"none"});
+    paste(&mut ui, &fresh.to_string());
+    let review = ui.until(|s| s.settings("settings_hub_name")["text"] == "work-2");
+    assert_eq!(review.settings("settings_hub_user")["text"], "");
+    assert!(review.settings("hub_visibility_caption")["text"]
+        .as_str()
+        .unwrap()
+        .contains("New Hub · Disabled"));
+    let saved = confirm(&mut ui);
+    assert_eq!(saved["hubs"]["work-2"]["url"], fresh["url"]);
+    assert_eq!(saved["hubs"]["work-2"]["enabled"], false);
+    assert_eq!(saved["hubs"]["Work"]["user"], "alice");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    for log in [
+        f.output(ui.daemon, true),
+        f.output(ui.daemon, false),
+        fs::read_to_string(f.home.join("ui-stderr")).unwrap(),
+    ] {
+        assert!(!log.contains(token) && !log.contains(secret));
+    }
+}
+
+#[test]
+fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
+    let _lock = serial();
+    let url = format!("http://127.0.0.1:{}", port());
+    let f = Fixture::new(json!({"default_hub":"personal","hubs":{
+        "personal":{"url":format!("http://127.0.0.1:{}", port())},
+        "Work":{"url":url,"authMode":"none","user":"alice"}
+    }}));
+    let mut ui = ClosedLoop::new(&f);
+    ui.open_panel("settings", None);
+    ui.control("settings_tab:hubs");
+    let invite = format!("cito setup --hub work --url {url} --default");
+    let paste = |ui: &mut ClosedLoop| {
+        ui.send_command(json!({"op":"test_clipboard","text":invite}));
+        ui.control("paste_hub_invite");
+        ui.until(|s| s.settings("settings_hub_name")["text"] == "Work")
+    };
+    let before = read_json(&f.config);
+    let review = paste(&mut ui);
+    assert_eq!(
+        review.settings("join_hub_set_default")["accessibility_value"],
+        0
+    );
+    ui.input("settings_hub_user", "bob");
+    ui.control("cancel_add_hub");
+    assert_eq!(read_json(&f.config), before);
+    paste(&mut ui);
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"Work","user":"bob"}));
+    let drifted = read_json(&f.config);
+    ui.control("submit_add_hub");
+    let failed = ui.until(|s| {
+        s.settings("add_hub_error")["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("changed"))
+    });
+    assert_eq!(failed.settings("settings_hub_user")["text"], "alice");
+    assert_eq!(read_json(&f.config), drifted);
+    ui.control("submit_add_hub");
+    ui.until(|s| s.settings("settings_hub_user")["text"] == "bob");
+    assert_eq!(read_json(&f.config), drifted);
+    ui.control("join_hub_set_default");
+    ui.control("settings_hub_trust:trusted");
+    ui.input("settings_hub_user", "");
+    ui.control("submit_add_hub");
+    let updated = ui.until(|s| {
+        s.settings("settings_hub_user")["text"] == ""
+            && s.settings("add_hub_error")["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("updated"))
+    });
+    assert_eq!(
+        updated.settings("join_hub_set_default")["accessibility_value"],
+        1
+    );
+    assert_eq!(read_json(&f.config), drifted);
+    ui.control("submit_add_hub");
+    ui.until(|s| s.settings("add_hub_form").is_null());
+    let saved = read_json(&f.config);
+    assert_eq!(saved["default_hub"], "Work");
+    assert_eq!(saved["hubs"]["Work"]["trust"], "trusted");
+    assert!(saved["hubs"]["Work"].get("user").is_none());
+}
+
+#[test]
 fn clipboard_review_owns_only_its_correlated_parse_errors() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -2102,11 +2312,12 @@ fn v39_invite_parse_receipts_stay_in_the_form_and_modal_return_cannot_submit() {
     f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
     inspect(&f, p);
-    let save = latest("setup_save_hub");
-    assert_eq!(save["url"], "https://hub.example.com");
-    assert!(save.get("trust").is_none());
-    assert!(save.get("auth_mode").is_none());
-    assert_eq!(f.frames_for(p, "setup_save_hub").count(), before + 1);
+    // A legacy preview lacks the reviewed admission and cannot authorize an Add.
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), before);
+    assert!(inspect(&f, p).settings("add_hub_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("cannot confirm"));
 }
 
 #[test]

@@ -1394,6 +1394,19 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
                 for (key, value) in summary.as_object().unwrap() {
                     assert_eq!(preview["config"][key], *value, "{input}: {key}");
                 }
+                let review = &preview["config"]["review"];
+                let saved = hubs.get(name);
+                assert_eq!(review["rejoin"], saved.is_some(), "{input}");
+                assert_eq!(
+                    review["has_saved_token"],
+                    saved.is_some_and(|p| p["token"].is_string())
+                );
+                assert!(preview["config"].get("token").is_none());
+                assert!(review["revision"].as_str().is_some_and(|id| !id.is_empty()));
+                if name == "Work" {
+                    assert_eq!(preview["config"]["user"], "alice");
+                    assert_eq!(review["enabled"], input == reenable);
+                }
                 admitted.push((raw.clone(), action, name, auth, trust));
             }
         }

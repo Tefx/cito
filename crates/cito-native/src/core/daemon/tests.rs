@@ -2323,7 +2323,15 @@ fn invite_preview_keeps_saved_secrets_private_and_advertised_names_fresh() -> Re
         assert_eq!(frame["config"]["resolved_name"], name);
         assert_eq!(frame["config"]["auth_mode"], auth);
         assert_eq!(frame["config"]["trust"], trust);
-        assert_eq!(frame["config"].get("token"), patch.get("token"));
+        let rejoin = name == "Work";
+        assert_eq!(frame["config"]["review"]["rejoin"], rejoin);
+        assert_eq!(frame["config"]["review"]["has_saved_token"], rejoin);
+        assert_eq!(frame["config"]["review"]["enabled"], !rejoin);
+        assert_eq!(
+            frame["config"]["user"],
+            if rejoin { "alice" } else { "bob" }
+        );
+        assert!(frame["config"].get("token").is_none());
         assert!(!frame.to_string().contains("saved-"));
         assert!(mailbox.pending.lock().unwrap().is_empty());
     }
@@ -2343,6 +2351,54 @@ fn invite_preview_keeps_saved_secrets_private_and_advertised_names_fresh() -> Re
     assert_eq!(fresh["user"], "bob");
     assert_eq!(fresh["trust"], "untrusted");
     assert!(fresh.get("token").is_none() && fresh.get("clientSecret").is_none());
+    Ok(())
+}
+
+#[test]
+fn invite_confirmation_requires_the_reviewed_config_and_patch_before_discovery(
+) -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let source = json!({"url":url,"name":"work","token":"invite-private","clientSecret":"hidden-private","autoListen":true});
+    let review = service
+        .action(&json!({"op":"paste_hub_invite","parse_only":true,"invite":source.to_string()}))?;
+    assert!(!review.to_string().contains("private"));
+    let authority = &review["config"]["review"];
+    assert_eq!(authority["rejoin"], false);
+    assert_eq!(authority["has_invite_token"], true);
+    let mut save = json!({"op":"setup_save_hub","set_default":false,
+        "reviewed_invite":{"invite":source.to_string(),"revision":authority["revision"]}});
+    for changes in [
+        json!({"user":"bob"}),
+        json!({"name":"personal"}),
+        json!({"url":format!("{url}/other")}),
+    ] {
+        save["reviewed_invite"]["changes"] = changes;
+        assert!(service.action(&save).unwrap_err().contains("changed"));
+    }
+    save["reviewed_invite"]["changes"] = json!({});
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":url,"enabled":false,"user":"alice"});
+        Ok(())
+    })?;
+    let before = service.raw_config()?;
+    assert!(service.action(&save).unwrap_err().contains("changed"));
+    assert_eq!(service.raw_config()?, before);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let fresh = service
+        .action(&json!({"op":"paste_hub_invite","parse_only":true,"invite":source.to_string()}))?;
+    assert_eq!(fresh["config"]["review"]["rejoin"], true);
+    save["reviewed_invite"]["revision"] = fresh["config"]["review"]["revision"].clone();
+    assert_eq!(service.action(&save)?["committed"], true);
+    let profile = &service.raw_config()?["hubs"]["work"];
+    assert_eq!(profile["token"], "invite-private");
+    assert_eq!(profile["user"], "alice");
+    assert!(profile.get("autoListen").is_none() && profile.get("clientSecret").is_none());
     Ok(())
 }
 

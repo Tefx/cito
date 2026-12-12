@@ -1,7 +1,8 @@
 use super::{
     channels::{channel_action_kind, dispatch_channel_action},
     host_hub::{
-        admit_hub_invite, host_hub_server_config, prepare_host_hub_server, validate_hub_endpoints,
+        admit_hub_invite, admit_invite_review, host_hub_server_config, prepare_host_hub_server,
+        validate_hub_endpoints,
     },
     mcp::{run_captured, Detaches, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
@@ -107,37 +108,32 @@ fn preview_hub_invite(action: &Value, raw: &Value, remote_default: bool) -> Resu
             .strip_prefix("cito")
             .is_some_and(|s| s.starts_with(char::is_whitespace))
     {
-        let invite = admit_hub_invite(text, raw)?;
+        let invite = admit_invite_review(action, raw)?;
         let mut preview = invite.summary(raw);
-        let patch = invite.patch;
-        // Project only submitted form fields, never inherited credentials.
-        for key in [
-            "op",
-            "url",
-            "user",
-            "issuer",
-            "clientId",
-            "redirectPort",
-            "token",
-            "set_default",
-        ] {
-            if let Some(value) = patch.get(key) {
+        let has_token = |profile: &Value| {
+            profile["token"]
+                .as_str()
+                .is_some_and(crate::core::config::valid_hub_token)
+        };
+        preview["review"] = json!({
+            "revision": invite.review_revision(raw),
+            "rejoin": invite.base.is_some(),
+            "enabled": hub_enabled(&invite.draft),
+            "has_saved_token": invite.base.is_some_and(has_token),
+            "has_invite_token": has_token(&invite.patch),
+        });
+        for key in ["op", "url", "user", "issuer", "clientId"] {
+            if let Some(value) = invite.draft.get(key).filter(|value| !value.is_null()) {
+                if !value.is_string() {
+                    return Err(format!("INVALID_INPUT: Hub {key} must be a string"));
+                }
                 preview[key] = value.clone();
             }
         }
-        preview["endpoint"] = json!(canonical_hub_endpoint(string(&patch, "url"))?);
-        if let Some(name) = invite.target {
-            preview["name"] = json!(name);
-        }
-        if patch["authMode"].is_string() {
-            preview["authMode"] = preview["auth_mode"].clone();
-        }
-        if let Some(port) = patch.get("redirectPort") {
-            preview["redirect_port"] = port.clone();
-        }
-        if remote_default {
-            preview["set_default"] = json!(false);
-        }
+        preview["endpoint"] = json!(canonical_hub_endpoint(string(&invite.draft, "url"))?);
+        preview["name"] = json!(invite.target);
+        preview["redirect_port"] = invite.draft["redirectPort"].clone();
+        preview["set_default"] = json!(!remote_default && invite.patch["set_default"] == true);
         preview
     } else {
         // Live URL typing and rename hints are not submitted joins.
@@ -1125,10 +1121,11 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         };
         let mut resolved = None;
         let mut replay = None;
-        let (before, base) = if op == "paste_hub_invite" {
+        let review = action.get("reviewed_invite");
+        let (before, base) = if op == "paste_hub_invite" || review.is_some() {
             let (raw, remote_default) = s.config_snapshot()?.invite_config()?;
             // A preview must not reload slots, start workers or publish state.
-            if action["parse_only"] == true {
+            if op == "paste_hub_invite" && action["parse_only"] == true {
                 let preview = preview_hub_invite(action, &raw, remote_default)?;
                 s.emit(json!({"op":"hub_invite","source_op":op,"request_id":action["request_id"],"config":preview}));
                 return Ok(json!({"ok":true,"config":preview}));
@@ -1198,7 +1195,28 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 .map(|(config, warning, health)| (config, trust_choice, warning, health))
             })
         } else {
-            let invite = admit_hub_invite(string(action, "invite"), &before)?;
+            let (invite, trust_choice) = if let Some(intent) = review {
+                let mut invite = admit_invite_review(intent, &before)?;
+                if intent["revision"] != invite.review_revision(&before) {
+                    return Err("INVALID_INPUT: Hub configuration changed. Review the invite again before joining.".into());
+                }
+                // Default and Prompt Guard are local choices, never clipboard authority.
+                invite.patch["set_default"] = json!(action["set_default"]
+                    .as_bool()
+                    .ok_or("INVALID_INPUT: Missing default Hub choice")?);
+                let choice = action
+                    .get("trust")
+                    .filter(|_| {
+                        same_canonical_hub_endpoint(
+                            string(action, "trust_url"),
+                            configured_hub_url(&invite.draft),
+                        )
+                    })
+                    .cloned();
+                (invite, choice)
+            } else {
+                (admit_hub_invite(string(action, "invite"), &before)?, None)
+            };
             check_self(&invite.draft)?;
             let health = invite.target.is_none().then(|| {
                 probe_hub_health(
@@ -1209,7 +1227,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             resolved = Some(invite.resolved_name(&before, health.as_ref().and_then(|h| h.name())));
             submitted = invite.patch;
             discover_validated_hub(invite.draft, submitted["authMode"].is_string(), health)
-                .map(|(config, warning, health)| (config, None, warning, health))
+                .map(|(config, warning, health)| (config, trust_choice, warning, health))
         };
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();

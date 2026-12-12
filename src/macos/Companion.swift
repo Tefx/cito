@@ -1092,7 +1092,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if request == hubForm.parseRequest, operation == "paste_hub_invite" || receipt.operation == nil,
                failed || frame == nil {
                 hubForm.parseRequest = ""
-                if hubForm.isInviteDraft { hubForm.error = .init(message ?? "Hub invite could not be parsed.") }
+                if hubForm.isInviteDraft || hubForm.join != nil { hubForm.error = .init(message ?? "Hub invite could not be parsed.") }
                 return true
             }
             if let save = hubForm.pendingSave, request == save.requestId,
@@ -1346,16 +1346,32 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             return
         }
         if frame.op == "hub_invite" {
-            guard !hubForm.parseRequest.isEmpty, frame.request_id == hubForm.parseRequest, let cfg = frame.config else { return }
-            hubForm.parseRequest=""
-            let replacingDraft = hubForm.isInviteDraft
+            guard !hubForm.parseRequest.isEmpty, frame.request_id == hubForm.parseRequest,
+                  frame.source_op == nil || frame.source_op == "paste_hub_invite" else { return }
+            hubForm.parseRequest = ""
+            guard let cfg = frame.config, !frame.failed else {
+                hubForm.error = .init(frame.error ?? "Hub invite could not be parsed.")
+                return
+            }
+            let initial = hubForm.isInviteDraft
+            let replacingDraft = initial || (cfg.review != nil && hubForm.join != nil)
             if replacingDraft {
-                hubForm.error=nil
+                if initial {
+                    hubForm.mode = .join(.init(source: hubForm.effectiveURL, config: cfg))
+                    hubForm.trustSelection = .inheritOrDefault
+                    hubForm.token = ""
+                    if cfg.review != nil { settingsRoot?.joinReview = .implicit }
+                    hubForm.error = nil
+                } else if var join = hubForm.join {
+                    join.changes = join.edits(in: hubForm)
+                    join.config = cfg
+                    hubForm.mode = .join(join)
+                    hubForm.error = .init("Review the updated Hub before joining.")
+                }
                 hubForm.url=cfg.url ?? ""; hubForm.urlEdited = true; hubForm.name=cfg.name ?? ""
                 hubForm.proposedName = cfg.resolved_name
                 hubForm.authMode = (cfg.authMode ?? cfg.auth_mode).flatMap(HubFormAuthMode.init(rawValue:)) ?? (hubForm.isEditing ? .none : .auto)
-                hubForm.trustSelection = .inheritOrDefault
-                hubForm.token=cfg.token ?? ""; hubForm.user=cfg.user ?? ""
+                hubForm.user=cfg.user ?? ""
                 hubForm.issuer=cfg.issuer ?? cfg.oidcIssuer ?? ""
                 hubForm.clientId=cfg.clientId ?? cfg.client_id ?? cfg.oidcClientId ?? ""
                 hubForm.redirectPort=(cfg.redirect_port ?? cfg.redirectPort ?? cfg.oidcRedirectPort)?.text ?? ""

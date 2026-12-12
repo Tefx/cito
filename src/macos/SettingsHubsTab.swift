@@ -261,6 +261,10 @@ extension Companion {
             }
             hubForm = HubFormState()
             settingsRoot?.joinReview = nil
+        } else if var join = hubForm.join {
+            // A newer draft still owns its join choices, not an Edit of the completed save.
+            join.config.review?.revision = ""
+            hubForm.mode = .join(join)
         } else {
             var profile = saved?.formProfile ?? pending.profile
             if let savedName { profile.name = savedName }
@@ -636,13 +640,7 @@ extension Companion {
     }
 
     private var displayedFormTrust: HubTrust {
-        let known = settings?.hubs ?? hubs
-        if reviewedJoinDefault != nil, hubForm.trustSelection == .inheritOrDefault,
-           let endpoint = hubForm.knownEndpoint(knownHubs: known),
-           let hub = known.first(where: { $0.endpoint == endpoint && $0.name == (hubForm.name.isEmpty ? hubForm.proposedName : hubForm.name) }) {
-            return HubTrust(projected: hub.trust)
-        }
-        return hubForm.displayedTrust(knownHubs: known)
+        hubForm.displayedTrust(knownHubs: settings?.hubs ?? hubs)
     }
 
     func refreshMountedHubTrust() {
@@ -880,7 +878,16 @@ extension Companion {
             if editingBuiltinHub {
                 caption = nil
             } else {
-                let text = "Personal Hubs connect your Macs automatically; Team Sign-In (OIDC) Hubs start private to your account (@user) until shared with Everyone."
+                var text = "Personal Hubs connect your Macs automatically; Team Sign-In (OIDC) Hubs start private to your account (@user) until shared with Everyone."
+                if let review = hubForm.join?.config.review {
+                    var details = [review.rejoin ? "Saved Hub" : "New Hub", review.enabled ? "Enabled" : "Disabled"]
+                    if review.has_invite_token { details.append("Includes a shared token") }
+                    if isOIDC && !hubForm.user.isEmpty { details.append("Handle: @\(hubForm.user)") }
+                    if !isOIDC && hubForm.hasOIDCDraft {
+                        details += [hubForm.issuer, hubForm.clientId, hubForm.redirectPort].filter { !$0.isEmpty }
+                    }
+                    text = details.joined(separator: " · ") + ". " + text
+                }
                 let label = textLabel(text, NSRect(x: 14, y: oidcExpanded ? 40 : 60, width: fieldWidth, height: 0),
                                       size: 11, color: CitoPalette.secondaryText)
                 label.identifier = NSUserInterfaceItemIdentifier("hub_visibility_caption")
@@ -938,7 +945,7 @@ extension Companion {
                     pill.pressed={ [weak self] in
                         guard let self=self else{return}
                         if self.hubForm.authMode != mode { self.hubForm.generation += 1 }
-                        if self.hubForm.isInviteDraft { self.hubForm.parseRequest = "" }
+                        if self.hubForm.isInviteDraft || self.hubForm.join != nil { self.hubForm.parseRequest = "" }
                         self.hubForm.authMode=mode; self.rebuildSettingsPanel(revealAddHub: true)
                     }
                     return pill
@@ -965,7 +972,10 @@ extension Companion {
                     let userX = cardWidth - 184
                     fieldLabel("Shared Access Token",NSRect(x:14,y:97,width:userX-22,height:14))
                     fieldLabel("Username (Optional)",NSRect(x:userX,y:97,width:170,height:14),sizing:[.minXMargin])
-                    add(makeEditableField("settings_hub_token",frame:NSRect(x:14,y:71,width:userX-22,height:24),placeholder:hubForm.isEditing ? "Saved — enter a new token to replace" : "Paste token from host Mac",value:hubForm.token,secret:true,accessibilityLabel:"Hub token"))
+                    let review = hubForm.join?.config.review
+                    let placeholder = review?.has_invite_token == true ? "Invite token — type to replace" :
+                        hubForm.isEditing || review?.has_saved_token == true ? "Saved — enter a new token to replace" : "Paste token from host Mac"
+                    add(makeEditableField("settings_hub_token",frame:NSRect(x:14,y:71,width:userX-22,height:24),placeholder:placeholder,value:hubForm.token,secret:true,accessibilityLabel:"Hub token"))
                     add(makeEditableField("settings_hub_user",frame:NSRect(x:userX,y:71,width:170,height:24),placeholder:"e.g. alice",value:hubForm.user,accessibilityLabel:"Hub username"), sizing: [.minXMargin])
                 } else if isOIDC {
                     if oidcExpanded {
@@ -1027,7 +1037,7 @@ extension Companion {
                 checkbox.identifier = NSUserInterfaceItemIdentifier("join_hub_set_default")
                 checkbox.state = joinDefault ? .on : .off
                 checkbox.frame.origin = NSPoint(x: 14, y: 40 + errorSpace)
-                checkbox.isEnabled = !draftEditFenceActive
+                checkbox.isEnabled = !draftEditFenceActive && hubForm.join?.config.review?.enabled != false
                 form.addSubview(checkbox)
             }
             form.setError(error, frame: NSRect(x: 14, y: 40, width: fieldWidth, height: errorHeight))
@@ -1064,7 +1074,7 @@ extension Companion {
                     : (self.hubForm.proposedName ?? "")
                 let validation: String?
                 if nameExplicit && name.isEmpty { validation="Hub name must contain a letter or number." }
-                else if nameExplicit && !self.hubForm.isEditing && knownHubs.contains(where: { hub in
+                else if nameExplicit && !self.hubForm.isEditing && self.hubForm.join == nil && knownHubs.contains(where: { hub in
                     guard hub.name.lowercased() == name.lowercased() else { return false }
                     if hub.is_builtin == true { return true }
                     if let endpoint, let saved = hub.endpoint { return endpoint != saved }
@@ -1072,7 +1082,10 @@ extension Companion {
                     return hub.name != name && !hub.url.utf8.elementsEqual(url.utf8)
                 }) { validation="Hub name already exists. Choose a different name." }
                 else if validationURL != "local" && validationURL != "local://" && !["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) { validation="Hub URL must start with http:// or https://." }
-                else if !self.hubForm.isEditing && self.hubForm.authMode == .token && self.hubForm.token.trimmedWhitespace.isEmpty { validation="Shared access token is required." }
+                else if !self.hubForm.isEditing && self.hubForm.authMode == .token && self.hubForm.token.trimmedWhitespace.isEmpty &&
+                        self.hubForm.join?.config.review?.has_saved_token != true && self.hubForm.join?.config.review?.has_invite_token != true {
+                    validation="Shared access token is required."
+                }
                 else if self.hubForm.authMode == .oidc && !self.hubForm.redirectPort.trimmedWhitespace.isEmpty && !(Int(self.hubForm.redirectPort.trimmedWhitespace).map { (0...65535).contains($0) } ?? false) {
                     validation="Redirect port must be an integer from 0 to 65535."
                     self.hubForm.oidcManualExpanded = true
@@ -1084,41 +1097,63 @@ extension Companion {
                 }
                 var action: [String: Any] = [
                     "op": "setup_save_hub",
-                    "name": name,
                     "set_default": self.reviewedJoinDefault ?? !self.hasEnabledRemoteDefault
                 ]
-                if self.hubForm.urlChanged { action["url"] = url }
-                if let initial = self.hubForm.initialHub, !self.editingBuiltinHub { action["expected_url"] = initial.url }
-                // Let the daemon retain or rediscover unchanged access settings by destination.
-                if self.hubForm.authMode != .auto, self.hubForm.authMode != self.hubForm.initialHub?.auth {
-                    action["auth_mode"] = self.hubForm.authMode.rawValue
-                }
                 var submittedTrust = self.hubForm.inheritedTrust(endpoint: endpoint)
                 if !self.editingBuiltinHub, case let .explicit(trust, boundURL, boundEndpoint) = self.hubForm.trustSelection {
                     action["trust"] = trust.rawValue
                     action["trust_url"] = boundURL
                     if endpoint != nil && boundEndpoint != nil { submittedTrust = trust }
                 }
-                if nameExplicit { action["name_explicit"] = true }
-                if resetName { action["reset_name"] = true }
-                if self.hubForm.isEditing { action["edit"]=true; action["original_name"]=self.hubForm.originalName; action.removeValue(forKey:"set_default") }
-                let tok = self.hubForm.token.trimmedWhitespace
-                let usr = self.hubForm.user.trimmedWhitespace
-                let iss = self.hubForm.issuer.trimmedWhitespace
-                let cid = self.hubForm.clientId.trimmedWhitespace
-                if self.hubForm.authMode == .token, !tok.isEmpty { action["token"] = tok }
-                if [.auto, .none, .token].contains(self.hubForm.authMode) { if !usr.isEmpty { action["user"]=usr } else if self.hubForm.isEditing { action["user"]=NSNull() } }
-                if self.hubForm.authMode == .oidc {
-                    if !iss.isEmpty { action["issuer"] = iss } else if self.hubForm.isEditing { action["issuer"] = NSNull() }
-                    if !cid.isEmpty { action["client_id"] = cid } else if self.hubForm.isEditing { action["client_id"] = NSNull() }
-                    if let port = Int(self.hubForm.redirectPort.trimmedWhitespace) { action["redirect_port"] = port }
-                    else if self.hubForm.isEditing { action["redirect_port"] = NSNull() }
-                    // A URL-only edit must discover the destination's metadata,
-                    // while deliberate overrides and explicit clears retain priority.
-                    if let initial = self.hubForm.initialHub, !initial.matches(url: url, endpoint: endpoint) || !knownHubs.contains(where: { $0.formProfile == initial }) {
-                        if iss == initial.issuer.trimmedWhitespace { action.removeValue(forKey:"issuer") }
-                        if cid == initial.clientId.trimmedWhitespace { action.removeValue(forKey:"client_id") }
-                        if self.hubForm.redirectPort.trimmedWhitespace == initial.redirectPort.trimmedWhitespace { action.removeValue(forKey:"redirect_port") }
+                if let join = self.hubForm.join {
+                    guard let review = join.config.review else {
+                        self.hubForm.error = .init("This daemon cannot confirm the invite. Update it and review again.")
+                        self.rebuildSettingsPanel(revealAddHub: true)
+                        return
+                    }
+                    let edits = join.edits(in: self.hubForm)
+                    var intent = join.intent(edits)
+                    if edits != join.changes || review.revision.isEmpty {
+                        // A different selector may resolve to another account or a fresh profile.
+                        // Display a new admission; never submit it on the user's behalf.
+                        self.hubForm.parseRequest = UUID().uuidString
+                        intent["op"] = "paste_hub_invite"
+                        intent["parse_only"] = true
+                        intent["request_id"] = self.hubForm.parseRequest
+                        self.emit(intent)
+                        return
+                    }
+                    intent["revision"] = review.revision
+                    action["reviewed_invite"] = intent
+                } else {
+                    action["name"] = name
+                    if self.hubForm.urlChanged { action["url"] = url }
+                    if let initial = self.hubForm.initialHub, !self.editingBuiltinHub { action["expected_url"] = initial.url }
+                    // Let the daemon retain or rediscover unchanged access settings by destination.
+                    if self.hubForm.authMode != .auto, self.hubForm.authMode != self.hubForm.initialHub?.auth {
+                        action["auth_mode"] = self.hubForm.authMode.rawValue
+                    }
+                    if nameExplicit { action["name_explicit"] = true }
+                    if resetName { action["reset_name"] = true }
+                    if self.hubForm.isEditing { action["edit"]=true; action["original_name"]=self.hubForm.originalName; action.removeValue(forKey:"set_default") }
+                    let tok = self.hubForm.token.trimmedWhitespace
+                    let usr = self.hubForm.user.trimmedWhitespace
+                    let iss = self.hubForm.issuer.trimmedWhitespace
+                    let cid = self.hubForm.clientId.trimmedWhitespace
+                    if self.hubForm.authMode == .token, !tok.isEmpty { action["token"] = tok }
+                    if [.auto, .none, .token].contains(self.hubForm.authMode) { if !usr.isEmpty { action["user"]=usr } else if self.hubForm.isEditing { action["user"]=NSNull() } }
+                    if self.hubForm.authMode == .oidc {
+                        if !iss.isEmpty { action["issuer"] = iss } else if self.hubForm.isEditing { action["issuer"] = NSNull() }
+                        if !cid.isEmpty { action["client_id"] = cid } else if self.hubForm.isEditing { action["client_id"] = NSNull() }
+                        if let port = Int(self.hubForm.redirectPort.trimmedWhitespace) { action["redirect_port"] = port }
+                        else if self.hubForm.isEditing { action["redirect_port"] = NSNull() }
+                        // A URL-only edit must discover the destination's metadata,
+                        // while deliberate overrides and explicit clears retain priority.
+                        if let initial = self.hubForm.initialHub, !initial.matches(url: url, endpoint: endpoint) || !knownHubs.contains(where: { $0.formProfile == initial }) {
+                            if iss == initial.issuer.trimmedWhitespace { action.removeValue(forKey:"issuer") }
+                            if cid == initial.clientId.trimmedWhitespace { action.removeValue(forKey:"client_id") }
+                            if self.hubForm.redirectPort.trimmedWhitespace == initial.redirectPort.trimmedWhitespace { action.removeValue(forKey:"redirect_port") }
+                        }
                     }
                 }
                 let profile = HubFormProfile(name: name, url: url, endpoint: endpoint, auth: self.hubForm.authMode,
@@ -1146,13 +1181,15 @@ extension Companion {
 
     private var reviewedJoinDefault: Bool? {
         guard !hubForm.isEditing, let review = settingsRoot?.joinReview else { return nil }
+        if hubForm.join?.config.review?.enabled == false { return false }
         switch review {
-        case .implicit: return !hasEnabledRemoteDefault
+        case .implicit: return (hubForm.join?.config.set_default ?? true) && !hasEnabledRemoteDefault
         case .explicit(let selected): return selected
         }
     }
 
     @objc private func toggleJoinDefault(_ sender: NSButton) {
+        hubForm.generation += 1
         settingsRoot?.joinReview = .explicit(sender.state == .on)
     }
 

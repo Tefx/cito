@@ -20,11 +20,53 @@ extension Companion {
         struct ResolvedDraft: Equatable {
             let url: String, endpoint: String
         }
+        struct Join: Equatable {
+            let source: String
+            var config: HubInviteConfig
+            var changes: [String: String] = [:]
+
+            // Keep the submitted selector distinct from the daemon's matched profile.
+            // In particular, displaying a saved name must not turn a URL into a named join.
+            func edits(in draft: HubFormState) -> [String: String] {
+                var edits = changes
+                func update(_ key: String, _ value: String, _ shown: String?) {
+                    if !value.utf8.elementsEqual((shown ?? "").utf8) { edits[key] = value.trimmedWhitespace }
+                }
+                update("url", draft.effectiveURL, config.url)
+                update("name", draft.name, config.name)
+                if draft.authMode.rawValue != config.auth_mode {
+                    edits["authMode"] = draft.authMode == .auto ? "" : draft.authMode.rawValue
+                }
+                if draft.authMode == .oidc {
+                    update("issuer", draft.issuer, config.issuer)
+                    update("clientId", draft.clientId, config.clientId)
+                    update("redirectPort", draft.redirectPort, config.redirect_port?.text)
+                } else {
+                    update("user", draft.user, config.user)
+                }
+                if draft.authMode == .token && !draft.token.trimmedWhitespace.isEmpty {
+                    edits["token"] = draft.token.trimmedWhitespace
+                } else { edits.removeValue(forKey: "token") }
+                return edits
+            }
+
+            func intent(_ edits: [String: String]) -> [String: Any] {
+                var fields: [String: Any] = [:]
+                for (key, value) in edits {
+                    if value.isEmpty { fields[key] = NSNull() }
+                    else if key == "redirectPort" { fields[key] = Int(value) }
+                    else { fields[key] = value }
+                }
+                return ["invite": source, "changes": fields]
+            }
+        }
         enum Mode: Equatable {
             case closed
             case add
+            case join(Join)
             case edit(HubFormProfile)
         }
+        var join: Join? { if case let .join(join) = mode { return join }; return nil }
 
         var mode: Mode
         var isOpen: Bool { if case .closed = mode { return false }; return true }
@@ -64,6 +106,9 @@ extension Companion {
             return knownHubs.first { $0.url.utf8.elementsEqual(draft.utf8) && $0.endpoint != nil }?.endpoint
         }
         func inheritedTrust(endpoint: String?) -> HubTrust {
+            if let join, join.config.review != nil, let endpoint, endpoint == join.config.endpoint {
+                return HubTrust(projected: join.config.trust)
+            }
             guard let initial = initialHub, initial.matches(url: effectiveURL, endpoint: endpoint) else { return .untrusted }
             return initial.trust
         }
@@ -98,6 +143,7 @@ extension Companion {
             switch mode {
             case .closed:
                 return false
+            case .join: return true
             case .add:
                 return pendingSave != nil || !name.isEmpty || !url.isEmpty || authMode != .auto ||
                     trustSelection != .inheritOrDefault || !token.isEmpty || !user.isEmpty || hasOIDCDraft
@@ -119,6 +165,7 @@ extension Companion {
 
         mutating func failSave(_ message: String, owner: DiagnosticOwner? = nil) {
             pendingSave = nil
+            if var join { join.config.review?.revision = ""; mode = .join(join) }
             error = .init(message, owner: owner)
             if isOpen && authMode == .oidc { oidcManualExpanded = true }
         }
@@ -402,7 +449,7 @@ extension Companion {
         if editingURL { hubForm.urlEdited = true }
         hubForm[keyPath: key] = text
         refreshMountedOIDCDisclosure()
-        if editingURL || hubForm.isInviteDraft { hubForm.parseRequest = "" }
+        if editingURL || hubForm.isInviteDraft || hubForm.join != nil { hubForm.parseRequest = "" }
         if editingURL { hubForm.proposedName = nil }
         let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
         let url = hubForm.effectiveURL
