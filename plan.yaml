@@ -70766,7 +70766,7 @@ phases:
   - id: v102.mac-foundation
     name: 'Mac B2 Foundation: Design Tokens, Scoped State Reducers, Single Keyboard
       Authority & Adaptive Shell'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70861,6 +70861,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-12T19:04:39.466914Z'
+    done_at: '2026-12-12T19:28:37.100924+00:00'
+    evidence: 'Integrated rebased commit f8cb60277a5fe7065bfb034d1839275c4bc00c22
+      (from 3ece0dec1f59803d4cb3447512e5da00d654d847) on ux/experience-rebuild (worktree
+      removed, pruned, and CodeGraph synced across 10 files).
+
+      B2 / UX-01 / Keyboard Authority (`Companion.swift`, `WorkspaceState.swift`,
+      `SurfaceStates.swift`, `GlobalHotKey.swift`, `HeadlessOracle.swift`): extracted
+      scoped deterministic interaction state and pure reducers out of Companion.swift
+      (-677 lines); retired duplicate resolveDirectoryReturnAction oracle so tests
+      & production share single routePanelKeyEvent/directoryReturnKey path.
+
+      UX-04 / UX-05 / AG-05 / MAC-05 (`PaletteAndMetrics.swift`, `UIPrimitives.swift`,
+      `Models.swift`): 4pt spacing rhythm, native typography scale (11/13/16/20pt),
+      semantic colors & reduced-transparency/increased-contrast backdrop; decoded
+      correlated ComposerReference and ProtectedActivityBulk(version==1) with legacy-daemon
+      fallback.
+
+      Verified offline (`CITO_UI_HEADLESS=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2`):
+      ui::settlement 34 passed, ui::lazy_rendering 11 passed, ui::render_stability
+      17 passed, 2 Directory regressions passed, plus warning-free Swift compilation
+      (`-warnings-as-errors`, including HeadlessOracle-excluded release check).'
   - id: v102.mac-workspace
     name: 'Mac Workspace: Message-First Inbox, Reader, Inline Reply Composer & Shared-Ranking
       Directory/Picker'
