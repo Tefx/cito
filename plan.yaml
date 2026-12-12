@@ -71336,7 +71336,7 @@ phases:
     claimed_at: '2026-12-12T22:44:14.895572Z'
   - id: v102.audit-uiux
     name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
-    status: claimed
+    status: pending
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -71384,8 +71384,6 @@ phases:
     depends_on:
     - v102.mac-consolidate
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-12T22:44:14.895179Z'
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
     status: claimed
