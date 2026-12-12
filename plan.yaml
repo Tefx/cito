@@ -72366,7 +72366,7 @@ phases:
       diff --check exited 0.'
   - id: v103.fix-invite-preview-parity
     name: Fix OPS-04 Invite Preview & Execution Pre-Network Admission Parity (v103)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- OPS-04 (`v103.gate` DELTA FAIL on `f6851294`):\
       \ Unify pure offline invite parsing and pre-network draft admission into one\
@@ -72429,6 +72429,62 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-12T21:33:25.212463Z'
+    done_at: '2026-12-12T21:47:15.709615+00:00'
+    evidence: 'Artifact:
+
+      - Branch/Commit: ux/experience-rebuild @ a0479d05fe965a0c3e46ec18be06453c12283a6d
+      (rebased from c2a41c94b3581c46b4a03bf4ea7b9b2ba748e70b over plan.yaml-only claim
+      commit 7861e5f2; zero product diff delta across rebase; worktree .vectl/worktrees/v103.fix-invite-preview-parity
+      removed & pruned; codegraph sync updated 5 files).
+
+
+      Changes:
+
+      - Unified offline invite parsing & pre-network draft admission in `parse_hub_invite`
+      (`crates/cito-native/src/core/daemon/host_hub.rs:427`) via `canonicalize_hub_aliases`
+      + `merge_hub_config(&Value::Null, &value)` + `validate_hub_draft` (`crates/cito-native/src/core/config.rs:858-920`),
+      retiring duplicate `parse_submitted_invite` (`crates/cito-native/src/core/daemon/http_actions.rs:1085,2803`).
+
+      - Trimmed JSON `"url"` whitespace and canonicalized aliases before pre-network
+      validation identically across CLI `cito setup --dry-run --invite`, daemon `paste_hub_invite`
+      (`parse_only: true`), and invite execution (`setup_save_hub` / `paste_hub_invite`),
+      while preserving saved-profile trust, null-clear semantics, and metadata-only
+      legacy profile edits (`prepare_hub_metadata`).
+
+      - Added parameterized parity matrix tests in `crates/cito-native/src/core/daemon/tests.rs:2241`
+      and `crates/cito-native/tests/support/daemon/discovery_and_setup.rs:1224`.
+
+
+      Verification (CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 --locked --test-threads=2):
+
+      - `cargo test --locked -p cito-native --lib core::config::`: 24 passed, 0 failed,
+      1 ignored
+
+      - `cargo test --locked -p cito-native --lib core::setup::`: 39 passed, 0 failed,
+      1 ignored
+
+      - `cargo test --locked -p cito-native --lib core::daemon::tests::`: 124 passed,
+      0 failed
+
+      - `cargo test --locked -p cito-native --lib core::daemon::event_tests::`: 26
+      passed, 0 failed
+
+      - `cargo test --locked -p cito-native --test native plugins::`: 113 passed,
+      0 failed
+
+      - `cargo test --locked -p cito-native --test native daemon::discovery_and_setup::`:
+      43 passed, 0 failed
+
+      - `cargo test --locked -p cito-native --test native daemon::config_and_hubs::`:
+      41 passed, 0 failed, 1 ignored
+
+      - Total: 410 passed, 0 failed; `rustfmt --edition 2021 --check` & `git diff
+      --check` clean.
+
+
+      Spec link:
+
+      - docs/EXPERIENCE.md OPS-04; v103.gate DELTA FAIL item resolved.'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
