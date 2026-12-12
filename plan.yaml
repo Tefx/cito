@@ -72005,6 +72005,7 @@ phases:
     - v103.fix-verify-findings
     - v103.fix-gate-findings
     - v103.fix-invite-preview-parity
+    - v103.unify-invite-admission
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72069,6 +72070,7 @@ phases:
     - v103.fix-verify-findings
     - v103.fix-gate-findings
     - v103.fix-invite-preview-parity
+    - v103.unify-invite-admission
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72121,6 +72123,7 @@ phases:
     - v103.fix-verify-findings
     - v103.fix-gate-findings
     - v103.fix-invite-preview-parity
+    - v103.unify-invite-admission
     agent: gate-reviewer
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
@@ -72485,6 +72488,99 @@ phases:
       Spec link:
 
       - docs/EXPERIENCE.md OPS-04; v103.gate DELTA FAIL item resolved.'
+  - id: v103.unify-invite-admission
+    name: Unify OPS-04 Invite Saved-Profile Selection & Pre-Network Admission (v103)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (Binding Upstream Architect Tier 2 PIVOT_PI_DOWN Ruling\
+      \ — OPS-04, G3 `v103.gate.setup-preview-admission`):\n1. One shared pure offline\
+      \ decision across all 3 structured entrypoints:\n   - Parse the actually submitted\
+      \ JSON / `cito setup` / submitted HTTP(S) URL; preserve the bans on `trust`/`--trust`/`config`/`edit`/`original_name`/`reset_name`\
+      \ injection, field-type & alias-precedence rules, raw URL spelling validation,\
+      \ and `local://` rejection.\n   - On the canonical endpoint and actually submitted\
+      \ selection fields (`name`/`hub`, `user`, `issuer`, `clientId`), first select\
+      \ the saved profile, and then run `merge_hub_config -> validate_hub_draft` against\
+      \ the actual `base` (using `Value::Null` ONLY when truly fresh).\n   - Remove\
+      \ the empty-base pre-merge from `crates/cito-native/src/core/daemon/host_hub.rs:504`.\n\
+      \   - All three consumers — CLI (`crates/cito-native/src/core/setup.rs:1774`),\
+      \ daemon execution (`crates/cito-native/src/core/daemon/http_actions.rs:1088-1168`),\
+      \ and daemon structured `parse_only` preview (`crates/cito-native/src/core/daemon/http_actions.rs:2802-2856`)\
+      \ — consume that single decision rather than computing separately.\n   - Uncommitted\
+      \ bare-URL live typing/rename in `parse_only` stays a permissive editing hint\
+      \ (not masquerading as an admitted join); ordinary metadata-only edits and repair/cleanup\
+      \ paths must not be tightened collaterally.\n2. Saved-profile selection & canonical\
+      \ raw-equivalent snapshot view:\n   - (A) Explicit name must NOT just call `saved_hubs.get(requested)`:\
+      \ reuse `invite_hub_name`'s `resolve_explicit_hub_name` + `available_hub_name(HubNameUse::Rejoin)`\
+      \ semantics (`http_actions.rs:103`), rejecting invalid/reserved names, reusing\
+      \ saved casing on same-endpoint rejoin, and disambiguating to a safe fresh name\
+      \ with zero inherited credentials/trust on a different-endpoint collision. Unnamed\
+      \ invites resolve `0 / 1 / many` via `config.rs:772` `unique_hub_at_endpoint`\
+      \ (including `user`/`issuer`/`clientId` and `disabled` profiles), rejecting\
+      \ ambiguity BEFORE any probing. Only unnamed fresh joins may pick an advertised\
+      \ fresh name from health at execution time (never rebinding an existing saved\
+      \ account via advertised name).\n   - (B) Do NOT conflate CLI normalized profiles\
+      \ (`config.rs:565-638` which fills defaults like `authMode=\"none\"`, `enabled`,\
+      \ `trust`) with daemon raw `hubs`: all three entrypoints must inspect the same\
+      \ semantic raw profile view from one config snapshot (`ConfigSnapshot::read`\
+      \ / `raw_config`), preserving absent patch fields/`null`, explicit auth & inherited\
+      \ values, raw persistence, and in-lock CAS checks without treating normalized\
+      \ defaults as explicit submissions, reading two separate files, or backfilling\
+      \ the whole merged draft onto the patch.\n3. Token/secret boundary, DTO projection\
+      \ & offline guarantee:\n   - Saved valid tokens may only be preserved by `\"\
+      \"` when matched to an actual `base` that `merge_hub_config` permits; fresh\
+      \ joins, cross-endpoint collisions, or saved profiles without a valid token\
+      \ reject `\"\"`, and `\"token\": null` is NOT an authorized clear.\n   - Never\
+      \ return the internal merged draft as the preview DTO: never leak saved tokens/secrets\
+      \ into CLI output, IPC preview, errors, or logs; display `resolved` name, `trust`,\
+      \ and `auth` consistent with the actually selected profile.\n   - CLI `--dry-run\
+      \ --invite` must start zero daemon, perform zero probes, and write zero files;\
+      \ daemon `parse_only` preview must perform zero probes and zero writes; execution\
+      \ retains self-join rejection, health probe, auth verification, and in-lock\
+      \ mutation checks.\n4. Parameterized verification across all 3 entrypoints:\n\
+      \   - Add parameterized parity tests covering CLI `--dry-run --invite`, daemon\
+      \ `parse_only: true`, and isolated loopback execution for: the 3 G3 cases (ambiguous\
+      \ 2-profile URL refusal, unique saved-token rejoin preserving valid token on\
+      \ `\"token\": \"\"` including `disabled` profile, fresh `\"token\": \"\"` rejection),\
+      \ explicit name casing reuse & cross-endpoint collision (no credential/trust\
+      \ inheritance), selection-field disambiguation (`user`/`issuer`/`clientId`),\
+      \ `disabled` profiles, legacy aliases / omitted defaults, empty placeholders\
+      \ vs `null`, and the 21 cold-profile cases — verifying selected target, zero\
+      \ secret leakage, zero probes/writes on refusal/preview, and proper inheritance.\n\
+      \nBoundary:\n- scope.allowed_paths: `crates/cito-native/src/core/setup.rs`,\
+      \ `crates/cito-native/src/core/config.rs`, `crates/cito-native/src/core/daemon/host_hub.rs`,\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs`, `crates/cito-native/src/core/daemon/tests.rs`,\
+      \ `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`, `crates/cito-native/tests/support/plugins/mod.rs`.\n\
+      - scope.blocked_paths: `plan.yaml`, `src/macos/**`, `site/**`, `Cargo.toml`,\
+      \ `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.\n\nAdmit:\n- Single pure offline\
+      \ invite admission decision shared across CLI `--dry-run --invite`, daemon `parse_only:\
+      \ true`, and daemon invite execution with empty-base pre-merge removed from\
+      \ `host_hub.rs:504`, canonical raw-equivalent snapshot view, zero secret leakage\
+      \ in preview/errors/logs, and zero probes/writes/daemon-starts on preview/refusal.\n\
+      - All targeted Rust unit and integration suites (`core::config::`, `core::setup::`,\
+      \ `core::daemon::tests::`, `plugins::`, `daemon::discovery_and_setup::`, `daemon::config_and_hubs::`)\
+      \ pass cleanly with zero warnings; scoped `rustfmt --check` and `git diff --check`\
+      \ clean.\n\nRecovery:\n- Repair in place within `allowed_paths` without weakening\
+      \ assertions or touching blocked paths."
+    verification: 'cargo test --locked -p cito-native --lib core::config:: -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::setup:: -- --test-threads=2
+      && cargo test --locked -p cito-native --lib core::daemon::tests:: -- --test-threads=2
+      && cargo test --locked -p cito-native --test native plugins:: -- --test-threads=2
+      && cargo test --locked -p cito-native --test native daemon::discovery_and_setup::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::config_and_hubs::
+      -- --test-threads=2'
+    refs:
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v103.fix-invite-preview-parity
+    agent: senior-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
