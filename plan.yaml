@@ -72772,7 +72772,7 @@ phases:
   - id: v103.fix-clipboard-rejoin-confirm
     name: Fix Clipboard/URL Invite Rejoin Confirmation & Daemon Single-Authority Preview
       (v103)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Binding Upstream Architect `PIVOT_PI_DOWN` Ruling\
       \ — Clipboard/URL Invite Rejoin Confirmation):\n1. **Binding Contract 1 (Daemon-side\
@@ -72851,6 +72851,56 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-12T22:48:06.364236Z'
+    done_at: '2026-12-12T23:16:55.374321+00:00'
+    evidence: 'Artifact:
+
+      - Branch/Commit: ux/experience-rebuild @ 4ee292cc759b7f7465dd3fbc6150b6be9e43a891
+      (fast-forwarded from vectl/v103.fix-clipboard-rejoin-confirm; worktree & temp
+      branch removed; CodeGraph synced).
+
+      - Changed 9 files: `crates/cito-native/src/core/daemon/{host_hub.rs,http_actions.rs,tests.rs}`,
+      `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`, `crates/cito-native/tests/support/ui/settings_hubs.rs`,
+      `src/macos/{Models.swift,SurfaceStates.swift,Companion.swift,SettingsHubsTab.swift}`.
+
+
+      Summary of Implementation:
+
+      - Daemon (`host_hub.rs`, `http_actions.rs`): Added `admit_invite_review`, `HubInvite::review_revision`,
+      and `preview["review"]` (`revision`, `rejoin`, `enabled`, `has_saved_token`,
+      `has_invite_token`), keeping submitted vs. resolved target distinct and projecting
+      non-secret saved profile config (`user`, `enabled`, `trust`, OIDC) without leaking
+      tokens or client secrets.
+
+      - Swift (`Models.swift`, `SurfaceStates.swift`, `Companion.swift`, `SettingsHubsTab.swift`):
+      Modeled `.join(Join)` state distinctly from `.add` / `.edit`, preserving user
+      edits/default/trust choices, triggering re-admission when edits or target/config
+      drift invalidate the reviewed revision, safely rejecting legacy previews without
+      `review` authority, and sending `reviewed_invite` cleanly through `setup_save_hub`.
+
+
+      Verification:
+
+      - `RUST_TEST_THREADS=1 cargo test --locked -p cito-native --lib core::daemon::tests::`
+      -> 126 passed, 0 failed (including new `invite_confirmation_requires_the_reviewed_config_and_patch_before_discovery`).
+
+      - `cargo test --locked -p cito-native --test native ui::oidc_settlement::` ->
+      15 passed, 0 failed.
+
+      - Real-pipe `ui::settings_hubs::` clipboard & hosted LAN tests (`clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes`,
+      `clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation`, etc.)
+      + `daemon::discovery_and_setup::` passed. (One pre-existing Light-mode failure
+      `settings_tab_press_and_slide_keep_geometry_and_white_symbol_mask` `settings_tab:channels
+      outline: 1.32` verified identical on base `39e0d697` prior to this step and
+      noted for `v102` UI audit/fix.)
+
+      - Swift `-warnings-as-errors` builds for both production and headless-oracle
+      targets passed; rustfmt and `git diff --check` passed.
+
+
+      Spec link:
+
+      - Upstream Architect `local:sig_7166f748a1994ec49cb50e257b1a71ec` Binding Contracts
+      1–4 (`PIVOT_PI_DOWN`); docs/EXPERIENCE.md OPS-04 / MAC-09.'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
