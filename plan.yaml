@@ -71409,7 +71409,7 @@ phases:
     claimed_at: '2026-12-12T19:04:39.467266Z'
   - id: v103.setup-and-plugin-sdk
     name: Setup Flows, Dry-Run/Uninstall Clarity & Plugin SDK Authoring Substrate
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71481,6 +71481,24 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T19:04:39.467568Z'
+    done_at: '2026-12-12T19:17:53.673629+00:00'
+    evidence: 'Integrated rebased commit a464b3dc3372f4b8672fae833ca66534dc859e13
+      (from 745853d8997383c431d488afbd1760f86bf3fee8) on ux/experience-rebuild (worktree
+      removed and pruned).
+
+      AG-10 (`plugins.rs`, `plugin_support.rs`): verified discovery precedence & invalid
+      descriptor rejection across both agent-harness and human-channel plugin kinds;
+      remove_legacy_file rejects directories on dry-run; plugin SDK signatures preserved.
+
+      OPS-04 (`setup.rs`, `setup/app_bundle.rs`): unified bundle_inputs & check_removal_actions
+      between preview and execution; separated saved config vs live Hub/app discovery
+      failure reporting; non-purge uninstall retains activity/.
+
+      Verified offline (`CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2`): core::receiver::tests
+      41 passed, core::setup 39 passed / 1 ignored, core::plugins::tests 25 passed,
+      daemon::discovery_and_setup 41 passed, plugins::setup_ 11 passed, plus 10 Hub
+      plugin tests and 2 native integration tests. Remaining gap noted: --invite --dry-run
+      / --print-invite --dry-run live daemon checks & live OS automation prompts.'
   - id: v103.hosted-app-push-pages
     name: Sandboxed Hosted Listener App, Event Push, Deployment Ops & Service-Owned
       Hub/Login Pages
