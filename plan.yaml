@@ -70303,7 +70303,7 @@ phases:
   - id: v101.telegram-channel
     name: Telegram Human Channel UX, Safe Formatting & Upgrade-Safe In-Flight Prefix
       Resumption
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70379,6 +70379,8 @@ phases:
     - v101.hub-mechanism
     - v101.daemon-mechanism
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T17:10:41.708543Z'
   - id: v101.verify-core
     name: Verify Core Hub, Daemon, Bulk Activity & Telegram Channel Runtime Seams
     status: pending
