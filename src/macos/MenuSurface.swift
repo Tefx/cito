@@ -1,6 +1,23 @@
 import AppKit
 
 extension Companion: NSMenuDelegate {
+    private var menuUnreadBadge: String { unreadCount > 99 ? "99+ unread" : "\(unreadCount) unread" }
+
+    private var mountedMenuEntrances: NSView? {
+        cardMenu.items.lazy.compactMap(\.view).first { $0.identifier?.rawValue == "directory_row" }
+    }
+
+    private func menuControls(in view: NSView) -> [MenuControl] {
+        if let control = view as? MenuControl { return [control] }
+        return view.subviews.flatMap(menuControls(in:))
+    }
+
+    private var hoveredMenuControl: MenuControl? {
+        guard let control = MenuControl.activeHovered,
+              cardMenu.items.contains(where: { $0.view.map { control.isDescendant(of: $0) } == true }) else { return nil }
+        return control
+    }
+
     func uniqueSessionCount(for hub: String = "") -> Int {
         Dictionary(grouping: listeners.filter { $0.harness != "human" && (hub.isEmpty || $0.hub == hub) }, by: \.harness)
             .values.reduce(0) { $0 + Set($1.map { $0.session_id }).count }
@@ -122,7 +139,7 @@ extension Companion: NSMenuDelegate {
         dismiss.identifier = NSUserInterfaceItemIdentifier("dismiss_menu_error")
         dismiss.style = .subtleHeader
         dismiss.toolTip = "Dismiss notice"; dismiss.setAccessibilityLabel("Dismiss notice")
-        dismiss.pressed = { [weak self] in self?.menuBannerError = nil; self?.rebuild(preservingEditor: true) }
+        dismiss.pressed = { [weak self] in self?.menuBannerError = nil; self?.rebuild(preservingEditor: true, allowMovingTrackedActions: true) }
         row.addSubview(dismiss)
         let item = NSMenuItem(); item.view = row
         cardMenu.insertItem(item, at: min(1, cardMenu.numberOfItems))
@@ -141,6 +158,12 @@ extension Companion: NSMenuDelegate {
         rebuild()
     }
     func menuDidClose(_ menu: NSMenu) {
+        // A native menu command may be delivered after tracking has ended.
+        if menuDirty {
+            let entrances = mountedMenuEntrances
+            menu.items.compactMap(\.view).filter { $0 !== entrances }
+                .flatMap(menuControls(in:)).forEach { $0.pressed = nil }
+        }
         menuOpen = false
         frozenMenuFleetOrder = nil
         if inspectingSelectedHubAccount {
@@ -168,16 +191,19 @@ extension Companion: NSMenuDelegate {
         let warning = hubs.contains(where: needsAttention)
         let count = uniqueSessionCount()
         let icon: StatusIconState = warning ? .warning : (count > 0 || unreadCount > 0) ? .active : .idle
-        var detail = warning ? "Hub connection needs attention"
-            : count > 0 ? "\(count) session\(count == 1 ? "" : "s") listening"
-            : humanListening ? "Personal inbox active"
-            : hubs.first { $0.name == effectiveTargetHub }?.human_paused == true ? "Inbox paused" : "Not listening"
-        if unreadCount > 0 { detail += " · \(unreadCount) unread" }
+        let paused = hubs.first { $0.name == effectiveTargetHub }?.human_paused == true
+        let detail = [warning ? "Hub connection needs attention" : nil,
+                      paused ? "Inbox paused" : nil,
+                      count > 0 ? "\(count) session\(count == 1 ? "" : "s") listening"
+                        : humanListening && !paused ? "Personal inbox active"
+                        : !warning && !paused ? "Not listening" : nil,
+                      unreadCount > 0 ? "\(unreadCount) unread" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
         let tooltip = "Cito · " + detail
         guard lastStatusPresentation?.icon != icon || lastStatusPresentation?.unread != unreadCount || lastStatusPresentation?.tooltip != tooltip,
               let button = status?.button ?? headlessStatusButton else { return }
         if !headless && lastStatusPresentation?.unread != unreadCount {
-            NSApp.dockTile.badgeLabel = unreadCount > 0 ? String(unreadCount) : nil
+            NSApp.dockTile.badgeLabel = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : nil
         }
         formatStatusButton(button, unreadCount: unreadCount, image: Self.statusIcons[icon])
         button.toolTip = tooltip
@@ -317,8 +343,127 @@ extension Companion: NSMenuDelegate {
         }
     }
 
+    private func makeMenuEntrances() -> NSView {
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 48))
+        let width = (CitoMetrics.menuRailWidth - 2 * CitoMetrics.gap) / 3
+        let entries: [(String, String, String, () -> Void)] = [
+            ("open_activity", "Inbox", "tray", { [weak self] in self?.openMenuInbox() }),
+            ("open_directory", "Quick Search", "magnifyingglass", { [weak self] in
+                guard let self, self.activeUninstallAlert == nil else { return }
+                self.cardMenu.cancelTracking()
+                self.openDirectoryPanel()
+                self.focusDirectorySearch()
+            }),
+            ("open_settings", "Settings", "gearshape", { [weak self] in self?.openSettingsShortcut() })
+        ]
+        for (index, entry) in entries.enumerated() {
+            let (id, title, symbol, action) = entry
+            let x = CitoMetrics.menuInset + CGFloat(index) * (width + CitoMetrics.gap)
+            let button = MenuControl(title, frame: NSRect(x: x, y: 4, width: width, height: 40), leadingSymbol: symbol)
+            button.identifier = NSUserInterfaceItemIdentifier(id)
+            button.style = .subtleHeader
+            button.label.font = .systemFont(ofSize: CitoMetrics.rowText, weight: .medium)
+            button.label.alignment = .left
+            button.layoutContents()
+            if id != "open_settings" {
+                button.label.frame.origin.y = 19
+                button.leadingSymbolView?.frame.origin.y = 22
+            }
+            button.pressed = action
+            row.addSubview(button)
+            let suffixes: [(String, String)]
+            switch id {
+            case "open_activity": suffixes = [("activity_unread_badge", "")]
+            case "open_directory": suffixes = [("directory_online_badge", "\(networkOnlineCount) online"), ("directory_global_shortcut_badge", "")]
+            default: suffixes = []
+            }
+            for (badgeID, text) in suffixes {
+                let badge = textLabel(text, NSRect(x: 19, y: 4, width: width - 23, height: 14),
+                    size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+                badge.identifier = NSUserInterfaceItemIdentifier(badgeID)
+                button.addSubview(badge)
+            }
+            if id == "open_directory" { configureDirectoryShortcutBadge(in: button) }
+            if id == "open_activity" { configureMenuUnreadBadge(in: button) }
+            if id == "open_settings" { button.toolTip = "Settings… (⌘,)" }
+        }
+        row.addSubview(roundedView(NSRect(x: CitoMetrics.menuInset, y: 0, width: CitoMetrics.menuRailWidth, height: 1),
+            radius: 0, color: CitoPalette.channelCardBorder))
+        return row
+    }
+
+    private func configureMenuUnreadBadge(in button: MenuControl) {
+        let label: NSTextField? = findView(in: button, id: "activity_unread_badge")
+        label?.stringValue = unreadCount > 0 ? menuUnreadBadge : ""
+        label?.textColor = unreadCount > 0 ? CitoPalette.infoText : CitoPalette.secondaryText
+        let name = unreadCount > 0 ? "Inbox, \(unreadCount) unread" : "Inbox"
+        button.toolTip = name
+        button.setAccessibilityLabel(name)
+    }
+
+    private func refreshMenuUnreadBadge() {
+        guard let row = mountedMenuEntrances,
+              let button: MenuControl = findView(in: row, id: "open_activity") else { return }
+        configureMenuUnreadBadge(in: button)
+    }
+
+    private func installMenuCommands(groupNames: [ObjectIdentifier: String], reopening: Set<ObjectIdentifier>) {
+        let keyboardMenu = NSMenu()
+        keyboardMenu.autoenablesItems = false
+        func append(_ view: NSView, to destination: NSMenu, protectActions: Bool) {
+            guard !view.isHidden else { return }
+            if let control = view as? MenuControl, let action = control.pressed {
+                if protectActions {
+                    control.pressed = { [weak self] in
+                        guard let self else { return }
+                        if self.menuOpen && self.menuDirty {
+                            // The tracked frame is visible but no longer owns its intents.
+                            self.rebuild(preservingEditor: true, allowMovingTrackedActions: true)
+                        } else { action() }
+                    }
+                }
+                let title = control.accessibilityLabel() ?? control.label.stringValue
+                let item = ActionMenuItem(title: title, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
+                item.target = item
+                item.isEnabled = control.isEnabled
+                let keepOpen = reopening.contains(ObjectIdentifier(control))
+                item.selected = { [weak self, weak control] in
+                    guard let self, let control, control.isEnabled, control.pressed != nil else { return }
+                    control.performClick(nil)
+                    if keepOpen {
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, !self.menuOpen else { return }
+                            self.status?.button?.performClick(nil)
+                        }
+                    }
+                }
+                destination.addItem(item)
+            } else if let name = groupNames[ObjectIdentifier(view)] {
+                let submenu = NSMenu(title: name)
+                submenu.autoenablesItems = false
+                for child in view.subviews { append(child, to: submenu, protectActions: protectActions) }
+                if !submenu.items.isEmpty {
+                    let group = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+                    group.submenu = submenu
+                    destination.addItem(group)
+                }
+            } else {
+                for child in view.subviews { append(child, to: destination, protectActions: protectActions) }
+            }
+        }
+        let entrances = mountedMenuEntrances
+        for root in cardMenu.items.compactMap(\.view) {
+            append(root, to: keyboardMenu, protectActions: root !== entrances)
+        }
+        // AppKit doesn't give keyboard focus to arbitrary controls inside a menu
+        // item. A native submenu invokes the same mounted actions with arrows/Return.
+        let commands = NSMenuItem(title: "Menu Commands", action: nil, keyEquivalent: "")
+        commands.submenu = keyboardMenu
+        cardMenu.addItem(commands)
+    }
+
     func refreshMenuDirectoryShortcut() {
-        guard let row = cardMenu.items.first(where: { $0.view?.identifier?.rawValue == "directory_row" })?.view,
+        guard let row = mountedMenuEntrances,
               let control: MenuControl = findView(in: row, id: "open_directory") else { return }
         configureDirectoryShortcutBadge(in: control)
     }
@@ -328,11 +473,11 @@ extension Companion: NSMenuDelegate {
         guard let online = labels.first(where: { $0.identifier?.rawValue == "directory_online_badge" }),
               let badge = labels.first(where: { $0.identifier?.rawValue == "directory_global_shortcut_badge" }) else { return }
         let chord = activeGlobalHotKeyBinding?.title
-        let tooltip = chord.map { "Search Directory (⌘K in Cito · \($0) anywhere)" } ?? "Search Directory (⌘K in Cito)"
+        let tooltip = chord.map { "Quick Search (⌘K in Cito · \($0) anywhere)" } ?? "Quick Search (⌘K in Cito)"
         guard control.toolTip != tooltip else { return }
         control.toolTip = tooltip
         control.setAccessibilityHelp(tooltip)
-        online.frame = NSRect(x: 100, y: chord == nil ? 6 : 14, width: 68, height: chord == nil ? 16 : 13)
+        online.isHidden = chord != nil
         badge.isHidden = chord == nil
         badge.stringValue = chord ?? ""
         badge.toolTip = tooltip
@@ -342,9 +487,29 @@ extension Companion: NSMenuDelegate {
         }
     }
 
-    func rebuild(preservingEditor: Bool = false, scrollerStyle: NSScroller.Style? = nil, revealSession: String? = nil) {
+    func rebuild(preservingEditor: Bool = false, scrollerStyle: NSScroller.Style? = nil,
+                 revealSession: String? = nil, allowMovingTrackedActions: Bool = false) {
         updateStatusItem()
         menuDirty = true
+        // A passive frame may insert a warning or move an entire scroll container.
+        // Keep the occupied hit target in place, but never dispatch its stale action.
+        if menuOpen && preservingEditor && !allowMovingTrackedActions,
+           hoveredMenuControl != nil || cardMenu.highlightedItem?.submenu != nil {
+            if let control = hoveredMenuControl, mountedMenuEntrances.map({ control.isDescendant(of: $0) }) != true {
+                control.invalidatePress()
+            }
+            refreshMenuUnreadBadge()
+            // Keep readiness truthful without repacking or retargeting the Hub track.
+            if let strip = menuHubStrip {
+                for hub in hubs {
+                    guard let pill: MenuControl = findView(in: strip, id: "hub:\(hub.name)") else { continue }
+                    let color = CitoPalette.segmentInk(hub.readiness.color)
+                    pill.segmentIndicatorColor = color
+                    pill.applyVisualState()
+                }
+            }
+            return
+        }
         let targetHub = effectiveTargetHub
         dismissedAttentionHubs.formIntersection(hubs.filter(needsAttention).map(\.name))
         let sameHub = targetHub == renderedScrollHub
@@ -380,6 +545,8 @@ extension Companion: NSMenuDelegate {
         MenuControl.clearHoverWhere { $0.enclosingMenuItem != nil || ($0.window !== self.directoryPanel && $0.window !== self.settingsPanel) }
         if retainedItem == nil { rebuildCount += 1 }
         let menu = cardMenu
+        var commandGroups: [ObjectIdentifier: String] = [:]
+        var reopenForCommand = Set<ObjectIdentifier>()
         let existingRenameField = renamingSessionKey == nil ? nil : renameField
         let renameEditor = existingRenameField?.currentEditor() as? NSTextView
         let renameSelection = renameEditor?.selectedRange()
@@ -528,7 +695,7 @@ extension Companion: NSMenuDelegate {
                 button("Dismiss attention for \(hub.name)", "dismiss_hub_attention", symbol: "xmark") { [weak self] in
                     guard let self else { return }
                     self.dismissedAttentionHubs.insert(hub.name)
-                    self.rebuild(preservingEditor: true)
+                    self.rebuild(preservingEditor: true, allowMovingTrackedActions: true)
                 }.style = .subtleHeader
             }
             let identity = hub.user.flatMap { $0.trimmedWhitespace.isEmpty ? nil : "@\($0)" }
@@ -550,6 +717,7 @@ extension Companion: NSMenuDelegate {
                 detail.frame = NSRect(x: 12, y: 32, width: width, height: height)
                 drawer.frame.size.height = height + 40
             }
+            commandGroups[ObjectIdentifier(drawer)] = account ? "Account on \(hub.name)" : "Connection on \(hub.name)"
             _ = host(drawer, id: "\(account ? "account_drawer" : "drawer"):\(hub.name)")
         }
         let stripX = subWidth == 0 ? 48 : max(138, 54 + subWidth)
@@ -605,11 +773,13 @@ extension Companion: NSMenuDelegate {
                 } else {
                     self.inspectingSelectedHubAccount.toggle()
                 }
-                self.rebuild(preservingEditor: alreadySelected)
+                self.rebuild(preservingEditor: alreadySelected, allowMovingTrackedActions: true)
             }
+            reopenForCommand.insert(ObjectIdentifier(pill))
             hubPills.append(pill)
         }
         if !hubPills.isEmpty {
+            commandGroups[ObjectIdentifier(header)] = "Hubs"
             menuHubStrip = SegmentedPillStrip.mount(in: header,
                 frame: NSRect(x: stripX, y: 7, width: stripWidth, height: geometry.trackHeight),
                 id: "header_hub_strip", alignment: .trailing, spacing: hubGap, geometry: geometry, pills: hubPills,
@@ -658,6 +828,7 @@ extension Companion: NSMenuDelegate {
             layoutBar(in: row, y: 4, height: 22, flexible: notice, trailing: [resume])
             _ = host(row, id: "inbox_notice_row")
         }
+        _ = host(makeMenuEntrances(), id: "directory_row")
         let positions = Dictionary(uniqueKeysWithValues: (frozenMenuFleetOrder ?? []).enumerated().map { ($0.element, $0.offset) })
         // Stable sorting leaves routes that arrived during tracking at the end of their group.
         let orderedFleet = sortedFleet.sorted { positions[FleetRoute($0), default: Int.max] < positions[FleetRoute($1), default: Int.max] }
@@ -717,10 +888,12 @@ extension Companion: NSMenuDelegate {
                     self.discardMountedMenuScroll = true
                     self.menuScrollOffsets.removeValue(forKey: "active_scroll:\(targetHub)")
                     self.menuScrollAnchors.removeValue(forKey: "active_scroll:\(targetHub)")
-                    self.rebuild(preservingEditor: true)
+                    self.rebuild(preservingEditor: true, allowMovingTrackedActions: true)
                 }
+                reopenForCommand.insert(ObjectIdentifier(pill))
                 return pill
             }
+            commandGroups[ObjectIdentifier(filter)] = "Devices"
             _ = SegmentedPillStrip.mount(in: filter, frame: filter.bounds.insetBy(dx: CitoMetrics.menuInset, dy: 2),
                 id: "fleet_host_strip", geometry: geometry, pills: pills,
                 selected: zip(options, pills).first { $0.0.id == menuHostFilter }?.1, handoff: hostStripHandoff)
@@ -789,9 +962,11 @@ extension Companion: NSMenuDelegate {
                 more.style = .subtleHeader
                 more.pressed = { [weak self] in
                     guard let self else { return }
-                    if self.expandedSessionActions.remove(id) == nil { self.expandedSessionActions.insert(id) }
+                    if expanded { self.expandedSessionActions.remove(id) }
+                    else { self.expandedSessionActions.insert(id) }
                     self.rebuild(revealSession: id)
                 }
+                reopenForCommand.insert(ObjectIdentifier(more))
                 card.addSubview(more)
                 trailing.append(more)
             } else {
@@ -803,11 +978,13 @@ extension Companion: NSMenuDelegate {
             let textWidth = copy.frame.minX - 4 - titleX
 
             let title = menuFleetTitle(listener, harnesses: map)
+            let device = labels[listener.host_id] ?? listener.host_name
             let cwd = listener.cwd.map { compactHomePath($0) } ?? ""
             let branch = sessionBranchSuffix(listener.branch)
             let about = listener.display_about ?? ""
             let availability = listener.availability == "DISCONNECTED_RETAINED" ? "Offline" : ""
             let location = cwd.isEmpty ? listener.branch.flatMap { branch.isEmpty ? nil : $0 } ?? "" : cwd + branch
+            commandGroups[ObjectIdentifier(row)] = [title, device, location].filter { !$0.isEmpty }.joined(separator: " · ")
             let detail = [availability, location, about].filter { !$0.isEmpty }.joined(separator: " — ")
             let tooltip = ([title, availability, listener.cwd, listener.branch, about, listener.display_address] as [String?])
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
@@ -873,6 +1050,9 @@ extension Companion: NSMenuDelegate {
                 mountSessionActions(in: card, listener: listener, id: id, pinned: pinned,
                     canPin: autoListen && listener.can_pin, canSetScope: canSetScope,
                     activityTimed: map[listener.harness]?.idle_timeout_ms != nil)
+                if let rename: MenuControl = findView(in: card, id: "rename:\(id)") {
+                    reopenForCommand.insert(ObjectIdentifier(rename))
+                }
             }
         }
         for group in visibleHosts {
@@ -895,8 +1075,9 @@ extension Companion: NSMenuDelegate {
                     self.collapsedGroups.insert(key)
                     if group.local { self.cancelSessionRename() }
                 }
-                self.rebuild(preservingEditor: true)
+                self.rebuild(preservingEditor: true, allowMovingTrackedActions: true)
             }
+            reopenForCommand.insert(ObjectIdentifier(toggle))
             row.addSubview(toggle)
             activeRows.append((id: "fleet_group:\(group.id)", view: row))
             if !collapsed { group.entries.forEach(appendSession) }
@@ -980,6 +1161,7 @@ extension Companion: NSMenuDelegate {
                 emit(["op": "set_auto_listen", "hub": targetHub, "enabled": !autoListen], from: .menu)
                 if visibleMenuBanner != priorBanner { rebuild(preservingEditor: true) }
             }
+            reopenForCommand.insert(ObjectIdentifier(toggleAvailable))
             availHeader.addSubview(toggleAvailable)
             availHeader.addSubview(auto)
             layoutBar(in: availHeader, y: 1, height: 22, leading: [toggleAvailable], trailing: [auto])
@@ -1109,6 +1291,7 @@ extension Companion: NSMenuDelegate {
                     else { self.collapsedGroups.insert(groupKey) }
                     self.rebuild(preservingEditor: false)
                 }
+                reopenForCommand.insert(ObjectIdentifier(groupControl))
                 groupRow.addSubview(groupControl)
                 availableRows.append((id: "group:\(harness)", view: groupRow))
                 if !isCollapsed {
@@ -1130,6 +1313,7 @@ extension Companion: NSMenuDelegate {
                         info.toolTip = "\(candidateTitle) — \(c.cwd)"
                         info.identifier=NSUserInterfaceItemIdentifier("candidate_title:\(c.harness):\(c.session_id)")
                         row.addSubview(info)
+                        commandGroups[ObjectIdentifier(row)] = "\(candidateTitle) · \(visual.name) · \(shortCwd)\(branchSuffix)"
                         availableRows.append((id: "candidate:\(c.harness):\(c.session_id)", view: row))
                         if let hintText {
                             let hint=textLabel(hintText,NSRect(x:46,y:5,width:textWidth,height:hintHeight),size:10,color:CitoPalette.warningText)
@@ -1198,45 +1382,6 @@ extension Companion: NSMenuDelegate {
                 _ = host(row, id: "available_more_row")
             }
         }
-        // Explicit Directory and Activity entry points.
-        if !hubs.isEmpty {
-            let dirRow = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 34))
-            dirRow.addSubview(roundedView(NSRect(x: 12, y: 32, width: 356, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
-            for (mode, x, title, symbol, trailing, tip) in [
-                (DirectoryMode.directory, CGFloat(12), "Directory…", "magnifyingglass", "\(networkOnlineCount) online", "Search Directory (⌘K in Cito)"),
-                (.activity, CGFloat(194), "Activity…", unreadCount > 0 ? "bell.badge.fill" : "clock.arrow.circlepath",
-                 unreadCount > 0 ? "\(unreadCount) unread" : "History", "Open Activity Stream")
-            ] {
-                let control = MenuControl(title, frame: NSRect(x: x, y: 2, width: 174, height: 28), leadingSymbol: symbol, radius: 7)
-                control.identifier = NSUserInterfaceItemIdentifier("open_\(mode.rawValue)")
-                control.toolTip = tip + " · " + trailing
-                if mode == .activity && unreadCount > 0 { control.normalColor=CitoPalette.infoText }
-                control.label.font = .systemFont(ofSize: 11, weight: .medium)
-                control.label.alignment = .left
-                control.layoutContents()
-                control.label.frame = NSRect(x: 23, y: 6, width: 76, height: 16)
-                let badge = textLabel(trailing, NSRect(x: 100, y: 6, width: 68, height: 16), size: 10, color: mode == .activity && unreadCount > 0 ? CitoPalette.infoText : CitoPalette.secondaryText)
-                badge.alignment = .right; badge.lineBreakMode = .byTruncatingMiddle
-                badge.identifier = NSUserInterfaceItemIdentifier(mode == .directory ? "directory_online_badge" : "activity_unread_badge")
-                control.addSubview(badge)
-                if mode == .directory {
-                    let shortcut = textLabel("", NSRect(x: 100, y: 1, width: 68, height: 13), size: 10, color: CitoPalette.secondaryText)
-                    shortcut.identifier = NSUserInterfaceItemIdentifier("directory_global_shortcut_badge")
-                    shortcut.alignment = .right
-                    control.addSubview(shortcut)
-                    configureDirectoryShortcutBadge(in: control)
-                }
-                control.pressed = { [weak self, weak menu] in
-                    guard let self = self else { return }
-                    menu?.cancelTracking()
-                    self.openDirectoryPanel(mode: mode)
-                }
-                dirRow.addSubview(control)
-            }
-            let entries = dirRow.subviews.filter { $0 is MenuControl }
-            layoutBar(in: dirRow, y: 2, height: 28, leading: Array(entries.prefix(1)), trailing: Array(entries.suffix(1)))
-            _ = host(dirRow, id: "directory_row")
-        }
         if let candidate = UpdateCandidate(updateState) {
             let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 32))
             let text = "Update Available (\(candidate.versionLabel))"
@@ -1258,7 +1403,7 @@ extension Companion: NSMenuDelegate {
             _ = host(row, id: "menu_update_row")
         }
         let footer = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 36))
-        if !localFleet.isEmpty {
+        if !localFleet.isEmpty || autoListen {
             let title = "Stop This Mac · \(targetHub)"
             let stopAll = MenuControl(title, frame: NSRect(x: 12, y: 6, width: 0, height: 24), leadingSymbol: "stop.fill")
             stopAll.identifier = NSUserInterfaceItemIdentifier("stop_all")
@@ -1268,19 +1413,26 @@ extension Companion: NSMenuDelegate {
             stopAll.style = .subtleHeader
             stopAll.toolTip = "Stop this Mac's agent listeners on \(targetHub) and disable Auto-Listen"
             if isPending("unlisten_all", hub: targetHub) { stopAll.setPending("Stopping…") }
-            stopAll.pressed = { self.emit(["op": "unlisten_all", "hub":targetHub]) }
+            stopAll.pressed = { [weak self] in self?.emit(["op": "unlisten_all", "hub":targetHub]) }
             footer.addSubview(stopAll)
         }
-        let openSettings = MenuControl("Settings…", frame: NSRect(x: 168, y: 6, width: MenuControl.intrinsicWidth("Settings…", leadingSymbol: "gearshape", paddingX: 6), height: 24), leadingSymbol: "gearshape", paddingX: 6)
-        openSettings.identifier = NSUserInterfaceItemIdentifier("open_settings")
-        openSettings.style = .subtleHeader
-        openSettings.toolTip = "Settings… (⌘,)"
-        openSettings.pressed = { [weak self, weak menu] in
-            guard let self = self else { return }
-            menu?.cancelTracking()
-            self.openSettingsPanel()
+        if let device = listeners.first(where: { $0.hub == targetHub && $0.harness == "human" }) {
+            let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 30))
+            let detach = MenuControl("Detach This Mac from Inbox", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+            detach.identifier = NSUserInterfaceItemIdentifier("detach_inbox_device")
+            detach.style = .destructiveHover
+            detach.toolTip = "Detach this Mac's inbox from \(targetHub). Other devices and channels stay attached."
+            detach.reservedTitles = [("Detach This Mac from Inbox", nil), ("Detaching…", nil)]
+            if isPending("unlisten_session", hub: targetHub, target: "human:default") { detach.setPending("Detaching…") }
+            detach.pressed = { [weak self, weak detach] in
+                guard let self, !self.isPending("unlisten_session", hub: device.hub, target: "human:default") else { return }
+                detach?.setPending("Detaching…")
+                self.emit(["op": "unlisten_session", "hub": device.hub, "harness": "human", "session_id": "default"], from: .menu)
+            }
+            row.addSubview(detach)
+            layoutBar(in: row, y: 3, height: 24, leading: [detach])
+            _ = host(row, id: "menu_device_row")
         }
-        footer.addSubview(openSettings)
         let settingsShortcut = NSMenuItem(title: "Settings…", action: #selector(openSettingsShortcut), keyEquivalent: ",")
         settingsShortcut.target = self
         settingsShortcut.keyEquivalentModifierMask = [.command]
@@ -1290,14 +1442,18 @@ extension Companion: NSMenuDelegate {
         let quit = MenuControl("Quit Cito ⌘Q", frame: NSRect(x: 262, y: 6, width: 106, height: 24))
         quit.identifier = NSUserInterfaceItemIdentifier("quit")
         quit.style = .subtleHeader
-        quit.pressed = { self.emit(["op": "quit"]) }
+        quit.pressed = { [weak self] in self?.emit(["op": "quit"]) }
+        let management = footer.subviews
         footer.addSubview(quit)
-        let stopAllControls = footer.subviews.filter { $0.identifier?.rawValue == "stop_all" }
-        layoutBar(in: footer, y: 6, height: 24, leading: stopAllControls + [openSettings], trailing: [quit])
+        layoutBar(in: footer, y: 6, height: 24, leading: management, trailing: [quit])
         let footerItem = host(footer, id: "footer")
         footerItem.target = self; footerItem.action = #selector(quitMenu)
         footerItem.keyEquivalent = "q"; footerItem.keyEquivalentModifierMask = [.command]
-        let directoryShortcut = NSMenuItem(title:"Directory…",action:#selector(openDirectoryShortcut),keyEquivalent:"k")
+        let inboxShortcut = NSMenuItem(title: "Inbox…", action: #selector(openMenuInbox), keyEquivalent: "2")
+        inboxShortcut.target = self
+        inboxShortcut.isHidden = true; inboxShortcut.allowsKeyEquivalentWhenHidden = true
+        insert(inboxShortcut)
+        let directoryShortcut = NSMenuItem(title:"Quick Search…",action:#selector(openDirectoryShortcut),keyEquivalent:"k")
         directoryShortcut.target = self; directoryShortcut.keyEquivalentModifierMask = [.command]
         directoryShortcut.isHidden = true; directoryShortcut.allowsKeyEquivalentWhenHidden = true
         insert(directoryShortcut)
@@ -1314,6 +1470,7 @@ extension Companion: NSMenuDelegate {
             }
         }
         updateMenuErrorRow()
+        installMenuCommands(groupNames: commandGroups, reopening: reopenForCommand)
     }
     @objc func selectPreviousHubShortcut() { menuHubStrip?.selectAdjacent(-1) }
     @objc func selectNextHubShortcut() { menuHubStrip?.selectAdjacent(1) }
@@ -1321,6 +1478,11 @@ extension Companion: NSMenuDelegate {
         cardMenu.cancelTracking()
         if directoryVisible && (directoryPanel?.isKeyWindow == true || headless) { focusDirectorySearch() }
         else if activeUninstallAlert == nil { openDirectoryPanel() }
+    }
+    @objc func openMenuInbox() {
+        guard activeUninstallAlert == nil else { return }
+        cardMenu.cancelTracking()
+        openDirectoryPanel(mode: .activity)
     }
     @objc func openSettingsShortcut() { cardMenu.cancelTracking(); openSettingsPanel() }
     @objc func quitMenu() { emit(["op": "quit"]) }

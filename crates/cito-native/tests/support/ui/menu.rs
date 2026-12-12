@@ -19,20 +19,16 @@ fn shortcut_badge_and_available_updates_fit_the_menu_in_both_appearances() {
         let s = inspect_as(&f, p, Some(appearance));
         let dir = s.menu("open_directory");
         let badge = s.menu("directory_global_shortcut_badge");
-        assert_eq!(
-            [dir["width"].clone(), dir["height"].clone()],
-            [json!(174), json!(28)]
-        );
-        assert_eq!(
-            [badge["width"].clone(), badge["height"].clone()],
-            [json!(68), json!(13)]
+        assert_eq!(dir["text"], "Quick Search");
+        assert_eq!(dir["accessibility_role"], "AXButton");
+        assert_eq!(badge["hidden"], false);
+        assert!(
+            badge["x"].as_f64().unwrap() + badge["width"].as_f64().unwrap()
+                <= dir["width"].as_f64().unwrap()
         );
         assert_eq!(badge["text"], "⌃⌥K");
         assert!(badge["contrast"].as_f64().unwrap() >= 4.5);
-        assert_eq!(
-            dir["tooltip"],
-            "Search Directory (⌘K in Cito · ⌃⌥K anywhere)"
-        );
+        assert_eq!(dir["tooltip"], "Quick Search (⌘K in Cito · ⌃⌥K anywhere)");
     }
     for (owner, status, release, action) in [
         ("unmanaged", "unmanaged", None, None),
@@ -760,10 +756,14 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     assert_eq!(renewed.directory("composer_send")["enabled"], true);
     remote.stop(hub);
     assert_eq!(project("disconnected", true), id);
-    cycle.until(|s| {
+    let offline = cycle.until(|s| {
         s.menu("header_subtitle")["text"] == "Hub unavailable"
             && s.menu(&format!("scope:{id}"))["enabled"] == true
     });
+    for action in ["rename", "stop", "copy"] {
+        assert_eq!(offline.menu(&format!("{action}:{id}"))["enabled"], true);
+    }
+    assert_eq!(offline.menu(&format!("message:{id}"))["enabled"], false);
 
     // Same URL and local session; this endpoint no longer accepts the OIDC token.
     let rejecting = start_hub(&["--auth", "token", "--token", "different-token"]);
@@ -846,6 +846,132 @@ fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
         })
     });
 }
+#[test]
+fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let work = format!("http://127.0.0.1:{port}");
+    let remote = Fixture::new(json!({"hubs":{"work":{"url":work,"autoListen":false}}}));
+    let remote_meta = remote.provider("delivered");
+    remote.daemon(&[]);
+    remote.tool(
+        "cito_listen",
+        json!({"hub":"work","title":"Remote review","about":"Review requests"}),
+        remote_meta,
+    );
+
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://","autoListen":false},"work":{"url":work,"autoListen":false}
+    }}));
+    let meta = f.provider("delivered");
+    let mut ui = ClosedLoop::new(&f);
+    for hub in ["local", "work"] {
+        f.tool(
+            "cito_listen",
+            json!({"hub":hub,"title":"Review","about":"Review requests"}),
+            meta.clone(),
+        );
+    }
+    let agents = || {
+        f.rows("SELECT hub,listen_mode,user_stopped FROM local_listeners WHERE harness='fixture' AND status='ACTIVE' ORDER BY hub")
+    };
+    let pinned = json!({"hub":"local","listen_mode":"manual","user_stopped":0});
+    let auto_listen = |hub: &str| {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == hub)
+            .unwrap()["auto_listen"]
+            .as_bool()
+            .unwrap()
+    };
+    let id = f.snapshot()["listeners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["hub"] == "work" && row["harness"] == "fixture")
+        .unwrap()["scoped_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ui.until(|s| s.menu("hub:work").is_object());
+    ui.control("hub:work");
+    ui.control("toggle_auto_listen");
+    ui.until(|s| s.menu("toggle_auto_listen")["text"] == "Auto-Listen: On");
+    ui.control(&format!("more:{id}"));
+    ui.control(&format!("pin:{id}"));
+    wait(|| {
+        agents()
+            .get(1)
+            .is_some_and(|work| work["listen_mode"] == "auto")
+    });
+    ui.control(&format!("stop:{id}"));
+    ui.until(|s| s.menu(&format!("session:{id}")).is_null());
+    assert_eq!(agents(), [pinned.clone()]);
+    assert!(auto_listen("work"));
+    for (enabled, label) in [(false, "Auto-Listen: Off"), (true, "Auto-Listen: On")] {
+        ui.control("toggle_auto_listen");
+        ui.until(|s| s.menu("toggle_auto_listen")["text"] == label);
+        assert_eq!(auto_listen("work"), enabled);
+        assert_eq!(agents(), [pinned.clone()]);
+    }
+    ui.control("toggle_available");
+    ui.until(|s| s.menu("listen:fixture:session-1")["enabled"] == true);
+    ui.control("listen:fixture:session-1");
+    ui.until(|s| s.menu(&format!("session:{id}")).is_object());
+    assert_eq!(agents()[1]["listen_mode"], "manual");
+    ui.control(&format!("more:{id}"));
+    ui.control(&format!("pin:{id}"));
+    wait(|| {
+        agents()
+            .get(1)
+            .is_some_and(|work| work["listen_mode"] == "auto")
+    });
+
+    let device = f.snapshot()["fleet"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["hub"] == "work" && row["is_local"] == false && row["harness"] == "fixture")
+        .unwrap()["host_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ui.control(&format!("fleet_host:{device}"));
+    let filtered = ui.inspect();
+    assert_eq!(
+        filtered.menu("fleet_host_strip")["selected_id"],
+        format!("fleet_host:{device}")
+    );
+    assert!(filtered.menu(&format!("session:{id}")).is_null());
+    ui.control("stop_all");
+    wait(|| agents() == [pinned.clone()]);
+    assert!(!auto_listen("work"));
+    assert_eq!(
+        remote.rows("SELECT status FROM local_listeners WHERE harness='fixture'"),
+        [json!({"status":"ACTIVE"})]
+    );
+
+    let work_inbox = || {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(work_inbox()["human_paused"], false);
+    ui.control("detach_inbox_device");
+    ui.until(|s| s.menu("detach_inbox_device").is_null());
+    let inbox = work_inbox();
+    assert_eq!(inbox["human_paused"], false);
+    assert_eq!(inbox["human_availability"], "ACTIVE");
+    assert_eq!(agents(), [pinned]);
+}
+
 #[test]
 fn menu_orders_unknown_harness_after_all_lower_explicit_orders() {
     let _lock = serial();
@@ -941,7 +1067,11 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     assert!(s.menu("header_hub_strip").is_null());
     assert!(s.menu("drawer:local").is_null());
     assert!(s.menu("stop_all").is_null());
-    assert_eq!(s.menu("open_settings")["x"], 12);
+    assert_eq!(s.menu("open_settings")["text"], "Settings");
+    assert_eq!(
+        s.menu("detach_inbox_device")["text"],
+        "Detach This Mac from Inbox"
+    );
     let quit = s.menu("quit");
     assert_eq!(
         quit["x"].as_f64().unwrap() + quit["width"].as_f64().unwrap(),
@@ -981,7 +1111,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
         f.rows("SELECT title FROM local_listeners WHERE harness='human'")[0]["title"],
         "Human"
     );
-    f.action_ok(json!({"op":"setup_save_hub","name":"archive","name_explicit":true,"url":"https://hub.example.com","auth_mode":"none","enabled":false}));
+    f.action_ok(json!({"op":"setup_save_hub","name":"archive","name_explicit":true,"url":format!("http://127.0.0.1:{}", port()),"auth_mode":"none","enabled":false}));
     l.control("open_settings");
     l.control("settings_tab:hubs");
     l.until(|s| !s.settings("settings_hub:archive").is_null());
@@ -1141,11 +1271,8 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
     frame["unread_count"] = json!(0);
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["button_title"], "");
-    assert_eq!(
-        inspect(&f, p).menu("activity_unread_badge")["text"],
-        "History"
-    );
-    frame["unread_count"] = json!(3);
+    assert_eq!(inspect(&f, p).menu("activity_unread_badge")["text"], "");
+    frame["unread_count"] = json!(125);
     frame["available"] = json!([{"harness":"fixture","session_id":"pending","title":"Pending bridge","cwd":"/tmp","needs_reload":true}]);
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_directory");
@@ -1172,21 +1299,22 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
         assert!((copied["foreground"][0].as_f64().unwrap() - expected_red).abs() < 0.001);
         let dir = s.menu("open_directory");
         let act = s.menu("open_activity");
-        assert_eq!(
-            (
-                dir["x"].clone(),
-                dir["width"].clone(),
-                dir["height"].clone()
-            ),
-            (json!(12), json!(174), json!(28))
-        );
-        assert_eq!(
-            (act["x"].clone(), act["width"].clone()),
-            (json!(194), json!(174))
-        );
-        assert_eq!(dir["text"], "Directory…");
-        assert_eq!(act["text"], "Activity…");
-        assert_eq!(act["symbol"], "bell.badge.fill");
+        let settings = s.menu("open_settings");
+        assert_eq!(s["button_title"], " 99+");
+        assert_eq!(s.menu("activity_unread_badge")["text"], "99+ unread");
+        assert_eq!(act["accessibility_label"], "Inbox, 125 unread");
+        assert_eq!(dir["text"], "Quick Search");
+        assert_eq!(act["text"], "Inbox");
+        assert_eq!(settings["text"], "Settings");
+        for (left, right) in [(&act, &dir), (&dir, &settings)] {
+            assert!(
+                left["x"].as_f64().unwrap() + left["width"].as_f64().unwrap()
+                    <= right["x"].as_f64().unwrap()
+            );
+        }
+        let rows = s["items"].as_array().unwrap();
+        let position = |id| rows.iter().position(|row| row["id"] == id).unwrap();
+        assert!(position("directory_row") < position("listening_sessions_header"));
         render_png_as(
             &f,
             p,
@@ -1756,7 +1884,7 @@ fn fleet_host_filter_hit_edges_and_freeze_recency_while_tracking() {
         ["pin-a", "pin-b", "auto"]
     );
     frame["fleet"][1]["title"] = json!("New title");
-    f.send(p, frame);
+    f.send(p, frame.clone());
     let live = inspect(&f, p);
     assert_eq!(
         live.menu("session_title:personal:pin-b")["text"],
@@ -1766,6 +1894,30 @@ fn fleet_host_filter_hit_edges_and_freeze_recency_while_tracking() {
         order(&live, "session_title:personal:"),
         ["pin-a", "pin-b", "auto"]
     );
+    // Adding a warning above a hovered fleet action must not move the action.
+    let hovered = "toggle_fleet_host:this-mac";
+    f.send(p, json!({"op":"test_hover","id":hovered,"hovered":true}));
+    let mut warning = frame.clone();
+    warning["hubs"][1]["status"] = json!("disconnected");
+    warning["unread_count"] = json!(103);
+    f.send(p, warning);
+    let held = inspect(&f, p);
+    assert_eq!(
+        held.menu(hovered)["instance"],
+        live.menu(hovered)["instance"]
+    );
+    assert!(held.menu("drawer:work").is_null());
+    assert_eq!(held["button_title"], " 99+");
+    assert_eq!(held.menu("activity_unread_badge")["text"], "99+ unread");
+    control(&f, p, hovered);
+    let refreshed = inspect(&f, p);
+    assert!(refreshed.menu("drawer:work").is_object());
+    assert!(
+        refreshed.menu("session:personal:pin-a").is_object(),
+        "A stale click must not collapse the device"
+    );
+
+    f.send(p, frame);
     f.send(p, json!({"op":"test_menu_close"}));
     f.send(p, json!({"op":"test_menu_open"}));
     assert_eq!(
@@ -2802,7 +2954,7 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
 }
 
 #[test]
-fn stop_this_mac_requires_local_agent_sessions_and_names_its_hub() {
+fn stop_this_mac_applies_to_selected_hub_even_without_local_agent_sessions() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -2812,7 +2964,8 @@ fn stop_this_mac_requires_local_agent_sessions_and_names_its_hub() {
     assert!(inspect(&f, p).menu("stop_all").is_null());
     control(&f, p, "hub:work");
     let available = inspect(&f, p);
-    assert!(available.menu("stop_all").is_null());
+    assert_eq!(available.menu("stop_all")["text"], "Stop This Mac · work");
+    assert_eq!(available.menu("stop_all")["enabled"], true);
     assert_eq!(
         available.menu("toggle_auto_listen")["text"],
         "Auto-Listen: On"
