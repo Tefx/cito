@@ -71330,7 +71330,7 @@ phases:
   steps:
   - id: v103.mcp-and-cli
     name: Dual MCP Transport Contracts, Session Authority & Human-First CLI Output
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71407,6 +71407,28 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T19:04:39.467266Z'
+    done_at: '2026-12-12T19:21:39.423033+00:00'
+    evidence: 'Integrated rebased commit from d44a84141b46233fcdb5756e740e9ad5b3e95959
+      on ux/experience-rebuild (worktree removed, pruned, and CodeGraph synced).
+
+      AG-01 (`daemon/tools.json`, `daemon/http_actions/transport.rs`, `mcp_protocol.rs`):
+      six model tools document local/hosted scopes, side effects, and reusable results;
+      local acknowledged_count vs hosted acked_count preserved; cito_poll restricted
+      to hosted app-only visibility.
+
+      AG-02 (`session_activity.rs`, `mcp_protocol.rs`): distinguished verified local
+      caller, asserted session, and cloud binding with partial-detach/rebind surfacing
+      and zero Human impersonation.
+
+      OPS-01..03 & E2E-15 (`cli.rs`, `tests/support/daemon/config_and_hubs.rs`): human-readable
+      output leads with scope, result, and actionable remedy across 40/80/120 cols;
+      cito inbox --peek primary guidance vs page/off-page ACK; clean stdio, redirects,
+      JSON, and exit codes.
+
+      Verified offline (`CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2`): core::cli::tests
+      19, core::mcp_protocol::tests 10, core::session_activity::tests 26, core::transport::tests
+      33, native daemon::config_and_hubs 40 passed / 1 ignored (legacy v0.24.0 upgrade
+      fixture), plus 6 native parity checks & 2 website reference checks.'
   - id: v103.setup-and-plugin-sdk
     name: Setup Flows, Dry-Run/Uninstall Clarity & Plugin SDK Authoring Substrate
     status: done
