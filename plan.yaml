@@ -70978,7 +70978,7 @@ phases:
     claimed_at: '2026-12-12T19:28:39.029371Z'
   - id: v102.mac-menu
     name: Mac Lightweight Status Menu Rebuild
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71037,6 +71037,22 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-12T19:28:39.029747Z'
+    done_at: '2026-12-12T19:56:29.528747+00:00'
+    evidence: 'Integrated rebased commit from c53eb15328d896f73c5586442e3b00ca8622cebc
+      on ux/experience-rebuild (worktree removed, pruned, and CodeGraph synced).
+
+      MAC-03 / E2E-05 / E2E-14 (`MenuSurface.swift`, `tests/support/ui/menu.rs`):
+      rebuilt menu putting Inbox (99+ display badge / exact accessibility count),
+      Quick Search, and Settings upfront; installed native Menu Commands keyboard
+      submenus; prevented passive refreshes from shifting hovered controls or firing
+      stale actions; verified session stop across Auto-Listen, Hub-scoped Stop This
+      Mac, and device-only detach.
+
+      Verified offline (`CITO_UI_HEADLESS=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2`):
+      ui::menu 38/38 passed, ui::settlement+lazy_rendering+render_stability 62/62
+      passed, optimized Swift (-O -warnings-as-errors, HeadlessOracle excluded) passed.
+      [DEFER_TO_CONSOLIDATE]: SurfaceStates MenuState extraction & composer receipt
+      test expectation noted for mac-consolidate.'
   - id: v102.mac-settings
     name: Mac Settings (Apps, Channels, Hubs), First-Run Guidance & Updates Rebuild
     status: claimed
