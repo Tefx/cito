@@ -730,13 +730,7 @@ impl HubAuth {
                 .as_ref()
                 .and_then(|v| url::Url::parse(&v.issuer).ok())
                 .and_then(|url| super::daemon::host_hub::domain_slug(url.domain()?))
-                .filter(|s| super::config::valid_advertised_name(s))
-                .or_else(|| {
-                    let mut name =
-                        super::identity::normalize_hub_name(&super::identity::os_host_name())?;
-                    name.make_ascii_lowercase();
-                    super::config::valid_advertised_name(&name).then_some(name)
-                }),
+                .filter(|s| super::config::valid_advertised_name(s)),
         };
         Ok(())
     }

@@ -1657,6 +1657,61 @@ server.serve_forever()
     }
 }
 
+fn assert_public_hub_landing(port: u16, name: Option<&str>) {
+    let (status, health) = http(port, "/health", None);
+    assert_eq!(status, 200, "{health}");
+    assert_eq!(health.get("name"), name.map(|name| json!(name)).as_ref());
+    let root = ureq::get(&format!("http://127.0.0.1:{port}/"))
+        .call()
+        .unwrap();
+    assert_eq!(
+        root.header("Content-Type"),
+        Some("text/html; charset=utf-8")
+    );
+    let landing = root.into_string().unwrap();
+    // The intro immediately follows the heading when unnamed: no hostname from the machine.
+    let name = name.map_or_else(String::new, |name| {
+        format!("<p><strong>{name}</strong></p>")
+    });
+    assert!(landing.contains(&format!("<h1>Cito Hub</h1>{name}\n<p>This Hub is running.")));
+    for copy in [
+        "Cito → Settings → Hubs &amp; Network",
+        "Join from Clipboard",
+        "Add Hub",
+    ] {
+        assert!(landing.contains(copy), "missing {copy}");
+    }
+}
+
+#[test]
+fn standalone_hub_advertises_only_an_explicit_name_in_no_auth_mode() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let (unnamed, port) = f.hub();
+    assert_public_hub_landing(port, None);
+    f.stop(unnamed);
+
+    f.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--data-dir",
+            f.state.join("hub").to_str().unwrap(),
+            "--auth",
+            "none",
+            "--name",
+            " __Work / Internal-- ",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    assert_public_hub_landing(port, Some("Work-Internal"));
+}
+
 #[test]
 fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
     let _lock = serial();
@@ -1763,16 +1818,7 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         );
         assert_eq!(fs::read(&f.config).unwrap(), committed);
     }
-    let root = ureq::get(hosted["endpoint_url"].as_str().unwrap())
-        .call()
-        .unwrap();
-    assert_eq!(
-        root.header("Content-Type"),
-        Some("text/html; charset=utf-8")
-    );
-    let landing = root.into_string().unwrap();
-    assert!(landing.contains("On another Mac"));
-    assert!(landing.contains("Join from Clipboard"));
+    assert_public_hub_landing(u16::try_from(port).unwrap(), None);
     // Other addresses on the same port do not reach the IPv4 loopback listener.
     for (name, host) in [("ipv6", "[::1]"), ("other-interface", "127.0.0.2")] {
         f.action_ok(json!({"op":"setup_save_hub","name":name,"url":format!("http://{host}:{port}"),"auth_mode":"none"}));

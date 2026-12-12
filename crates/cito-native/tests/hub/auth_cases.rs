@@ -50,7 +50,8 @@ fn oidc_network_errors_redact_discovery_paths_and_jwks_query_credentials() {
 #[test]
 fn health_advertises_names_without_disclosing_credentials() {
     for (mode, token) in [("none", None), ("token", Some("secret".into()))] {
-        let auth = HubAuth::new(mode, token, None, None).unwrap();
+        let mut auth = HubAuth::new(mode, token, None, None).unwrap();
+        auth.advertise_name(None).unwrap();
         assert!(auth.health().get("oidc").is_none());
         assert_eq!(auth.health()["auth_mode"], mode);
         assert!(auth.health().get("name").is_none());
@@ -94,20 +95,45 @@ fn hub_landing_page_displays_the_advertised_name_in_an_adaptive_card() {
         crate::plugins::random_uuid_v4()
     )));
     let engine = TestEngine(HubEngine::open(&dir).unwrap());
-    for advertised in [None, Some("Acme Cloud")] {
-        let mut auth = HubAuth::new("token", Some("private-token".into()), None, None).unwrap();
-        if let Some(name) = advertised {
-            auth.advertise_name(Some(name)).unwrap();
-        }
+    for (mode, token, explicit, expected) in [
+        ("none", None, None, None),
+        ("token", Some("private-token"), None, None),
+        (
+            "token",
+            Some("private-token"),
+            Some("Acme Cloud"),
+            Some("Acme-Cloud"),
+        ),
+    ] {
+        let mut auth = HubAuth::new(mode, token.map(str::to_owned), None, None).unwrap();
+        auth.advertise_name(explicit).unwrap();
         let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
-        let mut stream = TcpStream::connect(server.address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+        let get = |path, headers| {
+            let mut stream = TcpStream::connect(server.address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: {}\r\n{headers}\r\n",
+                server.address
+            )
             .unwrap();
-        write!(stream, "GET /?identity=private-subject HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer private-token\r\n\r\n", server.address).unwrap();
-        let response = crate::plugins::read_http_response(&mut stream).unwrap();
-        assert_eq!(response.status, 200);
-        let body = response.body;
+            let response = crate::plugins::read_http_response(&mut stream).unwrap();
+            assert_eq!(response.status, 200);
+            response.body
+        };
+        let health: Value = serde_json::from_str(&get("/health", "")).unwrap();
+        assert_eq!(health["auth_mode"], mode);
+        assert_eq!(
+            health.get("name"),
+            expected.map(|name| json!(name)).as_ref()
+        );
+        let path = "/?identity=private-subject";
+        let body = get(path, "");
+        if token.is_some() {
+            assert_eq!(get(path, "Authorization: Bearer private-token\r\n"), body);
+        }
         for part in [
             "<main><h1>Cito Hub</h1>",
             "--bg:#ECEFF3; --card:#FFFFFF",
@@ -122,10 +148,11 @@ fn hub_landing_page_displays_the_advertised_name_in_an_adaptive_card() {
         ] {
             assert!(body.contains(part), "missing {part}");
         }
-        assert_eq!(
-            body.contains("<strong>Acme-Cloud</strong>"),
-            advertised.is_some()
-        );
+        // An unnamed landing page renders no name at all, including the OS hostname.
+        let name = expected.map_or_else(String::new, |name| {
+            format!("<p><strong>{name}</strong></p>")
+        });
+        assert!(body.contains(&format!("<h1>Cito Hub</h1>{name}\n<p>This Hub is running.")));
         for private in [
             "private-token",
             "private-subject",

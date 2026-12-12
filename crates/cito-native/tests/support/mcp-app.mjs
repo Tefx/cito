@@ -82,11 +82,25 @@ assert.equal(el('copyNode').disabled,true);
 tick(); await reply(frames.shift(),state('current'));
 assert.equal(deliver.disabled,false);
 assert.equal(deliver.textContent,'I checked chat — try again');
+const sendAgain = async (button, previous) => {
+  assert.equal(button.textContent,'Send Again');
+  assert.equal(button.hidden,false);
+  assert.equal(button.disabled,false);
+  const attempt = button.onclick();
+  const request = frames.shift();
+  assert.equal(request.method,'ui/message');
+  assert.notEqual(request.id,previous.id);
+  assert.deepEqual(request.params,previous.params);
+  assert.equal(button.disabled,true);
+  button.onclick();
+  assert.deepEqual(frames,[]);
+  await reply(request,{}); await attempt;
+};
 const staged = deliver.onclick();
-await reply(frames.shift(),{}); await staged;
+const stagedAttempt = frames.shift();
+await reply(stagedAttempt,{}); await staged;
 assert.match(card.children[2].textContent,/Draft ready.*confirm it in chat/);
-assert.equal(deliver.disabled,true);
-deliver.onclick(); assert.deepEqual(frames,[]);
+await sendAgain(deliver,stagedAttempt);
 tick(); await reply(frames.shift(),state('current'));
 assert.match(card.children[2].textContent,/Draft ready/);
 const lost = {isError:true,structuredContent:{error_code:'BINDING_REQUIRED',message:'Select a session'}};
@@ -259,8 +273,8 @@ if (url) {
   tick();
   assert.deepEqual([...frames[0].params.arguments.watched_signal_ids],[recovered.unread_signals[0].signal_ref]);
   await poll();
-  assert.equal(button(cards[1]).disabled,true);
   assert.match(cards[1].children[2].textContent,/Draft ready/);
+  await sendAgain(button(cards[1]),draft);
 
   const expiry = new DatabaseSync(dbPath);
   try { expireSoon(expiry); } finally { expiry.close(); }
