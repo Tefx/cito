@@ -1,0 +1,438 @@
+import AppKit
+
+extension Companion {
+    struct FleetRoute: Hashable {
+        let scopedID: String, hostID: String
+        init(_ entry: FleetEntry) { scopedID = entry.scoped_id; hostID = entry.host_id }
+    }
+    struct HostNameEditor: Equatable {
+        enum Settlement: Equatable { case idle, pending(owner: DiagnosticOwner, submitted: String), saved, error(String) }
+        var draft: String?
+        var settlement: Settlement = .idle
+    }
+    struct PendingHubSave: Equatable {
+        let profile: HubFormProfile
+        let requestId: String
+        let generation: Int
+        let nameExplicit: Bool
+    }
+    struct HubFormState: Equatable {
+        struct ResolvedDraft: Equatable {
+            let url: String, endpoint: String
+        }
+        enum Mode: Equatable {
+            case closed
+            case add
+            case edit(HubFormProfile)
+        }
+
+        var mode: Mode
+        var isOpen: Bool { if case .closed = mode { return false }; return true }
+        var isEditing: Bool { if case .edit = mode { return true }; return false }
+        var originalName: String { initialHub?.name ?? "" }
+        var initialHub: HubFormProfile? { if case let .edit(hub) = mode { return hub }; return nil }
+        var error: HubInlineError?
+        var parseRequest = ""
+        var isInviteDraft: Bool {
+            let draft = effectiveURL
+            return draft.hasPrefix("cito setup ") || draft.hasPrefix("{")
+        }
+        var proposedName: String? = nil
+        var pendingSave: PendingHubSave?
+        var generation = 0
+        var name = ""
+        var url = ""
+        var urlEdited = false
+        var urlChanged: Bool { !isEditing || urlEdited }
+        // Normalize authored input, not saved bytes that identify a mount.
+        var effectiveURL: String { urlChanged ? url.trimmedWhitespace : url }
+        var resolvedDraft: ResolvedDraft?
+        var authMode: HubFormAuthMode = .auto
+        #if CITO_HEADLESS_ORACLE
+        var auth: String { authMode.rawValue }
+        #endif
+        enum TrustSelection: Equatable {
+            case inheritOrDefault
+            case explicit(HubTrust, boundURL: String, boundEndpoint: String?)
+        }
+        var trustSelection: TrustSelection = .inheritOrDefault
+
+        func knownEndpoint(knownHubs: [Hub]) -> String? {
+            let draft = effectiveURL
+            if let initial = initialHub, initial.url.utf8.elementsEqual(draft.utf8), let endpoint = initial.endpoint { return endpoint }
+            if let resolvedDraft, resolvedDraft.url.utf8.elementsEqual(draft.utf8) { return resolvedDraft.endpoint }
+            return knownHubs.first { $0.url.utf8.elementsEqual(draft.utf8) && $0.endpoint != nil }?.endpoint
+        }
+        func inheritedTrust(endpoint: String?) -> HubTrust {
+            guard let initial = initialHub, initial.matches(url: effectiveURL, endpoint: endpoint) else { return .untrusted }
+            return initial.trust
+        }
+        func displayedTrust(knownHubs: [Hub]) -> HubTrust {
+            if case let .explicit(trust, _, _) = trustSelection { return trust }
+            return inheritedTrust(endpoint: knownEndpoint(knownHubs: knownHubs))
+        }
+        // A field/form commit can discard a choice only when both destinations are known.
+        // While typing, a preview may bind the choice but must not discard it at an intermediate URL.
+        mutating func resolveTrust(endpoint: String?, commit: Bool) {
+            guard let endpoint, case let .explicit(trust, boundURL, boundEndpoint) = trustSelection else { return }
+            if let boundEndpoint {
+                if commit && endpoint != boundEndpoint { trustSelection = .inheritOrDefault }
+            } else if boundURL.utf8.elementsEqual(effectiveURL.utf8) {
+                trustSelection = .explicit(trust, boundURL: boundURL, boundEndpoint: endpoint)
+            }
+        }
+        var token = ""
+        var user = ""
+        var issuer = ""
+        var clientId = ""
+        var redirectPort = ""
+        var oidcManualExpanded = false
+
+        static let fieldKeys: [String: WritableKeyPath<Self, String>] = [
+            "settings_hub_name": \.name, "settings_hub_url": \.url, "settings_hub_token": \.token,
+            "settings_hub_user": \.user, "settings_hub_issuer": \.issuer,
+            "settings_hub_client_id": \.clientId, "settings_hub_redirect_port": \.redirectPort,
+        ]
+
+        var hasUnsavedDraft: Bool {
+            switch mode {
+            case .closed:
+                return false
+            case .add:
+                return pendingSave != nil || !name.isEmpty || !url.isEmpty || authMode != .auto ||
+                    trustSelection != .inheritOrDefault || !token.isEmpty || !user.isEmpty || hasOIDCDraft
+            case .edit(let initial):
+                return pendingSave != nil || name != initial.name || urlEdited || authMode != initial.auth ||
+                    trustSelection != .inheritOrDefault || !token.isEmpty || user != initial.user ||
+                    issuer != initial.issuer || clientId != initial.clientId || redirectPort != initial.redirectPort
+            }
+        }
+
+        var hasOIDCDraft: Bool { !issuer.isEmpty || !clientId.isEmpty || !redirectPort.isEmpty }
+        var oidcExpanded: Bool {
+            if oidcManualExpanded { return true }
+            if let initial = initialHub {
+                return issuer != initial.issuer || clientId != initial.clientId || redirectPort != initial.redirectPort
+            }
+            return hasOIDCDraft
+        }
+
+        mutating func failSave(_ message: String, owner: DiagnosticOwner? = nil) {
+            pendingSave = nil
+            error = .init(message, owner: owner)
+            if isOpen && authMode == .oidc { oidcManualExpanded = true }
+        }
+
+        init(mode: Mode = .closed) { self.mode = mode }
+        init(editing hub: Hub) {
+            let initial = hub.formProfile
+            mode = .edit(initial)
+            name = initial.name
+            url = initial.url
+            authMode = initial.auth
+            user = initial.user
+            issuer = initial.issuer
+            clientId = initial.clientId
+            redirectPort = initial.redirectPort
+        }
+    }
+    struct HostHubSubmission: Equatable {
+        let requestId: String
+        let port: Int
+    }
+    struct HostHubPortState: Equatable {
+        var submission: HostHubSubmission?
+        var pending: Bool { submission != nil }
+        var error: HubInlineError?
+        var draft: String?
+    }
+    struct HubInviteState: Equatable {
+        var requestId: String?
+    }
+    struct SettingsChannelsState {
+        var selectedHub = ""
+        var subscribedHub = ""
+        var failedSubscription: (hub: String, error: String)?
+        var inventory: [String: [ChannelSetupItem]] = [:]
+        var errors: [String: String] = [:]
+        var editors: [String: ChannelUiState] = [:]
+    }
+    enum ActionSurface { case menu, settings, directory }
+    enum InlineTarget { case banner, hostPort, hubForm, directoryQuery, directoryAction }
+    enum BannerScope: Equatable {
+        case menu(hub: String)
+        case settings(SettingsTab, hub: String)
+        case directory(DirectoryMode, hub: String, visit: Int)
+
+        var surface: ActionSurface {
+            switch self {
+            case .menu: return .menu
+            case .settings: return .settings
+            case .directory: return .directory
+            }
+        }
+
+        var hub: String {
+            switch self {
+            case .menu(let hub), .settings(_, let hub), .directory(_, let hub, _): return hub
+            }
+        }
+    }
+    struct DiagnosticOwner: Equatable {
+        let requestID: String?
+        let scope: BannerScope
+        let op: String
+        let hub: String
+        let target: String
+        let inlineTarget: InlineTarget
+    }
+    struct Diagnostic: Equatable {
+        let message: String
+        let owner: DiagnosticOwner?
+        let advisory: Bool
+
+        init(_ message: String, owner: DiagnosticOwner? = nil, advisory: Bool = false) {
+            self.message = message
+            self.owner = owner
+            self.advisory = advisory
+        }
+    }
+    typealias HubInlineError = Diagnostic
+    struct PendingControl {
+        struct ChannelSave {
+            let scope: String
+            let values: [String: String]
+        }
+
+        let op: String, hub: String, target: String
+        let appCheck: Bool
+        var purgesData = false
+        let bannerOwner: DiagnosticOwner
+        let channelEditor: String?
+        // A superseded save still owns its control receipt, but cannot reconcile drafts.
+        var channelSave: ChannelSave?
+        var channelReset: (hub: Bool, user: Bool, submitted: ChannelUiState)?
+    }
+
+    var hostNameSettings: HostNameSettings? { settings?.host_name }
+    func editHostName(_ draft: String) {
+        guard !draftEditFenceActive else { return }
+        hostNameEditor.draft = draft
+        if case .pending = hostNameEditor.settlement {} else { hostNameEditor.settlement = .idle }
+    }
+    func saveHostName() {
+        guard !draftEditFenceActive, let hostNameSettings, !hostNameSettings.env_override, let draft = hostNameEditor.draft else { return }
+        if case .pending = hostNameEditor.settlement { return }
+        let request = UUID().uuidString
+        let owner = bannerOwner(surface: .settings, op: "set_host_name", requestID: request)
+        clearBannerForRetry(owner)
+        hostNameEditor.settlement = .pending(owner: owner, submitted: draft)
+        emit(["op": "set_host_name", "host_name": draft, "request_id": request], from: .settings)
+    }
+    // AppKit may not send textDidChange until composition commits. Only mounted
+    // draft controls participate; the directory search field is navigation.
+    private var liveSettingsDrafts: [(field: NSTextField, text: String)] {
+        settingsFieldControls.compactMap { id, field in
+            guard let editor = field.currentEditor() else { return nil }
+            let baseline: String
+            switch id {
+            case "host_name": baseline = hostNameEditor.draft ?? hostNameSettings?.configured ?? ""
+            case "host_hub_port": baseline = hostPort.draft ?? settings?.host_hub.port.description ?? "4291"
+            default:
+                if let key = HubFormState.fieldKeys[id], hubForm.isOpen { baseline = hubForm[keyPath: key] }
+                else if let view = field.delegate as? ChannelsSettingsView, let (channel, schema) = view.channelField(id) {
+                    baseline = view.fieldText(channel: channel, schema: schema, in: self)
+                } else { return nil }
+            }
+            let text = editor.string
+            guard (editor as? NSTextInputClient)?.hasMarkedText() == true || !text.utf8.elementsEqual(baseline.utf8) else { return nil }
+            return (field, text)
+        }
+    }
+
+    func syncLiveDraftEditors(only ending: NSTextField? = nil) {
+        guard !draftEditFenceActive else { return }
+        if ending == nil || ending === renameField, let text = renameField?.currentEditor()?.string { sessionRenameDraft?.text = text }
+        if let field = composerInputField, ending == nil || ending === field, let editor = field.currentEditor(),
+           (editor as? NSTextInputClient)?.hasMarkedText() == true || !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
+            field.stringValue = editor.string
+            composerState.draft?.idempotencyKey = UUID().uuidString
+        }
+        for (field, text) in liveSettingsDrafts where ending == nil || ending === field {
+            guard let id = field.identifier?.rawValue else { continue }
+            switch id {
+            case "host_name": editHostName(text); refreshMountedHostNameFeedback()
+            case "host_hub_port": editHostPort(text)
+            default:
+                if let key = HubFormState.fieldKeys[id] { editHubField(key, text) }
+                else if let view = field.delegate as? ChannelsSettingsView, let (channel, schema) = view.channelField(id) {
+                    view.updateDraft(text, channel: channel, schema: schema, in: self)
+                }
+            }
+        }
+    }
+
+    var hasUnsavedDrafts: Bool {
+        sessionRenameDraft.map { !(renameField?.currentEditor()?.string ?? $0.text).utf8.elementsEqual($0.initialTitle.utf8) } == true ||
+            (renameField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
+            !composerDraftText.isEmpty || pendingComposer != nil || (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
+            !liveSettingsDrafts.isEmpty || hubForm.hasUnsavedDraft ||
+            hostNameEditor.draft != nil || hostPort.draft.map { $0 != settings?.host_hub.port.description } == true ||
+            settingsChannels.editors.values.contains { !$0.drafts.isEmpty }
+    }
+
+    func openHubSettings(hub name: String, edit: Bool) {
+        guard !draftEditFenceActive || !edit else { return }
+        if !settingsVisible || activeSettingsTab != .hubs {
+            openSettingsPanel(tab: .hubs)
+        } else if !headless, let window = settingsPanel, !window.isKeyWindow {
+            presentPanel(window)
+        }
+        guard activeSettingsTab == .hubs,
+              let window = settingsPanel, let root = window.contentView else { return }
+        if hubForm.hasUnsavedDraft {
+            if edit && hubForm.initialHub?.name != name {
+                hubForm.error = .init("Save or cancel the current Hub draft before editing \(name).")
+                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
+                if let error: NSView = findView(in: root, id: "add_hub_error") {
+                    error.scrollToVisible(error.bounds)
+                }
+                return
+            }
+            if !edit {
+                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
+                if let submit: NSView = findView(in: root, id: "submit_add_hub") {
+                    submit.scrollToVisible(submit.bounds)
+                }
+                return
+            }
+        }
+        if edit, let hub = resolvedSettingsHubs.first(where: { $0.name == name }) {
+            if hubForm.initialHub?.name != name {
+                guard window.makeFirstResponder(nil) else { return }
+                hubForm = HubFormState(editing: hub)
+            }
+            rebuildSettingsPanel(preservingEditor: false, revealAddHub: true, syncFields: false, tabs: [.hubs])
+            let readiness = hub.readiness
+            let tokenField = readiness == .tokenMissing || readiness == .tokenRejected
+                ? settingsFieldControls["settings_hub_token"] : nil
+            if let field = tokenField ?? hubFormFocusTarget() {
+                field.scrollToVisible(field.bounds)
+                window.makeFirstResponder(field)
+            }
+        } else if !edit {
+            if hubForm.isOpen {
+                guard window.makeFirstResponder(nil) else { return }
+                hubForm = HubFormState()
+                rebuildSettingsPanel(preservingEditor: false, syncFields: false, tabs: [.hubs])
+            }
+            if let row: NSView = findView(in: root, id: "settings_hub:\(name)") {
+                row.scrollToVisible(row.bounds)
+            }
+        }
+    }
+
+    func normalizeHubName(_ raw: String) -> String {
+        // Match Rust's Unicode White_Space trim and preserve valid explicit names.
+        let name = raw.replacingOccurrences(of: #"\A\p{White_Space}+|\p{White_Space}+\z"#,
+                                            with: "", options: .regularExpression)
+        if name == "local" || (name.lowercased() != "local" &&
+            name.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil) {
+            return name
+        }
+        let ascii = name.replacingOccurrences(of: "[^A-Za-z0-9]+", with: "-", options: .regularExpression)
+        let normalized = String(ascii.drop(while: { $0 == "-" }).prefix(32))
+        let slug = normalized.hasSuffix("-") ? String(normalized.dropLast()) : normalized
+        return slug.lowercased() == "local" ? "" : slug
+    }
+
+    @discardableResult
+    func settleHostName(_ frame: ReceiptEnvelope) -> Bool {
+        guard case let .pending(owner, submitted) = hostNameEditor.settlement,
+              frame.request_id == owner.requestID, frame.operation == owner.op,
+              frame.failed || frame.committed == true else { return false }
+        if hostNameEditor.draft?.unicodeScalars.elementsEqual(submitted.unicodeScalars) != true { hostNameEditor.settlement = .idle }
+        else if frame.failed && frame.committed != true {
+            hostNameEditor.settlement = .error(frame.error ?? "Could not save the host name.")
+        } else {
+            hostNameEditor.settlement = .saved
+            reconcileHostName(hostNameSettings)
+        }
+        if frame.committed == true, let warning = frame.warning, !warning.isEmpty {
+            updateActionBanner(warning, owner: owner, advisory: true)
+        }
+        return true
+    }
+
+    func reconcileHostName(_ projection: HostNameSettings?) {
+        guard hostNameEditor.settlement == .saved, let projection, let draft = hostNameEditor.draft else { return }
+        if (projection.configured ?? "").unicodeScalars.elementsEqual(draft.unicodeScalars) { hostNameEditor.draft = nil }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        if let field = obj.object as? NSTextField { syncLiveDraftEditors(only: field) }
+        if let field = obj.object as? NSTextField, field === settingsFieldControls["settings_hub_url"] {
+            let endpoint = hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs)
+            hubForm.resolveTrust(endpoint: endpoint, commit: true)
+            refreshMountedHubTrust()
+        }
+        // Wait until AppKit releases the shared field editor before replacing views.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.flushDeferredSettings()
+            if self.menuRebuildDeferred { self.rebuild(preservingEditor: true) }
+        }
+    }
+
+    func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
+        !draftEditFenceActive || control === directorySearchField
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if let field = obj.object as? NSSearchField, field === directorySearchField {
+            updateDirectoryQuery(field.stringValue)
+            return
+        }
+        guard !draftEditFenceActive else { return }
+        if let field = obj.object as? NSTextField, field === renameField {
+            sessionRenameDraft?.text = field.stringValue
+            return
+        }
+        if let field = obj.object as? NSTextField, field === composerInputField { composerState.draft?.idempotencyKey = UUID().uuidString }
+        if let field = obj.object as? NSTextField, field.identifier?.rawValue == "host_hub_port" {
+            editHostPort(field.stringValue)
+        }
+        if let field = obj.object as? NSTextField, let id = field.identifier?.rawValue, let key = HubFormState.fieldKeys[id] {
+            editHubField(key, field.stringValue)
+        }
+    }
+
+    private func editHostPort(_ text: String) {
+        hostPort.draft = text
+        feedback.expire(.init(.hostPort))
+        hostPort.error = nil
+        refreshMountedHostPortFeedback()
+    }
+
+    private func editHubField(_ key: WritableKeyPath<HubFormState, String>, _ text: String) {
+        hubForm.generation += 1
+        let editingURL = key == \.url
+        if editingURL { hubForm.urlEdited = true }
+        hubForm[keyPath: key] = text
+        refreshMountedOIDCDisclosure()
+        if editingURL || hubForm.isInviteDraft { hubForm.parseRequest = "" }
+        if editingURL { hubForm.proposedName = nil }
+        let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
+        let url = hubForm.effectiveURL
+        let scheme = url.lowercased()
+        if (editingURL || (needsName && hubForm.urlChanged)) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
+            ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {
+            hubForm.parseRequest = UUID().uuidString
+            var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
+            if hubForm.isEditing { action["original_name"] = hubForm.originalName }
+            emit(action)
+        }
+        settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
+    }
+
+}

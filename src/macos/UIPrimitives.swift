@@ -556,7 +556,14 @@ final class SegmentedPillStrip: NSScrollView {
     }
 }
 
-func textLabel(_ title: String, _ frame: NSRect, size: CGFloat = 11, weight: NSFont.Weight = .regular,
+func makeAccessible(_ element: NSView, role: NSAccessibility.Role, name: String, value: String? = nil) {
+    element.setAccessibilityElement(true)
+    element.setAccessibilityRole(role)
+    element.setAccessibilityLabel(name)
+    if let value { element.setAccessibilityValue(value) }
+}
+
+func textLabel(_ title: String, _ frame: NSRect, size: CGFloat = CitoMetrics.supportingText, weight: NSFont.Weight = .regular,
                color: NSColor = .labelColor) -> NSTextField {
     let label = NSTextField(labelWithString: title)
     label.frame = frame; label.font = .systemFont(ofSize: size, weight: weight); label.textColor = color
@@ -619,7 +626,7 @@ func statusLabel(_ text: String, frame: NSRect, color: NSColor, filled: Bool = t
     let label=textLabel(text,NSRect(x:12,y:0,width:max(0,frame.width-12),height:frame.height),size:size,weight:.medium,color:color)
     label.lineBreakMode = .byTruncatingMiddle
     row.addSubview(dot); row.addSubview(label); row.toolTip=text
-    row.setAccessibilityElement(true); row.setAccessibilityRole(.staticText); row.setAccessibilityLabel(text)
+    makeAccessible(row, role: .staticText, name: text)
     return row
 }
 func measureTextWidth(_ text: String, font: NSFont) -> CGFloat {
@@ -753,7 +760,7 @@ func makeKeyWindow(title: String, width: CGFloat, height: CGFloat, headerHeight:
     window.appearance = appearance
     window.level = .normal
     window.isOpaque = false
-    window.backgroundColor = .clear
+    window.updateAccessibilityBackdrop()
     window.hasShadow = true
     window.isMovableByWindowBackground = true
     return window
@@ -764,6 +771,17 @@ final class KeyWindow: NSWindow {
     var headerHeight: CGFloat?
     var onKey: ((String) -> Void)?
     var handlesNativeShortcuts = false
+
+    func updateAccessibilityBackdrop() {
+        let workspace = NSWorkspace.shared
+        let solid = workspace.accessibilityDisplayShouldReduceTransparency || workspace.accessibilityDisplayShouldIncreaseContrast
+        backgroundColor = solid ? .windowBackgroundColor : .clear
+        isOpaque = solid
+        for case let material as NSVisualEffectView in contentView?.subviews ?? [] {
+            material.isHidden = solid
+            material.autoresizingMask = [.width, .height]
+        }
+    }
 
     func restorePlacement(named name: NSWindow.FrameAutosaveName,
                           visibleFrames: [NSRect] = NSScreen.screens.map(\.visibleFrame),
@@ -818,6 +836,9 @@ final class KeyWindow: NSWindow {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
         isReleasedWhenClosed = false
         autorecalculatesKeyViewLoop = true
+    }
+    override var contentView: NSView? {
+        didSet { updateAccessibilityBackdrop() }
     }
     override func resignKey() {
         super.resignKey()
@@ -1160,7 +1181,8 @@ final class MenuControl: NSControl {
             } else {
                 layer.backgroundColor = visual.fill.cgColor
             }
-            let border = isCopied ? CitoPalette.copiedBorder : visual.border
+            let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let border = (increasedContrast && visual.border != nil) ? visual.foreground : (isCopied ? CitoPalette.copiedBorder : visual.border)
             layer.borderColor = border?.cgColor
             layer.borderWidth = border == nil ? 0 : 1
             // Destructive hover switches the foreground and fill atomically for contrast.

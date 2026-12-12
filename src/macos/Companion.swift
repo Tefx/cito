@@ -1,7 +1,7 @@
 import AppKit
 import Darwin
 
-final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSWindowDelegate, NSApplicationDelegate {
+final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSWindowDelegate, NSApplicationDelegate, NSMenuItemValidation {
     private enum QuitState { case running, awaitingDaemon, daemonClosedPipe }
     private var quitState = QuitState.running
     private let outputQueue = DispatchQueue(label: "cito.ui.output")
@@ -23,10 +23,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var inspectingSelectedHubAccount = false
     var dismissedAttentionHubs: Set<String> = []
     var menuHostFilter: String?
-    struct FleetRoute: Hashable {
-        let scopedID: String, hostID: String
-        init(_ entry: FleetEntry) { scopedID = entry.scoped_id; hostID = entry.host_id }
-    }
     var frozenMenuFleetOrder: [FleetRoute]?
     var fleet: [FleetEntry] = []
     var discardMountedMenuScroll = false
@@ -44,10 +40,16 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var settingsDirty = true
     var settingsRebuildCount = 0
     var directoryReloadCount = 0
+    #if CITO_HEADLESS_ORACLE
     // Inspection flushes views without opening surfaces or emitting visibility IPC.
     var renderingForInspection = false
     var testAppearance: NSAppearance?
     var testScrollerStyleOverride: NSScroller.Style?
+    #else
+    var renderingForInspection: Bool { false }
+    var testAppearance: NSAppearance? { nil }
+    var testScrollerStyleOverride: NSScroller.Style? { nil }
+    #endif
     var hubs: [Hub] = [] { didSet { discardOutOfScopeBanners() } }
     var listeners: [Listener] = []
     var available: [Candidate] = []
@@ -75,23 +77,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var pendingBulkActivityRequest: String? { didSet { updateDirectoryFacetStyles() } }
     let directoryActionOps = ["clear_activity_history", "ack_signals", "copy_activity_message", "read_activity_message"]
     var directoryWarningLabel: NSTextField?
-    struct PendingMessageCopy {
-        let requestId: String
-        let hub: String
-        let signalId: String
-        let changeCount: Int
-    }
     var pendingMessageCopy: PendingMessageCopy?
-    enum ActivityBody {
-        case pending(identity: String, request: String)
-        case expanded(identity: String, fullBody: String?)
-
-        var identity: String {
-            switch self {
-            case .pending(let identity, _), .expanded(let identity, _): return identity
-            }
-        }
-    }
     var activityBody: ActivityBody? {
         didSet {
             if case let .pending(_, request) = oldValue, request == latestDirectoryActionRequestId {
@@ -101,13 +87,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if let current = activityBody?.identity { repaintActivityBody(current) }
         }
     }
-    var activityTotal: Int?
     var activityHasAny = false
-    var activityUnreadCount = 0
-    var serverActivityHub = ""
-    var serverActivityFilter: ActivityFilter?
-    var serverActivityQuery = ""
-    var activitySnapshot: String?
     @discardableResult
     func copyText(_ text: String, control: MenuControl? = nil, feedback: String = "✓ Copied",
                   key: TransientFeedbackStore.Key? = nil) -> Bool {
@@ -133,9 +113,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var scopedDirectoryOnlineCount = 0
     var directoryMatchedCount = 0
     var unreadCount = 0
-    var activeDirectoryMode: DirectoryMode = .directory
-    var activeActivityFilter: ActivityFilter = .me { didSet { if oldValue != activeActivityFilter { resetDirectoryActionContext() } } }
-    var activityAllItems: [ActivityItem] = []
+    var workspaceNavigation = WorkspaceNavigation()
+    var activityProjection = ActivityProjection()
     var activityFilteredItems: [ActivityItem] = []
     var directoryAllPeers: [RemotePeer] = []
     var directoryFilteredPeers: [RemotePeer] = []
@@ -156,7 +135,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     #endif
     private(set) var localCandidates: [DirectoryCandidate] = []
     private var listenAndComposeRequest: String?
-    var directoryVisitGeneration: Int = 0 { didSet { listenAndComposeRequest = nil; localCandidates.removeAll() } }
+    var directoryVisitGeneration: Int {
+        get { workspaceNavigation.visit }
+        set {
+            workspaceNavigation.visit = newValue
+            listenAndComposeRequest = nil
+            localCandidates.removeAll()
+        }
+    }
 
     func blockedDirectoryRoute(for candidate: DirectoryCandidate) -> HubReadiness? {
         candidate.blockedRoute(hubs.first { $0.name == candidate.hub }?.readiness)
@@ -176,28 +162,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if let pid = candidate.endpoint_pid { action["endpoint_pid"] = pid }
         emit(action, from: .directory)
     }
-    var directoryQuery = "" { didSet { if oldValue != directoryQuery { resetDirectoryActionContext() } } }
-    var activeDirectoryScope: DirectoryScopeFilter = .all { didSet { if oldValue != activeDirectoryScope { resetDirectoryActionContext() } } }
-    var directoryHarnessFilter: DirectoryHarnessSelection = .all { didSet { if oldValue != directoryHarnessFilter { resetDirectoryActionContext() } } }
-    var directoryHub = "" { didSet {
-        if directoryHub != oldValue {
-            endDirectoryVisit()
-            directoryDirty = true
-        }
-    } }
     var enabledDirectoryHubs: [String] { hubs.filter { $0.enabled != false }.map(\.name) }
     var showDirectoryRowHub: Bool { enabledDirectoryHubs.count > 1 && directoryHub.isEmpty }
-    struct DirectoryViewport {
-        var selectedIndex = 0
-        var offset: NSPoint?
-        var anchorRow = NSNotFound
-        var deltaY: CGFloat = 0
-    }
-    var directoryViewports: [DirectoryMode: DirectoryViewport] = [:]
-    var directorySelectedIndex: Int {
-        get { directoryViewports[activeDirectoryMode]?.selectedIndex ?? 0 }
-        set { directoryViewports[activeDirectoryMode, default: DirectoryViewport()].selectedIndex = newValue }
-    }
     var mountedDirectoryMode: DirectoryMode?
     var restoringDirectorySelection = false
     var directoryPanel: KeyWindow?
@@ -216,10 +182,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         (serverDirectoryQuery, serverDirectoryScope, serverDirectoryHarness, serverDirectoryHub) ==
             (directoryQuery, activeDirectoryScope, directoryHarnessFilter, directoryHub)
     }
-    struct ActivityClearConfirmation {
-        let snapshot: String
-        let count: Int
-    }
     var activityClearConfirmation: ActivityClearConfirmation?
     var activityClearConfirm: Bool { activityClearConfirmation != nil }
     var directoryFacetBar: NSView?
@@ -236,68 +198,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     #endif
     var composerReplySignalId: String? { composerState.draft?.replySignalId }
     var composerErrorLabel: NSTextField?
-    struct PendingComposerSend {
-        struct ReplyAck {
-            let authority: Hub
-            let signalID: String
-        }
-        let composerDraftIdempotencyKey: String
-        let text: String
-        let owner: DiagnosticOwner
-        var requestId: String? { owner.requestID }
-        var replyAck: ReplyAck?
-    }
-    private func ownsComposerDraft(_ submission: PendingComposerSend) -> Bool {
-        composerState.draft?.idempotencyKey == submission.composerDraftIdempotencyKey
-    }
     var composerDraftText: String { composerInputField?.currentEditor()?.string ?? composerInputField?.stringValue ?? "" }
 
-    private func showComposerFailure(_ error: String?, for submission: PendingComposerSend) {
-        if ownsComposerDraft(submission) {
-            showComposerFailure(error, owner: submission.owner)
-        } else {
-            showComposerDirectoryNotice(error ?? "Send failed.", owner: submission.owner)
-        }
-    }
-    var pendingComposer: PendingComposerSend? { didSet {
-        if let send = composerSendButton {
-            send.reservedTitles = [("Send ⏎", nil), ("Sending…", nil), ("✓ Sent", nil)]
-            if pendingComposer == nil {
-                send.clearFeedback(title: "Send ⏎", accessibilityLabel: "Send message (Return)")
-                send.isEnabled = true
-                send.toolTip = "Send message (Return)"
-            } else {
-                send.setPending("Sending…")
-                send.toolTip = "Sending message…"
-                send.setAccessibilityLabel(send.toolTip)
-            }
-            send.frame.size.width = send.reservedWidth
-        }
-        layoutComposer()
-    } }
+    var composerAttempts = ComposerAttempts()
     var settings: SettingsPayload? { didSet { discardOutOfScopeBanners() } }
 
-    struct HostNameEditor: Equatable {
-        enum Settlement: Equatable { case idle, pending(owner: DiagnosticOwner, submitted: String), saved, error(String) }
-        var draft: String?
-        var settlement: Settlement = .idle
-    }
     var hostNameEditor = HostNameEditor()
-    var hostNameSettings: HostNameSettings? { settings?.host_name }
-    func editHostName(_ draft: String) {
-        guard !draftEditFenceActive else { return }
-        hostNameEditor.draft = draft
-        if case .pending = hostNameEditor.settlement {} else { hostNameEditor.settlement = .idle }
-    }
-    func saveHostName() {
-        guard !draftEditFenceActive, let hostNameSettings, !hostNameSettings.env_override, let draft = hostNameEditor.draft else { return }
-        if case .pending = hostNameEditor.settlement { return }
-        let request = UUID().uuidString
-        let owner = bannerOwner(surface: .settings, op: "set_host_name", requestID: request)
-        clearBannerForRetry(owner)
-        hostNameEditor.settlement = .pending(owner: owner, submitted: draft)
-        emit(["op": "set_host_name", "host_name": draft, "request_id": request], from: .settings)
-    }
     func recordDirectoryReference(scopedID: String) {
         emit(["op": "record_directory_reference", "scoped_id": scopedID, "request_id": UUID().uuidString],
              userInitiated: false, from: .directory)
@@ -351,58 +257,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     var draftRestartRequest: String?
-
-    // AppKit may not send textDidChange until composition commits. Only mounted
-    // draft controls participate; the directory search field is navigation.
-    private var liveSettingsDrafts: [(field: NSTextField, text: String)] {
-        settingsFieldControls.compactMap { id, field in
-            guard let editor = field.currentEditor() else { return nil }
-            let baseline: String
-            switch id {
-            case "host_name": baseline = hostNameEditor.draft ?? hostNameSettings?.configured ?? ""
-            case "host_hub_port": baseline = hostPort.draft ?? settings?.host_hub.port.description ?? "4291"
-            default:
-                if let key = HubFormState.fieldKeys[id], hubForm.isOpen { baseline = hubForm[keyPath: key] }
-                else if let view = field.delegate as? ChannelsSettingsView, let (channel, schema) = view.channelField(id) {
-                    baseline = view.fieldText(channel: channel, schema: schema, in: self)
-                } else { return nil }
-            }
-            let text = editor.string
-            guard (editor as? NSTextInputClient)?.hasMarkedText() == true || !text.utf8.elementsEqual(baseline.utf8) else { return nil }
-            return (field, text)
-        }
-    }
-
-    func syncLiveDraftEditors(only ending: NSTextField? = nil) {
-        guard !draftEditFenceActive else { return }
-        if ending == nil || ending === renameField, let text = renameField?.currentEditor()?.string { sessionRenameDraft?.text = text }
-        if let field = composerInputField, ending == nil || ending === field, let editor = field.currentEditor(),
-           (editor as? NSTextInputClient)?.hasMarkedText() == true || !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
-            field.stringValue = editor.string
-            composerState.draft?.idempotencyKey = UUID().uuidString
-        }
-        for (field, text) in liveSettingsDrafts where ending == nil || ending === field {
-            guard let id = field.identifier?.rawValue else { continue }
-            switch id {
-            case "host_name": editHostName(text); refreshMountedHostNameFeedback()
-            case "host_hub_port": editHostPort(text)
-            default:
-                if let key = HubFormState.fieldKeys[id] { editHubField(key, text) }
-                else if let view = field.delegate as? ChannelsSettingsView, let (channel, schema) = view.channelField(id) {
-                    view.updateDraft(text, channel: channel, schema: schema, in: self)
-                }
-            }
-        }
-    }
-
-    var hasUnsavedDrafts: Bool {
-        sessionRenameDraft.map { !(renameField?.currentEditor()?.string ?? $0.text).utf8.elementsEqual($0.initialTitle.utf8) } == true ||
-            (renameField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
-            !composerDraftText.isEmpty || pendingComposer != nil || (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
-            !liveSettingsDrafts.isEmpty || hubForm.hasUnsavedDraft ||
-            hostNameEditor.draft != nil || hostPort.draft.map { $0 != settings?.host_hub.port.description } == true ||
-            settingsChannels.editors.values.contains { !$0.drafts.isEmpty }
-    }
 
     func checkForUpdates() { emit(["op":"check_for_updates"]) }
     func installUpdate(version: String, confirmMajor: Bool) {
@@ -477,220 +331,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
     } }
     var settingsPanel: KeyWindow?
-    struct PendingHubSave: Equatable {
-        let profile: HubFormProfile
-        let requestId: String
-        let generation: Int
-        let nameExplicit: Bool
-    }
-    struct HubFormState: Equatable {
-        struct ResolvedDraft: Equatable {
-            let url: String, endpoint: String
-        }
-        enum Mode: Equatable {
-            case closed
-            case add
-            case edit(HubFormProfile)
-        }
-
-        var mode: Mode
-        var isOpen: Bool { if case .closed = mode { return false }; return true }
-        var isEditing: Bool { if case .edit = mode { return true }; return false }
-        var originalName: String { initialHub?.name ?? "" }
-        var initialHub: HubFormProfile? { if case let .edit(hub) = mode { return hub }; return nil }
-        var error: HubInlineError?
-        var parseRequest = ""
-        var isInviteDraft: Bool {
-            let draft = effectiveURL
-            return draft.hasPrefix("cito setup ") || draft.hasPrefix("{")
-        }
-        var proposedName: String? = nil
-        var pendingSave: PendingHubSave?
-        var generation = 0
-        var name = ""
-        var url = ""
-        var urlEdited = false
-        var urlChanged: Bool { !isEditing || urlEdited }
-        // Normalize authored input, not saved bytes that identify a mount.
-        var effectiveURL: String { urlChanged ? url.trimmedWhitespace : url }
-        var resolvedDraft: ResolvedDraft?
-        var authMode: HubFormAuthMode = .auto
-        #if CITO_HEADLESS_ORACLE
-        var auth: String { authMode.rawValue }
-        #endif
-        enum TrustSelection: Equatable {
-            case inheritOrDefault
-            case explicit(HubTrust, boundURL: String, boundEndpoint: String?)
-        }
-        var trustSelection: TrustSelection = .inheritOrDefault
-
-        func knownEndpoint(knownHubs: [Hub]) -> String? {
-            let draft = effectiveURL
-            if let initial = initialHub, initial.url.utf8.elementsEqual(draft.utf8), let endpoint = initial.endpoint { return endpoint }
-            if let resolvedDraft, resolvedDraft.url.utf8.elementsEqual(draft.utf8) { return resolvedDraft.endpoint }
-            return knownHubs.first { $0.url.utf8.elementsEqual(draft.utf8) && $0.endpoint != nil }?.endpoint
-        }
-        func inheritedTrust(endpoint: String?) -> HubTrust {
-            guard let initial = initialHub, initial.matches(url: effectiveURL, endpoint: endpoint) else { return .untrusted }
-            return initial.trust
-        }
-        func displayedTrust(knownHubs: [Hub]) -> HubTrust {
-            if case let .explicit(trust, _, _) = trustSelection { return trust }
-            return inheritedTrust(endpoint: knownEndpoint(knownHubs: knownHubs))
-        }
-        // A field/form commit can discard a choice only when both destinations are known.
-        // While typing, a preview may bind the choice but must not discard it at an intermediate URL.
-        mutating func resolveTrust(endpoint: String?, commit: Bool) {
-            guard let endpoint, case let .explicit(trust, boundURL, boundEndpoint) = trustSelection else { return }
-            if let boundEndpoint {
-                if commit && endpoint != boundEndpoint { trustSelection = .inheritOrDefault }
-            } else if boundURL.utf8.elementsEqual(effectiveURL.utf8) {
-                trustSelection = .explicit(trust, boundURL: boundURL, boundEndpoint: endpoint)
-            }
-        }
-        var token = ""
-        var user = ""
-        var issuer = ""
-        var clientId = ""
-        var redirectPort = ""
-        var oidcManualExpanded = false
-
-        static let fieldKeys: [String: WritableKeyPath<Self, String>] = [
-            "settings_hub_name": \.name, "settings_hub_url": \.url, "settings_hub_token": \.token,
-            "settings_hub_user": \.user, "settings_hub_issuer": \.issuer,
-            "settings_hub_client_id": \.clientId, "settings_hub_redirect_port": \.redirectPort,
-        ]
-
-        var hasUnsavedDraft: Bool {
-            switch mode {
-            case .closed:
-                return false
-            case .add:
-                return pendingSave != nil || !name.isEmpty || !url.isEmpty || authMode != .auto ||
-                    trustSelection != .inheritOrDefault || !token.isEmpty || !user.isEmpty || hasOIDCDraft
-            case .edit(let initial):
-                return pendingSave != nil || name != initial.name || urlEdited || authMode != initial.auth ||
-                    trustSelection != .inheritOrDefault || !token.isEmpty || user != initial.user ||
-                    issuer != initial.issuer || clientId != initial.clientId || redirectPort != initial.redirectPort
-            }
-        }
-
-        var hasOIDCDraft: Bool { !issuer.isEmpty || !clientId.isEmpty || !redirectPort.isEmpty }
-        var oidcExpanded: Bool {
-            if oidcManualExpanded { return true }
-            if let initial = initialHub {
-                return issuer != initial.issuer || clientId != initial.clientId || redirectPort != initial.redirectPort
-            }
-            return hasOIDCDraft
-        }
-
-        mutating func failSave(_ message: String, owner: DiagnosticOwner? = nil) {
-            pendingSave = nil
-            error = .init(message, owner: owner)
-            if isOpen && authMode == .oidc { oidcManualExpanded = true }
-        }
-
-        init(mode: Mode = .closed) { self.mode = mode }
-        init(editing hub: Hub) {
-            let initial = hub.formProfile
-            mode = .edit(initial)
-            name = initial.name
-            url = initial.url
-            authMode = initial.auth
-            user = initial.user
-            issuer = initial.issuer
-            clientId = initial.clientId
-            redirectPort = initial.redirectPort
-        }
-    }
     var hubForm = HubFormState()
 
-    func openHubSettings(hub name: String, edit: Bool) {
-        guard !draftEditFenceActive || !edit else { return }
-        if !settingsVisible || activeSettingsTab != .hubs {
-            openSettingsPanel(tab: .hubs)
-        } else if !headless, let window = settingsPanel, !window.isKeyWindow {
-            presentPanel(window)
-        }
-        guard activeSettingsTab == .hubs,
-              let window = settingsPanel, let root = window.contentView else { return }
-        if hubForm.hasUnsavedDraft {
-            if edit && hubForm.initialHub?.name != name {
-                hubForm.error = .init("Save or cancel the current Hub draft before editing \(name).")
-                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
-                if let error: NSView = findView(in: root, id: "add_hub_error") {
-                    error.scrollToVisible(error.bounds)
-                }
-                return
-            }
-            if !edit {
-                rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
-                if let submit: NSView = findView(in: root, id: "submit_add_hub") {
-                    submit.scrollToVisible(submit.bounds)
-                }
-                return
-            }
-        }
-        if edit, let hub = resolvedSettingsHubs.first(where: { $0.name == name }) {
-            if hubForm.initialHub?.name != name {
-                guard window.makeFirstResponder(nil) else { return }
-                hubForm = HubFormState(editing: hub)
-            }
-            rebuildSettingsPanel(preservingEditor: false, revealAddHub: true, syncFields: false, tabs: [.hubs])
-            let readiness = hub.readiness
-            let tokenField = readiness == .tokenMissing || readiness == .tokenRejected
-                ? settingsFieldControls["settings_hub_token"] : nil
-            if let field = tokenField ?? hubFormFocusTarget() {
-                field.scrollToVisible(field.bounds)
-                window.makeFirstResponder(field)
-            }
-        } else if !edit {
-            if hubForm.isOpen {
-                guard window.makeFirstResponder(nil) else { return }
-                hubForm = HubFormState()
-                rebuildSettingsPanel(preservingEditor: false, syncFields: false, tabs: [.hubs])
-            }
-            if let row: NSView = findView(in: root, id: "settings_hub:\(name)") {
-                row.scrollToVisible(row.bounds)
-            }
-        }
-    }
-
-    func normalizeHubName(_ raw: String) -> String {
-        // Match Rust's Unicode White_Space trim and preserve valid explicit names.
-        let name = raw.replacingOccurrences(of: #"\A\p{White_Space}+|\p{White_Space}+\z"#,
-                                            with: "", options: .regularExpression)
-        if name == "local" || (name.lowercased() != "local" &&
-            name.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil) {
-            return name
-        }
-        let ascii = name.replacingOccurrences(of: "[^A-Za-z0-9]+", with: "-", options: .regularExpression)
-        let normalized = String(ascii.drop(while: { $0 == "-" }).prefix(32))
-        let slug = normalized.hasSuffix("-") ? String(normalized.dropLast()) : normalized
-        return slug.lowercased() == "local" ? "" : slug
-    }
-
-    struct HostHubSubmission: Equatable {
-        let requestId: String
-        let port: Int
-    }
-    struct HostHubPortState: Equatable {
-        var submission: HostHubSubmission?
-        var pending: Bool { submission != nil }
-        var error: HubInlineError?
-        var draft: String?
-    }
-    struct HubInviteState: Equatable {
-        var requestId: String?
-    }
-    struct SettingsChannelsState {
-        var selectedHub = ""
-        var subscribedHub = ""
-        var failedSubscription: (hub: String, error: String)?
-        var inventory: [String: [ChannelSetupItem]] = [:]
-        var errors: [String: String] = [:]
-        var editors: [String: ChannelUiState] = [:]
-    }
     private var channelsAuthorityInvalidated = false
 
     private func changedHubAuthorities(from old: [Hub], to new: [Hub], live: Bool = false) -> Set<String> {
@@ -706,6 +348,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     private func invalidateHubAuthority(_ hub: String) {
+        composerAttempts.invalidate(hub: hub)
         invalidateMenuAuthority(hub)
         localCandidates.removeAll { $0.hub == hub }
         invalidateDirectoryAuthority(hub)
@@ -765,47 +408,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             menuBanner = newValue.map { Diagnostic($0, owner: bannerOwner(surface: .menu)) }
         }
     }
-    enum ActionSurface { case menu, settings, directory }
-    enum InlineTarget { case banner, hostPort, hubForm, directoryQuery, directoryAction }
-    enum BannerScope: Equatable {
-        case menu(hub: String)
-        case settings(SettingsTab, hub: String)
-        case directory(DirectoryMode, hub: String, visit: Int)
-
-        var surface: ActionSurface {
-            switch self {
-            case .menu: return .menu
-            case .settings: return .settings
-            case .directory: return .directory
-            }
-        }
-
-        var hub: String {
-            switch self {
-            case .menu(let hub), .settings(_, let hub), .directory(_, let hub, _): return hub
-            }
-        }
-    }
-    struct DiagnosticOwner: Equatable {
-        let requestID: String?
-        let scope: BannerScope
-        let op: String
-        let hub: String
-        let target: String
-        let inlineTarget: InlineTarget
-    }
-    struct Diagnostic: Equatable {
-        let message: String
-        let owner: DiagnosticOwner?
-        let advisory: Bool
-
-        init(_ message: String, owner: DiagnosticOwner? = nil, advisory: Bool = false) {
-            self.message = message
-            self.owner = owner
-            self.advisory = advisory
-        }
-    }
-    typealias HubInlineError = Diagnostic
     private var settingsBanner: Diagnostic?
     private var detachedHubSaveFailure: Diagnostic?
     private var menuBanner: Diagnostic?
@@ -886,7 +488,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
     }
 
-    private func clearBannerForRetry(_ owner: DiagnosticOwner) {
+    func clearBannerForRetry(_ owner: DiagnosticOwner) {
         func matches(_ diagnostic: Diagnostic?) -> Bool {
             guard let prior = diagnostic?.owner else { return false }
             return prior.scope == owner.scope && prior.hub == owner.hub && prior.op == owner.op && prior.target == owner.target
@@ -913,29 +515,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     private var receiptTimers: [String: Timer] = [:]
 
-    @discardableResult
-    private func settleHostName(_ frame: ReceiptEnvelope) -> Bool {
-        guard case let .pending(owner, submitted) = hostNameEditor.settlement,
-              frame.request_id == owner.requestID, frame.operation == owner.op,
-              frame.failed || frame.committed == true else { return false }
-        if hostNameEditor.draft?.unicodeScalars.elementsEqual(submitted.unicodeScalars) != true { hostNameEditor.settlement = .idle }
-        else if frame.failed && frame.committed != true {
-            hostNameEditor.settlement = .error(frame.error ?? "Could not save the host name.")
-        } else {
-            hostNameEditor.settlement = .saved
-            reconcileHostName(hostNameSettings)
-        }
-        if frame.committed == true, let warning = frame.warning, !warning.isEmpty {
-            updateActionBanner(warning, owner: owner, advisory: true)
-        }
-        return true
-    }
-
-    func reconcileHostName(_ projection: HostNameSettings?) {
-        guard hostNameEditor.settlement == .saved, let projection, let draft = hostNameEditor.draft else { return }
-        if (projection.configured ?? "").unicodeScalars.elementsEqual(draft.unicodeScalars) { hostNameEditor.draft = nil }
-    }
-
     private func awaitsReceipt(_ request: String) -> Bool {
         if case .pending(let owner, _) = hostNameEditor.settlement, owner.requestID == request { return true }
         if case .pending(_, let pendingRequest) = activityBody, pendingRequest == request { return true }
@@ -947,10 +526,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     private func scheduleReceiptExpiry(request: String, operation: String) {
         receiptTimers.removeValue(forKey: request)?.invalidate()
-        let timer = Timer(timeInterval: receiptTimeout, repeats: false) { [weak self] _ in
+        let deadline = Date().addingTimeInterval(receiptTimeout)
+        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
             guard let self else { return }
             self.receiptTimers.removeValue(forKey: request)
             guard self.awaitsReceipt(request) else { return }
+            if operation == "send_signal", self.advanceComposer(.timeout(request: request, deadline: deadline)) { return }
             let frame = ReceiptEnvelope(op: "error", request_id: request, source_op: operation,
                 error: "No confirmation was received. Refresh before retrying.")
             self.receive(frame) { nil }
@@ -958,21 +539,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         receiptTimers[request] = timer
         RunLoop.main.add(timer, forMode: .common)
         RunLoop.main.add(timer, forMode: .eventTracking)
-    }
-    struct PendingControl {
-        struct ChannelSave {
-            let scope: String
-            let values: [String: String]
-        }
-
-        let op: String, hub: String, target: String
-        let appCheck: Bool
-        var purgesData = false
-        let bannerOwner: DiagnosticOwner
-        let channelEditor: String?
-        // A superseded save still owns its control receipt, but cannot reconcile drafts.
-        var channelSave: ChannelSave?
-        var channelReset: (hub: Bool, user: Bool, submitted: ChannelUiState)?
     }
     var pendingControls: [String: PendingControl] = [:]
     func isPending(_ op: String, hub: String = "", target: String = "") -> Bool {
@@ -1027,6 +593,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
             windows.addItem(.separator())
             windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "").target = NSApp
+            windows.addItem(.separator())
+            windows.addItem(withTitle: "Last Sent Message…", action: #selector(showLastSentMessage(_:)), keyEquivalent: "").target = self
             item.submenu = windows; main.addItem(item)
             NSApp.windowsMenu = windows
         }
@@ -1073,6 +641,17 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     func presentPanel(_ window: KeyWindow, focus: (() -> NSView?)? = nil) {
+        if !headless && window === directoryPanel, let root = window.contentView,
+           !window.styleMask.contains(.resizable) {
+            // The current surface owns width-dependent row layouts; give its
+            // mounted list a native vertical viewport without rebuilding the editor.
+            let size = root.frame.size
+            window.contentMinSize = NSSize(width: size.width, height: size.height)
+            window.contentMaxSize = NSSize(width: size.width, height: .greatestFiniteMagnitude)
+            directorySearchField?.superview?.autoresizingMask = [.minYMargin]
+            directoryFacetBar?.autoresizingMask = [.minYMargin]
+            window.styleMask.insert(.resizable)
+        }
         if !headless && window.isMiniaturized { window.deminiaturize(nil) }
         func orderFront() {
             // Headless panels use the same focus passes without taking over the desktop.
@@ -1095,6 +674,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                   (window === self.directoryPanel && self.directoryVisible) else { return }
             orderFront()
         }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? KeyWindow else { return }
+        window.layoutWindowButtons()
+        if window === directoryPanel, directoryVisible { updateDirectoryWarnings() }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -1165,6 +750,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         return true
     }
 
+    @objc func displayAccessibilityDidChange(_ notification: Notification) {
+        for panel in [directoryPanel, settingsPanel].compactMap({ $0 }) { panel.updateAccessibilityBackdrop() }
+    }
+
     @objc func preferredScrollerStyleDidChange(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             self?.rebuildSettingsPanel(preservingEditor: true, scrollerStyle: self?.testScrollerStyleOverride ?? NSScroller.preferredScrollerStyle)
@@ -1178,61 +767,15 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if !headless {
             NotificationCenter.default.addObserver(self, selector: #selector(preferredScrollerStyleDidChange(_:)),
                 name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayAccessibilityDidChange(_:)),
+                name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         }
         signal(SIGPIPE, SIG_IGN)
         cardMenu.autoenablesItems = false
         cardMenu.delegate = self
         settingsKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self = self else { return event }
-            let window = event.window ?? NSApp.keyWindow
-            if window?.sheetParent === self.settingsPanel && window?.sheetParent != nil { return event }
-            if self.recordingGlobalHotKey, window === self.settingsPanel, self.activeSettingsTab == .apps {
-                return self.recordGlobalHotKey(event, in: window) ? nil : event
-            }
-            let onPanelKey: ((String) -> Void)?
-            if self.directoryVisible && window === self.directoryPanel { onPanelKey = self.handleDirectoryKey }
-            else if self.settingsVisible && window === self.settingsPanel { onPanelKey = self.handleSettingsKey }
-            else { onPanelKey = nil }
-            if let key = panelShortcutKey(event, includingNative: self.headless || onPanelKey == nil) {
-                if let onPanelKey { onPanelKey(key); return nil }
-                if self.handleTextEditShortcut(key, in: window) { return nil }
-                if key == "command-comma" { self.openSettingsShortcut(); return nil }
-                if key == "command-k" { self.openDirectoryShortcut(); return nil }
-                return event
-            }
-            // AppKit can match punctuation key equivalents with an extra Shift.
-            // Do not let a rejected window shortcut fall through to the application menu.
-            if event.modifierFlags.contains(.command), let character = panelShortcutCharacter(event),
-               [",", "k"].contains(character) || (self.headless && character == "w") { return nil }
-            if window === self.directoryPanel, self.directoryVisible, [36, 76].contains(event.keyCode) {
-                let responder = window?.firstResponder
-                if let field = self.directorySearchField,
-                   responder === field || (field.currentEditor() != nil && responder === field.currentEditor()) {
-                    if (responder as? NSTextInputClient)?.hasMarkedText() == true { return event }
-                    if let key = Self.directoryReturnKey(event) { self.handleDirectoryKey(key) }
-                    return nil
-                }
-                if let table = self.directoryTableView, responder === table {
-                    if let key = Self.directoryReturnKey(event) { self.handleDirectoryKey(key) }
-                    return nil
-                }
-                // Preserve ordinary Return activation without routing other
-                // controls' modified or repeated events to the selected row.
-                if let button = responder as? NSControl, button is MenuControl || button is NSButton,
-                   !button.isHiddenOrHasHiddenAncestor, !button.visibleRect.isEmpty,
-                   Self.directoryReturnKey(event) == "return" {
-                    self.handleDirectoryKey("return")
-                    return nil
-                }
-                return event
-            }
-            // Text Services owns navigation and commit keys while the field editor is active.
-            guard let onPanelKey, !(window?.firstResponder is NSTextView),
-                  let key = [53:"escape",126:"up",125:"down",36:"return",76:"return",51:"delete",117:"delete"][event.keyCode] else { return event }
-            if key == "delete" && event.isARepeat { return nil }
-            if key == "return" && window === self.settingsPanel && event.isARepeat { return nil }
-            onPanelKey(key == "return" && event.modifierFlags.contains(.shift) ? "shift-return" : key)
-            return nil
+            guard let self else { return event }
+            return self.routePanelKeyEvent(event)
         }
         MenuControl.tracksPhysicalPointer = !headless
         feedback.didExpire = { [weak self] actions in
@@ -1379,27 +922,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             (value.channels.map { settingsChannels.inventory[target] != $0 } ?? false)
     }
 
-    private func updateActivity(_ frame: Frame) -> Bool {
-        let hub = frame.activity_hub ?? ""
-        let query = frame.activity_query ?? ""
-        guard let items = frame.activity, hub == directoryHub else { return false }
-        // Production frames must own the current Activity slice. Older frames
-        // without the Hub coordinate can only supply the all-Hubs projection.
-        if frame.activity_hub != nil {
-            guard frame.activity_filter == activeActivityFilter.rawValue,
-                  query == (activeDirectoryMode == .activity ? directoryQuery : "") else { return false }
-        }
-        let filter = frame.activity_filter.flatMap(ActivityFilter.init(rawValue:))
-        let total = frame.activity_total
-        let unread = frame.activity_unread_count ?? 0
-        let changed = activityAllItems != items || activityTotal != total || activityUnreadCount != unread ||
-            serverActivityHub != hub || serverActivityFilter != filter || serverActivityQuery != query ||
-            (activitySnapshot == nil) != (frame.activity_snapshot == nil)
-        (activityAllItems, activityTotal, activityUnreadCount, serverActivityHub, serverActivityFilter, serverActivityQuery, activitySnapshot) =
-            (items, total, unread, hub, filter, query, frame.activity_snapshot)
-        return changed
-    }
-
     private func takeControlReceipt(_ frame: ReceiptEnvelope, projectionUnavailable: Bool = false) -> PendingControl? {
         // A usable pair code supplies instructions; settings carries the final receipt.
         guard frame.op != "pair_code" || frame.authority_changed == true || projectionUnavailable,
@@ -1529,26 +1051,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 }
                 return true
             }
-            if let submission = pendingComposer, request == submission.requestId,
-               receipt.operation == nil || operation == "send_signal",
-               failed || receipt.op == "composer_result" || (operation == "send_signal" && succeeded) {
-                pendingComposer = nil
-                if succeeded && receipt.authority_changed != true {
-                    if let ack = submission.replyAck,
-                       ack.authority.sharesChannelAuthority(with: hubs.first { $0.name == ack.authority.name && $0.enabled }) {
-                        emit(["op":"ack_signals", "hub":ack.authority.name, "signal_id":ack.signalID], userInitiated: false, from: .directory)
-                    }
-                    if ownsComposerDraft(submission) {
-                        if composerDraftText == submission.text { closeComposer() }
-                        else {
-                            composerState.draft?.idempotencyKey = UUID().uuidString
-                            composerSendButton?.copied("✓ Sent")
-                        }
-                    }
-                    if let message { showComposerDirectoryNotice(message, owner: submission.owner, advisory: true) }
-                } else { showComposerFailure(message, for: submission) }
-                return true
-            }
+            if advanceComposer(.receipt(receipt)) { return true }
             if let owner = directoryActionOwner, request == owner.requestID,
                (operation == owner.op || receipt.operation == nil),
                failed || succeeded || ["state", "directory"].contains(receipt.op) {
@@ -2206,77 +1709,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         writeFrame(data + Data([10]))
     }
-    func controlTextDidEndEditing(_ obj: Notification) {
-        if let field = obj.object as? NSTextField { syncLiveDraftEditors(only: field) }
-        if let field = obj.object as? NSTextField, field === settingsFieldControls["settings_hub_url"] {
-            let endpoint = hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs)
-            hubForm.resolveTrust(endpoint: endpoint, commit: true)
-            refreshMountedHubTrust()
-        }
-        // Wait until AppKit releases the shared field editor before replacing views.
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.flushDeferredSettings()
-            if self.menuRebuildDeferred { self.rebuild(preservingEditor: true) }
-        }
-    }
-
-    func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
-        !draftEditFenceActive || control === directorySearchField
-    }
-
-    func controlTextDidChange(_ obj: Notification) {
-        if let field = obj.object as? NSSearchField, field === directorySearchField {
-            updateDirectoryQuery(field.stringValue)
-            return
-        }
-        guard !draftEditFenceActive else { return }
-        if let field = obj.object as? NSTextField, field === renameField {
-            sessionRenameDraft?.text = field.stringValue
-            return
-        }
-        if let field = obj.object as? NSTextField, field === composerInputField { composerState.draft?.idempotencyKey = UUID().uuidString }
-        if let field = obj.object as? NSTextField, field.identifier?.rawValue == "host_hub_port" {
-            editHostPort(field.stringValue)
-        }
-        if let field = obj.object as? NSTextField, let id = field.identifier?.rawValue, let key = HubFormState.fieldKeys[id] {
-            editHubField(key, field.stringValue)
-        }
-    }
-
-    private func editHostPort(_ text: String) {
-        hostPort.draft = text
-        feedback.expire(.init(.hostPort))
-        hostPort.error = nil
-        refreshMountedHostPortFeedback()
-    }
-
-    private func editHubField(_ key: WritableKeyPath<HubFormState, String>, _ text: String) {
-        hubForm.generation += 1
-        let editingURL = key == \.url
-        if editingURL { hubForm.urlEdited = true }
-        hubForm[keyPath: key] = text
-        refreshMountedOIDCDisclosure()
-        if editingURL || hubForm.isInviteDraft { hubForm.parseRequest = "" }
-        if editingURL { hubForm.proposedName = nil }
-        let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
-        let url = hubForm.effectiveURL
-        let scheme = url.lowercased()
-        if (editingURL || (needsName && hubForm.urlChanged)) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
-            ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {
-            hubForm.parseRequest = UUID().uuidString
-            var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
-            if hubForm.isEditing { action["original_name"] = hubForm.originalName }
-            emit(action)
-        }
-        settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
-    }
-
-    private static func directoryReturnKey(_ event: NSEvent) -> String? {
-        guard !event.isARepeat, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return nil }
-        return event.modifierFlags.contains(.shift) ? "shift-return" : "return"
-    }
-
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if textView.hasMarkedText() { return false }
         if control.identifier?.rawValue.hasPrefix("rename_field:") == true {
@@ -2316,13 +1748,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if control === directorySearchField {
                 let event = NSApp.currentEvent.flatMap { $0.type == .keyDown ? $0 : nil }
                 if let event {
-                    if let key = Self.directoryReturnKey(event) { handleDirectoryKey(key) }
+                    if let key = directoryReturnKey(event) { handleDirectoryKey(key) }
                 } else { handleDirectoryKey("return") }
                 return true
             }
-            guard control === composerInputField else { return false }
-            handleDirectoryKey(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? "shift-return" : "return")
-            return true
+            // DirectoryComposerField owns its native multiline editor commands.
+            return false
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) { handleDirectoryKey("escape"); return true }
         return false

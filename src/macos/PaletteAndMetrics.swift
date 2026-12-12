@@ -1,7 +1,11 @@
 import AppKit
 
 enum CitoMetrics {
-    static let gap: CGFloat = 6
+    static let gap: CGFloat = 4
+    static let supportingText: CGFloat = 11
+    static let rowText: CGFloat = 13
+    static let readerText: CGFloat = 16
+    static let questionText: CGFloat = 20
     static let menuWidth: CGFloat = 380
     static let menuInset: CGFloat = 12
     static let menuRailWidth = menuWidth - 2 * menuInset
@@ -92,8 +96,8 @@ enum CitoPalette {
     static let surfaceBackground = adaptive(
         NSColor(srgbRed: 236/255, green: 239/255, blue: 243/255, alpha: 1),
         NSColor(srgbRed: 30/255, green: 32/255, blue: 36/255, alpha: 1))
-    static let channelCardFill = NSColor.labelColor.withAppearanceAlpha(0.045)
-    static let channelCardBorder = NSColor.labelColor.withAppearanceAlpha(0.08)
+    static let channelCardFill = NSColor.clear
+    static let channelCardBorder = NSColor.separatorColor
     // Filled controls keep white titles, so their fill stays dark in either appearance.
     static let prominentFill = NSColor(srgbRed: 0, green: 87.0/255, blue: 191.0/255, alpha: 1)
     static let destructiveFill = NSColor(srgbRed: 189.0/255, green: 25.0/255, blue: 36.0/255, alpha: 1)

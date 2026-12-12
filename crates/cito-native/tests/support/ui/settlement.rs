@@ -332,31 +332,42 @@ print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observe
 }
 
 #[test]
-fn directory_return_action_truth_table() {
+fn directory_return_copies_and_stays_in_an_ordinary_workspace() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    f.send(p, json!({"op":"test_directory_return_actions"}));
-    let mut output = String::new();
-    wait(|| {
-        output = f.output(p, true);
-        output.contains("directory-return-actions ")
-    });
-    let actual: Vec<_> = output
-        .lines()
-        .find_map(|line| {
-            line.split_once("directory-return-actions ")
-                .map(|(_, actions)| actions)
-        })
-        .unwrap()
-        .split_whitespace()
-        .collect();
-    // Axes: session, modifier, IME, synchronization, selection, composer.
-    // Only the last three axes' 110 state with IME off can act (offset 6).
-    let mut expected = ["noop"; 64];
-    expected[16 + 6] = "expandComposer";
-    expected[32 + 6] = "copySelectionAndRestoreFocus";
-    expected[48 + 6] = "expandComposer";
-    assert_eq!(actual, expected);
+    send_ui_fixture(&f, p, state());
+    f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+    let open = latest(&f, p, "open_directory");
+    let selected = peer("selected");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","request_id":open["request_id"],"query":"","scope":"all","harness":"all","peers":[selected]}),
+    );
+    f.send(p, json!({"op":"test_focus_field","id":"directory_search"}));
+    let press_return = |modifiers: &[&str], repeat| {
+        f.send(p, json!({"op":"test_key_event","character":"\r","key_code":36,"surface":"directory","modifiers":modifiers,"repeat":repeat}));
+        inspect(&f, p)
+    };
+    for (modifiers, repeat) in [
+        (&["option"][..], false),
+        (&["control"][..], false),
+        (&[][..], true),
+    ] {
+        assert_ne!(
+            press_return(modifiers, repeat)["clipboard"],
+            selected["display_address"]
+        );
+        assert_eq!(f.frames_for(p, "record_directory_reference").count(), 0);
+    }
+    let copied = press_return(&[], false);
+    assert_eq!(copied["directory_open"], true);
+    assert_eq!(copied["clipboard"], selected["display_address"]);
+    assert_eq!(
+        latest(&f, p, "record_directory_reference")["scoped_id"],
+        selected["scoped_id"]
+    );
+    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
 }
 
 #[test]
@@ -375,13 +386,21 @@ fn quick_select_copies_and_records_only_the_settled_directory_slice() {
         p,
         json!({"op":"directory","request_id":open["request_id"],"query":"","scope":"all","harness":"all","peers":[peer("old")]}),
     );
-    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    f.send(p, json!({"op":"test_focus_field","id":"directory_search"}));
+    let press_return = || {
+        f.send(
+            p,
+            json!({"op":"test_key_event","character":"\r","key_code":36,"surface":"directory"}),
+        )
+    };
+    press_return();
     assert_eq!(inspect(&f, p)["directory_open"], true);
     assert_eq!(render_state(&f, p)["quick_select_return_pid"], return_pid);
-    assert!(f
-        .frames_for(p, "record_directory_reference")
-        .next()
-        .is_none());
+    assert!(
+        f.frames_for(p, "record_directory_reference")
+            .next()
+            .is_none()
+    );
 
     let selected = peer("new");
     send_fixture(
@@ -389,16 +408,18 @@ fn quick_select_copies_and_records_only_the_settled_directory_slice() {
         p,
         json!({"op":"directory","request_id":query["request_id"],"query":"new","scope":"all","harness":"all","peers":[selected]}),
     );
-    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    press_return();
     let settled = inspect(&f, p);
     assert_eq!(settled["directory_open"], false);
     assert_eq!(settled["clipboard"], selected["display_address"]);
     assert_eq!(render_state(&f, p)["quick_select_return_pid"], 0);
     let recorded = latest(&f, p, "record_directory_reference");
     assert_eq!(recorded["scoped_id"], selected["scoped_id"]);
-    assert!(recorded["request_id"]
-        .as_str()
-        .is_some_and(|id| !id.is_empty()));
+    assert!(
+        recorded["request_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
 }
 
 #[test]

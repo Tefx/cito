@@ -1,21 +1,16 @@
-enum DirectorySessionMode: CaseIterable { case standard, quickSelect }
-enum DirectoryReturnModifier: CaseIterable { case plain, shift }
-enum DirectoryReturnAction: String { case noop, copySelectionAndRestoreFocus, expandComposer, reply }
-
-func resolveDirectoryReturnAction(_ mode: DirectorySessionMode, _ modifier: DirectoryReturnModifier,
-                                  hasMarkedText: Bool, querySynchronized: Bool, hasSelection: Bool,
-                                  composerOpen: Bool, surface: DirectoryMode = .directory) -> DirectoryReturnAction {
-    guard !hasMarkedText, querySynchronized, hasSelection, !composerOpen else { return .noop }
-    switch surface {
-    case .activity: return modifier == .plain ? .reply : .noop
-    case .directory:
-        if modifier == .shift { return .expandComposer }
-        return mode == .quickSelect ? .copySelectionAndRestoreFocus : .noop
-    }
-}
-
 import AppKit
 import Carbon
+
+// Ignore hardware flags such as Caps Lock and the keypad indicator; only
+// explicitly assigned shortcut modifiers participate in Return routing.
+func directoryReturnKey(_ event: NSEvent) -> String? {
+    guard event.type == .keyDown, [36, 76].contains(event.keyCode), !event.isARepeat else { return nil }
+    switch event.modifierFlags.intersection([.command, .control, .shift, .option]) {
+    case []: return "return"
+    case [.shift]: return "shift-return"
+    default: return nil
+    }
+}
 
 // Translate the physical key with no modifiers or dead-key state. An IME may
 // emit composed text for the event, which is not the registered key's label.
@@ -159,5 +154,70 @@ final class GlobalHotKey {
     deinit {
         if let registration { UnregisterEventHotKey(registration) }
         if let handler { RemoveEventHandler(handler) }
+    }
+}
+
+extension Companion {
+    func routePanelKeyEvent(_ event: NSEvent) -> NSEvent? {
+        let window = event.window ?? NSApp.keyWindow
+        if window?.sheetParent != nil { return event }
+        if recordingGlobalHotKey, window === settingsPanel, activeSettingsTab == .apps {
+            return recordGlobalHotKey(event, in: window) ? nil : event
+        }
+        let onPanelKey: ((String) -> Void)?
+        if directoryVisible && window === directoryPanel { onPanelKey = handleDirectoryKey }
+        else if settingsVisible && window === settingsPanel { onPanelKey = handleSettingsKey }
+        else { onPanelKey = nil }
+        if let key = panelShortcutKey(event, includingNative: headless || onPanelKey == nil) {
+            if let onPanelKey { onPanelKey(key); return nil }
+            if handleTextEditShortcut(key, in: window) { return nil }
+            if key == "command-comma" { openSettingsShortcut(); return nil }
+            if key == "command-k" { openDirectoryShortcut(); return nil }
+            return event
+        }
+        // AppKit can match punctuation key equivalents with an extra Shift.
+        // Do not let a rejected window shortcut fall through to the application menu.
+        if event.modifierFlags.contains(.command), let character = panelShortcutCharacter(event),
+           [",", "k"].contains(character) || (headless && character == "w") { return nil }
+        if window === directoryPanel, directoryVisible, [36, 76].contains(event.keyCode) {
+            let responder = window?.firstResponder
+            if (responder as? NSTextInputClient)?.hasMarkedText() == true { return event }
+            if let editor = composerInputField?.currentEditor(), responder === editor {
+                // The surface's field editor owns submission and native insertion.
+                let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
+                return modifiers.isEmpty || modifiers == [.shift] || modifiers == [.option] ? event : nil
+            }
+            if let field = directorySearchField,
+               responder === field || (field.currentEditor() != nil && responder === field.currentEditor()) {
+                if let key = directoryReturnKey(event) { handleDirectoryKey(key) }
+                return nil
+            }
+            if let table = directoryTableView, responder === table {
+                if let key = directoryReturnKey(event) { handleDirectoryKey(key) }
+                return nil
+            }
+            // Preserve ordinary Return activation without routing other
+            // controls' modified or repeated events to the selected row.
+            if let button = responder as? NSControl, button is MenuControl || button is NSButton,
+               !button.isHiddenOrHasHiddenAncestor, !button.visibleRect.isEmpty {
+                if button.isEnabled, directoryReturnKey(event) == "return" { handleDirectoryKey("return") }
+                return nil
+            }
+            return event
+        }
+        if settingsVisible, window === settingsPanel, [36, 76].contains(event.keyCode) {
+            if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return event }
+            guard directoryReturnKey(event) == "return" else { return nil }
+            if window?.firstResponder is NSTextView { return event }
+            handleSettingsKey("return")
+            return nil
+        }
+        // Text Services owns navigation and commit keys while the field editor is active.
+        guard let onPanelKey, !(window?.firstResponder is NSTextView),
+              event.modifierFlags.intersection([.command, .control, .shift, .option]).isEmpty,
+              let key = [53:"escape",126:"up",125:"down",51:"delete",117:"delete"][event.keyCode] else { return event }
+        if key == "delete" && event.isARepeat { return nil }
+        onPanelKey(key)
+        return nil
     }
 }

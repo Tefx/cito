@@ -566,6 +566,70 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
 }
 
 #[test]
+fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edit() {
+    use super::lazy_rendering::render_state;
+
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool("cito_listen", json!({"about":"Receipt target"}), caller);
+    let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "0.35")]);
+    f.send(ui, f.snapshot());
+    f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
+    let page = f.action_ok(latest(&f, ui, "open_directory"));
+    let target = page["peers"].as_array().unwrap().iter()
+        .find(|p| p["harness"] == "fixture").unwrap()["scoped_id"].as_str().unwrap();
+    let message = format!("msg_dir:{target}");
+    f.send(ui, page.clone());
+    control(&f, ui, &message);
+    f.send(ui, json!({"op":"test_focus_field","id":"composer_input"}));
+    let press_return = || f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}));
+    f.send(ui, json!({"op":"test_editor_marked","surface":"directory","value":"編集中"}));
+    assert!(inspect(&f, ui)["field_editors"].as_array().unwrap().iter()
+        .any(|editor| editor["id"] == "composer_input" && editor["marked"] == true));
+    press_return();
+    assert_eq!(inspect(&f, ui)["composer_open"], true);
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
+    f.send(ui, json!({"op":"test_end_editing"}));
+    f.send(ui, json!({"op":"test_composer_input","value":"Submitted text"}));
+    f.send(ui, json!({"op":"test_focus_field","id":"composer_input"}));
+    press_return();
+    let submitted = latest(&f, ui, "send_signal");
+    f.action_ok(submitted.clone());
+    let mut receipt = None;
+    wait(|| {
+        receipt = ui_frames(&f).into_iter().find(|frame| {
+            frame["op"] == "composer_result" && frame["request_id"] == submitted["request_id"]
+        });
+        receipt.is_some()
+    });
+    let receipt = receipt.unwrap();
+    assert_eq!(receipt["ok"], true);
+    let published = f.db("hub.sqlite")
+        .query("SELECT signal_id FROM hub_signals WHERE signal_id IS NOT NULL", &[])
+        .unwrap();
+    assert_eq!(published.len(), 1);
+    let raw = published[0]["signal_id"].as_str().unwrap();
+    assert_eq!(receipt["signal_id"], format!("local:{raw}"));
+
+    wait(|| inspect(&f, ui).directory("composer_error")["text"] == "Send outcome unknown. Check Activity before retrying.");
+    assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
+    f.send(ui, json!({"op":"test_composer_input","value":"A newer edit"}));
+    f.send(ui, receipt.clone());
+    assert_eq!(inspect(&f, ui).directory("composer_input")["text"], "A newer edit");
+    assert_eq!(
+        render_state(&f, ui)["composer_reference"],
+        json!({"hub":"local","signal_id":receipt["signal_id"]})
+    );
+    control(&f, ui, "dir_mode:activity");
+    control(&f, ui, "dir_mode:directory");
+    f.send(ui, receipt);
+    assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+}
+
+#[test]
 fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
     let _lock = serial();
     let (f, p) = ui_fixture();

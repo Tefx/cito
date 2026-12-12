@@ -195,6 +195,7 @@ extension Companion {
                     "mounted_rename": cardMenu.items.compactMap { $0.view }.contains(where: containsRename),
                     "directory_open": directoryVisible, "directory_dirty": directoryDirty, "directory_reloads": directoryReloadCount,
                     "quick_select_return_pid": previousFrontmostApp.map { Int($0.processIdentifier) } ?? 0,
+                    "composer_reference": currentComposerReference.map { ["hub": $0.hub, "signal_id": $0.scopedID] as Any } ?? NSNull(),
                     "settings_open": settingsVisible, "settings_dirty": settingsDirty, "settings_rebuilds": settingsRebuildCount,
                     "status_updates": statusUpdateCount, "unread_count": unreadCount,
                     "status_image": (status?.button ?? headlessStatusButton)?.image.map { String(describing: ObjectIdentifier($0)) } ?? "",
@@ -245,26 +246,6 @@ extension Companion {
                let attachments = try? JSONDecoder().decode([ChannelAttachment].self, from: json) {
                 let ids = displayAttachments(attachments).compactMap(\.channel_id)
                 diagnostic("attachment-display " + String(decoding: try! JSONEncoder().encode(ids), as: UTF8.self))
-                return true
-            }
-            if op == "test_directory_return_actions" {
-                let states = [false, true]
-                var actions: [String] = []
-                for mode in DirectorySessionMode.allCases {
-                    for modifier in DirectoryReturnModifier.allCases {
-                        for marked in states {
-                            for synchronized in states {
-                                for selected in states {
-                                    for composer in states {
-                                        actions.append(resolveDirectoryReturnAction(mode, modifier, hasMarkedText: marked,
-                                            querySynchronized: synchronized, hasSelection: selected, composerOpen: composer).rawValue)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                diagnostic("directory-return-actions " + actions.joined(separator: " "))
                 return true
             }
             if op == "test_hover_exit" {

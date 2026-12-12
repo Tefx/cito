@@ -703,6 +703,13 @@ struct ReceiptEnvelope: Decodable {
     var channel: String?
     var channel_id: String?
     var scoped_id: String?, display_address: String?
+    @OptionalProjection var signal_id: String?
+
+    var composerReference: ComposerReference? {
+        guard op == "composer_result", request_id?.isEmpty == false, ok == true,
+              let hub, !hub.isEmpty, let signal_id, !signal_id.isEmpty else { return nil }
+        return .init(hub: hub, scopedID: signal_id)
+    }
     var ok: Bool?
     var committed: Bool?
     var authority_changed: Bool?
@@ -776,6 +783,22 @@ private struct FleetWireTrace: Encodable {
 }
 #endif
 
+struct ComposerReference: Equatable {
+    let hub: String
+    let scopedID: String
+}
+
+// A legacy activity_snapshot is not evidence: older daemons may ignore new fields.
+struct ProtectedActivityBulk: Decodable, Equatable {
+    let version: Int
+    @OptionalProjection var mark_read_snapshot: String?
+    @OptionalProjection var clear_history_snapshot: String?
+
+    var supported: Bool { version == 1 }
+    var markReadToken: String? { supported ? mark_read_snapshot.flatMap { $0.isEmpty ? nil : $0 } : nil }
+    var clearHistoryToken: String? { supported ? clear_history_snapshot.flatMap { $0.isEmpty ? nil : $0 } : nil }
+}
+
 struct FrameProjection: Decodable {
     let reopen_id: String?
     let config: HubInviteConfig?
@@ -813,8 +836,8 @@ struct FrameProjection: Decodable {
     let activity_filter: String?
     let activity_query: String?
     let activity_snapshot: String?
+    @OptionalProjection var activity_bulk: ProtectedActivityBulk?
     let message: String?
-    @OptionalProjection var signal_id: String?
 }
 
 /// Main-run-loop authority for short-lived feedback, independent of mounted views.
