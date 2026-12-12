@@ -2427,7 +2427,7 @@ fn invite_preview_and_save_agree_on_normalized_fields() -> Result<(), String> {
         let before = service.raw_config()?;
         let preview = service.action(&action)?;
         let parsed = &preview["config"];
-        assert_eq!(parsed["op"], "setup_save_hub");
+        assert!(parsed.get("op").is_none());
         assert_eq!(parsed["url"], url);
         assert_eq!(parsed["endpoint"], url);
         assert_eq!(parsed["auth_mode"], "none");

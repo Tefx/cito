@@ -1477,6 +1477,86 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
 }
 
 #[test]
+fn setup_save_hub_rejects_preview_replay_before_discovery() {
+    use std::os::unix::fs::MetadataExt;
+
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    endpoint.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", endpoint.local_addr().unwrap());
+    let invite = format!("cito setup --hub work --url {url} --auth none");
+    let snapshot = || {
+        (
+            fs::metadata(&f.config).unwrap().ino(),
+            fs::read(&f.config).unwrap(),
+        )
+    };
+    let before = snapshot();
+    let preview = f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,"invite":invite}));
+    let config = &preview["config"];
+    assert!(config.get("op").is_none());
+    assert_eq!(config["resolved_name"], "work");
+    assert_eq!(config["has_enabled_remote_default"], false);
+    let review = &config["review"];
+    assert!(review["revision"].is_string());
+    let reject = |mut action: Value| {
+        action["op"] = json!("setup_save_hub");
+        let (status, receipt) = f.action(action.clone());
+        assert_eq!(status, 400, "{action}: {receipt}");
+        assert!(
+            receipt["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("INVALID_INPUT:"),
+            "{receipt}"
+        );
+        assert_eq!(snapshot(), before);
+        assert_eq!(
+            endpoint.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    };
+    reject(config.clone());
+    let mut replay = config.clone();
+    replay.as_object_mut().unwrap().remove("review");
+    reject(replay.clone());
+    replay["review"] = json!("invalid");
+    reject(replay);
+
+    // Exercise each marker independently, including a null value and a nested patch.
+    for (key, value) in [
+        ("review", review),
+        ("resolved_name", &config["resolved_name"]),
+        (
+            "has_enabled_remote_default",
+            &config["has_enabled_remote_default"],
+        ),
+        ("invite", &json!(invite)),
+    ] {
+        reject(json!({"url":url, key:value}));
+        reject(json!({"config":{"url":url, key:value}}));
+    }
+    reject(json!({"review":null,"config":{"url":url}}));
+    let intent = json!({"invite":invite,"revision":review["revision"]});
+    reject(json!({"config":{"url":url,"reviewed_invite":intent}}));
+
+    // The same preview can still be confirmed explicitly against the original Hub.
+    let port = endpoint.local_addr().unwrap().port();
+    drop(endpoint);
+    f.hub_on(port);
+    let saved =
+        f.action_ok(json!({"op":"setup_save_hub","reviewed_invite":intent,"set_default":false}));
+    assert_eq!(saved["committed"], true);
+    assert!(saved["warning"].is_null(), "{saved}");
+    assert_eq!(read_json(&f.config)["hubs"]["work"]["url"], url);
+    f.action_ok(json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":url,"enabled":false}));
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"personal","config":{"user":"bob"}}));
+    assert_eq!(read_json(&f.config)["hubs"]["personal"]["user"], "bob");
+}
+
+#[test]
 fn setup_print_invite_requires_running_shared_hub() {
     let _lock = serial();
     let blocked = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

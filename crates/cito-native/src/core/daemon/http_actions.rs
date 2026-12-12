@@ -122,7 +122,7 @@ fn preview_hub_invite(action: &Value, raw: &Value, remote_default: bool) -> Resu
             "has_saved_token": invite.base.is_some_and(has_token),
             "has_invite_token": has_token(&invite.patch),
         });
-        for key in ["op", "url", "user", "issuer", "clientId"] {
+        for key in ["url", "user", "issuer", "clientId"] {
             if let Some(value) = invite.draft.get(key).filter(|value| !value.is_null()) {
                 if !value.is_string() {
                     return Err(format!("INVALID_INPUT: Hub {key} must be a string"));
@@ -1132,6 +1132,19 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             }
             (raw, None)
         } else {
+            // A preview is not an Add/Edit patch, even if its review was removed.
+            if [
+                "review",
+                "resolved_name",
+                "has_enabled_remote_default",
+                "invite",
+                "reviewed_invite",
+            ]
+            .into_iter()
+            .any(|key| action.get(key).is_some() || action["config"].get(key).is_some())
+            {
+                return Err("INVALID_INPUT: Review the Hub invite before joining.".into());
+            }
             let raw = s.raw_config()?;
             let base = save_hub_base(s, &raw, action, &mut replay);
             (raw, Some(base))
