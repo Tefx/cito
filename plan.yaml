@@ -72366,7 +72366,7 @@ phases:
       diff --check exited 0.'
   - id: v103.fix-invite-preview-parity
     name: Fix OPS-04 Invite Preview & Execution Pre-Network Admission Parity (v103)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- OPS-04 (`v103.gate` DELTA FAIL on `f6851294`):\
       \ Unify pure offline invite parsing and pre-network draft admission into one\
@@ -72427,6 +72427,8 @@ phases:
     depends_on:
     - v103.fix-gate-findings
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-12T21:33:25.212463Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
