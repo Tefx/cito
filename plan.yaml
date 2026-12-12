@@ -72123,6 +72123,7 @@ phases:
     - v103.fix-invite-preview-parity
     - v103.unify-invite-admission
     - v103.fix-clipboard-rejoin-confirm
+    - v103.fix-preview-replay-guard
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72189,6 +72190,7 @@ phases:
     - v103.fix-invite-preview-parity
     - v103.unify-invite-admission
     - v103.fix-clipboard-rejoin-confirm
+    - v103.fix-preview-replay-guard
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72243,6 +72245,7 @@ phases:
     - v103.fix-invite-preview-parity
     - v103.unify-invite-admission
     - v103.fix-clipboard-rejoin-confirm
+    - v103.fix-preview-replay-guard
     agent: gate-reviewer
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
@@ -72901,6 +72904,54 @@ phases:
 
       - Upstream Architect `local:sig_7166f748a1994ec49cb50e257b1a71ec` Binding Contracts
       1–4 (`PIVOT_PI_DOWN`); docs/EXPERIENCE.md OPS-04 / MAC-09.'
+  - id: v103.fix-preview-replay-guard
+    name: Guard OPS-04 Invite Preview Against Unreviewed setup_save_hub Replay (v103)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (OPS-04 `blind-tester` finding on `beb52204`):\n1.\
+      \ **Read-only preview DTO isolation (`crates/cito-native/src/core/daemon/http_actions.rs`)**:\n\
+      \   - `preview_hub_invite` (`parse_only: true`) must not emit `\"op\": \"setup_save_hub\"\
+      ` inside the read-only preview DTO (`preview[\"config\"]`).\n   - Update any\
+      \ existing preview assertions in `crates/cito-native/src/core/daemon/tests.rs`\
+      \ (such as `parsed[\"op\"]`) to assert `\"op\"` is omitted from the preview\
+      \ DTO.\n2. **Pre-probe / pre-write replay guard on `setup_save_hub` (`crates/cito-native/src/core/daemon/http_actions.rs`)**:\n\
+      \   - `setup_save_hub` without `reviewed_invite` must reject preview-shaped\
+      \ or legacy review-replay payloads (carrying `\"review\"`, `\"resolved_name\"\
+      `, `\"has_enabled_remote_default\"`, or raw `\"invite\"`, whether at top level\
+      \ or nested inside `\"config\"`) with `INVALID_INPUT` **before** any Hub discovery\
+      \ probe, network contact, or `config.json` write—never silently falling through\
+      \ to create an unbased Hub profile or persisting `\"review\"` keys into `config.json`.\n\
+      \   - Preserve all normal intentional Add/Edit `setup_save_hub` requests and\
+      \ all existing `reviewed_invite` / `paste_hub_invite` flows.\n3. **Regression\
+      \ coverage**:\n   - Add regression tests in `crates/cito-native/src/core/daemon/tests.rs`\
+      \ (and/or `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`)\
+      \ covering:\n     - exact-preview replay,\n     - no-review preview replay,\n\
+      \     - malformed-review replay, and\n     - direct `setup_save_hub` with `\"\
+      invite\"` without `reviewed_invite`,\n     asserting 4xx `INVALID_INPUT`, zero\
+      \ config writes, and zero Hub network probes.\n\nBoundary:\n- scope.allowed_paths:\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs`, `crates/cito-native/src/core/daemon/tests.rs`,\
+      \ `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`.\n- scope.blocked_paths:\
+      \ `plan.yaml`, `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.\n\
+      \nAdmit:\n- `preview_hub_invite` omits `\"op\": \"setup_save_hub\"` from `preview[\"\
+      config\"]`; unreviewed `setup_save_hub` rejects preview-shaped, legacy review-replay,\
+      \ and raw `\"invite\"` payloads with 4xx `INVALID_INPUT` prior to any Hub probe\
+      \ or config write; normal Add/Edit `setup_save_hub`, `reviewed_invite`, and\
+      \ `paste_hub_invite` flows remain intact; verification commands, scoped `rustfmt\
+      \ --check`, and `git diff --check` pass cleanly with zero warnings.\n\nRecovery:\n\
+      - Repair in place within `allowed_paths` without weakening assertions or touching\
+      \ blocked paths."
+    verification: 'RUST_TEST_THREADS=1 cargo test --locked -p cito-native --lib core::daemon::tests::
+      && cargo test --locked -p cito-native --test native daemon::discovery_and_setup::
+      -- --test-threads=2'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v103.fix-clipboard-rejoin-confirm
+    agent: senior-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
