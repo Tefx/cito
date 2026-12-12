@@ -788,8 +788,14 @@ fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
     f.send(ui, state());
     control(&f, ui, "open_activity");
     let mut item = json!({"hub":"personal","signal_id":"reply","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_title":"Review","from_scoped_id":"personal:bob","from_display_address":"@bob","target_harness":"human","target_title":"Human","target_scoped_id":"personal:inbox","message":"Review ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":false});
-    for allowed in [false, true] {
+    for (allowed, route) in [
+        (false, Some("personal:bob")),
+        (true, None),
+        (true, Some("personal:bob")),
+    ] {
         item["can_reply"] = json!(allowed);
+        item["from_scoped_id"] = json!(route);
+        let replyable = allowed && route.is_some();
         send_fixture(
             &f,
             ui,
@@ -797,12 +803,15 @@ fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
         );
         let s = inspect(&f, ui);
         assert_eq!(
-            s.directory("reply_activity:personal:reply")["hidden"],
-            !allowed
+            s.directory("reader_reply:personal:reply")["enabled"],
+            replyable
         );
         f.send(ui, json!({"op":"test_directory_key","key":"return"}));
         let after = inspect(&f, ui);
-        assert_eq!(after["composer_open"], allowed);
+        assert_eq!(after["composer_open"], replyable);
+        if replyable {
+            assert_eq!(after.directory("composer_input")["text"], "");
+        }
     }
     f.send(ui, json!({"op":"test_directory_key","key":"escape"}));
     let mut blocked = item.clone();
