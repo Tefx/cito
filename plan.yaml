@@ -70055,7 +70055,7 @@ phases:
 - id: v101
   name: 'V101 Shared Core Mechanisms, Exact Receipts, Protected Bulk Activity & Channel
     Settlement [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: All v101 steps DONE; Hub, daemon, activity store, and Telegram channel satisfy
     UX-02, UX-03, AG-03..05, MAC-05 (backend), TG-01..05, and E2E-06/07/08(backend)/09(channel)/10
     with zero regressions against baseline v0.32.0 (da9d385612c1db838bd81e563066ac8b7aada39e),
@@ -70067,7 +70067,7 @@ phases:
   - id: v101.hub-mechanism
     name: Hub Engine Identity, Per-Signal Trust, Channel Return Quoting & Settlement
       Policy
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70151,10 +70151,12 @@ phases:
     - crates/cito-native/src/core/hub/regression_tests.rs
     - crates/cito-native/tests/hub/cases.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T16:42:31.417794Z'
   - id: v101.daemon-mechanism
     name: Daemon Routing, Exact Correlated composer_result Receipts & Transactional
       Protected Bulk Activity
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -70253,6 +70255,8 @@ phases:
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     - crates/cito-native/tests/support/daemon/human_and_channels.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T16:42:31.417353Z'
   - id: v101.telegram-channel
     name: Telegram Human Channel UX, Safe Formatting & Upgrade-Safe In-Flight Prefix
       Resumption
