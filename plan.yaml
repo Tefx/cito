@@ -72490,7 +72490,7 @@ phases:
       - docs/EXPERIENCE.md OPS-04; v103.gate DELTA FAIL item resolved.'
   - id: v103.unify-invite-admission
     name: Unify OPS-04 Invite Saved-Profile Selection & Pre-Network Admission (v103)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Binding Upstream Architect Tier 2 PIVOT_PI_DOWN Ruling\
       \ — OPS-04, G3 `v103.gate.setup-preview-admission`):\n1. One shared pure offline\
@@ -72581,6 +72581,8 @@ phases:
     depends_on:
     - v103.fix-invite-preview-parity
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-12T22:07:55.224464Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
