@@ -888,7 +888,7 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
         ("unlisten_all", json!({"hub":"work"}), "kv_get"),
         (
             "send_signal",
-            json!({"to":"work:@self","message":"Review"}),
+            json!({"to":"work:@self","message":"Review","request_id":"late-composer"}),
             "send_reply_from_human",
         ),
     ] {
@@ -938,6 +938,10 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
         let principal = remote.identity.clone();
         let engine = engine.0.clone();
         s.replace_slot(remote);
+        let mailbox = Arc::new(UiMailbox::default());
+        if tool == "send_signal" {
+            s.ui = Some(mailbox.clone());
+        }
         let service = Arc::new(Mutex::new(s.into_inner()));
         let _cleanup = ServiceCleanup {
             service: service.clone(),
@@ -1150,6 +1154,22 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
             } else if matches!(tool, "cito_send" | "send_signal") {
                 assert_eq!(result["committed"], true, "{result}");
                 assert!(string(&result, "signal_id").starts_with("work:sig_"));
+                if tool == "send_signal" {
+                    let mut receipts = Vec::new();
+                    while !mailbox.pending.lock().unwrap().is_empty() {
+                        let frame: Value =
+                            serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+                        if frame["op"] == "composer_result" {
+                            receipts.push(frame);
+                        }
+                    }
+                    assert_eq!(receipts.len(), 1);
+                    assert_eq!(receipts[0]["request_id"], "late-composer");
+                    assert_eq!(receipts[0]["hub"], "work");
+                    assert_eq!(receipts[0]["signal_id"], result["signal_id"]);
+                    assert_eq!(receipts[0]["ok"], true);
+                    assert!(receipts[0]["warning"].is_string());
+                }
                 assert_eq!(
                     string(&result, "maintenance_warning")
                         .matches("STALE_GENERATION")
@@ -6798,6 +6818,11 @@ fn ui_acknowledgements_preserve_other_hubs_with_colliding_signal_ids() -> Result
         assert_eq!(passive["activity_total"], 1);
         assert_eq!(passive["unread_count"], 2);
         assert_eq!(passive["activity_snapshot"], work["activity_snapshot"]);
+        assert_eq!(
+            passive["activity_bulk"],
+            json!({"version":1,"mark_read_snapshot":null,"clear_history_snapshot":null}),
+            "Retained history for disabled Hubs is not a protected action"
+        );
         assert!(service
             .action(&json!({"op":"ack_signals","signal_ids":["shared"]}))
             .is_err());
@@ -6883,14 +6908,62 @@ fn directory_literal_all_plugin_does_not_collide_with_legacy_unfiltered_harness(
 }
 
 #[test]
-fn activity_response_counts_matches_outside_the_visible_window() -> Result<(), String> {
-    let (_dir, mut service) = activity_pair()?;
-    service.state.db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<82) INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT 'local','review-'||i,'node',i+10,1,'alice','host','','review pending','now',?,'RECEIVED','local://','none#alice' FROM n", &[json!(now_ms()+60_000)])?;
-    let frame =
-        service.action(&json!({"op":"open_directory","mode":"activity","query":"review"}))?;
-    assert_eq!(frame["activity"].as_array().unwrap().len(), 80);
-    assert_eq!(frame["activity_total"], 83);
-    assert_eq!(frame["warnings"], json!([]));
+fn activity_response_counts_and_protects_matches_outside_the_visible_window() -> Result<(), String>
+{
+    for (op, token, clears) in [
+        ("mark_activity_read", "mark_read_snapshot", false),
+        (
+            "clear_activity_history_protected",
+            "clear_history_snapshot",
+            true,
+        ),
+    ] {
+        let (_dir, mut service) = activity_pair()?;
+        let state = service.state.clone();
+        state.db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<82) INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT 'local','review-'||i,'node',i+10,1,'alice','host','','review pending','now',?,'RECEIVED','local://','none#alice' FROM n", &[json!(now_ms()+60_000)])?;
+        let frame =
+            service.action(&json!({"op":"open_directory","mode":"activity","query":"review"}))?;
+        assert_eq!(frame["activity"].as_array().unwrap().len(), 80);
+        assert_eq!(frame["activity_total"], 83);
+        assert_eq!(frame["activity_unread_count"], 83);
+        assert_eq!(frame["warnings"], json!([]));
+        assert_eq!(frame["activity_bulk"]["version"], 1);
+        let action = json!({"op":op,"hub":frame["activity_hub"],"filter":frame["activity_filter"],"query":frame["activity_query"],"activity_snapshot":frame["activity_bulk"][token]});
+        for (key, value) in [
+            ("query", json!("build")),
+            ("activity_snapshot", frame["activity_snapshot"].clone()),
+        ] {
+            let mut stale = action.clone();
+            stale[key] = value;
+            assert!(service
+                .action(&stale)
+                .unwrap_err()
+                .starts_with("STALE_GENERATION:"));
+        }
+        state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local','backdated','node',900,1,'alice','host','','review late','1999-01-01T00:00:00Z',?,'RECEIVED','local://','none#alice')", &[json!(now_ms()+60_000)])?;
+        assert_eq!(service.action(&action)?["committed"], true);
+        assert_eq!(state.db.query("SELECT COUNT(*) AS n,SUM(activity_hidden) AS hidden FROM local_signals WHERE acknowledged_at_ms IS NOT NULL", &[])?, [json!({"n":83,"hidden":if clears {83} else {0}})]);
+        assert_eq!(state.db.query("SELECT signal_id FROM local_signals WHERE acknowledged_at_ms IS NULL AND activity_hidden=0 ORDER BY signal_id", &[])?, [json!({"signal_id":"backdated"}), json!({"signal_id":"unmatched"})]);
+        assert!(service
+            .action(&action)
+            .unwrap_err()
+            .starts_with("STALE_GENERATION:"));
+        // A legacy caller can still perform its original bulk operation. It
+        // does not send a protected token or need to recognize the new fields.
+        let page = state.query_activity("all", "", "review")?;
+        if clears {
+            service.action(&json!({"op":"clear_activity_history","bulk":true,"query":"review","activity_snapshot":page.snapshot}))?;
+        } else {
+            service.action(&json!({"op":"ack_signals","ack_all":true,"query":"review"}))?;
+        }
+        assert_eq!(
+            state.db.query(
+                "SELECT COUNT(*) AS n FROM local_signals WHERE acknowledged_at_ms IS NULL",
+                &[]
+            )?,
+            [json!({"n":1})]
+        );
+    }
     Ok(())
 }
 
@@ -7282,6 +7355,122 @@ fn directory_history_records_only_explicit_copy_and_successful_send_or_reply() -
 }
 
 #[test]
+fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fails(
+) -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let agent = |session| json!({"harness":"fixture","session_id":session,"title":"Review"});
+    let (requester, reviewer) = (agent("requester"), agent("reviewer"));
+    let first = service.listen("local", &json!({"about":"Requester"}), &requester)?;
+    let second = service.listen("local", &json!({"about":"Reviewer"}), &reviewer)?;
+    let requester_route = format!("local:{}", string(&first, "canonical_listener_id"));
+    let reviewer_route = format!("local:{}", string(&second, "canonical_listener_id"));
+    let send = |to: &str, message: &str, parent: Value, caller: &Value| {
+        service.send_from(
+            "local",
+            &json!({"to":to,"message":message,"in_reply_to":parent}),
+            Some(caller.clone()),
+        )
+    };
+    let a = send(
+        &reviewer_route,
+        "A: Review the release",
+        Value::Null,
+        &requester,
+    )?;
+    let b = send(
+        &requester_route,
+        "B: Review started",
+        a["signal_id"].clone(),
+        &reviewer,
+    )?;
+    let c = send(
+        "local:@self",
+        "C: Hold for the rollback test?",
+        Value::Null,
+        &reviewer,
+    )?;
+    let hub = super::super::database::Database::open(&service.config.state_dir.join("hub.sqlite"))?;
+    let row = |receipt: &Value| -> Result<(Value, Value), String> {
+        let found = hub
+            .query(
+                "SELECT CAST(data AS TEXT) AS data,acked_at_ms FROM hub_signals WHERE seq=?",
+                &[receipt["seq"].clone()],
+            )?
+            .pop()
+            .ok_or("Publication not found")?;
+        Ok((
+            serde_json::from_str(string(&found, "data")).map_err(|e| e.to_string())?,
+            found["acked_at_ms"].clone(),
+        ))
+    };
+    let slot = service.slot("local")?;
+    let human = crate::core::registration::local_node(&service.state, slot, "human", "default")?
+        .ok_or("Missing Human inbox")?;
+    poll_listener(
+        &service.state,
+        slot,
+        &human,
+        None,
+        &service.config.state_dir,
+        |_| {},
+    )?;
+    let page = service.action(&json!({"op":"open_directory","mode":"activity","filter":"me"}))?;
+    let parent = &page["activity"][0];
+    assert_eq!(parent["signal_id"], c["signal_id"]);
+    assert_eq!(parent["can_reply"], true);
+    assert!(
+        row(&c)?.1.is_null(),
+        "Opening Activity must not mark it read"
+    );
+
+    let mailbox = Arc::new(UiMailbox::default());
+    service.ui = Some(mailbox.clone());
+    service.state.db.execute("CREATE TRIGGER fail_send_history BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost local receipt'); END", &[])?;
+    service
+        .state
+        .db
+        .execute("DROP TABLE local_outbound_activity", &[])?;
+    let d = service.action(&json!({"op":"send_signal","request_id":"reply-request","hub":parent["hub"],"to":parent["from_scoped_id"],"in_reply_to":format!("local:{}", string(parent,"signal_id")),"message":"D: Please hold."}))?;
+    let (published, _) = row(&d)?;
+    assert_eq!(published["in_reply_to"], c["signal_id"]);
+    assert!(row(&c)?.1.is_number());
+    let mut receipts = Vec::new();
+    while !mailbox.pending.lock().unwrap().is_empty() {
+        let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        if frame["op"] == "composer_result" {
+            receipts.push(frame);
+        }
+    }
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(receipt["request_id"], "reply-request");
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["hub"], "local");
+    assert_eq!(
+        receipt["signal_id"],
+        format!("local:{}", string(&published, "signal_id"))
+    );
+    assert!(receipt["warning"].is_string());
+    assert!(
+        service.state.query_activity("all", "", "").is_err(),
+        "Refresh really is unavailable"
+    );
+    assert_eq!(
+        hub.query("SELECT count(*) AS n FROM hub_signals", &[])?,
+        [json!({"n":4})]
+    );
+
+    let e = service.send_from("local", &json!({"to":requester_route,"message":"E: Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer))?;
+    assert_eq!(row(&b)?.0["in_reply_to"], a["signal_id"]);
+    assert_eq!(row(&e)?.0["in_reply_to"], a["signal_id"]);
+    assert_eq!(
+        hub.query("SELECT count(*) AS n FROM hub_signals", &[])?,
+        [json!({"n":5})]
+    );
+    Ok(())
+}
+
+#[test]
 fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Result<(), String> {
     let (_dir, mut sender) = TestService::local()?;
     let (_peer_dir, mut remote) = TestService::local()?;
@@ -7532,11 +7721,47 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
         "human",
         "default",
     )?;
-    let source = service.local.rpc(
+    let slot = service.slot("local")?;
+    let publish = |id| {
+        service.local.rpc(
         "js_publish",
-        &json!({"subject":format!("cito.signal.{human}"),"data":{"signal_id":"thread:source","from":{"listener_id":target["listener_id"]}}}),
+        &json!({"subject":format!("cito.signal.{human}"),"data":{"signal_id":id,"to":human,"message":"Please reply","from":{"principal_id":slot.identity["principal_id"],"user":"alice","host_name":"host","harness":"fixture","listener_id":target["listener_id"]}}}),
         None,
+    )
+    };
+    let source = publish("thread:source")?;
+    let human_row = service
+        .state
+        .listener("local", &human)?
+        .ok_or("Missing Human listener")?;
+    // Keep a real local copy while independently pruning the Hub's copy.
+    let pruned = publish("pruned:parent")?;
+    poll_listener(
+        &service.state,
+        slot,
+        &human_row,
+        None,
+        &service.config.state_dir,
+        |_| {},
     )?;
+    let state = service.state.clone();
+    let local_acks = || {
+        state.db.query("SELECT signal_id,acknowledged_at_ms FROM local_signals WHERE signal_id IN ('thread:source','pruned:parent') ORDER BY signal_id", &[])
+    };
+    assert_eq!(
+        local_acks()?,
+        [
+            json!({"signal_id":"pruned:parent","acknowledged_at_ms":null}),
+            json!({"signal_id":"thread:source","acknowledged_at_ms":null})
+        ]
+    );
+    assert_eq!(
+        hub.execute(
+            "DELETE FROM hub_signals WHERE seq=? AND acked_at_ms IS NULL",
+            &[pruned["seq"].clone()]
+        )?,
+        1
+    );
     let mut check = |reference: &str, expected: &str| -> Result<(), String> {
         let receipt = service.action(&json!({"op":"send_signal","to":target["listener_id"],"message":"Reply","in_reply_to":reference}))?;
         let row = hub.query("SELECT json_extract(CAST(data AS TEXT),'$.in_reply_to') AS source FROM hub_signals WHERE seq=?", &[receipt["seq"].clone()])?;
@@ -7544,6 +7769,25 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
         Ok(())
     };
     check("local:thread:source", "thread:source")?;
+    assert!(local_acks()?[1]["acknowledged_at_ms"].is_number());
+    let audit_acks = || {
+        hub.query(
+            "SELECT COUNT(*) AS n FROM hub_audit_log WHERE action='ack'",
+            &[],
+        )
+    };
+    let before = audit_acks()?;
+    check("local:pruned:parent", "pruned:parent")?;
+    assert!(local_acks()?[0]["acknowledged_at_ms"].is_number());
+    assert_eq!(
+        audit_acks()?,
+        before,
+        "A pruned parent cannot be acknowledged again on the Hub"
+    );
+    assert!(state
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
     assert_eq!(
         hub.execute(
             "DELETE FROM hub_signals WHERE seq=? AND acked_at_ms IS NOT NULL",

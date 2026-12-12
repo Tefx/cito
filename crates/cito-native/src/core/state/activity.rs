@@ -8,7 +8,17 @@ pub(in crate::core) struct ActivityPage {
     pub total: u64,
     pub unread: u64,
     pub snapshot: String,
+    pub mark_read_snapshot: Option<String>,
+    pub clear_history_snapshot: Option<String>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::core) enum ActivityBulk {
+    MarkRead,
+    ClearHistory,
+}
+
+type ActivitySelection<'a> = (&'a str, &'a str, &'a str);
 
 fn optional_string<'a>(action: &'a Value, key: &str) -> Result<&'a str, String> {
     action.get(key).map_or(Ok(""), |value| {
@@ -62,7 +72,7 @@ impl ActivityScope {
         }
     }
 
-    pub(super) fn outbound_is_current(&self, row: &Value) -> bool {
+    pub(super) fn row_authority_is_current(&self, row: &Value) -> bool {
         let url = string(row, "hub_url");
         let principal = string(row, "principal_id");
         !url.is_empty()
@@ -84,7 +94,7 @@ impl ActivityScope {
 fn visit_activity(
     scope: &ActivityScope,
     c: &Connection,
-    (filter, hub, query): (&str, &str, &str),
+    (filter, hub, query): ActivitySelection<'_>,
     ceiling: (i64, i64),
     signal_id: &str,
     mut visit: impl FnMut(Value) -> Result<(), String>,
@@ -99,10 +109,10 @@ fn visit_activity(
     } else {
         ",message,from_user,'You',from_host_name,'','human',target_user,target_title"
     };
-    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.seq,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN},s.created_at,0 AS outbound{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL)) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4)
-        UNION ALL SELECT hub,signal_id,listener_id,NULL,NULL,target_harness,hub_url,principal_id,NULL,NULL,NULL,created_at,1{sent_search} FROM local_outbound_activity WHERE ?1 NOT IN ('me','unread') AND (?2='' OR hub=?2) AND id<=?5 AND (?4='' OR signal_id=?4)
+    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.seq,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN},s.created_at,0 AS outbound,s.rowid AS activity_row_id{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL)) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4)
+        UNION ALL SELECT hub,signal_id,listener_id,NULL,NULL,target_harness,hub_url,principal_id,NULL,NULL,NULL,created_at,1,id{sent_search} FROM local_outbound_activity WHERE ?1 NOT IN ('me','unread') AND (?2='' OR hub=?2) AND id<=?5 AND (?4='' OR signal_id=?4)
         ORDER BY created_at DESC,signal_id ASC,hub ASC"), &[json!(filter),json!(hub),json!(ceiling.0),json!(signal_id),json!(ceiling.1)], |row| {
-        let current = if row["outbound"] == 1 { scope.outbound_is_current(&row) } else { joined_signal_is_current(&row) };
+        let current = if row["outbound"] == 1 { scope.row_authority_is_current(&row) } else { joined_signal_is_current(&row) };
         if current && (query.is_empty() || matches_activity(&row, query)) {
             visit(row)?;
         }
@@ -128,6 +138,65 @@ fn add_activity_member(digest: &mut Sha256, row: &Value) {
     );
 }
 
+// Protected history and protected unread membership are independent: a read
+// changes Clear's effects without changing which history records it removes.
+struct ProtectedMembership {
+    history: Option<Sha256>,
+    unread: Option<Sha256>,
+}
+
+impl ProtectedMembership {
+    fn new(generation: &str, (filter, hub, query): ActivitySelection<'_>) -> Self {
+        let mut digest = activity_membership(filter, hub, query);
+        digest.update(generation);
+        Self {
+            history: Some(digest.clone()),
+            unread: Some(digest),
+        }
+    }
+
+    fn add(&mut self, scope: &ActivityScope, row: &Value, unread: bool) {
+        if !scope.row_authority_is_current(row) {
+            self.history = None;
+            if unread {
+                self.unread = None;
+            }
+            return;
+        }
+        let key = json!([
+            row["outbound"],
+            row["activity_row_id"],
+            row["hub"],
+            row["signal_id"],
+            row["listener_id"],
+            row["seq"],
+            row["hub_url"],
+            row["principal_id"]
+        ])
+        .to_string();
+        if let Some(history) = &mut self.history {
+            history.update(&key);
+        }
+        if unread {
+            if let Some(digest) = &mut self.unread {
+                digest.update(key);
+            }
+        }
+    }
+
+    fn seal(&self, operation: ActivityBulk) -> Option<String> {
+        let unread = self.unread.clone()?.finalize();
+        // Distinct formats prevent a legacy history snapshot or a confirmation
+        // for the other operation from being used as a protected token.
+        Some(match operation {
+            ActivityBulk::MarkRead => format!("read-{unread:x}"),
+            ActivityBulk::ClearHistory => {
+                format!("clear-{:x}-{unread:x}", self.history.clone()?.finalize())
+            }
+        })
+    }
+}
+
 fn activity_signal_key(row: &Value) -> Value {
     json!({"hub":row["hub"], "listener_id":row["listener_id"], "signal_id":row["signal_id"],
         "seq":row["seq"], "hub_url":row["hub_url"], "principal_id":row["principal_id"]})
@@ -150,14 +219,18 @@ impl LocalState {
             let ceiling = (limits[0]["received"].as_i64().unwrap_or_default(), limits[0]["sent"].as_i64().unwrap_or_default());
             let scope = self.activity_scope()?;
             let snapshot = scope.activity_snapshot(ceiling);
+            let selection = (filter, hub, query.as_str());
             let mut membership = activity_membership(filter, hub, &query);
+            let mut protected = ProtectedMembership::new(&snapshot, selection);
             let mut rows = Vec::new();
             let (mut total, mut unread) = (0, 0);
             // Bind the entire filtered membership, not just the displayed page.
-            visit_activity(&scope, c, (filter, hub, &query), ceiling, "", |row| {
+            visit_activity(&scope, c, selection, ceiling, "", |row| {
+                let is_unread = is_human_unread(&row);
                 add_activity_member(&mut membership, &row);
+                protected.add(&scope, &row, is_unread);
                 total += 1;
-                unread += u64::from(is_human_unread(&row));
+                unread += u64::from(is_unread);
                 if rows.len() < 80 {
                     // The outer statement pins the read snapshot while we fetch this page row.
                     rows.extend(c.query(
@@ -167,12 +240,21 @@ impl LocalState {
                 }
                 Ok(())
             })?;
-            let snapshot = format!("{snapshot}:{:x}", membership.finalize());
+            let mark_read_snapshot = (unread > 0)
+                .then(|| protected.seal(ActivityBulk::MarkRead))
+                .flatten()
+                .map(|seal| format!("{snapshot}:{seal}"));
+            let clear_history_snapshot = (total > 0)
+                .then(|| protected.seal(ActivityBulk::ClearHistory))
+                .flatten()
+                .map(|seal| format!("{snapshot}:{seal}"));
             Ok(ActivityPage {
                 rows,
                 total,
                 unread,
-                snapshot,
+                snapshot: format!("{snapshot}:{:x}", membership.finalize()),
+                mark_read_snapshot,
+                clear_history_snapshot,
             })
         })
     }
@@ -234,7 +316,107 @@ impl ActivityScope {
     }
 }
 
+#[derive(Default)]
+struct ActivityChanges {
+    received: HashMap<(String, String), Vec<(Value, bool)>>,
+    outbound: Vec<[Value; 4]>,
+}
+
+impl ActivityChanges {
+    fn add(&mut self, row: &Value, unread: bool) {
+        if row["outbound"] == 1 {
+            self.outbound.push([
+                row["hub"].clone(),
+                row["signal_id"].clone(),
+                row["hub_url"].clone(),
+                row["principal_id"].clone(),
+            ]);
+        } else {
+            self.received
+                .entry((
+                    string(row, "hub").to_owned(),
+                    string(row, "listener_id").to_owned(),
+                ))
+                .or_default()
+                .push((activity_signal_key(row), unread));
+        }
+    }
+
+    fn apply(self, c: &Connection, host_id: &str, operation: ActivityBulk) -> Result<(), String> {
+        let channel = format!("{host_id}:human");
+        if operation == ActivityBulk::ClearHistory {
+            for key in self.outbound {
+                c.execute("DELETE FROM local_outbound_activity WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?", &key)?;
+            }
+        }
+        for ((hub, node), rows) in self.received {
+            for (signal, unread) in rows {
+                if unread {
+                    acknowledge_current(c, &signal, &channel)?;
+                }
+                if operation == ActivityBulk::ClearHistory {
+                    c.execute(
+                        "UPDATE local_signals SET activity_hidden=1 WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?",
+                        &[json!(hub), signal["signal_id"].clone(), signal["hub_url"].clone(), signal["principal_id"].clone()],
+                    )?;
+                }
+            }
+            reconcile_wake_retry(c, &hub, &node)?;
+        }
+        Ok(())
+    }
+}
+
 impl LocalState {
+    pub(in crate::core) fn apply_protected_activity(
+        &self,
+        action: &Value,
+        host_id: &str,
+        operation: ActivityBulk,
+    ) -> Result<(), String> {
+        let required = |key| {
+            action[key]
+                .as_str()
+                .ok_or_else(|| format!("INVALID_INPUT: {key} must be a string"))
+        };
+        let (filter, hub, query) = (required("filter")?, required("hub")?, required("query")?);
+        if !matches!(filter, "all" | "me" | "unread")
+            || ["signal_id", "signal_ids", "bulk", "ack_all"]
+                .iter()
+                .any(|key| action.get(key).is_some())
+        {
+            return Err(
+                "INVALID_INPUT: Protected bulk Activity requires an exact view scope".into(),
+            );
+        }
+        let query = query.trim().to_lowercase();
+        let snapshot = required("activity_snapshot")?;
+        self.db.transaction(|c| {
+            let scope = self.activity_scope()?;
+            let (ceiling, confirmed) = scope.validate_activity_snapshot(snapshot)?;
+            let mut membership = ProtectedMembership::new(&scope.activity_snapshot(ceiling), (filter, hub, &query));
+            let mut changes = ActivityChanges::default();
+            let selected_filter = match operation {
+                ActivityBulk::MarkRead => "unread",
+                ActivityBulk::ClearHistory => filter,
+            };
+            visit_activity(&scope, c, (selected_filter, hub, &query), ceiling, "", |row| {
+                let unread = is_human_unread(&row);
+                membership.add(&scope, &row, unread);
+                changes.add(&row, unread);
+                Ok(())
+            })?;
+            // Nonempty membership is consumed by the commit itself: read removes
+            // it from Unread and clear removes it from visible history.
+            if (changes.received.is_empty() && changes.outbound.is_empty())
+                || membership.seal(operation).as_deref() != Some(confirmed)
+            {
+                return Err("STALE_GENERATION: Activity selection has changed. Confirm the updated selection.".into());
+            }
+            changes.apply(c, host_id, operation)
+        })
+    }
+
     pub(in crate::core) fn acknowledge_activity(
         &self,
         action: &Value,
@@ -255,7 +437,6 @@ impl LocalState {
         } else {
             String::new()
         };
-        let channel = format!("{host_id}:human");
         // Only a text search needs the payload. Finish the selection before
         // modifying any indexed unread state.
         let search = if query.is_empty() {
@@ -264,20 +445,15 @@ impl LocalState {
             ACTIVITY_SEARCH
         };
         self.db.transaction(|c| {
-            let mut groups = HashMap::<_,Vec<Value>>::new();
+            let mut changes = ActivityChanges::default();
             c.query_each(&format!("SELECT s.hub,s.listener_id,s.signal_id,s.seq,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND s.acknowledged_at_ms IS NULL AND l.harness='human' AND (?1='' OR s.hub=?1)"), &[json!(hub)], |row| {
                 let hub = string(&row,"hub");
                 let id = string(&row,"signal_id");
                 if (bulk || exact.contains(&(hub,id))) && joined_signal_is_current(&row) && (query.is_empty() || matches_activity(&row,&query)) {
-                    let node = string(&row,"listener_id");
-                    groups.entry((hub.to_owned(),node.to_owned())).or_default().push(activity_signal_key(&row));
+                    changes.add(&row, true);
                 }
             })?;
-            for ((hub,node),selected) in groups {
-                for signal in selected { acknowledge_current(c,&signal,&channel)?; }
-                reconcile_wake_retry(c,&hub,&node)?;
-            }
-            Ok(())
+            changes.apply(c, host_id, ActivityBulk::MarkRead)
         })
     }
     pub(in crate::core) fn activity_message(
@@ -301,7 +477,7 @@ impl LocalState {
             }
             db.query("SELECT *,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key)?
                 .pop()
-                .filter(|row| scope.outbound_is_current(row))
+                .filter(|row| scope.row_authority_is_current(row))
                 .ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())
         })
     }
@@ -333,24 +509,12 @@ impl LocalState {
             let scope = self.activity_scope()?;
             let (ceiling, confirmed_membership) = scope.validate_activity_snapshot(snapshot)?;
             let mut membership = bulk.then(|| activity_membership(filter, hub, query));
-            let mut groups = HashMap::<_, Vec<_>>::new();
-            let mut outbound = Vec::new();
+            let mut changes = ActivityChanges::default();
             visit_activity(&scope, c, (filter, hub, query), ceiling, signal_id, |row| {
                 if let Some(digest) = &mut membership {
                     add_activity_member(digest, &row);
                 }
-                if row["outbound"] == 1 {
-                    outbound.push([row["hub"].clone(),row["signal_id"].clone(),row["hub_url"].clone(),row["principal_id"].clone()]);
-                    return Ok(());
-                }
-                let ack = is_human_unread(&row);
-                groups
-                    .entry((
-                        string(&row, "hub").to_owned(),
-                        string(&row, "listener_id").to_owned(),
-                    ))
-                    .or_default()
-                    .push((activity_signal_key(&row), ack));
+                changes.add(&row, is_human_unread(&row));
                 Ok(())
             })?;
             if membership
@@ -358,23 +522,7 @@ impl LocalState {
             {
                 return Err("STALE_GENERATION: Activity selection has changed".into());
             }
-            for key in outbound {
-                c.execute("DELETE FROM local_outbound_activity WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?", &key)?;
-            }
-            let channel = format!("{host_id}:human");
-            for ((hub, node), rows) in groups {
-                for (signal, ack) in rows {
-                    if ack {
-                        acknowledge_current(c, &signal, &channel)?;
-                    }
-                    c.execute(
-                        "UPDATE local_signals SET activity_hidden=1 WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?",
-                        &[json!(hub), signal["signal_id"].clone(), signal["hub_url"].clone(), signal["principal_id"].clone()],
-                    )?;
-                }
-                reconcile_wake_retry(c, &hub, &node)?;
-            }
-            Ok(())
+            changes.apply(c, host_id, ActivityBulk::ClearHistory)
         })
     }
 }

@@ -155,6 +155,17 @@ pub(super) fn directory_identity(row: &Value) -> (String, String) {
     (string(row, "hub").into(), string(row, "listener_id").into())
 }
 
+/// Return the exact sender Node on the receiving Hub, never a display alias or handle.
+pub(super) fn sender_route(hub: &str, source: Option<&str>) -> Option<String> {
+    let source = source?;
+    let raw = match ReferenceClass::Listener.split_qualified(source) {
+        Some((name, raw)) if name == hub => raw,
+        Some(_) => return None,
+        None => source,
+    };
+    canonical_node_id(raw).ok()
+}
+
 pub(super) fn sender_display_address(
     hub: &str,
     default_hub: &str,
@@ -767,7 +778,7 @@ impl DaemonService {
                 if let Some(preview) = preview {
                     row["message"] = json!(preview);
                 }
-                let sender_id = raw_id.and_then(|id| canonical_node_id(id).ok());
+                let sender_id = sender_route(hub, source.as_deref());
                 let can_reply = for_me
                     && self.slots.get(hub).is_some_and(|slot| {
                         // A reply must target the retained signal's sender Node, not a handle.
@@ -920,6 +931,12 @@ impl DaemonService {
         frame["activity_filter"] = json!(self.activity_filter);
         frame["activity_query"] = json!(self.activity_query);
         frame["activity_snapshot"] = json!(page.snapshot);
+        // Legacy activity_snapshot is not evidence of the protected bulk contract.
+        frame["activity_bulk"] = json!({
+            "version": 1,
+            "mark_read_snapshot": page.mark_read_snapshot,
+            "clear_history_snapshot": page.clear_history_snapshot,
+        });
         frame["unread_count"] = json!(unread);
         Ok(())
     }
@@ -1631,6 +1648,7 @@ impl DaemonService {
                 "activity_query",
                 "activity_hub",
                 "activity_snapshot",
+                "activity_bulk",
                 "ok",
                 "request_id",
                 "source_op",

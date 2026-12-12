@@ -6,8 +6,8 @@ use crate::core::{
     http_boundary::{coded_error, ErrorCode},
     hub::configured_auth_mode,
     identity::{
-        hash, iso, listener_id, normalize_slug, sanitize_message, signal_reference, string,
-        valid_raw_id, InboxAckSelector,
+        format_signal_reference, hash, iso, listener_id, normalize_slug, sanitize_message,
+        signal_reference, string, valid_raw_id, InboxAckSelector,
     },
     registration::{distinct_label, is_generic_session_label},
     state::{INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE},
@@ -664,6 +664,32 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
         }
         return Ok(value);
     }
+}
+
+// The Hub may acknowledge a retained parent or report that it was already
+// pruned. Both can converge a matching local copy, but neither queues an ACK.
+fn human_reply_read_time(result: &Value) -> Option<i64> {
+    ["acked_at_ms", "parent_pruned_at_ms"]
+        .into_iter()
+        .find_map(|key| result[key].as_i64().filter(|&at| at > 0))
+}
+
+#[cfg(test)]
+#[test]
+fn human_reply_read_time_accepts_both_hub_receipt_generations() {
+    assert_eq!(human_reply_read_time(&json!({"acked_at_ms":10})), Some(10));
+    assert_eq!(
+        human_reply_read_time(&json!({"acked_at_ms":null,"parent_pruned_at_ms":20})),
+        Some(20)
+    );
+    assert_eq!(
+        human_reply_read_time(&json!({"acked_at_ms":10,"parent_pruned_at_ms":20})),
+        Some(10)
+    );
+    assert_eq!(
+        human_reply_read_time(&json!({"acked_at_ms":null,"parent_pruned_at_ms":"invalid"})),
+        None
+    );
 }
 
 /// Stream ACKs identify the submitted signal by sequence; Human replies also
@@ -1889,6 +1915,12 @@ struct SendCaller<'a> {
     mcp_meta: Option<&'a Value>,
 }
 
+struct SendReceipt {
+    value: Value,
+    hub: String,
+    scoped_signal_id: String,
+}
+
 fn implicit_send(args: &Value, caller: Option<&Value>) -> bool {
     args["hub"].is_null()
         && !string(args, "to").contains(':')
@@ -2276,6 +2308,11 @@ impl HubAccess {
                 mcp_meta: None,
             }),
         )
+        .map(|mut receipt| {
+            receipt.value["hub"] = json!(receipt.hub);
+            receipt.value["scoped_signal_id"] = json!(receipt.scoped_signal_id);
+            receipt.value
+        })
     }
 
     fn send_from_mcp(
@@ -2293,6 +2330,7 @@ impl HubAccess {
                 mcp_meta: Some(meta),
             }),
         )
+        .map(|receipt| receipt.value)
     }
 
     fn send_with_caller(
@@ -2300,7 +2338,7 @@ impl HubAccess {
         default: &str,
         args: &Value,
         sender: Option<SendCaller<'_>>,
-    ) -> Result<Value, String> {
+    ) -> Result<SendReceipt, String> {
         let caller = sender.map(|sender| sender.identity);
         let message = sanitize_message(
             args["message"]
@@ -2388,8 +2426,10 @@ impl HubAccess {
                 Ok(())
             }
         };
-        let implicit_default =
-            hub != "local" && hub == self.config.default_hub && implicit_send(args, caller);
+        let implicit_default = reply_hub.is_none()
+            && hub != "local"
+            && hub == self.config.default_hub
+            && implicit_send(args, caller);
         let local_slot = self.slot("local").ok().filter(|slot| {
             implicit_default
                 && slot.local.is_some()
@@ -2601,7 +2641,11 @@ impl HubAccess {
                     "Message sent; directory history could not be updated",
                 );
             }
-            value
+            SendReceipt {
+                value,
+                hub: hub.to_owned(),
+                scoped_signal_id: format_signal_reference(hub, signal_id, true),
+            }
         };
         let pending = reservation["status"] == "PENDING_PUBLISH";
         if !pending && same_target {
@@ -2675,11 +2719,16 @@ impl HubAccess {
                         c.execute("INSERT INTO local_outbound_activity(hub,hub_url,principal_id,signal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,in_reply_to,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hub,signal_id) DO NOTHING", &[json!(hub),json!(slot.endpoint()),slot.identity["principal_id"].clone(),json!(signal_id),json!(canonical),target["public_id"].clone(),target["owner_user"].clone(),target["harness"].clone(),json!(string(&target,"title")),slot.identity["owner_user"].clone(),json!(host_name),json!(message),reply_to.clone(),json!(iso(now_ms()))])?;
                     }
                 }
-                if human && reply_to.is_string() {
-                    let rows = c.query("SELECT s.*,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.listener_id=? AND s.signal_id=?", &[json!(hub),json!(from_id),reply_to.clone()])?;
-                    if rows.first().is_some_and(super::super::state::joined_signal_is_current) {
-                        c.execute("UPDATE local_signals SET acknowledged_at_ms=COALESCE(acknowledged_at_ms,?),state=CASE WHEN state='RECEIVED' THEN 'STORED_PASSIVE' ELSE state END WHERE hub=? AND listener_id=? AND signal_id=?", &[published["acked_at_ms"].clone(),json!(hub),json!(from_id),reply_to.clone()])?;
-                        c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", &[json!(hub),json!(from_id)])?;
+                if let (true, Some(parent), Some(node), Some(at)) = (human, reply_to.as_str(), from_id.as_deref(), human_reply_read_time(&published)) {
+                    let found = c.query("SELECT s.hub,s.listener_id,s.signal_id,s.seq,s.hub_url,s.principal_id,s.from_listener_id,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.listener_id=? AND s.signal_id=?", &[json!(hub),json!(node),json!(parent)])?.pop();
+                    if let Some(row) = found.filter(|row| {
+                        super::super::state::joined_signal_is_current(row)
+                            && slot.matches_endpoint(string(row, "hub_url"))
+                            && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
+                            && super::projection::sender_route(hub, row["from_listener_id"].as_str()).as_deref() == Some(canonical)
+                    }) {
+                        super::super::state::mark_signal_acknowledged(c, &row, &json!(at))?;
+                        super::super::state::reconcile_wake_retry(c, hub, node)?;
                     }
                 }
                 Ok(())
@@ -2841,6 +2890,13 @@ impl DaemonService {
             if write!(budget, ",\"display_address\":{address}").is_ok() {
                 remaining = budget.0.saturating_sub(reserve);
                 signal["from"]["display_address"] = address;
+                if let Some(route) = super::projection::sender_route(hub, row["from_listener_id"].as_str()) {
+                    let address = json!(format!("{hub}:{route}"));
+                    if write!(budget, ",\"reply_address\":{address}").is_ok() {
+                        remaining = budget.0.saturating_sub(reserve);
+                        signal["from"]["reply_address"] = address;
+                    }
+                }
             } else if signals.is_empty() {
                 // A legacy base row can spend the reserve itself. Omit the
                 // optional address rather than charging a second reserve.

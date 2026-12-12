@@ -1351,6 +1351,8 @@ pub(super) fn mutating_action(action: &Value) -> bool {
                 | "unlisten_all"
                 | "ack_signals"
                 | "clear_activity_history"
+                | "mark_activity_read"
+                | "clear_activity_history_protected"
         )
 }
 
@@ -2213,6 +2215,10 @@ impl DaemonService {
         self.emit(match result {
             Ok(value) => {
                 let mut frame = json!({"op":"composer_result","ok":value["ok"] != false,"error":value["error"],"request_id":action["request_id"]});
+                if let (true, Some(hub), Some(reference)) = (value["ok"] == true, value["hub"].as_str(), value["scoped_signal_id"].as_str()) {
+                    frame["hub"] = json!(hub);
+                    frame["signal_id"] = json!(reference);
+                }
                 if let Some(warning) = value["maintenance_warning"].as_str().or_else(|| value["warning"].as_str()).filter(|s| !s.is_empty()) {
                     frame["warning"] = json!(warning);
                 }
@@ -2868,6 +2874,18 @@ impl DaemonService {
                 }
                 self.emit(json!({"op":"hub_invite","source_op":"paste_hub_invite","request_id":action["request_id"],"config":invite}));
                 return Ok(ToolCall::Ready(json!({"ok":true,"config":invite})));
+            }
+            "mark_activity_read" | "clear_activity_history_protected" => {
+                use crate::core::state::ActivityBulk;
+                let operation = if op == "mark_activity_read" {
+                    ActivityBulk::MarkRead
+                } else {
+                    ActivityBulk::ClearHistory
+                };
+                self.state
+                    .apply_protected_activity(action, &self.host_id, operation)?;
+                self.flush_acks();
+                return Ok(ToolCall::Ready(json!({"ok":true,"committed":true})));
             }
             "ack_signals" => {
                 let bulk = action["ack_all"] == true;

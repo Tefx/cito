@@ -20,6 +20,7 @@ use std::{
 };
 
 mod activity;
+pub(super) use activity::ActivityBulk;
 
 pub(super) const SINGLE_ROW_RESERVE: usize = 1024;
 pub(super) const INBOX_SIGNAL_BYTES: usize = 7 * 1024 * 1024 - SINGLE_ROW_RESERVE;
@@ -864,7 +865,7 @@ impl LocalState {
                 if row["hub"].is_null() {
                     principal_ids_equal(string(row, "principal_id"), string(row, "target"))
                 } else {
-                    scope.outbound_is_current(row)
+                    scope.row_authority_is_current(row)
                 }
             }).fold((0, 0), |(total, unread), row| {
                 (total + row["total"].as_u64().unwrap_or(0), unread + row["unread"].as_u64().unwrap_or(0))
@@ -1102,13 +1103,6 @@ fn earliest_expiry(rows: &[Value]) -> u64 {
         .min()
         .unwrap_or(0)
 }
-pub(super) fn scoped_reply_id(hub: &str, id: &str, qualify: bool) -> String {
-    if !id.is_empty() && (qualify || id.contains(':')) {
-        format!("{hub}:{id}")
-    } else {
-        id.into()
-    }
-}
 pub(super) fn header_label(text: &str) -> String {
     // Strip controls before matching so they cannot hide part of a badge.
     let clean = super::identity::sanitize_single_line_text(text);
@@ -1137,7 +1131,7 @@ fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
     };
     let raw_id = string(signal, "from_listener_id");
     let clean_id = raw_id.strip_prefix(&format!("{hub}:")).unwrap_or(raw_id);
-    let scoped = scoped_reply_id(hub, clean_id, qualify_ids);
+
     let title = string(signal, "from_title").trim();
     // Match the baseline public-ID title suppression, including legacy base32 IDs.
     let id = raw_id.rsplit(':').next().unwrap_or(raw_id);
@@ -1148,10 +1142,11 @@ fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
     } else {
         String::new()
     };
-    let reply = if scoped.is_empty() {
+    // A return route is explicit even when this Hub renders bare signal IDs.
+    let reply = if clean_id.is_empty() {
         String::new()
     } else {
-        format!(" [↩ {scoped}]")
+        format!(" [↩ {hub}:{clean_id}]")
     };
     let correlation = ["signal_id", "in_reply_to"]
         .into_iter()

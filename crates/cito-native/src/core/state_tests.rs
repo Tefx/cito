@@ -449,6 +449,7 @@ fn malformed_activity_selectors_cannot_clear_or_ack_the_unfiltered_history() -> 
         total,
         unread,
         snapshot,
+        ..
     } = f.state.query_activity("all", "", "")?;
     assert_eq!((rows.len(), total, unread), (1, 1, 1));
     assert_eq!(rows[0]["message"], "message");
@@ -499,6 +500,174 @@ fn bulk_clear_rejects_older_rows_that_enter_the_confirmed_search() -> Result<(),
     clear["activity_snapshot"] = json!(refreshed.snapshot);
     f.state.clear_activity_history(&clear, "all", "host")?;
     assert_eq!(f.state.activity_counts()?, (0, 0));
+    Ok(())
+}
+
+#[test]
+fn protected_bulk_compares_unread_membership_and_current_authority() -> Result<(), String> {
+    for operation in [ActivityBulk::MarkRead, ActivityBulk::ClearHistory] {
+        let f = Fixture::with_harness("human")?;
+        f.seed("selected", 1)?;
+        f.seed("unselected", 2)?;
+        f.state.db.execute(
+            "UPDATE local_signals SET message='review' WHERE signal_id='selected'",
+            &[],
+        )?;
+        let scope = |principal: &str| {
+            HashMap::from([("local".into(), ("local://".into(), principal.into()))])
+        };
+        f.state.sync_activity_authorities(scope("none#alice"))?;
+        let confirm = || -> Result<Value, String> {
+            let page = f.state.query_activity("all", "local", "review")?;
+            assert_eq!((page.total, page.unread), (1, 1));
+            let token = match operation {
+                ActivityBulk::MarkRead => page.mark_read_snapshot,
+                ActivityBulk::ClearHistory => page.clear_history_snapshot,
+            }
+            .ok_or("Protected action not projected")?;
+            Ok(json!({"hub":"local","filter":"all","query":"review","activity_snapshot":token}))
+        };
+        let previous = confirm()?;
+        // A different older row now matches, although the counts and ceiling are unchanged.
+        f.state.db.execute("UPDATE local_signals SET message=CASE signal_id WHEN 'selected' THEN 'build' ELSE 'review' END", &[])?;
+        let current = confirm()?;
+        assert_ne!(previous, current);
+        let apply = |action| f.state.apply_protected_activity(action, "host", operation);
+        assert!(apply(&previous)
+            .unwrap_err()
+            .starts_with("STALE_GENERATION:"));
+        assert!(f
+            .state
+            .db
+            .query("SELECT 1 FROM pending_hub_acks", &[])?
+            .is_empty());
+        assert_eq!(f.state.activity_counts()?, (2, 2));
+
+        // The label stays Alice; the actual principal changes, then switches back.
+        f.state
+            .sync_activity_authorities(scope("oidc#different-subject"))?;
+        let hidden_tokens = f.state.query_activity("all", "local", "review")?;
+        assert!(
+            hidden_tokens.mark_read_snapshot.is_none()
+                && hidden_tokens.clear_history_snapshot.is_none()
+        );
+        f.state.sync_activity_authorities(scope("none#alice"))?;
+        assert!(apply(&current)
+            .unwrap_err()
+            .starts_with("STALE_GENERATION:"));
+        let current = confirm()?;
+        // Another SQLite connection reports a read; the history membership has
+        // not changed but the ACK subset has. No second local or remote ACK.
+        let other = LocalState::open(&f.dir)?;
+        other.db.execute(
+            "UPDATE local_signals SET acknowledged_at_ms=200 WHERE signal_id='unselected'",
+            &[],
+        )?;
+        assert!(apply(&current)
+            .unwrap_err()
+            .starts_with("STALE_GENERATION:"));
+        assert_eq!(f.state.activity_counts()?, (2, 1));
+        assert!(f
+            .state
+            .db
+            .query("SELECT 1 FROM pending_hub_acks", &[])?
+            .is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn protected_bulk_clear_distinguishes_hubs_with_the_same_opaque_id() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
+    f.seed("thread:shared", 1)?;
+    f.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url) SELECT 'work',listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,'https://work.example.com' FROM local_listeners WHERE hub='local'", &[])?;
+    f.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT 'work',signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,'https://work.example.com',principal_id FROM local_signals WHERE hub='local'", &[])?;
+    f.state.db.execute("INSERT INTO local_outbound_activity(hub,hub_url,principal_id,signal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,created_at) VALUES('work','https://work.example.com','none#alice','outbound','target','target','bob','fixture','Review','alice','host','message','now')", &[])?;
+    f.state.sync_activity_authorities(HashMap::from([
+        ("local".into(), ("local://".into(), "none#alice".into())),
+        (
+            "work".into(),
+            ("https://work.example.com".into(), "none#alice".into()),
+        ),
+    ]))?;
+    let page = f.state.query_activity("all", "work", "")?;
+    assert_eq!((page.total, page.unread), (2, 1));
+    f.state.apply_protected_activity(&json!({"hub":"work","filter":"all","query":"","activity_snapshot":page.clear_history_snapshot}), "host", ActivityBulk::ClearHistory)?;
+    let survivor = f.state.query_activity("all", "", "")?;
+    assert_eq!((survivor.total, survivor.unread), (1, 1));
+    assert_eq!(survivor.rows[0]["hub"], "local");
+    assert_eq!(survivor.rows[0]["signal_id"], "thread:shared");
+    assert!(f
+        .state
+        .db
+        .query("SELECT 1 FROM local_outbound_activity", &[])?
+        .is_empty());
+    assert_eq!(
+        f.state.db.query(
+            "SELECT hub,signal_id,hub_url,principal_id FROM pending_hub_acks",
+            &[]
+        )?,
+        [
+            json!({"hub":"work","signal_id":"thread:shared","hub_url":"https://work.example.com","principal_id":"none#alice"})
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn protected_bulk_rolls_back_and_serializes_read_against_clear() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
+    f.add_listener("c_agent", "agent")?;
+    for (id, seq) in [("one", 1), ("two", 2)] {
+        f.seed(id, seq)?;
+    }
+    f.seed_for("c_agent", "agent", 3)?;
+    let page = f.state.query_activity("all", "local", "")?;
+    let action = |token: Option<String>| json!({"hub":"local","filter":"all","query":"","activity_snapshot":token});
+    let read = action(page.mark_read_snapshot);
+    let clear = action(page.clear_history_snapshot);
+    f.state.db.execute("CREATE TRIGGER reject_ack BEFORE INSERT ON pending_hub_acks WHEN NEW.signal_id='two' BEGIN SELECT RAISE(ABORT,'injected ACK failure'); END", &[])?;
+    let apply = |action, operation| f.state.apply_protected_activity(action, "host", operation);
+    assert!(apply(&clear, ActivityBulk::ClearHistory).is_err());
+    assert_eq!(f.state.activity_counts()?, (3, 2));
+    assert!(f
+        .state
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
+    f.state.db.execute("DROP TRIGGER reject_ack", &[])?;
+    let barrier = Barrier::new(2);
+    let (read_result, clear_result) = std::thread::scope(|threads| {
+        let read_worker = threads.spawn(|| {
+            barrier.wait();
+            apply(&read, ActivityBulk::MarkRead)
+        });
+        barrier.wait();
+        let result = apply(&clear, ActivityBulk::ClearHistory);
+        (read_worker.join().unwrap(), result)
+    });
+    assert_ne!(read_result.is_ok(), clear_result.is_ok());
+    assert!(read_result
+        .err()
+        .or_else(|| clear_result.clone().err())
+        .unwrap()
+        .starts_with("STALE_GENERATION:"));
+    assert_eq!(
+        f.state.activity_counts()?,
+        (if clear_result.is_ok() { 0 } else { 3 }, 0)
+    );
+    assert_eq!(
+        f.state.db.query(
+            "SELECT signal_id FROM pending_hub_acks ORDER BY signal_id",
+            &[]
+        )?,
+        [json!({"signal_id":"one"}), json!({"signal_id":"two"})]
+    );
+    let agent = &f.rows()?[2];
+    assert_eq!(agent["state"], "RECEIVED");
+    assert!(agent["acknowledged_at_ms"].is_null());
+    assert!(apply(&read, ActivityBulk::MarkRead).is_err());
+    assert!(apply(&clear, ActivityBulk::ClearHistory).is_err());
     Ok(())
 }
 
@@ -1910,7 +2079,7 @@ fn native_card_preserves_plain_text_sender_and_multi_signal_layout() {
     );
     assert_eq!(
         format_sender(&qualified, "cloud", false),
-        "alice@host [↩ alice-smith-abcdefghijkl] [signal_id: cloud:s:123]"
+        "alice@host [↩ cloud:alice-smith-abcdefghijkl] [signal_id: cloud:s:123]"
     );
     for suffix in ["abcdefghijkl", "0123456789abcdef"] {
         let mut sender = one.clone();
@@ -1921,7 +2090,7 @@ fn native_card_preserves_plain_text_sender_and_multi_signal_layout() {
     distinct["from_title"] = json!("Different title");
     assert!(format_sender(&distinct, "local", false).contains("Different title"));
     let two = json!({"from_user":"bob","from_host_name":"other.local","from_title":" Sender <B> ","from_listener_id":null,"message":"second"});
-    assert_eq!(render_wake_card(&target, &[one, two], "local", false, HubTrust::Trusted), "Cito · 2 notifications → <Target> [trust: trusted]\n\n[1] alice@host [↩ alice-smith-abcdefghijkl] [signal_id: local:s:123]\n<x> & hello\n\n[2] bob@other · Sender <B>\nsecond");
+    assert_eq!(render_wake_card(&target, &[one, two], "local", false, HubTrust::Trusted), "Cito · 2 notifications → <Target> [trust: trusted]\n\n[1] alice@host [↩ local:alice-smith-abcdefghijkl] [signal_id: local:s:123]\n<x> & hello\n\n[2] bob@other · Sender <B>\nsecond");
 }
 
 #[test]

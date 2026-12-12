@@ -4927,6 +4927,17 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
     assert!(
         f.rows("SELECT acknowledged_at_ms FROM local_signals")[0]["acknowledged_at_ms"].is_null()
     );
+    let peek = f.tool("cito_inbox", json!({"ack_all":false}), meta.clone());
+    let human = f.rows("SELECT listener_id FROM local_listeners WHERE harness='human'");
+    assert_eq!(
+        peek["signals"][0]["from"]["reply_address"],
+        format!("local:{}", human[0]["listener_id"].as_str().unwrap())
+    );
+    assert_eq!(
+        peek["signals"][0]["signal_id"], sent["signal_id"],
+        "Legacy bare parent spelling is preserved"
+    );
+    assert_eq!(peek["acknowledged_count"], 0);
     let inbox = f.tool("cito_inbox", json!({}), meta.clone());
     assert_eq!(inbox["signals"][0]["message"], long);
     assert_eq!(inbox["signals"][0]["from"]["display_address"], "@alice");
@@ -6488,6 +6499,17 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
         );
         assert_eq!(reservations(), before);
     }
+
+    // A reply bound by its parent context must not even enter the implicit
+    // fallback path when that Hub goes away.
+    let result = f.tool_result(
+        "cito_send",
+        json!({"to":"@self","message":"Bound reply","in_reply_to":"work:thread:parent"}),
+        meta.clone(),
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(result.to_string().contains("HUB_UNAVAILABLE"), "{result}");
+    assert_eq!(reservations(), before);
 
     // Lose local bookkeeping after a second real publication, leaving it pending.
     let db = f.db("state.sqlite");
