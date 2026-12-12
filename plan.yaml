@@ -71963,7 +71963,7 @@ phases:
   - id: v103.verify-public-contracts
     name: Black-Box Public Contract Verification (CLI, MCP Schemas, Manifests & Service
       Pages)
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -72004,8 +72004,6 @@ phases:
     - v103.consolidate
     - v103.fix-verify-findings
     agent: blind-tester
-    claimed_by: blind-tester
-    claimed_at: '2026-12-12T20:38:24.719150Z'
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
       Seams
