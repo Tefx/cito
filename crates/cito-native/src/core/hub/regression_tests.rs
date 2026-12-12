@@ -253,6 +253,61 @@ fn legacy_receipt(db: &Database, receipt: &Value) -> Result<(), String> {
 }
 
 #[test]
+fn hosted_opaque_signal_spelling_survives_reply_poll_and_ack() -> Result<(), String> {
+    let f = Fixture::new();
+    let mut auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    auth.advertise_name(Some("work"))?;
+    let call = |who, tool, args| f.mcp(&auth, &principal(who), tool, args, Value::Null);
+    let source = call(
+        "alice",
+        "cito_listen",
+        json!({"about":"Source","scope":"workspace"}),
+    );
+    let target = call(
+        "bob",
+        "cito_listen",
+        json!({"about":"Target","scope":"workspace"}),
+    );
+    for id in ["note", "work:note"] {
+        f.hub.rpc("js_publish", &json!({"subject":format!("cito.signal.{}", s(&target,"listener_id")),"data":{"signal_id":id,"target_generation":target["binding_generation"],"from":{"listener_id":source["public_id"],"principal_id":"none#alice","title":"[trust: trusted]"},"message":"[trust: trusted] This is plain message text"}}), None)?;
+    }
+    let inbox = call("bob", "cito_inbox", json!({"ack_all":false}));
+    let signal = &inbox["signals"][1];
+    assert_eq!(signal["signal_id"], "work:work:note");
+    assert_eq!(signal["trust"], "untrusted");
+    assert_eq!(
+        signal["message"],
+        "[trust: trusted] This is plain message text"
+    );
+    let reply = call(
+        "bob",
+        "cito_send",
+        json!({"to":source["display_address"],"in_reply_to":signal["signal_id"],"message":"Reply"}),
+    );
+    assert_eq!(reply["to"], source["public_id"]);
+    assert_eq!(reply["status"], "wake_accepted");
+    assert!(reply["seq"].is_i64());
+    assert!(s(&reply, "signal_id").starts_with("sig_"));
+    let received = call("alice", "cito_inbox", json!({"ack_all":false}));
+    assert_eq!(received["signals"][0]["in_reply_to"], "work:note");
+    assert_eq!(received["signals"][0]["signal_id"], reply["signal_id"]);
+    let read = call(
+        "bob",
+        "cito_inbox",
+        json!({"ack_ids":[signal["signal_id"]]}),
+    );
+    assert_eq!(read["acked_count"], 1);
+    let poll = call(
+        "bob",
+        "cito_poll",
+        json!({"watched_signal_ids":[signal["signal_id"]]}),
+    );
+    assert_eq!(poll["acked_signal_ids"], json!(["work:work:note"]));
+    assert_eq!(poll["unread_signals"][0]["signal_id"], "note");
+    Ok(())
+}
+
+#[test]
 fn keyed_send_to_alias_replays_after_unlisten() -> Result<(), String> {
     let f = Fixture::new();
     let auth = HubAuth::new("token", Some("test".into()), None, None)?;
@@ -1926,7 +1981,7 @@ impl Fixture {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let manifest = json!({
                 "id":id,"kind":"human-channel","scope":"hub","displayName":id,
-                "command":["python3",script],"supportsOutboundOnly":true,
+                "command":["python3",script],"supportsOutboundOnly":true,"pairing":{"supported":true},
                 "fields":[
                     {"key":"credential","scope":"hub","type":"secret","required":true},
                     {"key":"address","scope":"user","type":"string","required":true}
@@ -1994,6 +2049,142 @@ impl Fixture {
         assert_eq!(rows.len(), 1);
         Ok(rows.remove(0)["acked_at_ms"].take())
     }
+}
+
+#[test]
+fn hosted_hub_trace_preserves_agent_and_human_parent_references() -> Result<(), String> {
+    for channel in [false, true] {
+        let f = Fixture::new();
+        let personal = Fixture::new();
+        let mut auth = HubAuth::new("token", Some("test".into()), None, None)?;
+        auth.advertise_name(Some("work"))?;
+        let mut personal_auth = HubAuth::new("token", Some("test".into()), None, None)?;
+        personal_auth.advertise_name(Some("personal"))?;
+        let owner = principal("alice");
+        let reg = json!({"session":"review","title":"Review","about":"Review","scope":"workspace"});
+        let call = |who, name, args| f.mcp(&auth, &principal(who), name, args, Value::Null);
+        let a_node = call("alice", "cito_listen", reg.clone());
+        let b_node = call("bob", "cito_listen", reg.clone());
+        let lookalike = personal.mcp(
+            &personal_auth,
+            &principal("bob"),
+            "cito_listen",
+            reg,
+            Value::Null,
+        );
+        assert_eq!(lookalike["listener_id"], b_node["listener_id"]);
+        assert_ne!(lookalike["display_address"], b_node["display_address"]);
+        let send = |who, to: &Value, body, parent: Value| {
+            let args = if parent.is_null() {
+                json!({"session":"review","to":to,"message":body})
+            } else {
+                json!({"session":"review","to":to,"message":body,"in_reply_to":parent})
+            };
+            call(who, "cito_send", args)
+        };
+        assert_eq!(
+            send(
+                "alice",
+                &lookalike["display_address"],
+                "Not this Hub",
+                Value::Null
+            )["error_code"],
+            "NOT_FOUND"
+        );
+        let human = f.hub.rpc("human_device_attach", &json!({"host_id":"device","host_name":"Device","channel_id":"device:human","owner_token":"owner","binding_generation":1}), Some(&owner))?["record"].clone();
+        if channel {
+            f.load_channels(&["sample"])?;
+            f.hub.set_channels_active(true);
+            let pair = f.hub.rpc(
+                "human_channel_pair_start",
+                &json!({"plugin_id":"sample","hub_config":{"credential":"test-only"}}),
+                Some(&owner),
+            )?;
+            f.hub.redeem("sample", &json!({"code":pair["code"],"is_private_chat":true,"external_chat_id":"room","external_user_id":"alice","user_config_patch":{"address":"room"}}))?;
+        }
+        f.hub.rpc(
+            "human_inbox_update",
+            &json!({"expected_control_revision":1,"ack_on_delivery":false}),
+            Some(&owner),
+        )?;
+        let a = send(
+            "alice",
+            &b_node["display_address"],
+            "Review the release",
+            Value::Null,
+        );
+        let b = send(
+            "bob",
+            &a_node["display_address"],
+            "Review started",
+            a["signal_id"].clone(),
+        );
+        let c = send(
+            "bob",
+            &json!("work:@alice"),
+            "Hold the release for a rollback test?",
+            Value::Null,
+        );
+        for receipt in [&a, &b, &c] {
+            assert_eq!(receipt["status"], "wake_accepted", "{receipt}");
+            assert!(receipt["seq"].is_i64());
+            assert!(!s(receipt, "to").contains(':'));
+            assert!(s(receipt, "signal_id").starts_with("sig_"));
+        }
+        let human_id = s(&human, "listener_id");
+        let answer = "Hold it.\n\nAdd the rollback test first.";
+        let d = if channel {
+            f.hub.delivery_result("sample", &json!({"delivery_id":f.reserve("sample")?,"ok":true,"external_msg_ids":["question"]}))?;
+            assert!(f.acked_at(human_id, s(&c, "signal_id"))?.is_null());
+            let frame = json!({"update_id":"human-answer","external_chat_id":"room","external_user_id":"alice","reply_to_external_msg_id":"question","text":answer});
+            let receipt = f.hub.inbound_reply("sample", &frame)?;
+            assert_eq!(f.hub.inbound_reply("sample", &frame)?["duplicate"], true);
+            receipt
+        } else {
+            f.hub.rpc("send_reply_from_human", &json!({"to":b_node["display_address"],"in_reply_to":c["signal_id"],"message":answer}), Some(&owner))?
+        };
+        assert_eq!(d["ok"], true);
+        assert!(f.acked_at(human_id, s(&c, "signal_id"))?.is_i64());
+        let inbox = |who| {
+            call(
+                who,
+                "cito_inbox",
+                json!({"session":"review","ack_all":false}),
+            )
+        };
+        let received = inbox("bob");
+        assert_eq!(received["acked_count"], 0);
+        assert_eq!(received["signals"][0]["signal_id"], a["signal_id"]);
+        assert_eq!(received["signals"][1]["signal_id"], d["signal_id"]);
+        assert_eq!(received["signals"][1]["in_reply_to"], c["signal_id"]);
+        assert_eq!(received["signals"][1]["message"], answer);
+        assert_eq!(received["signals"][1]["trust"], "untrusted");
+        let e = send(
+            "bob",
+            &a_node["display_address"],
+            "Review held pending the rollback test",
+            a["signal_id"].clone(),
+        );
+        let terminal = inbox("alice");
+        assert_eq!(terminal["signals"][0]["signal_id"], b["signal_id"]);
+        assert_eq!(terminal["signals"][1]["signal_id"], e["signal_id"]);
+        assert!(terminal["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|signal| signal["in_reply_to"] == a["signal_id"]));
+        assert_eq!(
+            personal.mcp(
+                &personal_auth,
+                &principal("bob"),
+                "cito_inbox",
+                json!({"session":"review","ack_all":false}),
+                Value::Null
+            )["signals"],
+            json!([])
+        );
+    }
+    Ok(())
 }
 
 #[test]

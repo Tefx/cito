@@ -28,6 +28,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SIGNALS: &str = "CITO_SIGNALS";
+const REPLY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RPC_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STREAM_CONFIG_BYTES: usize = 64 * 1024;
@@ -38,6 +39,7 @@ const KV_STREAM: &str = "KV_cito_listeners";
 const KV_SELECT: &str =
     "SELECT key,revision,created_ms,CAST(value AS TEXT) AS value,hex(value) AS value_hex,principal_id,scope FROM hub_kv";
 const SIGNAL_SELECT: &str = "SELECT seq,subject,signal_id,created_ms,CAST(data AS TEXT) AS data,hex(data) AS data_hex,acked_at_ms,sender_principal_id,remote_ingress FROM hub_signals";
+const DELIVERY_MSG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS hub_channel_delivery_msgs(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,external_msg_id TEXT NOT NULL,signal_id TEXT NOT NULL,from_listener_id TEXT NOT NULL,PRIMARY KEY(plugin_id,principal_id,external_msg_id,signal_id))";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,int_val INTEGER NOT NULL DEFAULT 0,json_val TEXT);
 CREATE TABLE IF NOT EXISTS hub_kv(key TEXT PRIMARY KEY,revision INTEGER NOT NULL,created_ms INTEGER NOT NULL,value BLOB NOT NULL,principal_id TEXT,scope TEXT);
@@ -47,7 +49,6 @@ CREATE TABLE IF NOT EXISTS hub_human_channels(principal_id TEXT NOT NULL,plugin_
 CREATE TABLE IF NOT EXISTS hub_channel_deliveries(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER NOT NULL,status TEXT NOT NULL,external_msg_id TEXT,from_listener_id TEXT,delivered_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,principal_id,signal_id));
 CREATE TABLE IF NOT EXISTS hub_pairing_codes(code TEXT PRIMARY KEY,plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,owner_user TEXT NOT NULL,instruction TEXT,created_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,consumed_ms INTEGER,remote_ingress INTEGER DEFAULT NULL);
 CREATE TABLE IF NOT EXISTS hub_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,ts_ms INTEGER NOT NULL,principal_id TEXT NOT NULL,action TEXT NOT NULL,target_id TEXT NOT NULL,detail_json TEXT);
-CREATE TABLE IF NOT EXISTS hub_channel_delivery_msgs(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,external_msg_id TEXT NOT NULL,signal_id TEXT NOT NULL,from_listener_id TEXT NOT NULL,PRIMARY KEY(plugin_id,principal_id,external_msg_id));
 CREATE TABLE IF NOT EXISTS hub_processed_replies(plugin_id TEXT NOT NULL,update_id TEXT NOT NULL,processed_at_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,update_id));
 CREATE TABLE IF NOT EXISTS hub_consumers(name TEXT PRIMARY KEY,stream TEXT NOT NULL,filter_subject TEXT,start_seq INTEGER NOT NULL,cursor_seq INTEGER NOT NULL,principal_id TEXT);
 CREATE TABLE IF NOT EXISTS hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
@@ -532,6 +533,26 @@ impl HubEngine {
             c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
             c.execute("INSERT OR IGNORE INTO hub_meta(key,int_val) VALUES('kv_seq',0)",&[])?;
             c.execute("DROP INDEX IF EXISTS idx_hub_channel_deliveries_ext_msg", &[])?;
+            let delivery_columns = c.query("PRAGMA table_info(hub_channel_deliveries)", &[])?;
+            if !delivery_columns.iter().any(|col| col["name"] == "outcome_ms") {
+                c.execute("ALTER TABLE hub_channel_deliveries ADD COLUMN outcome_ms INTEGER", &[])?;
+                // Record the predecessor's outcome time, never the upgrade time.
+                c.execute("UPDATE hub_channel_deliveries SET outcome_ms=delivered_ms WHERE status IN ('delivered','failed','failed_permanent','effect_unknown')", &[])?;
+            }
+            c.execute("CREATE INDEX IF NOT EXISTS idx_channel_settled ON hub_channel_deliveries(plugin_id,principal_id,outcome_ms DESC) WHERE status='delivered'", &[])?;
+            let legacy_parts = c.query("PRAGMA table_info(hub_channel_delivery_msgs)", &[])?
+                .iter().any(|col| col["name"] == "signal_id" && col["pk"] == 0);
+            if legacy_parts {
+                c.execute("ALTER TABLE hub_channel_delivery_msgs RENAME TO old_delivery_msgs", &[])?;
+            }
+            c.execute(DELIVERY_MSG_SCHEMA, &[])?;
+            if legacy_parts {
+                // Keep confirmed prefixes in insertion order across the upgrade.
+                c.execute("INSERT INTO hub_channel_delivery_msgs(rowid,plugin_id,principal_id,external_msg_id,signal_id,from_listener_id)
+                           SELECT rowid,plugin_id,principal_id,external_msg_id,signal_id,from_listener_id FROM old_delivery_msgs;
+                           DROP TABLE old_delivery_msgs", &[])?;
+            }
+            c.execute("CREATE INDEX IF NOT EXISTS idx_channel_delivery_parts ON hub_channel_delivery_msgs(plugin_id,principal_id,signal_id)", &[])?;
             // Existing single-message deliveries retain reply and acknowledgment mappings.
             c.execute("INSERT OR IGNORE INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) SELECT plugin_id,principal_id,external_msg_id,signal_id,COALESCE(from_listener_id,'') FROM hub_channel_deliveries WHERE external_msg_id IS NOT NULL",&[])?;
             // Materialize the sender once, rather than fetching payload bytes for every receipt.
@@ -2529,8 +2550,8 @@ impl HubEngine {
             let Some(row) = one(c, "SELECT * FROM hub_channel_deliveries WHERE plugin_id=? AND reservation_id=? AND status='in_flight'", &[json!(id),json!(token)])? else { return Ok(Value::Null); };
             let now = now_ms();
             let pid = s(&row, "principal_id");
-            let invalid_ids = f.get("external_msg_ids").is_some_and(|ids| !ids.as_array().is_some_and(|ids| ids.iter().all(Value::is_string)))
-                || f.get("external_msg_id").is_some_and(|id| !id.is_null() && !id.is_string());
+            let invalid_ids = f.get("external_msg_ids").is_some_and(|ids| !ids.as_array().is_some_and(|ids| ids.iter().all(valid_external_message_id)))
+                || f.get("external_msg_id").is_some_and(|id| !id.is_null() && !valid_external_message_id(id));
             let effect = effect_unknown(f);
             if !invalid_ids && effect.is_ok() {
                 let mut external = f["external_msg_ids"].as_array().cloned().unwrap_or_default();
@@ -2539,7 +2560,7 @@ impl HubEngine {
                 }
                 for ext in external {
                     let ext = ext.as_str().ok_or("INVALID_INPUT: external message IDs must be strings")?;
-                    c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES(?,?,?,?,?) ON CONFLICT(plugin_id,principal_id,external_msg_id) DO UPDATE SET signal_id=excluded.signal_id,from_listener_id=excluded.from_listener_id",
+                    c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
                         &[json!(id),row["principal_id"].clone(),json!(ext),row["signal_id"].clone(),json!(s(&row,"from_listener_id"))])?;
                 }
                 if f["progress"] == true && effect == Ok(false) {
@@ -2547,13 +2568,13 @@ impl HubEngine {
                     return Ok(Value::Null);
                 }
             }
+            let not_sent = effect == Ok(false) && f["retryable"] == true
+                && matches!(s(f, "error"), "Outbound queue is full" | "Delivery reservation expired before send" | "Delivery stopped before send");
             let (status, retry_at, error, attempts_spent, reservation) = if let Err(reason) = effect {
                 ("effect_unknown", 0, json!(reason), 0, Some(token))
             } else if invalid_ids {
                 ("effect_unknown", 0, json!("Channel returned invalid delivery message IDs"), 0, Some(token))
-            } else if effect == Ok(false) && f["retryable"] == true
-                && matches!(s(f, "error"), "Outbound queue is full" | "Delivery reservation expired before send" | "Delivery stopped before send")
-            {
+            } else if not_sent {
                 ("failed", now + 2000, f["error"].clone(), 0, None)
             } else {
                 let (status, retry_at) = delivery_transition(f, n(&row, "attempts").max(0), now);
@@ -2566,9 +2587,10 @@ impl HubEngine {
             };
             retire_channel_warnings(c, id, pid, Some(s(&row, "signal_id")))?;
             let delivered_ms = next_outcome_ms(c, id, pid)?;
-            // Keep the legacy success tie-breaker, but order new outcomes by settlement, not reservation.
-            c.execute("UPDATE hub_channel_deliveries SET rowid=(SELECT MAX(rowid)+1 FROM hub_channel_deliveries),status=?,delivered_ms=?,attempts=attempts+?,next_retry_ms=?,last_error=?,reservation_id=? WHERE plugin_id=? AND reservation_id=?",
-                &[json!(status),json!(delivered_ms),json!(attempts_spent),json!(retry_at),error,json!(reservation),json!(id),json!(token)])?;
+            // Warning watermarks and reservations cannot extend the return window.
+            let outcome_ms = if not_sent && status == "failed" { row["outcome_ms"].clone() } else { json!(now) };
+            c.execute("UPDATE hub_channel_deliveries SET rowid=(SELECT MAX(rowid)+1 FROM hub_channel_deliveries),status=?,delivered_ms=?,outcome_ms=?,attempts=attempts+?,next_retry_ms=?,last_error=?,reservation_id=? WHERE plugin_id=? AND reservation_id=?",
+                &[json!(status),json!(delivered_ms),outcome_ms,json!(attempts_spent),json!(retry_at),error,json!(reservation),json!(id),json!(token)])?;
             if status == "delivered" {
                 verify_delivery(c, id, pid, delivered_ms)?;
             }
@@ -2814,7 +2836,7 @@ impl HubEngine {
             .filter(|v| !v.is_null())
             .map(|v| {
                 v.as_str()
-                    .filter(|s| !s.trim().is_empty())
+                    .filter(|_| valid_external_message_id(v))
                     .ok_or("INVALID_INPUT: reply_to_external_msg_id must be a non-empty string")
             })
             .transpose()?;
@@ -2825,30 +2847,11 @@ impl HubEngine {
         if reply_already_processed(c, id, update, &state)? {
             return Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"duplicate":true,"error":null}));
         }
-        let chat=required(f,"external_chat_id")?;let user=required(f,"external_user_id")?;
-        let bindings=c.query("SELECT * FROM hub_human_channels WHERE plugin_id=?",&[json!(id)])?;
-        let matches: Vec<_> = bindings.into_iter().filter(|b|{let cfg=parse(b,"user_config_json");s(&cfg,"_external_chat_id")==chat&&s(&cfg,"_external_user_id")==user}).collect();
-        if matches.is_empty() { return Err("FORBIDDEN: external account is not bound".into()); }
-        let (binding,target)=if let Some(ext)=thread {
-            let mut mapped=Vec::new();
-            for binding in &matches {
-                if let Some(target)=one(c,"SELECT signal_id,from_listener_id FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id=? AND external_msg_id=? AND from_listener_id IS NOT NULL AND from_listener_id!=''",&[json!(id),binding["principal_id"].clone(),json!(ext)])? { mapped.push((binding,target)); }
-            }
-            if mapped.len()>1 { return Err("AMBIGUOUS_REPLY: This message maps to multiple accounts; unpair duplicate accounts before replying".into()); }
-            mapped.pop().ok_or("LISTENER_NOT_FOUND: Message reference expired; reply to a recent message")?
-        } else {
-            if matches.len()!=1 { return Err("AMBIGUOUS_REPLY: External account has duplicate bindings; reply to the specific message to choose its sender".into()); }
-            let binding=&matches[0];
-            let latest=one(c,"SELECT signal_id, from_listener_id FROM hub_channel_deliveries WHERE plugin_id=? AND principal_id=? AND status='delivered' AND delivered_ms>=? ORDER BY delivered_ms DESC, rowid DESC, seq DESC LIMIT 1",&[json!(id),binding["principal_id"].clone(),json!(now_ms()-604_800_000)])?
-                .ok_or("LISTENER_NOT_FOUND: No recent sender; reply to a specific message")?;
-            if s(&latest, "from_listener_id").is_empty() {
-                return Err("LISTENER_NOT_FOUND: Latest notification has no return address; reply to a specific message".into());
-            }
-            (binding,latest)
-        };
-        if n(binding,"enabled")!=1 { return Err("FORBIDDEN: external account is paused".into()); }
+        let chat=required(f,"external_chat_id")?;
+        let user=required(f,"external_user_id")?;
+        let (binding, target) = channel_return(c, id, chat, user, thread, now_ms())?;
         let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true});
-        let context = Caller { principal: Some(binding), remote_ingress: stored_remote_ingress(binding) };
+        let context = Caller { principal: Some(&binding), remote_ingress: stored_remote_ingress(&binding) };
         let (reply, request)=publish_human_reply(c,context,id,&request,&mut events)?;
         if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
         record_processed_reply(c, id, update)?;
@@ -2857,6 +2860,92 @@ impl HubEngine {
         self.publish_post_commit(events, ack_frames);
         Ok(result)
     }
+}
+
+fn valid_external_message_id(value: &Value) -> bool {
+    value.as_str().is_some_and(|id| {
+        !id.trim().is_empty() && !id.chars().any(super::identity::is_single_line_control)
+    })
+}
+
+fn channel_return(
+    c: &Connection,
+    plugin: &str,
+    chat: &str,
+    user: &str,
+    quote: Option<&str>,
+    now: i64,
+) -> Result<(Value, Value), String> {
+    let mut bindings = c.query(
+        "SELECT * FROM hub_human_channels WHERE plugin_id=?",
+        &[json!(plugin)],
+    )?;
+    bindings.retain(|binding| {
+        let config = parse(binding, "user_config_json");
+        s(&config, "_external_chat_id") == chat && s(&config, "_external_user_id") == user
+    });
+    if bindings.is_empty() {
+        return Err("FORBIDDEN: external account is not bound".into());
+    }
+    let cutoff = now - REPLY_WINDOW_MS;
+    if let Some(ext) = quote {
+        const INVALID_QUOTE: &str =
+            "LISTENER_NOT_FOUND: Message reference expired; reply to a recent message";
+        let mut mapped = None;
+        for binding in bindings {
+            // A stale or broken mapping must not select a different delivery.
+            let parts = c.query(
+                "SELECT m.signal_id,m.from_listener_id,d.from_listener_id AS delivery_sender,
+                        d.status,d.outcome_ms
+                 FROM hub_channel_delivery_msgs m LEFT JOIN hub_channel_deliveries d
+                 USING (plugin_id,principal_id,signal_id)
+                 WHERE m.plugin_id=? AND m.principal_id=? AND m.external_msg_id=? LIMIT 2",
+                &[json!(plugin), binding["principal_id"].clone(), json!(ext)],
+            )?;
+            if parts.len() > 1 || mapped.is_some() && !parts.is_empty() {
+                return Err("AMBIGUOUS_REPLY: This quote identifies multiple deliveries".into());
+            }
+            if let Some(part) = parts.into_iter().next() {
+                mapped = Some((binding, part));
+            }
+        }
+        let (binding, part) = mapped.ok_or(INVALID_QUOTE)?;
+        if n(&binding, "enabled") != 1 {
+            return Err("FORBIDDEN: external account is paused".into());
+        }
+        let eligible = part["outcome_ms"]
+            .as_i64()
+            .map_or(part["status"] == "in_flight", |ms| ms >= cutoff);
+        if !eligible
+            || s(&part, "from_listener_id").is_empty()
+            || part["from_listener_id"] != part["delivery_sender"]
+        {
+            return Err(INVALID_QUOTE.into());
+        }
+        return Ok((binding, part));
+    }
+    let [binding] = bindings.as_slice() else {
+        return Err("AMBIGUOUS_REPLY: External account has duplicate bindings; reply to the specific message to choose its sender".into());
+    };
+    if n(binding, "enabled") != 1 {
+        return Err("FORBIDDEN: external account is paused".into());
+    }
+    let latest = one(
+        c,
+        "SELECT signal_id,from_listener_id FROM hub_channel_deliveries
+         WHERE plugin_id=? AND principal_id=? AND status='delivered' AND outcome_ms>=?
+         ORDER BY outcome_ms DESC,rowid DESC LIMIT 1",
+        &[
+            json!(plugin),
+            binding["principal_id"].clone(),
+            json!(cutoff),
+        ],
+    )?
+    .ok_or("LISTENER_NOT_FOUND: No recent sender; reply to a specific message")?;
+    if s(&latest, "from_listener_id").is_empty() {
+        return Err("LISTENER_NOT_FOUND: Latest notification has no return address; reply to a specific message".into());
+    }
+    Ok((binding.clone(), latest))
 }
 
 fn publish_human_reply(
@@ -3017,15 +3106,17 @@ fn publish_human_reply(
             let acked = ack_with_audit(c, &request, None, pid, events)?;
             (Some(request), acked["acked_at_ms"].clone())
         } else {
-            (None, json!(now_ms()))
+            (None, Value::Null)
         }
     } else {
         (None, Value::Null)
     };
-    Ok((
-        json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"acked_at_ms":acked_at_ms,"error":null}),
-        ack_request,
-    ))
+    let mut receipt = json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"acked_at_ms":acked_at_ms,"error":null});
+    if in_reply_to.is_some() && !source_retained {
+        // A matching local copy can converge without treating this as a Hub ACK.
+        receipt["parent_pruned_at_ms"] = json!(now_ms());
+    }
+    Ok((receipt, ack_request))
 }
 
 fn next_revision(c: &Connection) -> Result<i64, String> {
@@ -3120,10 +3211,19 @@ fn prune(c: &Connection) -> Result<(), String> {
         &[json!(now - 604_800_000)],
     )?;
     c.execute(
-        "DELETE FROM hub_channel_deliveries WHERE delivered_ms<? AND NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.signal_id=hub_channel_deliveries.signal_id)",
-        &[json!(now - 604_800_000)],
+        "DELETE FROM hub_channel_deliveries WHERE COALESCE(outcome_ms,delivered_ms)<? AND NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.signal_id=hub_channel_deliveries.signal_id)",
+        &[json!(now - REPLY_WINDOW_MS)],
     )?;
-    c.execute("DELETE FROM hub_channel_delivery_msgs WHERE NOT EXISTS(SELECT 1 FROM hub_channel_deliveries d WHERE d.plugin_id=hub_channel_delivery_msgs.plugin_id AND d.principal_id=hub_channel_delivery_msgs.principal_id AND d.signal_id=hub_channel_delivery_msgs.signal_id)",&[])?;
+    // Do not turn an ambiguous quote into a reply to its surviving sibling when
+    // maintenance removes only one of the owning deliveries.
+    c.execute("DELETE FROM hub_channel_delivery_msgs AS m WHERE NOT EXISTS (
+                   SELECT 1 FROM hub_channel_deliveries d
+                   WHERE d.plugin_id=m.plugin_id AND d.principal_id=m.principal_id AND d.signal_id=m.signal_id
+               ) AND NOT EXISTS (
+                   SELECT 1 FROM hub_channel_delivery_msgs other JOIN hub_channel_deliveries d
+                   USING (plugin_id,principal_id,signal_id)
+                   WHERE other.plugin_id=m.plugin_id AND other.principal_id=m.principal_id AND other.external_msg_id=m.external_msg_id
+               )", &[])?;
     c.execute(
         "DELETE FROM hub_event_subscriptions WHERE expires_at_ms<=?",
         &[json!(now)],
@@ -3970,8 +4070,8 @@ fn fence_in_flight(
         };
         retire_channel_warnings(c, id, pid, None)?;
         let delivered_ms = next_outcome_ms(c, id, pid)?;
-        c.execute("UPDATE hub_channel_deliveries SET status='effect_unknown',delivered_ms=?,next_retry_ms=0 WHERE plugin_id=? AND principal_id IN (?,?) AND status='in_flight'",
-            &[json!(delivered_ms), binding[0].clone(), binding[1].clone(), binding[2].clone()])?;
+        c.execute("UPDATE hub_channel_deliveries SET status='effect_unknown',delivered_ms=?,outcome_ms=?,next_retry_ms=0 WHERE plugin_id=? AND principal_id IN (?,?) AND status='in_flight'",
+            &[json!(delivered_ms), json!(now_ms()), binding[0].clone(), binding[1].clone(), binding[2].clone()])?;
         c.execute("UPDATE hub_channel_deliveries SET last_error=?,rowid=(SELECT MAX(rowid)+1 FROM hub_channel_deliveries) WHERE rowid=?", &[json!(error), warning["rowid"].clone()])?;
     }
     Ok(candidates)
