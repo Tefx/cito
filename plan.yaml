@@ -72068,7 +72068,7 @@ phases:
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -72116,8 +72116,6 @@ phases:
     - v103.consolidate
     - v103.fix-verify-findings
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-12T20:38:24.719856Z'
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
       Again & Landing Copy Test)
