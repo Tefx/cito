@@ -72490,7 +72490,7 @@ phases:
       - docs/EXPERIENCE.md OPS-04; v103.gate DELTA FAIL item resolved.'
   - id: v103.unify-invite-admission
     name: Unify OPS-04 Invite Saved-Profile Selection & Pre-Network Admission (v103)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Binding Upstream Architect Tier 2 PIVOT_PI_DOWN Ruling\
       \ — OPS-04, G3 `v103.gate.setup-preview-admission`):\n1. One shared pure offline\
@@ -72583,6 +72583,73 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-12T22:07:55.224464Z'
+    done_at: '2026-12-12T22:28:53.155025+00:00'
+    evidence: 'Artifact:
+
+      - Branch/Commit: ux/experience-rebuild @ 0564c77eda9939f611d9c51fea7884a762efccac
+      (rebased from 6e178c772dcb2d4b32bd406c73d3fd61af714438 over plan.yaml-only claim
+      commit 754d50c4; zero product diff delta; worktree .vectl/worktrees/v103.unify-invite-admission
+      removed & pruned; codegraph sync updated 6 files).
+
+
+      Changes (Architect PIVOT_PI_DOWN ruling):
+
+      - `ConfigSnapshot::invite_config()` (`crates/cito-native/src/core/config.rs:284`)
+      reads and validates one config snapshot while preserving raw profile JSON (absent/null
+      fields) alongside normalized remote-default check.
+
+      - `admit_hub_invite(text, raw)` (`crates/cito-native/src/core/daemon/host_hub.rs:527`)
+      removes empty-base pre-merge from `parse_hub_invite` (`host_hub.rs:427`), resolves
+      target profile first (`unique_hub_at_endpoint` when unnamed; `resolve_explicit_hub_name`
+      + `available_hub_name(HubNameUse::Rejoin)` constrained to requested spelling
+      vs `HubNameUse::Automatic` for forms), and runs `merge_hub_config(base, &patch)
+      -> validate_hub_draft(&mut draft)` against the actual `base` (`Value::Null`
+      only when fresh).
+
+      - Shared `admit_hub_invite` consumed by CLI `setup --dry-run --invite` (`crates/cito-native/src/core/setup.rs:1774`,
+      zero daemon start/probes/writes), daemon `parse_only` (`preview_hub_invite`
+      in `crates/cito-native/src/core/daemon/http_actions.rs:103`, pre-reload, projecting
+      `HubInvite::summary` without saved secrets), and daemon execution (`http_actions.rs:1121`,
+      retaining self-join fence, health probe, and in-lock checks).
+
+      - Parameterized parity tests expanded across CLI & daemon (`crates/cito-native/src/core/daemon/tests.rs`,
+      `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`: 34 cold +
+      16 saved profile cases covering G3 3 counterexamples, explicit casing/cross-endpoint
+      collision, selection-field disambiguation, disabled profiles, aliases/omitted
+      defaults, empty placeholders vs null, and zero secret leakage).
+
+
+      Verification (CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 --locked --test-threads=2):
+
+      - `cargo test --locked -p cito-native --lib core::config::`: 24 passed, 0 failed,
+      1 ignored
+
+      - `cargo test --locked -p cito-native --lib core::setup::`: 39 passed, 0 failed,
+      1 ignored
+
+      - `cargo test --locked -p cito-native --lib core::daemon::tests::`: 125 passed,
+      0 failed
+
+      - `cargo test --locked -p cito-native --lib core::daemon::event_tests::`: 26
+      passed, 0 failed
+
+      - `cargo test --locked -p cito-native --test native plugins::`: 113 passed,
+      0 failed
+
+      - `cargo test --locked -p cito-native --test native daemon::discovery_and_setup::`:
+      43 passed, 0 failed
+
+      - `cargo test --locked -p cito-native --test native daemon::config_and_hubs::`:
+      41 passed, 0 failed, 1 ignored
+
+      - Total: 411 passed, 0 failed; `rustfmt --edition 2021 --check` & `git diff
+      --check` clean.
+
+
+      Spec link:
+
+      - docs/EXPERIENCE.md OPS-04; docs/DESIGN.md:142-146; Architect PIVOT_PI_DOWN
+      ruling (`local:sig_cf4e5af0c0364aa5a749f2e64dc9006d`).'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
