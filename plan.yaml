@@ -70522,7 +70522,7 @@ phases:
     agent: gate-reviewer
   - id: v101.fix-peer-parity
     name: Fix Bidirectional Pruned-Parent Receipt Parity & Telegram Host Disambiguation
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [TG-04, E2E-07,\
       \ SHIP-04] `crates/cito-native/src/core/hub.rs` (`publish_human_reply`, ~line\
@@ -70584,6 +70584,25 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T17:49:16.104535Z'
+    done_at: '2026-12-12T18:01:07.185881+00:00'
+    evidence: 'Integrated commit: 0dc0fb9f650a25b2ff025af4a8ddf06f339fb84e on ux/experience-rebuild.
+
+      Files modified: crates/cito-native/src/core/hub.rs, crates/cito-native/src/core/daemon/mcp.rs,
+      crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/hub/cases.rs,
+      plugins/telegram/native.rs.
+
+      Fixes: (1) daemon/mcp.rs sends pruned_parent_receipt=true on send_reply_from_human;
+      hub.rs returns acked_at_ms=null + parent_pruned_at_ms=now_ms() for opted-in
+      callers and legacy acked_at_ms=now_ms() for legacy v0.32.0 callers (zero Hub
+      ACK/audit/event in both modes), restoring bidirectional pruned-parent local
+      read convergence (TG-04, E2E-07, SHIP-04). (2) Telegram sender_line strips .local
+      before shortening and uses middle-ellipsis on long host_name values preserving
+      suffix disambiguation and UTF-16 surrogate boundaries within legacy chunk budgets
+      (TG-03).
+
+      Checks run (CARGO_NET_OFFLINE=true, CARGO_BUILD_JOBS=4, --test-threads=2): core::hub::
+      (155 passed); core::daemon:: (156 passed); cito-plugin-telegram (33 passed);
+      native daemon::human_and_channels:: (21 passed).'
 - id: v102
   name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
     Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
