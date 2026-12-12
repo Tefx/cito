@@ -72906,7 +72906,7 @@ phases:
       1–4 (`PIVOT_PI_DOWN`); docs/EXPERIENCE.md OPS-04 / MAC-09.'
   - id: v103.fix-preview-replay-guard
     name: Guard OPS-04 Invite Preview Against Unreviewed setup_save_hub Replay (v103)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (OPS-04 `blind-tester` finding on `beb52204`):\n1.\
       \ **Read-only preview DTO isolation (`crates/cito-native/src/core/daemon/http_actions.rs`)**:\n\
@@ -72952,6 +72952,8 @@ phases:
     depends_on:
     - v103.fix-clipboard-rejoin-confirm
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-12T23:31:37.703953Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
