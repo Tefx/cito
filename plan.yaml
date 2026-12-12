@@ -71305,6 +71305,9 @@ phases:
       lookup is needed to reply to an Inbox message, zero hidden rebuild storms occur,
       and any unrun live display/VoiceOver hardware check is tagged `UNPROVEN`.
 
+      - Note: `MAC-09` clipboard rejoin evidence correlates with the integrated `v103.fix-clipboard-rejoin-confirm`
+      implementation once merged (no cross-phase dependency edge).
+
 
       Boundary:
 
@@ -71331,6 +71334,7 @@ phases:
     - crates/cito-native/tests/support/ui/settlement.rs
     depends_on:
     - v102.mac-consolidate
+    - v102.fix-send-signal-authority
     agent: integration-verifier
   - id: v102.audit-uiux
     name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
@@ -71381,6 +71385,7 @@ phases:
     - src/macos/SettingsSurface.swift
     depends_on:
     - v102.mac-consolidate
+    - v102.fix-send-signal-authority
     agent: uiux-auditor
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
@@ -71402,6 +71407,9 @@ phases:
       row-as-reader layout, retired duplicate keyboard oracle, extracted scoped view
       state, zero old/new parallel stack), Mac Parity Map completeness (`SHIP-02`),
       and inherited regression coverage (`SHIP-03`).
+
+      - Note: `MAC-09` clipboard rejoin evidence correlates with the integrated `v103.fix-clipboard-rejoin-confirm`
+      implementation once merged (no cross-phase dependency edge).
 
 
       Boundary:
@@ -71430,7 +71438,76 @@ phases:
     - src/macos/HeadlessOracle.swift
     depends_on:
     - v102.mac-consolidate
+    - v102.fix-send-signal-authority
     agent: gate-reviewer
+  - id: v102.fix-send-signal-authority
+    name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
+      (v102)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver (`send_signal` / `composer_result` Authority Cut-Set Closure):
+
+      1. Fix `crates/cito-native/src/core/daemon/http_actions.rs:1295-1304,2214-2228`
+      so `send_signal` / `composer_result` emits structured `committed` and `authority_changed`
+      matching Listen (`query_directory`).
+
+      2. Update `src/macos/WorkspaceState.swift` and `src/macos/Companion.swift` to
+      handle both arrival orders (`composer_result` arriving before vs. after the
+      refreshed authority snapshot) without accepting stale references, clearing active
+      drafts prematurely, or mis-ACKing cross-authority messages.
+
+      3. Verify with real daemon/UI pipe tests in `crates/cito-native/tests/support/ui/directory.rs`
+      and `crates/cito-native/tests/support/ui/settlement.rs` covering both arrival
+      orders, plus targeted daemon unit tests in `crates/cito-native/src/core/daemon/tests.rs`
+      and Swift/Rust checks.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/daemon/http_actions.rs`,
+      `src/macos/WorkspaceState.swift`, `src/macos/Companion.swift`, `crates/cito-native/tests/support/ui/directory.rs`,
+      `crates/cito-native/tests/support/ui/settlement.rs`, `crates/cito-native/src/core/daemon/tests.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`,
+      `plugins/*/bin/**`.
+
+
+      Admit:
+
+      - `send_signal` / `composer_result` emits structured `committed` and `authority_changed`
+      matching `query_directory`; Swift `WorkspaceState`/`Companion` handle both `composer_result`
+      and authority-snapshot arrival orders cleanly with zero stale-reference acceptance,
+      premature draft clearing, or cross-authority mis-ACK; real daemon/UI pipe tests
+      and daemon unit tests pass with zero warnings; scoped formatting and `git diff
+      --check` clean.
+
+
+      Recovery:
+
+      - Repair in place within `allowed_paths` without weakening assertions or touching
+      blocked paths.'
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui::directory:: -- --test-threads=2 && CITO_UI_HEADLESS=1 cargo test --locked
+      -p cito-native --test native ui::settlement:: -- --test-threads=2 && cargo test
+      --locked -p cito-native --lib core::daemon::tests:: -- --test-threads=2'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - src/macos/WorkspaceState.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v102.mac-consolidate
+    agent: senior-engineer
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
@@ -72045,6 +72122,7 @@ phases:
     - v103.fix-gate-findings
     - v103.fix-invite-preview-parity
     - v103.unify-invite-admission
+    - v103.fix-clipboard-rejoin-confirm
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72110,6 +72188,7 @@ phases:
     - v103.fix-gate-findings
     - v103.fix-invite-preview-parity
     - v103.unify-invite-admission
+    - v103.fix-clipboard-rejoin-confirm
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72163,6 +72242,7 @@ phases:
     - v103.fix-gate-findings
     - v103.fix-invite-preview-parity
     - v103.unify-invite-admission
+    - v103.fix-clipboard-rejoin-confirm
     agent: gate-reviewer
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
@@ -72689,6 +72769,86 @@ phases:
 
       - docs/EXPERIENCE.md OPS-04; docs/DESIGN.md:142-146; Architect PIVOT_PI_DOWN
       ruling (`local:sig_cf4e5af0c0364aa5a749f2e64dc9006d`).'
+  - id: v103.fix-clipboard-rejoin-confirm
+    name: Fix Clipboard/URL Invite Rejoin Confirmation & Daemon Single-Authority Preview
+      (v103)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (Binding Upstream Architect `PIVOT_PI_DOWN` Ruling\
+      \ — Clipboard/URL Invite Rejoin Confirmation):\n1. **Binding Contract 1 (Daemon-side\
+      \ single authority)**:\n   - Do not infer rejoin from `name`, `auth_mode`, or\
+      \ Swift `knownHubs` (`crates/cito-native/src/core/daemon/host_hub.rs:527-575`\
+      \ `target=Some` can also be an explicit fresh name).\n   - Daemon uniquely decides\
+      \ from the current real config and actual matched `base` at preview/submit time:\
+      \ submitted patch vs. resolved target vs. fresh vs. rejoin vs. reusable inherited\
+      \ credentials (`has_saved_token` / secretless capability flag, never echoing\
+      \ stored secrets and never dumping the merged draft as an editable Add form).\n\
+      \   - Accurately project saved non-secret config (`user`, `enabled`, `trust`,\
+      \ OIDC) for review.\n   - Preserve G3/G4 shared offline admission (`admit_hub_invite`)\
+      \ with zero ad-hoc empty-token special-casing.\n2. **Binding Contract 2 (Consume\
+      \ reviewed join intent cleanly)**:\n   - Confirming a clipboard/URL-paste review\
+      \ consumes the reviewed join intent—reusing existing `paste_hub_invite` commit\
+      \ & `admit_hub_invite` merge/validation (or shared helper), never rebuilding\
+      \ the preview summary into an unbased Add `setup_save_hub`.\n   - Do not naively\
+      \ tag all rejoins as `edit` (`src/macos/SettingsHubsTab.swift:1104-1123` removes\
+      \ default-hub toggle and sets omitted fields to null).\n   - Unchanged confirm\
+      \ preserves `user`, `disabled`/`enabled`, `trust`, OIDC, and retained token;\
+      \ explicit submitted overrides/allowed clears, user-reviewed default-Hub choice,\
+      \ and endpoint trust selection take effect while keeping remote-default guards\
+      \ and CLI independent semantics.\n   - Never re-read clipboard, auto-commit,\
+      \ replay unreviewed raw fields, or lose user edits.\n   - Preserve normal Add/Edit,\
+      \ bare-URL editor prompt, and explicit rename semantics.\n3. **Binding Contract\
+      \ 3 (CAS / Drift / Concurrency / Degraded Fallback)**:\n   - If target/account/endpoint/config\
+      \ changes between review and submit, or user edits invalidate inheritance preconditions,\
+      \ re-run admission and require re-confirmation—never silently switch targets,\
+      \ borrow stale credentials, or downgrade to an unbased overwriting Add.\n  \
+      \ - Preserve submit-time self-connect check, in-lock CAS, correlated request/generation\
+      \ guards, failed draft preservation, cancellation, and stale receipt isolation.\n\
+      \   - Safely degrade if older payload lacks rejoin authority rather than unbased\
+      \ overwrite.\n4. **Binding Contract 4 (End-to-End Real-Pipe Verification)**:\n\
+      \   - Verify the real `daemon -> Swift form -> actual Confirm action -> daemon\
+      \ -> reload persisted config` round-trip (not mocked DTOs or direct RPC alone)\
+      \ in `crates/cito-native/tests/support/ui/settings_hubs.rs` + daemon/CLI parity\
+      \ tests (`crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`),\
+      \ covering: bare clipboard URL promoted to JSON, structured invite input, unchanged\
+      \ disabled No-Auth `Work`/`alice` rejoin, valid saved Token with `\"\"` rejoin,\
+      \ fresh empty-token rejection, explicit fresh same-name different-endpoint,\
+      \ ambiguity rejection, default-Hub & trust choices, user edit & cancel, and\
+      \ profile change between review and submit; confirm zero unauthorized enable/probe\
+      \ and zero secret leakage.\n\nBoundary:\n- scope.allowed_paths: `crates/cito-native/src/core/daemon/host_hub.rs`,\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs`, `src/macos/Models.swift`,\
+      \ `src/macos/SurfaceStates.swift`, `src/macos/Companion.swift`, `src/macos/SettingsHubsTab.swift`,\
+      \ `crates/cito-native/tests/support/ui/settings_hubs.rs`, `crates/cito-native/src/core/daemon/tests.rs`,\
+      \ `crates/cito-native/tests/support/daemon/discovery_and_setup.rs` (plus `src/macos/HeadlessOracle.swift`\
+      \ only if minimal read-only state inspection requires it).\n- scope.blocked_paths:\
+      \ `plan.yaml`, `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.\n\
+      \nAdmit:\n- Daemon uniquely decides invite preview/rejoin/inherited-credential\
+      \ authority from real config without leaking secrets; Swift review confirmation\
+      \ consumes reviewed join intent cleanly with CAS/drift re-confirmation and safe\
+      \ degraded fallback; real-pipe UI + daemon/CLI parity tests pass cleanly with\
+      \ zero warnings; scoped formatting and `git diff --check` clean.\n\nRecovery:\n\
+      - Repair in place within `allowed_paths` without weakening assertions or touching\
+      \ blocked paths."
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui::settings_hubs:: -- --test-threads=2 && cargo test --locked -p cito-native
+      --lib core::daemon::tests:: -- --test-threads=2 && cargo test --locked -p cito-native
+      --test native daemon::discovery_and_setup:: -- --test-threads=2'
+    refs:
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - src/macos/Models.swift
+    - src/macos/SurfaceStates.swift
+    - src/macos/Companion.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v103.unify-invite-admission
+    agent: senior-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
