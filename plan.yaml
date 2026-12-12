@@ -71702,7 +71702,7 @@ phases:
     claimed_at: '2026-12-12T19:17:55.698902Z'
   - id: v103.plugin-claude-and-antigravity
     name: Claude Code & Antigravity Agent Host Plugins Experience Rebuild
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71763,6 +71763,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T19:17:55.699277Z'
+    done_at: '2026-12-12T19:26:45.950034+00:00'
+    evidence: 'Integrated rebased commit from 37592f0b23729cb8748174beba1a87a7d378df78
+      on ux/experience-rebuild (worktree removed, pruned, and CodeGraph synced).
+
+      AG-08 (`plugins/claude/{native.rs,plugin.json}`, `plugins/antigravity/{native.rs,plugin.json}`,
+      `tests/support/plugins/{claude,antigravity}.rs`): Claude lost delivery reply
+      records uncertain outcome and blocks replay fallback (hook queue != host delivery,
+      Claude.app Code-tab only); Antigravity verifies all reported conversation IDs
+      and fences replay on ambiguous post-send responses while allowing retry on definite
+      rejections.
+
+      Verified offline (`CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2`): cito-plugin-claude
+      4 passed, cito-plugin-antigravity 10 passed, native plugins::claude:: 27 passed,
+      native plugins::antigravity:: 13 passed, plus 5 receiver/caller/Hub checks.
+      Full live host apps remain UNPROVEN.'
   - id: v103.consolidate
     name: Phase v103 Cross-Host, MCP, CLI & Service Pages Consolidation
     status: pending
