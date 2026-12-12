@@ -72117,7 +72117,7 @@ phases:
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
       Again & Landing Copy Test)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -72199,6 +72199,8 @@ phases:
     depends_on:
     - v103.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-12T20:30:14.072632Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
