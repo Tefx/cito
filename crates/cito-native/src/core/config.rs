@@ -279,6 +279,18 @@ impl ConfigSnapshot {
         try_normalize_existing_config(Some(text))
     }
 
+    /// Validate one snapshot. Only the default indicator uses normalized
+    /// profiles; invite selection and merge must retain absent saved fields.
+    pub(super) fn invite_config(&self) -> Result<(Value, bool), String> {
+        let (default, profiles, _) = self.normalized()?;
+        let remote_default = profiles
+            .get(&default)
+            .is_some_and(|p| hub_enabled(p) && configured_hub_url(p) != "local://");
+        let raw = serde_json::from_slice(self.bytes()?)
+            .map_err(|e| format!("Invalid config.json: {e}"))?;
+        Ok((raw, remote_default))
+    }
+
     pub(super) fn check_current(&self, path: &Path) -> Result<(), String> {
         if *self != Self::read(path)? {
             return Err("STALE_GENERATION: Configuration changed during reset".into());
@@ -800,7 +812,10 @@ pub(super) fn unique_hub_at_endpoint<'a>(
 
 pub(super) enum HubNameUse<'a> {
     Fresh,
+    /// Only the requested spelling can select a saved account.
     Rejoin,
+    /// A form's derived name can match a previously generated suffix.
+    Automatic,
     Rename(&'a str),
 }
 
@@ -825,9 +840,9 @@ pub(super) fn available_hub_name(
             });
             match other {
                 None => return name,
-                // Reuse the saved spelling when rejoining the same profile.
                 Some((saved, existing))
-                    if matches!(usage, HubNameUse::Rejoin)
+                    if (matches!(usage, HubNameUse::Automatic)
+                        || matches!(usage, HubNameUse::Rejoin) && name == base)
                         && crate::plugins::same_canonical_hub_endpoint(
                             configured_hub_url(existing),
                             url.as_str().unwrap_or_default(),
@@ -917,6 +932,14 @@ pub(super) fn admit_hub_config(
         return Ok((config, None, HubProbeOutcome::Skipped));
     }
     validate_hub_draft(&mut config)?;
+    discover_validated_hub(config, explicit_auth, health)
+}
+
+pub(super) fn discover_validated_hub(
+    config: Value,
+    explicit_auth: bool,
+    health: Option<HubProbeOutcome>,
+) -> Result<(Value, Option<&'static str>, HubProbeOutcome), String> {
     let health = if hub_enabled(&config) {
         health.unwrap_or_else(|| probe_hub_health(configured_hub_url(&config), true))
     } else {
@@ -1093,11 +1116,21 @@ fn probe_shared_token(url: &str, token: &str) -> Result<Option<&'static str>, St
     }
 }
 
+pub(super) fn inferred_hub_auth_mode(config: &Value) -> Option<&'static str> {
+    let nonempty = |key: &str| config[key].as_str().is_some_and(|s| !s.trim().is_empty());
+    if nonempty("token") {
+        Some("token")
+    } else if nonempty("issuer") || nonempty("clientId") {
+        Some("oidc")
+    } else {
+        None
+    }
+}
+
 fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, String> {
     if let Some(name) = health.name() {
         config["discovered_name"] = json!(name);
     }
-    let nonempty = |key: &str| config[key].as_str().is_some_and(|s| !s.trim().is_empty());
     if config["url"] == "local://" {
         config["authMode"] = json!("none");
         return Ok(config);
@@ -1106,9 +1139,7 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
         .as_str()
         .unwrap_or_else(|| match health {
             HubProbeOutcome::Healthy { auth_mode, .. } => auth_mode,
-            _ if nonempty("token") => "token",
-            _ if nonempty("issuer") || nonempty("clientId") => "oidc",
-            _ => "none",
+            _ => inferred_hub_auth_mode(&config).unwrap_or("none"),
         })
         .to_owned();
     if let HubProbeOutcome::Healthy {

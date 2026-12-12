@@ -1,7 +1,7 @@
 use super::{
     channels::{channel_action_kind, dispatch_channel_action},
     host_hub::{
-        host_hub_server_config, parse_hub_invite, prepare_host_hub_server, validate_hub_endpoints,
+        admit_hub_invite, host_hub_server_config, prepare_host_hub_server, validate_hub_endpoints,
     },
     mcp::{run_captured, Detaches, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
@@ -12,7 +12,7 @@ use crate::core::{
     config::{
         apply_host_hub_patch, available_hub_name, configured_hub_url, hub_enabled,
         ordered_hub_names, repair_default_hub, resolve_hub_trust, same_effective_hub_config,
-        same_effective_hub_config_ignoring_trust, valid_advertised_name, HubNameUse,
+        same_effective_hub_config_ignoring_trust, HubNameUse,
     },
     database::Connection,
     http_boundary::{coded_error, is_oidc_role_denial, ErrorCode},
@@ -100,28 +100,67 @@ fn edited_hub(action: &Value) -> Option<String> {
         .or_else(|| resolve_explicit_hub_name(string(action, "name")))
 }
 
-fn invite_hub_name(invite: &Value, advertised: Option<&str>, raw: &Value) -> String {
-    let requested = string(invite, "name");
-    let base = if requested.is_empty() {
-        advertised.map(str::to_owned)
-    } else if let Some(name) =
-        resolve_explicit_hub_name(requested).filter(|name| valid_advertised_name(name))
+fn preview_hub_invite(action: &Value, raw: &Value, remote_default: bool) -> Result<Value, String> {
+    let text = string(action, "invite").trim();
+    let mut preview = if text.starts_with('{')
+        || text
+            .strip_prefix("cito")
+            .is_some_and(|s| s.starts_with(char::is_whitespace))
     {
-        Some(name)
+        let invite = admit_hub_invite(text, raw)?;
+        let mut preview = invite.summary(raw);
+        let patch = invite.patch;
+        // Project only submitted form fields, never inherited credentials.
+        for key in [
+            "op",
+            "url",
+            "user",
+            "issuer",
+            "clientId",
+            "redirectPort",
+            "token",
+            "set_default",
+        ] {
+            if let Some(value) = patch.get(key) {
+                preview[key] = value.clone();
+            }
+        }
+        preview["endpoint"] = json!(canonical_hub_endpoint(string(&patch, "url"))?);
+        if let Some(name) = invite.target {
+            preview["name"] = json!(name);
+        }
+        if patch["authMode"].is_string() {
+            preview["authMode"] = preview["auth_mode"].clone();
+        }
+        if let Some(port) = patch.get("redirectPort") {
+            preview["redirect_port"] = port.clone();
+        }
+        if remote_default {
+            preview["set_default"] = json!(false);
+        }
+        preview
     } else {
-        // Let save_hub reject the explicit spelling without deriving or disambiguating it.
-        return requested.to_owned();
+        // Live URL typing and rename hints are not submitted joins.
+        match canonical_hub_endpoint(text) {
+            Ok(endpoint) if endpoint == "local://" => {
+                json!({"url":endpoint,"endpoint":endpoint,"trust":"trusted","auth_mode":"none"})
+            }
+            Ok(endpoint) => {
+                let editing = action["original_name"].as_str().filter(|s| !s.is_empty());
+                let name = available_hub_name(
+                    None,
+                    raw["hubs"].as_object(),
+                    &json!(text),
+                    editing.map_or(HubNameUse::Automatic, HubNameUse::Rename),
+                );
+                let trust = resolve_hub_trust(raw["hubs"].get(&name), &endpoint, None)?;
+                json!({"url":text,"endpoint":endpoint,"resolved_name":name,"trust":trust.as_str(),"auth_mode":"auto"})
+            }
+            Err(_) => json!({"url":text,"endpoint":""}),
+        }
     };
-    available_hub_name(
-        base,
-        raw["hubs"].as_object(),
-        &invite["url"],
-        if requested.is_empty() {
-            HubNameUse::Fresh
-        } else {
-            HubNameUse::Rejoin
-        },
-    )
+    preview["has_enabled_remote_default"] = json!(remote_default);
+    Ok(preview)
 }
 
 fn rename_hub_token(from: &Path, to: &Path, case_only: bool) -> Result<(), String> {
@@ -437,6 +476,9 @@ fn settle_action(
             }
             s.emit(frame);
         }
+    }
+    if action["op"] == "paste_hub_invite" && action["parse_only"] == true {
+        return result;
     }
     if refreshes_setup(action) && result.is_ok() {
         s.emit_settings_receipt(action, &result, None);
@@ -1076,97 +1118,99 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         s.emit(receipt.clone());
         return Ok(receipt);
     }
-    if op == "setup_save_hub" || (op == "paste_hub_invite" && action["parse_only"] != true) {
-        let before = s.raw_config()?;
+    if matches!(op, "setup_save_hub" | "paste_hub_invite") {
+        use crate::core::config::{
+            admit_hub_config, canonicalize_hub_aliases, discover_validated_hub, merge_hub_config,
+            probe_hub_health,
+        };
         let mut resolved = None;
         let mut replay = None;
-        use crate::core::config::{
-            admit_hub_config, canonicalize_hub_aliases, merge_hub_config, probe_hub_health,
-        };
-        let invite = op == "paste_hub_invite";
-        let mut submitted = if invite {
-            parse_hub_invite(string(action, "invite"))?
+        let (before, base) = if op == "paste_hub_invite" {
+            let (raw, remote_default) = s.config_snapshot()?.invite_config()?;
+            // A preview must not reload slots, start workers or publish state.
+            if action["parse_only"] == true {
+                let preview = preview_hub_invite(action, &raw, remote_default)?;
+                s.emit(json!({"op":"hub_invite","source_op":op,"request_id":action["request_id"],"config":preview}));
+                return Ok(json!({"ok":true,"config":preview}));
+            }
+            (raw, None)
         } else {
-            action.clone()
-        };
-        let base = if invite {
-            Ok(Value::Null)
-        } else {
-            save_hub_base(s, &before, &submitted, &mut replay)
+            let raw = s.raw_config()?;
+            let base = save_hub_base(s, &raw, action, &mut replay);
+            (raw, Some(base))
         };
         // Refuse a self-invite before contacting its discovery endpoint. The
         // locked save rechecks the entire profile with the then-current port.
         let address = s.host_server.as_ref().map(|server| server.address);
         drop(guard);
-        let probe_started = Instant::now();
-        let discovered = base.and_then(|mut base| {
-            let mut patch = submitted
-                .get("config")
-                .filter(|v| v.is_object())
-                .unwrap_or(&submitted)
-                .clone();
-            canonicalize_hub_aliases(&mut patch);
-            let mut health = None;
-            if invite {
-                let url = configured_hub_url(&patch);
-                let unnamed = string(&patch, "name").is_empty();
-                let saved = if unnamed {
-                    crate::core::config::unique_hub_at_endpoint(before["hubs"].as_object(), &patch)?
-                } else {
-                    None
-                };
-                let name = if let Some(saved) = saved {
-                    saved.to_owned()
-                } else {
-                    if unnamed {
-                        if hub_enabled(&patch) && super::host_hub::is_own_host_hub_url(url, address)
-                        {
-                            return Err(super::host_hub::OWN_HUB_ERROR.into());
-                        }
-                        health = Some(probe_hub_health(url, hub_enabled(&patch)));
-                    }
-                    invite_hub_name(&patch, health.as_ref().and_then(|h| h.name()), &before)
-                };
-                base = before["hubs"][&name].clone();
-                resolved = Some(name);
-            }
-            let choice = patch
-                .as_object_mut()
-                .and_then(|fields| fields.remove("trust"))
-                .or_else(|| submitted.get("trust").cloned());
-            let mut merged = merge_hub_config(&base, &patch)?;
-            let trust_choice = choice.filter(|_| {
-                submitted["trust_url"]
-                    .as_str()
-                    .or_else(|| patch["trust_url"].as_str())
-                    .is_none_or(|url| same_canonical_hub_endpoint(url, configured_hub_url(&merged)))
-            });
-            if let Some(trust) = &trust_choice {
-                merged["trust"] = trust.clone();
-            }
-            if hub_enabled(&merged)
-                && super::host_hub::is_own_host_hub_url(configured_hub_url(&merged), address)
+        let check_self = |draft: &Value| -> Result<(), String> {
+            if hub_enabled(draft)
+                && super::host_hub::is_own_host_hub_url(configured_hub_url(draft), address)
             {
                 return Err(super::host_hub::OWN_HUB_ERROR.into());
             }
-            let explicit_auth = patch["authMode"].is_string();
-            let metadata_edit = ["user", "autoListen", "trust"]
-                .iter()
-                .any(|key| merged.get(*key) != base.get(*key))
-                || edited_hub(&submitted).is_some_and(|name| {
-                    submitted["name"]
+            Ok(())
+        };
+        let probe_started = Instant::now();
+        let mut submitted;
+        let discovered = if let Some(base) = base {
+            submitted = action.clone();
+            base.and_then(|base| {
+                let mut patch = submitted
+                    .get("config")
+                    .filter(|v| v.is_object())
+                    .unwrap_or(&submitted)
+                    .clone();
+                canonicalize_hub_aliases(&mut patch);
+                let choice = patch
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("trust"))
+                    .or_else(|| submitted.get("trust").cloned());
+                let mut merged = merge_hub_config(&base, &patch)?;
+                let trust_choice = choice.filter(|_| {
+                    submitted["trust_url"]
                         .as_str()
-                        .is_some_and(|new| !new.is_empty() && new != name)
+                        .or_else(|| patch["trust_url"].as_str())
+                        .is_none_or(|url| {
+                            same_canonical_hub_endpoint(url, configured_hub_url(&merged))
+                        })
                 });
-            admit_hub_config(
-                &base,
-                merged,
-                explicit_auth,
-                invite || submitted["reset_name"] == true || (explicit_auth && !metadata_edit),
-                health,
-            )
-            .map(|(config, warning, health)| (config, trust_choice, warning, health))
-        });
+                if let Some(trust) = &trust_choice {
+                    merged["trust"] = trust.clone();
+                }
+                check_self(&merged)?;
+                let explicit_auth = patch["authMode"].is_string();
+                let metadata_edit = ["user", "autoListen", "trust"]
+                    .iter()
+                    .any(|key| merged.get(*key) != base.get(*key))
+                    || edited_hub(&submitted).is_some_and(|name| {
+                        submitted["name"]
+                            .as_str()
+                            .is_some_and(|new| !new.is_empty() && new != name)
+                    });
+                admit_hub_config(
+                    &base,
+                    merged,
+                    explicit_auth,
+                    submitted["reset_name"] == true || (explicit_auth && !metadata_edit),
+                    None,
+                )
+                .map(|(config, warning, health)| (config, trust_choice, warning, health))
+            })
+        } else {
+            let invite = admit_hub_invite(string(action, "invite"), &before)?;
+            check_self(&invite.draft)?;
+            let health = invite.target.is_none().then(|| {
+                probe_hub_health(
+                    configured_hub_url(&invite.draft),
+                    hub_enabled(&invite.draft),
+                )
+            });
+            resolved = Some(invite.resolved_name(&before, health.as_ref().and_then(|h| h.name())));
+            submitted = invite.patch;
+            discover_validated_hub(invite.draft, submitted["authMode"].is_string(), health)
+                .map(|(config, warning, health)| (config, None, warning, health))
+        };
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.check_action(ui)?;
@@ -1561,7 +1605,8 @@ impl DaemonService {
             && (replay_destination.is_some()
                 || configured_hub_url(&before["hubs"][&original]) != "local://");
         let requested_name = if !reset_requested
-            && (editing || action["name_explicit"] == true || resolved_hub.is_some())
+            && resolved_hub.is_none()
+            && (editing || action["name_explicit"] == true)
         {
             string(action, "name").trim()
         } else {
@@ -1624,7 +1669,7 @@ impl DaemonService {
                     if reset_name {
                         HubNameUse::Rename(&original)
                     } else {
-                        HubNameUse::Rejoin
+                        HubNameUse::Automatic
                     },
                 )
             };
@@ -2798,61 +2843,6 @@ impl DaemonService {
                     v["hub_order"] = json!(order);
                     Ok(())
                 })?;
-            }
-            "paste_hub_invite" => {
-                let trimmed = string(action, "invite").trim();
-                let structured = trimmed.starts_with('{')
-                    || trimmed
-                        .strip_prefix("cito")
-                        .is_some_and(|s| s.starts_with(char::is_whitespace));
-                let mut invite = if structured {
-                    let mut invite = parse_hub_invite(trimmed)?;
-                    invite["endpoint"] = json!(canonical_hub_endpoint(string(&invite, "url"))?);
-                    invite
-                } else {
-                    match canonical_hub_endpoint(trimmed) {
-                        Ok(endpoint) if endpoint == "local://" => {
-                            json!({"url":endpoint,"endpoint":endpoint})
-                        }
-                        Ok(endpoint) => json!({"url":trimmed,"endpoint":endpoint}),
-                        Err(_) => json!({"url":trimmed,"endpoint":""}),
-                    }
-                };
-                let raw = self.raw_config()?;
-                let (default, profiles, _) =
-                    crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
-                if !matches!(string(&invite, "endpoint"), "" | "local://") {
-                    let editing = action["original_name"].as_str().filter(|s| !s.is_empty());
-                    let resolved = available_hub_name(
-                        None,
-                        raw["hubs"].as_object(),
-                        &invite["url"],
-                        editing.map_or(HubNameUse::Rejoin, HubNameUse::Rename),
-                    );
-                    invite["resolved_name"] = json!(resolved);
-                }
-                invite["has_enabled_remote_default"] = json!(profiles
-                    .get(&default)
-                    .is_some_and(|p| hub_enabled(p) && configured_hub_url(p) != "local://"));
-                if let Some(endpoint) = invite["endpoint"].as_str().filter(|url| !url.is_empty()) {
-                    let name = invite["name"]
-                        .as_str()
-                        .or(invite["resolved_name"].as_str())
-                        .unwrap_or("local");
-                    invite["trust"] =
-                        json!(resolve_hub_trust(profiles.get(name), endpoint, None)?.as_str());
-                    invite["auth_mode"] = json!(crate::core::hub::configured_auth_mode(&invite)
-                        .unwrap_or(if invite["token"].is_string() {
-                            "token"
-                        } else {
-                            "auto"
-                        }));
-                }
-                if structured && invite["has_enabled_remote_default"] == true {
-                    invite["set_default"] = json!(false);
-                }
-                self.emit(json!({"op":"hub_invite","source_op":"paste_hub_invite","request_id":action["request_id"],"config":invite}));
-                return Ok(ToolCall::Ready(json!({"ok":true,"config":invite})));
             }
             "mark_activity_read" | "clear_activity_history_protected" => {
                 use crate::core::state::ActivityBulk;

@@ -1771,18 +1771,19 @@ pub fn run_setup_cli(args: &[String]) {
                     });
                     println!("{receipt}");
                 } else {
-                    read_normalized_config(&config_path)?;
+                    let mut receipt = json!({"ok":true,"dry_run":true,"op":action["op"],
+                        "configPath":config_path,"stateDir":state_dir});
                     let detail = if let Some(invite) = action["invite"].as_str() {
-                        super::daemon::host_hub::parse_hub_invite(invite)?;
+                        let (raw, _) = ConfigSnapshot::read(&config_path)?.invite_config()?;
+                        let admitted = super::daemon::host_hub::admit_hub_invite(invite, &raw)?;
+                        receipt["config"] = admitted.summary(&raw);
                         "Import an invite into this profile; live availability not checked"
                     } else {
+                        read_normalized_config(&config_path)?;
                         "Print an invite from the running shared Hub; live availability not checked"
                     };
-                    println!(
-                        "{}",
-                        json!({"ok":true,"dry_run":true,"op":action["op"],
-                        "configPath":config_path,"stateDir":state_dir,"detail":detail})
-                    );
+                    receipt["detail"] = json!(detail);
+                    println!("{receipt}");
                 }
                 return Ok(false);
             }

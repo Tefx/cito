@@ -1287,7 +1287,7 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
                     frames.iter().map(|v| string(v, "op")).collect::<Vec<_>>(),
                     ["hub_invite"]
                 );
-                assert_eq!(frames[0]["config"]["resolved_name"], "remote");
+                assert_eq!(frames[0]["config"]["resolved_name"], target);
                 assert_eq!(frames[0]["config"]["url"], work_url);
                 assert_eq!(frames[0]["config"]["endpoint"], work_url);
                 assert_eq!(s.hub_error(target).unwrap().0, "old error");
@@ -2273,7 +2273,9 @@ fn invite_preview_and_save_reject_invalid_drafts_before_discovery() -> Result<()
     }
     for option in ["--user self", "--auth unknown", "--redirect-port 65536"] {
         let invite = format!("cito\tsetup --url {url} {option}");
-        let error = super::host_hub::parse_hub_invite(&invite).unwrap_err();
+        let error = super::host_hub::admit_hub_invite(&invite, &before)
+            .err()
+            .unwrap();
         invites.push((invite, error));
     }
     for (invite, error) in invites {
@@ -2287,6 +2289,60 @@ fn invite_preview_and_save_reject_invalid_drafts_before_discovery() -> Result<()
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    Ok(())
+}
+
+#[test]
+fn invite_preview_keeps_saved_secrets_private_and_advertised_names_fresh() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    service.mutate_config(|raw| {
+        raw["hubs"]["Work"] = json!({"url":url,"enabled":false,"user":"alice","trust":"trusted",
+            "token":"saved-token","clientSecret":"saved-secret"});
+        Ok(())
+    })?;
+    let before = service.raw_config()?;
+    let mailbox = Arc::new(UiMailbox::default());
+    service.ui = Some(mailbox.clone());
+    for (patch, name, auth, trust) in [
+        (json!({"url":url,"token":""}), "Work", "token", "trusted"),
+        (
+            json!({"url":url,"user":"bob"}),
+            "remote",
+            "auto",
+            "untrusted",
+        ),
+    ] {
+        let receipt = service.action(
+            &json!({"op":"paste_hub_invite","parse_only":true,"invite":patch.to_string()}),
+        )?;
+        let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        assert_eq!(frame["op"], "hub_invite");
+        assert_eq!(frame["config"], receipt["config"]);
+        assert_eq!(frame["config"]["resolved_name"], name);
+        assert_eq!(frame["config"]["auth_mode"], auth);
+        assert_eq!(frame["config"]["trust"], trust);
+        assert_eq!(frame["config"].get("token"), patch.get("token"));
+        assert!(!frame.to_string().contains("saved-"));
+        assert!(mailbox.pending.lock().unwrap().is_empty());
+    }
+    assert_eq!(service.raw_config()?, before);
+    let server = serve_responses(
+        listener,
+        [(200, json!({"ok":true,"auth_mode":"none","name":"work"}))],
+    );
+    let receipt = service.action(
+        &json!({"op":"paste_hub_invite","invite":format!("cito setup --url {url} --user bob")}),
+    );
+    server.join().unwrap()?;
+    assert_eq!(receipt?["committed"], true);
+    let saved = service.raw_config()?;
+    assert_eq!(saved["hubs"]["Work"], before["hubs"]["Work"]);
+    let fresh = &saved["hubs"]["work-2"];
+    assert_eq!(fresh["user"], "bob");
+    assert_eq!(fresh["trust"], "untrusted");
+    assert!(fresh.get("token").is_none() && fresh.get("clientSecret").is_none());
     Ok(())
 }
 
@@ -2754,6 +2810,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
             ("setup_save_hub", "127", false, false, "remote"),
             ("setup_save_hub", "work", true, true, "work"),
             ("setup_save_hub", "work", true, false, "work"),
+            ("paste_hub_invite", "alias", false, true, "alias"),
             ("paste_hub_invite", "alias", false, false, "alias"),
             ("paste_hub_invite", "", false, false, "team_hub-2"),
             ("setup_save_hub", "team_hub-2", false, false, "team_hub-2"),
@@ -2802,7 +2859,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
             crate::plugins::with_config_lock(&config.config_path, || Ok(()))?;
             if concurrent {
                 s.mutate_config(|raw| {
-                    raw["theme"] = json!("dark");
+                    raw["theme"] = json!(target);
                     Ok(())
                 })?;
             }
@@ -8273,7 +8330,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                     "invite_command",
                 ))?;
                 assert_eq!(invite["token"], "previous-token");
-                assert_eq!(invite["auth_mode"], "token");
+                assert_eq!(invite["authMode"], "token");
                 assert_eq!(invite["url"], format!("http://{address}"));
                 assert_eq!(service.host_server.as_ref().unwrap().address, address);
                 assert_eq!(

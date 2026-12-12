@@ -1,9 +1,12 @@
 use super::DaemonService;
 use crate::core::{
     auth::HubAuth,
-    config::{canonicalize_hub_aliases, merge_hub_config, validate_hub_draft},
+    config::{
+        available_hub_name, canonicalize_hub_aliases, inferred_hub_auth_mode, merge_hub_config,
+        unique_hub_at_endpoint, valid_advertised_name, validate_hub_draft, HubNameUse,
+    },
     hub::{HubServer, PreparedHubServer},
-    identity::{normalize_slug, os_host_name, string},
+    identity::{normalize_slug, os_host_name, resolve_explicit_hub_name, string},
 };
 use serde_json::{json, Value};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -424,7 +427,7 @@ pub(crate) fn hub_name_from_url(raw: &str) -> String {
         .unwrap_or_else(|| "remote".into())
 }
 
-pub(in crate::core) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
+pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     let invalid = || "INVALID_INPUT: Invalid hub invite".to_owned();
     let mut value = if raw.starts_with('{') {
@@ -489,36 +492,87 @@ pub(in crate::core) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
     if value["name"].is_null() {
         value["name"] = value["hub"].clone();
     }
-    // Leave absent names for setup_save_hub to derive and disambiguate under
-    // the configuration lock. Explicit names use the same normalization there.
     let name = string(&value, "name");
-    if name.trim().eq_ignore_ascii_case("local")
+    if !(value["name"].is_null() || value["name"].is_string())
+        || name.trim().eq_ignore_ascii_case("local")
         || (!name.is_empty() && !name.chars().any(|c| c.is_ascii_alphanumeric()))
     {
         return Err(invalid());
     }
-    // Validate against an empty profile before even an unnamed invite can probe.
-    // Return the patch, not the merged draft: null clears and inherited trust
-    // must be resolved against the actual saved profile on rejoin.
     canonicalize_hub_aliases(&mut value);
-    let mut draft = merge_hub_config(&Value::Null, &value)?;
-    validate_hub_draft(&mut draft)?;
-    if draft["url"] == "local://" {
+    let url = crate::plugins::validate_nats_url(
+        value["url"]
+            .as_str()
+            .ok_or("INVALID_INPUT: Hub URL must be a string")?,
+    )?;
+    if url == "local://" {
         return Err(invalid());
     }
-    value["url"] = draft["url"].take();
-    if let Some(mode) = draft.get("authMode") {
-        value["authMode"] = mode.clone();
-        value["auth_mode"] = mode.clone();
-    }
-    if let Some(port) = draft.get("redirectPort") {
-        value["redirect_port"] = port.clone();
-    }
+    value["url"] = json!(url);
     value["op"] = json!("setup_save_hub");
     if value["set_default"].is_null() {
         value["set_default"] = json!(true);
     }
     Ok(value)
+}
+
+/// Only an unnamed, unmatched invite may take its name from discovery.
+/// The draft can contain saved secrets; only the submitted patch is public.
+pub(in crate::core) struct HubInvite {
+    pub(super) patch: Value,
+    pub(super) draft: Value,
+    pub(super) target: Option<String>,
+}
+
+pub(in crate::core) fn admit_hub_invite(text: &str, raw: &Value) -> Result<HubInvite, String> {
+    let patch = parse_hub_invite(text)?;
+    let hubs = raw["hubs"].as_object();
+    let requested = string(&patch, "name");
+    let target = if requested.is_empty() {
+        unique_hub_at_endpoint(hubs, &patch)?.map(str::to_owned)
+    } else {
+        let name = resolve_explicit_hub_name(requested)
+            .filter(|name| valid_advertised_name(name))
+            .ok_or("INVALID_INPUT: Invalid hub name")?;
+        Some(available_hub_name(
+            Some(name),
+            hubs,
+            &patch["url"],
+            HubNameUse::Rejoin,
+        ))
+    };
+    let base = target
+        .as_ref()
+        .and_then(|name| raw["hubs"].get(name))
+        .unwrap_or(&Value::Null);
+    let mut draft = merge_hub_config(base, &patch)?;
+    validate_hub_draft(&mut draft)?;
+    Ok(HubInvite {
+        patch,
+        draft,
+        target,
+    })
+}
+
+impl HubInvite {
+    pub(super) fn resolved_name(&self, raw: &Value, advertised: Option<&str>) -> String {
+        self.target.clone().unwrap_or_else(|| {
+            available_hub_name(
+                advertised.map(str::to_owned),
+                raw["hubs"].as_object(),
+                &self.patch["url"],
+                HubNameUse::Fresh,
+            )
+        })
+    }
+
+    pub(in crate::core) fn summary(&self, raw: &Value) -> Value {
+        let auth = self.draft["authMode"]
+            .as_str()
+            .or_else(|| inferred_hub_auth_mode(&self.draft))
+            .unwrap_or("auto");
+        json!({"resolved_name":self.resolved_name(raw, None),"auth_mode":auth,"trust":self.draft["trust"]})
+    }
 }
 
 impl DaemonService {

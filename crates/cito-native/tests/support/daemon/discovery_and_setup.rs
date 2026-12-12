@@ -1227,15 +1227,40 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     let endpoint = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     endpoint.set_nonblocking(true).unwrap();
     let url = format!("http://{}", endpoint.local_addr().unwrap());
-    let mut cases = vec![
-        (format!("cito setup --url {url} --hub work"), None),
-        ("not-an-invite".into(), Some("Invalid hub invite")),
-        (format!("cito setup --url {url} --user self"), Some("User must")),
-        (format!("cito setup --url {url} --auth unknown"), Some("access mode")),
-        (format!("cito setup --url {url} --redirect-port 65536"), Some("Invalid hub invite")),
-        (json!({"url":format!(" {url} "),"auth_mode":"none","redirectPort":0}).to_string(), None),
-        (json!({"url":url,"authMode":"none","auth_mode":42,"redirect_port":65535,"oidcRedirectPort":-1}).to_string(), None),
+    let invalid = Err("Invalid hub invite");
+    let empty = Err("non-empty Hub token");
+    let fresh = Ok(("remote", "none", "untrusted"));
+    let mut cold = vec![
+        (format!("cito setup --url {url} --hub work"), Ok(("work", "auto", "untrusted"))),
+        ("not-an-invite".into(), invalid),
+        (format!("cito setup --url {url} --user self"), Err("User must")),
+        (format!("cito setup --url {url} --auth unknown"), Err("access mode")),
+        (format!("cito setup --url {url} --redirect-port 65536"), invalid),
+        (json!({"url":format!(" {url} "),"auth_mode":"none","redirectPort":0}).to_string(), fresh),
+        (json!({"url":url,"authMode":"none","auth_mode":42,"redirect_port":65535,"oidcRedirectPort":-1}).to_string(), fresh),
+        (json!({"url":url,"token":""}).to_string(), empty),
+        (json!({"url":url,"token":null}).to_string(), Err("token must be a string")),
+        (json!({"url":url,"token":"invalid token"}).to_string(), Err("Invalid Hub token")),
+        (json!({"url":url,"auth":"NONE","redirectPort":null}).to_string(), fresh),
+        (json!({"url":url,"auth":"none","oidcRedirectPort":65535}).to_string(), fresh),
+        (json!({"url":"local://"}).to_string(), invalid),
+        (json!({"url":url,"name":"Local"}).to_string(), invalid),
+        (json!({"url":url,"hub":"!local"}).to_string(), Err("Invalid hub name")),
+        (json!({"url":url,"name":"a".repeat(33)}).to_string(), Err("Invalid hub name")),
+        (json!({"url":url,"name":42}).to_string(), invalid),
+        (json!({"url":format!("{url}/a b")}).to_string(), Err("Hub URL")),
+        (format!("cito setup --url {url} --trust trusted"), invalid),
     ];
+    for field in [
+        "trust",
+        "--trust",
+        "config",
+        "edit",
+        "original_name",
+        "reset_name",
+    ] {
+        cold.push((json!({"url":url,field:true}).to_string(), invalid));
+    }
     for (key, invalid, error) in [
         ("authMode", json!(42), "access mode"),
         ("auth_mode", json!(42), "access mode"),
@@ -1249,8 +1274,49 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     ] {
         let mut draft = json!({"url":url});
         draft[key] = invalid;
-        cases.push((draft.to_string(), Some(error)));
+        cold.push((draft.to_string(), Err(error)));
     }
+    let mut cases: Vec<_> = cold
+        .into_iter()
+        .map(|(input, result)| (json!({}), input, result))
+        .collect();
+    let token_endpoint = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    token_endpoint.set_nonblocking(true).unwrap();
+    let token_url = format!("http://{}", token_endpoint.local_addr().unwrap());
+    let token = "saved-private-token";
+    let secret = "saved-private-secret";
+    // Omitting authMode must not have the effect of explicitly selecting none.
+    let work = json!({"natsUrl":format!("{token_url}/"),"disabled":true,"user":"alice",
+        "token":token,"trust":"trusted","clientSecret":secret,"oidcRedirectPort":4321});
+    let one = json!({"Work":work});
+    let mut two = one.clone();
+    two["personal"] = json!({"url":token_url,"enabled":false,"auth":"ToKeN","token":"other-token",
+        "user":"bob","oidcIssuer":"https://id.example.com","oidcClientId":"personal"});
+    let rejoin = Ok(("Work", "token", "trusted"));
+    let personal = Ok(("personal", "token", "untrusted"));
+    let ambiguous = Err("Multiple saved Hub profiles match this URL. Specify a Hub name.");
+    let preserve = json!({"url":token_url,"token":""}).to_string();
+    let reenable =
+        json!({"url":token_url,"token":"","disabled":null,"redirectPort":null}).to_string();
+    cases.extend([
+        (two.clone(), json!({"url":token_url}).to_string(), ambiguous),
+        (two.clone(), preserve.clone(), ambiguous),
+        (one.clone(), preserve.clone(), rejoin),
+        (one.clone(), reenable.clone(), rejoin),
+        (one.clone(), json!({"url":token_url,"token":null}).to_string(), Err("token must be a string")),
+        (one.clone(), json!({"url":token_url,"user":"bob","token":""}).to_string(), empty),
+        (two.clone(), json!({"url":token_url,"hub":"work","token":""}).to_string(), rejoin),
+        (two.clone(), format!("cito setup --url {token_url} --user alice"), rejoin),
+        (two.clone(), json!({"url":token_url,"oidcIssuer":"https://id.example.com"}).to_string(), personal),
+        (two.clone(), json!({"url":token_url,"clientId":"personal","client_id":"other","token":""}).to_string(), personal),
+        (two, format!("cito setup --url {token_url} --client-id personal"), personal),
+        (one.clone(), json!({"url":url,"name":"work","token":""}).to_string(), empty),
+        (one.clone(), json!({"url":url,"name":"work"}).to_string(), Ok(("work-2", "auto", "untrusted"))),
+        (json!({"Work":work,"work-2":{"url":url,"trust":"trusted","token":token,"disabled":true}}),
+            json!({"url":url,"name":"work"}).to_string(), Ok(("work-3", "auto", "untrusted"))),
+        (json!({"Work":{"url":token_url,"enabled":false}}), preserve.clone(), empty),
+        (json!({"Work":{"url":token_url,"enabled":false,"token":""}}), preserve, empty),
+    ]);
     let entries = |dir| {
         let mut names: Vec<_> = fs::read_dir(dir)
             .unwrap()
@@ -1259,12 +1325,19 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
         names.sort();
         names
     };
-    let before = (
-        fs::read(&f.config).unwrap(),
-        entries(&f.state),
-        entries(&f.home),
-    );
-    for (input, error) in cases {
+    let daemon = Fixture::new(json!({}));
+    let pid = daemon.daemon(&[]);
+    let check_public = |text: &str| {
+        for private in [token, secret, "other-token"] {
+            assert!(!text.contains(private), "exposed saved credential");
+        }
+    };
+    let mut admitted = Vec::new();
+    for (hubs, input, expected) in cases {
+        let raw = json!({"hubs":hubs}).to_string();
+        fs::write(&f.config, &raw).unwrap();
+        fs::write(&daemon.config, &raw).unwrap();
+        let before = (entries(&f.state), entries(&f.home));
         let output = f
             .command_builder(
                 NATIVE,
@@ -1272,37 +1345,122 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
             )
             .output()
             .unwrap();
+        check_public(&String::from_utf8_lossy(&output.stdout));
+        check_public(&String::from_utf8_lossy(&output.stderr));
         assert_eq!(
             output.status.code(),
-            Some(if error.is_some() { 1 } else { 0 }),
+            Some(i32::from(expected.is_err())),
             "{input}: {output:?}"
         );
-        if let Some(error) = error {
-            assert!(output.stdout.is_empty(), "{output:?}");
-            assert!(
-                String::from_utf8_lossy(&output.stderr).contains(error),
-                "{input}: {output:?}"
-            );
-        } else {
-            let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(receipt["ok"], true);
-            assert_eq!(receipt["op"], "paste_hub_invite");
-            assert_eq!(receipt["dry_run"], true);
-        }
-        assert_eq!(
-            (
-                fs::read(&f.config).unwrap(),
-                entries(&f.state),
-                entries(&f.home)
-            ),
-            before
-        );
+        assert_eq!(fs::read(&f.config).unwrap(), raw.as_bytes());
+        assert_eq!((entries(&f.state), entries(&f.home)), before);
         assert!(std::net::TcpStream::connect(("127.0.0.1", f.port)).is_err());
-        assert_eq!(
-            endpoint.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        let mut action = json!({"op":"paste_hub_invite","invite":input,"parse_only":true});
+        let (status, preview) = daemon.action(action.clone());
+        check_public(&preview.to_string());
+        assert!(preview.get("committed").is_none());
+        action["parse_only"] = json!(false);
+        match expected {
+            Err(error) => {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(error),
+                    "{input}: {output:?}"
+                );
+                let (save_status, refused) = daemon.action(action);
+                check_public(&refused.to_string());
+                assert_eq!(save_status, 400);
+                assert!(
+                    refused["error"].as_str().unwrap().contains(error),
+                    "{input}: {refused}"
+                );
+                if input == "not-an-invite" {
+                    // Plain URL field text remains an uncommitted editing hint.
+                    assert_eq!(status, 200);
+                    assert_eq!(preview["config"]["endpoint"], "");
+                } else {
+                    assert_eq!(status, 400);
+                    assert_eq!(preview, refused, "{input}");
+                }
+            }
+            Ok((name, auth, trust)) => {
+                let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(receipt["ok"], true);
+                assert_eq!(receipt["op"], "paste_hub_invite");
+                assert_eq!(receipt["dry_run"], true);
+                assert_eq!(status, 200, "{input}: {preview}");
+                let summary = json!({"resolved_name":name,"auth_mode":auth,"trust":trust});
+                assert_eq!(receipt["config"], summary);
+                for (key, value) in summary.as_object().unwrap() {
+                    assert_eq!(preview["config"][key], *value, "{input}: {key}");
+                }
+                admitted.push((raw.clone(), action, name, auth, trust));
+            }
+        }
+        assert_eq!(fs::read(&daemon.config).unwrap(), raw.as_bytes());
+        for probe in [&endpoint, &token_endpoint] {
+            assert_eq!(
+                probe.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
     }
+    // Only now serve health and authenticated RPCs at the exact previewed URLs.
+    let port = endpoint.local_addr().unwrap().port();
+    let token_port = token_endpoint.local_addr().unwrap().port();
+    drop((endpoint, token_endpoint));
+    let engine = cito_native::core::hub::HubEngine::open(&f.dir.join("remote")).unwrap();
+    let serve = |port, mode, token| {
+        let auth = cito_native::core::auth::HubAuth::new(mode, token, None, None).unwrap();
+        engine.start_server("127.0.0.1", port, auth).unwrap()
+    };
+    let public = serve(port, "none", None);
+    let secured = serve(token_port, "token", Some(token.into()));
+    for (raw, action, name, auth, trust) in admitted {
+        fs::write(&daemon.config, raw).unwrap();
+        let reenabled = action["invite"] == reenable;
+        let receipt = daemon.action_ok(action);
+        check_public(&receipt.to_string());
+        assert_eq!(receipt["committed"], true);
+        assert!(receipt["warning"].is_null());
+        let saved = read_json(&daemon.config);
+        let profile = &saved["hubs"][name];
+        assert_eq!(
+            profile["authMode"],
+            if auth == "auto" { "none" } else { auth }
+        );
+        assert_eq!(profile["trust"], trust);
+        if auth == "token" {
+            assert_eq!(profile["url"], token_url);
+            assert_eq!(
+                profile["token"],
+                if name == "Work" { token } else { "other-token" }
+            );
+            if name == "Work" {
+                assert_eq!(profile["clientSecret"], secret);
+                assert!(profile.get("disabled").is_none());
+                if reenabled {
+                    // Clearing disabled restores the implicit default, not a submitted enabled field.
+                    assert!(profile.get("enabled").is_none());
+                    assert!(profile.get("redirectPort").is_none());
+                    assert_eq!(saved["default_hub"], name);
+                } else {
+                    assert_eq!(profile["enabled"], false);
+                    assert_eq!(profile["redirectPort"], 4321);
+                }
+            }
+        } else {
+            assert_eq!(profile["url"], url);
+            assert!(profile.get("token").is_none() && profile.get("clientSecret").is_none());
+            assert!(profile.get("enabled").is_none());
+        }
+    }
+    daemon.stop(pid);
+    check_public(&daemon.output(pid, false));
+    check_public(&daemon.output(pid, true));
+    secured.shutdown();
+    public.shutdown();
+    engine.shutdown();
 }
 
 #[test]
