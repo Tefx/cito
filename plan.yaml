@@ -72906,7 +72906,7 @@ phases:
       1–4 (`PIVOT_PI_DOWN`); docs/EXPERIENCE.md OPS-04 / MAC-09.'
   - id: v103.fix-preview-replay-guard
     name: Guard OPS-04 Invite Preview Against Unreviewed setup_save_hub Replay (v103)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (OPS-04 `blind-tester` finding on `beb52204`):\n1.\
       \ **Read-only preview DTO isolation (`crates/cito-native/src/core/daemon/http_actions.rs`)**:\n\
@@ -72954,6 +72954,50 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-12T23:31:37.703953Z'
+    done_at: '2026-12-12T23:38:51.154636+00:00'
+    evidence: 'Artifact:
+
+      - Branch/Commit: ux/experience-rebuild @ 0232d4fbda43dd96bd7d7a2c8339a4e00c9c8be6
+      (fast-forwarded from vectl/v103.fix-preview-replay-guard; worktree & temp branch
+      removed; CodeGraph synced).
+
+      - Changed 3 files: `crates/cito-native/src/core/daemon/http_actions.rs:125,1135`,
+      `crates/cito-native/src/core/daemon/tests.rs:2430`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs:1480`.
+
+
+      Changes:
+
+      - Removed `"op"` from `preview_hub_invite` (`parse_only: true`) output DTO.
+
+      - Rejected unreviewed `setup_save_hub` payloads containing `"review"`, `"resolved_name"`,
+      `"has_enabled_remote_default"`, `"invite"`, or nested `"reviewed_invite"` (top-level
+      or inside `"config"`) with `INVALID_INPUT` before dropping the lock, probing
+      a Hub, or writing `config.json`, while preserving normal Add/Edit and explicit
+      `reviewed_invite` / `paste_hub_invite` flows.
+
+      - Added HTTP/daemon regression `setup_save_hub_rejects_preview_replay_before_discovery`
+      covering exact, stripped, malformed, null-marker, and nested replay payloads.
+
+
+      Verification:
+
+      - `RUST_TEST_THREADS=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 cargo test
+      --locked -p cito-native --lib core::daemon::tests::` -> 126 passed, 0 failed.
+
+      - `CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native
+      --test native daemon::discovery_and_setup:: -- --test-threads=2` -> 44 passed,
+      0 failed.
+
+      - `CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 cargo test --locked -p cito-native
+      --test native daemon::config_and_hubs:: -- --test-threads=2` -> 41 passed, 0
+      failed, 1 ignored (`v0.24.0` tag).
+
+      - `rustfmt --edition 2021` and `git diff --check` clean.
+
+
+      Spec link:
+
+      - docs/EXPERIENCE.md OPS-04; Architect Binding Contract 2–3 (`local:sig_7166f748a1994ec49cb50e257b1a71ec`).'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
