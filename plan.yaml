@@ -70139,8 +70139,7 @@ phases:
 
       - Revert step-local changes on test failure; report BLOCKED if an uncontracted
       wire change conflicts with `docs/DESIGN.md`.'
-    verification: 'cargo test --locked -p cito-native --lib hub:: -- --test-threads=2
-      && cargo test --locked -p cito-native --test hub cases:: -- --test-threads=2'
+    verification: 'cargo test --locked -p cito-native --lib core::hub:: -- --test-threads=2'
     evidence_template: Commands run (targeted cargo test hub suites) + pass/fail counts
       + parity checks against v0.32.0 for UX-02, UX-03, TG-04, TG-05, E2E-07/10 +
       gaps/UNPROVEN items.
@@ -70235,10 +70234,10 @@ phases:
 
       - Revert step-local edits on failure; escalate if a SQLite schema version bump
       (`PRAGMA user_version`) becomes unavoidable.'
-    verification: 'cargo test --locked -p cito-native --lib state_tests -- --test-threads=2
-      && cargo test --locked -p cito-native --lib daemon:: -- --test-threads=2 &&
-      cargo test --locked -p cito-native --test native daemon::mcp_and_inbox -- --test-threads=2
-      && cargo test --locked -p cito-native --test native daemon::human_and_channels
+    verification: 'cargo test --locked -p cito-native --lib core::state::tests:: --
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::mcp_and_inbox::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::human_and_channels::
       -- --test-threads=2'
     evidence_template: Commands run (state_tests, daemon unit/integration tests) +
       pass/fail counts + exact composer_result & protected-bulk capability wire proof
@@ -70318,7 +70317,7 @@ phases:
       - Revert step-local changes on failure; if an additional Hub-side prefix field
       is required in `hub.rs`, pause and report the exact seam mismatch.'
     verification: 'cargo test --locked -p cito-native --bin cito-plugin-telegram --
-      --test-threads=2 && cargo test --locked -p cito-native --test hub hub_plugin_cases::
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::hub_plugins::tests::
       -- --test-threads=2'
     evidence_template: Commands run (cito-plugin-telegram unit tests + hub_plugin_cases)
       + pass/fail counts + old-prefix emoji header-change upgrade proof (E2E-10) +
@@ -70375,12 +70374,14 @@ phases:
 
       - Report failing mechanisms with minimal counterexamples without modifying repository
       files.'
-    verification: cargo test --locked -p cito-native --lib state_tests -- --test-threads=2
-      && cargo test --locked -p cito-native --bin cito-plugin-telegram -- --test-threads=2
-      && cargo test --locked -p cito-native --test hub -- --test-threads=2 && cargo
-      test --locked -p cito-native --test native daemon::mcp_and_inbox -- --test-threads=2
-      && cargo test --locked -p cito-native --test native daemon::human_and_channels
-      -- --test-threads=2
+    verification: 'cargo test --locked -p cito-native --lib core::state::tests:: --
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::hub:: --
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::hub_plugins::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon::
+      -- --test-threads=2 && cargo test --locked -p cito-native --bin cito-plugin-telegram
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::mcp_and_inbox::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::human_and_channels::
+      -- --test-threads=2'
     evidence_template: 'verifier.report.v2: commands, exit codes, E2E-06/07/08/10
       observations, old/new peer results, explicit UNPROVEN items.'
     refs:
@@ -70432,8 +70433,10 @@ phases:
 
       - On `FAIL`, list minimal grouped repair obligations so parent can defer peer
       terminal steps and schedule bounded repair.'
-    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD &&
-      cargo clippy --workspace --all-targets --locked -- -D warnings
+    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD --
+      crates/cito-native/src/core/hub.rs crates/cito-native/src/core/hub/ crates/cito-native/src/core/daemon/
+      crates/cito-native/src/core/state.rs crates/cito-native/src/core/state/ plugins/telegram/
+      crates/cito-native/tests/hub/ crates/cito-native/tests/support/daemon/
     evidence_template: 'gate.report.v2: verdict, cross-version diff audit vs v0.32.0,
       DSE & simplicity checks, parity disposition, gaps/UNPROVEN.'
     refs:
@@ -71082,9 +71085,11 @@ phases:
       Recovery:
 
       - Revert step-local edits on failure.'
-    verification: 'cargo test --locked -p cito-native --lib cli:: -- --test-threads=2
-      && cargo test --locked -p cito-native --lib transport_tests -- --test-threads=2
-      && cargo test --locked -p cito-native --test native daemon::config_and_hubs
+    verification: 'cargo test --locked -p cito-native --lib core::cli::tests:: --
+      --test-threads=2 && cargo test --locked -p cito-native --lib core::mcp_protocol::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::session_activity::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::transport::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::config_and_hubs::
       -- --test-threads=2'
     evidence_template: Commands run (cli/transport_tests/config_and_hubs) + pass/fail
       counts + E2E-15 40/80/120-col & stdio proof + gaps.
@@ -71151,10 +71156,12 @@ phases:
       Recovery:
 
       - Revert step-local edits on failure.'
-    verification: cargo test --locked -p cito-native --lib receiver_tests -- --test-threads=2
-      && cargo test --locked -p cito-native --test native daemon::discovery_and_setup
-      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::setup
-      -- --test-threads=2
+    verification: 'cargo test --locked -p cito-native --lib core::receiver::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::setup::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::plugins::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::discovery_and_setup::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::setup_
+      -- --test-threads=2'
     evidence_template: Commands run (receiver_tests, discovery_and_setup, plugins
       setup/SDK tests) + pass/fail counts + AG-10/OPS-04 parity proof + gaps.
     refs:
@@ -71229,10 +71236,14 @@ phases:
       Recovery:
 
       - Revert step-local edits on failure.'
-    verification: 'node --test crates/cito-native/tests/support/mcp-app.mjs && cargo
-      test --locked -p cito-native --test hub auth_cases:: -- --test-threads=2 &&
-      cargo test --locked -p cito-native --test hub login_cases:: -- --test-threads=2'
-    evidence_template: Commands run (node --test mcp-app.mjs + hub auth_cases/login_cases/event_push)
+    verification: 'cargo test --locked -p cito-native --test native distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::auth::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::login::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub::http::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub::regression_tests::event_push_tests::
+      -- --test-threads=2'
+    evidence_template: Commands run (distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      + core::auth::tests + core::login::tests + core::hub::http + event_push_tests)
       + pass/fail counts + E2E-11/16/18 observations + gaps.
     refs:
     - docs/EXPERIENCE.md
@@ -71298,9 +71309,11 @@ phases:
       Recovery:
 
       - Revert step-local edits on failure.'
-    verification: node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+    verification: 'node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
       test --locked -p cito-native --bin cito-plugin-pi -- --test-threads=2 && cargo
-      test --locked -p cito-native --test native plugins::codex -- --test-threads=2
+      test --locked -p cito-native --bin cito-plugin-codex -- --test-threads=2 &&
+      cargo test --locked -p cito-native --test native plugins::pi_bridge_ -- --test-threads=2
+      && cargo test --locked -p cito-native --test native plugins::codex:: -- --test-threads=2'
     evidence_template: Commands run (pi-bridge.mjs, cito-plugin-pi, plugins::codex)
       + pass/fail counts + AG-06/AG-07 parity & E2E-07 trace proof + gaps.
     refs:
@@ -71358,9 +71371,11 @@ phases:
       Recovery:
 
       - Revert step-local edits on failure.'
-    verification: cargo test --locked -p cito-native --test native plugins::claude
-      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::antigravity
-      -- --test-threads=2
+    verification: 'cargo test --locked -p cito-native --bin cito-plugin-claude --
+      --test-threads=2 && cargo test --locked -p cito-native --bin cito-plugin-antigravity
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::claude::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::antigravity::
+      -- --test-threads=2'
     evidence_template: Commands run (plugins::claude, plugins::antigravity) + pass/fail
       counts + AG-08 parity & durable-replay proof + gaps.
     refs:
@@ -71415,12 +71430,17 @@ phases:
       Recovery:
 
       - Repair integration seam mismatches in place without reverting unrelated work.'
-    verification: 'node --test crates/cito-native/tests/support/pi-bridge.mjs && node
-      --test crates/cito-native/tests/support/mcp-app.mjs && cargo test --locked -p
-      cito-native --test native plugins:: -- --test-threads=2 && cargo test --locked
-      -p cito-native --test hub -- --test-threads=2'
-    evidence_template: Commands run (pi-bridge.mjs, mcp-app.mjs, plugins::, daemon::,
-      hub::) + pass/fail counts + consolidated parity map entries + gaps.
+    verification: 'node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+      test --locked -p cito-native --test native distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::cli::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::auth::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::login::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub::
+      -- --test-threads=2'
+    evidence_template: Commands run (pi-bridge.mjs, distribution::listener_app_fences_reordered_host_messages_and_binding_loss,
+      plugins::, core::cli/auth/login/hub) + pass/fail counts + consolidated parity
+      map entries + gaps.
     refs:
     - docs/EXPERIENCE.md
     - crates/cito-native/tests/support/plugins/mod.rs
@@ -71513,12 +71533,20 @@ phases:
 
       - Report failing checks with minimal counterexamples without modifying repository
       files.'
-    verification: 'node --test crates/cito-native/tests/support/pi-bridge.mjs && node
-      --test crates/cito-native/tests/support/mcp-app.mjs && cargo test --locked -p
-      cito-native --test native plugins:: -- --test-threads=2 && cargo test --locked
-      -p cito-native --test hub -- --test-threads=2'
-    evidence_template: 'verifier.report.v2: commands, exit codes, E2E-05/11/15/16/18
-      observations, unstubbed host results, explicit UNPROVEN list.'
+    verification: 'node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+      test --locked -p cito-native --test native distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native plugins::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::config_and_hubs::
+      -- --test-threads=2 && cargo test --locked -p cito-native --test native daemon::discovery_and_setup::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::receiver::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::transport::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::auth::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::login::tests::
+      -- --test-threads=2 && cargo test --locked -p cito-native --lib core::hub::
+      -- --test-threads=2'
+    evidence_template: 'verifier.report.v2: commands (pi-bridge.mjs, distribution::listener_app_fences...,
+      plugins::, daemon::, core::{receiver,transport,auth,login,hub}), exit codes,
+      E2E-05/11/15/16/18 observations, unstubbed host results, explicit UNPROVEN list.'
     refs:
     - docs/EXPERIENCE.md
     - crates/cito-native/tests/support/pi-bridge.mjs
@@ -71760,18 +71788,21 @@ phases:
       \ candidate packaging verification** once all surfaces have converged:\n  1.\
       \ `python3 packaging/release.py check` & `python3 -m unittest discover -s packaging\
       \ -p 'test_*.py' -v` & `/usr/bin/ruby -c packaging/homebrew/cito.rb`\n  2. `node\
-      \ --test crates/cito-native/tests/support/site-clipboard.mjs`, `pi-bridge.mjs`,\
-      \ `mcp-app.mjs`\n  3. `cargo fmt --all -- --check` & `cargo clippy --workspace\
-      \ --all-targets --locked -- -D warnings`\n  4. `CITO_UI_HEADLESS=1 cargo test\
-      \ --workspace --locked -- --test-threads=2`\n  5. `RUSTFLAGS='-D warnings' cargo\
-      \ build --release --locked`\n  6. `python3 packaging/release.py bundle <tmp>/candidate.zip`\
-      \ + isolated candidate verification (delete `<tmp>` scratch immediately afterward;\
-      \ NEVER push, tag, publish, or bump version).\n- Compile the complete **Baseline\
-      \ (`v0.32.0`) vs Candidate Parity Map & Proof Ledger** covering all 50 obligations\
-      \ (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`,\
-      \ `SHIP-01..04`) and `E2E-01..18`, marking any unavailable/unapproved live host/network\
-      \ checks `UNPROVEN`.\n\nBoundary:\n- scope.allowed_paths: `site/**`, `README.md`,\
-      \ `docs/DESIGN.md`, `docs/RELEASING.md`, `packaging/**`, `crates/cito-native/tests/support/distribution.rs`,\
+      \ --test crates/cito-native/tests/support/site-clipboard.mjs` & `node --test\
+      \ crates/cito-native/tests/support/pi-bridge.mjs` (`mcp-app.mjs` is invoked\
+      \ with Hub stdin/args by `distribution::listener_app_fences_reordered_host_messages_and_binding_loss`\
+      \ inside `cargo test --workspace`)\n  3. `cargo fmt --all -- --check` & `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`\n  4. `CITO_UI_HEADLESS=1\
+      \ cargo test --workspace --locked -- --test-threads=2`\n  5. `RUSTFLAGS='-D\
+      \ warnings' cargo build --release --locked`\n  6. `python3 packaging/release.py\
+      \ bundle <tmp>/candidate.zip` + isolated candidate verification (delete `<tmp>`\
+      \ scratch immediately afterward; NEVER push, tag, publish, or bump version).\n\
+      - Compile the complete **Baseline (`v0.32.0`) vs Candidate Parity Map & Proof\
+      \ Ledger** covering all 50 obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`,\
+      \ `TG-01..05`, `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18`,\
+      \ marking any unavailable/unapproved live host/network checks `UNPROVEN`.\n\n\
+      Boundary:\n- scope.allowed_paths: `site/**`, `README.md`, `docs/DESIGN.md`,\
+      \ `docs/RELEASING.md`, `packaging/**`, `crates/cito-native/tests/support/distribution.rs`,\
       \ `crates/cito-native/tests/support/site-clipboard.mjs`, `bin/**`, `plugins/*/bin/**`\n\
       - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`\n- No git push,\
       \ tag, release publication, Homebrew tap mutation, version bump, or host mutation.\n\
@@ -71782,10 +71813,10 @@ phases:
     verification: python3 packaging/release.py check && python3 -m unittest discover
       -s packaging -p 'test_*.py' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
       && node --test crates/cito-native/tests/support/site-clipboard.mjs && node --test
-      crates/cito-native/tests/support/pi-bridge.mjs && node --test crates/cito-native/tests/support/mcp-app.mjs
-      && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked
-      -- -D warnings && CITO_UI_HEADLESS=1 cargo test --workspace --locked -- --test-threads=2
-      && RUSTFLAGS='-D warnings' cargo build --release --locked
+      crates/cito-native/tests/support/pi-bridge.mjs && cargo fmt --all -- --check
+      && cargo clippy --workspace --all-targets --locked -- -D warnings && CITO_UI_HEADLESS=1
+      cargo test --workspace --locked -- --test-threads=2 && RUSTFLAGS='-D warnings'
+      cargo build --release --locked
     evidence_template: All heavy check commands + exit codes + test counts + isolated
       candidate bundle check + complete 50-obligation & E2E-01..18 Baseline-vs-Candidate
       Parity Map + explicit UNPROVEN ledger.
