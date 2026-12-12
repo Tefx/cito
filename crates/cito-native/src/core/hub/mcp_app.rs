@@ -61,7 +61,7 @@ textarea { display:block; width:100%; } [hidden] { display:none !important; }
 'use strict';
 const el = id => document.getElementById(id);
 let nextId = 0, origin = '*', timer, host = {kind:'starting'}, copySeq = 0, copyItem;
-let binding = {kind:'none'}, items = new Map(), draftPending = false;
+let binding = {kind:'none'}, items = new Map(), draftAttempt;
 const pending = new Map(), decks = new Map();
 const renewWithinMs = 5 * 60 * 1000;
 const promptGuard = trust => trust === 'trusted' ? 'Prompt Guard: Trusted (Unfenced)' : 'Prompt Guard: Protected (Fenced)';
@@ -97,23 +97,29 @@ const deliveryText = {
   unread:'Unread', pending:'Preparing draft…', staged:'Draft ready — review and confirm it in chat.',
   refused:'The host refused to prepare a draft. Try again or copy the prompt for chat.',
   unknown:'Draft outcome unknown. Check chat before trying again or pasting the prompt.',
-  expired:'Expired — not confirmed as handled',
 };
 function updateDelivery(item) {
   const text = deliveryText[item.delivery];
   if (item.state.textContent !== text) item.state.textContent = text;
   item.deliver.textContent = {refused:'Try preparing again',unknown:'I checked chat — try again'}[item.delivery] || 'Prepare chat draft';
   item.deliver.hidden = !host.canMessage || item.delivery === 'staged';
-  item.deliver.disabled = binding.kind !== 'selected' || binding.connection !== 'online' || !host.canMessage || draftPending
-    || ['pending','staged','expired'].includes(item.delivery);
+  item.deliver.disabled = binding.kind !== 'selected' || binding.connection !== 'online' || !host.canMessage || !!draftAttempt
+    || item.delivery === 'staged';
   item.copyMessage.disabled = binding.kind !== 'selected' || binding.connection !== 'online';
-  item.copyPrompt.disabled = item.copyMessage.disabled || item.delivery === 'expired' || item.delivery === 'pending';
+  item.copyPrompt.disabled = item.copyMessage.disabled || item.delivery === 'pending';
+}
+function retire(ref) {
+  const item = items.get(ref);
+  if (!item) return false;
+  if (copyItem === item) clearCopy();
+  item.card.remove(); items.delete(ref);
+  return true;
 }
 function showSignal(signal) {
   const ref = signal.signal_ref;
   const previous = items.get(ref);
   if (previous?.seq === signal.seq) return;
-  if (previous) previous.card.remove();
+  if (previous) retire(ref);
   const card = element('article','',el('signals'));
   element('h2',signal.from?.title || signal.from?.user || 'Incoming signal',card);
   element('small',promptGuard(signal.trust),card);
@@ -128,8 +134,8 @@ function showSignal(signal) {
   const item = {card,state,seq:signal.seq,delivery:'unread'}; items.set(ref,item);
   item.deliver = button('',actions,async () => {
     if (items.get(ref) !== item || item.deliver.disabled) return;
-    const current = binding;
-    draftPending = true;
+    const id = binding.target.scoped_id, deck = decks.get(id);
+    const attempt = draftAttempt = {deck,item};
     item.delivery = 'pending'; items.forEach(updateDelivery);
     let delivery = 'unknown';
     try {
@@ -138,8 +144,9 @@ function showSignal(signal) {
       else if (result && typeof result === 'object' && !Array.isArray(result) &&
           (result.isError === undefined || result.isError === false)) delivery = 'staged';
     } catch { /* No staging receipt. The host may already have acted. */ }
-    draftPending = false;
-    if (binding === current && items.get(ref) === item && item.delivery === 'pending') item.delivery = delivery;
+    if (draftAttempt !== attempt) return;
+    draftAttempt = undefined;
+    if (decks.get(id) === attempt.deck && deck.items.get(ref) === attempt.item) item.delivery = delivery;
     items.forEach(updateDelivery);
   });
   item.copyPrompt = button('Copy Prompt for Chat',actions,() => { if (items.get(ref) === item && !item.copyPrompt.disabled) return copy(signal.wake_prompt,item); });
@@ -162,9 +169,9 @@ async function refresh() {
   const {target} = current;
   current.inFlight = true;
   try {
-    const watched = [...items].filter(([,item]) => item.delivery !== 'expired').map(([ref]) => ref);
+    const watched = [...items.keys()];
     const args = {session:target.session};
-    const meta = {'cito/bindingGeneration':target.binding_generation};
+    const meta = {'cito/listenerId':target.listener_id ?? null,'cito/bindingGeneration':target.binding_generation ?? null};
     const result = await request('tools/call',{name:'cito_poll',arguments:{...args,watched_signal_ids:watched},_meta:meta});
     if (binding !== current) return;
     const p = result.structuredContent;
@@ -182,20 +189,8 @@ async function refresh() {
       el('signals').replaceChildren(...Array.from(items.values(), item => item.card));
       el('signals').hidden = false;
     }
-    for (const ref of p.acked_signal_ids) {
-      const item = items.get(ref);
-      if (item) {
-        if (copyItem === item) clearCopy();
-        item.card.remove(); items.delete(ref); notify('Signal acknowledged');
-      }
-    }
-    for (const ref of p.expired_signal_ids) {
-      const item = items.get(ref);
-      if (item) {
-        if (copyItem === item) clearCopy();
-        item.delivery = 'expired';
-      }
-    }
+    for (const ref of p.acked_signal_ids) if (retire(ref)) notify('Signal acknowledged');
+    for (const ref of p.expired_signal_ids) if (retire(ref)) notify('Signal expired — not confirmed as handled');
     p.unread_signals.forEach(showSignal);
     const lease = leaseUntil ? new Date(leaseUntil).toLocaleString() : 'Not active';
     el('summary').textContent = 'Hub connected · '+p.total_unread_count+' unread · '+promptGuard(p.route_trust)+' · Lease until: '+lease+(p.oversized_skipped ? ' · Oversized signals omitted: '+p.oversized_skipped+'. Ask your chat to read the inbox.' : '');
@@ -204,7 +199,6 @@ async function refresh() {
     if (binding !== current) return;
     if (e.code === 'BINDING_REQUIRED') {
       binding = {kind:'lost',target}; pickerOptions([]);
-      interruptDrafts();
       notify('Listener binding lost. Run cito_listen in your chat to reconnect.');
       el('summary').textContent = 'No active binding';
     } else {
@@ -215,19 +209,19 @@ async function refresh() {
     items.forEach(updateDelivery);
   } finally { current.inFlight = false; }
 }
-function interruptDrafts() {
-  for (const item of items.values()) if (item.delivery === 'pending') item.delivery = 'unknown';
-}
 function clearProjection() {
   clearCopy(); showAddress(null);
   el('signals').hidden = true;
   el('signals').replaceChildren();
 }
 function select(target) {
-  clearProjection(); notify(''); interruptDrafts();
-  const deck = decks.get(target?.scoped_id);
-  items = deck && deck.generation === target.binding_generation ? deck.items : new Map();
-  if (target) decks.set(target.scoped_id,{generation:target.binding_generation,items});
+  clearProjection(); notify('');
+  let deck = decks.get(target?.scoped_id);
+  if (target && (!deck || deck.generation !== target.binding_generation)) {
+    deck = {generation:target.binding_generation,items:new Map()};
+    decks.set(target.scoped_id,deck);
+  }
+  items = deck?.items ?? new Map();
   binding = target ? {kind:'selected',target,connection:'checking'} : {kind:'none'};
   items.forEach(updateDelivery);
   el('summary').textContent = target ? 'Checking inbox…' : 'Select a listener session, or run cito_listen in your chat to create one.';

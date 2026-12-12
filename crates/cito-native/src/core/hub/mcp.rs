@@ -256,7 +256,11 @@ fn tool_call(
             if !available(authoritative_lease(&mut reg, now as u64)) {
                 return Err("BINDING_REQUIRED: Call cito_listen for this session first".into());
             }
-            require_binding_generation(&reg, &params["_meta"])?;
+            let meta = &params["_meta"];
+            if meta.get("cito/listenerId").is_some() || meta.get("cito/bindingGeneration").is_some()
+            {
+                require_binding(&reg, meta)?;
+            }
             return tool_result(poll_inbox(c, hub, &reg, watched, now)?);
         }
         let reg = match selected {
@@ -315,12 +319,14 @@ pub(super) fn read_node(
     Ok((id, reg))
 }
 
-fn require_binding_generation(reg: &Value, meta: &Value) -> Result<(), String> {
-    if meta.get("cito/bindingGeneration").is_some_and(|expected| {
-        !expected
+fn require_binding(reg: &Value, meta: &Value) -> Result<(), String> {
+    if !meta["cito/listenerId"]
+        .as_str()
+        .is_some_and(|id| reg["listener_id"] == id)
+        || !meta["cito/bindingGeneration"]
             .as_u64()
             .is_some_and(|g| g > 0 && reg["binding_generation"].as_u64() == Some(g))
-    }) {
+    {
         return Err("BINDING_REQUIRED: Listener binding was replaced".into());
     }
     Ok(())
@@ -364,7 +370,7 @@ fn update_node(
         return Err("BINDING_REQUIRED: Call cito_listen for this session first".into());
     }
     if params["name"] == "cito_listen" && params["_meta"]["cito/renewLease"] == true {
-        require_binding_generation(&reg, &params["_meta"])?;
+        require_binding(&reg, &params["_meta"])?;
     }
     if !live || detach {
         reg["binding_generation"] = json!(n(&reg, "binding_generation")

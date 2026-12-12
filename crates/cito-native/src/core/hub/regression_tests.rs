@@ -880,7 +880,7 @@ fn mcp_app_lease_renewal_preserves_concurrent_description() -> Result<(), String
             Value::Null,
         )
     };
-    listen("Original");
+    let node = listen("Original");
     let stale = call("cito_poll", json!({}), Value::Null);
     listen("Revised");
     let revised = call("cito_poll", json!({}), Value::Null);
@@ -889,7 +889,7 @@ fn mcp_app_lease_renewal_preserves_concurrent_description() -> Result<(), String
     let renewed = call(
         "cito_listen",
         json!({"session":"default","about":stale["about"]}),
-        json!({"cito/renewLease":true}),
+        json!({"cito/renewLease":true,"cito/listenerId":node["listener_id"],"cito/bindingGeneration":node["binding_generation"]}),
     );
     assert_eq!(renewed["about"], "Revised");
     assert!(

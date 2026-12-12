@@ -35,6 +35,7 @@ interface SessionState {
   renderBadge?: () => void;
 }
 const ABOUT_VERSION = 3;
+const HUB_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const sessionKey = Symbol.for("cito.pi.sessionState");
 const host = globalThis as typeof globalThis & { [sessionKey]?: SessionState };
 
@@ -190,7 +191,7 @@ const pendingOutcome: Record<CitoAction, string> = {
 function toolHub(action: CitoAction, receipt?: Record<string, unknown>, args?: Record<string, unknown>): string {
   const scope = (s: unknown) => typeof s === "string" ? /^([A-Za-z0-9][A-Za-z0-9_-]{0,31}):/.exec(s)?.[1] : undefined;
   const route = receipt?.to ?? receipt?.scoped_id ?? receipt?.display_address;
-  const isHub = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value);
+  const isHub = (value: unknown): value is string => typeof value === "string" && HUB_PATTERN.test(value);
   const actual = receipt?.hub ?? scope(route) ?? (action === "status" && Array.isArray(receipt?.hubs)
     ? receipt.hubs.map(object).find(row => args?.hub ? row?.name === args.hub : row?.is_default === true)?.name : undefined);
   if (isHub(actual)) return `Hub: ${actual}`;
@@ -385,7 +386,6 @@ export default function citoBridge(pi: BridgeAPI): void {
   const scopes = new Map([["private", "self"], ["only-me", "self"], ["team", "workspace"], ["everyone", "workspace"]]);
   const subcommands = ["on", ...scopes.keys(), "off"];
   const commands = session.commands;
-  const hubPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
   const usage = "Usage: /cito [(on | private | only-me | team | everyone) [--hub <hub>] [about...] | off [--hub <hub>]]. Bare /cito toggles listening on the default Hub.";
 
   async function callMcpTool(name: "cito_listen" | "cito_unlisten" | "cito_status", args: Record<string, unknown>, expectedSessionId: string): Promise<Record<string, unknown>> {
@@ -776,7 +776,7 @@ export default function citoBridge(pi: BridgeAPI): void {
     let targetHub: string | undefined;
     const hubArg = /^--hub(?:=|\s+|$)(\S*)(?:\s+|$)/.exec(rest);
     if (hubArg) {
-      if (!hubPattern.test(hubArg[1]!)) {
+      if (!HUB_PATTERN.test(hubArg[1]!)) {
         ctx.ui.notify?.(usage, "warning");
         return;
       }
@@ -798,7 +798,7 @@ export default function citoBridge(pi: BridgeAPI): void {
         const status = await callMcpTool("cito_status", {}, commandSessionId);
         if (shuttingDown || !isCurrent()) return;
         const defaultHub = (Array.isArray(status.hubs) ? status.hubs : []).map(object).find(hub => hub?.is_default === true)?.name;
-        if (typeof defaultHub !== "string" || !hubPattern.test(defaultHub) || typeof status.registered !== "boolean") {
+        if (typeof defaultHub !== "string" || !HUB_PATTERN.test(defaultHub) || typeof status.registered !== "boolean") {
           throw new Error("Invalid cito_status receipt");
         }
         targetHub = defaultHub;

@@ -1139,8 +1139,10 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
     );
     let answer_d = cito_native::core::state::format_wake_card(
         &json!({"title":"Review"}),
-        &[json!({"from_user":"alice","from_listener_id":"alice-human","signal_id":"d:answer",
-            "in_reply_to":"c:decision","message":"Hold the release until rollback is covered."})],
+        &[
+            json!({"from_user":"alice","from_listener_id":"alice-human","signal_id":"d:answer",
+            "in_reply_to":"c:decision","message":"Hold the release until rollback is covered."}),
+        ],
         "work",
         true,
     );
@@ -1503,6 +1505,87 @@ fn codex_queue_literal_arguments_and_open_retry_do_not_duplicate_insertion() {
         10
     );
 }
+#[test]
+fn codex_batch_recovers_insertion_but_requires_authoritative_open_routing() {
+    use cito_native::support::MAX_WAKE_RECEIPTS;
+    use sha2::{Digest, Sha256};
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    let _app = spawn_codex_desktop(&f);
+    let queue = f.dir.join("queue");
+    script(
+        &queue,
+        "#!/bin/sh\nprintf 'insert\\n' >> \"$HOME/queue-calls\"\n",
+    );
+    f.env
+        .insert("CITO_CODEX_BIN".into(), queue.display().to_string());
+    let mut request = json!({"op":"wake","session_id":"desktop","batch_id":"batch","text":"Wake","checkpoint_only":true});
+    let initial = f.plugin(CODEX, request.clone());
+    assert_eq!(initial["continue_wake"], true, "{initial}");
+    assert_eq!(initial["queue_confirmed"], true, "{initial}");
+    request["queue_written"] = json!(true);
+    request["queue_confirmed"] = json!(false);
+    let retry = || f.plugin(CODEX, request.clone());
+    let path = f
+        .state
+        .join("activity/codex")
+        .join(format!("{:x}.json", Sha256::digest(b"desktop")));
+    let checkpoint = fs::read(&path).unwrap();
+    for broken in [None, Some(b"not json".as_slice())] {
+        if let Some(bytes) = broken {
+            fs::write(&path, bytes).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let result = retry();
+        assert_eq!(result["queue_written"], true, "{result}");
+        assert_eq!(result["queue_confirmed"], false, "{result}");
+    }
+    fs::write(&path, &checkpoint).unwrap();
+    let db_path = f.home.join(".codex/state_5.sqlite");
+    fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    fs::write(&db_path, b"not a database").unwrap();
+    let deferred = retry();
+    assert_eq!(deferred["queue_confirmed"], true, "{deferred}");
+    assert_eq!(deferred["delivered"], false, "{deferred}");
+    assert!(deferred["reason"].is_string(), "{deferred}");
+    assert!(!f.home.join("mock-calls").exists());
+    fs::remove_file(&db_path).unwrap();
+    let db = cito_native::database::Database::open(&db_path).unwrap();
+    db.execute("CREATE TABLE threads(id TEXT, source TEXT); INSERT INTO threads VALUES ('desktop','vscode')", &[]).unwrap();
+    let oversized: Vec<_> = (0..=MAX_WAKE_RECEIPTS)
+        .map(|n| json!([format!("batch-{n}"), "pending"]))
+        .collect();
+    for malformed in [
+        json!([["batch", "confirmed"], ["batch", "pending"]]),
+        json!(oversized),
+    ] {
+        let mut ledger: Value = serde_json::from_slice(&checkpoint).unwrap();
+        ledger["open_batches"] = malformed;
+        fs::write(&path, ledger.to_string()).unwrap();
+        let rejected = retry();
+        assert_eq!(rejected["delivered"], false, "{rejected}");
+        assert_eq!(
+            rejected["reason"], "Invalid Codex open batch ledger",
+            "{rejected}"
+        );
+        let persisted = read_json(&path);
+        assert_eq!(persisted["open_batches"], ledger["open_batches"]);
+        assert_eq!(persisted["wake_batches"], ledger["wake_batches"]);
+        assert!(!f.home.join("mock-calls").exists());
+    }
+    fs::write(&path, checkpoint).unwrap();
+    let opened = retry();
+    assert_eq!(opened["open_confirmed"], true, "{opened}");
+    assert!(fs::read_to_string(f.home.join("mock-calls"))
+        .unwrap()
+        .contains("codex://threads/wake/desktop"));
+    assert_eq!(
+        fs::read_to_string(f.home.join("queue-calls")).unwrap(),
+        "insert\n"
+    );
+}
+
 #[test]
 fn codex_large_queue_uses_stdio_with_resolved_home_and_does_not_replay() {
     let _lock = serial();

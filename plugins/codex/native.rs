@@ -1,5 +1,6 @@
 use crate::support::*;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::{fs::MetadataExt, net::UnixStream};
 use std::path::{Path, PathBuf};
@@ -315,6 +316,10 @@ fn open_effects(ledger: &Value) -> Result<Vec<(String, OpenEffect)>> {
     let invalid = || "Invalid Codex open batch ledger".to_owned();
     let rows: Vec<(String, String)> =
         serde_json::from_value(ledger["open_batches"].clone()).map_err(|_| invalid())?;
+    let mut ids = HashSet::new();
+    if rows.len() > MAX_WAKE_RECEIPTS || rows.iter().any(|(id, _)| !ids.insert(id)) {
+        return Err(invalid());
+    }
     rows.into_iter()
         .map(|(id, status)| match status.as_str() {
             "pending" => Ok((id, OpenEffect::Pending)),
@@ -332,7 +337,7 @@ fn remember_open(path: &Path, batch: &str, status: OpenEffect) -> Result<()> {
     opened.push((batch.into(), status));
     // Match the horizon of the insertion ledger, including host-only checkpoints
     // written by an older plugin that did not persist its own insertion receipt.
-    let overflow = opened.len().saturating_sub(128);
+    let overflow = opened.len().saturating_sub(MAX_WAKE_RECEIPTS);
     opened.drain(..overflow);
     ledger["open_batches"] = json!(opened
         .into_iter()
@@ -1344,7 +1349,15 @@ pub fn handle(req: &Value) -> Result<Value> {
             };
             let target = row_for_id(req, sid);
             let (submitted, queue_confirmed) = if host_queued {
-                (false, req["queue_confirmed"] == true)
+                let confirmed = req["queue_confirmed"] == true
+                    || batch.is_some_and(|id| {
+                        read_json(&path)
+                            .and_then(|ledger| wake_receipts(&ledger))
+                            .is_ok_and(|receipts| {
+                                receipts.lookup(id) == Some(WakeReceipt::Confirmed)
+                            })
+                    });
+                (false, confirmed)
             } else {
                 match prepare_queue(req, &path, batch, text, &target) {
                     Ok(QueuePlan::Replay { confirmed }) => (false, confirmed),
@@ -1383,11 +1396,10 @@ pub fn handle(req: &Value) -> Result<Value> {
                 Ok(ThreadLookup::Found(row)) => row["source"] == "cli",
                 _ => read_json(&path).is_ok_and(|ledger| ledger["cli"] == true),
             };
-            let retry_routing = !cli_thread
-                && row
-                    .as_ref()
-                    .err()
-                    .is_some_and(|error| transient_database_error(error));
+            let retry_routing = row.as_ref().err().is_some_and(|error| {
+                batch.is_some()
+                    || !cli_thread && req["wake"] != false && transient_database_error(error)
+            });
             let attribution_error = row
                 .and_then(|row| {
                     let activity = match row {
@@ -1433,13 +1445,13 @@ pub fn handle(req: &Value) -> Result<Value> {
             if !queue_confirmed {
                 return Ok(result); // Unknown insertion is not permission to open.
             }
-            if cli_thread || req["wake"] == false {
-                result["outcome"] = json!("delivered");
-                return Ok(result);
-            }
             if retry_routing {
                 // Explicitly false preserves the insertion checkpoint for retry.
                 result["delivered"] = json!(false);
+                return Ok(result);
+            }
+            if cli_thread || req["wake"] == false {
+                result["outcome"] = json!("delivered");
                 return Ok(result);
             }
             if !desktop_app_running() {

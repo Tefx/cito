@@ -2248,7 +2248,7 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
     assert!(rebound["binding_generation"].as_u64() > detached["binding_generation"].as_u64());
     let stale = hosted(
         "tools/call",
-        json!({"name":"cito_poll","arguments":{"session":session},"_meta":{"cito/bindingGeneration":expected["binding_generation"]}}),
+        json!({"name":"cito_poll","arguments":{"session":session},"_meta":{"cito/listenerId":expected["listener_id"],"cito/bindingGeneration":expected["binding_generation"]}}),
     );
     assert_eq!(stale["isError"], true);
     assert_eq!(stale["structuredContent"]["error_code"], "BINDING_REQUIRED");

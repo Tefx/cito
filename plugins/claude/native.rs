@@ -254,8 +254,13 @@ fn append_wake(req: &Value, sid: &str, wake: &Value, deadline: Option<u64>) -> R
     if expired(deadline) {
         return Ok(WakeRoute::Expired);
     }
-    f.write_all(row.as_bytes()).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
+    // Once writing starts, even a failed write or sync may have queued bytes.
+    if f.write_all(row.as_bytes())
+        .and_then(|()| f.sync_all())
+        .is_err()
+    {
+        return Ok(WakeRoute::Unknown);
+    }
     Ok(WakeRoute::Queued { appended: true })
 }
 fn wake_queue_paths(req: &Value, sid: &str) -> Result<Vec<PathBuf>> {
@@ -1074,6 +1079,10 @@ fn bridge(req: &Value) -> std::result::Result<Value, BridgeFailure> {
     }
     Err(BridgeFailure::Uncertain)
 }
+fn rejected_delivery(reason: impl AsRef<str>) -> Value {
+    json!({"ok":true,"outcome":"driver_unavailable","reason":reason.as_ref()})
+}
+
 fn wake(req: &Value) -> Result<Value> {
     let sid = validate_session(raw_str_at(req, "session_id").ok_or("Session ID is required")?)?;
     let batch = str_at(req, "batch_id").ok_or("Batch ID is required")?;
@@ -1105,7 +1114,11 @@ fn wake(req: &Value) -> Result<Value> {
         );
     }
     let content = req["text"].as_str().ok_or("Wake text is required")?;
-    let fallback = || Ok(append_wake(req, &sid, req, None)?.response());
+    let fallback = || {
+        Ok(append_wake(req, &sid, req, None)
+            .map(WakeRoute::response)
+            .unwrap_or_else(rejected_delivery))
+    };
     let Some(p) = endpoint else { return fallback() };
     let path = state(req).join(format!("sockets/claude-pid-{p}.sock"));
     let binding = || -> Result<Option<(Value, String)>> {
@@ -1127,7 +1140,10 @@ fn wake(req: &Value) -> Result<Value> {
                 raw_str_at(&record, "messaging_token"),
                 raw_str_at(&record, "session_id"),
             ) {
-                let route = deliver_uds(req, &sid, wire_sid, req, socket, Some(token), None)?;
+                let route = match deliver_uds(req, &sid, wire_sid, req, socket, Some(token), None) {
+                    Ok(route) => route,
+                    Err(error) => return Ok(rejected_delivery(error)),
+                };
                 if route != WakeRoute::Unavailable {
                     return Ok(route.response());
                 }
@@ -1179,6 +1195,20 @@ fn wake(req: &Value) -> Result<Value> {
                 return Ok(WakeRoute::Queued { appended: false }.response());
             }
             Ok(reply) if reply["ok"] == true && reply["unavailable"] == true => {}
+            Ok(reply) if reply["error"] == "DEADLINE_EXPIRED" => {
+                return Ok(WakeRoute::Expired.response())
+            }
+            Ok(reply)
+                if matches!(
+                    reply["error"].as_str(),
+                    Some("INVALID_REQUEST" | "DELIVERY_REJECTED")
+                ) =>
+            {
+                return Ok(rejected_delivery(response_diagnostic(
+                    &reply,
+                    "Claude bridge rejected delivery",
+                )));
+            }
             Err(BridgeFailure::DeadSocket) => return dead_socket_fallback(),
             // A lost bridge reply may hide a submitted UDS send; never enqueue over it.
             _ => return Ok(WakeRoute::Unknown.response()),
@@ -1198,7 +1228,8 @@ fn wake(req: &Value) -> Result<Value> {
         Ok(reply) if reply["ok"] == true && reply["delivered"] == true => {
             Ok(WakeRoute::Queued { appended: false }.response())
         }
-        // Persistence can fail after the queue changes (for example, on fsync).
+        Ok(reply) if reply["error"] == "DEADLINE_EXPIRED" => Ok(WakeRoute::Expired.response()),
+        // Older bridges can report DELIVERY_FAILED after writing the queue.
         Ok(reply)
             if reply["ok"] == true
                 || matches!(
@@ -2331,8 +2362,15 @@ fn sidecar(req: Value) -> Result<()> {
             }
             Ok(json!({"ok":true,"delivered":true,"deduplicated":!appended}))
         })();
-        let mut response =
-            result.unwrap_or_else(|e| json!({"ok":false,"error":"DELIVERY_FAILED","message":e}));
+        let mut response = result.unwrap_or_else(|e| {
+            // Delivery returns Err only before writing; post-write failures are Unknown.
+            let error = if matches!(v["op"].as_str(), Some("deliver" | "deliver_uds")) {
+                "DELIVERY_REJECTED"
+            } else {
+                "DELIVERY_FAILED"
+            };
+            json!({"ok":false,"error":error,"message":e})
+        });
         if let Some(id) = v.get("id") {
             response["id"] = id.clone();
         }

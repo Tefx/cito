@@ -1180,12 +1180,22 @@ fn antigravity_discovery_and_workspace_binding_read_later_pages_within_the_page_
     let keep_paging = capped.clone();
     let tokens = Arc::new(Mutex::new(Vec::new()));
     let observed = tokens.clone();
-    let outside = url::Url::from_file_path(f.home.join("other")).unwrap();
-    let row = json!({"conversationId":"target","state":{"stepCount":1},"updateTime":1_704_067_200_001u64});
+    let other = f.home.join("other");
+    fs::create_dir(&other).unwrap();
+    let outside = url::Url::from_file_path(other).unwrap();
+    let workspace = url::Url::from_file_path(&f.home).unwrap();
+    let row = json!({"metadata":{"conversationId":"target","workspaceUris":[workspace.as_str()]},"state":{"stepCount":1},"updateTime":1_704_067_200_001u64});
+    let moved = Arc::new(AtomicBool::new(false));
+    let moved_in_rpc = moved.clone();
     let mock = AntigravityMock::new(&f, move |method, req| match method {
         "GetConversation" => {
             assert_eq!(req["conversationId"], "target");
-            ConnectReply::Json(200, row.clone())
+            let mut exact = row.clone();
+            exact["annotations"]["title"] = json!("Exact title");
+            if moved_in_rpc.load(Ordering::Relaxed) {
+                exact["metadata"]["workspaceUris"] = json!([outside.as_str()]);
+            }
+            ConnectReply::Json(200, json!({"conversation":exact}))
         }
         "ListConversations" => {
             assert_eq!(req["pageSize"], 100);
@@ -1196,7 +1206,10 @@ fn antigravity_discovery_and_workspace_binding_read_later_pages_within_the_page_
                 .unwrap_or(0);
             observed.lock().unwrap().push(page);
             let mut response = if page == 0 {
-                json!({"conversations":[{"conversationId":"outside","metadata":{"workspaceUris":[outside.as_str()]},"state":{"stepCount":1}}]})
+                json!({"conversations":[
+                    {"id":"outside","metadata":{"workspaceUris":[outside.as_str()]},"state":{"stepCount":1}},
+                    {"id":"ambiguous","metadata":{"conversationId":"conflict","workspaceUris":[workspace.as_str()]},"state":{"stepCount":1}}
+                ]})
             } else if page == 1 {
                 json!({"conversations":[row]})
             } else {
@@ -1226,6 +1239,21 @@ fn antigravity_discovery_and_workspace_binding_read_later_pages_within_the_page_
     assert_eq!(std::mem::take(&mut *tokens.lock().unwrap()), [0, 1]);
     let result = resolve();
     assert_eq!(result["caller"]["session_id"], "target", "{result}");
+    assert_eq!(result["caller"]["title"], "Exact title", "{result}");
+    assert_eq!(std::mem::take(&mut *tokens.lock().unwrap()), [0, 1]);
+    // A stale SQLite summary must not override the workspace in the exact RPC row.
+    let db = antigravity_db(&f);
+    let workspace = url::Url::from_file_path(&f.home).unwrap();
+    antigravity_insert(
+        &db,
+        "target",
+        json!([workspace.as_str()]),
+        1_704_067_200_000,
+    );
+    drop(db);
+    moved.store(true, Ordering::Relaxed);
+    let result = resolve();
+    assert_eq!(result["error_code"], "BINDING_REQUIRED", "{result}");
     assert_eq!(std::mem::take(&mut *tokens.lock().unwrap()), [0, 1]);
     capped.store(true, Ordering::Relaxed);
     discover();

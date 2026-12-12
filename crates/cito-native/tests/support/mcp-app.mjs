@@ -109,8 +109,11 @@ const lateStage = frames.shift();
 await reply(choose('B'),state('other'));
 assert.equal(el('signals').children[0].children.at(-1).children[0].disabled,true);
 await reply(choose('A'),state('current'));
+assert.match(el('signals').children[0].children[2].textContent,/Preparing draft/);
+el('signals').children[0].children.at(-1).children[0].onclick();
+assert.deepEqual(frames,[]);
 await reply(lateStage,{}); await interrupted;
-assert.match(el('signals').children[0].children[2].textContent,/outcome unknown/);
+assert.match(el('signals').children[0].children[2].textContent,/Draft ready/);
 
 for (const complete of [() => resolveCopy(), () => rejectCopy(Error('Clipboard unavailable'))]) {
   const copy = el('signals').children[0].children.at(-1).children[2].onclick();
@@ -154,6 +157,20 @@ for (const staleSucceeds of [false,true]) {
   assert.equal(el('notice').textContent,'Use your system copy command.');
   assert.equal(activeElement,copyMessage);
 }
+
+await reply(choose('B'),state('other'));
+const oldCard = el('signals').children[0];
+const retired = oldCard.children.at(-1).children[0].onclick();
+const retiredAttempt = frames.shift();
+const replacementNodes = [nodes[0],{...nodes[1],binding_generation:2}];
+bind({structuredContent:{ok:true,session:'B',nodes:replacementNodes}});
+await reply(frames.shift(),state('other'));
+const freshCard = el('signals').children[0];
+assert.notEqual(freshCard,oldCard);
+assert.equal(freshCard.children.at(-1).children[0].disabled,true);
+await reply(retiredAttempt,{}); await retired;
+assert.equal(freshCard.children[2].textContent,'Unread');
+assert.equal(freshCard.children.at(-1).children[0].disabled,false);
 
 const [url,otherUrl,dbPath] = process.argv.slice(2);
 if (url) {
@@ -212,6 +229,7 @@ if (url) {
     assert.equal(renewal.params.name,'cito_listen');
     assert.equal(renewal.params._meta['cito/renewLease'],true);
     assert.equal(renewal.params._meta['cito/bindingGeneration'],initial.structuredContent.binding_generation);
+    assert.equal(renewal.params._meta['cito/listenerId'],initial.structuredContent.listener_id);
     assert.equal(renewal.params.arguments.about,'Review requests');
     await listen('Revised elsewhere');
     const renewed = await rpc(renewal);
@@ -234,11 +252,13 @@ if (url) {
   bind(rebound);
   const recovered = await poll();
   assert.deepEqual(recovered.unread_signals.map(s => s.signal_id),[sent[1]]);
-  assert.equal(el('signals').children.length,2);
-  assert.equal(el('signals').children[0],cards[0]);
-  assert.equal(el('signals').children[1],cards[1]);
-  assert.equal(cards[0].children[2].textContent,'Expired — not confirmed as handled');
-  assert.equal(button(cards[0]).disabled,true);
+  assert.deepEqual(el('signals').children,[cards[1]]);
+  assert.match(el('notice').textContent,/Signal expired — not confirmed as handled/);
+  button(cards[0]).onclick();
+  assert.deepEqual(frames,[]);
+  tick();
+  assert.deepEqual([...frames[0].params.arguments.watched_signal_ids],[recovered.unread_signals[0].signal_ref]);
+  await poll();
   assert.equal(button(cards[1]).disabled,true);
   assert.match(cards[1].children[2].textContent,/Draft ready/);
 
@@ -257,6 +277,32 @@ if (url) {
   bind(replacement);
   assert.equal(el('signals').children.length,0); // Same listener, new generation.
   await poll();
+
+  const localDefault = await tool('cito_listen',{session:'default',scope:'workspace',about:'Local listener'});
+  const otherDefault = await tool('cito_listen',{session:'default',scope:'workspace',about:'Other listener'},otherUrl);
+  const localNode = localDefault.structuredContent, otherNode = otherDefault.structuredContent;
+  assert.equal(localNode.binding_generation,otherNode.binding_generation);
+  assert.notEqual(localNode.listener_id,otherNode.listener_id);
+  await tool('cito_send',{session:'default',to:localNode.display_address,message:'Local deck'},otherUrl);
+  await tool('cito_send',{session:'default',to:otherNode.display_address,message:'Other deck'});
+  bind(localDefault); await poll();
+  assert.equal(el('signals').children[0].children[3].textContent,'Local deck');
+  const oldButton = button(el('signals').children[0]);
+  tick();
+  const switched = frames[0];
+  const crossPrincipal = await poll(otherUrl);
+  assert.equal(crossPrincipal.error_code,'BINDING_REQUIRED');
+  assert.equal(crossPrincipal.unread_signals,undefined);
+  assert.equal(el('address').textContent,'');
+  assert.equal(el('signals').children.length,0);
+  oldButton.onclick(); assert.deepEqual(frames,[]);
+  const deniedRenewal = await rpc({...switched,params:{name:'cito_listen',
+    arguments:{session:'default',about:'Stale description'},
+    _meta:{...switched.params._meta,'cito/renewLease':true}}},otherUrl);
+  assert.equal(deniedRenewal.structuredContent.error_code,'BINDING_REQUIRED');
+  bind(otherDefault); await poll(otherUrl);
+  assert.equal(el('address').textContent,otherNode.display_address);
+  assert.deepEqual(el('signals').children.map(c => c.children[3].textContent),['Other deck']);
 }
 tick(); const last = frames.shift();
 emit({id:90,method:'ui/resource-teardown'});

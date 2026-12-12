@@ -259,6 +259,9 @@ try {
  const found=renderTool('find',{matched_count:2,online_count:1,listeners:[{display_address:'alice/agent#review',listener_id:'opaque'},{display_address:'bob/agent#test'}]});
  assert.match(found,/2 listeners · 1 online[\s\S]*alice\/agent#review[\s\S]*bob\/agent#test/);
  assert.doesNotMatch(found,/opaque|display_address/);
+ const maxHub='A'+'_-'.repeat(15)+'9';
+ assert.ok(renderTool('find',{hub:maxHub,matched_count:0,listeners:[]}).includes(`Hub: ${maxHub}`));
+ assert.doesNotMatch(renderTool('find',{hub:maxHub+'x',matched_count:0,listeners:[]}),/Hub: /);
  const retained=renderTool('find',{matched_count:3,online_count:0,listeners:[{hub:'work',display_address:'work:@alice'},{hub:'cloud',display_address:'cloud:bob/agent#test'}]});
  assert.match(retained,/Showing 2 of 3 listeners · 0 online[\s\S]*work:@alice[\s\S]*cloud:bob\/agent#test/);
  const status=renderTool('status',{registered:true,unread_count:2,display_address:'work:alice/agent#review',hubs:[
@@ -375,6 +378,10 @@ try {
  await command.handler('on',context);assert.equal(calls.length,beforePortChecks+1);assert.deepEqual(calls.at(-1).params.arguments,{about});
  await command.handler('on --hub INVALID!',context);assert.equal(calls.length,beforePortChecks+1);assert.equal(notices.at(-1).t,'warning');
  assert.match(notices.at(-1).s,/only-me.*everyone/);
+ await command.handler(`on --hub ${maxHub} Review`,context);
+ assert.deepEqual(calls.at(-1).params.arguments,{about:'Review',hub:maxHub});
+ await command.handler(`on --hub ${maxHub}x Review`,context);
+ assert.equal(calls.length,beforePortChecks+2);
  assert.deepEqual(command.getArgumentCompletions('t'),[{value:'team',label:'team'}]);
  assert.deepEqual(command.getArgumentCompletions('everyone --h'),[{value:'everyone --hub ',label:'--hub <hub>'}]);
  // The daemon sees each mutation only after the prior same-session request settles.

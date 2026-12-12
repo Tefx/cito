@@ -5213,34 +5213,30 @@ fn reply_mappings_outlive_payloads_for_seven_days_without_acking_missing_sources
             .unwrap();
         if opt_in {
             assert_eq!(desktop.get("acked_at_ms"), Some(&Value::Null));
-            assert!(
-                desktop["parent_pruned_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| at > 0)
-            );
+            assert!(desktop["parent_pruned_at_ms"]
+                .as_i64()
+                .is_some_and(|at| at > 0));
         } else {
             assert!(desktop["acked_at_ms"].as_i64().is_some_and(|at| at > 0));
             assert!(desktop.get("parent_pruned_at_ms").is_none());
         }
         assert_publication_only(&desktop);
     }
-    assert!(
-        e.inner
-            .db
-            .query(
-                "SELECT 1 FROM hub_signals WHERE signal_id='aged' OR acked_at_ms IS NOT NULL",
-                &[]
-            )
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        e.inner
-            .db
-            .query("SELECT id FROM hub_audit_log WHERE action='ack'", &[])
-            .unwrap()
-            .is_empty()
-    );
+    assert!(e
+        .inner
+        .db
+        .query(
+            "SELECT 1 FROM hub_signals WHERE signal_id='aged' OR acked_at_ms IS NOT NULL",
+            &[]
+        )
+        .unwrap()
+        .is_empty());
+    assert!(e
+        .inner
+        .db
+        .query("SELECT id FROM hub_audit_log WHERE action='ack'", &[])
+        .unwrap()
+        .is_empty());
 
     e.inner
         .db
@@ -6091,7 +6087,6 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
     for expected in [
         "default-src 'none'",
         "ui/message",
-        "Sent to chat input — confirm in your chat",
         "Copy Prompt for Chat",
         "Copy node address",
         "Copy signal message",

@@ -56,6 +56,17 @@ pub(super) fn bundle_inputs(
     pkg_root: &Path,
 ) -> Result<BundleInputs, String> {
     let destination = resolve_app_bundle_path(dest_dir, state_dir)?;
+    for path in destination
+        .ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() || meta.is_symlink() && path.is_dir() => break,
+            Ok(_) => return Err(format!("Not a directory: {}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
     let ui_relative = "Cito.app/Contents/MacOS/cito-ui";
     let ui = [
         pkg_root.join("bin/cito-ui-darwin-arm64"),
@@ -83,6 +94,7 @@ pub(super) fn bundle_inputs(
     .into_iter()
     .find(|path| path.is_file())
     .ok_or("App bundle requires AppIcon.icns")?;
+    fs::File::open(&icon).map_err(|e| format!("Cannot read {}: {e}", icon.display()))?;
     // Package the distribution for each ID, never user overrides or staging.
     let roots: Vec<_> = distribution_roots(pkg_root, Some(state_dir))
         .map(|dir| (dir, true))

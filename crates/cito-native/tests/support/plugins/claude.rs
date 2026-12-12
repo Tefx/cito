@@ -4,14 +4,23 @@ use std::path::PathBuf;
 #[test]
 fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
     let _lock = serial();
-    for mode in ["mismatch", "lost_reply", "rejected"] {
+    for (mode, uds) in [
+        ("mismatch", false),
+        ("lost_reply", false),
+        ("rejected", false),
+        ("DEADLINE_EXPIRED", false),
+        ("DEADLINE_EXPIRED", true),
+        ("INVALID_REQUEST", true),
+        ("DELIVERY_FAILED", true),
+        ("lost_reply", true),
+    ] {
         let f = Fixture::new(json!({}));
         fs::create_dir_all(f.state.join("sockets")).unwrap();
         let pid = f.pid(spawn_hook_parent(&f, &[]));
         let path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
-            for op in ["identify", "deliver"] {
+            for op in ["identify", if uds { "deliver_uds" } else { "deliver" }] {
                 wait_for_connection(&listener);
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -21,17 +30,19 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
                 BufReader::new(&mut stream).read_line(&mut line).unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(request["op"], op);
-                if op == "deliver" {
+                if op != "identify" {
                     assert!(request["deadline_ms"].is_u64());
                 }
                 let reply = if op == "identify" {
-                    json!({"ok":true,"session_id":"session-a"})
+                    json!({"ok":true,"session_id":"session-a","uds":uds})
                 } else if mode == "lost_reply" {
                     continue;
                 } else if mode == "mismatch" {
                     json!({"ok":false,"error":"SESSION_MISMATCH"})
-                } else {
+                } else if mode == "rejected" {
                     json!({"ok":false,"error":"UNAVAILABLE","message":"Try later"})
+                } else {
+                    json!({"ok":false,"error":mode})
                 };
                 writeln!(stream, "{reply}").unwrap();
             }
@@ -44,12 +55,12 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
             reply["outcome"],
             match mode {
                 "mismatch" => "session_switched",
-                "lost_reply" => "delivered_unconfirmed",
+                "lost_reply" | "DELIVERY_FAILED" => "delivered_unconfirmed",
                 _ => "driver_unavailable",
             },
             "{reply}"
         );
-        if mode == "lost_reply" {
+        if matches!(mode, "lost_reply" | "DELIVERY_FAILED") {
             assert_eq!(reply["insertion_unknown"], true, "{reply}");
             assert_eq!(reply["queue_written"], true, "{reply}");
             assert_eq!(reply["queue_confirmed"], false, "{reply}");
@@ -58,6 +69,8 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
             request["queue_written"] = reply["queue_written"].clone();
             request["queue_confirmed"] = reply["queue_confirmed"].clone();
             assert_eq!(f.plugin(CLAUDE, request), reply);
+        } else {
+            assert_ne!(reply["queue_written"], true, "{reply}");
         }
         assert!(!f.state.join("claude/wakes/session-a.jsonl").exists());
     }
@@ -196,6 +209,21 @@ for await (const input of createInterface({input:process.stdin})) {
     let wake = |batch, content| {
         f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":sid,"cwd":cwd,"batch_id":batch,"text":content}))
     };
+    // A live sidecar must report its provider socket rejection as a no-effect outcome.
+    let parked_socket = f.dir.join("parked.sock");
+    fs::rename(&messaging, &parked_socket).unwrap();
+    fs::write(&messaging, "not a socket").unwrap();
+    let rejected = wake("socket-type", "Not written");
+    assert_eq!(rejected["outcome"], "driver_unavailable", "{rejected}");
+    assert_ne!(rejected["queue_written"], true, "{rejected}");
+    assert!(!f
+        .state
+        .join("claude/uds-receipts")
+        .join(format!("{sid}.json"))
+        .exists());
+    assert!(!queue.exists());
+    fs::remove_file(&messaging).unwrap();
+    fs::rename(parked_socket, &messaging).unwrap();
     let server = |content: &'static str, clean: bool| {
         let listener = listener.try_clone().unwrap();
         std::thread::spawn(move || {

@@ -1880,7 +1880,7 @@ pub fn run_setup_cli(args: &[String]) {
                 true,
                 &actions,
                 json_output,
-                None,
+                Ok(None),
             );
             return Ok(false);
         }
@@ -1967,7 +1967,7 @@ pub fn run_setup_cli(args: &[String]) {
                 false,
                 &actions,
                 json_output,
-                None,
+                Ok(None),
             );
             return Ok(false);
         }
@@ -2061,18 +2061,24 @@ pub fn run_setup_cli(args: &[String]) {
                     actions.extend(disconnect_plugin(p, dry_run)?);
                 }
             }
-            if !dry_run {
-                reconcile(None)?;
+            let report = if dry_run { Ok(()) } else { reconcile(None) }.map_err(|error| {
+                if actions.is_empty() {
+                    error
+                } else {
+                    format!("Integration changes saved; daemon update incomplete: {error}")
+                }
+            });
+            if report.is_ok() || !actions.is_empty() {
+                emit_setup_result(
+                    &config_path,
+                    &default_hub,
+                    dry_run,
+                    &actions,
+                    json_output,
+                    report.as_ref().map(|()| None).map_err(String::as_str),
+                );
             }
-            emit_setup_result(
-                &config_path,
-                &default_hub,
-                dry_run,
-                &actions,
-                json_output,
-                None,
-            );
-            return Ok(!dry_run);
+            return report.map(|()| !dry_run);
         }
 
         for n in enable_hubs
@@ -2180,7 +2186,7 @@ pub fn run_setup_cli(args: &[String]) {
                             detail: "Updated Hub trust settings".into(),
                         }],
                         json_output,
-                        None,
+                        Ok(None),
                     );
                     return Ok(false);
                 }
@@ -2492,9 +2498,12 @@ pub fn run_setup_cli(args: &[String]) {
         let enabled_set: HashSet<String> = enable_harnesses.into_iter().collect();
         let disabled_set: HashSet<String> = disable_harnesses.into_iter().collect();
 
+        let mut plugin_committed = false;
         for plugin in plugins.agent_plugins() {
             if disabled_set.contains(&plugin.id) {
-                actions.extend(disconnect_plugin(plugin, dry_run).map_err(setup_error)?);
+                let removed = disconnect_plugin(plugin, dry_run).map_err(setup_error)?;
+                plugin_committed |= !dry_run && !removed.is_empty();
+                actions.extend(removed);
                 continue;
             }
             let should_cfg = should_setup_harness(plugin, &enabled_set, bare_setup);
@@ -2532,22 +2541,37 @@ pub fn run_setup_cli(args: &[String]) {
                 });
                 continue;
             }
-            actions.extend(apply_plugin_setup(plugin, force, dry_run).map_err(setup_error)?);
+            let applied = apply_plugin_setup(plugin, force, dry_run).map_err(setup_error)?;
+            plugin_committed |= !dry_run
+                && applied
+                    .iter()
+                    .any(|a| matches!(a.status.as_str(), "created" | "updated" | "removed"));
+            actions.extend(applied);
         }
 
-        if !dry_run {
-            reconcile(None).map_err(|error| if committed { saved_error(error) } else { error })?;
+        let report = if dry_run { Ok(()) } else { reconcile(None) }.map_err(|error| {
+            if committed {
+                saved_error(error)
+            } else if plugin_committed {
+                format!("Integration changes saved; daemon update incomplete: {error}")
+            } else {
+                error
+            }
+        });
+        if report.is_ok() || committed || plugin_committed {
+            emit_setup_result(
+                &config_path,
+                &resolved_default_hub,
+                dry_run,
+                &actions,
+                json_output,
+                report
+                    .as_ref()
+                    .map(|()| hub_warning)
+                    .map_err(String::as_str),
+            );
         }
-
-        emit_setup_result(
-            &config_path,
-            &resolved_default_hub,
-            dry_run,
-            &actions,
-            json_output,
-            hub_warning,
-        );
-        Ok(!dry_run)
+        report.map(|()| !dry_run)
     };
 
     match run() {
@@ -2575,9 +2599,10 @@ fn emit_setup_result(
     dry_run: bool,
     actions: &[SetupAction],
     json_output: bool,
-    advisory: Option<&str>,
+    report: Result<Option<&str>, &str>,
 ) {
-    let ok = !actions.iter().any(|a| a.status == "conflict");
+    let advisory = report.ok().flatten();
+    let ok = report.is_ok() && !actions.iter().any(|a| a.status == "conflict");
     if json_output {
         let mut out = json!({
             "ok": ok,
@@ -2592,6 +2617,10 @@ fn emit_setup_result(
                 out["committed"] = json!(true);
             }
         }
+        if let Err(error) = report {
+            out["committed"] = json!(true);
+            out["error"] = json!(super::cli::presentation_error(error));
+        }
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         if let Some(warning) = advisory {
@@ -2601,7 +2630,7 @@ fn emit_setup_result(
             println!("[{}] {}: {} ({})", a.status, a.target, a.path, a.detail);
         }
     }
-    if !ok {
+    if report.is_ok() && !ok {
         for conflict in actions.iter().filter(|a| a.status == "conflict") {
             eprintln!(
                 "cito setup: conflict in {}: {}",
@@ -2988,7 +3017,7 @@ mod tests {
     }
 
     #[test]
-    fn app_bundle_rejects_ui_copy_failure() {
+    fn app_bundle_preview_rejects_unreadable_inputs_and_non_directory_destinations() {
         let (root, plugins) = fixture();
         fs::create_dir_all(root.join("bin")).unwrap();
         let ui = root.join("bin/cito-ui-darwin-arm64");
@@ -3001,6 +3030,28 @@ mod tests {
             assert!(error.contains(expected), "{error}");
             assert!(!root.join("Applications").exists());
         }
+        fs::set_permissions(&ui, fs::Permissions::from_mode(0o755)).unwrap();
+        let icon = root.join("bin/AppIcon.icns");
+        fs::write(&icon, "icon fixture").unwrap();
+        fs::set_permissions(&icon, fs::Permissions::from_mode(0o000)).unwrap();
+        let assert_rejected = |dest: Option<&str>, expected: &str| {
+            let preview = app_bundle::bundle_inputs(dest, &root, &root).err().unwrap();
+            let error = build_mac_app_bundle_from_root(dest, &root, &plugins, &root).unwrap_err();
+            assert_eq!(error, preview);
+            assert!(error.contains(expected), "{error}");
+        };
+        assert_rejected(None, "Cannot read");
+        fs::set_permissions(&icon, fs::Permissions::from_mode(0o644)).unwrap();
+        for name in ["occupied", "Occupied.app"] {
+            let dest = root.join(name);
+            fs::write(&dest, "keep").unwrap();
+            assert_rejected(dest.to_str(), name);
+            assert_eq!(fs::read_to_string(dest).unwrap(), "keep");
+        }
+        let dangling = root.join("dangling");
+        std::os::unix::fs::symlink(root.join("absent"), &dangling).unwrap();
+        assert_rejected(dangling.to_str(), "dangling");
+        assert!(!root.join("Applications").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

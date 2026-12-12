@@ -30,7 +30,6 @@ pub(super) fn spawn_ready_harness(
 }
 
 /// Give a signed system executable a fixture process identity without opening a GUI.
-#[allow(dead_code)] // Adopted by the harness tests in Wave 2.
 pub(super) fn spawn_named_cat(f: &Fixture, argv0: &str) -> usize {
     let process = f.spawn(
         "/bin/bash",
@@ -2162,7 +2161,10 @@ fn setup_reports_committed_config_after_staging_failure() {
     fs::write(f.state.join("runtime"), "not a directory").unwrap();
     let before = fs::read(&f.config).unwrap();
     let (ok, _, err) = f.command(NATIVE, &["setup", "--share-port", "3421", "--dry-run"], "");
-    assert!(!ok && err.contains("Not a directory") && !err.contains("Configuration saved"), "{err}");
+    assert!(
+        !ok && err.contains("Not a directory") && !err.contains("Configuration saved"),
+        "{err}"
+    );
     assert_eq!(fs::read(&f.config).unwrap(), before);
     let (ok, _, err) = f.command(NATIVE, &["setup", "--share-port", "3421"], "");
     assert!(!ok && err.contains("Configuration saved"), "{err}");
@@ -2178,7 +2180,7 @@ fn setup_cli_exposes_removal_receipts_and_post_save_reload_errors() {
     let f = Fixture::new(
         json!({"hubs":{"local":{"url":"local://"},"work":{"url":"http://127.0.0.1:1"}}}),
     );
-    let daemon = f.spawn("python3", &["-c", r#"import http.server,json,os,socketserver,sys
+    let daemon = f.spawn("python3", &["-c", r#"import http.server,json,os,socketserver,subprocess,sys
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def reply(self,status,obj):
@@ -2187,11 +2189,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
  def do_POST(self):
   op=json.loads(self.rfile.read(int(self.headers['Content-Length'])))['op']
   if op=='refresh_available':
-   print(op, flush=True); self.reply(200,dict(ok=True))
+   print(op, flush=True)
+   if os.path.exists('reject-refresh'): self.reply(503,dict(ok=False,error='Refresh refused'))
+   else: self.reply(200,dict(ok=True))
+  elif op=='setup_remove_app' and os.path.exists('reject-refresh'):
+   request=dict(op='setup_remove',state_dir=os.environ['CITO_STATE_DIR'],env=dict(os.environ))
+   result=subprocess.run([sys.argv[2]],input=json.dumps(request)+'\n',capture_output=True,text=True,check=True,timeout=5)
+   removed=json.loads(result.stdout)
+   assert removed['ok'] and removed['actions'][0]['status']=='updated', removed
+   self.reply(200,dict(ok=True,committed=True,detach_status='pending'))
   elif op=='set_host_hub': self.reply(503,dict(ok=False,error='Reload refused'))
   else: self.reply(200,dict(ok=True,warning=op+' incomplete',warnings=['Remote unavailable'],detach_status='pending'))
 s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handler);print('ready',flush=True);s.serve_forever()
-"#,env!("CARGO_PKG_VERSION")], &[]);
+"#,env!("CARGO_PKG_VERSION"),CODEX], &[]);
     wait(|| f.output(daemon, false).contains("ready"));
     for (flag, value, op) in [
         ("--remove-hub", "work", "setup_remove_hub"),
@@ -2242,6 +2252,57 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
         "Hub reload failure must not skip app discovery refresh"
     );
 
+    fs::write(f.dir.join("reject-refresh"), "").unwrap();
+    let before = fs::read(&f.config).unwrap();
+    let codex_config = f.home.join(".codex/config.toml");
+    fs::write(&codex_config, "model = \"example\"\n").unwrap();
+    for (flag, status, configured) in [
+        ("--enable", "updated", true),
+        ("--disable", "warning", false),
+    ] {
+        let target = "codex";
+        let (ok, out, err) = f.command(NATIVE, &["setup", flag, target, "--json"], "");
+        assert!(
+            !ok && err.contains("Integration changes saved; daemon update incomplete")
+                && err.contains("App discovery refresh: Refresh refused"),
+            "{out} {err}"
+        );
+        let receipt: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(receipt["ok"], false, "{receipt}");
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        assert!(
+            receipt["error"]
+                .as_str()
+                .unwrap()
+                .contains("Refresh refused"),
+            "{receipt}"
+        );
+        assert!(
+            receipt["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| { action["target"] == target && action["status"] == status }),
+            "{receipt}"
+        );
+        assert_eq!(fs::read(&f.config).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(&codex_config)
+                .unwrap()
+                .contains("mcp_servers.cito"),
+            configured
+        );
+        if configured {
+            let (ok, out, err) = f.command(NATIVE, &["setup", flag, target, "--json"], "");
+            assert!(
+                !ok && out.is_empty()
+                    && err.contains("Refresh refused")
+                    && !err.contains("changes saved"),
+                "{out} {err}"
+            );
+        }
+    }
+    fs::remove_file(f.dir.join("reject-refresh")).unwrap();
     fs::write(f.dir.join("stale"), "").unwrap();
     let (ok, out, err) = f.command(NATIVE, &["setup", "--build-app", "--json"], "");
     assert!(ok, "{out} {err}");
@@ -3290,15 +3351,27 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
     let port = f.frames(server)[0]["port"].as_u64().unwrap();
     let config = json!({"botToken":"test","apiBaseUrl":format!("http://127.0.0.1:{port}")});
     let alerts = f.spawn(TELEGRAM, &[], &[]);
-    f.send(alerts, json!({"op":"configure","inbound_mode":"outbound_only","hub_config":{
-        "apiBaseUrl":config["apiBaseUrl"],"botToken":"verify-once:fixture-secret"
-    }}));
-    f.send(alerts, json!({"op":"format_pair","req_id":"blocked","code":"cito-abcdefghij"}));
-    wait(|| f.frames_for(alerts, "rpc_result").any(|v| v["req_id"] == "blocked"));
+    f.send(
+        alerts,
+        json!({"op":"configure","inbound_mode":"outbound_only","hub_config":{
+            "apiBaseUrl":config["apiBaseUrl"],"botToken":"verify-once:fixture-secret"
+        }}),
+    );
+    f.send(
+        alerts,
+        json!({"op":"format_pair","req_id":"blocked","code":"cito-abcdefghij"}),
+    );
+    wait(|| {
+        f.frames_for(alerts, "rpc_result")
+            .any(|v| v["req_id"] == "blocked")
+    });
     let blocked = f.frames_for(alerts, "rpc_result").next().unwrap();
     assert_eq!(blocked["ok"], false);
     assert!(blocked.get("pairing_url").is_none());
-    wait(|| f.frames_for(alerts, "health").any(|v| v["service_label"] == "@example_bot"));
+    wait(|| {
+        f.frames_for(alerts, "health")
+            .any(|v| v["service_label"] == "@example_bot")
+    });
     let health: Vec<_> = f.frames_for(alerts, "health").collect();
     assert!(health.first().unwrap()["error"].is_string());
     assert!(health.last().unwrap()["error"].is_null());

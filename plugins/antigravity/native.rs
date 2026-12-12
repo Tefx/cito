@@ -245,18 +245,13 @@ impl Hub {
         }
         // Some host versions omit the ID on an exact GetConversation. If
         // identity is reported, every supplied field must match this request.
-        let reported = [
-            response.get("conversationId"),
-            response["metadata"].get("conversationId"),
-            response.get("id"),
-        ];
-        if reported.iter().flatten().any(|id| id.as_str() != Some(sid))
-            || (reported.iter().all(Option::is_none)
-                && !["metadata", "annotations", "state"]
+        match rpc_id(&response) {
+            Ok(Some(id)) if id == sid => {}
+            Ok(None)
+                if ["metadata", "annotations", "state"]
                     .iter()
-                    .any(|key| response[key].is_object()))
-        {
-            return Err(RpcFailure::Uncertain);
+                    .any(|key| response[key].is_object()) => {}
+            _ => return Err(RpcFailure::Uncertain),
         }
         Ok(response)
     }
@@ -874,10 +869,22 @@ fn summaries(
     (merged, error)
 }
 
-fn rpc_id(row: &Value) -> Option<&str> {
-    raw_str_at(row, "conversationId")
-        .or_else(|| raw_str_at(&row["metadata"], "conversationId"))
-        .or_else(|| raw_str_at(row, "id"))
+fn rpc_id(row: &Value) -> std::result::Result<Option<&str>, RpcFailure> {
+    let mut reported = [
+        row.get("conversationId"),
+        row["metadata"].get("conversationId"),
+        row.get("id"),
+    ]
+    .into_iter()
+    .flatten();
+    let Some(first) = reported.next() else {
+        return Ok(None);
+    };
+    let id = first.as_str().ok_or(RpcFailure::Uncertain)?;
+    if reported.any(|other| other.as_str() != Some(id)) {
+        return Err(RpcFailure::Uncertain);
+    }
+    Ok(Some(id))
 }
 
 fn integer(value: &Value) -> Option<i64> {
@@ -976,11 +983,11 @@ impl Conversation {
         let workspace = self.db["workspace_uris"]
             .as_str()
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-        workspace
-            .as_ref()
-            .and_then(Value::as_array)
-            .or_else(|| self.rpc["metadata"]["workspaceUris"].as_array())
+        // Live workspace metadata takes precedence over a lagging SQLite summary.
+        self.rpc["metadata"]["workspaceUris"]
+            .as_array()
             .or_else(|| self.rpc["workspaceUris"].as_array())
+            .or_else(|| workspace.as_ref().and_then(Value::as_array))
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
@@ -1176,7 +1183,11 @@ fn discover(
             Ok(rows) => {
                 rpc_ok = true;
                 for row in rows {
-                    if let Some(sid) = rpc_id(&row).and_then(|s| validate_session(s).ok()) {
+                    if let Some(sid) = rpc_id(&row)
+                        .ok()
+                        .flatten()
+                        .and_then(|s| validate_session(s).ok())
+                    {
                         let current = &mut entries.entry(sid).or_default().rpc;
                         if current.is_null() || rpc_modified(&row) > rpc_modified(current) {
                             *current = row;
@@ -1425,16 +1436,20 @@ fn resolve(req: &Value) -> Result<Value> {
         let Ok(rows) = discover(req, &endpoints, true, deadline) else {
             return binding("Antigravity conversation listing is unavailable");
         };
-        let mut matching = rows
-            .into_iter()
-            .filter(|(_, row)| fs::canonicalize(row.cwd(req)).is_ok_and(|dir| dir == cwd));
+        let in_workspace =
+            |row: &Conversation| fs::canonicalize(row.cwd(req)).is_ok_and(|dir| dir == cwd);
+        let mut matching = rows.into_iter().filter(|(_, row)| in_workspace(row));
         match (matching.next(), matching.next()) {
-            (Some(found), None) => {
-                let current = lookup(req, &endpoints, &found.0, deadline);
-                if current.closed() || current.transient || !current.conversation.eligible() {
+            (Some((sid, _)), None) => {
+                let current = lookup(req, &endpoints, &sid, deadline);
+                if current.closed()
+                    || current.transient
+                    || !current.conversation.eligible()
+                    || !in_workspace(&current.conversation)
+                {
                     return binding("Antigravity workspace has no unique open conversation");
                 }
-                found
+                (sid, current.conversation)
             }
             _ => return binding("Antigravity workspace has no unique open conversation"),
         }
