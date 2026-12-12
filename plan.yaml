@@ -72232,7 +72232,7 @@ phases:
   - id: v103.fix-gate-findings
     name: Fix v103 Gate Findings (Hosted MCP Legacy Hub Alias, Singleton Rebind Draft
       Fence, Setup Preview & Partial Receipts, E2E-02 Profile Proof)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -72334,6 +72334,33 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-12T20:56:58.208881Z'
+    done_at: '2026-12-12T21:15:32.903602+00:00'
+    evidence: 'Integrated 5c6b78d697e78d8523db5d8271e91bc43b1013e1 on ux/experience-rebuild
+      (worktree removed, pruned, and CodeGraph synced across 8 files).
+
+      AG-01: Added HubNames unnamed-Hub legacy os_host_name() alias across authenticated
+      require_hub calls in core/hub/mcp.rs (keeping GET / and /health hostname-free
+      and rejecting unknown prefixes); verified with tagged v0.32.0 binary two-version
+      test (tests/hub/cases.rs:5853) in No Auth and Token modes.
+
+      AG-09 / E2E-11: Updated core/hub/mcp_app.rs bind(result) to prune absent decks
+      only when Array.isArray(payload?.nodes) and settle drafts by captured (attemptId,
+      attempt.deck, attempt.item), preserving picker and singleton A->B->A receipts
+      without letting new binding generations inherit old attempts; extended tests/support/mcp-app.mjs.
+
+      OPS-04: Widened daemon::host_hub::parse_hub_invite to pub(in crate::core) and
+      called it in setup.rs --dry-run --invite before returning ok:true; captured
+      partial plugin commit receipts and emitted emit_setup_result(..., Err(err))
+      across only_disable, enable/disable, and mixed loops while exiting nonzero.
+
+      E2E-02: Added joined hermetic failed-setup -> retry -> reload -> local @self
+      enrollment -> @self send/reply test (tests/support/daemon/discovery_and_setup.rs:1310).
+
+      Verified offline (CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 --test-threads=2):
+      core::hub:: 156 passed (1 ignored); core::setup:: 39 passed (1 ignored); listener_app
+      1 passed; plugins:: 113 passed; daemon::discovery_and_setup:: 43 passed; v0.32.0
+      upgrade test 1 passed; native Hub HTTP test passed; rustfmt --check and git
+      diff --check exited 0.'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
