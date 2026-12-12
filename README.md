@@ -75,6 +75,8 @@ Start with the built-in `local://` Hub. To connect another Mac, use **Settings â
 
 ## Development
 
+See the [experience rebuild contract](docs/EXPERIENCE.md) for the target workflows, preserved capabilities and acceptance criteria. It describes development targets, not features of the current download.
+
 Cito is a Rust + Swift workspace. Contributor checks use Python 3.11+ and Node.js 24+:
 
 ```sh
