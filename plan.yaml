@@ -71946,7 +71946,7 @@ phases:
   - id: v103.verify-public-contracts
     name: Black-Box Public Contract Verification (CLI, MCP Schemas, Manifests & Service
       Pages)
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -71986,10 +71986,12 @@ phases:
     depends_on:
     - v103.consolidate
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-12T20:04:28.321541Z'
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
       Seams
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -72047,9 +72049,11 @@ phases:
     depends_on:
     - v103.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-12T20:04:28.321975Z'
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -72096,6 +72100,8 @@ phases:
     depends_on:
     - v103.consolidate
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-12T20:04:28.322302Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
