@@ -72200,7 +72200,7 @@ phases:
     claimed_at: '2026-12-13T00:39:18.464524Z'
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -72254,8 +72254,6 @@ phases:
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-13T00:39:18.464852Z'
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
       Again & Landing Copy Test)
