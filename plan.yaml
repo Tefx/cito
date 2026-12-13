@@ -75789,7 +75789,7 @@ phases:
       + Cito --version ("cito v0.32.0") -> exit 0 (scratch removed).'
   - id: v104.fix-oracle-activity-hub-collision
     name: Fix HeadlessOracle Activity Hub/Address Collision
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nClose the single REPAIR_REGRESSION finding `V104-AX-ACTIVITY-DESTINATION-01`\
       \ from `uiux-auditor` (`7392860f`) on `git:a2d937d8`, governed by Architect\
@@ -75874,3 +75874,28 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T13:15:17.775436Z'
+    done_at: '2026-12-13T13:32:44.049586+00:00'
+    evidence: "Commit: acd6f8f68f6b7073e15fe7ca2338185f89161d3e (fast-forwarded onto\
+      \ integration HEAD; worktree removed and CodeGraph synced).\n\nChanged files\
+      \ (git diff --name-only 45da9296d9ea9da7109498e8393d70a6fdab07e5..acd6f8f68f6b7073e15fe7ca2338185f89161d3e):\n\
+      - src/macos/HeadlessOracle.swift\n- crates/cito-native/tests/support/ui/directory.rs\n\
+      Zero edits in blocked paths (zero production Swift/Rust, docs, site, or release\
+      \ binary changes).\n\nSummary & counterfactual proof:\n- HeadlessOracle.swift:1229-1269:\
+      \ generatedActivityText now strips the exact rendered Hub boundary (separator\
+      \ + item.hub + \" · \") strictly after matching prefix + expected destination\
+      \ + separator across both text and [toolTip, accessibilityLabel, accessibilityValue],\
+      \ returning scrubbedText for downstream jargon/wire-token checks.\n- directory.rs:2134-2296:\
+      \ extended activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection\
+      \ with hub == target_display_address == \"self-0123456789abcdef\" for both named\
+      \ (\"Build\") and empty-title (\"Agent\") cases, verifying clean act_title:*\
+      \ / reader_text / Details.\n- Counterfactual probes (temporary reverted before\
+      \ commit):\n  1) Rendering address in destination slot with hub == address triggered\
+      \ activity_route_leak on act_title:self-0123456789abcdef:named, act_title:self-0123456789abcdef:fallback,\
+      \ and reader_text;\n  2) Putting address in accessibilityLabel alone triggered\
+      \ activity_route_leak on both leaking rows.\n\nChecks (CARGO_TARGET_DIR=/Users/tefx/Projects/cito/target\
+      \ CARGO_BUILD_JOBS=4):\n- cargo fmt --all -- --check -> exit 0\n- cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings -> exit 0\n- cargo test\
+      \ --workspace --locked -- ui::directory -> exit 0 (45 passed, 0 failed)\n- cargo\
+      \ test --workspace --locked -- ui::settlement -> exit 0 (41 passed, 0 failed)\n\
+      - cargo test --workspace --locked -- ui::oracle_e2e -> exit 0 (55 passed, 1\
+      \ ignored)"
