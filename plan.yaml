@@ -72150,7 +72150,7 @@ phases:
   - id: v102.fix-composer-legacy-and-lookup-receipts
     name: Fix Swift Composer Legacy Error Positive-Proof Guard (V102-GATE-02) & Multi-Lookup
       Receipt Preservation (V102-GATE-05)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -72257,6 +72257,36 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-13T06:09:19.678583Z'
+    done_at: '2026-12-13T06:44:44.135782+00:00'
+    evidence: 'Rebased a10a077cb45874481554639b599e115ca354f278 cleanly onto integration
+      HEAD as 7d8fb0277eee1e1004af35e81f4b3f1aae375443 (git diff --exit-code a10a077c
+      7d8fb027 -- . '':!plan.yaml'' exited 0), fast-forwarded onto ux/experience-rebuild,
+      removed worktree and branch (~1.21 GB reclaimed), and synced CodeGraph. Changed
+      files: src/macos/{Companion,DirectorySurface,Models,WorkspaceState}.swift and
+      crates/cito-native/tests/support/ui/{directory,menu,settlement}.rs (only the
+      two approved synthetic composer_result fixture payloads in directory.rs:3786
+      and menu.rs:1529 updated with committed:false,outcome_unknown:false; zero Rust
+      daemon/protocol/TTL/SQLite/version changes).
+
+
+      - V102-GATE-02: WorkspaceState.swift requires explicit positive non-publication
+      proof (ok==false, committed==false, outcome_unknown==false) before resetting
+      an initial send to .fresh; ambiguous legacy daemon errors (outcome_unknown omitted/nil)
+      keep the unedited draft unresolved and refuse ordinary send_signal across expiry
+      and reconnection while preserving confirmed-unsent modern retries and legacy
+      success settlement.
+
+      - V102-GATE-05: ComposerDraft.Intent.Publication (.unresolved(requests: Set<String>,
+      since: Date)) tracks all unresolved request IDs across initial send and follow-up
+      lookups; verified same-authority committed receipts from any prior request/lookup
+      settle once with exact ComposerReference even while a newer lookup is pending,
+      ignoring stale failures and protecting newer edited or deauthorized drafts.
+
+      - Verification on tree-identical a10a077c: ui::settlement:: 39 passed / 0 failed
+      (/tmp/cito-v102-composer.20rNCe/settlement.log), full headless ui:: 324 passed
+      / 0 failed / 1 ignored (/tmp/cito-v102-composer.20rNCe/ui-final.log), both production
+      and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds passed (/tmp/cito-v102-composer.20rNCe/{production,oracle}.log),
+      scoped rustfmt --edition 2021 --check and git diff --check passed.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
