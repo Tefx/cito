@@ -76287,7 +76287,7 @@ phases:
       + Cito --version ("cito v0.32.0") -> exit 0 (scratch cleaned).'
   - id: v104.fix-feedback-raw-output-note
     name: Add Raw JSON/Debug No-Sharing Warning to FB-20 in docs/FEEDBACK.md
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [DOC-FB20-RAW-DIAGNOSTICS-WARNING] (`SHIP-02`, `v104.verify-docs-parity`\
       \ finding in `/tmp/cito-v104-verify-docs-parity.report.json`, Architect ruling\
@@ -76326,3 +76326,15 @@ phases:
     agent: executor
     claimed_by: executor
     claimed_at: '2026-12-13T15:35:38.236083Z'
+    done_at: '2026-12-13T15:37:00.471370+00:00'
+    evidence: 'Commit: 3e9f311586ab4ec3fe689e691ec126b8e7c8c9ec (fast-forwarded onto
+      integration HEAD; worktree removed).
+
+      - docs/FEEDBACK.md:36 (FB-20): appended "Do not share raw `--json` or debug
+      output." while keeping RESOLVED (v100), both explicit lookup paths (cito status
+      --hub <hub> --json and macOS Settings -> Hubs & Network -> More), and ordinary-CLI
+      omission note.
+
+      - git diff --name-only -> docs/FEEDBACK.md; git diff --check -- docs/FEEDBACK.md
+      -> exit 0; /opt/homebrew/opt/python@3.14/libexec/bin/python3 packaging/release.py
+      check -> exit 0 (0.32.0).'
