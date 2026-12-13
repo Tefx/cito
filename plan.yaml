@@ -75047,11 +75047,11 @@ phases:
       \nBoundary:\n- Read-only (`no_repo_change`); disposable temp directories only;\
       \ zero host `/Applications` or user `~/.cito` mutation, zero external sends,\
       \ zero publishing, zero live GitHub Actions triggers.\n\nAdmit:\n- `verifier.report.v2`\
-      \ bound to post-`v104.fix-site-docs-and-pages-guard` `HEAD` with commands, exit\
-      \ codes, installed-app & browser traces, baseline-vs-candidate measurements\
-      \ (agent find, human identify+reply, visitor installer selection), and honest\
-      \ `UNPROVEN` list.\n\nRecovery:\n- Report blocking cutover defects with exact\
-      \ reproduction steps without altering repo files."
+      \ bound to final post-`v104.fix-activity-destination-details-and-captures` `HEAD`\
+      \ with commands, exit codes, installed-app & browser traces, baseline-vs-candidate\
+      \ measurements (agent find, human identify+reply, visitor installer selection),\
+      \ and honest `UNPROVEN` list.\n\nRecovery:\n- Report blocking cutover defects\
+      \ with exact reproduction steps without altering repo files."
     verification: 'Isolated installed-app smoke + site prefix browser checks across
       320..1440px & 200% zoom (E2E-17 panel 2 = #stage-arrive) + packaging/release.py
       check & offline test_release.py + v0.32.0 data upgrade/rollback check (marking
@@ -75071,6 +75071,7 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
+    - v104.fix-activity-destination-details-and-captures
     agent: integration-verifier
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -75080,37 +75081,48 @@ phases:
       - Independent multimodal visual, UX, and accessibility audit of all 5 redesigned\
       \ public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),\
       \ refreshed real Mac screenshots, text-free cobalt mountain relay hero illustration,\
-      \ 1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-04`,\
-      \ `UX-05`, `WEB-01..10`), governed by Architect ruling `local:sig_2449232a5d97491ca5cbf61bfb4d962e`:\n\
-      \  - Verify genuine redesign (not reskin), 4.5:1/3:1 contrast in dark & light\
-      \ modes, zero horizontal overflow across 320..1440 px & 200% zoom, legible endpoints/signal\
-      \ arc, no mock screenshot acting as control, and full keyboard/focus/no-JS parity\
-      \ (using baseline `#stage-send`, `#stage-arrive`, `#stage-reply` IDs; no `#stage-escalate`\
-      \ alias).\n  - Verify closure of `SITE-FOCUS-01` (desktop `.toc-compact` sticky\
-      \ disclosure focus ring visibility across all 4 doc pages in dark & light themes\
-      \ at `960/1024/1440 px` and mobile `390 px`), `SITE-HISTORY-01` (JS-disabled\
-      \ Back `#stage-reply` -> Forward `#stage-send` lets keyboard navigation continue\
-      \ to the panel's appropriate next action with visible focus and without skipping\
-      \ content, not requiring a specific `activeElement` node if progression works\
-      \ cleanly), and `SITE-TRACE-01` (`#stage-send` explicitly shows the unavailable\
-      \ `personal` route alongside the reachable `work` Codex session).\n  - [D01]\
-      \ Keep `site/` as target release copy and real refreshed captures without hardcoding\
-      \ stale `0.32.0` prose or permanent \"next version\" banners; verify `site/index.html`\
-      \ and `site/docs/guide.html` do not directly assert that the existing `v0.32.0`\
-      \ DMG contains unreleased features.\n  - [MAC-CONTRAST-01 `SCOPE_BOUNDARY_CLOSE`\
-      \ exclusion]: Strictly exclude ONLY the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
-      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
-      \ `SettingsSurface.swift:19-28, 804-833` confirmed native with no custom background/opacity/clipping/disabled\
+      \ 1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-03`,\
+      \ `UX-04`, `UX-05`, `WEB-01..10`), governed by Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`\
+      \ and `local:sig_b47035598b1545ca8e481bdcfa91e7a5`:\n  - Verify genuine redesign\
+      \ (not reskin), 4.5:1/3:1 contrast in dark & light modes, zero horizontal overflow\
+      \ across 320..1440 px & 200% zoom, legible endpoints/signal arc, no mock screenshot\
+      \ acting as control, and full keyboard/focus/no-JS parity (using baseline `#stage-send`,\
+      \ `#stage-arrive`, `#stage-reply` IDs; no `#stage-escalate` alias).\n  - Verify\
+      \ closure of `SITE-FOCUS-01` (desktop `.toc-compact` sticky disclosure focus\
+      \ ring visibility across all 4 doc pages in dark & light themes at `960/1024/1440\
+      \ px` and mobile `390 px`), `SITE-HISTORY-01` (JS-disabled Back `#stage-reply`\
+      \ -> Forward `#stage-send` lets keyboard navigation continue to the panel's\
+      \ appropriate next action with visible focus and without skipping content, not\
+      \ requiring a specific `activeElement` node if progression works cleanly), and\
+      \ `SITE-TRACE-01` (`#stage-send` explicitly shows the unavailable `personal`\
+      \ route alongside the reachable `work` Codex session).\n  - [V104-AX-ACTIVITY-DESTINATION-01\
+      \ `REVISE` — Architect ruling `local:sig_b47035598b1545ca8e481bdcfa91e7a5`]:\
+      \ Verify refreshed real AppKit captures (`site/assets/screenshots/activity-dark.png`\
+      \ and `site/assets/og-card.png` if regenerated) and rebuilt Mac Activity surfaces\
+      \ expose zero system-inserted agent `#fingerprint` in default Activity rows\
+      \ (`act_title:`) and `MessageReaderView` (`AXValue` / `AXLabel` / visible text),\
+      \ preferring readable `target_title` (or readable harness/neutral fallback when\
+      \ empty) for non-human targets while preserving Human target display, Hub/disambiguation,\
+      \ and exact selectable `target_display_address` + `target_scoped_id` (deduplicated\
+      \ when identical) in `Message Details` without adding new protocol/DTO fields.\n\
+      \  - [D01] Keep `site/` as target release copy and real refreshed captures without\
+      \ hardcoding stale `0.32.0` prose or permanent \"next version\" banners; verify\
+      \ `site/index.html` and `site/docs/guide.html` do not directly assert that the\
+      \ existing `v0.32.0` DMG contains unreleased features.\n  - [MAC-CONTRAST-01\
+      \ `SCOPE_BOUNDARY_CLOSE` exclusion]: Strictly exclude ONLY the uncustomized\
+      \ native AppKit `NSButton(checkboxWithTitle:)` offscreen `darkAqua` indicator\
+      \ border (`1.35:1`, identical to `da9d3856` baseline; `SettingsSurface.swift:19-28,\
+      \ 804-833` confirmed native with no custom background/opacity/clipping/disabled\
       \ fault). Do NOT require `src/macos/` changes or a fake checkbox. Keep measured\
       \ `1.35:1` vs baseline documented, keep physical display / Increase Contrast\
       \ `UNPROVEN`, and still verify text contrast, keyboard focus, AX role/state,\
       \ and operability. Never expand this exclusion to custom controls, focus rings,\
       \ or other contrast checks.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\n\
-      Admit:\n- `verifier.report.v2` bound to post-`v104.fix-site-docs-and-pages-guard`\
-      \ `HEAD` with per-page visual/accessibility verdicts, documented `MAC-CONTRAST-01`\
-      \ baseline comparison & `UNPROVEN` disclosures, and any blocking defects.\n\n\
-      Recovery:\n- Report exact viewport/page/element defects without editing repo\
-      \ files."
+      Admit:\n- `verifier.report.v2` bound to final post-`v104.fix-activity-destination-details-and-captures`\
+      \ `HEAD` with per-page visual/accessibility verdicts, `V104-AX-ACTIVITY-DESTINATION-01`\
+      \ closure confirmation, documented `MAC-CONTRAST-01` baseline comparison & `UNPROVEN`\
+      \ disclosures, and any blocking defects.\n\nRecovery:\n- Report exact viewport/page/element\
+      \ defects without editing repo files."
     verification: Visual and accessibility inspection of rendered site pages (dark/light,
       320..1440px, 200% zoom; SITE-FOCUS-01/HISTORY-01/TRACE-01 closed), refreshed
       screenshots, og-card.png, and scoped MAC-CONTRAST-01 native checkbox exclusion
@@ -75126,10 +75138,13 @@ phases:
     - site/docs/plugins.html
     - site/docs/architecture.html
     - site/styles/main.css
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/og-card.png
     depends_on:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
+    - v104.fix-activity-destination-details-and-captures
     agent: uiux-auditor
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -75171,10 +75186,10 @@ phases:
       \ remaining explicit on preview vs public `v0.32.0` boundaries, and `site/index.html`/`site/docs/guide.html`\
       \ not directly asserting that the existing `v0.32.0` DMG contains unreleased\
       \ features.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2`\
-      \ bound to post-`v104.fix-site-docs-and-pages-guard` `HEAD` listing verified\
-      \ doc-to-producer matches and any factual drift or missing reconciliation.\n\
-      \nRecovery:\n- Report exact doc path:line mismatches against producer source\
-      \ without editing files."
+      \ bound to final post-`v104.fix-activity-destination-details-and-captures` `HEAD`\
+      \ listing verified doc-to-producer matches and any factual drift or missing\
+      \ reconciliation.\n\nRecovery:\n- Report exact doc path:line mismatches against\
+      \ producer source without editing files."
     verification: Cross-check all documented commands, flags, tool schemas, manifests,
       Pages workflow/guard contract (D07/D01), and D02..D06 fixes against real producer
       source and offline test outputs.
@@ -75198,22 +75213,24 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
+    - v104.fix-activity-destination-details-and-captures
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
     status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
-      \ **FULL** cutover acceptance gate for the entire Cito Experience Rebuild against\
-      \ pinned baseline `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`) and\
-      \ `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`, as reconciled\
-      \ by Architect formal ruling `local:sig_2449232a5d97491ca5cbf61bfb4d962e`).\n\
-      - Synthesize direct cross-version diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`)\
-      \ with post-`v104.fix-site-docs-and-pages-guard` peer reports (`v104.verify-cutover-runtime`,\
-      \ `v104.audit-site-and-docs`, `v104.verify-docs-parity`), `v104.consolidate-and-release-build`\
-      \ binary/test receipts (valid while `src/macos/` and `crates/cito-native/src/`\
-      \ remain untouched), and prior phase gates (`v101.gate`, `v102.gate`, `v103.gate`).\n\
-      - Apply formal Architect rulings from `local:sig_2449232a5d97491ca5cbf61bfb4d962e`:\n\
+      \ **FULL** cutover acceptance gate on the final post-`v104.fix-activity-destination-details-and-captures`\
+      \ `HEAD` for the entire Cito Experience Rebuild against pinned baseline `v0.32.0`\
+      \ (`da9d385612c1db838bd81e563066ac8b7aada39e`) and `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`,\
+      \ as reconciled by Architect formal rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`\
+      \ and `local:sig_b47035598b1545ca8e481bdcfa91e7a5`).\n- Synthesize direct cross-version\
+      \ diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`) with post-`v104.fix-activity-destination-details-and-captures`\
+      \ peer reports (`v104.verify-cutover-runtime`, `v104.audit-site-and-docs`, `v104.verify-docs-parity`),\
+      \ build/test receipts (`v104.consolidate-and-release-build`, `v104.fix-directory-copy-ax-and-design-notes`,\
+      \ `v104.fix-activity-destination-details-and-captures`), and prior phase gates\
+      \ (`v101.gate`, `v102.gate`, `v103.gate`).\n- Apply formal Architect rulings\
+      \ from `local:sig_2449232a5d97491ca5cbf61bfb4d962e` and `local:sig_b47035598b1545ca8e481bdcfa91e7a5`:\n\
       \  1. `MAC-CONTRAST-01` (`SCOPE_BOUNDARY_CLOSE`): strictly limited to the uncustomized\
       \ native AppKit `NSButton(checkboxWithTitle:)` offscreen `darkAqua` indicator\
       \ border (`1.35:1`, identical to `da9d3856` baseline; `SettingsSurface.swift:19-28,\
@@ -75235,8 +75252,20 @@ phases:
       \ `V104-RUNTIME-WEB-01` (`INTERNAL_CONTRACT_REPAIR`): confirm `E2E-17` panel\
       \ 2 maps directly to `#stage-arrive` (110/110 baseline `da9d3856` IDs; no `#stage-escalate`\
       \ alias).\n  5. Confirm closure of all 8 approved site/docs findings (`SITE-FOCUS-01`,\
-      \ `SITE-HISTORY-01`, `SITE-TRACE-01`, `D02`, `D03`, `D04`, `D05`, `D06`).\n\
-      - Certify: (1) all 50 obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`,\
+      \ `SITE-HISTORY-01`, `SITE-TRACE-01`, `D02`, `D03`, `D04`, `D05`, `D06`) and\
+      \ `V104-AX-FINGERPRINT-01`.\n  6. `V104-AX-ACTIVITY-DESTINATION-01` (`REVISE`\
+      \ on `UX-03` — Architect ruling `local:sig_b47035598b1545ca8e481bdcfa91e7a5`):\
+      \ confirm closure across `ActivityItem.readerDestination` (`MessageReaderView.swift`,\
+      \ `DirectoryCell.swift` — preferring readable single-line `target_title` / harness\
+      \ or neutral fallback for non-human targets without parsing formatted addresses\
+      \ or adding protocol/DTO fields, preserving Human display and Hub/disambiguation\
+      \ without coarsely stripping `#`), `InboxSurface.swift` `Message Details` (explicitly\
+      \ retaining both non-empty `target_display_address` and `target_scoped_id` deduplicated\
+      \ when identical via `showWorkspaceText`), `HeadlessOracle.swift` origin distinction\
+      \ by rendered user fields only, `ui::directory` / `ui::oracle_e2e` regressions,\
+      \ refreshed real AppKit captures (`activity-dark.png`, and `og-card.png` if\
+      \ regenerated), `docs/DESIGN.md` parity, and rebuilt release binaries.\n- Certify:\
+      \ (1) all 50 obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`,\
       \ `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18` closed with genuine\
       \ UI/UX redesign (not reskin); (2) complete Explicit Deletion Ledger with zero\
       \ capability loss or old/new stack residue; (3) complete Parity Map & rollback\
@@ -75244,10 +75273,10 @@ phases:
       \ (5) ZERO unauthorized push to `main`, version bump, tag, publishing, deployment,\
       \ live GitHub Actions trigger, real user contact, production credential use,\
       \ or host mutation.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n\
-      - `gate.report.v2` emitting `PASS` or `FAIL` for cutover readiness (approval\
-      \ to cut over remains a separate decision outside this plan).\n\nRecovery:\n\
-      - On `FAIL`, emit minimal grouped repair obligations and defer peer terminal\
-      \ steps without reopening DONE history."
+      - `gate.report.v2` emitting `PASS` or `FAIL` for independent **FULL** cutover\
+      \ readiness on the final `HEAD` (approval to cut over remains a separate decision\
+      \ outside this plan).\n\nRecovery:\n- On `FAIL`, emit minimal grouped repair\
+      \ obligations and defer peer terminal steps without reopening DONE history."
     verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD &&
       python3 packaging/release.py check && python3 -m unittest discover -s packaging
       -p 'test_*.py' -v
@@ -75267,6 +75296,7 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
+    - v104.fix-activity-destination-details-and-captures
     agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
@@ -75583,3 +75613,105 @@ phases:
       - python3 packaging/release.py bundle <tmp>/candidate.zip + ditto extract +
       codesign --verify --deep --strict + Cito --version ("cito v0.32.0") -> exit
       0 (tmp removed).'
+  - id: v104.fix-activity-destination-details-and-captures
+    name: Fix Activity Destination Fingerprint Leak, Message Details, Oracle & Site
+      Captures
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (implementing upstream Architect formal ruling A `local:sig_b47035598b1545ca8e481bdcfa91e7a5`,\
+      \ `REVISE` on `UX-03` finding `V104-AX-ACTIVITY-DESTINATION-01`):\n1. Shared\
+      \ `ActivityItem` presentation layer (`src/macos/MessageReaderView.swift:146-153`,\
+      \ consumed by `src/macos/DirectoryCell.swift:251` and `src/macos/MessageReaderView.swift:84`):\n\
+      \   - For non-human targets (`target_harness != \"human\"`): default destination\
+      \ display (`readerDestination`) MUST prefer readable, single-line, non-empty\
+      \ `target_title` (never falling back unconditionally to `target_display_address`\
+      \ with an agent `#fingerprint`). When `target_title` is empty or whitespace-only,\
+      \ use an existing readable harness display name or neutral fallback without\
+      \ parsing formatted addresses/titles to guess a user and WITHOUT adding new\
+      \ protocol or daemon DTO fields solely for `target_user`. Preserve Hub (`item.hub`)\
+      \ and available disambiguation in rows and reader.\n   - Preserve existing readable\
+      \ display for human targets (`target_harness == \"human\"`).\n   - Do NOT coarsely\
+      \ strip `#` from user-supplied text or alter message bodies.\n2. `Message Details`\
+      \ (`src/macos/InboxSurface.swift:203-206`):\n   - Replace single-field `To:\
+      \ \\(item.target_scoped_id ?? item.readerDestination)` so `Details` explicitly\
+      \ retains BOTH non-empty `target_display_address` and non-empty `target_scoped_id`\
+      \ when present (deduplicating if identical; an empty string must never shadow\
+      \ a valid non-empty value), selectable/copyable via `showWorkspaceText`, never\
+      \ reverse-engineering routes from summary text. Same-name selection, search,\
+      \ copy, and action identity remain unchanged.\n3. `src/macos/HeadlessOracle.swift:1233-1245`\
+      \ origin distinction:\n   - Distinguish origin ONLY by actually rendered user\
+      \ fields rather than exempting whole `act_title:` lines/blocks or hiding non-human\
+      \ target leaks.\n4. Tests, screenshots, binaries & parity:\n   - Verify real\
+      \ default Activity rows and `MessageReaderView` accessible text (`AXValue` /\
+      \ `AXLabel` / visible text) contain NO system-inserted fingerprint, while `Details`\
+      \ exact values (`target_display_address` and `target_scoped_id`) are explicitly\
+      \ retrievable/selectable; cover inbound agent, outbound, empty/duplicate-name,\
+      \ Human, and missing projection cases in `crates/cito-native/tests/support/ui/directory.rs`\
+      \ and `crates/cito-native/tests/support/ui/oracle_e2e.rs`.\n   - Move existing\
+      \ default `target_display_address` assertions in `crates/cito-native/tests/support/ui/oracle_e2e.rs:6232,\
+      \ 6262` to `Details` and strengthen default summary assertions (`act_title:`\
+      \ / `reader_text`).\n   - Refresh affected real site screenshots (`site/assets/screenshots/activity-dark.png`,\
+      \ and `site/assets/og-card.png` if regenerated by `generate_site_screenshots`)\
+      \ via real AppKit capture (`cargo test --workspace --locked -- ui::oracle_e2e::generate_site_screenshots\
+      \ --ignored`).\n   - Verify `docs/DESIGN.md` parity (keep DTO docs intact; adjust\
+      \ prose only if needed).\n   - Run `cargo fmt --all -- --check`, `cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings`, `RUSTFLAGS='-D warnings'\
+      \ cargo build --release --locked` (updating only changed staged binaries under\
+      \ `bin/` / `plugins/*/bin/`), `ui::directory`, `ui::settlement`, `ui::oracle_e2e`,\
+      \ `node crates/cito-native/tests/support/site-clipboard.mjs`, `python3 packaging/release.py\
+      \ check`, and isolated candidate bundle smoke (`python3 packaging/release.py\
+      \ bundle <tmp>/candidate.zip` + extract + `codesign --verify --deep --strict`\
+      \ + CLI version check, cleaning up `<tmp>`).\n\nBoundary:\n- scope.allowed_paths:\
+      \ `src/macos/MessageReaderView.swift`, `src/macos/DirectoryCell.swift`, `src/macos/InboxSurface.swift`,\
+      \ `src/macos/HeadlessOracle.swift`, `src/macos/Models.swift` (only if pure UI\
+      \ helper needed; zero wire/DTO changes), `crates/cito-native/tests/support/ui/directory.rs`,\
+      \ `crates/cito-native/tests/support/ui/oracle_e2e.rs`, `site/assets/screenshots/activity-dark.png`,\
+      \ `site/assets/og-card.png`, `docs/DESIGN.md`, `bin/cito-native-darwin-arm64`,\
+      \ `bin/cito-ui-darwin-arm64`, `plugins/*/bin/*`\n- scope.blocked_paths: `plan.yaml`,\
+      \ `Cargo.toml`, `Cargo.lock`, `crates/cito-native/src/**`, `site/index.html`,\
+      \ `site/docs/**`\n- Explicit prohibitions: Zero protocol/DTO changes, zero version\
+      \ bumps, zero git tags, zero `main` push, zero publishing or live deployment.\n\
+      \nAdmit:\n- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, and `RUSTFLAGS='-D warnings' cargo build --release\
+      \ --locked` exit 0 with zero warnings;\n- Targeted native regressions (`ui::directory`,\
+      \ `ui::settlement`, `ui::oracle_e2e`), `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `python3 packaging/release.py check`, and isolated candidate bundle smoke\
+      \ all exit 0;\n- Real default Activity rows and `MessageReaderView` (`AXValue`\
+      \ / `AXLabel` / visible text) expose zero system-inserted `#fingerprint` across\
+      \ inbound agent, outbound, empty/duplicate-name, Human, and missing projection\
+      \ cases, while `Message Details` retains both non-empty `target_display_address`\
+      \ and `target_scoped_id` (deduplicated when identical) and `HeadlessOracle.swift`\
+      \ distinguishes origin solely by rendered user fields;\n- Real AppKit screenshot\
+      \ capture refreshes `site/assets/screenshots/activity-dark.png` (and `site/assets/og-card.png`\
+      \ if regenerated), `docs/DESIGN.md` remains in parity with intact DTO docs,\
+      \ `git diff --name-only` stays strictly inside `scope.allowed_paths`, and only\
+      \ changed staged binaries under `bin/` / `plugins/*/bin/` are updated.\n\nRecovery:\n\
+      - Revert step-local edits on failure; do not widen into blocked paths, add protocol/DTO\
+      \ fields, or trigger version/release mutations."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && RUSTFLAGS='-D warnings' cargo build --release --locked
+      && cargo test --workspace --locked -- ui::directory && cargo test --workspace
+      --locked -- ui::settlement && cargo test --workspace --locked -- ui::oracle_e2e
+      && node crates/cito-native/tests/support/site-clipboard.mjs && python3 packaging/release.py
+      check
+    evidence_template: Commit SHA, summary of ActivityItem/Details/HeadlessOracle
+      changes with zero-DTO-change confirmation, real AppKit screenshot refresh confirmation
+      (activity-dark.png and og-card.png if regenerated), docs/DESIGN.md parity check,
+      exact command exits for fmt/clippy/release build/ui::directory/ui::settlement/ui::oracle_e2e/site-clipboard.mjs/release.py
+      check/isolated candidate bundle smoke, and git diff --name-only confirmation
+      inside scope.allowed_paths.
+    refs:
+    - src/macos/MessageReaderView.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/Models.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/og-card.png
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v104.fix-directory-copy-ax-and-design-notes
+    agent: senior-engineer
