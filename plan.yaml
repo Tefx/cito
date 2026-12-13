@@ -76381,19 +76381,23 @@ phases:
       \ non-subject handle fallback, not an anonymizer or auth credential.\n  2. Canonical\
       \ listener identity & cross-version routing closure across `crates/cito-native/src/core/hub.rs`\
       \ (`human_operation` `:4786`, `attach` `:5020`, `hub_human_channels`), `crates/cito-native/src/core/hub/mcp.rs`,\
-      \ and `crates/cito-native/src/core/login.rs` (`offline_identity`):\n     - Verify\
-      \ and preserve that the same `principal_id` never splits `listener_id`, and\
-      \ existing Human channel bindings and messages remain accessible across upgrade/reconnect.\n\
-      \     - Ensure live Human, Agent, and MCP re-registration and reconnect refresh\
-      \ current `owner_user` and `public_id` from the verified caller identity without\
-      \ introducing silent redirects, history-body rewrites, or a new alias table.\n\
-      \     - Update `login.rs:offline_identity` so offline cache reads whose cached\
-      \ `id_token` contains a valid JWT payload reflect the updated fallback `owner_user`\
-      \ without breaking synthetic test caches that omit or stub JWT payloads.\n \
-      \    - Document legacy Hub / historical-record boundaries honestly (no silent\
-      \ rewrites of historical message bodies or legacy Hub records).\n  3. Test readiness\
-      \ fix, comprehensive sub-only/upgrade regressions, docs/site parity, and release/packaging\
-      \ verification:\n     - Fix the `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:4602`\
+      \ `crates/cito-native/src/core/login.rs` (`offline_identity`), and `crates/cito-native/src/core/daemon/mod.rs`:\n\
+      \     - Verify and preserve that the same `principal_id` never splits `listener_id`,\
+      \ and existing Human channel bindings and messages remain accessible across\
+      \ upgrade/reconnect.\n     - Ensure live Human, Agent, and MCP re-registration\
+      \ and reconnect refresh current `owner_user` and `public_id` from the verified\
+      \ caller identity without introducing silent redirects, history-body rewrites,\
+      \ or a new alias table.\n     - In `crates/cito-native/src/core/daemon/mod.rs`:\
+      \ refresh matched active local display metadata (`owner_user`/`public_id`) during\
+      \ OIDC slot setup/replacement and trigger immediate metadata-drift heartbeats\
+      \ in `Listener(id)` / `heartbeat_agent` / `heartbeat_human`, preserving all\
+      \ fences, `hub_url` backfill, and unconnected records.\n     - Update `login.rs:offline_identity`\
+      \ so offline cache reads whose cached `id_token` contains a valid JWT payload\
+      \ reflect the updated fallback `owner_user` without breaking synthetic test\
+      \ caches that omit or stub JWT payloads.\n     - Document legacy Hub / historical-record\
+      \ boundaries honestly (no silent rewrites of historical message bodies or legacy\
+      \ Hub records).\n  3. Test readiness fix, comprehensive sub-only/upgrade regressions,\
+      \ docs/site parity, and release/packaging verification:\n     - Fix the `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:4602`\
       \ `open_settings` test readiness race using an existing read-only bounded `wait`\
       \ on target Hub slot/auth readiness (no fixed sleep, no ignoring non-200).\n\
       \     - Verify the full `daemon::mcp_and_inbox` suite serially (`-- --test-threads=1`).\n\
@@ -76420,42 +76424,50 @@ phases:
       \ `:4786`, `attach` `:5020`, `hub_human_channels` updates) and `hub/mcp.rs`\
       \ (`read_node` / registration update) where an existing `principal_id`-matched\
       \ node or channel binding previously retained stale `owner_user`/`public_id`\
-      \ instead of refreshing from verified caller identity.\n- In `login.rs:329-335`\
+      \ instead of refreshing from verified caller identity.\n- In `daemon/mod.rs`\
+      \ (OIDC slot setup/replacement `:1594-1607` and `Listener(id)` / `heartbeat_human`\
+      \ `:2391` / `heartbeat_agent` `:2453`), refresh matched active `local_listeners`\
+      \ `owner_user`/`public_id` without disturbing fence transitions, `hub_url` backfill,\
+      \ or unconnected records, and trigger immediate heartbeat execution when remote/cached\
+      \ display metadata drifts from the refreshed identity.\n- In `login.rs:329-335`\
       \ (`offline_identity`), `unverified_payload(token)` already exists at `login.rs:347`;\
       \ validate decoded `iss`/`sub` match the cached settings/principal before recomputing\
       \ `owner_user`, falling back to `cache[\"verified_user\"]` for synthetic non-JWT\
       \ test caches.\n\nBoundary:\n- scope.allowed_paths: `crates/cito-native/src/core/auth.rs`,\
       \ `crates/cito-native/src/core/login.rs`, `crates/cito-native/src/core/hub.rs`,\
-      \ `crates/cito-native/src/core/hub/mcp.rs`, `crates/cito-native/tests/hub/auth_cases.rs`,\
-      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `docs/DESIGN.md`,\
-      \ `site/docs/architecture.html`, `site/docs/hosting.html`, `site/docs/guide.html`,\
-      \ `bin/**`, `plugins/*/bin/**`\n- scope.blocked_paths: `plan.yaml`, `Cargo.toml`,\
-      \ `Cargo.lock`\n- Explicit prohibitions: Zero edits outside `scope.allowed_paths`\
-      \ (update `bin/` / `plugins/*/bin/` ONLY for binaries actually changed by `cargo\
-      \ build --release`), no silent redirects, no history-body rewrites, no new alias\
-      \ table, no fixed sleeps or ignored non-200s in tests, zero version bump (`0.32.0`\
-      \ unchanged), zero git tags, zero push to `main`, zero publishing or live deployment.\n\
-      \nAdmit:\n- `git diff --name-only` stays strictly within `scope.allowed_paths`\
-      \ with zero edits in `scope.blocked_paths`;\n- `owner_user` preserves `preferred_username`\
-      \ -> email local-part priority and exact explicit usernames (including explicit\
-      \ usernames equal to `sub`), and ONLY when both are missing/blank derives `user-`\
-      \ + 20 lowercase hex chars from `identity::hash` of exact canonical `oidc:<issuer>|<sub>`;\n\
-      - `hub.rs` (`human_operation`, `attach`, `hub_human_channels`), `hub/mcp.rs`,\
-      \ and `login.rs` (`offline_identity`) preserve canonical `listener_id`, existing\
-      \ Human channel bindings and messages, refresh `owner_user`/`public_id` on live\
-      \ re-registration/reconnect without silent redirects/history rewrites/alias\
-      \ tables, and keep offline JWT caches consistent without breaking synthetic\
-      \ test caches;\n- `mcp_and_inbox.rs:4602` `open_settings` readiness race is\
-      \ eliminated via read-only bounded `wait` on target Hub slot/auth readiness,\
-      \ full `daemon::mcp_and_inbox` passes serially (`--test-threads=1`), and sub-only\
-      \ / blank-profile / normal-profile / persistent-upgrade regression suites pass;\n\
-      - `docs/DESIGN.md` and `site/docs/{architecture,hosting,guide}.html` (110/110\
-      \ baseline paths & IDs preserved) accurately document fallback, upgrade refresh,\
-      \ and legacy Hub / historical-record boundaries;\n- `cargo fmt --all -- --check`,\
-      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTFLAGS='-D\
-      \ warnings' cargo build --release --locked`, affected Cargo tests (`core::auth`,\
-      \ `core::cli`, `core::hub`, `core::login`, `daemon::mcp_and_inbox --test-threads=1`,\
-      \ `distribution`), `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `crates/cito-native/src/core/hub/mcp.rs`, `crates/cito-native/src/core/daemon/mod.rs`,\
+      \ `crates/cito-native/tests/hub/auth_cases.rs`, `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`,\
+      \ `docs/DESIGN.md`, `site/docs/architecture.html`, `site/docs/hosting.html`,\
+      \ `site/docs/guide.html`, `bin/**`, `plugins/*/bin/**`\n- scope.blocked_paths:\
+      \ `plan.yaml`, `Cargo.toml`, `Cargo.lock`\n- Explicit prohibitions: Zero edits\
+      \ outside `scope.allowed_paths` (update `bin/` / `plugins/*/bin/` ONLY for binaries\
+      \ actually changed by `cargo build --release`), no silent redirects, no history-body\
+      \ rewrites, no new alias table, no fixed sleeps or ignored non-200s in tests,\
+      \ zero version bump (`0.32.0` unchanged), zero git tags, zero push to `main`,\
+      \ zero publishing or live deployment.\n\nAdmit:\n- `git diff --name-only` stays\
+      \ strictly within `scope.allowed_paths` with zero edits in `scope.blocked_paths`;\n\
+      - `owner_user` preserves `preferred_username` -> email local-part priority and\
+      \ exact explicit usernames (including explicit usernames equal to `sub`), and\
+      \ ONLY when both are missing/blank derives `user-` + 20 lowercase hex chars\
+      \ from `identity::hash` of exact canonical `oidc:<issuer>|<sub>`;\n- `hub.rs`\
+      \ (`human_operation`, `attach`, `hub_human_channels`), `hub/mcp.rs`, `daemon/mod.rs`\
+      \ (OIDC slot setup/replacement local display metadata refresh + immediate metadata-drift\
+      \ heartbeats in `Listener(id)` / `heartbeat_agent` / `heartbeat_human`, preserving\
+      \ fences, `hub_url` backfill, and unconnected records), and `login.rs` (`offline_identity`)\
+      \ preserve canonical `listener_id`, existing Human channel bindings and messages,\
+      \ refresh `owner_user`/`public_id` on live re-registration/reconnect without\
+      \ silent redirects/history rewrites/alias tables, and keep offline JWT caches\
+      \ consistent without breaking synthetic test caches;\n- `mcp_and_inbox.rs:4602`\
+      \ `open_settings` readiness race is eliminated via read-only bounded `wait`\
+      \ on target Hub slot/auth readiness, full `daemon::mcp_and_inbox` passes serially\
+      \ (`--test-threads=1`), and sub-only / blank-profile / normal-profile / persistent-upgrade\
+      \ regression suites pass;\n- `docs/DESIGN.md` and `site/docs/{architecture,hosting,guide}.html`\
+      \ (110/110 baseline paths & IDs preserved) accurately document fallback, upgrade\
+      \ refresh, and legacy Hub / historical-record boundaries;\n- `cargo fmt --all\
+      \ -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,\
+      \ `RUSTFLAGS='-D warnings' cargo build --release --locked`, affected Cargo tests\
+      \ (`core::auth`, `core::cli`, `core::hub`, `core::login`, `daemon::mcp_and_inbox\
+      \ --test-threads=1`, `distribution`), `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
       \ `python3 packaging/release.py check`, `python3 -m unittest discover -s packaging\
       \ -p 'test_*.py' -v`, and isolated candidate bundle + `codesign --verify --deep\
       \ --strict` + CLI version smoke all exit 0 with zero warnings.\n\nRecovery:\n\
@@ -76485,6 +76497,7 @@ phases:
     - site/docs/architecture.html
     - site/docs/hosting.html
     - site/docs/guide.html
+    - crates/cito-native/src/core/daemon/mod.rs
     depends_on:
     - v104.fix-feedback-raw-output-note
     agent: senior-engineer
