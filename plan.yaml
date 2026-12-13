@@ -72124,6 +72124,7 @@ phases:
     - v103.unify-invite-admission
     - v103.fix-clipboard-rejoin-confirm
     - v103.fix-preview-replay-guard
+    - v103.fix-authority-drift-bindings
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72191,6 +72192,7 @@ phases:
     - v103.unify-invite-admission
     - v103.fix-clipboard-rejoin-confirm
     - v103.fix-preview-replay-guard
+    - v103.fix-authority-drift-bindings
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72246,6 +72248,7 @@ phases:
     - v103.unify-invite-admission
     - v103.fix-clipboard-rejoin-confirm
     - v103.fix-preview-replay-guard
+    - v103.fix-authority-drift-bindings
     agent: gate-reviewer
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
@@ -72998,6 +73001,77 @@ phases:
       Spec link:
 
       - docs/EXPERIENCE.md OPS-04; Architect Binding Contract 2–3 (`local:sig_7166f748a1994ec49cb50e257b1a71ec`).'
+  - id: v103.fix-authority-drift-bindings
+    name: Fix Invite Review OIDC Account Drift & Endpoint-Bound Token Edits (v103)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (closing both `v103.gate` `3eef42cb` findings):\n\
+      1. **OIDC account drift binding (`v103.gate.review-misses-oidc-account-drift`)**:\n\
+      \   - Bind preview (`preview_hub_invite`), submit-time admission (`setup_save_hub`),\
+      \ and in-lock commit (`save_hub`) to the same authoritative OIDC account identity\
+      \ (e.g., `login::offline_identity(&state_dir, target, &invite.draft)` — `verified_principal_id`\
+      \ + `owner_user` + `oidc` flag, never projecting secret tokens and without treating\
+      \ routine same-principal bearer refreshes as account changes).\n   - When `switch_account`\
+      \ or sign-out/sign-in changes the verified principal on an already-enabled OIDC\
+      \ profile (even with identical `config.json`), reject stale confirmation prior\
+      \ to any Hub discovery probe or config write and require a fresh review; also\
+      \ invalidate an open OIDC `.join` review in `src/macos/Companion.swift` (`invalidateHubAuthority`)\
+      \ when the matched profile's authority/principal changes.\n   - Add a real producer-to-consumer\
+      \ regression test (daemon/UI) for an OIDC account change with unchanged `config.json`\
+      \ asserting rejection with zero stale probe/write plus a successful fresh-review\
+      \ positive control and routine same-principal refresh continuity.\n2. **Endpoint-bound\
+      \ token edits (`v103.gate.reviewed-token-edit-follows-new-endpoint`)**:\n  \
+      \ - Make token edits endpoint-bound across Swift UI edits (`src/macos/SurfaceStates.swift`,\
+      \ `src/macos/Companion.swift`, `src/macos/SettingsHubsTab.swift`) and Rust re-admission\
+      \ (`crates/cito-native/src/core/daemon/host_hub.rs` `admit_invite_review`, `crates/cito-native/src/core/daemon/http_actions.rs`):\
+      \ editing the Hub URL to a different endpoint must clear any previously typed/reviewed\
+      \ `hubForm.token` and `join.changes[\"token\"]`, and Rust `admit_invite_review`\
+      \ must bind any `changes.token` to the target endpoint (`token_url` / endpoint\
+      \ match) so a token entered for endpoint A is never projected, persisted, or\
+      \ sent to endpoint B without an explicit new token choice for B (while preserving\
+      \ same-endpoint normalization and allowing a deliberate replacement token entered\
+      \ for B).\n   - Extend the real-pipe `crates/cito-native/tests/support/ui/settings_hubs.rs`\
+      \ test with endpoint A -> replacement token -> re-review -> edit URL to endpoint\
+      \ B -> verify old token is absent from B's traffic and persisted profile, alongside\
+      \ a deliberate B-token positive control.\n\nBoundary:\n- scope.allowed_paths:\
+      \ `crates/cito-native/src/core/daemon/host_hub.rs`, `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `crates/cito-native/src/core/login.rs`, `src/macos/SurfaceStates.swift`, `src/macos/Companion.swift`,\
+      \ `src/macos/SettingsHubsTab.swift`, `crates/cito-native/tests/support/ui/settings_hubs.rs`,\
+      \ `crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`.\n\
+      - scope.blocked_paths: `plan.yaml`, `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`,\
+      \ `plugins/*/bin/**`.\n\nAdmit:\n- Preview, submit-time admission, and in-lock\
+      \ commit share one authoritative OIDC principal identity (without leaking secrets\
+      \ or breaking routine same-principal bearer refreshes); OIDC principal drift\
+      \ with unchanged `config.json` rejects stale confirmation prior to any Hub probe\
+      \ or config write and invalidates open `.join` reviews in `Companion.swift`.\n\
+      - Token edits are endpoint-bound across Swift UI and Rust `admit_invite_review`:\
+      \ changing Hub URL to a different endpoint clears prior typed/reviewed tokens\
+      \ so endpoint-A tokens never project, persist, or transmit to endpoint B while\
+      \ preserving same-endpoint normalization and explicit B-token replacement.\n\
+      - New producer-to-consumer daemon/UI regressions and real-pipe `settings_hubs.rs`\
+      \ endpoint-drift tests pass alongside targeted Rust tests, Swift production\
+      \ and headless-oracle `-warnings-as-errors` builds, scoped formatting, and `git\
+      \ diff --check`.\n\nRecovery:\n- Repair in place within `allowed_paths` without\
+      \ weakening assertions or touching blocked paths."
+    verification: 'RUST_TEST_THREADS=1 cargo test --locked -p cito-native --lib core::daemon::tests::
+      && cargo test --locked -p cito-native --test native -- daemon::discovery_and_setup::
+      ui::settings_hubs::clipboard --test-threads=2 (plus Swift production and headless-oracle
+      -warnings-as-errors builds)'
+    refs:
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/login.rs
+    - src/macos/SurfaceStates.swift
+    - src/macos/Companion.swift
+    - src/macos/SettingsHubsTab.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v103.fix-preview-replay-guard
+    agent: senior-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
