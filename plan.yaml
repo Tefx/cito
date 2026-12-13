@@ -75072,6 +75072,7 @@ phases:
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
     - v104.fix-activity-destination-details-and-captures
+    - v104.fix-oracle-activity-hub-collision
     agent: integration-verifier
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -75145,6 +75146,7 @@ phases:
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
     - v104.fix-activity-destination-details-and-captures
+    - v104.fix-oracle-activity-hub-collision
     agent: uiux-auditor
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -75214,6 +75216,7 @@ phases:
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
     - v104.fix-activity-destination-details-and-captures
+    - v104.fix-oracle-activity-hub-collision
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
@@ -75297,6 +75300,7 @@ phases:
     - v104.fix-site-docs-and-pages-guard
     - v104.fix-directory-copy-ax-and-design-notes
     - v104.fix-activity-destination-details-and-captures
+    - v104.fix-oracle-activity-hub-collision
     agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
@@ -75783,3 +75787,88 @@ phases:
 
       - Isolated candidate bundle + ditto extract + codesign --verify --deep --strict
       + Cito --version ("cito v0.32.0") -> exit 0 (scratch removed).'
+  - id: v104.fix-oracle-activity-hub-collision
+    name: Fix HeadlessOracle Activity Hub/Address Collision
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nClose the single REPAIR_REGRESSION finding `V104-AX-ACTIVITY-DESTINATION-01`\
+      \ from `uiux-auditor` (`7392860f`) on `git:a2d937d8`, governed by Architect\
+      \ ruling `local:sig_b47035598b1545ca8e481bdcfa91e7a5`:\n\nRoot cause (`src/macos/HeadlessOracle.swift:1229-1274`):\n\
+      - When an independently valid `item.hub` name and `item.target_display_address`\
+      \ share the same spelling (e.g., `self-0123456789abcdef`), `generatedActivityText`\
+      \ leaves `\" · \\(item.hub) · \"` (in `act_title:*`) and `\"\\n\\(item.hub)\
+      \ · \"` (in `reader_text`) inside `generated`, causing a false-positive `activity_route_leak`\
+      \ on both surfaces (and potentially `rawWireTokenPattern`/`hasJargon` in `act_title:*`)\
+      \ even though `MessageReaderView` and `DirectoryActivityCellView` rendered `Build`\
+      \ (or `Agent`), not the address.\n\nDeliver:\n1. Fix `generatedActivityText`\
+      \ in `src/macos/HeadlessOracle.swift:1229-1274`:\n   - Strip the exact rendered\
+      \ Hub field at its boundary (`\" · \\(item.hub) · \"` in row title `act_title:*`,\
+      \ `\"\\n\\(item.hub) · \"` in reader `reader_text`) ONLY after matching the\
+      \ expected prefix (`item.senderPrefix` / `\"\\(item.readerSender)\\nTo: \"`)\
+      \ and expected destination boundary (`target_title.singleLineActivityText` or\
+      \ `\"Agent\"` when empty for non-human targets, or `item.readerDestination`\
+      \ for human targets) followed by its separator (`\" · \"` / `\"\\n\"`).\n  \
+      \ - Apply the same field-boundary scrubbing to `[text] + alternate` (`toolTip`,\
+      \ `accessibilityLabel`, `accessibilityValue`) before checking `activity_route_leak`,\
+      \ and return the scrubbed `generated` text for downstream `hasJargon` / `rawWireTokenPattern`\
+      \ checks on `act_title:*`.\n   - NEVER exempt whole lines/blocks or loosely\
+      \ strip `item.hub` outside its exact rendered boundary; real route/fingerprint\
+      \ leaks in the destination slot or unintended AX/tooltip fields MUST still trigger\
+      \ `activity_route_leak`.\n2. Add regression coverage in `crates/cito-native/tests/support/ui/directory.rs`\
+      \ (extending `activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection`):\n\
+      \   - Cover `hub == target_display_address` (e.g., `self-0123456789abcdef`)\
+      \ for BOTH non-empty `target_title` (such as `\"Build\"`) AND empty `target_title`\
+      \ (`\"\"` -> `\"Agent\"`), verifying clean `inspect()` (zero `activity_route_leak`,\
+      \ zero `raw_wire_token_leak`, zero `jargon_leaks`) on both `act_title:*` and\
+      \ `reader_text`, plus expected rendered headers and `Message Details`.\n   -\
+      \ Include counterfactual verification confirming that an actual route in the\
+      \ destination slot (even when `hub == target_display_address`) still triggers\
+      \ `activity_route_leak`.\n3. Confirm zero changes to production Swift UI (`src/macos/{MessageReaderView,DirectoryCell,InboxSurface,DirectorySurface,Models}.swift`),\
+      \ daemon/Rust production code (`crates/cito-native/src/**`), `docs/**`, `site/**`,\
+      \ `bin/*`, `plugins/*/bin/*` (`crates/cito-native/build.rs:25-30` excludes `HeadlessOracle.swift`\
+      \ from `--release` builds, so staged release binaries remain unchanged).\n4.\
+      \ Run verification: `cargo fmt --all -- --check`, `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings`, `cargo test --workspace --locked --\
+      \ ui::directory`, `cargo test --workspace --locked -- ui::settlement`, `cargo\
+      \ test --workspace --locked -- ui::oracle_e2e`.\n\nBoundary:\n- scope.allowed_paths:\
+      \ `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/directory.rs`\n\
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `crates/cito-native/src/**`,\
+      \ `src/macos/MessageReaderView.swift`, `src/macos/DirectoryCell.swift`, `src/macos/InboxSurface.swift`,\
+      \ `src/macos/DirectorySurface.swift`, `src/macos/Models.swift`, `docs/**`, `site/**`,\
+      \ `bin/**`, `plugins/**`\n- Explicit prohibitions: Zero production Swift/Rust\
+      \ edits, zero release binary/docs/site changes, zero protocol/DTO changes, zero\
+      \ version bumps, zero git tags, zero push/publish.\n\nAdmit:\n- `git diff --name-only`\
+      \ stays strictly inside `scope.allowed_paths` (`src/macos/HeadlessOracle.swift`,\
+      \ `crates/cito-native/tests/support/ui/directory.rs`) with zero edits in `scope.blocked_paths`;\n\
+      - `generatedActivityText` scrubs only the exact rendered Hub field after matching\
+      \ prefix + destination boundary across `[text] + alternate` (`toolTip`, `accessibilityLabel`,\
+      \ `accessibilityValue`) without masking real leaks in the destination slot or\
+      \ unintended AX/tooltip fields;\n- `activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection`\
+      \ covers `hub == target_display_address` for both non-empty `target_title` (`\"\
+      Build\"`) and empty `target_title` (`\"Agent\"`), and counterfactual verification\
+      \ confirms an actual route in the destination slot still triggers `activity_route_leak`\
+      \ even when `hub == target_display_address`;\n- `cargo fmt --all -- --check`,\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test\
+      \ --workspace --locked -- ui::directory`, `cargo test --workspace --locked --\
+      \ ui::settlement`, and `cargo test --workspace --locked -- ui::oracle_e2e` all\
+      \ exit 0.\n\nRecovery:\n- Revert step-local edits on failure; do not touch blocked\
+      \ paths, production UI/daemon code, or staged binaries."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --workspace --locked -- ui::directory
+      && cargo test --workspace --locked -- ui::settlement && cargo test --workspace
+      --locked -- ui::oracle_e2e
+    evidence_template: 'Commit: <sha>; Changed files (git diff --name-only): <files>
+      (confirming zero changes in blocked_paths); Counterfactual probe: <exact failure
+      with activity_route_leak when route is in destination slot with hub == target_display_address>;
+      Checks: cargo fmt --all -- --check (exit 0), cargo clippy --workspace --all-targets
+      --locked -- -D warnings (exit 0), ui::directory (exit 0, N passed), ui::settlement
+      (exit 0, N passed), ui::oracle_e2e (exit 0, N passed).'
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - src/macos/MessageReaderView.swift
+    - src/macos/DirectoryCell.swift
+    - crates/cito-native/build.rs
+    depends_on:
+    - v104.fix-activity-destination-details-and-captures
+    agent: senior-engineer
