@@ -2484,6 +2484,138 @@ fn invite_confirmation_tracks_the_verified_oidc_subject_through_discovery() -> R
 }
 
 #[test]
+fn edited_rejoin_guards_only_the_saved_oidc_account_before_and_during_discovery(
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    for changes in [
+        json!({"clientId":null}),
+        json!({"clientId":"other"}),
+        json!({"issuer":"https://id.example.com"}),
+        json!({"authMode":"none"}),
+        json!({"authMode":"token","token":"replacement"}),
+    ] {
+        // A slot reload after discovery starts background health checks. Keep
+        // each observation on its own listener, including the unchanged control.
+        for (old, new) in [
+            (None, Some("one")),
+            (Some("one"), None),
+            (Some("one"), Some("two")),
+            (Some("one"), Some("one")),
+        ] {
+            let (_dir, mut service) = TestService::local()?;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let issuer = "http://127.0.0.1:1";
+            service.mutate_config(|raw| {
+                raw["hubs"]["work"] = json!({"url":url,"enabled":true,
+                    "auth":" OiDc ","oidcIssuer":issuer,"client_id":"client"});
+                raw["hubs"]["personal"] = json!({"url":format!("{url}/personal"),"enabled":false,
+                    "authMode":"oidc","issuer":issuer,"clientId":"client"});
+                Ok(())
+            })?;
+            let sibling = service.raw_config()?["hubs"]["personal"].clone();
+            let config = service.config.config_path.clone();
+            let snapshot = || {
+                (
+                    fs::metadata(&config).unwrap().ino(),
+                    fs::read(&config).unwrap(),
+                )
+            };
+            let before = snapshot();
+            let dir = service.config.state_dir.clone();
+            let account = |hub: &str, subject: Option<&str>| -> Result<(), String> {
+                let path = dir.join(format!("oidc-token-{hub}.json"));
+                let Some(subject) = subject else {
+                    if path.exists() {
+                        fs::remove_file(path).map_err(|e| e.to_string())?;
+                    }
+                    return Ok(());
+                };
+                let record = json!({"id_token":subject,"token_sha256":crate::core::identity::hash(subject),
+                    "expires_at":1,"issuer":issuer,"client_id":"client","verified_user":"alice",
+                    "verified_principal_id":format!("oidc:{issuer}|{subject}")});
+                crate::support::atomic_write_with_mode(
+                    &path,
+                    record.to_string().as_bytes(),
+                    Some(0o600),
+                )
+            };
+            let mode = changes["authMode"].as_str().unwrap_or("oidc");
+            let health =
+                json!({"ok":true,"auth_mode":mode,"oidc":{"issuer":issuer,"client_id":"client"}});
+            let preview = json!({"op":"paste_hub_invite","parse_only":true,"invite":format!("cito setup --hub work --url {url}"),"changes":changes,"token_url":url});
+            let mut save =
+                json!({"op":"setup_save_hub","set_default":true,"reviewed_invite":preview});
+            account("work", old)?;
+            let review = service.action(&preview)?["config"]["review"].clone();
+            assert_eq!(review["rejoin"], true);
+            save["reviewed_invite"]["revision"] = review["revision"].clone();
+            account("personal", new)?;
+            assert_eq!(service.action(&preview)?["config"]["review"], review);
+            account("work", new)?;
+            if old != new {
+                assert!(service
+                    .action(&save)
+                    .unwrap_err()
+                    .contains("account changed"));
+                assert_eq!(snapshot(), before);
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+
+                // Re-review, then reverse the transition while /health is in flight.
+                let fresh = service.action(&preview)?["config"]["review"].clone();
+                assert_ne!(fresh, review);
+                save["reviewed_invite"]["revision"] = fresh["revision"].clone();
+            }
+            listener.set_nonblocking(false).unwrap();
+            let result = thread::scope(|scope| {
+                let server = scope.spawn(|| -> Result<(), String> {
+                    let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let head =
+                        crate::core::http_boundary::read_head(&mut BufReader::new(&stream), 16384)
+                            .map_err(|(_, e)| e)?;
+                    assert_eq!(head.target, "/health");
+                    assert!(!head.headers.contains_key("authorization"));
+                    account("work", old)?;
+                    respond(&mut stream, 200, &health);
+                    if mode == "token" {
+                        serve_responses(listener, [(200, json!({"ok":true,"result":{}}))])
+                            .join()
+                            .unwrap()?;
+                    }
+                    Ok(())
+                });
+                let result = service.action(&save);
+                server.join().unwrap().unwrap();
+                result
+            });
+            if old != new {
+                assert!(result.unwrap_err().contains("account changed"));
+                assert_eq!(snapshot(), before);
+                continue;
+            }
+            assert_eq!(result?["committed"], true);
+            let saved = service.raw_config()?;
+            assert_eq!(saved["default_hub"], "work");
+            assert_eq!(saved["hubs"]["work"]["authMode"], mode);
+            assert_eq!(
+                saved["hubs"]["work"]["clientId"],
+                changes["clientId"].as_str().unwrap_or("client")
+            );
+            assert_eq!(saved["hubs"]["personal"], sibling);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn invite_preview_and_save_agree_on_normalized_fields() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let url = "https://hub.example.com";

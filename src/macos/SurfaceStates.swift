@@ -50,7 +50,7 @@ extension Companion {
                 return edits
             }
 
-            func intent(_ edits: [String: String], tokenURL: String?) -> [String: Any] {
+            func intent(_ edits: [String: String], tokenURL: String) -> [String: Any] {
                 var fields: [String: Any] = [:]
                 for (key, value) in edits {
                     if value.isEmpty { fields[key] = NSNull() }
@@ -80,6 +80,11 @@ extension Companion {
         var isInviteDraft: Bool {
             let draft = effectiveURL
             return draft.hasPrefix("cito setup ") || draft.hasPrefix("{")
+        }
+        // Only a shape check for unfinished edits. Rust owns URL admission and identity.
+        static func hasRemoteHost(_ text: String) -> Bool {
+            guard let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return false }
+            return ["http", "https"].contains(scheme) && url.host?.isEmpty == false
         }
         var proposedName: String? = nil
         var pendingSave: PendingHubSave?
@@ -128,25 +133,36 @@ extension Companion {
                 trustSelection = .explicit(trust, boundURL: boundURL, boundEndpoint: endpoint)
             }
         }
+        enum TokenBinding: Equatable {
+            case none
+            case unbound
+            case bound(url: String, endpoint: String?)
+        }
+        private(set) var tokenBinding: TokenBinding = .none
+
         // Syncing mounted controls must not rebind an unchanged secret to a new URL.
         var token = "" {
             didSet {
                 guard !oldValue.utf8.elementsEqual(token.utf8) else { return }
-                tokenBinding = token.isEmpty ? nil : ResolvedDraft(url: effectiveURL, endpoint: knownEndpoint(knownHubs: []) ?? effectiveURL)
+                if token.isEmpty { tokenBinding = .none }
+                else if effectiveURL.isEmpty { tokenBinding = .unbound }
+                else { tokenBinding = .bound(url: effectiveURL, endpoint: knownEndpoint(knownHubs: [])) }
                 if var join, join.changes.removeValue(forKey: "token") != nil {
                     join.config.review?.revision = ""
                     mode = .join(join)
                 }
             }
         }
-        private(set) var tokenBinding: ResolvedDraft?
 
+        // A hint can resolve only its own spelling. Do not select a destination
+        // for a token-first draft on an intermediate keystroke.
         mutating func resolveToken(endpoint: String?, commit: Bool) {
-            guard let binding = tokenBinding else { return }
-            if binding.url.utf8.elementsEqual(effectiveURL.utf8) {
-                if let endpoint { tokenBinding = ResolvedDraft(url: effectiveURL, endpoint: endpoint) }
-            } else if (commit || endpoint != nil) && binding.endpoint != endpoint {
-                token = ""
+            switch tokenBinding {
+            case .unbound where commit && (endpoint != nil || Self.hasRemoteHost(effectiveURL)):
+                tokenBinding = .bound(url: effectiveURL, endpoint: endpoint)
+            case let .bound(url, nil) where url.utf8.elementsEqual(effectiveURL.utf8):
+                tokenBinding = .bound(url: url, endpoint: endpoint)
+            default: break
             }
         }
         var user = ""
@@ -430,6 +446,7 @@ extension Companion {
         if let field = obj.object as? NSTextField { syncLiveDraftEditors(only: field) }
         if let field = obj.object as? NSTextField, field === settingsFieldControls["settings_hub_url"] {
             let endpoint = hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs)
+            hubForm.resolveToken(endpoint: endpoint, commit: true)
             hubForm.resolveTrust(endpoint: endpoint, commit: true)
             refreshMountedHubTrust()
         }
@@ -478,10 +495,7 @@ extension Companion {
         hubForm[keyPath: key] = text
         refreshMountedOIDCDisclosure()
         if editingURL || hubForm.isInviteDraft || hubForm.join != nil { hubForm.parseRequest = "" }
-        if editingURL {
-            hubForm.proposedName = nil
-            resolveHubToken(endpoint: hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs))
-        }
+        if editingURL { hubForm.proposedName = nil }
         let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
         let url = hubForm.effectiveURL
         let scheme = url.lowercased()

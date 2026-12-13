@@ -1477,6 +1477,39 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
 }
 
 #[test]
+fn reviewed_access_edits_do_not_import_an_inactive_oidc_cache() {
+    let _lock = serial();
+    let url = "https://hub.example.com";
+    let issuer = "https://id.example.com";
+    // With no saved access mode the profile defaults to No Auth, even if
+    // legacy OIDC settings and a matching token file remain on disk.
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "work":{"url":url,"enabled":false,"issuer":issuer,"clientId":"client"}}}),
+    );
+    f.daemon(&[]);
+    let mut intent = json!({"invite":format!("cito setup --hub work --url {url}"),
+        "changes":{"authMode":"oidc"}});
+    let preview = f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,
+        "invite":intent["invite"],"changes":intent["changes"]}));
+    assert_eq!(preview["config"]["review"]["rejoin"], true);
+    intent["revision"] = preview["config"]["review"]["revision"].clone();
+    let cache = json!({"id_token":"inactive","token_sha256":cito_native::core::identity::hash("inactive"),
+        "expires_at":1,"issuer":issuer,"client_id":"client","verified_user":"alice",
+        "verified_principal_id":format!("oidc:{issuer}|one")});
+    cito_native::support::atomic_write_with_mode(
+        &f.state.join("oidc-token-work.json"),
+        cache.to_string().as_bytes(),
+        Some(0o600),
+    )
+    .unwrap();
+    let saved =
+        f.action_ok(json!({"op":"setup_save_hub","reviewed_invite":intent,"set_default":false}));
+    assert_eq!(saved["committed"], true);
+    assert_eq!(read_json(&f.config)["hubs"]["work"]["authMode"], "oidc");
+}
+
+#[test]
 fn setup_save_hub_rejects_preview_replay_before_discovery() {
     use std::os::unix::fs::MetadataExt;
 

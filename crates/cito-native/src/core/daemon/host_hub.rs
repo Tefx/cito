@@ -3,7 +3,8 @@ use crate::core::{
     auth::HubAuth,
     config::{
         available_hub_name, canonicalize_hub_aliases, inferred_hub_auth_mode, merge_hub_config,
-        unique_hub_at_endpoint, valid_advertised_name, validate_hub_draft, HubNameUse,
+        normalize_saved_hub_auth, unique_hub_at_endpoint, valid_advertised_name,
+        validate_hub_draft, HubNameUse,
     },
     hub::{HubServer, PreparedHubServer},
     identity::{normalize_slug, os_host_name, resolve_explicit_hub_name, string},
@@ -639,17 +640,19 @@ impl HubInvite<'_> {
             .unwrap_or("auto")
     }
 
-    pub(super) fn oidc_target(&self) -> Option<&str> {
-        self.target
-            .as_deref()
-            .filter(|_| self.base.is_some() && self.auth_mode() == "oidc")
+    // Only the matched saved profile owns an account, even when the draft
+    // replaces its issuer, client or access mode. Keep the raw merge base intact.
+    pub(super) fn oidc_target(&self) -> Option<(&str, &Value)> {
+        let (name, base) = self.target.as_deref().zip(self.base)?;
+        (normalize_saved_hub_auth(&mut base.clone()).as_deref() == Ok("oidc"))
+            .then_some((name, base))
     }
 
     // Bind the verified account, not the rotating bearer or its expiry.
     pub(super) fn review_revision(&self, raw: &Value, state_dir: &std::path::Path) -> String {
         let account = self
             .oidc_target()
-            .and_then(|name| crate::core::login::offline_identity(state_dir, name, &self.draft));
+            .and_then(|(name, base)| crate::core::login::offline_identity(state_dir, name, base));
         // A refresh may also change the display handle without changing the subject.
         let principal = account.as_ref().map(|identity| &identity["principal_id"]);
         crate::core::identity::hash(&serde_json::to_string(&(raw, &self.patch, principal)).unwrap())

@@ -449,14 +449,6 @@ extension Companion {
     var editingBuiltinHub: Bool {
         hubForm.isEditing && (settings?.hubs.first { $0.name == hubForm.originalName }?.is_builtin ?? hubs.first { $0.name == hubForm.originalName }?.is_builtin) == true
     }
-    func resolveHubToken(endpoint: String?, commit: Bool = false) {
-        guard !hubForm.token.isEmpty else { return }
-        hubForm.resolveToken(endpoint: endpoint, commit: commit)
-        if hubForm.token.isEmpty, let field = settingsFieldControls["settings_hub_token"] {
-            field.currentEditor()?.string = ""
-            field.stringValue = ""
-        }
-    }
 
     func syncAddHubFieldsFromControls() {
         guard !draftEditFenceActive, hubForm.isOpen else { return }
@@ -488,8 +480,7 @@ extension Companion {
         }
         let raw = readPasteboardString().trimmedWhitespace
         let payload: String
-        if let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
-           let data = try? JSONEncoder().encode(["url": raw]) {
+        if HubFormState.hasRemoteHost(raw), let data = try? JSONEncoder().encode(["url": raw]) {
             payload = String(decoding: data, as: UTF8.self)
         } else if raw.hasPrefix("cito setup ") || raw.hasPrefix("{") {
             payload = raw
@@ -1073,14 +1064,7 @@ extension Companion {
                 let validationURL = self.hubForm.urlChanged ? url : url.trimmedWhitespace
                 let knownHubs = self.settings?.hubs ?? self.hubs
                 let endpoint = self.hubForm.knownEndpoint(knownHubs: knownHubs)
-                if let binding = self.hubForm.tokenBinding, endpoint == nil,
-                   !binding.url.utf8.elementsEqual(url.utf8), !self.hubForm.parseRequest.isEmpty {
-                    // Keep the correlated URL preview alive until the daemon resolves the destination.
-                    self.hubForm.error = .init("Review the updated Hub URL before submitting again.")
-                    self.refreshMountedHubFormFeedback()
-                    return
-                }
-                self.resolveHubToken(endpoint: endpoint, commit: true)
+                self.hubForm.resolveToken(endpoint: endpoint, commit: true)
                 self.hubForm.resolveTrust(endpoint: endpoint, commit: true)
                 self.refreshMountedHubTrust()
                 let nameExplicit = !self.hubForm.name.trimmedWhitespace.isEmpty
@@ -1098,6 +1082,9 @@ extension Companion {
                     return hub.name != name && !hub.url.utf8.elementsEqual(url.utf8)
                 }) { validation="Hub name already exists. Choose a different name." }
                 else if validationURL != "local" && validationURL != "local://" && !["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) { validation="Hub URL must start with http:// or https://." }
+                else if self.hubForm.authMode == .token && self.hubForm.tokenBinding == .unbound {
+                    validation="Enter the Hub URL for this token."
+                }
                 else if !self.hubForm.isEditing && self.hubForm.authMode == .token && self.hubForm.token.trimmedWhitespace.isEmpty &&
                         self.hubForm.join?.config.review?.has_saved_token != true && self.hubForm.join?.config.review?.has_invite_token != true {
                     validation="Shared access token is required."
@@ -1111,6 +1098,26 @@ extension Companion {
                     self.rebuildSettingsPanel(preservingEditor: true, revealAddHub: true, tabs: [.hubs])
                     return
                 }
+                // Only compare canonical endpoints. Rust checks the original URL
+                // before discovery even if one or both hints have not arrived.
+                let tokenURL: String
+                if case let .bound(source, boundEndpoint) = self.hubForm.tokenBinding {
+                    tokenURL = source
+                    if self.hubForm.authMode == .token, let boundEndpoint, let endpoint, boundEndpoint != endpoint {
+                        guard self.hubForm.join != nil else {
+                            self.hubForm.error = .init("Hub URL changed. Enter a token for this Hub.")
+                            self.refreshMountedHubFormFeedback()
+                            return
+                        }
+                        // Re-admit the new destination without the stale replacement.
+                        self.hubForm.token = ""
+                        self.hubForm.invalidateJoinReview()
+                        if let field = self.settingsFieldControls["settings_hub_token"] {
+                            field.currentEditor()?.string = ""
+                            field.stringValue = ""
+                        }
+                    }
+                } else { tokenURL = "" }
                 var action: [String: Any] = [
                     "op": "setup_save_hub",
                     "set_default": self.reviewedJoinDefault ?? !self.hasEnabledRemoteDefault
@@ -1128,7 +1135,7 @@ extension Companion {
                         return
                     }
                     let edits = join.edits(in: self.hubForm)
-                    var intent = join.intent(edits, tokenURL: self.hubForm.tokenBinding?.url)
+                    var intent = join.intent(edits, tokenURL: tokenURL)
                     if edits != join.changes || review.revision.isEmpty {
                         // A different selector may resolve to another account or a fresh profile.
                         // Display a new admission; never submit it on the user's behalf.
@@ -1158,7 +1165,7 @@ extension Companion {
                     let cid = self.hubForm.clientId.trimmedWhitespace
                     if self.hubForm.authMode == .token, !tok.isEmpty {
                         action["token"] = tok
-                        action["token_url"] = self.hubForm.tokenBinding?.url
+                        action["token_url"] = tokenURL
                     }
                     if [.auto, .none, .token].contains(self.hubForm.authMode) { if !usr.isEmpty { action["user"]=usr } else if self.hubForm.isEditing { action["user"]=NSNull() } }
                     if self.hubForm.authMode == .oidc {

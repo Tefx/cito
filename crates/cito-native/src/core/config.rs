@@ -537,6 +537,15 @@ pub fn canonicalize_hub_aliases(config: &mut Value) {
     }
 }
 
+/// Saved profiles default to No Auth, unlike drafts awaiting discovery.
+pub(super) fn normalize_saved_hub_auth(profile: &mut Value) -> Result<String, String> {
+    canonicalize_hub_aliases(profile);
+    match profile.get("authMode") {
+        Some(value) => canonical_auth_mode(value.as_str().ok_or("Auth mode must be a string")?),
+        None => Ok("none".into()),
+    }
+}
+
 pub(super) fn redirect_port(config: &Value) -> Result<Option<u16>, String> {
     config
         .get("redirectPort")
@@ -592,7 +601,8 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
         None => Map::new(),
     };
     for (name, value) in &mut hubs {
-        canonicalize_hub_aliases(value);
+        // Fold aliases first, but keep URL and user errors ahead of auth errors.
+        let auth = normalize_saved_hub_auth(value);
         let enabled = hub_enabled(value);
         let hm = value
             .as_object_mut()
@@ -607,12 +617,7 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
         if hm.get("user").is_some_and(|user| !valid_profile_user(user)) {
             return Err(format!("Invalid user for hub {name}"));
         }
-        let auth = match hm.get("authMode") {
-            Some(value) => {
-                canonical_auth_mode(value.as_str().ok_or("Auth mode must be a string")?)?
-            }
-            None => "none".into(),
-        };
+        let auth = auth?;
         // Older profiles may contain an empty placeholder. Keep them loadable
         // so the daemon can start and the user can repair their credentials.
         validate_hub_token(hm.get("token").filter(|value| value.as_str() != Some("")))?;

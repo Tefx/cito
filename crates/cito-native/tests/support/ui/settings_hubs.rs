@@ -1951,6 +1951,12 @@ fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes()
 #[test]
 fn clipboard_oidc_review_follows_account_switch_but_not_bearer_refresh() {
     let _lock = serial();
+    for change_mode in [false, true] {
+        check_oidc_review_switch(change_mode);
+    }
+}
+
+fn check_oidc_review_switch(change_mode: bool) {
     let f = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&f);
     let url = format!("http://127.0.0.1:{}", port());
@@ -1983,9 +1989,23 @@ fn clipboard_oidc_review_follows_account_switch_but_not_bearer_refresh() {
     let before = fs::read(&f.config).unwrap();
     ui.open_panel("settings", None);
     ui.control("settings_tab:hubs");
-    ui.send_command(json!({"op":"test_clipboard","text":url}));
+    let invite = if change_mode {
+        format!("cito setup --hub work --url {url}")
+    } else {
+        url
+    };
+    ui.send_command(json!({"op":"test_clipboard","text":invite}));
     ui.control("paste_hub_invite");
     ui.until(|s| s.settings("settings_hub_name")["text"] == "work");
+    if change_mode {
+        ui.control("settings_hub_auth:none");
+        ui.control("submit_add_hub");
+        ui.until(|s| {
+            s.settings("add_hub_error")["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("updated"))
+        });
+    }
     f.action_ok(json!({"op":"hub_action","action":"switch_account","hub":"work"}));
     ui.until(|s| {
         s.settings("add_hub_error")["text"]
@@ -2017,6 +2037,219 @@ fn clipboard_oidc_review_follows_account_switch_but_not_bearer_refresh() {
     ui.control("submit_add_hub");
     ui.until(|s| s.settings("add_hub_form").is_null());
     assert_eq!(read_json(&f.config)["default_hub"], "work");
+    assert_eq!(
+        read_json(&f.config)["hubs"]["work"]["authMode"],
+        if change_mode { "none" } else { "oidc" }
+    );
+}
+
+// Relay real replies individually so a typing hint can arrive out of order.
+fn hub_form_reply(f: &Fixture, action: Value, status: u16) -> Value {
+    let request = action["request_id"].clone();
+    assert!(request.is_string());
+    let (actual, body) = f.action(action);
+    assert_eq!(actual, status, "{body}");
+    let mut reply = None;
+    wait(|| {
+        reply = ui_frames(f)
+            .into_iter()
+            .find(|frame| frame["request_id"] == request);
+        reply.is_some()
+    });
+    reply.unwrap()
+}
+
+#[test]
+fn hub_token_binding_survives_delayed_hints_and_equivalent_edits() {
+    let _lock = serial();
+    let secret = "new-shared-token";
+    for (form, url, source) in [
+        ("add", format!("http://127.0.0.1:{}/team", port()), None),
+        (
+            "edit",
+            "http://hub.example.com/team".to_owned(),
+            Some("http://hub.example.com:80/team/"),
+        ),
+        (
+            "join",
+            "https://hub.example.com/team".to_owned(),
+            Some("https://hub.example.com:443/team/"),
+        ),
+    ] {
+        let mut config = json!({"default_hub":"local","hubs":{"local":{"url":"local://"}}});
+        if form != "add" {
+            config["hubs"]["work"] =
+                json!({"url":url,"enabled":false,"authMode":"token","token":"saved"});
+        }
+        let spelling = format!("{url}///");
+        let source = source.unwrap_or(&spelling);
+        for token_first in [true, false] {
+            let f = Fixture::new(config.clone());
+            f.recording_daemon();
+            let p = start(&f);
+            send_ui_fixture(&f, p, f.snapshot());
+            control(&f, p, "open_settings");
+            control(&f, p, "settings_tab:hubs");
+            let hint = |text: &str| {
+                input(&f, p, "settings_hub_url", text);
+                let action = latest(&f, p, "paste_hub_invite");
+                assert_eq!(action["parse_only"], true);
+                assert_eq!(action["invite"], text);
+                assert!(!action.to_string().contains(secret));
+                assert!(action.get("token_url").is_none() && action.get("changes").is_none());
+                let reply = hub_form_reply(&f, action, 200);
+                assert!(!reply.to_string().contains(secret));
+                reply
+            };
+            match form {
+                "add" => {
+                    control(&f, p, "open_add_hub");
+                    control(&f, p, "settings_hub_auth:token");
+                    input(&f, p, "settings_hub_name", "work");
+                }
+                "edit" => {
+                    control(&f, p, "hub_options:work");
+                    control(&f, p, "edit_hub:work");
+                }
+                _ => {
+                    f.send(p, json!({"op":"test_clipboard","text":url}));
+                    control(&f, p, "paste_hub_invite");
+                    f.send(
+                        p,
+                        hub_form_reply(&f, latest(&f, p, "paste_hub_invite"), 200),
+                    );
+                }
+            }
+            assert_eq!(
+                inspect(&f, p).settings("settings_hub_token")["secure"],
+                true
+            );
+            if token_first {
+                input(&f, p, "settings_hub_url", "");
+                input(&f, p, "settings_hub_token", secret);
+                f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
+                input(&f, p, "settings_hub_url", "h");
+                f.send(p, json!({"op":"test_end_editing"}));
+                input(&f, p, "settings_hub_url", "https://");
+                control(&f, p, "submit_add_hub");
+                assert!(inspect(&f, p).settings("add_hub_error").is_object());
+                assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+                f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
+                f.send(p, hint("http://h"));
+            }
+            let delayed = hint(source);
+            if token_first {
+                f.send(p, json!({"op":"test_end_editing"}));
+            } else {
+                input(&f, p, "settings_hub_token", secret);
+            }
+            let equivalent = format!("{url}/");
+            f.send(p, hint(&equivalent));
+            f.send(p, delayed);
+            control(&f, p, "settings_hub_auth:none");
+            control(&f, p, "settings_hub_auth:token");
+            control(&f, p, "submit_add_hub");
+            if form == "join" {
+                let review = latest(&f, p, "paste_hub_invite");
+                assert_eq!(review["changes"]["token"], secret);
+                assert_eq!(review["token_url"], source);
+                let reply = hub_form_reply(&f, review, 200);
+                assert!(!reply.to_string().contains(secret));
+                f.send(p, reply);
+                control(&f, p, "submit_add_hub");
+            }
+            let save = latest(&f, p, "setup_save_hub");
+            let (binding, fields) = if form == "join" {
+                (
+                    &save["reviewed_invite"],
+                    &save["reviewed_invite"]["changes"],
+                )
+            } else {
+                (&save, &save)
+            };
+            assert_eq!(binding["token_url"], source);
+            assert_eq!(fields["token"], secret);
+            assert_eq!(fields["url"], equivalent);
+            assert_eq!(f.action_ok(save)["committed"], true);
+            let saved = read_json(&f.config);
+            assert_eq!(saved["hubs"]["work"]["token"], secret);
+            assert_eq!(saved["hubs"]["work"]["url"], equivalent);
+            assert!(saved["hubs"]["work"].get("token_url").is_none());
+        }
+    }
+}
+
+#[test]
+fn hub_token_binding_blocks_a_new_destination_until_reentry() {
+    let _lock = serial();
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "work":{"url":"https://hub.example.com","authMode":"token","token":"saved","enabled":false}}}),
+    );
+    f.recording_daemon();
+    let p = start(&f);
+    send_ui_fixture(&f, p, f.snapshot());
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:hubs");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let destination = format!("http://{}", listener.local_addr().unwrap());
+    let source = "https://hub.example.com:443";
+    let before = fs::read(&f.config).unwrap();
+    for resolved in [false, true] {
+        if resolved {
+            control(&f, p, "hub_options:work");
+            control(&f, p, "edit_hub:work");
+        } else {
+            control(&f, p, "open_add_hub");
+            control(&f, p, "settings_hub_auth:token");
+            input(&f, p, "settings_hub_name", "personal");
+        }
+        input(&f, p, "settings_hub_url", source);
+        let first = hub_form_reply(&f, latest(&f, p, "paste_hub_invite"), 200);
+        if resolved {
+            f.send(p, first);
+        }
+        input(&f, p, "settings_hub_token", "original-token");
+        input(&f, p, "settings_hub_url", "");
+        input(&f, p, "settings_hub_url", &destination);
+        let hint = latest(&f, p, "paste_hub_invite");
+        assert!(!hint.to_string().contains("original-token"));
+        f.send(p, hub_form_reply(&f, hint, 200));
+        let saves = f.frames_for(p, "setup_save_hub").count();
+        control(&f, p, "submit_add_hub");
+        if resolved {
+            inspect(&f, p);
+            assert_eq!(f.frames_for(p, "setup_save_hub").count(), saves);
+        } else {
+            let rejected = latest(&f, p, "setup_save_hub");
+            assert_eq!(rejected["token_url"], source);
+            assert_eq!(rejected["token"], "original-token");
+            f.send(p, hub_form_reply(&f, rejected, 400));
+        }
+        assert!(inspect(&f, p).settings("add_hub_error")["text"]
+            .as_str()
+            .unwrap()
+            .contains("URL changed"));
+        assert_eq!(fs::read(&f.config).unwrap(), before);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        if !resolved {
+            control(&f, p, "cancel_add_hub");
+        }
+    }
+    drop(listener);
+    input(&f, p, "settings_hub_token", "replacement-token");
+    control(&f, p, "submit_add_hub");
+    let save = latest(&f, p, "setup_save_hub");
+    assert_eq!(save["token_url"], destination);
+    assert_eq!(f.action_ok(save)["committed"], true);
+    assert_eq!(
+        read_json(&f.config)["hubs"]["work"]["token"],
+        "replacement-token"
+    );
 }
 
 #[test]
@@ -2540,16 +2773,9 @@ fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
         let action = latest(&f, p, "paste_hub_invite");
         assert_eq!(action["parse_only"], true);
         assert_eq!(action["invite"], draft);
-        let request = action["request_id"].clone();
-        f.action_ok(action);
-        let mut reply = None;
-        wait(|| {
-            reply = ui_frames(&f)
-                .into_iter()
-                .find(|frame| frame["op"] == "hub_invite" && frame["request_id"] == request);
-            reply.is_some()
-        });
-        reply.unwrap()
+        let reply = hub_form_reply(&f, action, 200);
+        assert_eq!(reply["op"], "hub_invite");
+        reply
     };
     control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
