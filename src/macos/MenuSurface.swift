@@ -227,28 +227,6 @@ extension Companion: NSMenuDelegate {
         menuState.rebuildDeferred = false
     }
 
-    private func makeAddressCopyControl(_ address: String, id: String, authority: String,
-                                        scopedID: String, maxWidth: CGFloat) -> MenuControl {
-        let font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
-        let symbol = "doc.on.doc"
-        let relative = menuAddressLabel(address, hub: authority, fingerprintOnly: true)
-        let title = compactAddressLabel(relative, maxWidth: maxWidth, font: font, paddingX: 3, leadingSymbol: symbol)
-        let copy = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 0, height: 20), leadingSymbol: symbol, paddingX: 3)
-        copy.identifier = NSUserInterfaceItemIdentifier(id)
-        copy.label.font = font; copy.label.alignment = .left
-        copy.maximumWidth = maxWidth
-        copy.reservedTitles = [(title, symbol), ("✓ Copied", nil)]
-        copy.frame.size.width = copy.reservedWidth
-        copy.toolTip = address; copy.setAccessibilityLabel(address)
-        let key = TransientFeedbackStore.Key(.menuCopy, id, authority: authority)
-        copy.showFeedback(key: key)
-        copy.pressed = { [weak self, weak copy] in
-            guard let self, self.copyText(address, control: copy, key: key) else { return }
-            self.recordDirectoryReference(scopedID: scopedID)
-        }
-        return copy
-    }
-
     private func mountSessionActions(in card: NSView, listener: FleetEntry, id: String, pinned: Bool,
                                      canPin: Bool, canSetScope: Bool, activityTimed: Bool) {
         let height = CitoMetrics.sessionActionsHeight
@@ -562,7 +540,7 @@ extension Companion: NSMenuDelegate {
             if entry.is_local { return localSessionIDs[entry.listener_id] ?? entry.scoped_id }
             return "\(entry.host_id):\(entry.scoped_id)"
         }
-        expandedSessionActions.formIntersection(localFleet.map(rowID))
+        expandedSessionActions.formIntersection(sortedFleet.map(rowID))
         if let key = renamingSessionKey, !localFleet.contains(where: { $0.can_rename && rowID($0) == key }) {
             cancelSessionRename()
         }
@@ -940,30 +918,31 @@ extension Companion: NSMenuDelegate {
         let viewportHeight = showAvailable && availableExpanded ? 4 * rowHeight : CitoMetrics.sessionViewportHeight
         let workspaceSupported = targetHubObj?.auth_mode == "oidc" && targetHubObj?.supports_workspace_scope == true
         let scopeAvailable = workspaceSupported && targetReadiness != .disabled && !targetReadiness.requiresAuthentication
-        func layout(_ entry: FleetEntry) -> (hasActions: Bool, canSetScope: Bool, stripHeight: CGFloat) {
+        func layout(_ entry: FleetEntry) -> (managed: Bool, canSetScope: Bool, stripHeight: CGFloat, height: CGFloat) {
             let canSetScope = entry.is_local && scopeAvailable && entry.can_set_scope
-            let hasActions = entry.is_local && ((autoListen && entry.can_pin) || entry.can_rename || entry.can_stop || canSetScope)
-            let expanded = hasActions && expandedSessionActions.contains(rowID(entry))
-            return (hasActions, canSetScope, expanded ? CitoMetrics.sessionActionsHeight : 0)
+            let managed = entry.is_local && ((autoListen && entry.can_pin) || entry.can_rename || entry.can_stop || canSetScope)
+            let id = rowID(entry)
+            let strip = managed && expandedSessionActions.contains(id) ? CitoMetrics.sessionActionsHeight : 0
+            return (managed, canSetScope, strip, rowHeight + strip + (id == renamingSessionKey ? 8 : 0))
         }
         let activeHeight = visibleHosts.reduce(CGFloat(0)) { height, group in
             let key = "\(targetHub):host:\(group.id)"
             return height + hostHeight + (collapsedGroups.contains(key) ? 0 : group.entries.reduce(0) {
-                $0 + rowHeight + layout($1).stripHeight
+                $0 + layout($1).height
             })
         }
         // Switch between inline and scrolled containment only after editing ends.
         let activeScroll = retainedItem == nil && activeHeight > viewportHeight ? makeMenuScroll(height: viewportHeight) : retainedScroll
         let activeWidth = activeScroll?.contentSize.width ?? CitoMetrics.menuWidth
         func appendSession(_ listener: FleetEntry) {
-            let (hasActions, canSetScope, stripHeight) = layout(listener)
+            let (managed, canSetScope, stripHeight, height) = layout(listener)
             // A Node can occur on more than one device. Local editor IDs stay scoped to the Node.
             let id = rowID(listener)
             let pinned = autoListen && listener.listen_mode == "manual"
             let workspace = workspaceSupported && listener.scope == "workspace"
-            let expanded = stripHeight > 0
-            let cardHeight = CitoMetrics.sessionCardHeight + stripHeight
-            let rowSize = NSSize(width: activeWidth, height: rowHeight + stripHeight)
+            let expanded = expandedSessionActions.contains(id)
+            let cardHeight = height - CitoMetrics.sessionRowGap
+            let rowSize = NSSize(width: activeWidth, height: height)
             let cardFrame = NSRect(x: CitoMetrics.menuInset, y: CitoMetrics.sessionRowGap / 2,
                 width: activeWidth - 2 * CitoMetrics.menuInset, height: cardHeight)
             let row: NSView, card: NSView
@@ -985,32 +964,39 @@ extension Companion: NSMenuDelegate {
             badge.identifier = NSUserInterfaceItemIdentifier("session_badge:\(id)")
             card.addSubview(badge)
 
-            let copy = makeAddressCopyControl(listener.display_address, id: "copy:\(id)", authority: listener.hub,
-                scopedID: listener.scoped_id, maxWidth: 136)
-            copy.style = .subtleHeader
-            card.addSubview(copy)
-            var trailing = [copy]
-            if hasActions {
-                let more = MenuControl(expanded ? "Hide session actions" : "Show session actions",
-                    frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "ellipsis")
-                more.identifier = NSUserInterfaceItemIdentifier("more:\(id)")
-                more.style = .subtleHeader
-                more.pressed = { [weak self] in
-                    guard let self else { return }
-                    if expanded { self.expandedSessionActions.remove(id) }
-                    else { self.expandedSessionActions.insert(id) }
-                    self.rebuild(revealSession: id)
+            var trailing: [MenuControl] = []
+            if expanded {
+                let copy = MenuControl("Copy", frame: NSRect(x: 0, y: 0, width: 0, height: 22),
+                                       leadingSymbol: "doc.on.doc", paddingX: 7)
+                copy.label.font = .systemFont(ofSize: 10.5, weight: .medium)
+                copy.setAccessibilityLabel("Copy address")
+                copy.reservedTitles = [("Copy", "doc.on.doc"), ("✓ Copied", nil)]
+                let key = TransientFeedbackStore.Key(.menuCopy, "copy:\(id)", authority: listener.hub)
+                copy.identifier = NSUserInterfaceItemIdentifier("copy:\(id)")
+                copy.toolTip = listener.display_address
+                copy.showFeedback(key: key)
+                copy.pressed = { [weak self, weak copy] in
+                    guard let self, self.copyText(listener.display_address, control: copy, key: key) else { return }
+                    self.recordDirectoryReference(scopedID: listener.scoped_id)
                 }
-                reopenForCommand.insert(ObjectIdentifier(more))
-                card.addSubview(more)
-                trailing.append(more)
-            } else {
-                let message = makeSessionMessageControl(listener, id: id, height: 22)
-                card.addSubview(message)
-                trailing.append(message)
+                trailing.append(copy)
             }
+            if !managed { trailing.append(makeSessionMessageControl(listener, id: id, height: 22)) }
+            let more = MenuControl(expanded ? "Hide session actions" : "Show session actions, including Copy address",
+                frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "ellipsis")
+            more.identifier = NSUserInterfaceItemIdentifier("more:\(id)")
+            more.style = .subtleHeader
+            more.pressed = { [weak self] in
+                guard let self else { return }
+                if expanded { self.expandedSessionActions.remove(id) }
+                else { self.expandedSessionActions.insert(id) }
+                self.rebuild(revealSession: id)
+            }
+            reopenForCommand.insert(ObjectIdentifier(more))
+            trailing.append(more)
+            for control in trailing { card.addSubview(control) }
             layoutBar(in: card, y: stripHeight + 10, height: 22, spacing: 4, trailing: trailing)
-            let textWidth = copy.frame.minX - 4 - titleX
+            let textWidth = trailing[0].frame.minX - 4 - titleX
 
             let title = menuFleetTitle(listener, harnesses: map)
             let device = labels[listener.host_id] ?? listener.host_name
@@ -1021,7 +1007,7 @@ extension Companion: NSMenuDelegate {
             let location = cwd.isEmpty ? listener.branch.flatMap { branch.isEmpty ? nil : $0 } ?? "" : cwd + branch
             commandGroups[ObjectIdentifier(row)] = [title, device, location].filter { !$0.isEmpty }.joined(separator: " · ")
             let detail = [availability, location, about].filter { !$0.isEmpty }.joined(separator: " — ")
-            let tooltip = ([title, availability, listener.cwd, listener.branch, about, listener.display_address] as [String?])
+            let tooltip = ([title, availability, listener.cwd, listener.branch, about] as [String?])
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
             let path = textLabel(detail, NSRect(x: titleX, y: stripHeight + 6, width: textWidth, height: 14),
                 size: 10.5, color: CitoPalette.secondaryText)
@@ -1034,18 +1020,16 @@ extension Companion: NSMenuDelegate {
                 if let existingRenameField {
                     field = existingRenameField
                 } else {
-                    field = NSTextField(string: draft.text)
-                    // The title slot fits a full line, but not AppKit's bezel insets.
-                    field.isBezeled = false
-                    field.isBordered = false
-                    field.drawsBackground = true
+                    field = EntryField(string: draft.text)
+                    field.focusRingType = .none
+                    field.bezelStyle = .roundedBezel
                     field.cell?.usesSingleLineMode = true
                     field.identifier = NSUserInterfaceItemIdentifier("rename_field:\(id)")
                     field.setAccessibilityLabel("Conversation title")
                     field.delegate = self
                     field.font = .systemFont(ofSize: 12.5)
                 }
-                field.frame = NSRect(x: titleX, y: path.frame.maxY, width: textWidth, height: 16)
+                field.frame = NSRect(x: titleX, y: path.frame.maxY, width: textWidth, height: 24)
                 field.isEditable = !draftEditFenceActive
                 if field.superview !== card {
                     if field.stringValue != draft.text { field.stringValue = draft.text }
@@ -1081,7 +1065,7 @@ extension Companion: NSMenuDelegate {
                     card.addSubview(icon)
                 }
             }
-            if expanded {
+            if stripHeight > 0 {
                 mountSessionActions(in: card, listener: listener, id: id, pinned: pinned,
                     canPin: autoListen && listener.can_pin, canSetScope: canSetScope,
                     activityTimed: map[listener.harness]?.idle_timeout_ms != nil)

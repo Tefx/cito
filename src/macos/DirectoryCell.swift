@@ -17,10 +17,11 @@ extension ActivityItem {
 
     var senderPrefix: String { readerSender + " → " }
 
-    var isUnreadHuman: Bool { unread && outbound != true && target_harness == "human" }
+    var isIncomingHuman: Bool { outbound != true && target_harness == "human" }
+    var isUnreadHuman: Bool { unread && isIncomingHuman }
 
     var replyTarget: String? {
-        guard outbound != true, target_harness == "human", can_reply == true,
+        guard isIncomingHuman, can_reply == true,
               let from_scoped_id, !from_scoped_id.trimmedWhitespace.isEmpty else { return nil }
         return from_scoped_id
     }

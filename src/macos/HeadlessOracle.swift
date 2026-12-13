@@ -286,7 +286,7 @@ extension Companion {
             }
             if op.hasPrefix("test_"), !["test_menu_open", "test_menu_close"].contains(op) { flushDirtyViews() }
             if op == "test_inspect" || op == "test_inspect_menu" {
-                observe(in: requestedAppearance()) { inspectMenu() }
+                observe(in: requestedAppearance()) { inspectMenu(sampleEdge: object["sample_edge"] as? String) }
                 return true
             }
             if op == "test_inspect_label_height", let root = settingsPanel?.contentView,
@@ -550,12 +550,7 @@ extension Companion {
                 return true
             }
             if ["test_settings_key", "test_directory_key"].contains(op), let key = object["key"] as? String {
-                if op == "test_settings_key", let alert = activeUninstallAlert {
-                    if key == "escape" { alert.buttons[0].performClick(nil) }
-                    if object["via"] as? String == "field" { diagnostic("field-key {\"handled\":false}") }
-                    return true
-                }
-                let window = op == "test_settings_key" ? settingsPanel : directoryPanel
+                let window: NSWindow? = op == "test_settings_key" ? settingsInteractionWindow : directoryPanel
                 if object["via"] as? String == "responder", key == "space" {
                     if let window, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                         windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) {
@@ -576,10 +571,11 @@ extension Companion {
                     diagnostic("field-key {\"handled\":\(handled)}")
                     return true
                 }
-                if object["via"] as? String == "panel" {
-                    let character = object["characters"] as? String ?? (key.hasSuffix("comma") ? "," : String(key.suffix(1)))
-                    let flags: NSEvent.ModifierFlags = key.hasPrefix("shift-") ? [.command, .shift] : [.command]
-                    let keyCode = (object["key_code"] as? UInt16) ?? UInt16.max
+                if object["via"] as? String == "panel" || window === activeUninstallAlert?.window && activeUninstallAlert != nil {
+                    let escape = key == "escape"
+                    let character = object["characters"] as? String ?? (escape ? "\u{1b}" : key.hasSuffix("comma") ? "," : String(key.suffix(1)))
+                    let flags: NSEvent.ModifierFlags = escape ? [] : key.hasPrefix("shift-") ? [.command, .shift] : [.command]
+                    let keyCode = (object["key_code"] as? UInt16) ?? (escape ? 53 : UInt16.max)
                     if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode) {
                         _ = window?.performKeyEquivalent(with: event)
                     }
@@ -917,7 +913,7 @@ extension Companion {
         catch { diagnostic("render failed: " + error.localizedDescription) }
     }
 
-    private func inspectMenu() {
+    private func inspectMenu(sampleEdge: String? = nil) {
         var truncatedLabels: [String] = []
         var overlappingSiblings: [String] = []
         var clippedViews: [String] = []
@@ -1030,6 +1026,19 @@ extension Companion {
             let a = luminance(foreground), b = luminance(surface)
             return (max(a,b)+0.05)/(min(a,b)+0.05)
         }
+        // Sample the flat top edge of the actual mounted control at 2x. Include
+        // the surrounding surface and the fill, not just the declared stroke.
+        func paintedEdge(_ view: NSView, over base: NSColor) -> [CGFloat] {
+            let w = Int(view.bounds.width * 2), h = Int(view.bounds.height * 2)
+            guard w > 0, h > 9, let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0) else { return [] }
+            bitmap.size = view.bounds.size
+            view.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
+            return [luminance(base)] + [0, 2, 4, 8].compactMap { y in
+                bitmap.colorAt(x: w / 2, y: y)?.usingColorSpace(.sRGB).map { luminance(blended($0, over: base)) }
+            }
+        }
         func isGreenStatus(_ color: NSColor?, in appearance: NSAppearance) -> Bool {
             guard let color else { return false }
             let c = resolved(color, in: appearance)
@@ -1084,8 +1093,12 @@ extension Companion {
             var placeholderContrast: CGFloat?
             if visible, enabled, opacity > 0.6, let control = view as? MenuControl, control.pressed != nil,
                let layer = control.layer, layer.borderWidth > 0, let color = layer.borderColor.flatMap(NSColor.init(cgColor:)) {
-                let ratio = contrastRatio(color, over: base, opacity: opacity, in: view.effectiveAppearance)
-                if ratio < 3 { lowContrastLabels.append("\(name(control)) outline: \(String(format: "%.2f", Double(ratio)))") }
+                let outer = contrastRatio(color, over: base, opacity: opacity, in: view.effectiveAppearance)
+                let innerColor = control.innerOutline?.borderColor.flatMap(NSColor.init(cgColor:)) ?? color
+                let inner = contrastRatio(innerColor, over: surface, opacity: opacity, in: view.effectiveAppearance)
+                if min(outer, inner) < 3 {
+                    lowContrastLabels.append("\(name(control)) outline outer/inner: \(String(format: "%.2f/%.2f", outer, inner))")
+                }
             }
             if visible, enabled, opacity > 0.6, let label = view as? NSTextField,
                label.identifier?.rawValue == "directory_search", label.stringValue.isEmpty,
@@ -1291,8 +1304,12 @@ extension Companion {
                     let harness = entry?.harness ?? peer?.harness ?? ""
                     let defaultHub = resolvedDefaultHub() ?? hubs.first?.name ?? ""
                     let addressMatches = address.map { expected in
-                        let presentation = directoryCopy ? (showDirectoryRowHub ? copyAddress ?? expected : expected)
-                            : menuAddressLabel(expected, hub: hub, fingerprintOnly: true)
+                        if !directoryCopy {
+                            let action = showingFeedback ? control.restingAccessibilityLabel : control.accessibilityLabel()
+                            return control.toolTip == expected && label == "Copy" && action == "Copy address" &&
+                                control.nativeMenuCommand?.title == control.accessibilityLabel()
+                        }
+                        let presentation = showDirectoryRowHub ? copyAddress ?? expected : expected
                         return control.toolTip == copyAddress && (label == presentation || label == compactAddressLabel(presentation,
                             maxWidth: control.frame.width, font: control.label.font ?? .systemFont(ofSize:11), paddingX: control.paddingX))
                     } ?? false
@@ -1652,6 +1669,10 @@ extension Companion {
                 "radius": view.layer?.cornerRadius ?? 0, "hidden": !visible,
                 "children": childViews.map { project($0, visible: visible, background: surface, opacity: opacity, enabled: enabled) }]
             if let effect=view as? NSVisualEffectView { result["material"]=effect.material.rawValue }
+            if visible, enabled, name(view) == sampleEdge {
+                result["edge_luminance"] = paintedEdge(view, over: base)
+                result["dark"] = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            }
             result["contrast"] = contrast
             result["placeholder_contrast"] = placeholderContrast
             if let hubName = stripPrefix("settings_hub_status_dot:", from: name(view)), let dot = view as? SurfaceView,
@@ -1836,6 +1857,9 @@ extension Companion {
                (control as? MenuControl)?.pressed != nil || control is NSButton || field?.isEditable == true {
                 // Sample the visible interior in the root's superview coordinates.
                 let bounds = control.bounds.intersection(control.visibleRect)
+                if control.superview is UpdateSurface && !bounds.contains(control.bounds) {
+                    clippedViews.append("\(name(control)): outside the Updates hit region")
+                }
                 if !bounds.isEmpty {
                     let editor = field?.currentEditor()
                     let occluded = [0.15, 0.5, 0.85].contains { fraction in

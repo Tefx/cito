@@ -130,16 +130,6 @@ enum CitoPalette {
     }
 }
 
-/// Project a menu chip relative to its Hub, without changing the clipboard address.
-func menuAddressLabel(_ address: String, hub: String, fingerprintOnly: Bool = false) -> String {
-    let prefix = hub + ":"
-    let relative = !hub.isEmpty && address.hasPrefix(prefix) ? address.dropFirst(prefix.count) : address[...]
-    if fingerprintOnly, let hash = relative.lastIndex(of: "#"), relative.index(after: hash) < relative.endIndex {
-        return String(relative[hash...])
-    }
-    return String(relative)
-}
-
 /// Compact only the chip presentation; callers retain the full address for copying.
 func compactAddressLabel(_ address: String, maxWidth: CGFloat, font: NSFont, paddingX: CGFloat,
                          leadingSymbol: String? = "doc.on.doc") -> String {

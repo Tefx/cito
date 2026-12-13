@@ -91,6 +91,9 @@ final class MessageReaderView: NSView {
             if let held = item.activityHeldReason {
                 line("\nHeld: \(held)\nCheck the destination and connection before retrying.\n", size: 12, color: CitoPalette.warningText)
             }
+            if item.replyUnavailable {
+                line("\nNo authorized reply route. Check Hub access in Details or ask the sender to reconnect.\n", size: 12, color: CitoPalette.warningText)
+            }
             line("\n", size: CitoMetrics.readerText)
             line(item.message, size: CitoMetrics.readerText)
             if item.message_truncated == true {
@@ -147,6 +150,8 @@ extension ActivityItem {
     }
 
     var readerDestination: String { target_display_address ?? (target_harness == "human" ? "You" : target_title) }
+
+    var replyUnavailable: Bool { isIncomingHuman && replyTarget == nil }
 
     var activityHeldReason: String? {
         guard let reason = held_reason, !reason.isEmpty else { return nil }

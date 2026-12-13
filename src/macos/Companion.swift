@@ -1531,6 +1531,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 blockedDirectoryRoute(for: candidate) != candidate.blockedRoute(h.first { $0.name == candidate.hub }?.readiness)
             }) { directoryDirty = true }
             hubs = h
+            if frame.authority_changed != true, !composerAttempts.awaitingAuthority.isEmpty {
+                composerAttempts.didReceiveLiveState()
+                layoutComposer()
+                updateDirectoryWarnings()
+            }
             showStateBanner()
             if !directoryHub.isEmpty && !enabledDirectoryHubs.contains(directoryHub) { directoryHub = "" }
             if previouslyShowHub != showDirectoryRowHub { directoryDirty = true }

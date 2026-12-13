@@ -468,7 +468,7 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
         }
         let s = inspect(&f, ui);
         for (prefix, expected) in [
-            ("more", allowed),
+            ("more", true),
             ("session_actions_divider", allowed),
             ("pin", allowed),
             ("rename", allowed),

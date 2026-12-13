@@ -2031,6 +2031,133 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
 }
 
 #[test]
+fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state_with_settings(settings());
+    let mut remote = peer("Review");
+    remote["is_self_principal"] = json!(true);
+    frame["remote_fleet_fixture"] = json!([remote]);
+    send_companion(&f, p, frame);
+    let capture = |surface: &str, name: &str, size| {
+        if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+            for appearance in ["light", "dark"] {
+                let path = std::path::Path::new(&dir).join(format!("{name}-{appearance}.png"));
+                capture_png(&f, p, surface, &path, Some(appearance), size);
+            }
+        }
+    };
+    let check = |id: &str, segment: bool| {
+        for appearance in ["light", "dark"] {
+            let sample = |focused| {
+                f.send(p,json!({"op":if focused {"test_focus_field"} else {"test_end_editing"}, "id":id,"caret_only":true}));
+                let s = inspect_frame(
+                    &f,
+                    p,
+                    json!({"op":"test_inspect_menu","appearance":appearance,"sample_edge":id}),
+                );
+                assert_snapshot_clean(&s);
+                let view = [s.menu(id), s.directory(id), s.settings(id)]
+                    .into_iter()
+                    .find(Value::is_object)
+                    .unwrap();
+                assert_eq!(view["dark"], appearance == "dark", "{id}");
+                if segment {
+                    assert_eq!(view["focused"], focused);
+                    assert_eq!(view["accessibility_value"], 1);
+                } else {
+                    assert_eq!(
+                        s["field_editors"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|e| e["id"] == id && e["attached"] == true),
+                        focused,
+                        "{id}"
+                    );
+                }
+                serde_json::from_value::<[f64; 5]>(view["edge_luminance"].clone()).unwrap()
+            };
+            let idle = sample(false);
+            let focused = sample(true);
+            // At 2x: backdrop, outer stroke, inset, focus extension and fill.
+            for edge in [idle, focused] {
+                assert!(
+                    contrast_ratio(edge[0], edge[1]) >= 3.0,
+                    "{appearance} {id} outer {edge:?}"
+                );
+                assert!(
+                    contrast_ratio(edge[if segment { 2 } else { 1 }], edge[4]) >= 3.0,
+                    "{appearance} {id} inner {edge:?}"
+                );
+            }
+            assert!(
+                contrast_ratio(idle[3], focused[3]) >= 3.0,
+                "{appearance} {id} focus {idle:?} → {focused:?}"
+            );
+        }
+    };
+    capture("menu", "menu-popover", None);
+    control(&f, p, "more:personal:repo-abcdefghijkl");
+    capture("menu", "menu-actions", None);
+    control(&f, p, "rename:personal:repo-abcdefghijkl");
+    check("rename_field:personal:repo-abcdefghijkl", false);
+    f.send(p, json!({"op":"test_menu_key","key":"escape"}));
+    f.send(
+        p,
+        json!({"op":"test_open_panel","surface":"directory","mode":"activity","width":480}),
+    );
+    f.send(
+        p,
+        json!({"op":"test_resize_panel","surface":"directory","width":480,"height":420}),
+    );
+    let compact = Some((960, 840));
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[{
+        "hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop",
+        "from_scoped_id":"personal:review","from_display_address":"bob/fixture#abcd","from_title":"Release review",
+        "target_harness":"human","target_title":"Inbox","message":"The rollback test is still running.\n\nShould we wait for the result?",
+        "created_at":"2030-01-01T00:00:00Z","unread":true,"can_reply":true}]}),
+    );
+    check("dir_mode:activity", true);
+    capture("directory", "focused-inbox", compact);
+    check("directory_search", false);
+    capture("directory", "compact-inbox", compact);
+    f.send(p, json!({"op":"test_end_editing"}));
+    control(&f, p, "activity_row:personal:review");
+    capture("directory", "compact-reader", compact);
+    control(&f, p, "reader_reply:personal:review");
+    check("composer_input", false);
+    capture("directory", "compact-composer", compact);
+    control(&f, p, "composer_cancel");
+    control(&f, p, "dir_mode:directory");
+    send_fixture(&f, p, json!({"op":"directory","peers":[peer("review")]}));
+    f.send(p, json!({"op":"test_clipboard_writes","enabled":false}));
+    control(&f, p, "copy_dir:personal:review");
+    check("directory_copy_fallback", false);
+    capture("directory", "copy-fallback", compact);
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:channels");
+    check("settings_tab:channels", true);
+    capture("settings", "focused-channels", None);
+    check("channel_hub_selector:personal", true);
+    capture("settings", "focused-channel-hub", None);
+    control(&f, p, "edit_hub_service:channel");
+    check("channel_field:channel:secret", false);
+    control(&f, p, "settings_tab:hubs");
+    control(&f, p, "open_add_hub");
+    control(&f, p, "settings_hub_auth:token");
+    check("settings_hub_trust:untrusted", true);
+    capture("settings", "focused-trust", None);
+    check("settings_hub_name", false);
+    super::settlement::input(&f, p, "settings_hub_token", &"a".repeat(64));
+    check("settings_hub_token", false);
+    capture("settings", "settings-masked-token", None);
+}
+
+#[test]
 fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -4674,11 +4801,13 @@ fn address_validation_and_activity_titles_use_projected_data() {
             let mut invalid = state();
             invalid["listeners"][0]["hub"] = json!(if human { "personal" } else { "work" });
             invalid["listeners"][0]["harness"] = json!(if human { "human" } else { "fixture" });
-            // DTO and chip agree, but the address violates the ontology/routing rule.
+            // The projected address violates the ontology/routing rule.
             invalid["listeners"][0]["display_address"] = json!("alice/fixture#abcd");
             send_ui_fixture(&f, p, invalid);
             control(&f, p, if human { "hub:personal" } else { "hub:work" });
-            if human {
+            if !human {
+                control(&f, p, "more:personal:repo-abcdefghijkl");
+            } else {
                 control(&f, p, "open_directory");
                 let mut person = peer("invalid-human");
                 person["harness"] = json!("human");
@@ -5305,10 +5434,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(s.menu(&agent_icon)["tint"], json!([]));
     assert_eq!(s.menu(&agent_icon)["x"], 0);
     assert_eq!(s.menu(&agent_icon)["width"], 24);
-    let copy = s.menu("copy:personal:repo-abcdefghijkl");
-    assert!(nodes(&copy["children"])
-        .iter()
-        .any(|n| n["x"] == 6 && n["width"] == 12));
+    assert!(s.menu("copy:personal:repo-abcdefghijkl").is_null());
     assert!(s.menu("human_inbox_card").is_null());
     for appearance in ["light", "dark"] {
         let snapshot = inspect_as(&f, p, Some(appearance));
@@ -5320,7 +5446,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         assert!(
             title["label_measured_width"].as_f64().unwrap()
                 <= title["label_width"].as_f64().unwrap(),
-            "The resting title must fit beside the copy chip and More button in {appearance}: {title}"
+            "The resting title must fit beside the More button in {appearance}: {title}"
         );
         let pauses: Vec<_> = nodes(&snapshot["items"])
             .into_iter()
@@ -5329,6 +5455,9 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         assert!(pauses.is_empty());
         control(&f, p, "more:personal:repo-abcdefghijkl");
         let expanded = inspect_as(&f, p, Some(appearance));
+        let copy = expanded.menu("copy:personal:repo-abcdefghijkl");
+        assert_eq!(copy["native_command_title"], "Copy address");
+        assert!(nodes(&copy["children"]).iter().any(|n| n["width"] == 12));
         let stop = expanded.menu("stop:personal:repo-abcdefghijkl");
         assert_eq!(stop["text"], "Stop");
         assert!(stop["symbol"].is_null());
@@ -5841,8 +5970,8 @@ fn generate_site_screenshots() {
         "fleet_host_filter",
         "fleet_group:this-mac",
         "fleet_group:laptop",
-        "copy:personal:repo-abcdefghijkl",
-        "copy:laptop:personal:laptop-work",
+        "more:personal:repo-abcdefghijkl",
+        "more:laptop:personal:laptop-work",
         &format!("candidate_title:{review}:design"),
         &format!("listen:{review}:design"),
         &format!("reload:{reload}:build"),
@@ -6004,10 +6133,18 @@ fn generate_site_screenshots() {
         );
         control(&f, p, &format!("activity_row:{row}"));
         let reader = inspect_as(&f, p, Some("dark"));
-        assert_eq!(
-            reader.directory(&format!("reader_reply:{row}"))["enabled"],
-            item["can_reply"] == true && item["from_scoped_id"].is_string()
-        );
+        let reply = reader.directory(&format!("reader_reply:{row}"));
+        if item["target_harness"] == "human" && item["outbound"] != true {
+            assert_eq!(
+                reply["enabled"],
+                item["can_reply"] == true && item["from_scoped_id"].is_string()
+            );
+        } else {
+            assert!(reply.is_null());
+            assert!(reader
+                .directory(&format!("mark_read_activity:{row}"))
+                .is_null());
+        }
         assert_eq!(
             reader.directory(&format!("reader_copy:{row}"))["enabled"],
             true
@@ -6204,9 +6341,12 @@ fn correlation_editor_keys_and_modal_escape() {
     remote["is_self_principal"] = json!(true);
     frame["remote_fleet_fixture"] = json!([remote]);
     send_ui_fixture(&f, p, frame);
-    assert!(inspect(&f, p)
-        .menu("copy:remote:personal:remote")
-        .is_object());
+    assert!(inspect(&f, p).menu("copy:remote:personal:remote").is_null());
+    control(&f, p, "more:remote:personal:remote");
+    assert_eq!(
+        inspect(&f, p).menu("copy:remote:personal:remote")["native_command_title"],
+        "Copy address"
+    );
     control(&f, p, "toggle_fleet_host:remote");
     assert!(inspect(&f, p).menu("copy:remote:personal:remote").is_null());
     control(&f, p, "toggle_fleet_host:remote");

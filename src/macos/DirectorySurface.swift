@@ -24,12 +24,17 @@ enum DirectoryHarnessSelection: Equatable {
     }
 }
 
-private final class DirectoryCopyField: NSTextField {
+private final class DirectoryCopyField: EntryField {
     override var acceptsFirstResponder: Bool { isEnabled && isSelectable && !isHiddenOrHasHiddenAncestor }
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
 }
 
 private final class DirectorySearchField: NSSearchField {
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawEntryOutline()
+    }
+
     var searchShortcut: (() -> Void)?
 
     func focusForSearch() {
@@ -220,7 +225,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if let track = searchBar.subviews.first(where: { $0 is SegmentedPillStrip }), let field = directorySearchField {
             layoutBar(in: searchBar, insetLeft: 78, insetRight: 14, y: 9, height: 28, leading: [track], flexible: field)
         }
-        let reading = activeDirectoryMode == .activity && root.compact && root.reading && selectedActivity != nil && matchesActivityProjection
+        let reading = showingCompactReader
         let track = facets.subviews.first { $0.identifier?.rawValue == "activity_filter_track" }
         let hub = directoryFacetControls["dir_hub_filter"]
         let bulk = ["activity_mark_all_read", "activity_clear"].compactMap { directoryFacetControls[$0] }
@@ -244,14 +249,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             let available = max(0, width - 16 - strip.frame.minX - (hub?.isHidden == false ? Self.directoryHubPillMaximumWidth + 6 : 0))
             strip.frame.size.width = min(available, strip.documentView?.frame.width ?? available)
         }
-        layoutDirectoryFooter()
+        updateDirectoryShortcuts()
         updateDirectoryWarnings()
     }
 
     private func layoutWorkspaceContent(in scroll: NSScrollView, top: CGFloat) {
         guard let root = workspaceView else { return }
         let activity = activeDirectoryMode == .activity
-        let reading = activity && root.compact && root.reading && selectedActivity != nil && matchesActivityProjection
+        let reading = showingCompactReader
         let split = activity && !root.compact && !activityFilteredItems.isEmpty && matchesActivityProjection
         let width = root.bounds.width
         let listWidth = split ? root.listWidth : width
@@ -419,6 +424,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         field.isEditable = false
         field.isSelectable = true
         field.isBezeled = true
+        field.focusRingType = .none
         field.cell?.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.toolTip = address
@@ -588,6 +594,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let searchField = DirectorySearchField(frame: NSRect(x: 256, y: 9, width: width - 270, height: 28))
         searchField.identifier = NSUserInterfaceItemIdentifier("directory_search")
         searchField.setAccessibilityLabel("Search directory and activity")
+        searchField.focusRingType = .none
         searchField.placeholderAttributedString = directorySearchPlaceholder
         searchField.delegate = self
         searchField.searchShortcut = { [weak self] in self?.focusDirectorySearch() }
@@ -742,6 +749,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         inputField.isSelectable = true
         inputField.isBezeled = true
         inputField.bezelStyle = .roundedBezel
+        inputField.focusRingType = .none
         inputField.font = .systemFont(ofSize: 12)
         inputField.cell?.usesSingleLineMode = false
         inputField.cell?.wraps = true
@@ -813,11 +821,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryFacetStyles()
     }
 
+    private var hasDirectorySearch: Bool { directorySearchField?.stringValue.isEmpty == false || !directoryQuery.isEmpty }
+
     func updateDirectoryShortcuts() {
         let canReply = activityFilteredItems.indices.contains(directorySelectedIndex) &&
             activityFilteredItems[directorySelectedIndex].replyTarget != nil
-        let hasSearch = !directoryQuery.isEmpty
-        let escape = hasSearch ? "⎋ Clear Search" : "⎋ Close"
+        let escape = hasDirectorySearch ? "⎋ Clear Search" : showingCompactReader ? "⎋ Back to Inbox" : "⎋ Close"
         if activityClearConfirm { directoryShortcutsLabel?.stringValue = "⎋ Cancel Confirmation" }
         else if composerState.draft != nil {
             directoryShortcutsLabel?.stringValue = composerReplySignalId == nil ? "↵ Send    ⎋ Close Draft" : "↵ Send    ⎋ Cancel Reply"
@@ -965,13 +974,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composerTargetPill?.toolTip = shownTarget
     }
 
+    static let composerAuthorityRecovery = "The Hub or signed-in account changed. Check Hub access in Settings. Your draft is preserved."
+
     private var composerAvailabilityError: String? {
         guard let draft = composerState.draft else { return nil }
+        if composerAttempts.awaitingAuthority.contains(draft.hub) { return Self.composerAuthorityRecovery }
         guard let hub = hubs.first(where: { $0.name == draft.hub && $0.enabled }) else {
             return "This draft’s Hub is no longer available. Your draft is preserved."
         }
         guard draft.authority?.sharesChannelAuthority(with: hub) == true else {
-            return "The Hub or signed-in account changed. Your draft is preserved."
+            return Self.composerAuthorityRecovery
         }
         if hub.readiness.requiresAuthentication { return "Restore access to this Hub to send. Your draft is preserved." }
         if hub.readiness != .connected { return "Reconnect to this Hub to send. Your draft is preserved." }
@@ -1614,12 +1626,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 requestComposerDiscard()
                 return
             }
-            if let field = directorySearchField, !field.stringValue.isEmpty || !directoryQuery.isEmpty {
-                field.stringValue = ""
+            if hasDirectorySearch {
+                directorySearchField?.stringValue = ""
                 updateDirectoryQuery("")
                 return
             }
-            if activeDirectoryMode == .activity, workspaceView?.compact == true, workspaceView?.reading == true {
+            if showingCompactReader {
                 backToActivityList()
             } else { closeDirectoryPanel() }
         default:
@@ -1834,7 +1846,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         alert.informativeText = "Enter a title with 1 to 128 characters."
         alert.addButton(withTitle: "Rename")
         alert.addButton(withTitle: "Cancel")
-        let input = NSTextField(string: peer.title)
+        let input = EntryField(string: peer.title)
+        input.focusRingType = .none
         input.frame = NSRect(x: 0, y: 0, width: 270, height: 24)
         input.cell?.usesSingleLineMode = true
         input.setAccessibilityLabel("Session title")

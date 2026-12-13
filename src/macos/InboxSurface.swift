@@ -133,6 +133,10 @@ extension Companion {
         return activityFilteredItems[directorySelectedIndex]
     }
 
+    var showingCompactReader: Bool {
+        workspaceView?.compact == true && workspaceView?.reading == true && selectedActivity != nil && matchesActivityProjection
+    }
+
     func backToActivityList() {
         workspaceView?.reading = false
         layoutWorkspaceChrome()
@@ -172,11 +176,13 @@ extension Companion {
             }
         }
         var commands = [
-            command("Reply", "reader_reply", enabled: item.replyTarget != nil) { app, item, _ in app.replyToActivity(item) },
             command("Copy", "reader_copy", enabled: pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)) { app, item, _ in app.copyActivity(item) },
             command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) },
             command("Remove", "reader_remove", enabled: canDeleteActivity) { app, item, _ in app.deleteActivity(item) }
         ]
+        if item.isIncomingHuman {
+            commands.insert(command("Reply", "reader_reply", enabled: item.replyTarget != nil) { app, item, _ in app.replyToActivity(item) }, at: 0)
+        }
         if item.isUnreadHuman {
             commands.insert(command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) }, at: 2)
         }
@@ -194,7 +200,7 @@ extension Companion {
                        "To: \(item.target_scoped_id ?? item.readerDestination)", "Time: \(item.created_at)",
                        item.in_reply_to.map { "Parent: \($0)" }].compactMap { $0 }.joined(separator: "\n")
         let recovery: (() -> Void)?
-        if item.activityHeldReason != nil, let hub = activityAuthorities.first(where: { $0.name == item.hub }) {
+        if item.activityHeldReason != nil || item.replyUnavailable, let hub = activityAuthorities.first(where: { $0.name == item.hub }) {
             let visit = directoryVisitGeneration
             let revision = workspaceNavigation.scopeRevision
             recovery = { [weak self] in

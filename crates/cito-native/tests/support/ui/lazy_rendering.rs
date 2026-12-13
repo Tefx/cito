@@ -354,14 +354,52 @@ fn homebrew_update_failure_keeps_retry_and_copy_without_a_dmg_link() {
     control(&f, p, "check_for_updates");
     let request = super::settlement::latest(&f, p, "check_for_updates");
     f.send(p, json!({"op":"error","source_op":"check_for_updates","request_id":request["request_id"],"error":"Could not check for updates."}));
-    let failed = inspect(&f, p);
-    assert_eq!(
-        failed.settings("update_error")["text"],
-        "Could not check for updates."
+    f.send(
+        p,
+        json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
     );
-    assert_eq!(failed.settings("retry_update")["enabled"], true);
-    assert!(failed.settings("download_update_manually").is_null());
-    control(&f, p, "copy_update_homebrew_command");
+    for appearance in ["light", "dark"] {
+        f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+        let failed = inspect_as(&f, p, Some(appearance));
+        if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+            let path = std::path::Path::new(&dir)
+                .join(format!("updates-homebrew-failure-{appearance}.png"));
+            capture_png(&f, p, "settings", &path, Some(appearance), Some((960, 720)));
+        }
+        assert_eq!(
+            failed.settings("update_error")["text"],
+            "Could not check for updates."
+        );
+        assert!(failed.settings("download_update_manually").is_null());
+        let surface = failed.settings("settings_updates");
+        assert_eq!(surface["width"], 480);
+        assert_eq!(surface["height"], 268);
+        assert_eq!(surface["y"], failed.settings("settings_footer")["height"]);
+        for id in ["retry_update", "copy_update_homebrew_command"] {
+            let action = failed.settings(id);
+            assert_eq!(action["enabled"], true);
+            assert!(action["y"].as_f64().unwrap() >= 0.0);
+            assert_eq!(action["can_become_key_view"], true);
+            f.send(p, json!({"op":"test_control","id":id,"focus_only":true}));
+            assert_eq!(inspect(&f, p).settings(id)["focused"], true);
+        }
+        f.send(
+            p,
+            json!({"op":"test_settings_key","key":"space","via":"responder"}),
+        );
+        assert_eq!(
+            inspect(&f, p)["clipboard"],
+            "brew upgrade --cask tefx/tap/cito"
+        );
+        f.send(
+            p,
+            json!({"op":"test_expire_copy_feedback","id":"copy_update_homebrew_command"}),
+        );
+    }
+    f.send(
+        p,
+        json!({"op":"test_control","id":"copy_update_homebrew_command","pointer":true}),
+    );
     let copied = inspect(&f, p);
     assert_eq!(copied["clipboard"], "brew upgrade --cask tefx/tap/cito");
     assert_eq!(

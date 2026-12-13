@@ -80,6 +80,13 @@ struct ComposerAttempts {
         let revision: Int
     }
     private(set) var reference: ScopedReference?
+    // A receipt can revoke the cached Hub before its replacement state arrives.
+    // This applies to every edit on that Hub, not just the submitted text.
+    private(set) var awaitingAuthority = Set<String>()
+
+    mutating func didReceiveLiveState() {
+        awaitingAuthority.removeAll()
+    }
 
     enum Event {
         case timeout(request: String, deadline: Date)
@@ -113,6 +120,7 @@ struct ComposerAttempts {
                   let current = hubs.first(where: { $0.name == hub && $0.enabled }),
                   authority.sharesChannelAuthority(with: current) else {
                 next.invalidate(hub: hub)
+                next.awaitingAuthority.insert(hub)
                 return (next, .settledOutsideAuthority(submission))
             }
             guard !receipt.failed, receipt.committed ?? (receipt.ok == true) else {
@@ -290,9 +298,8 @@ extension Companion {
         if let send = composerSendButton {
             send.reservedTitles = [("Send ⏎", nil), ("Sending…", nil), ("✓ Sent", nil)]
             if pendingComposer == nil {
+                // layoutComposer owns availability, including authority revocation.
                 send.clearFeedback(title: "Send ⏎", accessibilityLabel: "Send message (Return)")
-                send.isEnabled = true
-                send.toolTip = "Send message (Return)"
             } else {
                 send.setPending("Sending…")
                 send.toolTip = "Sending message…"
@@ -351,10 +358,14 @@ extension Companion {
         case .rejected(let submission, let message):
             showComposerFailure(message, for: submission)
         case .settledOutsideAuthority(let submission):
-            if ownsComposerDraft(submission) {
-                composerState.draft?.authority = nil
-                layoutComposer()
-                updateDirectoryWarnings()
+            updateDirectoryWarnings()
+            if ownsCurrentComposerScope(submission.owner.scope, revision: submission.scopeRevision),
+               let authority = submission.authority,
+               authority.sharesChannelAuthority(with: hubs.first { $0.name == submission.owner.hub && $0.enabled }) {
+                let currentDraft = composerState.draft?.hub == submission.owner.hub
+                let message = currentDraft ? Self.composerAuthorityRecovery : "Check the Hub and signed-in account in Settings before sending again."
+                if !currentDraft { showComposerDirectoryNotice(message, owner: submission.owner) }
+                announceComposerSettlement(message)
             }
         case let .accepted(submission, reference, warning):
             if let ack = submission.replyAck, activityAllItems.contains(where: {
@@ -374,13 +385,15 @@ extension Companion {
             }
             guard ownsCurrentComposerScope(submission.owner.scope, revision: submission.scopeRevision) else { return true }
             if let warning { showComposerDirectoryNotice(warning, owner: submission.owner, advisory: true) }
-            if let panel = directoryPanel, !headless {
-                NSAccessibility.post(element: panel, notification: .announcementRequested,
-                    userInfo: [.announcement: warning ?? (reference == nil ? "Message accepted." : "Message accepted. Reference available in Last Sent Message, in the Window menu."),
-                               .priority: NSAccessibilityPriorityLevel.medium.rawValue])
-            }
+            announceComposerSettlement(warning ?? (reference == nil ? "Message accepted." : "Message accepted. Reference available in Last Sent Message, in the Window menu."))
         }
         return true
+    }
+
+    private func announceComposerSettlement(_ message: String) {
+        guard let panel = directoryPanel, !headless else { return }
+        NSAccessibility.post(element: panel, notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
     func updateActivity(_ frame: Frame) -> Bool {

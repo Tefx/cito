@@ -2,7 +2,7 @@ import AppKit
 
 // One mounted AppKit editor for both new messages and inline replies. Native
 // Text Services gets first refusal, including the Return that commits marked text.
-final class DirectoryComposerField: NSTextField, NSTextFieldDelegate {
+final class DirectoryComposerField: EntryField, NSTextFieldDelegate {
     var onChange: ((Notification) -> Void)?
     var onLayout: (() -> Void)?
     var onSubmit: (() -> Void)?

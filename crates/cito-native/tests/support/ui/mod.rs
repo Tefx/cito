@@ -240,7 +240,6 @@ fn render_png_as(f: &Fixture, p: usize, surface: &str, name: &str, appearance: O
     let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") else {
         return;
     };
-    fs::create_dir_all(&dir).unwrap();
     capture_png(
         f,
         p,
@@ -265,8 +264,9 @@ fn capture_png(
     surface: &str,
     path: &std::path::Path,
     appearance: Option<&str>,
-    modal_size: Option<(u32, u32)>,
+    panel_size: Option<(u32, u32)>,
 ) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     f.send(
         p,
         json!({"op":"test_render_png","surface":surface,"path":path,"appearance":appearance}),
@@ -280,8 +280,8 @@ fn capture_png(
     assert!(data.len() > 1000);
     let width = u32::from_be_bytes(data[16..20].try_into().unwrap());
     let height = u32::from_be_bytes(data[20..24].try_into().unwrap());
-    match (surface, modal_size) {
-        ("settings", Some(size)) => assert_eq!((width, height), size),
+    match (surface, panel_size) {
+        ("settings" | "directory", Some(size)) => assert_eq!((width, height), size),
         ("settings", None) => assert_eq!((width, height), (1040, 920)),
         ("directory", _) => assert_eq!((width, height), (1472, 880)),
         ("menu", _) => assert_eq!(width, 680),
@@ -363,6 +363,9 @@ fn inspect_frame(f: &Fixture, p: usize, command: Value) -> Value {
     )
     .unwrap();
     snapshot
+}
+fn contrast_ratio(a: f64, b: f64) -> f64 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 fn assert_snapshot_clean(snapshot: &Value) {
     assert_eq!(

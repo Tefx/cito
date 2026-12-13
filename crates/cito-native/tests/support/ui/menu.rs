@@ -192,7 +192,7 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                     send_ui_fixture(&f, p, frame);
                     let resting = inspect_as(&f, p, Some(appearance));
                     assert_eq!(resting.menu(&format!("session:{id}"))["height"], 46);
-                    for action in ["rename", "pin", "scope", "stop"] {
+                    for action in ["copy", "rename", "pin", "scope", "stop"] {
                         assert!(resting.menu(&format!("{action}:{id}")).is_null());
                     }
                     let marker = resting.menu(&format!("session_pinned:{id}"));
@@ -312,10 +312,7 @@ fn compact_session_shows_passive_indicators_and_full_detail_tooltip() {
     }
     let detail = s.menu(&format!("session_detail:{id}"));
     assert_eq!(detail["text"], "/tmp · main — Schema work");
-    assert_eq!(
-        detail["tooltip"],
-        "Fix\n/tmp\nmain\nSchema work\nalice/fixture#abcd"
-    );
+    assert_eq!(detail["tooltip"], "Fix\n/tmp\nmain\nSchema work");
     assert_eq!(detail["maximum_lines"], 1);
     assert_eq!(detail["truncates_tail"], true);
     let more = s.menu(&format!("more:{id}"));
@@ -1292,6 +1289,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
         p,
         json!({"op":"directory","peers":[peer("one")],"online_count":2}),
     );
+    control(&f, p, "more:personal:repo-abcdefghijkl");
     for appearance in ["light", "dark"] {
         control(&f, p, "copy:personal:repo-abcdefghijkl");
         let s = inspect_as(&f, p, Some(appearance));
@@ -2499,6 +2497,14 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert!(inspect(&f, p).menu("account_drawer:personal").is_null());
     f.send(
         p,
+        json!({"op":"test_menu_command","id":"more:personal:repo-abcdefghijkl"}),
+    );
+    assert_eq!(
+        inspect(&f, p).menu("copy:personal:repo-abcdefghijkl")["native_command_title"],
+        "Copy address"
+    );
+    f.send(
+        p,
         json!({"op":"test_menu_command","id":"copy:personal:repo-abcdefghijkl"}),
     );
     let copied = inspect(&f, p);
@@ -2531,6 +2537,8 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     second["display_address"] = json!("work:alice/fixture#abcd");
     next["listeners"] = json!([listener(), second]);
     let first_copy = "copy:personal:repo-abcdefghijkl";
+    assert!(inspect(&f, p).menu(first_copy).is_null());
+    control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, first_copy);
     let before_rebuild = inspect(&f, p);
     send_companion(&f, p, next.clone());
@@ -2541,7 +2549,10 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     );
     assert_eq!(s.menu(first_copy)["text"], "✓ Copied");
     f.send(p, json!({"op":"test_expire_copy_feedback","id":first_copy}));
-    assert_eq!(inspect(&f, p).menu(first_copy)["text"], "#abcd");
+    assert_eq!(
+        inspect(&f, p).menu(first_copy)["native_command_title"],
+        "Copy address"
+    );
     assert_eq!(s["count"], 1);
     assert!(s.menu("session:work:repo-workabcdefgh").is_null());
     assert!(!s.menu("session:personal:repo-abcdefghijkl").is_null());
@@ -2551,12 +2562,14 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert!(switched
         .menu("session:personal:repo-abcdefghijkl")
         .is_null());
+    control(&f, p, "more:work:repo-workabcdefgh");
     control(&f, p, "copy:work:repo-workabcdefgh");
     assert_eq!(inspect(&f, p)["clipboard"], "work:alice/fixture#abcd");
     control(&f, p, "hub:personal");
     assert!(!inspect(&f, p)
         .menu("session:personal:repo-abcdefghijkl")
         .is_null());
+    control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "copy:personal:repo-abcdefghijkl");
     assert_eq!(inspect(&f, p)["clipboard"], "alice/fixture#abcd");
     next["hubs"][1]["supports_workspace_scope"] = json!(false);
@@ -2738,8 +2751,10 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     control(&f, p, "target_hub:work");
     render_png(&f, p, "menu", "r2_long_address_menu.png");
     for id in ["copy:work:long", "copy:remote:work:long-remote"] {
+        assert!(inspect(&f, p).menu(id).is_null());
+        control(&f, p, &id.replacen("copy:", "more:", 1));
         let chip = inspect(&f, p).menu(id);
-        assert_eq!(chip["text"], "#abcd");
+        assert_eq!(chip["text"], "Copy");
         assert!(chip["width"].as_f64().unwrap() <= 80.0, "{chip}");
         assert_eq!(chip["tooltip"], full);
         control(&f, p, id);
@@ -2769,7 +2784,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
 }
 
 #[test]
-fn menu_copy_labels_strip_only_context_but_keep_canonical_clipboard_values() {
+fn menu_discloses_named_copy_actions_with_exact_local_and_remote_clipboard_values() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -2792,32 +2807,30 @@ fn menu_copy_labels_strip_only_context_but_keep_canonical_clipboard_values() {
     send_ui_fixture(&f, p, frame);
     let before = inspect(&f, p);
     assert!(before.menu("copy:personal:other").is_null());
-    for (id, label, canonical) in [
-        (
-            "copy:personal:repo-abcdefghijkl",
-            "#abcd",
-            "alice/fixture#abcd",
-        ),
+    assert!(before.menu("more:personal:other").is_null());
+    for (id, canonical) in [
+        ("copy:personal:repo-abcdefghijkl", "alice/fixture#abcd"),
         (
             "copy:personal:address-without-fingerprint",
-            "alice/pi",
             "personal:alice/pi",
         ),
-        (
-            "copy:remote:personal:remote",
-            "#954c",
-            "personal:alice/pi#954c",
-        ),
-        (
-            "copy:remote:personal:qualified",
-            "#abcd",
-            "personal:alice/pi#abcd",
-        ),
+        ("copy:remote:personal:remote", "personal:alice/pi#954c"),
+        ("copy:remote:personal:qualified", "personal:alice/pi#abcd"),
     ] {
-        let chip = before.menu(id);
-        assert_eq!(chip["text"], label, "{id}");
+        let more = id.replacen("copy:", "more:", 1);
+        assert!(before.menu(id).is_null());
+        assert!(before.menu(&more)["native_command_title"]
+            .as_str()
+            .unwrap()
+            .contains("Copy address"));
+        f.send(p, json!({"op":"test_menu_command","id":more}));
+        let chip = inspect(&f, p).menu(id);
+        assert_eq!(chip["text"], "Copy", "{id}");
+        for key in ["accessibility_label", "native_command_title"] {
+            assert_eq!(chip[key], "Copy address", "{id}");
+        }
         assert_eq!(chip["tooltip"], canonical, "{id}");
-        control(&f, p, id);
+        f.send(p, json!({"op":"test_menu_command","id":id}));
         let copied = inspect(&f, p);
         assert_eq!(copied["clipboard"], canonical, "{id}");
         assert_eq!(copied.menu(id)["width"], chip["width"], "{id}");

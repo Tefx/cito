@@ -246,6 +246,7 @@ final class UpdateSurface: NSView {
                   color: progress == .failed ? CitoPalette.dangerText : .labelColor)
         primary = check.isEnabled ? check : back
         let restart = view.restart
+        var recovery: [MenuControl] = []
         if confirmation != nil || restart != nil {
             let message: String
             let action: String
@@ -284,7 +285,7 @@ final class UpdateSurface: NSView {
             detail.cell?.truncatesLastVisibleLine = true
             detail.toolTip = error
             let retry = button("Retry", "retry_update", action: checkForUpdates)
-            var recovery = [retry]
+            recovery.append(retry)
             if state?.install_ownership != .homebrewManaged {
                 let manualURL = Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg")
                 let manual = button("Download Manually", "download_update_manually") { [weak companion] in
@@ -294,7 +295,6 @@ final class UpdateSurface: NSView {
                 manual.toolTip = manualURL.absoluteString
                 recovery.append(manual)
             }
-            layoutBar(in: self, insetLeft: inset, y: top - 240, height: 24, leading: recovery)
             primary = retry
         } else if let candidate, !candidate.homebrew, progress == .idle {
             let install = button(candidate.major ? "Review Major Update…" : "Update & Restart", "install_update") { [weak self, weak companion] in
@@ -306,7 +306,9 @@ final class UpdateSurface: NSView {
             primary = install
         }
         if state?.install_ownership == .homebrewManaged {
-            let down: CGFloat = progress == .failed ? 251 : 155
+            // Share the recovery row with Retry, leaving the Settings footer clear
+            // even at the minimum 268 pt content height.
+            let down: CGFloat = progress == .failed ? 208 : 155
             _ = label("Update Cito with Homebrew", "update_homebrew_title", down: down, height: 18, weight: .semibold)
             let command = "brew upgrade --cask tefx/tap/cito"
             let copy = button(command, "copy_update_homebrew_command") {}
@@ -315,7 +317,10 @@ final class UpdateSurface: NSView {
             copy.label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             copy.setAccessibilityLabel("Copy Homebrew upgrade command: \(command)")
             copy.toolTip = "Copy \(command)"
-            layoutBar(in: self, insetLeft: inset, y: top - down - 50, height: 24, leading: [copy])
+            recovery.append(copy)
+            layoutBar(in: self, insetLeft: inset, y: top - down - 48, height: 24, leading: recovery)
+        } else if !recovery.isEmpty {
+            layoutBar(in: self, insetLeft: inset, y: top - 240, height: 24, leading: recovery)
         }
         window?.recalculateKeyViewLoop()
         if let priorFocus {

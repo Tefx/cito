@@ -490,7 +490,7 @@ final class SegmentedPillStrip: NSScrollView {
         let border = CALayer()
         border.frame = motion.to
         border.cornerRadius = geometry.pillRadius; border.cornerCurve = .continuous
-        border.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { border.borderColor = CitoPalette.controlOutline.cgColor }
         border.borderWidth = 1
         overlay.addSublayer(border)
         for pill in pills {
@@ -573,7 +573,35 @@ func textLabel(_ title: String, _ frame: NSRect, size: CGFloat = CitoMetrics.sup
     return label
 }
 
+// Keep AppKit's native cells, field editors, and text services. Paint over the
+// faint system bezel; the extra inset replaces field-fill pixels on focus.
+class EntryField: NSTextField {
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawEntryOutline()
+    }
+}
+
+final class SecureEntryField: NSSecureTextField {
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawEntryOutline()
+    }
+}
+
 extension NSTextField {
+    func drawEntryOutline() {
+        guard isEnabled else { return }
+        let focused = currentEditor() != nil || window?.firstResponder === self
+        let width: CGFloat = focused ? 3 : 1
+        let rect = bounds.insetBy(dx: width / 2, dy: width / 2)
+        let radius = (self is NSSearchField ? bounds.height / 2 : 6) - width / 2
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        path.lineWidth = width
+        (focused ? CitoPalette.segmentFocus : CitoPalette.controlOutline).setStroke()
+        path.stroke()
+    }
+
     func measuredHeight(forWidth width: CGFloat) -> CGFloat {
         // A height-constrained cell query can return the constraint rather than a full line box.
         let bounds = NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
@@ -885,6 +913,7 @@ final class MenuTitleField: NSTextField {
 }
 final class MenuControl: NSControl {
     let label: NSTextField
+    private(set) var innerOutline: CALayer?
     weak var nativeMenuCommand: NSMenuItem?
 
     func syncNativeMenuCommand() {
@@ -906,6 +935,7 @@ final class MenuControl: NSControl {
         max(minWidth, ceil(measureTextWidth(title, font: font)) + paddingX * 2 + (leadingSymbol == nil ? 0 : 17))
     }
     func layoutContents() {
+        innerOutline?.frame = bounds.insetBy(dx: 1, dy: 1)
         let font = label.font ?? .systemFont(ofSize: 11)
         let cellH = ceil(label.cell?.cellSize.height ?? (font.ascender - font.descender + font.leading))
         let labelY = floor((bounds.height - cellH) / 2)
@@ -1197,10 +1227,29 @@ final class MenuControl: NSControl {
             } else {
                 layer.backgroundColor = visual.fill.cgColor
             }
+            let focused = window?.firstResponder === self && isEnabled && !isPressed
+            let inner = isCopied ? (emphasized ? CitoPalette.controlOutline : nil) : visual.innerBorder
             let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            let border = (increasedContrast && visual.border != nil) ? visual.foreground : (isCopied ? CitoPalette.controlOutline : visual.border)
+            var border = isCopied && !emphasized ? CitoPalette.controlOutline : visual.border
+            if increasedContrast, border != nil, !emphasized { border = .labelColor }
+            if focused, inner == nil, !emphasized { border = CitoPalette.segmentFocus }
             layer.borderColor = border?.cgColor
-            layer.borderWidth = border == nil ? 0 : 1
+            layer.borderWidth = focused && inner == nil ? CitoMetrics.segmentFocusWidth : (border == nil ? 0 : 1)
+            // A single stroke cannot separate both cobalt and the light track.
+            // The inverse also applies to copied feedback on an emphasized row.
+            // Keep the outside edge and grow the inset over the fill on focus.
+            if let inner {
+                let inset = innerOutline ?? CALayer()
+                if innerOutline == nil { layer.addSublayer(inset); innerOutline = inset }
+                inset.frame = bounds.insetBy(dx: 1, dy: 1)
+                inset.cornerCurve = layer.cornerCurve
+                inset.cornerRadius = max(0, layer.cornerRadius - 1)
+                inset.borderColor = inner.cgColor
+                inset.borderWidth = focused ? 1 + CitoMetrics.segmentFocusWidth : 1
+            } else {
+                innerOutline?.removeFromSuperlayer()
+                innerOutline = nil
+            }
             // Destructive hover switches the foreground and fill atomically for contrast.
             if animateHover && style != .destructiveHover {
                 for (property, old, new) in [("backgroundColor", oldFill, layer.backgroundColor), ("borderColor", oldBorder, layer.borderColor)] {
@@ -1210,10 +1259,6 @@ final class MenuControl: NSControl {
                     fade.duration = CitoMetrics.controlHoverDuration
                     layer.add(fade, forKey: "hover-" + property)
                 }
-            }
-            if focusRingType == .none, window?.firstResponder === self, isEnabled, !isPressed {
-                layer.borderColor = (renderedStyle == .prominent ? NSColor.white : CitoPalette.segmentFocus).cgColor
-                layer.borderWidth = CitoMetrics.segmentFocusWidth
             }
             CATransaction.commit()
         }
@@ -1267,6 +1312,7 @@ final class MenuControl: NSControl {
 private struct ControlVisuals {
     let fill: NSColor
     let border: NSColor?
+    var innerBorder: NSColor?
     let foreground: NSColor
     let symbol: NSColor
     let accessory: NSColor
@@ -1285,6 +1331,7 @@ private struct ControlVisuals {
             fill = destructive ? (pressed ? CitoPalette.destructivePressedFill : CitoPalette.destructiveFill)
                 : (pressed ? CitoPalette.prominentPressedFill : CitoPalette.prominentFill)
             border = CitoPalette.controlOutline
+            innerBorder = .white
             foreground = .white; symbol = .white; accessory = .white
         case .subtleHeader:
             fill = pressed || hovered ? .labelColor.withAppearanceAlpha(pressed ? 0.18 : 0.10) : .clear

@@ -288,6 +288,28 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
         let copied = inspect(&f, ui);
         assert_eq!(copied["clipboard"], "/refresh");
         assert_eq!(copied.directory(reload)["text"], "✓ Copied");
+        for appearance in ["light", "dark"] {
+            let s = inspect_frame(
+                &f,
+                ui,
+                json!({"op":"test_inspect_menu","appearance":appearance,"sample_edge":reload}),
+            );
+            assert_snapshot_clean(&s);
+            assert_eq!(s.directory(reload_row)["selection_emphasized"], true);
+            let action = s.directory(reload);
+            assert_eq!(action["text"], "✓ Copied");
+            assert_eq!(action["dark"], appearance == "dark");
+            let [base, outer, inner, _, fill]: [f64; 5] =
+                serde_json::from_value(action["edge_luminance"].clone()).unwrap();
+            assert!(
+                contrast_ratio(outer, base) >= 3.0,
+                "{appearance}: {outer} vs {base}"
+            );
+            assert!(
+                contrast_ratio(inner, fill) >= 3.0,
+                "{appearance}: {inner} vs {fill}"
+            );
+        }
         f.send(ui, refreshed);
         let reused = inspect(&f, ui);
         for id in [reload_row, reload] {
@@ -1195,6 +1217,74 @@ server.serve_forever()
 }
 
 #[test]
+fn receipt_only_authority_rejection_fences_newer_edits_until_live_state() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"}}}));
+    let suffix = "2000000000000000";
+    register_search_peer(port, suffix, "Review", "", "Review the release");
+    f.recording_daemon();
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
+    f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+    control(&f, ui, &format!("dir_peer:work:bob-{suffix}"));
+    assert_eq!(
+        inspect(&f, ui)["directory_selected_id"],
+        format!("work:bob-{suffix}")
+    );
+    control(&f, ui, &format!("msg_dir:work:bob-{suffix}"));
+    f.send(ui, json!({"op":"test_composer_input","value":"First"}));
+    control(&f, ui, "composer_send");
+    let send = latest(&f, ui, "send_signal");
+    assert!(send["expected_authority"]["epoch"].is_number());
+    f.send(ui, json!({"op":"test_composer_input","value":"New draft"}));
+    // Revoke on the daemon while the original send is queued. Deliver only
+    // the genuine rejection before exposing the replacement projection.
+    f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
+    f.action(send.clone());
+    let receipt = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|v| v["op"] == "composer_result" && v["request_id"] == send["request_id"])
+    };
+    wait(|| receipt().is_some());
+    let rejected = receipt().unwrap();
+    assert_eq!(rejected["authority_changed"], true);
+    assert_eq!(rejected["committed"], false);
+    for event in [
+        rejected.clone(),
+        json!({"op":"state","unread_count":1}),
+        rejected.clone(),
+    ] {
+        f.send(ui, event);
+        let s = inspect(&f, ui);
+        assert_eq!(s.directory("composer_input")["text"], "New draft");
+        assert_eq!(s.directory("composer_send")["enabled"], false);
+        assert_eq!(s.directory("composer_send")["text"], "Send ⏎");
+        assert!(s.directory("composer_error")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Check Hub access"));
+        assert_eq!(s.directory("directory_warning_label")["hidden"], true);
+        f.send(ui, json!({"op":"test_directory_key","key":"return"}));
+    }
+    f.send(ui, f.snapshot());
+    f.send(ui, rejected);
+    let replaced = inspect(&f, ui);
+    assert_eq!(replaced.directory("composer_input")["hidden"], true);
+    assert_eq!(replaced.directory("composer_input")["text"], "New draft");
+    assert_eq!(replaced.directory("composer_send")["enabled"], false);
+    assert_eq!(
+        replaced.directory("directory_warning_label")["hidden"],
+        true
+    );
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+}
+
+#[test]
 fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -1258,13 +1348,33 @@ fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
             settled.directory("composer_input")["text"],
             "A newer draft for Bob"
         );
-        assert_eq!(settled.directory("composer_error")["hidden"], true);
+        assert_eq!(settled.directory("composer_error")["hidden"], false);
+        assert!(settled.directory("composer_error")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Check Hub access"));
+        assert_eq!(settled.directory("composer_send")["text"], "Send ⏎");
+        assert_eq!(settled.directory("composer_send")["enabled"], false);
+        f.send(p, json!({"op":"test_directory_key","key":"return"}));
+        inspect(&f, p);
+        assert_eq!(f.frames_for(p, "send_signal").count(), 1);
         assert_eq!(
             super::lazy_rendering::render_state(&f, p)["composer_reference"],
             Value::Null
         );
         assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
     }
+    // A full, matching live snapshot can restore availability. A duplicate
+    // receipt no longer owns the editor, even if delivered after that refresh.
+    send_ui_fixture(&f, p, state());
+    f.send(p, receipt);
+    let restored = inspect(&f, p);
+    assert_eq!(
+        restored.directory("composer_input")["text"],
+        "A newer draft for Bob"
+    );
+    assert_eq!(restored.directory("composer_send")["enabled"], true);
+    assert_eq!(restored.directory("composer_error")["hidden"], true);
 }
 
 #[test]
@@ -1450,15 +1560,18 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
     frame["listeners"][0]["display_address"] = json!(full_address);
     send_ui_fixture(&f, p, frame.clone());
     let copy_id = format!("copy:{agent_id}");
-    let compact = inspect(&f, p).menu(&copy_id)["text"].clone();
-    assert_eq!(compact, "#abcd");
+    assert!(inspect(&f, p).menu(&copy_id).is_null());
     control(&f, p, &format!("more:{agent_id}"));
     control(&f, p, &copy_id);
     inspect(&f, p);
     f.send(p, json!({"op":"test_expire_copy_feedback","id":copy_id}));
     let restored = inspect(&f, p);
-    assert_eq!(restored.menu(&copy_id)["text"], compact);
-    assert_eq!(restored.menu(&copy_id)["accessibility_label"], full_address);
+    assert_eq!(restored.menu(&copy_id)["text"], "Copy");
+    assert_eq!(
+        restored.menu(&copy_id)["accessibility_label"],
+        "Copy address"
+    );
+    assert_eq!(restored["clipboard"], full_address);
     for mode in ["oidc", "token"] {
         frame["hubs"][0]["auth_mode"] = json!(mode);
         frame["hubs"][0]["supports_workspace_scope"] = json!(mode == "oidc");
@@ -1723,12 +1836,13 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         remote_snap.menu("session_title:remote:personal:home")["text"],
         "Release audit"
     );
-    assert!(remote_detail["tooltip"]
+    assert!(!remote_detail["tooltip"]
         .as_str()
         .unwrap()
         .contains(agent["display_address"].as_str().unwrap()));
+    control(&f, p, "more:remote:personal:home");
     assert_eq!(
-        remote_snap.menu("copy:remote:personal:home")["tooltip"],
+        inspect(&f, p).menu("copy:remote:personal:home")["tooltip"],
         agent["display_address"]
     );
     let mut shadow = agent.clone();
@@ -1929,11 +2043,13 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
             "target_scoped_id":"personal:target","message":"Approve?","created_at":"2030-01-01T00:00:00Z",
             "unread":unread,"for_me":true,"can_reply":true})
     };
+    let mut outbound = item("outbound", "human", true);
+    outbound["outbound"] = json!(true);
     send_fixture(
         &f,
         p,
         json!({"op":"directory","peers":[],"activity":[
-        item("agent-unread", "fixture", true), item("human-read", "human", false),
+        item("agent-unread", "fixture", true), outbound, item("human-read", "human", false),
         item("human-unread", "human", true)], "activity_total":18,"activity_unread_count":9,"activity_filter":"all"}),
     );
     let summary = |snapshot: &Value| snapshot.directory("directory_summary")["text"].clone();
@@ -1951,13 +2067,19 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
     );
     assert_eq!(summary(&inspect(&f, p)), "18 messages · 9 unread");
 
-    assert_eq!(
-        preserved.directory("reader_reply:personal:agent-unread")["enabled"],
-        false
-    );
-    assert!(preserved
-        .directory("mark_read_activity:personal:agent-unread")
-        .is_null());
+    for id in ["agent-unread", "outbound"] {
+        control(&f, p, &format!("activity_row:personal:{id}"));
+        let reader = inspect(&f, p);
+        assert_eq!(
+            reader.directory(&format!("reader_copy:personal:{id}"))["enabled"],
+            true
+        );
+        for action in ["reader_reply", "mark_read_activity"] {
+            assert!(reader
+                .directory(&format!("{action}:personal:{id}"))
+                .is_null());
+        }
+    }
     for id in ["human-read", "human-unread"] {
         control(&f, p, &format!("activity_row:personal:{id}"));
         control(&f, p, &format!("reader_reply:personal:{id}"));
@@ -1985,7 +2107,12 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
             p,
             json!({"op":"directory","peers":[],"activity":[denied],"activity_filter":"all"}),
         );
-        let reply = inspect(&f, p).directory("reader_reply:personal:denied");
+        let reader = inspect(&f, p);
+        assert!(reader.directory("reader_text")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Check Hub access in Details"));
+        let reply = reader.directory("reader_reply:personal:denied");
         assert_eq!(reply["enabled"], false);
         f.send(p, json!({"op":"test_directory_key","key":"return"}));
         assert_eq!(
@@ -2332,10 +2459,12 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
                 && v["signal_id"] == "personal:sig_read"
         })
     });
-    assert_eq!(
-        inspect(&f, p).directory("reader_reply:personal:personal:sig_read")["enabled"],
-        false
-    );
+    let agent_reader = inspect(&f, p);
+    for action in ["reader_reply", "mark_read_activity"] {
+        assert!(agent_reader
+            .directory(&format!("{action}:personal:personal:sig_read"))
+            .is_null());
+    }
     control(&f, p, "reader_reply:personal:personal:sig_read");
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
     assert_eq!(inspect(&f, p)["composer_open"], false);
@@ -3870,11 +3999,16 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     l.until(|s| s.menu("header").is_object());
     let listening = f.tool("cito_listen", json!({"about":"Copy fixture"}), meta.clone());
     assert_eq!(listening["ok"], true, "{listening}");
-    l.until(|s| {
-        nodes(&s["items"])
-            .iter()
-            .any(|n| n["id"].as_str().is_some_and(|id| id.starts_with("copy:")))
-    });
+    let disclosure = |s: &Value| {
+        nodes(&s["items"]).into_iter().find_map(|n| {
+            n["id"]
+                .as_str()
+                .filter(|id| id.starts_with("more:"))
+                .map(str::to_owned)
+        })
+    };
+    let mounted = l.until(|s| disclosure(s).is_some());
+    l.control(&disclosure(&mounted).unwrap());
     let message = "😀 ".repeat(32_768);
     let sent = f.tool("cito_send", json!({"to":"@self","message":message}), meta);
     assert_eq!(sent["ok"], true, "{sent}");
@@ -4913,6 +5047,15 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
         );
         assert_eq!(reader.directory("directory_scroll")["hidden"], compact);
         if compact {
+            assert_eq!(
+                reader.directory("directory_shortcuts")["text"],
+                "⎋ Back to Inbox"
+            );
+            f.send(p, json!({"op":"test_directory_key","key":"escape"}));
+            let list = inspect(&f, p);
+            assert_eq!(list.directory("directory_shortcuts")["text"], "⎋ Close");
+            assert_eq!(list.directory("message_reader")["hidden"], true);
+            f.send(p, json!({"op":"test_directory_key","key":"return"}));
             control(&f, p, "reader_back");
             let restored = inspect(&f, p);
             assert_eq!(restored.directory("message_reader")["hidden"], true);

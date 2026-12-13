@@ -453,7 +453,8 @@ extension Companion {
         }
     }
     func makeEditableField(_ id: String, frame: NSRect, placeholder: String, value: String, secret: Bool = false, accessibilityLabel: String) -> NSTextField {
-        let field: NSTextField = secret ? NSSecureTextField(frame: frame) : NSTextField(frame: frame)
+        let field: NSTextField = secret ? SecureEntryField(frame: frame) : EntryField(frame: frame)
+        field.focusRingType = .none
         field.identifier = NSUserInterfaceItemIdentifier(id)
         field.setAccessibilityLabel(accessibilityLabel)
         field.placeholderString = placeholder
