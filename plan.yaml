@@ -75165,7 +75165,7 @@ phases:
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent specification and documentation parity audit across `docs/DESIGN.md`,\
       \ `docs/EXPERIENCE.md`, `docs/FEEDBACK.md`, `README.md`, `docs/RELEASING.md`,\
@@ -75247,8 +75247,6 @@ phases:
     - v104.fix-activity-human-fallback-and-oracle
     - v104.fix-cli-status-provider-subject-disclosure
     agent: doc-reviewer
-    claimed_by: doc-reviewer
-    claimed_at: '2026-12-13T15:19:27.861548Z'
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
     status: claimed
