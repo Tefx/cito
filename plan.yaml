@@ -74895,17 +74895,30 @@ phases:
       Packaging
     status: pending
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
-      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Sync\
-      \ any cross-file `site/` + `README.md` + `tests/support/distribution.rs` + `site-clipboard.mjs`\
-      \ parity mismatches after merging `v104` Wave 1 and delete any remaining superseded\
-      \ assets or duplicate test residue (`SHIP-02`, `SHIP-03`).\n- Execute the **single\
-      \ heavy full-workspace regression, lint, release build, and isolated relocatable\
-      \ candidate packaging verification** once all surfaces have converged:\n  1.\
-      \ `python3 packaging/release.py check` & `python3 -m unittest discover -s packaging\
-      \ -p 'test_*.py' -v` & `/usr/bin/ruby -c packaging/homebrew/cito.rb`\n  2. `node\
-      \ --test crates/cito-native/tests/support/site-clipboard.mjs` & `node --test\
-      \ crates/cito-native/tests/support/pi-bridge.mjs` (`mcp-app.mjs` is invoked\
-      \ with Hub stdin/args by `distribution::listener_app_fences_reordered_host_messages_and_binding_loss`\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Reconcile\
+      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:6127-6132` with\
+      \ the shipped `6cc0195c` `crates/cito-native/src/core/cli.rs:840-868,1045-1053`\
+      \ `cito status` output (`Host name:` appears below `HUBS` rather than line 1\
+      \ of `listening`), preserving non-empty `Host name:` plus `LISTENING AGENT SESSIONS`,\
+      \ `AVAILABLE SESSIONS`, and Hub-scoping assertions.\n- Reconcile `crates/cito-native/tests/support/ui/oracle_e2e.rs:5891-6360`\
+      \ (`generate_site_screenshots`) for `v102`'s two-pane Inbox+Reader (`248pt`\
+      \ list + `488pt` reader) and Settings tabs without weakening real layout invariants;\
+      \ execute `generate_site_screenshots` (`CITO_UPDATE_SCREENSHOTS=1`) to regenerate\
+      \ all 6 real rebuilt `v102` AppKit screenshots (`menu-dark.png`, `directory-dark.png`,\
+      \ `activity-dark.png`, `settings-apps-dark.png`, `settings-channels-dark.png`,\
+      \ `settings-hubs-dark.png`).\n- Regenerate `site/assets/og-card.png` (`1200x630`\
+      \ RGBA) from the refreshed Menu + Activity captures, remove the `\"Earlier Activity\
+      \ layout\"` caveat, synchronize exact `1x` / `2x` dimensions and descriptions\
+      \ across `docs/IMAGEGEN_PROMPTS.md`, `site/**`, `README.md`, `crates/cito-native/tests/support/distribution.rs`\
+      \ (`website_diagram_is_accessible_and_png_assets_decode`), and `crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ and delete any remaining superseded assets or duplicate test residue (`SHIP-02`,\
+      \ `SHIP-03`).\n- Execute the **single heavy full-workspace regression, lint,\
+      \ release build, and isolated relocatable candidate packaging verification**\
+      \ once all surfaces have converged:\n  1. `python3 packaging/release.py check`\
+      \ & `python3 -m unittest discover -s packaging -p 'test_*.py' -v` & `/usr/bin/ruby\
+      \ -c packaging/homebrew/cito.rb`\n  2. `node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ & `node --test crates/cito-native/tests/support/pi-bridge.mjs` (`mcp-app.mjs`\
+      \ is exercised by `distribution::listener_app_fences_reordered_host_messages_and_binding_loss`\
       \ inside `cargo test --workspace`)\n  3. `cargo fmt --all -- --check` & `cargo\
       \ clippy --workspace --all-targets --locked -- -D warnings`\n  4. `CITO_UI_HEADLESS=1\
       \ cargo test --workspace --locked -- --test-threads=2`\n  5. `RUSTFLAGS='-D\
@@ -74917,14 +74930,18 @@ phases:
       \ `TG-01..05`, `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18`,\
       \ marking any unavailable/unapproved live host/network checks `UNPROVEN`.\n\n\
       Boundary:\n- scope.allowed_paths: `site/**`, `README.md`, `docs/DESIGN.md`,\
-      \ `docs/RELEASING.md`, `packaging/**`, `crates/cito-native/tests/support/distribution.rs`,\
-      \ `crates/cito-native/tests/support/site-clipboard.mjs`, `bin/**`, `plugins/*/bin/**`\n\
-      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`\n- No git push,\
-      \ tag, release publication, Homebrew tap mutation, version bump, or host mutation.\n\
-      \nAdmit:\n- Every repository check, Node suite, locked workspace test suite,\
-      \ warning-free release build, and isolated candidate bundle check exits 0; transient\
-      \ staging zip deleted.\n\nRecovery:\n- Fix consolidation mismatches in place;\
-      \ remove temporary bundle staging files in `finally`/cleanup before exiting."
+      \ `docs/RELEASING.md`, `docs/IMAGEGEN_PROMPTS.md`, `packaging/**`, `crates/cito-native/tests/support/distribution.rs`,\
+      \ `crates/cito-native/tests/support/site-clipboard.mjs`, `crates/cito-native/tests/support/ui/oracle_e2e.rs`,\
+      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `bin/**`, `plugins/*/bin/**`\n\
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `crates/cito-native/src/**`,\
+      \ `src/macos/**`\n- No git push, tag, release publication, Homebrew tap mutation,\
+      \ version bump, or host mutation.\n\nAdmit:\n- Reconciled `mcp_and_inbox.rs`\
+      \ status test and `oracle_e2e.rs` screenshot generator pass with real rebuilt\
+      \ `v102` captures and refreshed `og-card.png`; every repository check, Node\
+      \ suite, locked workspace test suite, warning-free release build, and isolated\
+      \ candidate bundle check exits 0; transient staging zip deleted.\n\nRecovery:\n\
+      - Fix consolidation mismatches within `scope.allowed_paths`; remove temporary\
+      \ bundle staging files in `finally`/cleanup before exiting."
     verification: python3 packaging/release.py check && python3 -m unittest discover
       -s packaging -p 'test_*.py' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
       && node --test crates/cito-native/tests/support/site-clipboard.mjs && node --test
@@ -74942,10 +74959,13 @@ phases:
     - .github/workflows/ci.yml
     - .github/workflows/pages.yml
     - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - docs/IMAGEGEN_PROMPTS.md
     depends_on:
     - v104.site-redesign-and-assets
     - v104.docs-and-packaging-parity
-    agent: software-engineer
+    agent: senior-engineer
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
