@@ -72150,7 +72150,7 @@ phases:
   - id: v102.fix-composer-legacy-and-lookup-receipts
     name: Fix Swift Composer Legacy Error Positive-Proof Guard (V102-GATE-02) & Multi-Lookup
       Receipt Preservation (V102-GATE-05)
-    status: claimed
+    status: pending
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -72255,8 +72255,6 @@ phases:
     depends_on:
     - v102.fix-send-reconcile-and-reader-exit
     agent: frontend-engineer
-    claimed_by: senior-engineer
-    claimed_at: '2026-12-13T06:09:06.654578Z'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
