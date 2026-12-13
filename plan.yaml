@@ -71532,7 +71532,7 @@ phases:
   - id: v102.fix-ui-acceptance-defects
     name: Fix v102 macOS UI Contrast, Menu, Activity Reader, Composer Authority, Updates
       Layout & Keyboard Parity Defects (v102)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Close all DISPROVEN findings from `v102.audit-uiux`\
       \ [/tmp/cito-v102-audit-uiux.report.json] and `v102.verify-ui-runtime` [/tmp/cito-v102-verify-runtime.report.json]\
@@ -71641,6 +71641,23 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T02:48:39.450745Z'
+    done_at: '2026-12-13T03:36:34.930307+00:00'
+    evidence: 'Fast-forwarded commit c40bfa329c0276e211612929309da44da2c69b26 onto
+      ux/experience-rebuild (19 files in src/macos/*.swift and crates/cito-native/tests/support/ui/*.rs;
+      zero blocked paths), removed worktree/branch (~1.84 GB reclaimed), and synced
+      CodeGraph. Closed UI-01..UI-05, Light/Dark focus & control outline contrast
+      (dual-layer outer/inner outline + EntryField/SecureEntryField painted edges
+      + 2x pixel sampling), populated Menu chip retirement (More -> Copy with action
+      label), All Activity Human Reply/Mark Read omission on outbound/agent records,
+      composer receipt-only authority revocation fence preserving newer draft edits,
+      480x360 Updates Homebrew failure hit-region layout, uninstall modal Escape production
+      routing, compact reader Back to Inbox hint, and refreshed Light/Dark captures
+      in /tmp/cito-v102-captures/. Verified on c40bfa32: full native UI 318 passed
+      / 0 failed / 1 ignored (/tmp/cito-v102-fix-ui-final.log), daemon 130 passed
+      / 0 failed (/tmp/cito-v102-fix-daemon.log), targeted capture & authority tests
+      5 passed (/tmp/cito-v102-fix-captures.log), both production and -DCITO_HEADLESS_ORACLE
+      Swift -O -warnings-as-errors builds passed (/tmp/cito-v102-fix-prod.log, /tmp/cito-v102-fix-oracle.log),
+      and touched-file rustfmt + git diff --check passed.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
