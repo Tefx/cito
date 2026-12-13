@@ -72128,6 +72128,7 @@ phases:
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
     - v103.fix-saved-preimage-token-binding
+    - v103.fix-account-publication-dns-lock
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72197,6 +72198,7 @@ phases:
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
     - v103.fix-saved-preimage-token-binding
+    - v103.fix-account-publication-dns-lock
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72254,6 +72256,7 @@ phases:
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
     - v103.fix-saved-preimage-token-binding
+    - v103.fix-account-publication-dns-lock
     - v103.verify-public-contracts
     - v103.verify-runtime
     agent: gate-reviewer
@@ -73264,6 +73267,67 @@ phases:
       \ confirmed reproducing on unchanged base `e3db0591`)\n   - Production & `CITO_HEADLESS_ORACLE`\
       \ Swift `-O -warnings-as-errors` builds: PASS\n   - Scoped `rustfmt --edition\
       \ 2021 --check` (5 Rust files) & `git diff --check`: PASS."
+  - id: v103.fix-account-publication-dns-lock
+    name: Decouple Self-Join DNS Resolution from ACCOUNT_PUBLICATION Lock in save_hub
+      (v103)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nClose the sole remaining `v103.gate` DELTA FAIL (`fed100b3`)\
+      \ `OPS-04` blocker (`v103.gate.reviewed-join-resolves-dns-under-account-publication`)\
+      \ without weakening self-join fencing, raw-config CAS, or OIDC target-subject\
+      \ atomicity:\n\n1. **Invariant — Zero potentially network-backed name resolution\
+      \ under `ACCOUNT_PUBLICATION`**:\n   - Keep current-port self-join fencing (`is_own_host_hub_url`)\
+      \ and raw-config / target-subject CAS (`ACCOUNT_PUBLICATION`) atomic through\
+      \ `config.json` persistence in `save_hub`.\n   - Ensure commit validation under\
+      \ `ACCOUNT_PUBLICATION` performs zero potentially network-backed name resolution\
+      \ (`ToSocketAddrs` / DNS lookups on `.ts.net` / `.local` / hostnames), whether\
+      \ for the edited Hub or any other enabled remote profile validated by `validate_hub_endpoints`.\n\
+      \   - Pre-resolve or decouple self-join hostname resolution strictly outside\
+      \ `ACCOUNT_PUBLICATION` (and before entering the locked critical section) across\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs` and `crates/cito-native/src/core/daemon/host_hub.rs`,\
+      \ while preserving full current-port self-join enforcement when `Share This\
+      \ Mac` is active (including when the sharing port changes or matches an enabled\
+      \ `.ts.net`/`.local`/hostname profile).\n\n2. **Verification (`crates/cito-native/src/core/daemon/tests.rs`)**:\n\
+      \   - Prove with a bounded uncached/delayed resolver control (for example, an\
+      \ enabled remote MagicDNS `.ts.net` profile on the sharing port while saving/re-reviewing\
+      \ a saved OIDC profile with an edited access mode such as proposed No Auth)\
+      \ paired with an independent Hub's `login::publish`:\n     - (a) Resolver delay\
+      \ may delay that `save_hub`, but MUST NOT stall the unrelated Hub's `login::publish`\
+      \ OIDC publication.\n     - (b) An in-flight OIDC subject switch before commit\
+      \ MUST still reject cleanly without writing `config.json`.\n     - (c) Current-port\
+      \ self-join fencing still rejects self-invites/self-pointing enabled remote\
+      \ profiles (including `.ts.net`/hostname resolution) without regressing existing\
+      \ checks.\n   - Retain all prior `core::daemon::tests::` and `daemon::discovery_and_setup::`\
+      \ suites passing without weakening assertions.\n\nBoundary:\n- scope.allowed_paths:\
+      \ `crates/cito-native/src/core/daemon/host_hub.rs`, `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `crates/cito-native/src/core/daemon/tests.rs`.\n- scope.blocked_paths: `plan.yaml`,\
+      \ `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`, `src/macos/**`.\n\
+      \nAdmit:\n- Commit validation in `save_hub` under `ACCOUNT_PUBLICATION` performs\
+      \ zero `ToSocketAddrs` / DNS lookups; self-join hostname resolution is pre-resolved\
+      \ or decoupled strictly outside `ACCOUNT_PUBLICATION` while preserving atomic\
+      \ raw-config + OIDC saved-subject CAS through `config.json` write and current-port\
+      \ self-join fencing across all enabled remote profiles.\n- New bounded delayed-resolver\
+      \ regression test proves concurrent independent `login::publish` completes unblocked\
+      \ during slow resolution, in-flight OIDC subject switch before commit rejects\
+      \ with zero `config.json` write, and self-join fencing holds.\n- `core::daemon::tests::`,\
+      \ `daemon::discovery_and_setup::`, scoped `rustfmt --check`, and `git diff --check`\
+      \ all pass.\n\nRecovery:\n- Repair in place strictly within `allowed_paths`\
+      \ without weakening assertions or touching blocked paths."
+    verification: 'RUST_TEST_THREADS=1 cargo test --locked -p cito-native --lib core::daemon::tests::
+      && CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native -- daemon::discovery_and_setup::
+      --test-threads=2 && rustfmt --edition 2021 --check crates/cito-native/src/core/daemon/host_hub.rs
+      crates/cito-native/src/core/daemon/http_actions.rs crates/cito-native/src/core/daemon/tests.rs
+      && git diff --check'
+    refs:
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/login.rs
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v103.fix-saved-preimage-token-binding
+    agent: senior-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
