@@ -130,7 +130,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var headlessMenuPanel: KeyWindow?
     var testWorkspaceSheet: (alert: NSAlert, finish: (NSApplication.ModalResponse) -> Void)?
     #endif
-    var directoryRenameSheet: (hub: String, window: NSWindow)?
+    var directoryRenameSheet: DirectoryRenameSheet?
     var directoryVisible = false
     #if CITO_HEADLESS_ORACLE
     var directoryMode: String { activeDirectoryMode.rawValue }
@@ -264,6 +264,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             composerInputField?.isEditable = !draftEditFenceActive
             renameField?.isEditable = !draftEditFenceActive
+            refreshDirectoryRenameSheet()
             layoutComposer()
             rebuild(preservingEditor: !draftEditFenceActive)
             rebuildSettingsPanel(preservingEditor: false, tabs: [.apps, .hubs, .channels])

@@ -98,6 +98,13 @@ extension DirectoryRow {
     }
 }
 
+struct DirectoryRenameSheet {
+    let alert: NSAlert
+    let input: EntryField
+    let authority: Hub
+    let peer: RemotePeer
+}
+
 extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private var selectedDirectoryTableRow: Int? {
@@ -112,10 +119,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         return directoryRow(at: row)
     }
 
-    func endDirectoryVisit(invalidatedHub: String? = nil) {
-        if let rename = directoryRenameSheet, invalidatedHub == nil || invalidatedHub == rename.hub {
-            dismissDirectorySheet()
-        }
+    func endDirectoryVisit() {
         directoryProjectionRevision = nil
         directoryVisitGeneration += 1
         resetDirectoryActionContext()
@@ -193,6 +197,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         for item in activityAllItems where item.hub == hub { feedback.expire(item.copyFeedbackKey) }
         directoryAllPeers.removeAll(where: belongs)
         directoryFilteredPeers.removeAll(where: belongs)
+        refreshDirectoryRenameSheet()
         activityAllItems.removeAll { $0.hub == hub }
         activityFilteredItems.removeAll { $0.hub == hub }
         if includes(serverDirectoryHub) {
@@ -215,7 +220,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryViewports.removeAll()
         mountedDirectoryMode = nil // Do not recapture the invalidated mounted viewport.
         directoryDirty = true
-        endDirectoryVisit(invalidatedHub: hub)
+        endDirectoryVisit()
     }
 
     private enum WarningKind: String { case auth = "auth_required", unavailable, unknown }
@@ -1494,6 +1499,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryWarnings()
         if activeDirectoryMode == .activity { renderActivityRows() }
         else { renderDirectoryRows(resetViewport: resetDirectoryViewport) }
+        refreshDirectoryRenameSheet()
     }
 
     #if CITO_HEADLESS_ORACLE
@@ -1934,15 +1940,38 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         return menu.items.isEmpty ? nil : menu
     }
 
+    private func canCommitDirectoryRename(_ rename: DirectoryRenameSheet) -> Bool {
+        let hub = rename.authority.name
+        return directoryVisible && activeDirectoryMode == .directory && !draftEditFenceActive &&
+            (directoryHub.isEmpty || directoryHub == hub) && serverDirectoryHub == directoryHub &&
+            rename.authority.sharesChannelAuthority(with: hubs.first { $0.name == hub && $0.enabled }) &&
+            directoryFilteredPeers.contains {
+                $0.hub == hub && $0.scoped_id == rename.peer.scoped_id && $0.listener_id == rename.peer.listener_id &&
+                    $0.harness == rename.peer.harness && $0.session_id == rename.peer.session_id &&
+                    $0.can_rename == true && $0.is_self_principal == true
+            }
+    }
+
+    func refreshDirectoryRenameSheet() {
+        guard let rename = directoryRenameSheet else { return }
+        let enabled = canCommitDirectoryRename(rename)
+        let prompt = enabled ? "Enter a title with 1 to 128 characters." :
+            "Rename is unavailable for this session. Copy your title or cancel to discard it."
+        if rename.alert.informativeText != prompt {
+            rename.alert.informativeText = prompt
+            rename.alert.layout()
+        }
+        rename.alert.buttons[0].isEnabled = enabled
+    }
+
     private func renameDirectorySession(_ peer: RemotePeer, on hub: Hub) {
         guard !draftEditFenceActive, let window = directoryPanel, window.attachedSheet == nil,
-              directoryRenameSheet == nil, let session = peer.session_id else { return }
+              directoryRenameSheet == nil, peer.session_id != nil else { return }
         #if CITO_HEADLESS_ORACLE
         guard testWorkspaceSheet == nil else { return }
         #endif
         let alert = NSAlert()
         alert.messageText = "Rename session"
-        alert.informativeText = "Enter a title with 1 to 128 characters."
         alert.addButton(withTitle: "Rename").identifier = NSUserInterfaceItemIdentifier("directory_rename_commit")
         alert.addButton(withTitle: "Cancel").identifier = NSUserInterfaceItemIdentifier("directory_rename_cancel")
         let input = EntryField(string: peer.title)
@@ -1953,23 +1982,29 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         input.setAccessibilityLabel("Conversation title")
         alert.accessoryView = input
         alert.window.initialFirstResponder = input
-        let sheet = alert.window
-        directoryRenameSheet = (hub.name, sheet)
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self, weak sheet] response in
-            guard let self, let sheet, self.directoryRenameSheet?.window === sheet else { return }
+        directoryRenameSheet = .init(alert: alert, input: input, authority: hub, peer: peer)
+        presentDirectoryRenameSheet(alert, for: window)
+    }
+
+    private func presentDirectoryRenameSheet(_ alert: NSAlert, for window: NSWindow) {
+        refreshDirectoryRenameSheet()
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self, weak alert] response in
+            guard let self, let alert, let rename = self.directoryRenameSheet, rename.alert === alert else { return }
+            guard response == .alertFirstButtonReturn else { self.directoryRenameSheet = nil; return }
+            guard self.canCommitDirectoryRename(rename), let session = rename.peer.session_id else {
+                self.settleDirectoryAction("Rename is unavailable for this session.")
+                // Authority can change between a native button press and sheet completion.
+                // Present the same editor again rather than losing its draft.
+                if let window = self.directoryPanel { self.presentDirectoryRenameSheet(alert, for: window) }
+                return
+            }
             self.directoryRenameSheet = nil
-            guard response == .alertFirstButtonReturn, self.directoryVisible, !self.draftEditFenceActive,
-                  hub.sharesChannelAuthority(with: self.hubs.first { $0.name == hub.name && $0.enabled }),
-                  self.directoryFilteredPeers.contains(where: {
-                      $0.hub == hub.name && $0.scoped_id == peer.scoped_id && $0.listener_id == peer.listener_id &&
-                          $0.session_id == session && $0.can_rename == true && $0.is_self_principal == true
-                  }) else { return }
-            let title = input.stringValue
+            let title = rename.input.stringValue
             guard !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 else {
                 self.settleDirectoryAction("Title must contain 1 to 128 characters.")
                 return
             }
-            self.emit(["op":"rename_session", "hub":hub.name, "harness":peer.harness, "session_id":session, "title":title], from: .directory)
+            self.emit(["op":"rename_session", "hub":rename.authority.name, "harness":rename.peer.harness, "session_id":session, "title":title], from: .directory)
         }
         #if CITO_HEADLESS_ORACLE
         if headless { presentOffscreenWorkspaceSheet(alert, finish: finish); return }

@@ -1567,9 +1567,17 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
 }
 
 #[test]
-fn all_hubs_rename_draft_only_expires_with_its_own_hub_capability_or_visit() {
+fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() {
     let _lock = serial();
-    for transition in ["other hub", "same hub", "revoked", "close"] {
+    for transition in [
+        "other Hub",
+        "replacement authority",
+        "disabled Hub",
+        "permission revoked",
+        "principal changed",
+        "target absent",
+        "window closed",
+    ] {
         let (f, p) = ui_fixture();
         let mut frame = state();
         frame["hubs"][0]["authority_epoch"] = json!(1);
@@ -1583,55 +1591,125 @@ fn all_hubs_rename_draft_only_expires_with_its_own_hub_capability_or_visit() {
         row["session_id"] = json!("review-session");
         row["is_self_principal"] = json!(true);
         row["can_rename"] = json!(true);
-        let publish = |row: &Value| send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
-        publish(&row);
-        assert_eq!(inspect(&f, p)["directory_hub"], "");
+        let publish = |hub: &str, peers: Value| {
+            send_fixture(&f, p, json!({"op":"directory","hub":hub,"peers":peers}));
+        };
+        let initial_hub = if transition == "disabled Hub" {
+            "work"
+        } else {
+            ""
+        };
+        if !initial_hub.is_empty() {
+            f.send(
+                p,
+                json!({"op":"test_select_directory_hub","value":initial_hub}),
+            );
+        }
+        publish(initial_hub, json!([row]));
+        assert_eq!(inspect(&f, p)["directory_hub"], initial_hub);
         f.send(p, json!({"op":"test_directory_menu_command","id":"more_dir:work:review","title":"Rename…"}));
         let title = "directory_rename_title";
-        assert_eq!(
-            inspect_unchecked(&f, p, None).directory(title)["text"],
-            "review"
-        );
-        super::settlement::input(&f, p, title, "Preserved title");
+        let rename = "directory_rename_commit";
+        let cancel = "directory_rename_cancel";
+        let prompt = "Enter a title with 1 to 128 characters.";
+        let draft = "Preserved title";
+        let opened = inspect_unchecked(&f, p, None);
+        assert_eq!(opened.directory(title)["text"], "review", "{transition}");
+        assert_eq!(opened.directory(rename)["enabled"], true, "{transition}");
+        assert_eq!(opened["directory_items"][0]["informative_text"], prompt);
+        super::settlement::input(&f, p, title, draft);
 
         match transition {
-            "other hub" | "same hub" => {
-                let hub = usize::from(transition == "same hub");
-                frame["hubs"][hub]["authority_epoch"] = json!(2);
+            "other Hub" => {
+                frame["hubs"][0]["auto_listen"] = json!(true);
+                send_ui_fixture(&f, p, frame.clone());
+                assert_eq!(
+                    inspect_unchecked(&f, p, None).directory(rename)["enabled"],
+                    true
+                );
+                frame["hubs"][0]["authority_epoch"] = json!(2);
                 send_ui_fixture(&f, p, frame);
+                // Do not settle the post-invalidation query first: the surviving
+                // Hub's Rename must remain usable while Directory refreshes.
+                let updated = inspect_unchecked(&f, p, None);
+                assert_eq!(updated.directory(rename)["enabled"], true);
+                assert_eq!(updated.directory(title)["text"], draft);
+                control(&f, p, rename);
+                assert!(inspect(&f, p).directory(title).is_null());
+                assert_eq!(f.frames_for(p, "rename_session").count(), 1);
+                let action = latest(&f, p, "rename_session");
+                assert_eq!(action["hub"], "work");
+                assert_eq!(action["session_id"], "review-session");
+                assert_eq!(action["title"], draft);
+                continue;
             }
-            "revoked" => {
-                row["can_rename"] = json!(false);
-                publish(&row);
+            "replacement authority" => {
+                frame["hubs"][1]["authority_epoch"] = json!(2);
+                send_ui_fixture(&f, p, frame.clone());
             }
-            "close" => {
+            "disabled Hub" => {
+                frame["hubs"][1]["enabled"] = json!(false);
+                send_ui_fixture(&f, p, frame.clone());
+            }
+            "permission revoked" | "principal changed" => {
+                let key = if transition == "permission revoked" {
+                    "can_rename"
+                } else {
+                    "is_self_principal"
+                };
+                let mut changed = row.clone();
+                changed[key] = json!(false);
+                publish("", json!([changed]));
+            }
+            "target absent" => publish("", json!([])),
+            "window closed" => {
                 control(&f, p, "close_directory");
                 control(&f, p, "open_directory");
-                publish(&row);
+                publish("", json!([row]));
+                assert!(inspect(&f, p).directory(title).is_null());
+                assert_eq!(f.frames_for(p, "rename_session").count(), 0);
+                continue;
             }
             _ => unreachable!(),
         }
-        let sheet = inspect_unchecked(&f, p, None).directory(title);
-        if matches!(transition, "other hub" | "revoked") {
-            assert_eq!(sheet["text"], "Preserved title", "{transition}");
-        } else {
-            assert!(sheet.is_null(), "{transition}: {sheet}");
+        let assert_refused = |snapshot: &Value| {
+            assert_eq!(snapshot.directory(title)["text"], draft, "{transition}");
+            assert_eq!(snapshot.directory(rename)["enabled"], false, "{transition}");
+            assert_eq!(snapshot.directory(cancel)["enabled"], true, "{transition}");
+            assert_eq!(
+                snapshot["directory_items"][0]["informative_text"],
+                "Rename is unavailable for this session. Copy your title or cancel to discard it.",
+                "{transition}"
+            );
+            assert_eq!(f.frames_for(p, "rename_session").count(), 0, "{transition}");
+        };
+        assert_refused(&inspect_unchecked(&f, p, None));
+        control(&f, p, rename);
+        assert_refused(&inspect_unchecked(&f, p, None));
+
+        if transition == "disabled Hub" {
+            frame["hubs"][1]["enabled"] = json!(true);
+            send_ui_fixture(&f, p, frame);
         }
-        // Do not settle the post-invalidation query first: the surviving Hub's
-        // existing rename must remain usable while Directory refreshes.
-        control(&f, p, "directory_rename_commit");
-        inspect(&f, p);
-        assert_eq!(
-            f.frames_for(p, "rename_session").count(),
-            usize::from(transition == "other hub"),
-            "{transition}"
-        );
-        if transition == "other hub" {
-            let action = latest(&f, p, "rename_session");
-            assert_eq!(action["hub"], "work");
-            assert_eq!(action["session_id"], "review-session");
-            assert_eq!(action["title"], "Preserved title");
+        if transition == "replacement authority" {
+            // A freshly projected peer under a different authority cannot inherit the draft.
+            publish("", json!([row]));
+            assert_refused(&inspect_unchecked(&f, p, None));
+        } else if transition != "principal changed" {
+            publish("", json!([row]));
+            let restored = inspect_unchecked(&f, p, None);
+            assert_eq!(restored.directory(title)["text"], draft, "{transition}");
+            assert_eq!(restored.directory(rename)["enabled"], true, "{transition}");
+            assert_eq!(
+                restored["directory_items"][0]["informative_text"], prompt,
+                "{transition}"
+            );
         }
+        control(&f, p, cancel);
+        let dismissed = inspect(&f, p);
+        assert!(dismissed.directory(title).is_null(), "{transition}");
+        assert_eq!(dismissed["directory_open"], true, "{transition}");
+        assert_eq!(f.frames_for(p, "rename_session").count(), 0, "{transition}");
     }
 }
 

@@ -52,7 +52,8 @@ extension Companion {
     }
 
     @objc private func pressWorkspaceSheetButton(_ sender: NSButton) {
-        guard let sheet = testWorkspaceSheet, let index = sheet.alert.buttons.firstIndex(of: sender) else { return }
+        guard sender.isEnabled, let sheet = testWorkspaceSheet,
+              let index = sheet.alert.buttons.firstIndex(of: sender) else { return }
         testWorkspaceSheet = nil
         sheet.finish(index == 0 ? .alertFirstButtonReturn : .alertSecondButtonReturn)
     }
@@ -2021,7 +2022,9 @@ extension Companion {
         }
         let directoryItems: [[String: Any]]
         if let rootView = directoryInteractionWindow?.contentView {
-            directoryItems = [project(rootView)]
+            var root = project(rootView)
+            if let alert = testWorkspaceSheet?.alert { root["informative_text"] = alert.informativeText }
+            directoryItems = [root]
         } else {
             directoryItems = []
         }
