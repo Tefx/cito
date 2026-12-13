@@ -12,42 +12,48 @@ const site = new URL('site/', root);
 const source = readFileSync(new URL('scripts/hero-preview.js', site), 'utf8');
 
 const installCommand = 'brew install --cask tefx/tap/cito';
-function fixture(writeText, {visible = installCommand, block = null} = {}) {
-  const badge = {textContent: 'Copy'};
-  const mounted = [];
-  const after = element => mounted.push(element);
-  let click, now = 0, nextTimer = 0;
+function fixture(writeText, {block = installCommand, sibling} = {}) {
+  let now = 0, nextTimer = 0;
   const timers = new Map();
-  const button = {
-    disabled: false,
-    querySelector: selector => ({'[data-copy-badge]': badge, code: visible === null ? null : {textContent: visible}})[selector],
-    parentElement: {after},
-    closest: selector => {
-      assert.equal(selector, '.code-block');
-      if (block === null) return null;
-      return {append: after, querySelector: selector => {
-        assert.equal(selector, 'pre code');
-        return {textContent: block};
-      }};
-    },
-    addEventListener: (_event, handler) => { click = handler; }
-  };
-  const matches = {
-    '.copy-command-pill': block === null && visible !== null,
-    '[data-copy-code]': block !== null
-  };
+  const controls = (sibling === undefined ? [block] : [block, sibling]).map(textContent => {
+    const badge = {textContent: 'Copy'};
+    const mounted = [];
+    let click;
+    const button = {
+      attributes: {},
+      hidden: true,
+      setAttribute(name, value) { this.attributes[name] = value; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      querySelector: selector => selector === '[data-copy-badge]' ? badge : null,
+      closest: selector => {
+        assert.equal(selector, '.code-block');
+        return {append: element => mounted.push(element), querySelector: selector => {
+          assert.equal(selector, 'pre code');
+          return {textContent};
+        }};
+      },
+      addEventListener: (_event, handler) => { click = handler; }
+    };
+    return {badge, mounted, button, click: () => click()};
+  });
   runInNewContext(source, {
     document: {
-      querySelectorAll: selector => selector.split(/,\s*/).some(part => matches[part]) ? [button] : [],
+      querySelectorAll: selector => {
+        assert.equal(selector, '[data-copy-code]');
+        return controls.map(({button}) => button);
+      },
       createElement: tag => ({tag, textContent: '', attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }}),
     },
     navigator: {clipboard: writeText ? {writeText} : undefined},
     setTimeout: (callback, delay) => { timers.set(++nextTimer, {at: now + delay, callback}); return nextTimer; },
     clearTimeout: timer => timers.delete(timer)
   });
-  assert.equal(mounted.length, 1, 'Mount the live region before the first action');
-  const [status] = mounted;
-  return {badge, button, status, mounted, click: () => click(), advance(ms) {
+  for (const control of controls) {
+    assert.equal(control.button.hidden, false, 'Reveal only enhanced copy controls');
+    assert.equal(control.mounted.length, 1, 'Mount the live region before the first action');
+    [control.status] = control.mounted;
+  }
+  return {...controls[0], sibling: controls[1], advance(ms) {
     now += ms;
     for (const [id, timer] of timers) if (timer.at <= now) {
       timers.delete(id);
@@ -58,18 +64,21 @@ function fixture(writeText, {visible = installCommand, block = null} = {}) {
 test('install clipboard copies visible code and handles pending and failed copies', async () => {
   let resolve;
   const writes = [];
-  const f = fixture(command => { writes.push(command); return new Promise(r => { resolve = r; }); });
+  const f = fixture(command => { writes.push(command); return new Promise(r => { resolve = r; }); }, {sibling: 'cito status'});
   assert.equal(f.status.textContent, '');
   assert.deepEqual(f.status.attributes, {'aria-live': 'polite', 'aria-atomic': 'true'});
   const pending = f.click();
   assert.equal(f.badge.textContent, 'Copy');
-  assert.equal(f.button.disabled, true);
+  assert.equal(f.button.attributes['aria-disabled'], 'true');
   await f.click();
+  assert.equal(f.sibling.button.attributes['aria-disabled'], 'true');
+  await f.sibling.click();
   assert.deepEqual(writes, [installCommand]);
   resolve();
   await pending;
   assert.equal(f.badge.textContent, 'Copied ✓');
-  assert.equal(f.button.disabled, false);
+  assert.equal(f.button.attributes['aria-disabled'], undefined);
+  assert.equal(f.sibling.button.attributes['aria-disabled'], undefined);
   f.advance(1999);
   assert.equal(f.badge.textContent, 'Copied ✓');
   f.advance(1);
@@ -79,7 +88,7 @@ test('install clipboard copies visible code and handles pending and failed copie
   await retry.click();
   assert.equal(retry.badge.textContent, 'Copy failed');
   assert.equal(retry.status.textContent, 'Select the text and copy it manually.');
-  assert.equal(retry.button.disabled, false);
+  assert.equal(retry.button.attributes['aria-disabled'], undefined);
   await retry.click();
   assert.equal(retry.badge.textContent, 'Copied ✓');
   assert.equal(retry.status.textContent, 'Copied to clipboard.');
@@ -87,7 +96,7 @@ test('install clipboard copies visible code and handles pending and failed copie
   const missing = fixture();
   await missing.click();
   assert.equal(missing.badge.textContent, 'Copy failed');
-  assert.equal(missing.button.disabled, false);
+  assert.equal(missing.button.attributes['aria-disabled'], undefined);
   missing.advance(2000);
   assert.equal(missing.badge.textContent, 'Copy');
   assert.equal(missing.status.textContent, 'Select the text and copy it manually.');
@@ -124,7 +133,7 @@ const guidePage = 'docs/guide.html';
 const downloadOption = 'option-2-download-cito-app-for-macos';
 function scanPage(html) {
   const tags = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-  const ids = [], links = [], meta = [], controls = [], sources = [], open = [];
+  const ids = [], links = [], meta = [], controls = [], sources = [], headings = [], open = [];
   let start = 0, depth = 0, tag;
   while ((tag = tags.exec(html))) {
     if (!depth && tag.index > start) {
@@ -163,6 +172,7 @@ function scanPage(html) {
     if (attrs.id !== undefined) ids.push(attrs.id);
     if (rawText) continue;
     if (/^h[1-6]$/.test(name)) {
+      headings.push(Number(name[1]));
       for (const parent of open) if (parent.optionHeading && name <= parent.optionHeading) delete parent.optionHeading;
     }
     if ((name === 'header' || name === 'footer') && (attrs.class ?? '').split(/\s+/).includes(`site-${name}`)) element.slot = name;
@@ -180,7 +190,7 @@ function scanPage(html) {
     if (name === 'meta') meta.push(attrs);
     if (!/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name)) open.push(element);
   }
-  return {ids, links, meta, controls, sources};
+  return {ids, links, meta, controls, sources, headings};
 }
 const scanPages = documents => new Map(Array.from(documents, ([page, html]) => [page, scanPage(html)]));
 const publishedPages = scanPages(documents);
@@ -371,6 +381,9 @@ test('all published pages carry the canonical URL, social metadata, and static r
     assert.doesNotMatch(html, /<[a-z][^>]*\sstyle\s*=/i, page);
   }
   assertSiteFile(new URL(card), `Social card ${card}`);
+  const png = readFileSync(new URL('assets/og-card.png', site));
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [1200, 630, 6]);
 });
 const operatorPage = new URL('docs/hosting.html', publishedSite);
 const operatorSections = anchorIds.get('docs/hosting.html');
@@ -395,7 +408,11 @@ assert.deepEqual(quickstartCommands, [
   'docker compose -f deploy/hub/docker-compose.yml up -d --build',
   'docker compose -f deploy/hub/docker-compose.yml logs --tail=50 cito-hub',
   'curl --fail http://127.0.0.1:4291/health',
-  'docker compose -f deploy/hub/docker-compose.yml stop'
+  'docker compose -f deploy/hub/docker-compose.yml stop',
+  'cito hub push list --data-dir /data',
+  "cito hub push add --data-dir /data --auth token --principal '<principal-id>' \\",
+  "  --session '<session-id>' --url 'https://receiver.example.com/events'",
+  "cito hub push remove --data-dir /data --id '<subscription-id>'"
 ]);
 for (const [page, {links, sources}] of publishedPages) {
   for (const {attrs: {src}} of sources) {
@@ -466,7 +483,6 @@ for (const [page, html] of documents) {
   for (const [, attrs] of pres) {
     assert.equal(attributes(attrs).tabindex, '0', `${page}: every pre must be keyboard focusable`);
   }
-  if (!page.startsWith('docs/')) continue;
   const blocks = codeBlocks(html);
   examplesByPage.set(page, blocks.map(([, , , code]) => decodeHtml(code)));
   test(`${page}: every code example copies its visible text`, async () => {
@@ -475,6 +491,7 @@ for (const [page, html] of documents) {
     for (const [, attrs, label, code] of blocks) {
       assert.match(attrs, /\bdata-copy-code\b/);
       assert.match(attrs, /type="button"/);
+      assert.ok('hidden' in attributes(attrs), `${page}: hide inactive copy control without scripts`);
       assert.match(attrs, /aria-label="Copy code block"/);
       assert.match(label, /<span data-copy-badge>Copy<\/span>/);
       const expected = decodeHtml(code);
@@ -522,6 +539,18 @@ test('hosting examples agree on OIDC callback and guard the SQLite backup source
   assert.match(backup ?? '', /^test -s (\S+) &&\n\s+sqlite3 'file:\1\?mode=rw' .*\.backup /);
 });
 
+test('destructive CLI examples each have their own copy control', () => {
+  const examples = [...hostingExamples, ...examplesByPage.get('docs/architecture.html')];
+  for (const command of ['cito hub push remove', 'cito setup --disconnect-all', 'cito setup --uninstall']) {
+    const matches = examples.filter(example => example.includes(command));
+    assert.ok(matches.length, command);
+    for (const example of matches) {
+      assert.equal(example.split('\n').filter(line => line.startsWith('cito ')).length, 1, example);
+      assert.ok(example.startsWith(command), example);
+    }
+  }
+});
+
 test('shared bot instructions distinguish roles, testing, and manifest-driven bootstrap', () => {
   const telegram = manifests.find(manifest => manifest.id === 'telegram');
   assert.ok(telegram?.supportsOutboundOnly && telegram.inboundModeEnv);
@@ -535,21 +564,9 @@ test('shared bot instructions distinguish roles, testing, and manifest-driven bo
   }
 });
 
-test('homepage install buttons copy the canonical Homebrew command', async () => {
-  const homepageCopy = [...homepage.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
-    .filter(([, attrs]) => attributes(attrs).class?.split(/\s+/).includes('copy-command-pill'));
-  assert.ok(homepageCopy.length > 0, 'index.html: missing install copy control');
-  for (const [, attrs, label] of homepageCopy) {
-    assert.doesNotMatch(attrs, /\bdata-copy-command\b/, 'index.html: install text must come from the visible code');
-    const visible = decodeHtml(label.match(/<code\b[^>]*>([^<]+)<\/code>/)?.[1] ?? '');
-    assert.equal(visible, installCommand, 'index.html: incorrect visible install command');
-    assert.match(label, /\bdata-copy-badge\b/);
-    const writes = [];
-    const control = fixture(async text => writes.push(text), {visible});
-    await control.click();
-    assert.deepEqual(writes, [visible]);
-    assert.equal(control.badge.textContent, 'Copied ✓');
-  }
+test('homepage offers the canonical Homebrew command as selectable code', () => {
+  assert.deepEqual(examplesByPage.get('index.html'), [installCommand]);
+  assert.doesNotMatch(homepage, /\bdata-copy-command\b/, 'Install text comes from the visible code');
 });
 test('code clipboard preserves whitespace and settles pending copies and badge timers', async () => {
   const exact = '<tag key="value"> & text\n  indented\n';
@@ -559,7 +576,7 @@ test('code clipboard preserves whitespace and settles pending copies and badge t
   const copy = code.click();
   await code.click();
   assert.deepEqual(codeWrites, [exact]);
-  assert.equal(code.button.disabled, true);
+  assert.equal(code.button.attributes['aria-disabled'], 'true');
   finishCode();
   await copy;
   code.advance(1500);
@@ -575,7 +592,7 @@ test('code clipboard preserves whitespace and settles pending copies and badge t
   const codeRetry = fixture(async () => { throw Error('Permission denied'); }, {block: exact});
   await codeRetry.click();
   assert.equal(codeRetry.badge.textContent, 'Copy failed');
-  assert.equal(codeRetry.button.disabled, false);
+  assert.equal(codeRetry.button.attributes['aria-disabled'], undefined);
   codeRetry.advance(2000);
   assert.equal(codeRetry.badge.textContent, 'Copy');
   assert.equal(codeRetry.status.textContent, 'Select the text and copy it manually.');
@@ -614,34 +631,38 @@ test('responsive topology reserves each SVG aspect ratio and exposes accessible 
 });
 const css = readFileSync(new URL('styles/main.css', site), 'utf8');
 
-test('first-signal stages have native controls and reachable panels without JavaScript', () => {
-  const controls = [...homepage.matchAll(/<input\b([^>]*)>/g)].map(([, markup]) => attributes(markup));
-  const steps = controls.filter(control => control.type === 'radio' && control.name === 'first-signal');
-  assert.equal(steps.length, 3);
-  const intents = ['Ask for input', 'Read the message', 'Send a reply'];
-  for (const [index, {id, 'aria-controls': panel}] of steps.entries()) {
-    assert.ok(homepage.includes(`<label for="${id}">${index + 1}. ${intents[index]}</label>`));
-    assert.ok(anchorIds.get('index.html').has(panel));
-    assert.match(css, new RegExp(`#${id}:checked\\s*~\\s*#${panel}[^{}]*[\\s\\S]*?\\{\\s*visibility: visible;`));
+test('first-signal uses ordinary links for all three stages and keeps legacy control fragments', () => {
+  const stepper = homepage.match(/<nav class="signal-nav"[^>]*>([\s\S]+?)<\/nav>/)?.[1];
+  assert.ok(stepper);
+  assert.deepEqual(scanPage(stepper).links.map(({attrs}) => [attrs.id, attrs.href]), [
+    ['signal-send', '#stage-send'], ['signal-arrive', '#stage-arrive'], ['signal-reply', '#stage-reply'],
+  ]);
+  for (const [, stage] of stepper.matchAll(/href="#(stage-\w+)"/g)) {
+    assert.ok(homepage.includes(`id="${stage}" tabindex="-1"`), stage);
   }
-  const stepper = homepage.match(/<fieldset\b[^>]*class="walkthrough"[^>]*>([\s\S]*?)<\/fieldset>/)?.[1];
-  assert.ok(stepper?.includes('Your first signal'));
-  assert.doesNotMatch(stepper, /cito_send|@self|return route|Primary/);
-  assert.match(stepper, /href="\.\/docs\/guide\.html#first-signal"/);
+  assert.match(homepage, /No messages are sent\./);
+  assert.match(homepage, /href="\.\/docs\/guide\.html#first-signal"/);
   assert.doesNotMatch(css, /(?:html|body)\s*\{[^}]*overflow(?:-x)?:\s*(?:hidden|clip)/, 'Do not hide page overflow');
 });
 
+test('each page has one H1 and an ordered heading hierarchy', () => {
+  for (const [page, {headings}] of publishedPages) {
+    assert.equal(headings[0], 1, page);
+    assert.equal(headings.filter(level => level === 1).length, 1, page);
+    for (const [index, level] of headings.entries()) {
+      if (index) assert.ok(level <= headings[index - 1] + 1, `${page}: skipped level before heading ${index + 1}`);
+    }
+  }
+});
+
 test('docs expose complete page outlines at all widths and honor legacy fragments', () => {
-  assert.match(css, /\.toc-desktop\b[^{}]*\{[^}]*position:\s*sticky/);
+  assert.match(css, /\.toc-compact\b[^{}]*\{[^}]*position:\s*sticky/);
   for (const [page, html] of documents) {
     if (!page.startsWith('docs/')) continue;
     const headingIds = [...html.matchAll(/<h[23] id="([^"]+)">/g)].map(([, id]) => id);
     const compact = html.match(/<details class="toc-compact">\s*<summary>On this page<\/summary>([\s\S]+?)<\/details>/)?.[1];
-    const desktop = html.match(/<nav class="toc-desktop"[^>]*>([\s\S]+?)<\/nav>/)?.[1];
-    for (const outline of [compact, desktop]) {
-      assert.ok(outline, `${page}: missing page outline`);
-      assert.deepEqual([...outline.matchAll(/href="#([^"]+)"/g)].map(([, id]) => id), headingIds, page);
-    }
+    assert.ok(compact, `${page}: missing page outline`);
+    assert.deepEqual([...compact.matchAll(/href="#([^"]+)"/g)].map(([, id]) => id), headingIds, page);
     for (const id of headingIds) assert.ok(html.includes(`class="heading-anchor" href="#${id}"`), `${page}#${id}`);
     for (const direction of ['prev', 'next']) assert.ok(html.includes(`rel="${direction}"`), page);
   }

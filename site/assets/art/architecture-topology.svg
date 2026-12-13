@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-labelledby="title desc">
   <title id="title">Cito signal topology</title>
-  <desc id="desc">Three directional lanes surround one Hub. Agent sessions send MCP signals to the Hub through the local daemon. The Hub delivers wakes to agent sessions through harness plugins. A Human inbox exchanges signals and replies with the same Hub through Mac Activity or a Primary Telegram service.</desc>
+  <desc id="desc">Three directional lanes surround one Hub. Agent sessions send MCP signals to the Hub through the local daemon. The Hub delivers wakes to agent sessions through harness plugins. A Human inbox exchanges signals and replies with the same Hub through the Mac Inbox or a Primary Telegram service.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
       <path d="M2 1L8 5L2 9" fill="none" stroke="#86ACFF" stroke-width="2"/>
@@ -22,6 +22,7 @@
   <text class="muted" x="124" y="137">Pi · Codex</text>
   <text class="muted" x="124" y="164">Antigravity</text>
   <text class="muted" x="124" y="191">Claude Code</text>
+  <text class="muted" x="124" y="218">self | workspace</text>
   <text class="muted" x="124" y="251">Local daemon :4290</text>
   <text class="muted" x="124" y="278">cito-mcp</text>
   <text class="muted" x="124" y="305">Harness plugins</text>
@@ -33,12 +34,13 @@
   <text class="muted" x="486" y="191">Nodes &amp; signals</text>
   <text class="muted" x="486" y="218">Delivery leases</text>
   <text class="muted" x="486" y="278">Embedded local://</text>
-  <text class="muted" x="486" y="305">Shared HTTP/SSE</text>
+  <text class="muted" x="486" y="305">HTTP/SSE :4291</text>
 
   <rect class="panel" x="752" y="50" width="190" height="300" rx="16"/>
-  <text class="title" x="847" y="94">Human Inbox</text>
+  <text class="title" x="847" y="94">Human Node</text>
   <text class="muted" x="847" y="137">@alice</text>
-  <text class="muted" x="847" y="251">Activity on Mac</text>
+  <text class="muted" x="847" y="171">1..K channels</text>
+  <text class="muted" x="847" y="251">Mac Inbox</text>
   <text class="muted" x="847" y="278">Hub-hosted</text>
   <text class="muted" x="847" y="305">Telegram</text>
 
@@ -47,7 +49,7 @@
   <path class="lane" d="M383 287H238" marker-end="url(#arrow)"/>
   <text class="lane-label" x="310.5" y="273">Session Wake</text>
   <path class="lane" d="M589 224H744" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text class="lane-label" x="666.5" y="183">Activity &amp;</text>
+  <text class="lane-label" x="666.5" y="183">Inbox &amp;</text>
   <text class="lane-label" x="666.5" y="210">Telegram Reply</text>
 
   <text class="muted" x="480" y="391">A reply is a new signal routed through the Hub to the original agent session.</text>

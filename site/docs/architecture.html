@@ -26,7 +26,7 @@
   <header class="site-header">
     <div class="nav-inner">
       <a class="brand-link" href="../index.html" aria-label="Cito Home">
-        <img class="brand-logo" src="../assets/brand/cito-logo-dark.svg" alt="Cito" />
+        <img src="../assets/brand/cito-mark.svg" width="30" height="30" alt="" /> Cito
       </a>
       <nav class="nav-links" aria-label="Primary Navigation">
         <a href="../index.html">Overview</a>
@@ -80,44 +80,26 @@
       </nav>
     </details>
 
-    <nav class="toc-desktop" aria-label="On this page">
-      <p class="docs-nav-title">On this page</p>
-      <ul class="toc-list">
-        <li><a class="docs-nav-link" href="#ontology">1. Symmetric Node (Human | Agent) ↔ Hub ↔ Channels (1..K) Ontology</a></li>
-        <li><a class="docs-nav-link" href="#addressing">2. Node Identity &amp; Readable Addressing</a></li>
-        <li><a class="docs-nav-link" href="#read-sync">3. Multi-Channel Read Sync &amp; Single-Execution Wake</a></li>
-        <li><a class="docs-nav-link" href="#three-layers">4. Three-Layer System Architecture</a>
-          <ul>
-            <li><a class="docs-nav-link" href="#hub-authoritative-human-inbox">Hub-authoritative Human inbox</a></li>
-          </ul>
-        </li>
-        <li><a class="docs-nav-link" href="#mcp-tools">5. Public MCP &amp; CLI Interfaces</a>
-          <ul>
-            <li><a class="docs-nav-link" href="#listener-lifecycle">Listener lifecycle</a></li>
-            <li><a class="docs-nav-link" href="#tool-reference">MCP Tools</a></li>
-            <li><a class="docs-nav-link" href="#hub-mcp">Hub MCP and Listener App</a></li>
-            <li><a class="docs-nav-link" href="#cli-commands">CLI Commands</a></li>
-          </ul>
-        </li>
-      </ul>
-    </nav>
-
-    <main id="main-content" class="docs-content">
+    <main id="main-content" class="docs-content" tabindex="-1">
       <div>
         <span class="eyebrow">Protocol &amp; System Design</span>
-        <h1>Architecture &amp; Reference</h1>
+        <h1>Follow a signal through Cito</h1>
       </div>
       <p>
         Cito models every human user and every coding agent session as a symmetric participant on the same signaling network: <code>Node (1) ↔ Hub ↔ Channels (1..K)</code>.
       </p>
 
+      <nav class="task-strip" aria-label="Architecture and reference tasks">
+        <a href="#addressing">Resolve a recipient</a><a href="#read-sync">Understand read state</a>
+        <a href="#tool-reference">Look up MCP tools</a><a href="#cli-commands">Look up CLI syntax</a>
+      </nav>
       <figure class="docs-figure">
         <picture>
           <source media="(max-width: 760px)" srcset="../assets/art/architecture-topology-mobile.svg" width="360" height="560" />
           <img src="../assets/art/architecture-topology.svg" width="960" height="420" alt="Agent Sessions connect through the local daemon, which sends wakes back through harness plugins. The Hub connects the daemon to the Human Node and its Mac and Telegram channels." />
         </picture>
         <figcaption class="docs-figcaption">
-          <a class="text-link" href="../assets/art/architecture-topology.svg">Open full diagram</a>. Agent Sessions send through <code>cito-mcp</code> and <code>cito daemon</code>; the daemon delivers wakes back through harness plugins. Agent Sessions and the Human Node connect as peers through the Hub, which synchronizes read state across channels via <code>signal_ack</code> and <code>on_acked</code>.
+          <a class="text-link" href="../assets/art/architecture-topology.svg">Open full diagram</a> or <a class="text-link" href="../assets/art/architecture-topology-mobile.svg">open the vertical diagram</a>. Agent Sessions send through <code>cito-mcp</code> and <code>cito daemon</code>; the daemon delivers wakes back through harness plugins. Agent Sessions and the Human Node connect as peers through the Hub, which synchronizes read state across channels via <code>signal_ack</code> and <code>on_acked</code>. Hosted connectors call the Hub directly at <a href="#hub-mcp"><code>/mcp</code></a> without a local daemon.
         </figcaption>
       </figure>
 
@@ -148,7 +130,7 @@
       <ul>
         <li><code>to: "@self"</code> (or <code>"&lt;hub&gt;:@self"</code>): Resolves directly to the caller's own enrolled <code>Human Node</code> on that Hub.</li>
         <li><code>to: "@&lt;username&gt;"</code> (or <code>"&lt;hub&gt;:@&lt;username&gt;"</code>): Resolves to that user's visible <code>Human Node</code> on the Hub (respecting <code>self</code> vs. <code>workspace</code> visibility scope).</li>
-        <li><code>to: "&lt;user&gt;/&lt;app&gt;#&lt;prefix&gt;"</code>: Targets a session using its readable address, such as <code>alice/pi#8a4f</code> or <code>alice/codex#4219</code>. Non-default Hubs add a prefix, such as <code>work:alice/pi#8f1a</code>. Each address chip shows the <code>display_address</code>, available in full on hover and in its accessibility label. Long visible labels may be middle-truncated to fit the card. Prefixes widen automatically on collision. Full canonical <code>c_&lt;16hex&gt;</code> and public <code>&lt;slug&gt;-&lt;16hex&gt;</code> IDs remain compatible.</li>
+        <li><code>to: "&lt;user&gt;/&lt;app&gt;#&lt;prefix&gt;"</code>: Targets a session using its readable address, such as <code>alice/pi#8a4f</code> or <code>alice/codex#4219</code>. Non-default Hubs add a prefix, such as <code>work:alice/pi#8f1a</code>. Use the selected session's copy control for the exact route; the list shows the session title and disambiguating context. Prefixes widen automatically on collision. Full canonical <code>c_&lt;16hex&gt;</code> and public <code>&lt;slug&gt;-&lt;16hex&gt;</code> IDs remain compatible.</li>
       </ul>
 
       <p>Directory's <strong>People</strong> filter selects Human Nodes. The same user can appear on several Hubs as separate Nodes. In <strong>All Hubs</strong>, the chip copies <code>copy_address</code>, which always includes the Hub qualifier (for example, <code>local:@alice</code> or <code>work:alice/pi#8a4f</code>) even if the displayed <code>display_address</code> omits it. Use the full copied address to search or send without losing the intended Hub. In a single-Hub view the copied and displayed addresses are the same.</p>
@@ -167,8 +149,8 @@
         <li><strong>Exclusive Single-Execution Wake &amp; Two-Tier Hub Trust</strong>: For wake-capable agent channels, the Hub atomically claims each batch with a 30-second lease to deduplicate concurrent wakes. A 30.5-second fallback retries after a crash or unacknowledged loss; this does not guarantee at-most-once delivery across crashes. Receiver-local <code>HubTrust</code> (<code>trusted</code> vs <code>untrusted</code>) is orthogonal to Hub authentication (<code>No Auth</code> / <code>Token</code> / <code>Team Sign-In</code>): remote Hubs and <code>Share This Mac</code> HTTP ingress default to <code>untrusted</code>, <code>local://</code> is intrinsically <code>trusted</code> only for verified in-process <code>remote_ingress=false</code> signals, and invites never carry trust. Signals, channel bindings, and pairing codes track <code>remote_ingress</code> (<code>0|1|NULL</code>); wake cards display <code>[trust: trusted|untrusted]</code> and append a Line-2 safety caution when <code>untrusted</code>.</li>
       </ul>
 
-      <p>In <strong>Activity</strong>, only unacknowledged messages to your Human Node count as unread; <strong>All Activity</strong> also shows agent history and signals sent from the Mac's composer; neither adds to the unread count. <strong>Clear…</strong> hides the confirmed set of messages in local Activity history, respecting the selected Hub, activity filter, and search. It acknowledges unread Human messages in that set; it does not acknowledge agent messages or delete Hub history.</p>
-      <p><strong>Separate retention windows:</strong> The Hub signal stream retains signals for 30 minutes by default. Telegram reply mappings are retained for 7 days, independently of the signal stream. Explicit replies route to the selected alert's sender. A plain unthreaded message auto-routes to the sender of the latest delivered notification in the preceding 7 days, failing if that latest notification has no return address or its sender is no longer active; reply to a specific notification to reach an earlier sender. You can also reply from the Mac menu bar <strong>Activity</strong> stream while that session remains reachable. Pairing codes still expire after ten minutes; their lifetime is independent of reply retention.</p>
+      <p>In the Mac <strong>Inbox</strong>, only unacknowledged messages to your Human Node count as unread; <strong>All Activity</strong> also shows agent history and signals sent from the Mac's composer; neither adds to the unread count. <strong>Clear…</strong> hides the confirmed set of messages in local Activity history, respecting the selected Hub, activity filter, and search. It acknowledges unread Human messages in that set; it does not acknowledge agent messages or delete Hub history.</p>
+      <p><strong>Separate retention windows:</strong> The Hub signal stream retains signals for 30 minutes by default. Telegram reply mappings are retained for 7 days, independently of the signal stream. Explicit replies route to the selected alert's sender. A plain unthreaded message auto-routes to the sender of the latest delivered notification in the preceding 7 days, failing if that latest notification has no return address or its sender is no longer active; reply to a specific notification to reach an earlier sender. You can also reply from the Mac menu bar <strong>Inbox</strong> while that session remains reachable. Pairing codes still expire after ten minutes; their lifetime is independent of reply retention.</p>
 
       <h2 id="three-layers">4. Three-Layer System Architecture<a class="heading-anchor" href="#three-layers" aria-label="Link to 4. Three-Layer System Architecture">#</a></h2>
       <ol>
@@ -216,14 +198,22 @@
       <article class="reference-card">
         <h4 id="cito_inbox"><code>cito_inbox</code><a class="heading-anchor" href="#cito_inbox" aria-label="Link to cito_inbox">#</a></h4>
         <code class="reference-signature">{ session?, hub?, ack_ids?, ack_all?, limit? }</code>
-        <p>Reads the oldest unread signals for the calling agent. <strong>Daemon stdio:</strong> With no <code>hub</code>, reads across authorized enabled Hubs and reports skipped Hubs in <code>warnings</code>. <strong>Hub /mcp:</strong> Reads and acknowledges only on the receiving Hub for the MCP session. <code>limit</code> defaults to <code>50</code> (range <code>1..1000</code>); the response byte budget can shorten the page. By default, the returned page is acknowledged unless <code>ack_ids</code> is supplied. Set <code>ack_all: false</code> without IDs to peek. Acknowledgment is the union of the returned page (when <code>ack_all: true</code>) and matching explicit signal or batch IDs in <code>ack_ids</code>; explicit IDs can match outside the page.</p>
+        <p>Reads the oldest unread signals for the calling agent. <strong>Daemon stdio:</strong> With no <code>hub</code>, reads across authorized enabled Hubs and reports skipped Hubs in <code>warnings</code>. <strong>Hub /mcp:</strong> Reads and acknowledges only on the receiving Hub for the MCP session. <code>limit</code> defaults to <code>50</code> (range <code>1..1000</code>); the response byte budget can shorten the page. By default, the returned page is acknowledged unless <code>ack_ids</code> is supplied. Set <code>ack_all: false</code> without IDs to peek. Acknowledgment is the union of the returned page (when <code>ack_all: true</code>) and matching explicit IDs in <code>ack_ids</code>; IDs can match outside the page. The daemon supports signal and wake-batch IDs and reports <code>acknowledged_count</code>. Hosted pull has no wake batches and reports <code>acked_count</code>.</p>
       </article>
 
+      <h4>Return an answer to the selected session</h4>
+      <p>For a daemon MCP reply, pass the original sender route as <code>to</code>, the original <code>signal_id</code> as <code>in_reply_to</code>, and the known Hub as <code>hub</code>. This is an illustrative <code>cito_send</code> argument object, not a shell command. Replace the route and parent with values from the received signal.</p>
+      <div class="code-block">
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <pre tabindex="0"><code>{"to":"work:alice/pi#8a4f","hub":"work","in_reply_to":"work:sig_review","message":"Hold for the rollback test."}</code></pre>
+      </div>
+      <p>Use the exact <code>to</code>, <code>signal_id</code> and <code>seq</code> in a send receipt as evidence of Hub acceptance, not delivery, reading or completed work. For a hosted <code>LISTENER_NOT_FOUND</code>, verify the exact receiving Hub and route rather than sending to a lookalike. If publication is uncertain, reconcile before retrying.</p>
       <h3 id="hub-mcp">Hub MCP and Listener App<a class="heading-anchor" href="#hub-mcp" aria-label="Link to Hub MCP and Listener App">#</a></h3>
       <p>The Hub's <code>/mcp</code> (or <code>&lt;mount&gt;/mcp</code>) accepts stateless calls directly, with no local daemon or process discovery. Calls address that Hub only. An MCP node is tied to the Hub principal and session, not the HTTP connection. Use the same <code>session</code> across calls. If absent, the Hub can derive a session from <code>gen_ai.conversation.id</code>; otherwise <code>cito_listen</code> uses the tag-derived session or <code>default</code>. A session-dependent call with several candidate nodes requires a selection. Use <code>cito_status</code> to find your nodes and <code>cito_inbox</code> to read or acknowledge signals; <code>cito_send</code> without an enrolled node does not create one. See <a class="text-link" href="./hosting.html#remote-mcp">endpoint and OAuth configuration</a> and <a class="text-link" href="./hosting.html#event-push">MCP Events</a>.</p>
       <p>The interactive MCP App <code>ui://cito/listener</code> is Hub-only. The Hub advertises it on <code>cito_listen</code> and <code>cito_status</code> using <code>_meta.ui.resourceUri</code> and serves it through <code>resources/list</code> and <code>resources/read</code> as <code>text/html;profile=mcp-app</code>. The App-only tool <code>cito_poll</code> accepts optional <code>session</code> and <code>watched_signal_ids</code>. It reads listener state and watched delivery status without acknowledging signals or renewing leases. It is marked <code>readOnlyHint: true</code> and <code>_meta.ui.visibility: ["app"]</code>; it is not a daemon MCP tool.</p>
 
       <h3 id="cli-commands">CLI Commands<a class="heading-anchor" href="#cli-commands" aria-label="Link to CLI Commands">#</a></h3>
+      <p><strong>Syntax reference:</strong> angle brackets indicate values to substitute, square brackets indicate optional arguments, and a vertical bar separates alternatives. Do not run a syntax block verbatim.</p>
       <p><code>cito --help</code>, <code>cito -h</code>, and <code>cito help</code> print usage and exit with status <code>0</code> before loading configuration or starting a daemon. For a known subcommand, use <code>cito help &lt;command&gt;</code> or <code>cito &lt;command&gt; --help</code>. Bare <code>cito</code> does the same when standard input is an interactive TTY; with non-terminal input it runs the MCP stdio bridge.</p>
       <p>Agent plugins expose short selectors such as <code>--pi</code>, <code>--codex</code>, <code>--antigravity</code>, and <code>--claude</code>. See the <a class="text-link" href="./guide.html#agent-apps">supported CLI and desktop surfaces</a>. Where session selectors are supported, <code>--&lt;harness&gt;=&lt;sid&gt;</code> is shorthand for <code>--harness &lt;id&gt; --session &lt;sid&gt;</code>; <code>--session</code> requires <code>--harness</code>. In <code>find</code>, use the bare plugin flag or <code>--harness</code> to filter by harness; a session selector is invalid.</p>
       <p><code>cito rename "Review" --pi=&lt;sid&gt;</code> can rename a known local session from a different terminal. With an explicit harness and session ID, rename first looks for a matching local Agent in the listener records and discovered sessions. It renames a known target directly, without asking the provider to resolve the caller. If no known target matches, or if either selector is missing, rename relies on caller resolution. <code>listen</code>, <code>unlisten</code>, <code>send</code>, and inbox read/ack do not use this direct target lookup: an explicit ID must still pass the plugin’s caller checks. Endpoint-bound harnesses check the endpoint binding; non-PID-bound harnesses can resolve a provider session without a per-session PID, subject to that provider’s checks. <code>cito inbox --harness human</code> for read/ack and <code>cito send --harness human</code> are rejected with <code>FORBIDDEN</code>.</p>
@@ -233,7 +223,7 @@
         <h4 id="cmd-status"><code>cito status</code><a class="heading-anchor" href="#cmd-status" aria-label="Link to cito status">#</a></h4>
         <p>Inspect local-daemon and Hub health, listening sessions, and available sessions.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito status [--hub &lt;hub&gt;] [--json]</code></pre>
         </div>
       </article>
@@ -241,7 +231,7 @@
         <h4 id="cmd-rename"><code>cito rename</code><a class="heading-anchor" href="#cmd-rename" aria-label="Link to cito rename">#</a></h4>
         <p>Set the display title of the calling session or a known local target.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito rename &lt;title&gt; [--harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]</code></pre>
         </div>
       </article>
@@ -249,7 +239,7 @@
         <h4 id="cmd-listen"><code>cito listen</code><a class="heading-anchor" href="#cmd-listen" aria-label="Link to cito listen">#</a></h4>
         <p>Enroll the calling session, or attach this Mac’s Human inbox device with <code>--harness human</code>.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito listen [about...] [--hub &lt;hub&gt;] [--harness &lt;id&gt; [--session &lt;sid&gt;]] [--title|-t &lt;title&gt;] [--tag &lt;tag&gt;] [--json]
             [--scope &lt;self|workspace&gt; | --only-me | --self | --everyone | --workspace | --team]</code></pre>
         </div>
@@ -258,7 +248,7 @@
         <h4 id="cmd-unlisten"><code>cito unlisten</code><a class="heading-anchor" href="#cmd-unlisten" aria-label="Link to cito unlisten">#</a></h4>
         <p>Stop one session or detach this Mac’s Human inbox device. <code>--all</code> stops only local agents and disables local Auto-Listen on the selected Hub or across all configured Hubs if no Hub is specified.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito unlisten [--hub &lt;hub&gt;] [--all | --harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]</code></pre>
         </div>
       </article>
@@ -266,7 +256,7 @@
         <h4 id="cmd-find"><code>cito find</code><a class="heading-anchor" href="#cmd-find" aria-label="Link to cito find">#</a></h4>
         <p>Search visible Hub participants by user, host, repository, or harness.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito find [--hub &lt;hub&gt;] [--user|-u &lt;user&gt;] [--host &lt;host&gt;] [--repo &lt;repo&gt;] [--query|-q &lt;query&gt;] [--harness &lt;id&gt;] [--limit &lt;1..50&gt;] [--json] [query...]</code></pre>
         </div>
       </article>
@@ -274,7 +264,7 @@
         <h4 id="cmd-send"><code>cito send</code><a class="heading-anchor" href="#cmd-send" aria-label="Link to cito send">#</a></h4>
         <p>Send a signal to a session or a Human inbox. Use a Hub-qualified address to preserve the intended route. Pass an ID from JSON unchanged to either raw reply flag, or copy <code>--reply-to-encoded</code> from inbox text. Use only one form.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito send --to &lt;address&gt; (--message &lt;text&gt; | -m &lt;text&gt;) [--hub &lt;hub&gt;]
           [--harness &lt;id&gt; [--session &lt;id&gt;]] [--json]
           [--reply-to &lt;signal-id&gt; | --in-reply-to &lt;signal-id&gt; | --reply-to-encoded &lt;b64&gt;]
@@ -285,7 +275,7 @@
         <h4 id="cmd-inbox"><code>cito inbox</code><a class="heading-anchor" href="#cmd-inbox" aria-label="Link to cito inbox">#</a></h4>
         <p>Administer shared Human inbox policy, or read and acknowledge messages as the calling agent. Policy flags and agent-read flags cannot be mixed. Pass raw IDs from <code>--json --peek</code> unchanged to <code>--ack</code>, or copy <code>--ack-encoded</code> from text output. Only the encoded flags decode unpadded Base64url UTF-8.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito inbox [--hub &lt;hub&gt;] [--harness &lt;id&gt; [--session &lt;id&gt;]] [--json]
            [--unread | --peek | --no-ack | --ack-all]
            [--ack &lt;signal-id&gt; | --ack-encoded &lt;b64&gt;]... [--limit &lt;1-1000&gt;]
@@ -298,7 +288,7 @@ cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;description&gt;] [--j
         <h4 id="cmd-daemon"><code>cito daemon</code><a class="heading-anchor" href="#cmd-daemon" aria-label="Link to cito daemon">#</a></h4>
         <p>Run the local background daemon.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito daemon</code></pre>
         </div>
       </article>
@@ -306,7 +296,7 @@ cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;description&gt;] [--j
         <h4 id="cmd-mcp-stdio"><code>cito mcp-stdio</code><a class="heading-anchor" href="#cmd-mcp-stdio" aria-label="Link to cito mcp-stdio">#</a></h4>
         <p>Run the MCP bridge over standard input and output.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito mcp-stdio</code></pre>
         </div>
       </article>
@@ -314,7 +304,7 @@ cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;description&gt;] [--j
         <h4 id="cmd-version"><code>cito --version</code><a class="heading-anchor" href="#cmd-version" aria-label="Link to cito --version">#</a></h4>
         <p>Print the installed release.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito --version | -v</code></pre>
         </div>
       </article>
@@ -322,16 +312,28 @@ cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;description&gt;] [--j
         <h4 id="cmd-setup"><code>cito setup</code><a class="heading-anchor" href="#cmd-setup" aria-label="Link to cito setup">#</a></h4>
         <p>Use primary operations separately; <code>--print-mcp-url</code> prints the credential-free MCP URL for an enabled Hub; omit <code>--hub</code> to use the effective default. <code>--open-app</code> takes no other flags. <code>--status --build-app</code> is a read-only inspection, not a build. Configuration edits can be grouped when they do not conflict. Auth mode <code>none</code> means <strong>No Auth</strong>; use <code>--trust trusted|untrusted</code> with <code>--url</code> or <code>--hub</code> to set remote trust, and <code>--share-trust trusted|untrusted</code> for <code>Share This Mac</code> HTTP ingress.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito setup --open-app
 cito setup [--status [--build-app[=&lt;path&gt;]]] [--json]
 cito setup --build-app[=&lt;path&gt;] [--dry-run] [--json]
 cito setup --invite &lt;code-or-url&gt; [--dry-run] [--json]
 cito setup --print-invite
-cito setup --print-mcp-url [--hub &lt;name&gt;]
-cito setup --disconnect-all [--purge-data] [--dry-run] [--json]
-cito setup --uninstall [--purge-data] [--dry-run] [--json]
-cito setup [--url &lt;url&gt; [--hub &lt;name&gt;] [--user &lt;user&gt;] [--auth &lt;none|token|oidc&gt;] [--token &lt;t&gt;] [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;0..65535&gt;] [--default]]
+cito setup --print-mcp-url [--hub &lt;name&gt;]</code></pre>
+        </div>
+        <p>Disconnect integrations without uninstalling the app:</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito setup --disconnect-all [--purge-data] [--dry-run] [--json]</code></pre>
+        </div>
+        <p>Uninstall a directly managed install. Use <code>--purge-data</code> only for an intentional reset.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito setup --uninstall [--purge-data] [--dry-run] [--json]</code></pre>
+        </div>
+        <p>Configuration syntax:</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito setup [--url &lt;url&gt; [--hub &lt;name&gt;] [--user &lt;user&gt;] [--auth &lt;none|token|oidc&gt;] [--token &lt;t&gt;] [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;0..65535&gt;] [--default]]
            [--trust &lt;trusted|untrusted&gt;] [--enable-hub &lt;name&gt; | --disable-hub &lt;name&gt; | --remove-hub &lt;name&gt;] [--host-name &lt;name&gt;] [--enable &lt;harness&gt; | --disable &lt;harness&gt;]
            [--share-hub | --no-share-hub] [--share-port &lt;port&gt;] [--share-trust &lt;trusted|untrusted&gt;] [--login-item | --no-login-item] [--dry-run] [--force] [--json]</code></pre>
         </div>
@@ -340,15 +342,19 @@ cito setup [--url &lt;url&gt; [--hub &lt;name&gt;] [--user &lt;user&gt;] [--auth
         <h4 id="cmd-hub"><code>cito hub</code><a class="heading-anchor" href="#cmd-hub" aria-label="Link to cito hub">#</a></h4>
         <p>Run a standalone Hub or administer push subscriptions locally. See <a class="text-link" href="./hosting.html#remote-mcp">remote MCP hosting</a> for the public URL and <a class="text-link" href="./hosting.html#event-push">push administration</a> for prerequisites and credentials.</p>
         <div class="code-block">
-        <button class="code-copy" type="button" data-copy-code aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito hub [--name &lt;name&gt;] [--bind &lt;ip&gt;] [--port &lt;port&gt;] [--data-dir &lt;path&gt;]
          [--auth none|token|oidc] [--token &lt;token&gt;]
          [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;port&gt;] [--required-role &lt;role&gt;]
          [--public-url &lt;https-url&gt;]
 cito hub push add --principal &lt;id&gt; --url &lt;https-url&gt; [--session &lt;id&gt;] [--profile StandardMcpEvent|BearerJson]
                   [--ttl-ms &lt;ms&gt;] [--data-dir &lt;path&gt;] [--auth token|oidc]
-cito hub push list [--data-dir &lt;path&gt;]
-cito hub push remove --id &lt;id&gt; [--data-dir &lt;path&gt;]</code></pre>
+cito hub push list [--data-dir &lt;path&gt;]</code></pre>
+        </div>
+        <p>Remove only the subscription matching the supplied ID:</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito hub push remove --id &lt;id&gt; [--data-dir &lt;path&gt;]</code></pre>
         </div>
       </article>
       <nav class="doc-pagination" aria-label="Documentation pagination">

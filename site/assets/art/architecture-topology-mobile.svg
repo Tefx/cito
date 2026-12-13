@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="360" height="560" viewBox="0 0 360 560" role="img" aria-labelledby="title desc">
   <title id="title">Cito signal topology</title>
-  <desc id="desc">Agent sessions send MCP signals down to the Hub through the local daemon. The Hub sends wakes up to agent sessions through harness plugins. The Human inbox at the bottom exchanges signals and replies with the same Hub through Mac Activity or a Primary Telegram service.</desc>
+  <desc id="desc">Agent sessions send MCP signals down to the Hub through the local daemon. The Hub sends wakes up to agent sessions through harness plugins. The Human inbox at the bottom exchanges signals and replies with the same Hub through the Mac Inbox or a Primary Telegram service.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
       <path d="M2 1L8 5L2 9" fill="none" stroke="#86ACFF" stroke-width="2"/>
@@ -32,15 +32,15 @@
   <text class="title" x="180" y="258">Cito Hub</text>
   <text class="muted" x="180" y="283">HubEngine · SQLite WAL</text>
   <text class="muted" x="180" y="306">Nodes, signals &amp; leases</text>
-  <text class="muted" x="180" y="329">Embedded local:// or shared HTTP/SSE</text>
+  <text class="muted" x="180" y="329">local:// or HTTP/SSE :4291</text>
 
   <path class="lane" d="M62 356V406" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text class="lane-label" x="195" y="387">Activity &amp; Telegram Reply</text>
+  <text class="lane-label" x="195" y="387">Inbox &amp; Telegram Reply</text>
 
   <rect class="panel" x="22" y="414" width="316" height="86" rx="14"/>
-  <text class="title" x="180" y="442">Human Inbox</text>
-  <text class="muted" x="180" y="464">@alice</text>
-  <text class="muted" x="180" y="486">Mac Activity · Hub-hosted Telegram</text>
+  <text class="title" x="180" y="442">Human Node</text>
+  <text class="muted" x="180" y="464">@alice · 1..K channels</text>
+  <text class="muted" x="180" y="486">Mac Inbox · Hub-hosted Telegram</text>
 
   <text class="muted" x="180" y="524">A reply is a new signal routed through</text>
   <text class="muted" x="180" y="546">the Hub to the original agent session.</text>

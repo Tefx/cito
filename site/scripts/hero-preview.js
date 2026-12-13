@@ -1,38 +1,40 @@
 (() => {
-  // Copy the visible code text, preserving whitespace and decoded HTML entities.
-  const copyButtons = document.querySelectorAll(".copy-command-pill, [data-copy-code]");
-  for (const btn of copyButtons) {
-    const block = btn.closest(".code-block");
-    const status = document.createElement("p");
-    status.className = "copy-status";
-    status.setAttribute("aria-live", "polite");
-    status.setAttribute("aria-atomic", "true");
-    if (block) block.append(status);
-    else btn.parentElement.after(status);
+  const buttons = document.querySelectorAll('[data-copy-code]');
+  let pending = false;
+  for (const button of buttons) {
+    const block = button.closest('.code-block');
+    const code = block?.querySelector('pre code');
+    if (!code) continue;
+
+    const badge = button.querySelector('[data-copy-badge]');
+    const status = document.createElement('p');
+    status.className = 'copy-status';
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('aria-atomic', 'true');
+    block.append(status);
+    button.hidden = false;
+
     let resetTimer;
-    btn.addEventListener("click", async () => {
-      if (btn.disabled) return;
-      const badge = btn.querySelector("[data-copy-badge]");
+    button.addEventListener('click', async () => {
+      if (pending) return;
       clearTimeout(resetTimer);
-      btn.disabled = true;
-      status.textContent = "";
-      const command = (block ? block.querySelector("pre code") : btn.querySelector("code"))?.textContent;
+      pending = true;
+      for (const control of buttons) control.setAttribute('aria-disabled', 'true');
+      status.textContent = '';
       try {
-        if (command == null) throw new Error("Copy source unavailable");
-        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-        await navigator.clipboard.writeText(command);
-        if (badge) badge.textContent = "Copied ✓";
-        status.textContent = "Copied to clipboard.";
+        await navigator.clipboard.writeText(code.textContent);
+        if (badge) badge.textContent = 'Copied ✓';
+        status.textContent = 'Copied to clipboard.';
       } catch {
-        if (badge) badge.textContent = "Copy failed";
-        status.textContent = command == null ? "Copy source unavailable." : "Select the text and copy it manually.";
+        if (badge) badge.textContent = 'Copy failed';
+        status.textContent = 'Select the text and copy it manually.';
       } finally {
-        btn.disabled = false;
+        pending = false;
+        for (const control of buttons) control.removeAttribute('aria-disabled');
         resetTimer = setTimeout(() => {
-          if (badge) badge.textContent = "Copy";
+          if (badge) badge.textContent = 'Copy';
         }, 2000);
       }
     });
   }
-
 })();

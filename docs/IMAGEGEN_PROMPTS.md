@@ -13,6 +13,10 @@ Cito uses a clean cobalt identity and real AppKit screenshots. Assets must descr
 
 `site/assets/brand/cito-mark.svg`, both `cito-logo-*.svg` wordmarks, and `site/favicon.svg` use the same white C/core and pale outbound wave on cobalt. Wordmarks use plain contrasting type without stroke outlines. Keep contrast above 4.5:1 in both page themes.
 
+## Mountain relay illustration
+
+`site/assets/art/mountain-relay.svg` uses a 640 × 480 cobalt landscape with two bright relay endpoints at separate peaks and one continuous arc between them. Keep endpoint rings and the main arc legible at phone widths. All labels and the story belong in HTML, not in the illustration. The vector is decorative; it does not carry instructions or act as a control.
+
 ## Native interface captures
 
 From the repository root, regenerate the six assets directly into `site/assets/screenshots/` with the manifest-driven `generate_site_screenshots` integration test. It captures real headless AppKit views at 2× Retina resolution:
@@ -23,11 +27,11 @@ CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env CITO_UPDATE_SCREENSHOTS=1 
   -- ui::oracle_e2e::generate_site_screenshots --ignored --test-threads=1
 ```
 
-Inspect all six PNGs at their native sizes. Set HTML `width` and `height` to the 1× dimensions, including in the README, and keep the PNGs at 2× Retina. Keep alternative text and captions consistent across the pages that share an image.
+Inspect all six PNGs at their native sizes. Set HTML `width` and `height` to the 1× dimensions, including in the README, and keep the PNGs at 2× Retina. Keep alternative text and captions consistent across the pages that share an image. If a renderer assertion stops the run, distinguish the captures actually written from the previous files; do not relabel an earlier view as the current one.
 
-- `menu-dark.png` (760 × 988; 1×: 380 × 494): Personal and work Hub selectors, the pinned Codex session `Release review`, and `AVAILABLE ON THIS MAC` showing Pi (`Build checks` with `/reload`) and Claude Code (`Design review` with `+ Listen`). Activity shows `2 unread`.
-- `directory-dark.png` (1472 × 880; 1×: 736 × 440): Alternative text: “Directory showing network peers and local sessions grouped by Hub.” Caption: “Directory on macOS: the footer counts local candidates separately from network matches.” `All Nodes`, `Mine`, and `All Hubs`, with unclipped `People`, `Pi`, `Codex`, `Claude Code`, and `Antigravity` filters. Network rows show readable addresses and `Message` buttons. Under `Available on This Mac · personal`, `Design review` offers `+ Listen` and `Build checks` offers `/reload`. The footer shows `2 on this Mac` separately from the network counts.
-- `activity-dark.png` (1472 × 880; 1×: 736 × 440): All Activity shows two unread inbox messages, a passive agent message, and a sent reply with a quote. The passive and sent rows have no unread bars or Reply buttons. Read All and Clear… are in the filter bar.
+- `menu-dark.png` (680 × 1034; 1×: 340 × 517): Personal and work Hub selectors, Inbox with `2 unread`, Quick Search, and Settings. The listening fleet shows `Release review` on this Mac and `API migration` on another device. `AVAILABLE ON THIS MAC` shows Pi (`Build checks` with `/reload`) and Claude Code (`Design review` with `+ Listen`).
+- `directory-dark.png` (1472 × 880; 1×: 736 × 440): Alternative text: “Directory showing network peers and local sessions grouped by Hub.” Caption: “Directory on macOS: the footer counts local candidates separately from network matches.” `All Nodes`, `Mine`, and `All Hubs`, with unclipped `People`, `Pi`, `Codex`, `Claude Code`, and `Antigravity` filters. Network rows show names and disambiguating app, Hub and device metadata; the selected Human row exposes its copyable route below the list. Under `Available on This Mac · personal`, `Design review` offers `+ Listen` and `Build checks` offers `/reload`. The footer shows `2 on this Mac` separately from the network counts.
+- `activity-dark.png` (1472 × 880; 1×: 736 × 440): The retained earlier All Activity layout shows unread inbox messages, agent history and a sent reply with a quote. The current renderer stops before writing this file when the Activity fixture's list title exceeds its available width. After that check passes, use the new native reader capture and update its caption and social-card label. The Settings captures below were also retained because the renderer stops before those tabs.
 - `settings-apps-dark.png` (1040 × 1304; 1×: 520 × 652): The default global shortcut and local app controls appear above `Remote MCP Connectors`, which displays `https://cito.example.com/mcp` and `Copy MCP URL`.
 - `settings-channels-dark.png` (1040 × 920; 1×: 520 × 460): Hub selector, Hub-scoped `Inbox · @alice` showing `Telegram · Activity`, and paired Telegram with `@example_bot · Replies enabled`. Manage Service… is separate from the personal account controls.
 - `settings-hubs-dark.png` (1040 × 1148; 1×: 520 × 574): Hubs & Network shows Tailscale and Local IP, expanded Sharing Options, and connected Hubs. Sharing Options contains Prompt Guard, access, port, and Copy MCP URL. Copy Invite Code stays next to the selected address. The built-in `personal` Hub is marked Default; `work` has its own Copy MCP URL.
@@ -36,7 +40,7 @@ Do not generate mock UI artwork or modify labels in an image editor. Screenshot 
 
 ## Social preview
 
-`site/assets/og-card.png` is 1200 × 630. Use a neutral slate dot-grid, cobalt Cito lockup, the headline “Signals that wake the right session.”, the subtitle “One inbox. Every device. Your coding apps.”, a cobalt `brew install --cask tefx/tap/cito` pill, and the labels “Menubar badge + Activity replies” and “Human ↔ Hub ↔ Agent”. Composite the current menu and Activity captures with AppKit/CoreGraphics at their original aspect ratios, and export an RGBA PNG. Place the menu and Activity captures side by side with crisp rounded frames without overlapping or obscuring unread rows. Keep the install command readable at social-preview scale.
+`site/assets/og-card.png` is a 1200 × 630 RGBA PNG with a slate dot-grid, cobalt Cito lockup, the headline “Let your agents talk to each other.”, the subtitle “Signals between coding sessions and people.”, and a cobalt `brew install --cask tefx/tap/cito` pill. Composite menu and Activity using AppKit/CoreGraphics at their original aspect ratios. Place them side by side below the headline without overlapping or obscuring unread rows. The current labels are “Menubar inbox” and “Earlier Activity layout”; replace the latter after the reader capture is refreshed.
 
 ## Architecture diagram
 
@@ -44,4 +48,4 @@ Do not generate mock UI artwork or modify labels in an image editor. Screenshot 
 
 - **Agent Session Nodes:** Show both directions: Pi, Codex, Antigravity, and Claude Code send signals through `cito-mcp` and `cito daemon (:4290)` to the Hub; the daemon delivers wakes back to agent sessions via `Harness plugins`. Label the `self | workspace` scope.
 - **Cito Hub:** Embedded locally or shared on `:4291`. Show HubEngine (SQLite WAL), Node Registry & Leases (Node 1 ↔ Channels 1..K), durable signals, atomic wake claims, and supported auth and transports.
-- **Human Node (@alice) & Attached Channels (1..K):** MacBook menu bar and Activity inbox, Mac Studio menu bar, and Hub-hosted Telegram (admin bot service and user pairing). Replies and read acknowledgments share the Hub path (`signal_ack / on_acked`); passive Telegram reading does not clear badges.
+- **Human Node (@alice) & Attached Channels (1..K):** Mac Inbox and menu bar, other attached Macs, and Hub-hosted Telegram (admin bot service and user pairing). Replies and read acknowledgments share the Hub path (`signal_ack / on_acked`); passive Telegram reading does not clear badges.

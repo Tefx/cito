@@ -1,36 +1,31 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
+  --paper: #faf7ef;
+  --panel: #efebe0;
+  --ink: #1d232b;
+  --muted: #4b5666;
+  --rule: #c7c1b4;
+  --cobalt: #1746a5;
+  --on-cobalt: #ffffff;
+  --tint: #e4ecfd;
+  --warning: #784306;
+  --sans: system-ui, -apple-system, sans-serif;
+  --serif: Georgia, 'Times New Roman', serif;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+  --gutter: clamp(1rem, 4vw, 3rem);
+  --shell: 84rem;
+}
 
-  /* Slate surfaces and a lighter cobalt for text and controls on dark backgrounds. */
-  --bg-canvas: #0C0E12;
-  --bg-elevated: #12151C;
-  --bg-surface: #171B24;
-  --bg-surface-hover: #1E2330;
-  --bg-glass: rgba(18, 21, 28, 0.82);
-
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --border-accent: rgba(134, 172, 255, 0.45);
-
-  --text-primary: #F3F4F6;
-  --text-secondary: #A9B0BF;
-  --text-warning: #FFB340;
-
-  --accent-primary: #86ACFF;
-  --accent-primary-soft: rgba(134, 172, 255, 0.14);
-
-  /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
-  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
-
-  --space-md: 1.5rem;
-  --space-lg: 3.75rem;
-
-  --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1.125rem;
-
-  --sticky-header-clearance: 4.75rem;
-  --container-max: 74rem;
-  --docs-max: 77rem;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #181b21;
+    --panel: #232831;
+    --ink: #f6f3eb;
+    --muted: #bcc5d2;
+    --rule: #4c5666;
+    --cobalt: #a5bfff;
+    --on-cobalt: #111a32;
+    --tint: #263553;
+    --warning: #ffc583;
+  }
 }
