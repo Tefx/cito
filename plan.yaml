@@ -72291,7 +72291,7 @@ phases:
       scoped rustfmt --edition 2021 --check and git diff --check passed.'
   - id: v102.fix-late-prepublication-rejection
     name: Fix Late Definitive Pre-Publication Rejection After UI Timeout (V102-GATE-06)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -72378,6 +72378,28 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-13T06:49:29.404135Z'
+    done_at: '2026-12-13T07:10:55.106273+00:00'
+    evidence: 'Fast-forwarded commit 92c6c10034f01ea7760ea80b7d1ecfe870b5387e onto
+      ux/experience-rebuild (strictly src/macos/WorkspaceState.swift and crates/cito-native/tests/support/ui/settlement.rs;
+      zero blocked paths or Rust/protocol/TTL/version changes), removed worktree and
+      branch (~1.37 GB reclaimed), and synced CodeGraph.
+
+
+      - V102-GATE-06: Removed pending != nil from the positive non-publication rejection
+      guard in WorkspaceState.swift:137-143 so a same-authority, single current initial
+      request (requests.count == 1, submission.requestId == request) with ok==false,
+      committed==false, outcome_unknown==false restores .fresh safe retry even after
+      UI timeout and protection-window expiry, while keeping ambiguous/legacy, stale/multi-lookup,
+      deauthorized, and newer-edited drafts fail-closed.
+
+      - Regression & checks on 92c6c100: settlement.rs:1348 real daemon LISTENER_NOT_FOUND
+      after both deadlines followed by Return retry (one normal send_signal, one Hub
+      publication) failed on base reducer (/tmp/cito-v102-late-rejection.yV9ia6/baseline.log)
+      and passed with the fix; ui::settlement:: 39 passed / 0 failed (/tmp/cito-v102-late-rejection.yV9ia6/settlement.log);
+      full headless ui:: 324 passed / 0 failed / 1 ignored (/tmp/cito-v102-late-rejection.yV9ia6/ui.log);
+      both production and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds
+      passed (/tmp/cito-v102-late-rejection.yV9ia6/{production,oracle}.log); scoped
+      rustfmt --edition 2021 --check and git diff --check passed.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
