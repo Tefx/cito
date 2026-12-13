@@ -76775,7 +76775,7 @@ phases:
   - id: v104.remediate-cli-join-pi-and-site-test
     name: Remediate CLI Real-Data Preservation, Join Preview Auto/Dedup, Pi Pending
       Card & Site WEB-01 Anchor Check
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -76889,6 +76889,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-13T17:15:11.496068Z'
+    done_at: '2026-12-13T17:44:33.956311+00:00'
+    evidence: 'Commit 0bb2e1ccb0ab1578c8de5e100e556192c0a23523 fast-forwarded onto
+      ux/experience-rebuild; worktree and temporary branch removed. Selectively dropped
+      http_actions.rs in-lock dedup and concurrency matrix per Architect narrowing
+      directive local:sig_0c17b6f606a94f8bac0d546a34fdc040, keeping: (1) cli.rs:936-941,1399-1430
+      removal of split_whitespace re-wrapping and switch of unbadged compact_cwd to
+      sanitize_single_line_text; (2) host_hub.rs:639 / config.rs undetermined invite
+      preview returning "auto" ("none" for local://) while preserving discovery fallback;
+      (3) site-clipboard.mjs 110-pair inclusion + uniqueness check; (4) plugins/pi/cito-bridge.ts:328
+      pending call card removal of redundant Next line. Verified: cargo fmt --all
+      -- --check (0), cargo clippy --workspace --all-targets --locked -- -D warnings
+      (0), git diff --check (0), Site Node 41/41, Pi Node 1/1, core::cli 20/20, core::config
+      24/24 (1 ignored), daemon::discovery_and_setup 45/45, daemon::config_and_hubs
+      41/41 (1 ignored), daemon::mcp_and_inbox 74/74, ui::settings_hubs 60/60, Rust
+      Pi host/distribution 3/3.'
   - id: v104.consolidate-remediation-and-release-build
     name: Consolidate Tier 2 Remediation, Warning-Free Release Build & Staged Binary
       Refresh
