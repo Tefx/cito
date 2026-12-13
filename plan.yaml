@@ -76924,7 +76924,7 @@ phases:
   - id: v104.consolidate-remediation-and-release-build
     name: Consolidate Tier 2 Remediation, Warning-Free Release Build & Staged Binary
       Refresh
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -76995,3 +76995,5 @@ phases:
     - v104.remediate-macos-directory-and-oracle
     - v104.remediate-cli-join-pi-and-site-test
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T17:51:58.066955Z'
