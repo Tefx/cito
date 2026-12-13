@@ -71664,7 +71664,7 @@ phases:
   - id: v102.fix-placeholder-and-hub-recovery
     name: Fix Enabled Input Placeholder Contrast (DELTA-01) & Disabled-Hub Activity
       Details Recovery (DELTA-02) (v102)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Close both `DISPROVEN` findings `DELTA-01` and `DELTA-02`\
       \ from `v102.audit-uiux` [`/tmp/cito-v102-audit-uiux.report.json`] on `git:2aba644f73e8f83df7dfb44458625aeb0bc0a044`):\n\
@@ -71766,6 +71766,24 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T04:00:05.467206Z'
+    done_at: '2026-12-13T04:23:19.641536+00:00'
+    evidence: 'Fast-forwarded commit 915a47edcae846c9753580a1b14b9a4c51f3439c onto
+      ux/experience-rebuild (11 files strictly within src/macos/*.swift and crates/cito-native/tests/support/ui/{directory,oracle_e2e}.rs;
+      zero blocked paths), removed worktree/branch (~1.36 GB reclaimed), and synced
+      CodeGraph. Closed DELTA-01 via shared setEntryPlaceholder (CitoPalette.secondaryText
+      >= 4.5:1 in both Light 8.60-8.90:1 and Dark 10.63-10.76:1 across Composer, Secure
+      token, Hub Name, Channels Account, search, and rename) plus generalized HeadlessOracle
+      placeholder contrast & attributed-width checks across all enabled empty text
+      inputs. Closed DELTA-02 in InboxSurface/SurfaceStates: Activity Details resolves
+      configured hubs including disabled profiles (opening & focusing Enable), opens
+      Hubs & Network for removed hubs, and rechecks visit/scope/selection/authority
+      before navigating while keeping Reply/Mark Read absent on outbound/agent history.
+      Verified on 915a47ed: full ui:: suite 320 passed / 0 failed / 1 ignored (/tmp/cito-v102-recovery-ui.log),
+      targeted capture & regression tests 5 passed (/tmp/cito-v102-recovery-captures.log),
+      production and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds passed
+      (/tmp/cito-v102-recovery-prod.log, /tmp/cito-v102-recovery-oracle.log), rustfmt
+      and git diff --check passed, and refreshed PNGs in /tmp/cito-v102-captures/
+      were visually inspected.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
