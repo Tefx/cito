@@ -71473,6 +71473,7 @@ phases:
     - v102.fix-placeholder-and-hub-recovery
     - v102.verify-ui-runtime
     - v102.audit-uiux
+    - v102.fix-gate-defects
     agent: gate-reviewer
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
@@ -71810,6 +71811,128 @@ phases:
       (/tmp/cito-v102-recovery-prod.log, /tmp/cito-v102-recovery-oracle.log), rustfmt
       and git diff --check passed, and refreshed PNGs in /tmp/cito-v102-captures/
       were visually inspected.'
+  - id: v102.fix-gate-defects
+    name: 'Fix v102 Gate Defects: Compact Inbox Back+Return Parity, Uncertain Composer
+      Deduplication Window & Byte-Preserving ActivityIdentity (v102)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (Close all three blocking `DISPROVEN` findings `V102-GATE-01`,\
+      \ `V102-GATE-02`, and `V102-GATE-03` from `v102.gate` [`/tmp/cito-v102-gate.report.json`]\
+      \ on `git:017c600a370fcc131ec13e4c2df7e8e6a5b488d3`):\n\n1. **V102-GATE-01 (`MAC-02`,\
+      \ `MAC-05`, `MAC-06`, `SHIP-02`) — Compact Inbox Back + Return keyboard parity**:\n\
+      \   - Files: `src/macos/InboxSurface.swift:140-160`, `src/macos/DirectorySurface.swift:832-852,1550-1558,1607-1621`,\
+      \ `src/macos/GlobalHotKey.swift:182-200`, `crates/cito-native/tests/support/ui/directory.rs`.\n\
+      \   - When clicking a replyable row in compact Inbox opens the reader + empty\
+      \ reply editor and the user activates `Back to Inbox` (`backToActivityList`),\
+      \ `composerState.draft` currently remains mounted even when empty, causing `handleDirectorySearchReturn`\
+      \ (`guard composerState.draft == nil`) to swallow `Return` on the restored row\
+      \ instead of reopening the reader and focusing the editor.\n   - Required postcondition:\
+      \ `Back` followed by `Return` on the same eligible row restores the reader and\
+      \ focuses the editor without emitting `send_signal`. Either retire an empty,\
+      \ non-marked, non-submitting draft on `Back`, or restore/reuse it safely on\
+      \ `Return`—never discarding or retargeting nonempty drafts, active IME/marked\
+      \ text, or an outstanding/uncertain submission.\n   - Extend the compact Inbox\
+      \ AppKit event test in `crates/cito-native/tests/support/ui/directory.rs` with\
+      \ a replyable row, initial click, `Back`, actual `Return` event, editor focus,\
+      \ reader visibility, and zero-`send_signal` assertions (plus guard coverage\
+      \ ensuring nonempty/marked/in-flight drafts are preserved).\n\n2. **V102-GATE-02\
+      \ (`MAC-06`, `E2E-07`) — Uncertain composer deduplication protection window**:\n\
+      \   - Files: `src/macos/WorkspaceState.swift:61-110,260-290,346-357`, `src/macos/DirectorySurface.swift:1001-1072`,\
+      \ `src/macos/Models.swift:26-32`, `src/macos/HeadlessOracle.swift` (if deterministic\
+      \ clock/window injection or diagnostic inspection is needed), `crates/cito-native/tests/support/ui/{settlement,render_stability}.rs`\
+      \ (note daemon/Hub `local_sent_idempotency` uses a 30-minute `1_800_000 ms`\
+      \ protection window in `crates/cito-native/src/core/daemon/mcp.rs:2575`).\n\
+      \   - If a send commits on the Hub but its receipt is withheld until timeout\
+      \ transitions the attempt to `.uncertain`, `Send` currently re-enables with\
+      \ the same `composerDraftIdempotencyKey` and no submitted timestamp / expiry\
+      \ fence, allowing an explicit retry after the 30-minute deduplication window\
+      \ expires to publish a duplicate message.\n   - Required postcondition: Track\
+      \ the submission timestamp and deduplication protection window (matching the\
+      \ 30-minute `1_800_000 ms` daemon/Hub protection window, with an injectable\
+      \ deterministic clock/window threshold for tests) on the attempt state. An unchanged\
+      \ `.uncertain` attempt may re-enter `send_signal` ONLY while replay protection\
+      \ is known valid for that attempt and authority; once expired, keep the draft\
+      \ intact, block silent key reuse or key rotation + auto-resend, and surface\
+      \ a clear reconciliation / explicit-new-intent diagnostic and user path (while\
+      \ still settling cleanly if a late receipt arrives).\n   - Add controlled clock/window\
+      \ boundary tests with real producer receipts in `crates/cito-native/tests/support/ui/{settlement,render_stability}.rs`\
+      \ covering: retry before expiry (deduplicated), late receipt settlement, and\
+      \ no second publication after expiry (draft preserved, reconciliation/explicit-new-intent\
+      \ surfaced).\n\n3. **V102-GATE-03 (`MAC-05`, `SHIP-02`, `E2E-08`) — Byte-preserving\
+      \ opaque Activity selection key**:\n   - Files: `src/macos/DirectoryCell.swift:13-19`,\
+      \ `src/macos/DirectorySurface.swift:266,475,516,1049-1060,1362-1397,1667-1723,1908`,\
+      \ `src/macos/InboxSurface.swift:144-195,216`, `src/macos/MessageReaderView.swift:61-75,108-136`,\
+      \ `src/macos/Companion.swift:1045-1079`, `src/macos/WorkspaceState.swift:236-295,365-380`,\
+      \ `src/macos/Models.swift:852-910` (`TransientFeedbackStore.Key`), `src/macos/HeadlessOracle.swift:73,455,2033`,\
+      \ `crates/cito-native/tests/support/ui/directory.rs`.\n   - Two valid signals\
+      \ on the same Hub can have byte-distinct UTF-8 suffixes (`\\xc3\\xa9` NFC vs\
+      \ `e\\xcc\\x81` NFD) that compare equal under Swift `String ==` / `Hashable`\
+      \ / `Set<String>` / `activityIdentity`, causing `renderActivityRows` (`selectionChanged\
+      \ = false`), `updateTableRows`, reader/body/copy/feedback association, and reply/ACK/delete\
+      \ matching to alias onto the wrong message on refresh.\n   - Required postcondition:\
+      \ Replace Swift `String` equality/hashing across the full Activity identity\
+      \ orbit with ONE byte-preserving typed key (`ActivityIdentity` struct comparing\
+      \ Hub + exact UTF-8 bytes via `utf8.elementsEqual` / `Data(signal_id.utf8)`\
+      \ with byte-exact `Hashable`) driving selection/anchors (`renderActivityRows`,\
+      \ `updateTableRows`, `selectedActivity`), reader/control identity (`MessageReaderView`),\
+      \ `TransientFeedbackStore` keys (ensure `TransientFeedbackStore.Key` cannot\
+      \ collapse byte-distinct targets under Swift `String` `Hashable`), `activityBody`\
+      \ pending/expanded matching, `pendingMessageCopy` matching, `HeadlessOracle`\
+      \ activity lookup/reporting, and reply/ACK/delete/auto-ACK admission—while preserving\
+      \ exact wire and persisted `signal_id` spelling unchanged.\n   - Add a real\
+      \ producer-to-reader regression in `crates/cito-native/tests/support/ui/directory.rs`\
+      \ with both UTF-8 forms (`\\xc3\\xa9` and `e\\xcc\\x81`) and distinct bodies,\
+      \ selection of the second row, a correlated refresh modifying another visible\
+      \ row, delayed copy/body replies, and exact action (`ack_signals`, reply, delete/copy)\
+      \ identity assertions.\n\nBoundary:\n- scope.allowed_paths: `src/macos/*.swift`,\
+      \ `crates/cito-native/tests/support/ui/*.rs`.\n- scope.blocked_paths: `plan.yaml`,\
+      \ `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.\n\nAdmit:\n\
+      - V102-GATE-01: Compact Inbox `Back` followed by `Return` on an eligible replyable\
+      \ row restores the reader and focuses the editor without emitting `send_signal`,\
+      \ while preserving nonempty, marked-text, or in-flight/uncertain drafts; compact\
+      \ Inbox AppKit test exercises click -> `Back` -> `Return` -> focus + zero-send.\n\
+      - V102-GATE-02: Unchanged `.uncertain` composer attempts can only resend within\
+      \ the known-valid 30-minute (`1_800_000 ms`) replay-protection window for that\
+      \ attempt/authority; past expiry, the draft is preserved with a reconciliation/explicit-new-intent\
+      \ path and never silently reuses/rotates the key to publish a duplicate; controlled\
+      \ clock/window tests with real producer receipts cover pre-expiry retry, late\
+      \ receipt, and post-expiry non-publication.\n- V102-GATE-03: A single byte-preserving\
+      \ `ActivityIdentity` drives the entire Activity selection, `updateTableRows`,\
+      \ reader/control, `TransientFeedbackStore`, pending body/copy, `HeadlessOracle`,\
+      \ and reply/ACK/delete orbit with wire/persisted spelling unchanged; real producer-to-reader\
+      \ regression with NFC/NFD signal IDs proves zero aliasing across refresh, delayed\
+      \ copy/body replies, and exact actions.\n- Verification passes: `CITO_UI_HEADLESS=1\
+      \ cargo test --locked -p cito-native --test native ui:: -- --test-threads=2`,\
+      \ both Swift `-O -warnings-as-errors` builds (production & `-DCITO_HEADLESS_ORACLE`),\
+      \ scoped `rustfmt --edition 2021 --check`, and `git diff --check`.\n\nRecovery:\n\
+      - Repair in place strictly within `allowed_paths` without weakening assertions,\
+      \ fabricating oracle bypasses, or touching blocked paths or `DONE` steps."
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2 (plus production and -DCITO_HEADLESS_ORACLE Swift -O
+      -warnings-as-errors builds, scoped rustfmt --edition 2021 --check, and git diff
+      --check)'
+    evidence_template: 'Commit SHA, changed files strictly within allowed_paths, full
+      CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native ui:: --
+      --test-threads=2 results (including V102-GATE-01/02/03 regressions), both Swift
+      -O -warnings-as-errors builds (production & -DCITO_HEADLESS_ORACLE), scoped
+      rustfmt --edition 2021 --check, and git diff --check.'
+    refs:
+    - docs/EXPERIENCE.md
+    - src/macos/InboxSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/GlobalHotKey.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/Models.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    depends_on:
+    - v102.fix-placeholder-and-hub-recovery
+    agent: senior-engineer
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
