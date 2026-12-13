@@ -75013,7 +75013,7 @@ phases:
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite]\n\nDeliver:\n- Independent cutover runtime & installed-app\
       \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`):\n  1. Isolated installed `Cito.app`\
@@ -75048,10 +75048,12 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-13T10:53:10.628405Z'
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
       Mac Captures)
-    status: pending
+    status: claimed
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -75100,10 +75102,12 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-13T10:53:10.628786Z'
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
-    status: pending
+    status: claimed
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -75155,9 +75159,11 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     agent: doc-reviewer
+    claimed_by: doc-reviewer
+    claimed_at: '2026-12-13T10:53:10.629104Z'
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -75213,3 +75219,5 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-13T10:53:10.629426Z'
