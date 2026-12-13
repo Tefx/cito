@@ -75079,6 +75079,7 @@ phases:
     - v104.fix-oracle-activity-hub-collision
     - v104.fix-activity-human-fallback-and-oracle
     - v104.fix-cli-status-provider-subject-disclosure
+    - v104.fix-feedback-raw-output-note
     agent: integration-verifier
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -75161,6 +75162,7 @@ phases:
     - v104.fix-oracle-activity-hub-collision
     - v104.fix-activity-human-fallback-and-oracle
     - v104.fix-cli-status-provider-subject-disclosure
+    - v104.fix-feedback-raw-output-note
     agent: uiux-auditor
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -75246,6 +75248,7 @@ phases:
     - v104.fix-oracle-activity-hub-collision
     - v104.fix-activity-human-fallback-and-oracle
     - v104.fix-cli-status-provider-subject-disclosure
+    - v104.fix-feedback-raw-output-note
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
@@ -75360,6 +75363,7 @@ phases:
     - v104.fix-oracle-activity-hub-collision
     - v104.fix-activity-human-fallback-and-oracle
     - v104.fix-cli-status-provider-subject-disclosure
+    - v104.fix-feedback-raw-output-note
     agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
@@ -76281,3 +76285,42 @@ phases:
 
       - Isolated candidate bundle + ditto extract + codesign --verify --deep --strict
       + Cito --version ("cito v0.32.0") -> exit 0 (scratch cleaned).'
+  - id: v104.fix-feedback-raw-output-note
+    name: Add Raw JSON/Debug No-Sharing Warning to FB-20 in docs/FEEDBACK.md
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [DOC-FB20-RAW-DIAGNOSTICS-WARNING] (`SHIP-02`, `v104.verify-docs-parity`\
+      \ finding in `/tmp/cito-v104-verify-docs-parity.report.json`, Architect ruling\
+      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`):\n  1. Update `docs/FEEDBACK.md:36`\
+      \ (`FB-20` resolution cell) to retain `RESOLVED (v100)`, both current explicit\
+      \ lookup paths (`cito status --hub <hub> --json` and macOS **Settings → Hubs\
+      \ & Network → More**), and the note that ordinary CLI status omits the exact\
+      \ identity, while adding the required warning sentence: `\"Do not share raw\
+      \ --json or debug output.\"`\n  2. Verify the Markdown table row formatting\
+      \ remains valid, English-only, and vendor-neutral, and confirm `git diff --name-only`\
+      \ touches strictly `docs/FEEDBACK.md` with `python3 packaging/release.py check`\
+      \ passing.\n\nImplementation Notes (Non-Binding):\n- `docs/FEEDBACK.md:36` currently\
+      \ ends the `FB-20` Resolution cell with: `Today, use \\`cito status --hub <hub>\
+      \ --json\\` or macOS **Settings → Hubs & Network → More** to inspect the exact\
+      \ identity; ordinary CLI status omits it.` Append `Do not share raw \\`--json\\\
+      ` or debug output.` (or plain `Do not share raw --json or debug output.`) in\
+      \ the same cell without altering table columns or `RESOLVED (v100)`.\n\nBoundary:\n\
+      - scope.allowed_paths: `docs/FEEDBACK.md`\n- scope.blocked_paths: `plan.yaml`,\
+      \ `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`\n- Explicit prohibitions:\
+      \ Zero edits outside `docs/FEEDBACK.md` (no source, HTML, manifest, test, or\
+      \ binary file changes), zero version bump (`0.32.0` unchanged), zero git tags,\
+      \ zero push, zero publishing.\n\nAdmit:\n- `git diff --name-only` is strictly\
+      \ `docs/FEEDBACK.md`;\n- `docs/FEEDBACK.md:36` (`FB-20`) retains `RESOLVED (v100)`,\
+      \ both explicit lookup paths (`cito status --hub <hub> --json` and macOS **Settings\
+      \ → Hubs & Network → More**), and the omitted-in-ordinary-CLI note, and explicitly\
+      \ warns readers not to share raw `--json` or debug output;\n- `git diff --check`\
+      \ and `python3 packaging/release.py check` exit 0.\n\nRecovery:\n- Revert `docs/FEEDBACK.md`\
+      \ on error; do not widen scope beyond `docs/FEEDBACK.md`."
+    verification: git diff --name-only && git diff --check -- docs/FEEDBACK.md &&
+      python3 packaging/release.py check
+    refs:
+    - docs/FEEDBACK.md
+    - docs/DESIGN.md
+    depends_on:
+    - v104.fix-cli-status-provider-subject-disclosure
+    agent: executor
