@@ -75266,7 +75266,7 @@ phases:
     agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (governed by Architect ruling `local:sig_2449232a5d97491ca5cbf61bfb4d962e`\
       \ following `v104` verification contradictions at `git:4da58180fb31958d020ea0884a462e8f71922a88`):\n\
@@ -75393,3 +75393,5 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T11:22:00.039894Z'
