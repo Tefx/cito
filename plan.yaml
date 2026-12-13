@@ -71814,7 +71814,7 @@ phases:
   - id: v102.fix-gate-defects
     name: 'Fix v102 Gate Defects: Compact Inbox Back+Return Parity, Uncertain Composer
       Deduplication Window & Byte-Preserving ActivityIdentity (v102)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Close all three blocking `DISPROVEN` findings `V102-GATE-01`,\
       \ `V102-GATE-02`, and `V102-GATE-03` from `v102.gate` [`/tmp/cito-v102-gate.report.json`]\
@@ -71935,6 +71935,23 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T04:51:03.987812Z'
+    done_at: '2026-12-13T05:13:41.219695+00:00'
+    evidence: 'Fast-forwarded commit 49c731dcb5c72de2e937fbf2a710d720cacf4c13 onto
+      ux/experience-rebuild (13 files strictly within src/macos/*.swift and crates/cito-native/tests/support/ui/{directory,render_stability,settlement}.rs;
+      zero blocked paths), removed worktree/branch (~1.20 GB reclaimed), and synced
+      CodeGraph. Closed V102-GATE-01 (InboxSurface backToActivityList retires empty
+      reply drafts while preserving nonempty/marked/pending drafts; Return restores
+      reader and editor focus with zero send_signal; directory.rs:5262), V102-GATE-02
+      (ComposerDraft.Intent enforces 1,800s replay-protection deadline matching daemon/Hub
+      30-min window, blocking expired retries with actionable diagnostic while settling
+      late receipts; settlement.rs:891, render_stability.rs:587), and V102-GATE-03
+      (OpaqueSignalID + ActivityIdentity with UTF-8 byte equality/hashing and escaped
+      controlID governs selection, updateTableRows, reader/controls, feedback, delayed
+      copy/body replies, reply/ACK/delete while keeping wire spelling intact; real-Hub
+      NFC/NFD regression directory.rs:4701). Verified on 49c731dc: full ui:: suite
+      322 passed / 0 failed / 1 ignored (/tmp/cito-v102-fix.30HavC/ui.log), production
+      and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds passed (/tmp/cito-v102-fix.30HavC/{production,oracle}.log),
+      rustfmt --edition 2021 --check and git diff --check passed.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
