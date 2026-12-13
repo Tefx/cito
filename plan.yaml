@@ -71286,7 +71286,7 @@ phases:
       audit findings.'
   - id: v102.verify-ui-runtime
     name: Verify Mac Native Client Runtime, Real Daemon/UI Pipe & Accessibility Seams
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -71337,9 +71337,11 @@ phases:
     - v102.fix-send-signal-authority
     - v102.fix-ui-acceptance-defects
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-13T03:36:44.393313Z'
   - id: v102.audit-uiux
     name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
-    status: pending
+    status: claimed
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -71389,6 +71391,8 @@ phases:
     - v102.fix-send-signal-authority
     - v102.fix-ui-acceptance-defects
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-13T03:36:44.393689Z'
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
     status: pending
