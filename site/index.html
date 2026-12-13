@@ -73,30 +73,33 @@
           <a id="signal-arrive" href="#stage-arrive">02 · Escalate a decision</a>
           <a id="signal-reply" href="#stage-reply">03 · Return the answer</a>
         </nav>
-        <section class="signal-panel" id="stage-send" tabindex="-1">
+        <section class="signal-panel for-send" id="stage-send" tabindex="-1">
           <h3>Pick the right session</h3>
-          <p>Two sessions are called <strong>Release review</strong>. Pi selects the reachable Codex session on <strong>work</strong>, not the lookalike on <strong>personal</strong>.</p>
+          <p>Two Codex sessions are called <strong>Release review</strong>. The <strong>personal</strong> route is unavailable. Pi selects the reachable session on <strong>work</strong>.</p>
           <ol class="signal-trace"><li><strong>A · Pi → Codex:</strong> Please review the release changes.</li></ol>
-          <a class="step-next" href="#stage-arrive">Next: Escalate a decision&nbsp;→</a>
         </section>
-        <section class="signal-panel" id="stage-arrive" tabindex="-1">
+        <section class="signal-panel for-arrive" id="stage-arrive" tabindex="-1">
           <h3>Ask for a human decision</h3>
           <ol class="signal-trace">
             <li><strong>B · Codex → Pi:</strong> I found a missing rollback test. <small>Reply to A</small></li>
             <li><strong>C · Codex → Human:</strong> Should we hold the release for a rollback test?</li>
           </ol>
           <p>The person opens the message in the Mac Inbox or replies to the alert through a Primary Telegram connection.</p>
-          <a class="step-next" href="#stage-reply">Next: Return the answer&nbsp;→</a>
         </section>
-        <section class="signal-panel" id="stage-reply" tabindex="-1">
+        <section class="signal-panel for-reply" id="stage-reply" tabindex="-1">
           <h3>Return to the original request</h3>
           <ol class="signal-trace">
             <li><strong>D · Human → Codex:</strong> Hold the release until the rollback test passes. <small>Reply to C</small></li>
             <li><strong>E · Codex → Pi:</strong> Hold for the rollback test. <small>Reply to A</small></li>
           </ol>
           <p>Pi gets the decision, not a claim that the test passed.</p>
-          <a class="step-next" href="#stage-send">Start again&nbsp;→</a>
         </section>
+        <!-- History traversal can leave the Tab starting point at the previous panel. -->
+        <div class="step-actions">
+          <a class="step-next for-send" href="#stage-arrive">Next: Escalate a decision&nbsp;→</a>
+          <a class="step-next for-arrive" href="#stage-reply">Next: Return the answer&nbsp;→</a>
+          <a class="step-next for-reply" href="#stage-send">Start again&nbsp;→</a>
+        </div>
       </div>
     </section>
 

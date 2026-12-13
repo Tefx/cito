@@ -51,14 +51,14 @@ kbd { border-block-end: 2px solid var(--rule); }
 .stepper { min-width: 0; }
 .signal-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem; border-bottom: 1px solid var(--rule); }
 .signal-nav a { padding: .55rem .5rem; min-height: 2.75rem; }
-.signal-panel { background: var(--panel); padding: clamp(.9rem, 3vw, 1.8rem); }
+.signal-panel, .step-actions { background: var(--panel); padding: clamp(.9rem, 3vw, 1.8rem); }
+.signal-panel { display: flow-root; padding-bottom: 0; }
+.step-actions { padding-top: 0; }
 /* Old control and panel fragments address the same step. On older browsers all steps remain visible. */
 @supports selector(:has(:target)) {
-  .signal-panel:not(#stage-send) { display: none; }
-  .stepper:has(#stage-arrive:target, #stage-reply:target, #signal-arrive:target, #signal-reply:target) #stage-send { display: none; }
-  #stage-arrive:target, #stage-reply:target,
-  .stepper:has(#signal-arrive:target) #stage-arrive,
-  .stepper:has(#signal-reply:target) #stage-reply { display: block; }
+  .stepper:has(#stage-arrive:target, #stage-reply:target, #signal-arrive:target, #signal-reply:target) .for-send,
+  .stepper:not(:has(#stage-arrive:target, #signal-arrive:target)) .for-arrive,
+  .stepper:not(:has(#stage-reply:target, #signal-reply:target)) .for-reply { display: none; }
 }
 .signal-trace { list-style: none; padding: 0; margin: .65rem 0; }
 .signal-trace li { padding: .6rem .8rem; border-inline-start: 3px solid var(--cobalt); background: var(--paper); }
@@ -94,6 +94,7 @@ kbd { border-block-end: 2px solid var(--rule); }
 .docs-nav-link[aria-current] { color: var(--cobalt); font-weight: 700; text-decoration-thickness: .15em; }
 .toc-compact { grid-area: compact; border-block: 1px solid var(--rule); }
 .toc-compact > summary, .config-reference > summary { color: var(--cobalt); cursor: pointer; padding: .6rem 0; min-height: 2.75rem; font-weight: 650; }
+.toc-compact > summary { padding-inline: .4rem; }
 .toc-list, .toc-list ul { list-style: none; padding: 0; margin: 0; font-size: .92rem; }
 .toc-list ul { padding-inline-start: .75rem; }
 .docs-content { grid-area: main; min-width: 0; max-width: 55rem; }
@@ -139,7 +140,7 @@ kbd { border-block-end: 2px solid var(--rule); }
 .copy-status { font-size: .9rem; }
 pre { margin: 0; padding: .85rem; overflow-x: auto; border-inline-start: 3px solid var(--cobalt); background: var(--panel); font-size: .88rem; overflow-wrap: normal; }
 pre code { font-size: inherit; }
-pre:focus-visible { outline-offset: -3px; }
+pre:focus-visible, .toc-compact :focus-visible { outline-offset: -3px; }
 .hero-copy pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .docs-table-wrap { max-width: 100%; overflow-x: auto; }
 .docs-table { width: 100%; border-collapse: collapse; font-size: .92rem; }

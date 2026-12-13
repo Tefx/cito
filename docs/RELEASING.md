@@ -11,17 +11,19 @@ below applies starting with `v0.30.0`; older tags retain their own workflows.
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | Push to `main`, pull request, manual run | Checks, tests, arm64 build, and an ad-hoc-signed candidate artifact |
 | `.github/workflows/release.yml` | Push of `v*`, manual run for an existing tag | Developer ID signing, notarization, GitHub Release, install verification, and Homebrew tap update |
-| `.github/workflows/pages.yml` | Manual run on `main` | Checks the static site and latest public installer metadata, then deploys `site/` to GitHub Pages |
+| `.github/workflows/pages.yml` | Authorized `workflow_dispatch` only, on `main` | Deploys `site/` only after site, release commit and installer checks pass |
 
 The independent Pages workflow runs the site clipboard, link, anchor, and
 reference checks (`node crates/cito-native/tests/support/site-clipboard.mjs`).
 `python3 packaging/release.py check-pages-release` verifies local version parity
-and checks the latest public stable release for the matching tag and both
-uploaded, nonempty assets (DMG and checksum) before upload. This is a metadata
-check, not a replacement for release signature or install verification. A normal
-`main` push does not deploy Pages, publish an application release, run
-notarization, or update the Homebrew tap. Local development on multiple Macs needs no Developer ID private
-key when formal signing happens in Actions.
+and requires the latest public stable release to have the matching tag and both
+uploaded, nonempty assets (DMG and checksum). Before upload, the checkout’s
+`HEAD` and dispatch `GITHUB_SHA` must match the commit behind that tag, not
+just its version number. This is not a substitute for signature or install
+verification. A normal `main` push does not deploy Pages, publish an application
+release, run notarization, or update the Homebrew tap. Local development on
+multiple Macs needs no Developer ID private key when formal signing happens in
+Actions.
 
 ## Checks and candidates
 
@@ -177,13 +179,13 @@ resuming. Do not replay a queue or paste a draft merely because its receipt is
 missing from the restored profile. A shipped fix needs a new immutable signed
 release, not replacement of an existing tag or asset.
 
-Restore the website independently. Review compatible content on `main`, retain
-stable paths and fragments, keep version metadata/footer and download guidance
-aligned with the latest public signed installer, and rerun the site and metadata
-checks before manual Pages dispatch. If a newer candidate version is on `main`,
-wait for matching reviewed release metadata or reconcile the source under review;
-do not bypass the deployment guard. Do not advertise the rebuilt walkthrough
-or new captures on the live site while the download is still `v0.32.0`.
+Treat `site/` and its refreshed captures as a preview until release. Keep stable
+paths and fragments, version metadata, footers and download instructions aligned
+with the installer. Dispatch Pages separately while `main` still points to the
+latest public release commit. If `main` has moved, even to a candidate with the
+same version, leave the live site in place and wait for the next matching signed
+release. Recover website content through review and the same gate; never bypass
+it or advertise the rebuilt walkthrough with the public `v0.32.0` download.
 
 ## Signing and notarization credentials
 

@@ -4,7 +4,7 @@
 
 <a name="quick-start-apple-silicon-macos-ventura-13"></a>
 
-The walkthrough below describes the rebuilt candidate in this checkout. The public **v0.32.0** download and website still show the previous interface; follow the [User Guide](https://tefx.github.io/cito/docs/guide.html) for that version.
+The walkthrough below, `site/` and its screenshots preview the rebuilt candidate. The public **v0.32.0** DMG and Homebrew cask still ship the previous interface; follow the [published User Guide](https://tefx.github.io/cito/docs/guide.html) for that version.
 
 Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew or download the [signed Cito.app DMG](https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg), open the disk image, drag `Cito.app` to `Applications`, and launch it (if launched directly from the disk image or Downloads, Cito offers to move itself to `/Applications` on first launch).
 
@@ -80,7 +80,7 @@ Start with the built-in `local://` Hub. To connect another Mac, use **Settings â
 
 ## Development
 
-See the [experience rebuild contract](docs/EXPERIENCE.md) for the target workflows, preserved capabilities and acceptance criteria. It describes development targets, not features of the current download.
+See the [experience rebuild contract](docs/EXPERIENCE.md) for the target workflows, preserved capabilities and acceptance criteria. A push to `main` does not deploy Pages. An authorized `workflow_dispatch` on `main` requires the exact commit of the latest public stable release, matching version metadata and both installer assets.
 
 Cito is a Rust + Swift workspace. Contributor checks use Python 3.11+ and Node.js 24+:
 

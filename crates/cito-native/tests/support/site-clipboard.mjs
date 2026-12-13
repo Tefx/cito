@@ -641,9 +641,17 @@ test('first-signal uses ordinary links for all three stages and keeps legacy con
   assert.deepEqual(scanPage(stepper).links.map(({attrs}) => [attrs.id, attrs.href]), [
     ['signal-send', '#stage-send'], ['signal-arrive', '#stage-arrive'], ['signal-reply', '#stage-reply'],
   ]);
-  for (const [, stage] of stepper.matchAll(/href="#(stage-\w+)"/g)) {
-    assert.ok(homepage.includes(`id="${stage}" tabindex="-1"`), stage);
-  }
+  const panels = [...homepage.matchAll(/<section class="signal-panel for-(\w+)" id="stage-\1" tabindex="-1">([\s\S]*?)<\/section>/g)];
+  assert.deepEqual(panels.map(([, stage]) => stage), ['send', 'arrive', 'reply']);
+  const selection = panels[0][2].replace(/<[^>]*>/g, '');
+  assert.match(selection, /personal[^.]*unavailable/i);
+  assert.match(selection, /reachable[^.]*work/i);
+  // After history traversal, Tab can resume from any previously targeted panel.
+  const last = panels.at(-1);
+  const actions = scanPage(homepage.slice(last.index + last[0].length)).links.filter(({attrs}) => attrs.class?.includes('step-next'));
+  assert.deepEqual(actions.map(({attrs}) => [attrs.class, attrs.href]), [
+    ['step-next for-send', '#stage-arrive'], ['step-next for-arrive', '#stage-reply'], ['step-next for-reply', '#stage-send'],
+  ]);
   assert.match(homepage, /No messages are sent\./);
   assert.match(homepage, /href="\.\/docs\/guide\.html#first-signal"/);
   assert.doesNotMatch(css, /(?:html|body)\s*\{[^}]*overflow(?:-x)?:\s*(?:hidden|clip)/, 'Do not hide page overflow');
@@ -661,6 +669,7 @@ test('each page has one H1 and an ordered heading hierarchy', () => {
 
 test('docs expose complete page outlines at all widths and honor legacy fragments', () => {
   assert.match(css, /\.toc-compact\b[^{}]*\{[^}]*position:\s*sticky/);
+  assert.match(css, /\.toc-compact :focus-visible\s*\{[^}]*outline-offset:\s*-3px/, 'Keep the outline inside the scrolling TOC');
   for (const [page, html] of documents) {
     if (!page.startsWith('docs/')) continue;
     const headingIds = [...html.matchAll(/<h[23] id="([^"]+)">/g)].map(([, id]) => id);
@@ -670,17 +679,30 @@ test('docs expose complete page outlines at all widths and honor legacy fragment
     for (const id of headingIds) assert.ok(html.includes(`class="heading-anchor" href="#${id}"`), `${page}#${id}`);
     for (const direction of ['prev', 'next']) assert.ok(html.includes(`rel="${direction}"`), page);
   }
-  const legacy = {
-    'index.html': ['workflows-heading', 'harnesses-heading', 'channel-heading', 'cta-heading',
-      ...['01-enroll', '01-discover', '03-apps', '03-channels', '03-hubs'].flatMap(step => [`moment-${step}`, `moment-${step}-tab`])],
-    'docs/guide.html': ['installation', 'agent-apps', 'settings-walkthrough', 'telegram-pairing', 'lan-and-team-hubs', 'pi', 'codex', 'antigravity', 'claude'],
-    'docs/hosting.html': ['standalone', 'docker', 'systemd', 'reverse-proxy', 'oidc', 'telegram', 'backup', 'environment'],
-    'docs/plugins.html': ['overview', 'agent-plugins', 'human-plugins', 'two-scope-fields'],
-    'docs/architecture.html': ['ontology', 'addressing', 'read-sync', 'three-layers', 'mcp-tools', 'cli-commands'],
+});
+
+test('all 110 published path/ID pairs match da9d3856 even in shallow checkouts', () => {
+  const baseline = {
+    'index.html': `main-content hero-heading workflows-heading walkthrough-caption signal-send signal-arrive signal-reply
+      stage-send stage-arrive stage-reply moment-01-enroll moment-01-enroll-tab directory-heading moment-01-discover
+      moment-01-discover-tab topology-heading moment-03-apps moment-03-apps-tab moment-03-hubs moment-03-hubs-tab
+      harnesses-heading cta-heading moment-03-channels moment-03-channels-tab channel-heading`,
+    'docs/guide.html': `main-content installation option-1-homebrew-recommended option-2-download-cito-app-for-macos
+      agent-apps local-mcp updates first-signal settings-walkthrough enroll-from-the-menu-bar directory activity
+      telegram-pairing lan-and-team-hubs sharing-across-your-own-macs-lan-tailscale joining-a-shared-team-hub-oidc-token
+      cloud-chat uninstall generated-config pi codex antigravity claude`,
+    'docs/hosting.html': `main-content standalone docker systemd reverse-proxy oidc remote-mcp event-push telegram
+      backup environment hub-server client-and-daemon agent-and-channel-plugins`,
+    'docs/plugins.html': `main-content overview agent-plugins agent-operations op-setup-inspect op-setup-apply op-setup-remove
+      op-discover-sessions op-resolve-caller op-probe op-update-badge op-wake bundled-agent-surfaces bundled-listener-lifecycles
+      optional-streaming-sidecar human-plugins hub-plugin-stdin-ndjson plugin-hub-stdout-ndjson two-scope-fields`,
+    'docs/architecture.html': `main-content ontology addressing read-sync three-layers hub-authoritative-human-inbox
+      mcp-tools listener-lifecycle tool-reference cito_listen cito_status cito_unlisten cito_find cito_send cito_inbox
+      hub-mcp cli-commands cmd-status cmd-rename cmd-listen cmd-unlisten cmd-find cmd-send cmd-inbox cmd-daemon cmd-mcp-stdio
+      cmd-version cmd-setup cmd-hub`,
   };
-  for (const [page, ids] of Object.entries(legacy)) {
-    for (const id of ids) assert.ok(anchorIds.get(page).has(id), `Missing legacy fragment ${page}#${id}`);
-  }
+  assert.deepEqual(pages, Object.keys(baseline).sort());
+  for (const [page, ids] of Object.entries(baseline)) assert.deepEqual(anchorIds.get(page), new Set(ids.split(/\s+/)), page);
 });
 
 test('published screenshots expose alternative text and reserve their natural aspect ratio', () => {
@@ -956,6 +978,12 @@ test('architecture MCP reference cards match published tool schemas', () => {
   for (const [, id, name, signature, description] of reference.matchAll(/<h4 id="([^"]+)"><code>([^<]+)<\/code>.*?<\/h4>\s*<code class="reference-signature">([^<]+)<\/code>([\s\S]*?)<\/article>/g)) {
     assert.equal(id, name, 'MCP tool needs a direct fragment');
     assert.match(description, /<strong>Daemon stdio:<\/strong>[\s\S]*<strong>Hub \/mcp:<\/strong>/, `${name}: distinguish daemon and Hub semantics`);
+    if (name === 'cito_find') {
+      const [daemon, hosted] = description.split('<strong>Hub /mcp:</strong>');
+      assert.match(daemon, /Daemon stdio:.*matched_count.*online_count/);
+      assert.match(hosted, /\{ ok, listeners \}/);
+      assert.doesNotMatch(hosted, /matched_count|online_count/);
+    }
     const parameters = decodeHtml(signature);
     assert.ok(name && !documented.has(name), `architecture.html MCP: missing or duplicate tool name ${name}`);
     const params = parameters?.match(/^\{([^}]*)\}$/)?.[1];
@@ -972,6 +1000,15 @@ test('architecture MCP reference cards match published tool schemas', () => {
     errors.push(...inventoryDrift(`architecture.html MCP ${name} parameters`, documented.get(name), params));
   }
   assert.ok(!errors.length, errors.join('\n'));
+});
+
+test('caller validation and listener controls distinguish authority and availability', () => {
+  const intro = sectionFrom(architecture, 'tool-reference').split('<article')[0];
+  assert.match(intro, /Daemon stdio:.*_meta\.expected_harness.*human.*FORBIDDEN/);
+  assert.match(intro, /Hosted \/mcp:.*principal.*session.*_meta\.expected_harness.*INVALID_INPUT/);
+  const menu = new Map(tableRows(sectionFrom(documents.get(guidePage), 'enroll-from-the-menu-bar')));
+  assert.match(menu.get('More (···)'), /Every listening session.*Copy.*managed on this Mac.*action strip/);
+  assert.match(menu.get('+ Listen / Auto-Listen'), /Auto-Listen enabled.*Pin \/ Pinned.*Pin \/ Unpin.*Unpinning leaves the session listening/);
 });
 
 test('homepage compatibility rows match bundled agent manifests', () => {

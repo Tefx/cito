@@ -577,8 +577,10 @@ def release_info(tag):
 
 def check_pages_release():
     expected = check_metadata()
-    latest = gh(["api", f"repos/{repository()}/releases/latest"])
-    if (not isinstance(latest, dict) or latest.get("tag_name") != f"v{expected}"
+    repo = repository()
+    tag = f"v{expected}"
+    latest = gh(["api", f"repos/{repo}/releases/latest"])
+    if (not isinstance(latest, dict) or latest.get("tag_name") != tag
             or latest.get("draft") is not False or latest.get("prerelease") is not False):
         raise ReleaseError("Pages metadata must match the latest public stable release.")
     assets = latest.get("assets")
@@ -588,6 +590,22 @@ def check_pages_release():
         and type(asset.get("size")) is int and asset["size"] > 0
     ):
         raise ReleaseError("The latest release must serve the DMG and its checksum before Pages deploys.")
+
+    # Pages uses a shallow checkout. Resolve the published ref, not target_commitish (often a branch).
+    ref = gh(["api", f"repos/{repo}/git/ref/tags/{tag}"])
+    if not isinstance(ref, dict) or ref.get("ref") != f"refs/tags/{tag}":
+        raise ReleaseError("Pages requires the latest release tag ref.")
+    target = ref.get("object")
+    if isinstance(target, dict) and target.get("type") == "tag":
+        sha = target.get("sha")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ReleaseError("Invalid annotated release tag SHA.")
+        annotation = gh(["api", f"repos/{repo}/git/tags/{sha}"])
+        target = annotation.get("object") if isinstance(annotation, dict) else None
+    head = run(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.strip()
+    if (not isinstance(target, dict) or target.get("type") != "commit" or target.get("sha") != head
+            or os.environ.get("GITHUB_SHA", head) != head):
+        raise ReleaseError("Pages checkout and dispatch must match the latest release commit.")
     return expected
 
 

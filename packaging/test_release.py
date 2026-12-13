@@ -1131,17 +1131,46 @@ class WorkflowAndComposeTests(unittest.TestCase):
         assets = [{"name": name, "state": "uploaded", "size": 1}
                   for name in (release.ARCHIVE, release.ARCHIVE + ".sha256")]
         public = {"tag_name": f"v{expected}", "draft": False, "prerelease": False, "assets": assets}
-        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "acme/service"}), patch.object(release, "gh") as github:
-            github.return_value = public
-            self.assertEqual(release.check_pages_release(), expected)
-            github.assert_called_once_with(["api", "repos/acme/service/releases/latest"])
-            for changed in (None, {**public, "tag_name": "v0.0.0"}, {**public, "draft": True},
-                            {**public, "prerelease": True}, {**public, "assets": assets[:1]},
-                            {**public, "assets": [assets[0], {**assets[1], "state": "new"}]},
-                            {**public, "assets": [{**assets[0], "size": 0}, assets[1]]}):
-                with self.subTest(latest=changed), self.assertRaises(release.ReleaseError):
-                    github.return_value = changed
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=release.ROOT, text=True).strip()
+        commit = {"type": "commit", "sha": head}
+        tag = {"type": "tag", "sha": "a" * 40}
+        ref = {"ref": f"refs/tags/v{expected}", "object": commit}
+        latest = "repos/acme/service/releases/latest"
+        lookup = f"repos/acme/service/git/ref/tags/v{expected}"
+        peel = f"repos/acme/service/git/tags/{tag['sha']}"
+        responses = {latest: public, lookup: ref, peel: {"object": commit}}
+
+        def api(args):
+            command, endpoint = args
+            self.assertEqual(command, "api")
+            return responses[endpoint]
+
+        env = {"GITHUB_REPOSITORY": "acme/service", "GITHUB_SHA": head}
+        with patch.dict(os.environ, env), patch.object(release, "gh", side_effect=api):
+            self.assertEqual(release.check_pages_release(), expected)  # Lightweight tag.
+            responses[lookup] = {**ref, "object": tag}
+            self.assertEqual(release.check_pages_release(), expected)  # Annotated tag.
+            other = {"type": "commit", "sha": "b" * 40}
+            for endpoint, changed in (
+                (lookup, {**ref, "ref": "refs/heads/main"}),
+                (lookup, {**ref, "object": other}),
+                (lookup, {**ref, "object": {"type": "tree", "sha": head}}),
+                (peel, {"object": other}),  # Same metadata, unreleased checkout.
+                (peel, None),
+            ):
+                with self.subTest(response=changed), patch.dict(responses, {endpoint: changed}), self.assertRaises(release.ReleaseError):
                     release.check_pages_release()
+            with patch.dict(os.environ, {"GITHUB_SHA": other["sha"]}), self.assertRaises(release.ReleaseError):
+                release.check_pages_release()
+            for changed in (None, {**public, "tag_name": "v0.0.0"}, {**public, "draft": True},
+                            {**public, "prerelease": True}, {**public, "assets": None}):
+                with self.subTest(latest=changed), patch.dict(responses, {latest: changed}), self.assertRaises(release.ReleaseError):
+                    release.check_pages_release()
+            for asset, sibling in (assets, reversed(assets)):
+                for invalid in ([], [{**asset, "state": "new"}], [{**asset, "size": 0}]):
+                    responses[latest] = {**public, "assets": [sibling, *invalid]}
+                    with self.subTest(missing=asset["name"], invalid=invalid), self.assertRaises(release.ReleaseError):
+                        release.check_pages_release()
 
     def test_release_serializes_tags_without_replacing_pending_runs(self):
         concurrency = yaml_data(".github/workflows/release.yml")["concurrency"]
