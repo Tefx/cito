@@ -76124,7 +76124,7 @@ phases:
       \ v0.32.0\") -> exit 0 (scratch cleaned)."
   - id: v104.fix-cli-status-provider-subject-disclosure
     name: Remove Incidental OIDC Subject & Principal ID from Human-Readable cito status
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [V104-CLI-INCIDENTAL-PROVIDER-SUBJECT-01] (`UX-03`,\
       \ `docs/EXPERIENCE.md:36`, Architect ruling `local:sig_adb2c72dd9304cf0bf687627fdbba487`):\n\
@@ -76216,3 +76216,5 @@ phases:
     depends_on:
     - v104.fix-activity-human-fallback-and-oracle
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T15:01:07.621764Z'
