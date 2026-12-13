@@ -75789,7 +75789,7 @@ phases:
       + Cito --version ("cito v0.32.0") -> exit 0 (scratch removed).'
   - id: v104.fix-oracle-activity-hub-collision
     name: Fix HeadlessOracle Activity Hub/Address Collision
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nClose the single REPAIR_REGRESSION finding `V104-AX-ACTIVITY-DESTINATION-01`\
       \ from `uiux-auditor` (`7392860f`) on `git:a2d937d8`, governed by Architect\
@@ -75872,3 +75872,5 @@ phases:
     depends_on:
     - v104.fix-activity-destination-details-and-captures
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T13:15:17.775436Z'
