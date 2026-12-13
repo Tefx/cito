@@ -73003,7 +73003,7 @@ phases:
       - docs/EXPERIENCE.md OPS-04; Architect Binding Contract 2–3 (`local:sig_7166f748a1994ec49cb50e257b1a71ec`).'
   - id: v103.fix-authority-drift-bindings
     name: Fix Invite Review OIDC Account Drift & Endpoint-Bound Token Edits (v103)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (closing both `v103.gate` `3eef42cb` findings):\n\
       1. **OIDC account drift binding (`v103.gate.review-misses-oidc-account-drift`)**:\n\
@@ -73072,6 +73072,8 @@ phases:
     depends_on:
     - v103.fix-preview-replay-guard
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T00:20:59.891388Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
