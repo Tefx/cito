@@ -71419,7 +71419,7 @@ phases:
       and live CJK IME candidate windows remain UNPROVEN.'
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -71501,8 +71501,6 @@ phases:
     - v102.fix-composer-legacy-and-lookup-receipts
     - v102.fix-late-prepublication-rejection
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-13T07:11:00.517443Z'
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
       (v102)
