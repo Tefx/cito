@@ -75249,7 +75249,7 @@ phases:
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
       \ **FULL** cutover acceptance gate on the final post-`v104.fix-cli-status-provider-subject-disclosure`\
@@ -75361,8 +75361,6 @@ phases:
     - v104.fix-activity-human-fallback-and-oracle
     - v104.fix-cli-status-provider-subject-disclosure
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-13T15:19:27.861865Z'
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
     status: done
