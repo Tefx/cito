@@ -1021,11 +1021,6 @@ pub fn format_status(payload: &Value) -> String {
             && !hub_disabled(hub)
             && hub["capabilities"]["auth_valid"] != false
         {
-            for (key, label) in [("principal_id", "Principal ID"), ("sub", "OIDC subject")] {
-                if let Some(value) = hub[key].as_str() {
-                    let _ = write!(text, " · {label}: {}", value.replace(char::is_control, ""));
-                }
-            }
             if let Some(admin) = hub["can_configure_hub"].as_bool() {
                 let _ = write!(
                     text,

@@ -4530,6 +4530,204 @@ fn directory_local_candidates_keep_endpoint_readiness_when_target_hub_is_unavail
 }
 
 #[test]
+fn cli_status_keeps_verified_oidc_identity_in_json_only() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
+    let subject = cito_native::plugins::random_uuid_v4();
+    let principal = format!("oidc:{issuer}|{subject}");
+    let accounts = [("work", true), ("personal", false)];
+    let mut hubs = json!({});
+    for (hub, admin) in accounts {
+        let hub_port = port();
+        let server = host.spawn(
+            NATIVE,
+            &[
+                "hub",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                &hub_port.to_string(),
+                "--data-dir",
+                host.state.join(hub).to_str().unwrap(),
+                "--auth",
+                "oidc",
+                "--issuer",
+                &issuer,
+                "--client-id",
+                "client",
+            ],
+            &[("CITO_OIDC_ADMIN_USERS", if admin { &subject } else { "" })],
+        );
+        wait(|| {
+            assert!(!host.exited(server), "OIDC Hub exited: {hub}");
+            std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok()
+        });
+        hubs[hub] = json!({"url":format!("http://127.0.0.1:{hub_port}"),
+            "authMode":"oidc","issuer":issuer,"clientId":"client","autoListen":false});
+    }
+
+    let f = Fixture::new(json!({"default_hub":"local","hubs":hubs}));
+    let now = cito_native::plugins::now_ms() / 1000;
+    let key =
+        EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fixture".into());
+    let token = encode(
+        &header,
+        &json!({"iss":issuer,"sub":subject,"aud":"client",
+        "iat":now,"exp":now+600,"preferred_username":"alice"}),
+        &key,
+    )
+    .unwrap();
+    // Seed a signed cache as in the account-switch tests; both the daemon and Hubs verify it.
+    for (hub, _) in accounts {
+        let cache = f.state.join(format!("oidc-token-{hub}.json"));
+        fs::write(
+            &cache,
+            json!({"id_token":token,"issuer":issuer,"client_id":"client",
+            "expires_at":now+600,"verified_user":"alice","verified_principal_id":principal,
+            "token_sha256":cito_native::core::identity::hash(&token)})
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(cache, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let daemon = f.daemon(&[]);
+    // The daemon fetches remote account capabilities with the Settings inventory.
+    for (hub, _) in accounts {
+        f.action_ok(json!({"op":"open_settings","hub":hub}));
+    }
+    wait(|| {
+        let snapshot = f.snapshot();
+        accounts.iter().all(|(hub, admin)| {
+            snapshot["hubs"].as_array().unwrap().iter().any(|row| {
+                row["name"] == *hub
+                    && row["status"] == "connected"
+                    && row["capabilities"]["auth_valid"] == true
+                    && row["can_configure_hub"] == *admin
+            })
+        })
+    });
+
+    // Give stdout a narrow terminal while keeping stderr separately piped.
+    let pty = r#"
+import errno, fcntl, os, struct, subprocess, sys, termios
+master, slave = os.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 40, 0, 0))
+    with subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=slave) as child:
+        os.close(slave)
+        slave = None
+        while True:
+            try:
+                data = os.read(master, 8192)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+    sys.exit(child.returncode)
+finally:
+    os.close(master)
+    if slave is not None:
+        os.close(slave)
+"#;
+    for scope in [None, Some("work"), Some("personal")] {
+        let mut args = vec!["status"];
+        if let Some(hub) = scope {
+            args.extend(["--hub", hub]);
+        }
+        for terminal in [false, true] {
+            let (ok, out, err) = if terminal {
+                let mut wrapped_args = vec!["-c", pty, NATIVE];
+                wrapped_args.extend(&args);
+                f.command("python3", &wrapped_args, "")
+            } else {
+                f.command(NATIVE, &args, "")
+            };
+            let context = format!("scope={scope:?}, terminal={terminal}");
+            assert!(ok, "status failed: {context}");
+            let normalized = out.replace("\n    ", " ");
+            for (kind, forbidden) in [
+                ("subject value", subject.as_str()),
+                ("principal value", principal.as_str()),
+                ("principal label", "Principal ID"),
+                ("subject label", "OIDC subject"),
+            ] {
+                assert!(
+                    !out.contains(forbidden)
+                        && !normalized.contains(forbidden)
+                        && !err.contains(forbidden),
+                    "human status disclosed {kind}: {context}"
+                );
+            }
+            assert!(err.is_empty(), "unexpected status stderr: {context}");
+            let (_, rows) = out
+                .split_once("HUBS\n")
+                .expect("missing Hub status section");
+            let (_, normalized_rows) = normalized.split_once("HUBS\n").unwrap();
+            for (hub, admin) in accounts {
+                let row = normalized_rows
+                    .lines()
+                    .find(|row| row.starts_with(&format!("  {hub} · Connected")));
+                if scope.is_none_or(|scope| scope == hub) {
+                    let admin = if admin { "yes" } else { "no" };
+                    assert!(
+                        row.is_some_and(|row| row.ends_with(&format!("Hub administrator: {admin}"))),
+                        "missing or incorrect administrator status for {hub}: {context}"
+                    );
+                } else {
+                    assert!(row.is_none(), "unexpected connected Hub {hub}: {context}");
+                }
+            }
+            assert_eq!(
+                rows.lines().any(|line| line.starts_with("    ")),
+                terminal,
+                "status did not take the expected wrapping path: {context}"
+            );
+        }
+
+        args.push("--json");
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(ok && err.is_empty(), "JSON status failed for {scope:?}");
+        let status: Value = serde_json::from_str(&out).expect("invalid JSON status");
+        assert_eq!(status["hub"], scope.unwrap_or("local"));
+        let rows = status["hubs"].as_array().unwrap();
+        let mut names: Vec<_> = rows
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            scope.map_or_else(|| vec!["local", "personal", "work"], |hub| vec![hub])
+        );
+        for (hub, admin) in accounts
+            .into_iter()
+            .filter(|(hub, _)| scope.is_none_or(|s| s == *hub))
+        {
+            let row = rows.iter().find(|row| row["name"] == hub).unwrap();
+            assert!(
+                row["principal_id"] == principal,
+                "incorrect JSON principal for {hub}"
+            );
+            assert!(row["sub"] == subject, "incorrect JSON subject for {hub}");
+            assert_eq!(
+                row["can_configure_hub"], admin,
+                "incorrect JSON admin for {hub}"
+            );
+        }
+    }
+    assert_eq!(http(f.port, "/health", None).1["pid"], f.pid(daemon));
+}
+
+#[test]
 fn mcp_status_distinguishes_hub_auth_reasons_and_disabled_local() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));

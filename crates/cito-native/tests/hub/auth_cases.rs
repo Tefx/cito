@@ -581,28 +581,28 @@ fn required_oidc_roles_gate_verified_tokens_for_rpc_and_events() {
             &json!({"principal_id":"spoofed","sub":"other"}),
         )
         .unwrap();
-    assert_eq!(
-        account["principal_id"],
-        format!("oidc:{}|alice", issuer.issuer)
-    );
+    let principal = format!("oidc:{}|alice", issuer.issuer);
+    assert_eq!(account["principal_id"], principal);
     assert_eq!(account["sub"], "alice");
-    assert!(account["can_configure_hub"].is_boolean());
+    let admin = account["can_configure_hub"].as_bool().unwrap();
     account["name"] = json!("work");
     account["status"] = json!(allowed.connection_status());
-    let copy = crate::core::cli::format_status(&json!({"hubs":[account]}));
-    for detail in [
-        format!("Principal ID: oidc:{}|alice", issuer.issuer),
-        "OIDC subject: alice".into(),
-        format!(
-            "Hub administrator: {}",
-            if account["can_configure_hub"] == true {
-                "yes"
-            } else {
-                "no"
-            }
-        ),
-    ] {
-        assert!(copy.contains(&detail), "{copy}");
+    for can_configure in [admin, !admin] {
+        account["can_configure_hub"] = json!(can_configure);
+        let copy = crate::core::cli::format_status(&json!({"hubs":[account]}));
+        for detail in [
+            "Principal ID:",
+            "OIDC subject:",
+            "alice",
+            principal.as_str(),
+        ] {
+            assert!(
+                !copy.contains(detail),
+                "human status disclosed OIDC identity"
+            );
+        }
+        assert_eq!(copy.contains("Hub administrator: yes"), can_configure);
+        assert_eq!(copy.contains("Hub administrator: no"), !can_configure);
     }
     for (subject, expected) in [
         ("invalid", "PERMISSIONS_VIOLATION: invalid subject"),

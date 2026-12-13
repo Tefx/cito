@@ -229,7 +229,8 @@
       <p>For agent inbox reads, <code>--peek</code>, <code>--unread</code>, and <code>--no-ack</code> are read-only. Combining any of them with <code>--ack</code> or <code>--ack-all</code> returns <code>INVALID_INPUT</code>.</p>
       <article class="reference-card">
         <h4 id="cmd-status"><code>cito status</code><a class="heading-anchor" href="#cmd-status" aria-label="Link to cito status">#</a></h4>
-        <p>Inspect local-daemon and Hub health, listening sessions, and available sessions.</p>
+        <p>Inspect local-daemon and Hub health, listening sessions, and available sessions. Human-readable status shows access and recovery information and <code>Hub administrator: yes/no</code> where applicable, but omits <code>principal_id</code> and <code>sub</code>.</p>
+        <p>Inspect the exact identity with <code>cito status --hub &lt;hub&gt; --json</code> or in <strong>Settings → Hubs &amp; Network → More</strong> for that Hub on macOS. Do not share raw <code>--json</code> or debug output.</p>
         <div class="code-block">
         <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito status [--hub &lt;hub&gt;] [--json]</code></pre>
