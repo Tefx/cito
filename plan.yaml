@@ -75616,7 +75616,7 @@ phases:
   - id: v104.fix-activity-destination-details-and-captures
     name: Fix Activity Destination Fingerprint Leak, Message Details, Oracle & Site
       Captures
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (implementing upstream Architect formal ruling A `local:sig_b47035598b1545ca8e481bdcfa91e7a5`,\
       \ `REVISE` on `UX-03` finding `V104-AX-ACTIVITY-DESTINATION-01`):\n1. Shared\
@@ -75715,3 +75715,5 @@ phases:
     depends_on:
     - v104.fix-directory-copy-ax-and-design-notes
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T12:32:21.125196Z'
