@@ -71353,7 +71353,7 @@ phases:
       clipboard, and signed installed-artifact handover remain UNPROVEN.'
   - id: v102.audit-uiux
     name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
-    status: claimed
+    status: done
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -71406,6 +71406,17 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-13T04:23:24.840281Z'
+    done_at: '2026-12-13T04:42:57.400468+00:00'
+    evidence: 'DELTA UI/UX & accessibility audit passed on git:214a9ed6855ea40809b8c302a5eab5a92ba6fb46
+      (/tmp/cito-v102-audit-uiux.report.json, schema+binding valid:true, evidence_disposition:INCONCLUSIVE,
+      0 DISPROVEN). All prior UI-01..UI-05, W-01, W-06, DELTA-01, and DELTA-02 defects
+      closed: independent sRGB pixel measurements across composer, empty secure token,
+      Hub Name, and Channels Account placeholders measured 8.60-8.90:1 Light / 10.63-10.76:1
+      Dark (>= 4.5:1); disabled Hub Details focuses Enable without toggling and removed
+      Hub opens Hubs & Network with click-time guards and outbound/agent Reply+Mark
+      Read omitted; inspected 12 newly refreshed Light/Dark PNGs in /tmp/cito-v102-captures/.
+      Live VoiceOver, physical Retina/1x, macOS Reduce Transparency/Increase Contrast,
+      and live CJK IME candidate windows remain UNPROVEN.'
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
     status: pending
