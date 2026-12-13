@@ -74697,11 +74697,27 @@ phases:
   status: in_progress
   gate: All v104 steps DONE; all 5 public site pages redesigned (110/110 baseline
     path/ID parity, real refreshed Mac screenshots, cobalt mountain relay art, no-JS
-    walkthrough), operator/reference/release docs reconciled, heavy full-workspace
-    regression + warning-free release build + isolated candidate bundle green, and
-    independent FULL cutover peer barrier (verify-cutover-runtime + audit-site-and-docs
-    + verify-docs-parity + cutover-gate) PASS with ZERO publishing, tagging, version
-    bump, or push to main.
+    walkthrough, and `site/docs/hosting.html#oidc` fallback operational note), operator/reference/release
+    docs reconciled, `34705c6c` product baseline restored byte-for-byte with `wait_oidc`
+    readiness fix and `40946a18`/`3e9f3115` intact, `UX-03` narrowed interpretation
+    + `SCOPE_BOUNDARY_CLOSE` exclusion (`local:sig_4b8161ab5aaa4242b898b0de70a73655`)
+    applied, heavy full-workspace regression + warning-free release build + isolated
+    candidate bundle green, and independent FULL cutover peer barrier (verify-cutover-runtime
+    + audit-site-and-docs + verify-docs-parity + cutover-gate, preserving prior FAIL
+    reports `d4cef9c9` & `34705c6c`) PASS with ZERO publishing, tagging, version bump,
+    or push to main.
+  context: 'Architect formal ruling PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE (`local:sig_4b8161ab5aaa4242b898b0de70a73655`)
+    restores `34705c6c` as the product baseline via forward revert (`v104.revert-oidc-pseudonym-keep-readiness-and-note`,
+    keeping `40946a18`, `3e9f3115`, the `wait_oidc` test-readiness fix, and the `site/docs/hosting.html#oidc`
+    operational note). Under `UX-03` narrowed interpretation + `SCOPE_BOUNDARY_CLOSE`:
+    retain the original, reusable, existing-visibility-bounded public username and
+    route required by OPS even when derived from `sub` in the absence of profile claims;
+    exclude ONLY that necessary public address derivation (`auth.rs:517` `owner_user`
+    / `identity.rs` / `34705c6c` baseline behavior), never exempting extra printing
+    of raw `sub`, `issuer`, `principal_id`, or expanded visibility. `v104.cutover-gate`
+    runs an independent FULL review after targeted verification of the readiness fix
+    & docs + reuse of unchanged evidence, preserving prior FAIL reports (`d4cef9c9`
+    and `34705c6c`).'
   depends_on:
   - v102
   - v103
@@ -75016,52 +75032,53 @@ phases:
     status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite]\n\nDeliver:\n- Independent cutover runtime & installed-app\
-      \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`), incorporating Architect rulings\
-      \ `local:sig_2449232a5d97491ca5cbf61bfb4d962e`, `local:sig_01142bb236b8422898d4497d65d65121`,\
-      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, and `local:sig_13516da71e3f4a2bab6e046c908c8e57`:\n\
-      \  1. Isolated installed `Cito.app` smoke (relocatable app launch, CLI shims\
-      \ including human-readable `cito status` omitting incidental OIDC subject/principal\
-      \ and sub-only OIDC accounts deriving `user-<20hex>` non-subject fallback while\
-      \ `--json` preserves exact verified claims, daemon/UI real pipe, compatible\
-      \ daemon reuse & stale handover, fresh profile & `v0.32.0`-data upgrade + rollback\
-      \ without replaying uncertain sends, boundary-sized payloads) using the final\
-      \ rebuilt binaries post-`v104.fix-oidc-fallback-owner-user-and-status-test`.\n\
-      \  2. Real browser verification of `site/` served under a project prefix at\
-      \ `320/375/390/760/768/1024/1280/1440 px` and `200%` zoom (Safari and/or Chromium\
-      \ as available on host), dark/light, keyboard/focus, no-JS walkthrough deep\
-      \ links, clipboard deny/delay/double-click fallback (`E2E-01`, `E2E-17`):\n\
-      \     - [V104-RUNTIME-WEB-01 `INTERNAL_CONTRACT_REPAIR`] Map `E2E-17` walkthrough\
-      \ panel 2 directly to `#stage-arrive` (matching baseline `da9d3856:site/index.html:66/71/76`\
-      \ `#stage-send`, `#stage-arrive`, `#stage-reply` — 110/110 baseline IDs; do\
-      \ NOT expect or require a `#stage-escalate` alias).\n     - Verify `SITE-FOCUS-01`\
-      \ (desktop `.toc-compact` sticky disclosure focus ring across all 4 doc pages\
-      \ in dark & light at `960/1024/1440 px` and `390 px`), `SITE-HISTORY-01` (JS-disabled\
-      \ Back `#stage-reply` -> Forward `#stage-send` lets keyboard navigation continue\
-      \ to the panel's appropriate next action with visible focus and without skipping\
-      \ content, without requiring a specific `activeElement` node if progression\
-      \ works cleanly), and `SITE-TRACE-01` (`#stage-send` explicitly showing the\
-      \ unavailable `personal` route alongside reachable `work` Codex).\n  3. [D07\
-      \ `INTERNAL_CONTRACT_REPAIR`] Verify `packaging/release.py check`, candidate\
-      \ `bundle` compatibility, and offline `packaging/test_release.py` (positive\
-      \ + negative `check_pages_release` commit-matching guard cases) without triggering\
-      \ live GitHub Actions.\n  4. Unstubbed local host verification for changed agent\
-      \ integrations where installed; explicitly tag any unavailable browser engine,\
-      \ host app, physical display / Increase Contrast, real Telegram/OIDC provider,\
-      \ or production deployment check as `UNPROVEN` (never simulated pass or silent\
-      \ waiver). Note `MAC-CONTRAST-01` is `SCOPE_BOUNDARY_CLOSE` (uncustomized native\
-      \ AppKit checkbox border in offscreen `darkAqua`; no `src/macos/` edits).\n\n\
-      Boundary:\n- Read-only (`no_repo_change`); disposable temp directories only;\
+      \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`) bound to post-`v104.revert-oidc-pseudonym-keep-readiness-and-note`\
+      \ `HEAD`, incorporating Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
+      \ `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,\
+      \ and `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE` `local:sig_4b8161ab5aaa4242b898b0de70a73655`\
+      \ (superseding `user-<20hex>` from `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\n\
+      \  1. Confirm production code (`crates/cito-native/src/**`) and staged binaries\
+      \ (`bin/**`, `plugins/*/bin/**`) match `34705c6c` byte-for-byte; execute targeted\
+      \ verification of the `wait_oidc` readiness fix (`cli_status_keeps_verified_oidc_identity_in_json_only`\
+      \ and serial `daemon::mcp_and_inbox`) and `site/docs/hosting.html#oidc` note,\
+      \ reusing unchanged `34705c6c` installed-app / runtime evidence where inputs\
+      \ are byte-identical (`40946a18` human-readable `cito status` omitting `Principal\
+      \ ID:` / `OIDC subject:` while `--json` and macOS **Settings → Hubs & Network\
+      \ → More** preserve verified claims).\n  2. Apply `UX-03` narrowed scope + `SCOPE_BOUNDARY_CLOSE`\
+      \ (`local:sig_4b8161ab5aaa4242b898b0de70a73655`): retain the original, reusable,\
+      \ existing-visibility-bounded public username and route required by OPS even\
+      \ when derived from `sub` in the absence of profile claims; exclude ONLY that\
+      \ necessary public address derivation (`auth.rs:517` `owner_user` / `identity.rs`\
+      \ / `34705c6c` baseline behavior); do NOT exempt extra printing of raw `sub`,\
+      \ `issuer`, `principal_id`, or expanded visibility. Accept on accurate usability\
+      \ of normal addresses and absence of extraneous diagnostic disclosures (no global\
+      \ banned-word grep).\n  3. Real browser verification of `site/` (focused on\
+      \ `site/docs/hosting.html#oidc` delta + reuse of unchanged `34705c6c` cross-viewport\
+      \ traces across `320/375/390/760/768/1024/1280/1440 px` & `200%` zoom, dark/light,\
+      \ keyboard/focus, no-JS walkthrough deep links, clipboard deny/delay/double-click\
+      \ fallback (`E2E-01`, `E2E-17`)):\n     - [V104-RUNTIME-WEB-01 `INTERNAL_CONTRACT_REPAIR`]\
+      \ Map `E2E-17` walkthrough panel 2 directly to `#stage-arrive` (110/110 baseline\
+      \ IDs; no `#stage-escalate` alias).\n     - Confirm `SITE-FOCUS-01`, `SITE-HISTORY-01`,\
+      \ and `SITE-TRACE-01` remain closed.\n  4. [D07 `INTERNAL_CONTRACT_REPAIR`]\
+      \ Verify `packaging/release.py check`, candidate `bundle` compatibility, and\
+      \ offline `packaging/test_release.py` (positive + negative `check_pages_release`\
+      \ commit-matching guard cases) without triggering live GitHub Actions.\n  5.\
+      \ Tag any unavailable browser engine, host app, physical display / Increase\
+      \ Contrast, real Telegram/OIDC provider, or production deployment check honestly\
+      \ as `UNPROVEN`. Note `MAC-CONTRAST-01` is `SCOPE_BOUNDARY_CLOSE` (uncustomized\
+      \ native AppKit checkbox border in offscreen `darkAqua`; no `src/macos/` edits).\n\
+      \nBoundary:\n- Read-only (`no_repo_change`); disposable temp directories only;\
       \ zero host `/Applications` or user `~/.cito` mutation, zero external sends,\
       \ zero publishing, zero live GitHub Actions triggers.\n\nAdmit:\n- `verifier.report.v2`\
-      \ bound to final post-`v104.fix-oidc-fallback-owner-user-and-status-test` `HEAD`\
-      \ with commands, exit codes, installed-app & browser traces, baseline-vs-candidate\
-      \ measurements (agent find, human identify+reply, visitor installer selection),\
-      \ and honest `UNPROVEN` list.\n\nRecovery:\n- Report blocking cutover defects\
-      \ with exact reproduction steps without altering repo files."
-    verification: 'Isolated installed-app smoke + site prefix browser checks across
-      320..1440px & 200% zoom (E2E-17 panel 2 = #stage-arrive) + packaging/release.py
-      check & offline test_release.py + v0.32.0 data upgrade/rollback check (marking
-      unavailable hosts/browsers UNPROVEN).'
+      \ bound to final post-`v104.revert-oidc-pseudonym-keep-readiness-and-note` `HEAD`\
+      \ with commands, exit codes, byte-parity proof vs `34705c6c`, targeted readiness/docs\
+      \ verification + explicit reused `34705c6c` runtime traces, and honest `UNPROVEN`\
+      \ list.\n\nRecovery:\n- Report blocking cutover defects with exact reproduction\
+      \ steps without altering repo files."
+    verification: Targeted verification of wait_oidc readiness fix, 34705c6c byte-parity
+      of src/bin/plugins, site/docs/hosting.html#oidc delta, and packaging/release.py
+      check & offline test_release.py + reuse of unchanged 34705c6c runtime/browser
+      evidence (marking unavailable hosts/browsers UNPROVEN).
     evidence_template: 'verifier.report.v2: isolated Cito.app smoke, v0.32.0 upgrade/rollback
       check, E2E-01/17 browser viewport traces, unstubbed host checks, explicit UNPROVEN
       list.'
@@ -75083,6 +75100,7 @@ phases:
     - v104.fix-cli-status-provider-subject-disclosure
     - v104.fix-feedback-raw-output-note
     - v104.fix-oidc-fallback-owner-user-and-status-test
+    - v104.revert-oidc-pseudonym-keep-readiness-and-note
     agent: integration-verifier
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -75093,54 +75111,48 @@ phases:
       \ public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),\
       \ refreshed real Mac screenshots, text-free cobalt mountain relay hero illustration,\
       \ 1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-03`,\
-      \ `UX-04`, `UX-05`, `WEB-01..10`), governed by Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
+      \ `UX-04`, `UX-05`, `WEB-01..10`) bound to post-`v104.revert-oidc-pseudonym-keep-readiness-and-note`\
+      \ `HEAD`, governed by Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
       \ `local:sig_b47035598b1545ca8e481bdcfa91e7a5`, `local:sig_01142bb236b8422898d4497d65d65121`,\
-      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, and `local:sig_13516da71e3f4a2bab6e046c908c8e57`:\n\
-      \  - Verify genuine redesign (not reskin), 4.5:1/3:1 contrast in dark & light\
-      \ modes, zero horizontal overflow across 320..1440 px & 200% zoom, legible endpoints/signal\
-      \ arc, no mock screenshot acting as control, and full keyboard/focus/no-JS parity\
-      \ (using baseline `#stage-send`, `#stage-arrive`, `#stage-reply` IDs; 110/110\
-      \ paths & IDs intact; no `#stage-escalate` alias).\n  - Verify closure of `SITE-FOCUS-01`\
-      \ (desktop `.toc-compact` sticky disclosure focus ring visibility across all\
-      \ 4 doc pages in dark & light themes at `960/1024/1440 px` and mobile `390 px`),\
-      \ `SITE-HISTORY-01` (JS-disabled Back `#stage-reply` -> Forward `#stage-send`\
-      \ lets keyboard navigation continue to the panel's appropriate next action with\
-      \ visible focus and without skipping content, not requiring a specific `activeElement`\
-      \ node if progression works cleanly), and `SITE-TRACE-01` (`#stage-send` explicitly\
-      \ shows the unavailable `personal` route alongside the reachable `work` Codex\
-      \ session).\n  - [V104-AX-ACTIVITY-DESTINATION-01 `REVISE` & `PIVOT_PI_DOWN`\
-      \ — Architect rulings `local:sig_b47035598b1545ca8e481bdcfa91e7a5` and `local:sig_01142bb236b8422898d4497d65d65121`]:\
-      \ Verify refreshed real AppKit captures (`site/assets/screenshots/activity-dark.png`\
-      \ and `site/assets/og-card.png` if regenerated) and rebuilt Mac Activity surfaces\
-      \ expose zero system-inserted agent `#fingerprint` or opaque human scoped/public\
-      \ ID (`self-<id>`, `<hub>:self-<id>`) in default Activity rows (`act_title:`)\
-      \ and `MessageReaderView` (`AXValue` / `AXLabel` / visible text), preferring\
-      \ readable `target_title` (or `\"Agent\"` when empty) for non-human targets,\
-      \ keeping readable human `@handle` (`@alice`, `work:@alice`), resolving opaque/blank\
-      \ human targets to single-line non-empty `target_title` / `\"Human\"` when outbound\
-      \ (never `\"You\"`) and `\"You\"` when incoming, preserving Hub/disambiguation\
-      \ and exact selectable `target_display_address` + `target_scoped_id` (deduplicated\
-      \ when identical) in `Message Details` without adding new protocol/DTO fields,\
-      \ backed by independent `HeadlessOracle.swift` whole-orbit enforcement.\n  -\
-      \ [D01] Keep `site/` as target release copy and real refreshed captures without\
-      \ hardcoding stale `0.32.0` prose or permanent \"next version\" banners; verify\
-      \ `site/index.html` and `site/docs/guide.html` do not directly assert that the\
-      \ existing `v0.32.0` DMG contains unreleased features.\n  - [MAC-CONTRAST-01\
-      \ `SCOPE_BOUNDARY_CLOSE` exclusion]: Strictly exclude ONLY the uncustomized\
-      \ native AppKit `NSButton(checkboxWithTitle:)` offscreen `darkAqua` indicator\
-      \ border (`1.35:1`, identical to `da9d3856` baseline; `SettingsSurface.swift:19-28,\
-      \ 804-833` confirmed native with no custom background/opacity/clipping/disabled\
-      \ fault). Do NOT require `src/macos/` changes or a fake checkbox. Keep measured\
-      \ `1.35:1` vs baseline documented, keep physical display / Increase Contrast\
-      \ `UNPROVEN`, and still verify text contrast, keyboard focus, AX role/state,\
-      \ and operability. Never expand this exclusion to custom controls, focus rings,\
-      \ or other contrast checks.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\n\
-      Admit:\n- `verifier.report.v2` bound to final post-`v104.fix-oidc-fallback-owner-user-and-status-test`\
-      \ `HEAD` with per-page visual/accessibility verdicts, `V104-AX-ACTIVITY-DESTINATION-01`\
-      \ & `local:sig_01142bb236b8422898d4497d65d65121` closure confirmation, documented\
-      \ `MAC-CONTRAST-01` baseline comparison & `UNPROVEN` disclosures, and any blocking\
-      \ defects.\n\nRecovery:\n- Report exact viewport/page/element defects without\
-      \ editing repo files."
+      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, and `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655` (reusing unchanged `34705c6c`\
+      \ visual evidence where files are byte-identical and inspecting the `site/docs/hosting.html#oidc`\
+      \ delta):\n  - Verify genuine redesign (not reskin), 4.5:1/3:1 contrast in dark\
+      \ & light modes, zero horizontal overflow across 320..1440 px & 200% zoom, legible\
+      \ endpoints/signal arc, no mock screenshot acting as control, and full keyboard/focus/no-JS\
+      \ parity (baseline `#stage-send`, `#stage-arrive`, `#stage-reply` IDs; 110/110\
+      \ paths & IDs intact including `site/docs/hosting.html#oidc` operational note;\
+      \ no `#stage-escalate` alias).\n  - Verify `SITE-FOCUS-01`, `SITE-HISTORY-01`,\
+      \ and `SITE-TRACE-01` remain closed.\n  - [V104-AX-ACTIVITY-DESTINATION-01 `REVISE`\
+      \ & `PIVOT_PI_DOWN` — Architect rulings `local:sig_b47035598b1545ca8e481bdcfa91e7a5`\
+      \ and `local:sig_01142bb236b8422898d4497d65d65121`]: Verify refreshed real AppKit\
+      \ captures and `34705c6c`-identical Mac Activity surfaces expose zero system-inserted\
+      \ agent `#fingerprint` or opaque human scoped/public ID (`self-<id>`, `<hub>:self-<id>`)\
+      \ in default Activity rows (`act_title:`) and `MessageReaderView`, preserving\
+      \ readable `@handle`, outbound `\"Human\"` / incoming `\"You\"`, and `Message\
+      \ Details`.\n  - [UX-03 narrowed scope & `SCOPE_BOUNDARY_CLOSE` — `local:sig_4b8161ab5aaa4242b898b0de70a73655`]:\
+      \ Retain the original, reusable, existing-visibility-bounded public username\
+      \ and route required by OPS even when derived from `sub` in the absence of profile\
+      \ claims; exclude ONLY that necessary public address derivation (`auth.rs:517`\
+      \ `owner_user` / `identity.rs` / `34705c6c` baseline behavior); do NOT exempt\
+      \ extra printing of raw `sub`, `issuer`, `principal_id`, or expanded visibility.\
+      \ Accept on accurate usability of normal addresses and absence of extraneous\
+      \ diagnostic disclosures (no global banned-word grep).\n  - [D01] Keep `site/`\
+      \ as target release copy and real refreshed captures without hardcoding stale\
+      \ `0.32.0` prose or permanent \"next version\" banners; verify `site/index.html`\
+      \ and `site/docs/guide.html` do not directly assert that the existing `v0.32.0`\
+      \ DMG contains unreleased features.\n  - [MAC-CONTRAST-01 `SCOPE_BOUNDARY_CLOSE`\
+      \ exclusion]: Strictly exclude ONLY the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
+      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
+      \ `SettingsSurface.swift:19-28, 804-833` confirmed native). Keep measured `1.35:1`\
+      \ vs baseline documented and physical display / Increase Contrast `UNPROVEN`.\n\
+      \nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2`\
+      \ bound to final post-`v104.revert-oidc-pseudonym-keep-readiness-and-note` `HEAD`\
+      \ with per-page visual/accessibility verdicts (including `site/docs/hosting.html#oidc`\
+      \ delta and reused `34705c6c` evidence), `UX-03` & `MAC-CONTRAST-01` scoped\
+      \ exclusion disclosures, `UNPROVEN` disclosures, and any blocking defects.\n\
+      \nRecovery:\n- Report exact viewport/page/element defects without editing repo\
+      \ files."
     verification: Visual and accessibility inspection of rendered site pages (dark/light,
       320..1440px, 200% zoom; SITE-FOCUS-01/HISTORY-01/TRACE-01 closed), refreshed
       screenshots, og-card.png, and scoped MAC-CONTRAST-01 native checkbox exclusion
@@ -75168,6 +75180,7 @@ phases:
     - v104.fix-cli-status-provider-subject-disclosure
     - v104.fix-feedback-raw-output-note
     - v104.fix-oidc-fallback-owner-user-and-status-test
+    - v104.revert-oidc-pseudonym-keep-readiness-and-note
     agent: uiux-auditor
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -75178,57 +75191,39 @@ phases:
       \ `docs/EXPERIENCE.md`, `docs/FEEDBACK.md`, `README.md`, `docs/RELEASING.md`,\
       \ `deploy/hub/README.md`, `.github/workflows/pages.yml`, `packaging/release.py`,\
       \ `packaging/test_release.py`, and `site/{index.html,docs/{guide,hosting,plugins,architecture}.html}`\
-      \ (`WEB-04..07`, `WEB-10`, `OPS-04..06`, `SHIP-02`, `SHIP-04`), governed by\
-      \ Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`, `local:sig_01142bb236b8422898d4497d65d65121`,\
-      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, and `local:sig_13516da71e3f4a2bab6e046c908c8e57`:\n\
+      \ (`WEB-04..07`, `WEB-10`, `OPS-04..06`, `SHIP-02`, `SHIP-04`) bound to post-`v104.revert-oidc-pseudonym-keep-readiness-and-note`\
+      \ `HEAD`, governed by Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
+      \ `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,\
+      \ and `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE` `local:sig_4b8161ab5aaa4242b898b0de70a73655`\
+      \ (superseding `user-<20hex>` docs from `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\n\
       \  - Verify every documented CLI flag, MCP tool signature, plugin manifest example,\
       \ read default, reply/failure example, shortcut, backup/restore instruction,\
-      \ and compatibility/rollback rule matches real shipped producers, with zero\
-      \ unshipped promises, zero company/environment-specific names, English-only\
-      \ content, and unchanged crate version.\n  - [D02, D03] Verify `site/docs/architecture.html`\
-      \ separates Daemon stdio vs Hosted `/mcp` for `cito_find` counts (`matched_count`/`online_count`\
-      \ vs `{ ok, listeners }`) and caller validation (`FORBIDDEN` pre-validation\
-      \ on daemon stdio vs authenticated session/`INVALID_INPUT` on hosted `/mcp`).\n\
-      \  - [D04, D05, D06] Verify `docs/DESIGN.md` and `site/docs/guide.html` accurately\
-      \ match daemon/AppKit behavior for unpin (`set_listen_mode: auto` commits `auto`\
-      \ without retiring when Auto-Listen is off), `Pin`/`Pinned` Auto-Listen visibility\
-      \ precondition in Menu/Directory, and `More` button presence on all fleet cards\
-      \ for `Copy` (local mutation strip gated on `managed`).\n  - [`local:sig_01142bb236b8422898d4497d65d65121`]\
-      \ Verify `docs/DESIGN.md:359` Human destination fallback wording accurately\
-      \ matches `ActivityItem.readerDestination` (readable human `@handle`, outbound\
-      \ opaque/unavailable human destination falling back to recipient title / `\"\
-      Human\"` — never `\"You\"`, incoming falling back to `\"You\"`) while keeping\
-      \ DTO docs intact.\n  - [`local:sig_adb2c72dd9304cf0bf687627fdbba487` & `local:sig_13516da71e3f4a2bab6e046c908c8e57`\
-      \ — `V104-CLI-INCIDENTAL-PROVIDER-SUBJECT-01`] Verify `docs/DESIGN.md`, `site/docs/{guide,architecture,hosting}.html`\
-      \ (preserving all `110/110` baseline paths & IDs), and `docs/FEEDBACK.md:36`\
-      \ (`FB-20` retaining `RESOLVED (v100)` historical attribution and adding current\
-      \ explicit paths `cito status --hub <hub> --json` and Mac `Settings → Hubs &\
-      \ Network → More` with reminder not to share raw `--json`/debug output) accurately\
-      \ match `cli.rs:format_status`, `auth.rs:owner_user` (`preferred_username` ->\
-      \ email local-part -> `user-` + 20 lowercase hex chars from canonical verified\
-      \ `principal_id` when both are missing/blank, not an anonymizer or auth credential),\
-      \ live re-registration/reconnect `owner_user`/`public_id` refresh, and honest\
-      \ legacy Hub / historical-record boundaries.\n  - [SITE-TRACE-01] Verify `site/index.html`\
-      \ Panel 1 (`#stage-send`) explicitly shows the unavailable `personal` route\
-      \ alongside the reachable `work` Codex session.\n  - [D07 `INTERNAL_CONTRACT_REPAIR`]\
-      \ Verify `.github/workflows/pages.yml` remains `workflow_dispatch`-only (do\
-      \ NOT expect `push: main`), `docs/EXPERIENCE.md:168` (and related refs) reflects\
-      \ `workflow_dispatch`-only + commit-verified release match while preserving\
-      \ the rule against unauthorized/mismatched deployment, and `packaging/release.py:check_pages_release`\
-      \ requires the checked-out commit (`HEAD`) to match the dereferenced commit\
-      \ of the selected latest stable tag (plus uploaded nonempty DMG & `.sha256`),\
-      \ backed by offline positive/negative cases in `packaging/test_release.py` (never\
-      \ triggering live GitHub Actions).\n  - [D01] Accept `site/` as target release\
-      \ copy and real refreshed captures without hardcoding stale `0.32.0` prose or\
-      \ permanent \"next version\" banners, contingent on `D07` blocking premature\
-      \ deployment of the candidate tree as current-download docs, `README.md`/`docs/RELEASING.md`\
-      \ remaining explicit on preview vs public `v0.32.0` boundaries, and `site/index.html`/`site/docs/guide.html`\
-      \ not directly asserting that the existing `v0.32.0` DMG contains unreleased\
-      \ features.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2`\
-      \ bound to final post-`v104.fix-oidc-fallback-owner-user-and-status-test` `HEAD`\
-      \ listing verified doc-to-producer matches and any factual drift or missing\
-      \ reconciliation.\n\nRecovery:\n- Report exact doc path:line mismatches against\
-      \ producer source without editing files."
+      \ and compatibility/rollback rule matches real shipped `34705c6c`-baseline producers,\
+      \ with zero unshipped promises, zero company/environment-specific names, English-only\
+      \ content, and unchanged crate version.\n  - [D02, D03, D04, D05, D06, SITE-TRACE-01,\
+      \ `local:sig_01142bb236b8422898d4497d65d65121`] Verify prior reconciled doc/spec\
+      \ items remain intact (reusing unchanged `34705c6c` evidence where files match\
+      \ `34705c6c` byte-for-byte).\n  - [`local:sig_adb2c72dd9304cf0bf687627fdbba487`\
+      \ + `local:sig_4b8161ab5aaa4242b898b0de70a73655` — `UX-03` narrowed interpretation\
+      \ & `SCOPE_BOUNDARY_CLOSE`] Verify:\n    1. `docs/DESIGN.md` and `site/docs/{architecture,guide}.html`\
+      \ match `34705c6c` byte-for-byte (zero stale `user-<20hex>` or refresh-migration\
+      \ claims);\n    2. `docs/FEEDBACK.md:36` (`FB-20`, `3e9f3115`) retains `RESOLVED\
+      \ (v100)`, both explicit lookup paths (`cito status --hub <hub> --json` and\
+      \ macOS **Settings → Hubs & Network → More**), omitted-in-ordinary-CLI note,\
+      \ and warning not to share raw `--json` or debug output;\n    3. `site/docs/hosting.html#oidc`\
+      \ preserves all 110/110 baseline IDs/paths, English-only/vendor-neutral prose,\
+      \ and contains the concise operational note explaining that when `preferred_username`\
+      \ and a valid email are absent, `sub` may appear as the fallback slug in public\
+      \ addresses visible to authorized Hub members, so operators/users should provide\
+      \ a public-safe `preferred_username` if `sub` is sensitive.\n  - [D07 `INTERNAL_CONTRACT_REPAIR`\
+      \ & D01] Verify `.github/workflows/pages.yml` (`workflow_dispatch`-only), `docs/EXPERIENCE.md:168`,\
+      \ `packaging/release.py:check_pages_release` + `packaging/test_release.py`,\
+      \ and `D01` target-release-copy boundaries remain intact.\n\nBoundary:\n- Read-only\
+      \ (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2` bound to final post-`v104.revert-oidc-pseudonym-keep-readiness-and-note`\
+      \ `HEAD` listing verified doc-to-producer matches (specifically `site/docs/hosting.html#oidc`,\
+      \ `docs/DESIGN.md`, `site/docs/{architecture,guide}.html`, `docs/FEEDBACK.md`)\
+      \ + reused `34705c6c` checks, and any factual drift.\n\nRecovery:\n- Report\
+      \ exact doc path:line mismatches against producer source without editing files."
     verification: Cross-check all documented commands, flags, tool schemas, manifests,
       Pages workflow/guard contract (D07/D01), and D02..D06 fixes against real producer
       source and offline test outputs.
@@ -75258,113 +75253,88 @@ phases:
     - v104.fix-cli-status-provider-subject-disclosure
     - v104.fix-feedback-raw-output-note
     - v104.fix-oidc-fallback-owner-user-and-status-test
+    - v104.revert-oidc-pseudonym-keep-readiness-and-note
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
     status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
-      \ **FULL** cutover acceptance gate on the final post-`v104.fix-oidc-fallback-owner-user-and-status-test`\
+      \ **FULL** cutover acceptance gate on the final post-`v104.revert-oidc-pseudonym-keep-readiness-and-note`\
       \ `HEAD` for the entire Cito Experience Rebuild against pinned baseline `v0.32.0`\
       \ (`da9d385612c1db838bd81e563066ac8b7aada39e`) and `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`,\
       \ as reconciled by Architect formal rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
       \ `local:sig_b47035598b1545ca8e481bdcfa91e7a5`, `local:sig_01142bb236b8422898d4497d65d65121`,\
-      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, and `local:sig_13516da71e3f4a2bab6e046c908c8e57`).\n\
-      - Synthesize direct cross-version diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`)\
-      \ with post-`v104.fix-oidc-fallback-owner-user-and-status-test` peer reports\
-      \ (`v104.verify-cutover-runtime`, `v104.audit-site-and-docs`, `v104.verify-docs-parity`),\
-      \ build/test receipts (`v104.consolidate-and-release-build`, `v104.fix-directory-copy-ax-and-design-notes`,\
-      \ `v104.fix-activity-destination-details-and-captures`, `v104.fix-oracle-activity-hub-collision`,\
-      \ `v104.fix-activity-human-fallback-and-oracle`, `v104.fix-cli-status-provider-subject-disclosure`,\
-      \ `v104.fix-feedback-raw-output-note`, `v104.fix-oidc-fallback-owner-user-and-status-test`),\
+      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, and `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`).\n- Run an independent **FULL**\
+      \ review after targeted verification of the `wait_oidc` readiness fix & `site/docs/hosting.html#oidc`\
+      \ docs + reuse of unchanged `34705c6c` evidence, **preserving the two prior\
+      \ `FAIL` reports (`d4cef9c9` and `34705c6c`)** in historical traceability.\n\
+      - Synthesize direct cross-version diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`\
+      \ and `git diff 34705c6c..HEAD`) with post-`v104.revert-oidc-pseudonym-keep-readiness-and-note`\
+      \ peer reports (`v104.verify-cutover-runtime`, `v104.audit-site-and-docs`, `v104.verify-docs-parity`),\
+      \ build/test receipts (`v104.consolidate-and-release-build` through `v104.revert-oidc-pseudonym-keep-readiness-and-note`),\
       \ and prior phase gates (`v101.gate`, `v102.gate`, `v103.gate`).\n- Apply formal\
-      \ Architect rulings from `local:sig_2449232a5d97491ca5cbf61bfb4d962e`, `local:sig_b47035598b1545ca8e481bdcfa91e7a5`,\
-      \ `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,\
-      \ and `local:sig_13516da71e3f4a2bab6e046c908c8e57`:\n  1. `MAC-CONTRAST-01`\
-      \ (`SCOPE_BOUNDARY_CLOSE`): strictly limited to the uncustomized native AppKit\
-      \ `NSButton(checkboxWithTitle:)` offscreen `darkAqua` indicator border (`1.35:1`,\
-      \ identical to `da9d3856` baseline; `SettingsSurface.swift:19-28, 804-833` native;\
-      \ zero `src/macos/` edit or fake checkbox). Confirm measured `1.35:1` vs baseline\
-      \ is documented, physical display / Increase Contrast stays `UNPROVEN`, text\
-      \ contrast / keyboard focus / AX role & state / operability are verified, and\
-      \ the exclusion is never expanded to custom controls, focus rings, or other\
-      \ contrast checks.\n  2. `D07` (`INTERNAL_CONTRACT_REPAIR`): confirm `.github/workflows/pages.yml`\
-      \ stays `workflow_dispatch`-only, `docs/EXPERIENCE.md:168` matches `workflow_dispatch`-only\
-      \ + commit-verified release match, and `packaging/release.py:check_pages_release`\
-      \ verifies checked-out commit (`HEAD`) == dereferenced commit of latest stable\
-      \ release tag + uploaded nonempty DMG and `.sha256` with offline positive/negative\
-      \ tests in `packaging/test_release.py` and intact local `check`/`bundle`.\n\
-      \  3. `D01`: confirm `site/` stays target release copy with refreshed captures\
-      \ (no stale `0.32.0` prose or permanent \"next version\" banners), contingent\
-      \ on `D07` blocking premature candidate deploy, explicit `README.md`/`docs/RELEASING.md`\
-      \ preview vs public `v0.32.0` boundaries, and `site/index.html`/`site/docs/guide.html`\
-      \ not asserting the existing `v0.32.0` DMG ships unreleased features.\n  4.\
-      \ `V104-RUNTIME-WEB-01` (`INTERNAL_CONTRACT_REPAIR`): confirm `E2E-17` panel\
+      \ Architect rulings:\n  1. `MAC-CONTRAST-01` (`SCOPE_BOUNDARY_CLOSE`, `local:sig_2449232a5d97491ca5cbf61bfb4d962e`):\
+      \ strictly limited to the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
+      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
+      \ `SettingsSurface.swift:19-28, 804-833` native; zero `src/macos/` edit). Confirm\
+      \ measured `1.35:1` vs baseline documented, physical display / Increase Contrast\
+      \ `UNPROVEN`, and never expanded to custom controls or focus rings.\n  2. `D07`\
+      \ (`INTERNAL_CONTRACT_REPAIR`) & `D01`: confirm `.github/workflows/pages.yml`\
+      \ (`workflow_dispatch`-only), `docs/EXPERIENCE.md:168`, `packaging/release.py:check_pages_release`\
+      \ (`HEAD` == dereferenced latest stable tag commit + nonempty DMG & `.sha256`)\
+      \ + offline `packaging/test_release.py`, and `D01` target-release-copy boundaries.\n\
+      \  3. `V104-RUNTIME-WEB-01` (`INTERNAL_CONTRACT_REPAIR`): confirm `E2E-17` panel\
       \ 2 maps directly to `#stage-arrive` (110/110 baseline `da9d3856` IDs; no `#stage-escalate`\
-      \ alias).\n  5. Confirm closure of all 8 approved site/docs findings (`SITE-FOCUS-01`,\
-      \ `SITE-HISTORY-01`, `SITE-TRACE-01`, `D02`, `D03`, `D04`, `D05`, `D06`) and\
-      \ `V104-AX-FINGERPRINT-01`.\n  6. `V104-AX-ACTIVITY-DESTINATION-01` (`REVISE`\
-      \ on `UX-03` — Architect ruling `local:sig_b47035598b1545ca8e481bdcfa91e7a5`):\
-      \ confirm closure across `ActivityItem.readerDestination` (`MessageReaderView.swift`,\
-      \ `DirectoryCell.swift` — preferring readable single-line `target_title` / `\"\
-      Agent\"` fallback for non-human targets without parsing formatted addresses\
-      \ or adding protocol/DTO fields, preserving Hub/disambiguation without coarsely\
-      \ stripping `#`), `InboxSurface.swift` `Message Details` (explicitly retaining\
-      \ both non-empty `target_display_address` and `target_scoped_id` deduplicated\
-      \ when identical via `showWorkspaceText`), `HeadlessOracle.swift` origin distinction\
-      \ by rendered user fields only, `ui::directory` / `ui::oracle_e2e` regressions,\
-      \ refreshed real AppKit captures (`activity-dark.png`, and `og-card.png` if\
-      \ regenerated), `docs/DESIGN.md` parity, and rebuilt release binaries.\n  7.\
-      \ `PIVOT_PI_DOWN` whole-orbit closure on `HeadlessOracle.swift` + reachable\
-      \ `identity.rs:193-205` Human `self` fallback (`local:sig_01142bb236b8422898d4497d65d65121`):\
-      \ confirm `ActivityItem.readerDestination` preserves readable human `@handle`\
-      \ (`@alice`, `work:@alice`), resolves opaque/blank human targets (`self-<id>`,\
-      \ `<hub>:self-<id>`) to single-line non-empty `target_title` (when `!= address`\
-      \ and `!= scoped`) / `\"Human\"` when `outbound == true` (never `\"You\"`) and\
-      \ `\"You\"` when `outbound != true`, `Message Details` remains intact, `HeadlessOracle.swift`\
-      \ (`generatedActivityText`) computes human `expected` independently, enforces\
-      \ both non-empty `target_display_address` (unless readable `@handle`) and non-empty\
-      \ `target_scoped_id` (plus `#[a-zA-Z0-9]{4,}` for `!human`) across `[scrubbedText]\
-      \ + scrubbedAlternate` with strict field-boundary scrubbing (including non-empty\
-      \ `from_host_name`), `docs/DESIGN.md:359` matches with DTO docs intact, `ui::directory`\
-      \ covers real producer->consumer `owner_user: \"self.\"` on a non-default Hub\
-      \ + negative/counterfactual cases, and release binaries + isolated candidate\
-      \ bundle pass cleanly.\n  8. `V104-CLI-INCIDENTAL-PROVIDER-SUBJECT-01` (`UX-03`\
-      \ — Architect rulings `local:sig_adb2c72dd9304cf0bf687627fdbba487` & `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\
-      \ confirm `crates/cito-native/src/core/cli.rs:format_status` omits `Principal\
-      \ ID` and `OIDC subject` labels and raw values from human-readable `cito status`\
-      \ / `cito status --hub <hub>` while retaining `Hub administrator: yes/no` under\
-      \ its exact original visibility guard; confirm `crates/cito-native/src/core/auth.rs:owner_user`\
-      \ preserves `preferred_username` -> email local-part priority and exact explicit\
-      \ usernames (even if equal to `sub`), deriving `user-` + 20 lowercase hex chars\
-      \ from `identity::hash` of canonical `oidc:<issuer>|<sub>` (exact raw `sub`)\
-      \ ONLY when both are missing/blank; confirm `hub.rs` (`human_operation`, `attach`,\
-      \ `hub_human_channels`), `hub/mcp.rs`, and `login.rs` (`offline_identity`) preserve\
-      \ canonical `listener_id` and existing Human channel bindings/messages, refresh\
-      \ `owner_user`/`public_id` on live re-registration/reconnect without silent\
-      \ redirects/history rewrites/alias tables, and keep offline JWT caches consistent;\
-      \ confirm `mcp_and_inbox.rs:4602` `open_settings` readiness race is fixed via\
-      \ bounded read-only `wait` with full serial `daemon::mcp_and_inbox` pass and\
-      \ sub-only/blank-profile/normal-profile/persistent-upgrade regressions; confirm\
-      \ `docs/DESIGN.md`, `site/docs/{guide,architecture,hosting}.html` (110/110 paths\
-      \ & IDs), and `docs/FEEDBACK.md:36` (`FB-20`) match; and confirm rebuilt release\
-      \ binaries + isolated candidate bundle smoke pass cleanly with product version\
-      \ `0.32.0` unchanged.\n- Certify: (1) all 50 obligations (`UX-01..05`, `AG-01..10`,\
-      \ `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and\
-      \ `E2E-01..18` closed with genuine UI/UX redesign (not reskin); (2) complete\
-      \ Explicit Deletion Ledger with zero capability loss or old/new stack residue;\
-      \ (3) complete Parity Map & rollback readiness; (4) honest `UNPROVEN` tagging\
-      \ of unapproved/unavailable live checks; (5) ZERO unauthorized push to `main`,\
-      \ version bump, tag, publishing, deployment, live GitHub Actions trigger, real\
-      \ user contact, production credential use, or host mutation.\n\nBoundary:\n\
-      - Read-only (`no_repo_change`).\n\nAdmit:\n- `gate.report.v2` emitting `PASS`\
-      \ or `FAIL` for independent **FULL** cutover readiness on the final `HEAD` (approval\
-      \ to cut over remains a separate decision outside this plan).\n\nRecovery:\n\
-      - On `FAIL`, emit minimal grouped repair obligations and defer peer terminal\
-      \ steps without reopening DONE history."
-    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD &&
-      python3 packaging/release.py check && python3 -m unittest discover -s packaging
-      -p 'test_*.py' -v
+      \ alias).\n  4. Confirm closure of all 8 approved site/docs findings (`SITE-FOCUS-01`,\
+      \ `SITE-HISTORY-01`, `SITE-TRACE-01`, `D02..D06`) and `V104-AX-FINGERPRINT-01`.\n\
+      \  5. `V104-AX-ACTIVITY-DESTINATION-01` (`local:sig_b47035598b1545ca8e481bdcfa91e7a5`\
+      \ & `local:sig_01142bb236b8422898d4497d65d65121`): confirm `ActivityItem.readerDestination`,\
+      \ `Message Details`, `HeadlessOracle.swift` whole-orbit enforcement, `docs/DESIGN.md:359`,\
+      \ `ui::directory` / `ui::oracle_e2e`, and refreshed AppKit captures remain intact.\n\
+      \  6. `UX-03` Narrowed Interpretation & `SCOPE_BOUNDARY_CLOSE` (`local:sig_adb2c72dd9304cf0bf687627fdbba487`\
+      \ + `local:sig_4b8161ab5aaa4242b898b0de70a73655`, superseding `user-<20hex>`\
+      \ from `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\n     - Confirm `v104.revert-oidc-pseudonym-keep-readiness-and-note`\
+      \ cleanly forward-reverted `9a6245a4` so ALL production code (`crates/cito-native/src/**`)\
+      \ and staged binaries (`bin/**`, `plugins/*/bin/**`) plus `auth_cases.rs`, `docs/DESIGN.md`,\
+      \ and `site/docs/{architecture,guide}.html` match `34705c6c` byte-for-byte without\
+      \ rewriting pushed history or erasing `9a6245a4`;\n     - Confirm `40946a18`\
+      \ (`cli.rs:format_status` omits `Principal ID:` / `OIDC subject:` from human-readable\
+      \ `cito status`, retaining `Hub administrator: yes/no`, `--json`, and macOS\
+      \ **Settings → Hubs & Network → More**) and `3e9f3115` (`docs/FEEDBACK.md:36`\
+      \ `FB-20` raw `--json`/debug warning) remain intact;\n     - Confirm `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`\
+      \ retains ONLY the independent `wait_oidc` readiness fix for `cli_status_keeps_verified_oidc_identity_in_json_only`\
+      \ and passes serially (`--test-threads=1`);\n     - Confirm `site/docs/hosting.html#oidc`\
+      \ contains the concise English vendor-neutral operational note on fallback `sub`\
+      \ slugs when `preferred_username` and valid email are absent (110/110 baseline\
+      \ IDs/paths preserved);\n     - Apply narrowed `UX-03` + `SCOPE_BOUNDARY_CLOSE`:\
+      \ retain the original, reusable, existing-visibility-bounded public username\
+      \ and route required by OPS even when derived from `sub` in the absence of profile\
+      \ claims. Exclude ONLY that necessary public address derivation (`auth.rs:517`\
+      \ `owner_user` / `identity.rs` / `34705c6c` baseline behavior); do NOT exempt\
+      \ extra printing of raw `sub`, `issuer`, `principal_id`, or expanded visibility.\
+      \ Accept on accurate usability of normal addresses and absence of extraneous\
+      \ diagnostic disclosures (no global banned-word grep).\n- Certify: (1) all 50\
+      \ obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`,\
+      \ `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18` closed under reconciled contracts\
+      \ with genuine UI/UX redesign; (2) complete Explicit Deletion Ledger with zero\
+      \ capability loss or old/new stack residue; (3) complete Parity Map & rollback\
+      \ readiness; (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks;\
+      \ (5) ZERO unauthorized push to `main`, version bump (`0.32.0` unchanged), tag,\
+      \ publishing, deployment, live GitHub Actions trigger, real user contact, production\
+      \ credential use, or host mutation.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\
+      \nAdmit:\n- `gate.report.v2` emitting `PASS` or `FAIL` for independent **FULL**\
+      \ cutover readiness on the final `HEAD` (preserving historical references to\
+      \ prior `FAIL` reports `d4cef9c9` and `34705c6c`; approval to cut over remains\
+      \ a separate decision outside this plan).\n\nRecovery:\n- On `FAIL`, emit minimal\
+      \ grouped repair obligations and defer peer terminal steps without reopening\
+      \ DONE history."
+    verification: git diff --exit-code 34705c6c -- crates/cito-native/src crates/cito-native/tests/hub/auth_cases.rs
+      docs/DESIGN.md site/docs/architecture.html site/docs/guide.html bin plugins
+      && git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD && python3
+      packaging/release.py check && python3 -m unittest discover -s packaging -p 'test_*.py'
+      -v
     evidence_template: 'gate.report.v2: FULL cutover verdict, cross-version diff vs
       v0.32.0, 50-obligation & E2E-01..18 closure matrix, deletion/rollback/no-publish
       check, explicit UNPROVEN list.'
@@ -75387,6 +75357,7 @@ phases:
     - v104.fix-cli-status-provider-subject-disclosure
     - v104.fix-feedback-raw-output-note
     - v104.fix-oidc-fallback-owner-user-and-status-test
+    - v104.revert-oidc-pseudonym-keep-readiness-and-note
     agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
@@ -76533,3 +76504,92 @@ phases:
       (cito v0.32.0); counterfactual check reproduced stale retained address on tracked
       34705c6c binary and confirmed refresh on candidate. Worktree removed and CodeGraph
       synced.'
+  - id: v104.revert-oidc-pseudonym-keep-readiness-and-note
+    name: Forward-Revert OIDC Pseudonym to 34705c6c Baseline, Keep wait_oidc Readiness
+      Fix & Add Hosting OIDC Note
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE — Architect\
+      \ formal ruling `local:sig_4b8161ab5aaa4242b898b0de70a73655`] Restore `34705c6c`\
+      \ as the product baseline via one clean forward revert commit (never rewrite\
+      \ pushed `34705c6c` history or erase local commit `9a6245a4`):\n  1. Revert\
+      \ the `9a6245a4` pseudonym (`user-<20hex>`), reconnect/refresh migration, coupled\
+      \ tests, docs, and rebuilt binaries across `crates/cito-native/src/core/{auth.rs,daemon/mod.rs,hub.rs,hub/mcp.rs,login.rs}`,\
+      \ `crates/cito-native/tests/hub/auth_cases.rs`, `docs/DESIGN.md`, `site/docs/{architecture.html,guide.html}`,\
+      \ `bin/*`, and `plugins/*/bin/*` so ALL production code (`crates/cito-native/src/**`)\
+      \ and staged binaries (`bin/**`, `plugins/*/bin/**`) match `34705c6c` byte-for-byte.\n\
+      \  2. Keep `40946a18` (`Principal ID:` / `OIDC subject:` removed from human-readable\
+      \ `cito status`, retained in `--json` and macOS **Settings → Hubs & Network\
+      \ → More**) and `3e9f3115` (`docs/FEEDBACK.md:36` `FB-20` raw `--json`/debug\
+      \ warning) intact.\n  3. In `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`,\
+      \ restore `34705c6c` while retaining ONLY the independent bounded read-only\
+      \ `wait_oidc` readiness fix before `open_settings` in `cli_status_keeps_verified_oidc_identity_in_json_only`\
+      \ (removing `user-<20hex>` fallback assertions, `oidc_cache`/`seed_oidc` pseudonym\
+      \ helpers, and `oidc_reconnect_refreshes_persisted_nodes_without_changing_routes`).\n\
+      \  4. In `site/docs/hosting.html#oidc`, revert the `9a6245a4` `user-<20hex>`\
+      \ paragraph and add one concise English, vendor-neutral operational note (no\
+      \ new mechanism; preserve all 110/110 baseline IDs/paths): explain that when\
+      \ `preferred_username` and a valid email are absent, `sub` may appear as the\
+      \ fallback slug in public addresses visible to authorized Hub members, so operators/users\
+      \ should provide a public-safe `preferred_username` if `sub` is sensitive.\n\
+      \nImplementation Notes (Non-Binding):\n- Restore `34705c6c` cleanly with `git\
+      \ checkout 34705c6c -- crates/cito-native/src/core/auth.rs crates/cito-native/src/core/daemon/mod.rs\
+      \ crates/cito-native/src/core/hub.rs crates/cito-native/src/core/hub/mcp.rs\
+      \ crates/cito-native/src/core/login.rs crates/cito-native/tests/hub/auth_cases.rs\
+      \ crates/cito-native/tests/support/daemon/mcp_and_inbox.rs docs/DESIGN.md site/docs/architecture.html\
+      \ site/docs/guide.html site/docs/hosting.html bin plugins` so staged signed\
+      \ binaries match `34705c6c` byte-for-byte without triggering an unnecessary\
+      \ release binary rebuild.\n- Re-apply only `wait_oidc(&f, hub)` (polling `f.snapshot()[\"\
+      hubs\"]` until `status == \"connected\"` and `capabilities.auth_valid == true`,\
+      \ zero fixed sleeps, zero ignored non-200s) immediately before `f.action_ok(json!({\"\
+      op\":\"open_settings\",\"hub\":hub}))` in `cli_status_keeps_verified_oidc_identity_in_json_only`.\n\
+      \nBoundary:\n- scope.allowed_paths: `crates/cito-native/src/core/auth.rs`, `crates/cito-native/src/core/daemon/mod.rs`,\
+      \ `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/hub/mcp.rs`,\
+      \ `crates/cito-native/src/core/login.rs`, `crates/cito-native/tests/hub/auth_cases.rs`,\
+      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `docs/DESIGN.md`,\
+      \ `site/docs/architecture.html`, `site/docs/guide.html`, `site/docs/hosting.html`,\
+      \ `bin/**`, `plugins/*/bin/**`\n- scope.blocked_paths: `plan.yaml`, `Cargo.toml`,\
+      \ `Cargo.lock`\n- Explicit prohibitions: Zero history rewrite (`git reset` /\
+      \ force-push forbidden; keep `9a6245a4` in local history), zero edits outside\
+      \ `scope.allowed_paths`, zero version bump (`0.32.0` unchanged), zero git tags,\
+      \ zero push to `main`, zero publishing or live deployment.\n\nAdmit:\n- `git\
+      \ diff 34705c6c -- crates/cito-native/src crates/cito-native/tests/hub/auth_cases.rs\
+      \ docs/DESIGN.md site/docs/architecture.html site/docs/guide.html bin plugins`\
+      \ is empty (byte-for-byte parity with `34705c6c`);\n- `git diff 34705c6c --\
+      \ crates/cito-native/tests/support/daemon/mcp_and_inbox.rs` contains ONLY the\
+      \ `wait_oidc` readiness fix in `cli_status_keeps_verified_oidc_identity_in_json_only`;\n\
+      - `git diff 34705c6c -- site/docs/hosting.html` contains ONLY the concise English\
+      \ vendor-neutral operational note in `#oidc`, preserving 110/110 baseline IDs/paths;\n\
+      - `40946a18` and `3e9f3115` remain intact;\n- Targeted checks pass: `cargo fmt\
+      \ --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D\
+      \ warnings`, `cargo test --locked --lib core::auth`, `cargo test --locked --test\
+      \ integration hub::auth_cases`, `cargo test --locked --test integration daemon::mcp_and_inbox\
+      \ -- --test-threads=1`, `cargo test --locked --test integration distribution`,\
+      \ `node --test crates/cito-native/tests/support/site-clipboard.mjs`, `python3\
+      \ packaging/release.py check`, `python3 -m unittest discover -s packaging -p\
+      \ 'test_*.py' -v`, and `git diff --check`.\n\nRecovery:\n- Revert step-local\
+      \ edits on error without rewriting prior git history or touching `scope.blocked_paths`."
+    verification: git diff --exit-code 34705c6c -- crates/cito-native/src crates/cito-native/tests/hub/auth_cases.rs
+      docs/DESIGN.md site/docs/architecture.html site/docs/guide.html bin plugins
+      && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings && cargo test --locked --lib core::auth && cargo test --locked
+      --test integration hub::auth_cases && cargo test --locked --test integration
+      daemon::mcp_and_inbox -- --test-threads=1 && cargo test --locked --test integration
+      distribution && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+      -p 'test_*.py' -v
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - docs/DESIGN.md
+    - site/docs/architecture.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    depends_on:
+    - v104.fix-oidc-fallback-owner-user-and-status-test
+    agent: software-engineer
