@@ -71429,24 +71429,28 @@ phases:
 
       Deliver:
 
-      - Terminal acceptance gate for `v102` (independent `DELTA` pass after `v102.fix-send-reconcile-and-reader-exit`,
+      - Terminal acceptance gate for `v102` (independent `DELTA` pass after `v102.fix-composer-legacy-and-lookup-receipts`,
       reusing unchanged upstream evidence from `v102.verify-ui-runtime`, `v102.audit-uiux`,
-      and closed `V102-GATE-03` / `Back` receipts): audit `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD
-      -- src/macos crates/cito-native/src/core/daemon crates/cito-native/tests` alongside
-      prior gate/specialist reports.
+      and prior closed `V102-GATE-01/02-daemon/03/04` receipts): audit `git diff 472f7a159edbb339cfb216de9cae3dbd405f9ca5..HEAD
+      -- src/macos crates/cito-native/tests` (and cumulative `da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`
+      parity) alongside prior gate/specialist reports.
 
-      - Verify closure of `V102-GATE-01` (shared empty-reply retirement on reader
-      exit across `Back`, `⌘K`, and sibling reader-hide/mode-switch paths), `V102-GATE-02`
-      (execution-side reconcile/replay-only fence on internal UI IPC with fail-closed
-      legacy daemon handling and `SHIP-04` MINOR compatibility check without version
-      bump or public MCP/Hub schema/TTL changes), `V102-GATE-04` (readiness-independent
-      committed settlement preserving IME/new edits/authority/out-of-order receipts),
-      and retention of `V102-GATE-03` (UTF-8 byte-exact `OpaqueSignalID`/`ActivityIdentity`).
+      - Verify closure of `V102-GATE-02` (`MAC-06`, `E2E-07`, `SHIP-04`: positive
+      non-publication proof `outcome_unknown == false && committed == false` so legacy
+      daemon errors omitting `outcome_unknown` keep drafts unresolved and block ordinary
+      `send_signal` through expiry and reconnect while preserving modern confirmed-unsent
+      retry and legacy success settlement) and `V102-GATE-05` (`MAC-06`, `E2E-07`:
+      tracking all unresolved request IDs `Set<String>` per intent so a valid committed
+      receipt from a prior lookup `R1` settles the intent once and preserves its exact
+      `ComposerReference` even after `R2` starts, with stale failures non-authoritative
+      and newer edited/deauthorized drafts untouched).
 
-      - Verify true redesign (`UX-01`), complete deletion ledger (`B2`: retired fixed-size
-      row-as-reader layout, retired duplicate keyboard oracle, extracted scoped view
-      state, zero old/new parallel stack), Mac Parity Map completeness (`SHIP-02`),
-      and inherited regression coverage (`SHIP-03`).
+      - Verify retention of `V102-GATE-01` (Back & ⌘K -> Return shared reader exit),
+      `V102-GATE-02` daemon queue-expiry `ReconcileOnly`, `V102-GATE-03` (UTF-8 byte-exact
+      `OpaqueSignalID`/`ActivityIdentity`), `V102-GATE-04` (readiness-independent
+      settlement), zero Rust daemon/protocol/TTL/schema/version drift in the Swift-only
+      repair, true redesign (`UX-01`), complete deletion ledger (`B2`), Mac Parity
+      Map completeness (`SHIP-02`), and inherited regression coverage (`SHIP-03`).
 
       - Note: `MAC-09` clipboard rejoin evidence correlates with the integrated `v103.fix-clipboard-rejoin-confirm`
       implementation once merged (no cross-phase dependency edge).
@@ -71483,6 +71487,7 @@ phases:
     - src/macos/InboxSurface.swift
     - src/macos/Models.swift
     - docs/DESIGN.md
+    - crates/cito-native/tests/support/ui/settlement.rs
     depends_on:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
@@ -71492,6 +71497,7 @@ phases:
     - v102.audit-uiux
     - v102.fix-gate-defects
     - v102.fix-send-reconcile-and-reader-exit
+    - v102.fix-composer-legacy-and-lookup-receipts
     agent: gate-reviewer
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
@@ -72141,6 +72147,114 @@ phases:
       both untouched), both production and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors
       builds passed (/tmp/cito-v102-send.dNqmUH/{production,oracle}.log), rustfmt
       --edition 2021 --check and git diff --check passed.'
+  - id: v102.fix-composer-legacy-and-lookup-receipts
+    name: Fix Swift Composer Legacy Error Positive-Proof Guard (V102-GATE-02) & Multi-Lookup
+      Receipt Preservation (V102-GATE-05)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V102-GATE-02] src/macos/WorkspaceState.swift:ComposerAttempts.reducing &
+      src/macos/DirectorySurface.swift:composerAvailabilityError — Require positive
+      evidence of non-publication (`receipt.outcome_unknown == false && receipt.committed
+      == false`) before clearing unresolved composer state and resetting `publication
+      = .fresh`. When a legacy daemon omits `outcome_unknown` (`nil`) on a `composer_result`
+      error (`ok=false, committed=false`) after a real Hub commit, keep the unedited
+      draft unresolved and refuse ordinary `send_signal` (including after protection-window
+      expiry and reconnection), while preserving confirmed-unsent modern rejections
+      (`outcome_unknown == false`) that can safely retry and legacy success settlement
+      (`ok=true`).
+
+      - [V102-GATE-05] src/macos/Models.swift:ComposerDraft.Intent, src/macos/WorkspaceState.swift:ComposerAttempts.reducing
+      & src/macos/DirectorySurface.swift:submitComposer — Track all unresolved request
+      IDs (`requests: Set<String>`) belonging to the same unresolved `ComposerDraft.Intent`
+      rather than only the initial `originalRequest`. A verified committed receipt
+      (`committed == true && !failed && composerReference != nil`) from any previously
+      submitted request or lookup of the same still-unresolved intent and authority
+      must settle that intent once and expose its exact `ComposerReference` even after
+      a newer lookup (`R2`) has started; stale failures remain non-authoritative,
+      and newer edited or deauthorized drafts must not be mutated.
+
+      - [REGRESSIONS] crates/cito-native/tests/support/ui/settlement.rs — Cover both
+      counterexamples end-to-end against real Swift -> UI IPC -> daemon -> Hub state
+      transitions: (a) previous-daemon ambiguous error (`outcome_unknown` omitted)
+      after real Hub commit keeping draft unresolved and refusing ordinary `send_signal`
+      after expiry and reconnection, distinct from modern `outcome_unknown=false`
+      retry and legacy success settlement; (b) two real lookup requests (`R1` timeout
+      -> `R2` submission -> valid production `R1` receipt -> `R2` expiry/failure)
+      proving 1 publication, 0 duplicate ACKs, exact confirmed reference preserved,
+      and no mutation of newer edited/deauthorized drafts. Retain all previously closed
+      v102 findings (`V102-GATE-01` Back & ⌘K -> Return, `V102-GATE-02` daemon queue-expiry
+      `ReconcileOnly`, `V102-GATE-03` UTF-8 byte-exact `OpaqueSignalID`/`ActivityIdentity`,
+      `V102-GATE-04` readiness-independent settlement).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Preserve the distinction between an initial send (pre-submit `.fresh`, eligible
+      for `.rejected` on `outcome_unknown == false && committed == false`) and a reconcile-only
+      lookup (pre-submit `.unresolved`, never clearing unresolved state on error).
+
+      - When submitting a follow-up lookup `R_k` for an already-unresolved intent,
+      record `R_k` in the unresolved request set on the draft and carry the accumulated
+      prior request set into `PendingComposerSend.intent` so any verified committed
+      receipt from prior requests/lookups of that intent settles cleanly while `R_k`
+      is pending or uncertain.
+
+      - Audit all sibling callers of `originalRequest` / `.unresolved` across `src/macos/DirectorySurface.swift`
+      (`composerAvailabilityError`, `hasUnsavedComposerText`, `submitComposer`), `src/macos/WorkspaceState.swift`,
+      and `src/macos/Models.swift`.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`.
+
+      - scope.allowed_paths: `src/macos/*.swift`, `crates/cito-native/tests/support/ui/settlement.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/**`, `crates/cito-native/Cargo.toml`,
+      `bin/**`.
+
+      - Strictly Swift production files + `settlement.rs` tests only; zero Rust daemon/protocol/TTL/SQLite
+      schema/version changes; all `DONE` steps and `v103` remain untouched.
+
+
+      Admit:
+
+      - Targeted UI headless suite (`ui::`), both production and `-DCITO_HEADLESS_ORACLE`
+      Swift `-O -warnings-as-errors` builds, scoped `rustfmt --check`, and `git diff
+      --check` all pass with zero warnings.
+
+
+      Recovery:
+
+      - Revert only touched Swift/test edits if an unexpected regression emerges;
+      never widen scope into Rust daemon/protocol code or mutate `plan.yaml`.'
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2 && rustfmt --edition 2021 --check crates/cito-native/tests/support/ui/settlement.rs
+      && git diff --check (plus both production and -DCITO_HEADLESS_ORACLE Swift -O
+      -warnings-as-errors builds)'
+    evidence_template: 'Commands + exact results: (1) CITO_UI_HEADLESS=1 cargo test
+      --locked -p cito-native --test native ui:: -- --test-threads=2 (pass/fail +
+      new V102-GATE-02/05 test names); (2) production & -DCITO_HEADLESS_ORACLE Swift
+      -O -warnings-as-errors builds; (3) rustfmt --edition 2021 --check crates/cito-native/tests/support/ui/settlement.rs
+      & git diff --check; (4) git diff --name-only proving Swift + settlement.rs scope
+      only.'
+    refs:
+    - src/macos/WorkspaceState.swift
+    - src/macos/Models.swift
+    - src/macos/DirectorySurface.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v102.fix-send-reconcile-and-reader-exit
+    agent: frontend-engineer
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
