@@ -384,7 +384,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         if settingsRoot?.hubRemoval?.name == hub { settingsRoot?.hubRemoval = nil }
         if mountedChannelsSettings?.hub == hub { mountedChannelsSettings?.cancelInlineConfirmation() }
-        composerAttempts.invalidate(hub: hub)
+        if let request = composerAttempts.invalidate(hub: hub) {
+            receiptTimers.removeValue(forKey: request)?.invalidate()
+            updateComposerPendingPresentation()
+        }
         invalidateMenuAuthority(hub)
         localCandidates.removeAll { $0.hub == hub }
         invalidateDirectoryAuthority(hub)
@@ -1631,6 +1634,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             menuBannerError = nil; rebuild(preservingEditor: true)
         }
         var outgoing = action
+        if operation == "send_signal", let authority = pendingComposer?.authority,
+           let epoch = authority.authority_epoch, let principal = authority.authenticatedPrincipal {
+            outgoing["expected_authority"] = ["epoch": epoch, "endpoint": authority.resolvedEndpoint,
+                                              "auth_mode": authority.auth_mode, "principal_id": principal] as [String: Any]
+        }
         // Titles are display projections. Only rename_session authors a title.
         if operation == "listen_session" { outgoing.removeValue(forKey: "title") }
         let isParsePreview = operation == "paste_hub_invite" && (action["parse_only"] as? Bool == true)

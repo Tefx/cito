@@ -1071,7 +1071,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     if let Err(error) = s.check_action(ui) {
         let result = Err(error);
         if send {
-            s.emit_composer_result(action, &result);
+            s.emit_composer_result(action, &result, s.validate_ui_generation(ui).is_err());
         } else if op == "set_host_hub" && s.validate_ui_generation(ui).is_ok() {
             s.emit_settings_receipt(action, &result, None);
         }
@@ -1323,9 +1323,13 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         && lifecycle
             .as_ref()
             .is_some_and(|snapshot| configured_hubs(snapshot).is_err());
-    let result = match s.prepare_action(action, ui, recover) {
-        Ok(ToolCall::Ready(value)) => Ok(value),
-        Err(error) => Err(error),
+    let (result, authority_changed) = match s.prepare_action(action, ui, recover) {
+        Ok(ToolCall::Ready(value)) => (Ok(value), false),
+        Err(error) => (Err(error), false),
+        // The dispatcher may have reloaded a different profile since submission.
+        Ok(_) if send && !s.composer_authority_current(action) => {
+            (Err(super::mcp::STALE_HUB.into()), true)
+        }
         Ok(work) => {
             let access = s.access.clone();
             let request = s.directory_request;
@@ -1340,7 +1344,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let s = (*guard).borrow_mut();
             let ui_current = s.check_action(ui).is_ok();
             let stale = !ui_current || !work.revalidate(s, &access, result.as_mut().ok());
-            let result = 'settle: {
+            let mut result = 'settle: {
                 if let Some(before) = lifecycle
                     .as_ref()
                     .filter(|_| op != "unlisten_all" || recover)
@@ -1369,22 +1373,29 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     s.directory_result(action, harness.as_deref(), candidate_hubs, result)
                 } else if stale {
                     work.degraded(result, super::mcp::STALE_HUB)
-                        .map(|mut value| {
-                            if op == "listen_session" {
-                                value["authority_changed"] = json!(true);
-                            }
-                            value
-                        })
                 } else {
                     result
                 }
             };
+            if let (true, Ok(value)) = (send || op == "listen_session", &mut result) {
+                value["authority_changed"] = json!(stale);
+                value["request_id"] = action["request_id"].clone();
+                // send_from returns a publication or an idempotent replay, not queue admission.
+                if send {
+                    value["committed"] = json!(true);
+                }
+            }
             if !ui_current {
                 return result;
             }
-            result
+            (result, stale)
         }
     };
+    if send {
+        (*guard)
+            .borrow_mut()
+            .emit_composer_result(action, &result, authority_changed);
+    }
     DaemonService::finish_action(
         owner,
         guard,
@@ -1436,6 +1447,7 @@ fn human_send_args(action: &Value) -> Result<Value, String> {
         .ok_or("INVALID_INPUT: Action must be an object")?;
     fields.remove("op");
     fields.remove("request_id");
+    fields.remove("expected_authority");
     validate_tool_input("cito_send", &args)?;
     Ok(args)
 }
@@ -2226,7 +2238,6 @@ impl DaemonService {
                 receipt["public_id"] = json!(scoped.split_once(':').map_or(scoped, |(_, id)| id));
                 receipt["scoped_id"] = receipt["listener_id"].take();
                 receipt["listener_id"] = receipt["canonical_listener_id"].clone();
-                receipt["request_id"] = action["request_id"].clone();
                 s.emit(json!({"op":"state", "source_op":"listen_session", "request_id":receipt["request_id"],
                     "ok":true, "committed":true, "hub":receipt["hub"], "listener_id":receipt["listener_id"],
                     "public_id":receipt["public_id"], "scoped_id":receipt["scoped_id"],
@@ -2236,16 +2247,13 @@ impl DaemonService {
                 return Ok(receipt);
             }
         }
-        if action["op"] == "send_signal" {
-            s.emit_composer_result(action, &result);
-        }
         s.record_hub_result(operation, &result, resolved_hub);
         if action["op"] == "set_host_hub" || (operation["op"] == "setup_save_hub" && result.is_ok())
         {
             s.emit_settings_receipt(action, &result, resolved_hub);
         }
         if action["op"] != "paste_hub_invite"
-            && (action["op"] != "send_signal" || !s.composer_owns_action(action))
+            && (action["op"] != "send_signal" || !action["request_id"].is_string())
             && !refreshes_setup(action)
         {
             if let Some(warning) = result
@@ -2263,9 +2271,11 @@ impl DaemonService {
                 s.emit(json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"],"warning":warning}));
             }
         }
+        // Composer already supplied the terminal receipt, including its authority fence.
         if result
             .as_ref()
             .is_ok_and(|value| value["committed"] == true)
+            && action["op"] != "send_signal"
             && !refreshes_setup(action)
         {
             s.push_ui_result(Some(action));
@@ -2303,21 +2313,52 @@ impl DaemonService {
         self.directory_open && action["request_id"].is_string()
     }
 
-    fn emit_composer_result(&self, action: &Value, result: &Result<Value, String>) {
-        self.emit(match result {
+    fn composer_authority_current(&self, action: &Value) -> bool {
+        let Some(expected) = action.get("expected_authority") else {
+            return true; // Legacy and direct callers target the current profile.
+        };
+        let hub = string(action, "hub");
+        self.slot(hub).is_ok_and(|slot| {
+            expected["epoch"] == self.hub_authority_epoch(hub)
+                && expected["endpoint"] == slot.endpoint()
+                && expected["auth_mode"].as_str()
+                    == crate::core::hub::configured_auth_mode(&slot.config)
+                && crate::core::auth::principal_matches(
+                    string(expected, "principal_id"),
+                    &slot.identity,
+                )
+        })
+    }
+
+    fn emit_composer_result(
+        &self,
+        action: &Value,
+        result: &Result<Value, String>,
+        authority_changed: bool,
+    ) {
+        let mut frame =
+            json!({"op":"composer_result","request_id":action["request_id"],"ok":result.is_ok()});
+        if action["request_id"].is_string() {
+            frame["source_op"] = json!("send_signal");
+            frame["committed"] = json!(result.is_ok());
+            frame["authority_changed"] = json!(authority_changed);
+        }
+        match result {
             Ok(value) => {
-                let mut frame = json!({"op":"composer_result","ok":value["ok"] != false,"error":value["error"],"request_id":action["request_id"]});
-                if let (true, Some(hub), Some(reference)) = (value["ok"] == true, value["hub"].as_str(), value["scoped_signal_id"].as_str()) {
-                    frame["hub"] = json!(hub);
-                    frame["signal_id"] = json!(reference);
-                }
-                if let Some(warning) = value["maintenance_warning"].as_str().or_else(|| value["warning"].as_str()).filter(|s| !s.is_empty()) {
+                frame["error"] = value["error"].clone();
+                frame["hub"] = value["hub"].clone();
+                frame["signal_id"] = value["scoped_signal_id"].clone();
+                if let Some(warning) = value["maintenance_warning"]
+                    .as_str()
+                    .or_else(|| value["warning"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     frame["warning"] = json!(warning);
                 }
-                frame
-            },
-            Err(error) => json!({"op":"composer_result","ok":false,"error":error,"request_id":action["request_id"]}),
-        });
+            }
+            Err(error) => frame["error"] = json!(error),
+        }
+        self.emit(frame);
     }
 
     fn record_hub_result(

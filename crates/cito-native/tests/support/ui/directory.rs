@@ -1041,6 +1041,160 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
 }
 
 #[test]
+fn real_reply_commit_and_authority_switch_settle_in_either_pipe_order() {
+    let _lock = serial();
+    for receipt_first in [true, false] {
+        let host = Fixture::new(json!({}));
+        let (_, hub) = host.hub();
+        let proxy = port();
+        let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},
+            "work":{"url":format!("http://127.0.0.1:{proxy}"),"authMode":"none"}}}));
+        // Gate only the real Hub's already committed publication response.
+        let relay = f.spawn("python3", &["-c", r#"
+import http.server, json, sys, urllib.request
+class Relay(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        request = urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + self.path, headers={'X-Cito-User':'alice'})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.send_response(response.status)
+            self.send_header('Content-Type', response.headers['Content-Type'])
+            self.end_headers()
+            for line in response: self.wfile.write(line)
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers['Content-Length']))
+        headers = {k: v for k,v in self.headers.items() if k.lower() in ('content-type','x-cito-user')}
+        request = urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + self.path, data=data, headers=headers)
+        with urllib.request.urlopen(request, timeout=3) as response: body = response.read()
+        if json.loads(data)['op'] == 'send_reply_from_human':
+            print(json.dumps({'op':'published','receipt':json.loads(body)['result']}), flush=True)
+            sys.stdin.readline()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+server = http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay)
+print(json.dumps({'op':'ready'}), flush=True)
+server.serve_forever()
+"#, &proxy.to_string(), &hub.to_string()], &[]);
+        wait(|| f.frames_for(relay, "ready").next().is_some());
+        let caller = f.provider("delivered_unconfirmed");
+        let daemon = f.recording_daemon();
+        f.tool(
+            "cito_listen",
+            json!({"hub":"work","about":"Review"}),
+            caller.clone(),
+        );
+        f.tool(
+            "cito_send",
+            json!({"to":"work:@self","message":"Review?"}),
+            caller,
+        );
+        let ui = start(&f);
+        wait(|| {
+            !f.rows("SELECT signal_id FROM local_signals WHERE hub='work'")
+                .is_empty()
+        });
+        f.send(ui, f.snapshot());
+        f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+        let page = f.action_ok(latest(&f, ui, "open_directory"));
+        let parent = page["activity"][0]["signal_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        f.send(ui, page);
+        control(&f, ui, &format!("reader_reply:work:{parent}"));
+        f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+        control(&f, ui, "composer_send");
+        let action = latest(&f, ui, "send_signal");
+        assert_eq!(action["in_reply_to"], format!("work:{parent}"));
+        let port = f.port;
+        assert!(action["expected_authority"]["epoch"].is_number());
+        let request = action["request_id"].clone();
+        let publish = std::thread::spawn(move || http(port, "/ui", Some(&action)));
+        wait(|| f.frames_for(relay, "published").next().is_some());
+        let publication = &f.frames_for(relay, "published").next().unwrap()["receipt"];
+        assert!(publication["acked_at_ms"].is_number(), "{publication}");
+        let disable = || {
+            std::thread::spawn(move || {
+                http(
+                    port,
+                    "/ui",
+                    Some(&json!({"op":"setup_toggle_hub","hub":"work","enabled":false})),
+                )
+            })
+        };
+        let switch = if receipt_first {
+            // Pin the service inside the switch until send has recorded the Hub commit.
+            let guard =
+                cito_native::support::FileLock::acquire(&f.state.join("config.json.lock")).unwrap();
+            let switch = disable();
+            wait(|| {
+                f.command(
+                    "/usr/sbin/lsof",
+                    &["-nP", "-p", &f.pid(daemon).to_string(), "-Fn"],
+                    "",
+                )
+                .1
+                .lines()
+                .any(|path| path.ends_with("/config.json.lock"))
+            });
+            f.eof(relay);
+            wait(|| {
+                f.rows("SELECT signal_id FROM local_sent_idempotency WHERE hub='work' AND status='wake_accepted'").iter().any(|r| r["signal_id"] == publication["signal_id"])
+            });
+            drop(guard);
+            Some(switch)
+        } else {
+            f.eof(relay);
+            None
+        };
+        let (status, result) = publish.join().unwrap();
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["committed"], true);
+        assert_eq!(result["authority_changed"], receipt_first);
+        assert_eq!(switch.unwrap_or_else(disable).join().unwrap().0, 200);
+        let replacement = f.snapshot();
+        assert!(replacement["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["name"] != "work"));
+        let receipt = || {
+            ui_frames(&f)
+                .into_iter()
+                .find(|v| v["op"] == "composer_result" && v["request_id"] == request)
+        };
+        wait(|| receipt().is_some());
+        let receipt = receipt().unwrap();
+        assert_eq!(
+            receipt["signal_id"],
+            format!("work:{}", publication["signal_id"].as_str().unwrap())
+        );
+        assert_eq!(receipt["committed"], true);
+        assert_eq!(receipt["authority_changed"], receipt_first);
+        let frames = if receipt_first {
+            [receipt, replacement]
+        } else {
+            [replacement, receipt]
+        };
+        for frame in frames {
+            f.send(ui, frame);
+            let s = inspect(&f, ui);
+            assert_eq!(s["composer_open"], true);
+            assert_eq!(s["composer_reply_signal_id"], parent);
+            assert_eq!(s.directory("composer_input")["text"], "Approved");
+            assert_eq!(s.directory("composer_send")["text"], "Send ⏎");
+            assert_eq!(s.directory("composer_send")["enabled"], false);
+            assert_eq!(
+                super::lazy_rendering::render_state(&f, ui)["composer_reference"],
+                Value::Null
+            );
+            assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+        }
+    }
+}
+
+#[test]
 fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
     let _lock = serial();
     let (f, p) = ui_fixture();

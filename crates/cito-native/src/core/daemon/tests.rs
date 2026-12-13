@@ -272,6 +272,9 @@ fn composer_prearm_failures_settle_once() -> Result<(), String> {
                 if frame["op"] == "composer_result" {
                     count += 1;
                     assert_eq!(frame["ok"], false);
+                    assert_eq!(frame["committed"], false);
+                    assert_eq!(frame["authority_changed"], generation.is_some());
+                    assert_eq!(frame["source_op"], "send_signal");
                     assert_eq!(frame["request_id"], "composer");
                     assert!(frame["error"].is_string());
                 }
@@ -1160,12 +1163,18 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                     while !mailbox.pending.lock().unwrap().is_empty() {
                         let frame: Value =
                             serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
-                        if frame["op"] == "composer_result" {
+                        if frame["request_id"] == "late-composer" {
+                            assert_eq!(frame["op"], "composer_result", "{frame}");
                             receipts.push(frame);
                         }
                     }
                     assert_eq!(receipts.len(), 1);
-                    assert_eq!(receipts[0]["request_id"], "late-composer");
+                    assert_eq!(result["request_id"], "late-composer");
+                    assert_eq!(result["authority_changed"], true);
+                    assert_eq!(receipts[0]["request_id"], result["request_id"]);
+                    assert_eq!(receipts[0]["source_op"], "send_signal");
+                    assert_eq!(receipts[0]["committed"], true);
+                    assert_eq!(receipts[0]["authority_changed"], true);
                     assert_eq!(receipts[0]["hub"], "work");
                     assert_eq!(receipts[0]["signal_id"], result["signal_id"]);
                     assert_eq!(receipts[0]["ok"], true);
@@ -8008,6 +8017,49 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
 }
 
 #[test]
+fn queued_composer_send_cannot_publish_under_a_replaced_profile() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let target = service.listen(
+        "local",
+        &json!({"about":"Review"}),
+        &json!({"harness":"fixture","session_id":"review"}),
+    )?;
+    let hub = &service.snapshot()?["hubs"][0];
+    let authority = json!({"epoch":hub["authority_epoch"],"endpoint":hub["endpoint"],
+        "principal_id":hub["principal_id"],"auth_mode":hub["auth_mode"]});
+    let mailbox = Arc::new(UiMailbox::default());
+    service.ui = Some(mailbox.clone());
+    for (field, other) in [
+        ("epoch", json!(0)),
+        ("endpoint", json!("https://hub.example.com")),
+        ("principal_id", json!("none#bob")),
+        ("auth_mode", json!("token")),
+    ] {
+        let mut action = json!({"op":"send_signal","hub":"local","to":target["listener_id"],"message":"Wait",
+                                "request_id":field,"expected_authority":authority});
+        action["expected_authority"][field] = other;
+        assert_eq!(service.action(&action).unwrap_err(), mcp::STALE_HUB);
+        assert!(!mailbox.pending.lock().unwrap().is_empty());
+        let receipt: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        assert_eq!(receipt["op"], "composer_result");
+        assert_eq!(receipt["request_id"], field);
+        assert_eq!(receipt["authority_changed"], true);
+        assert_eq!(receipt["committed"], false);
+        assert!(receipt["signal_id"].is_null());
+        while !mailbox.pending.lock().unwrap().is_empty() {
+            let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+            assert!(frame["request_id"].is_null(), "{frame}");
+        }
+    }
+    assert!(service
+        .state
+        .db
+        .query("SELECT 1 FROM local_sent_idempotency", &[])?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
 fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fails(
 ) -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
@@ -8096,7 +8148,13 @@ fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fai
     }
     assert_eq!(receipts.len(), 1);
     let receipt = &receipts[0];
-    assert_eq!(receipt["request_id"], "reply-request");
+    assert_eq!(d["committed"], true);
+    assert_eq!(d["authority_changed"], false);
+    assert_eq!(d["request_id"], "reply-request");
+    assert_eq!(receipt["request_id"], d["request_id"]);
+    assert_eq!(receipt["source_op"], "send_signal");
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["authority_changed"], false);
     assert_eq!(receipt["ok"], true);
     assert_eq!(receipt["hub"], "local");
     assert_eq!(

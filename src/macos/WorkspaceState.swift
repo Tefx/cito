@@ -60,8 +60,20 @@ struct ActivityProjection {
 }
 
 struct ComposerAttempts {
-    var pending: Companion.PendingComposerSend?
-    private var uncertain: Companion.PendingComposerSend?
+    // A retry has its own request even when it reuses the draft's idempotency key.
+    private enum Attempt {
+        case pending(Companion.PendingComposerSend), uncertain(Companion.PendingComposerSend)
+        var submission: Companion.PendingComposerSend {
+            switch self {
+            case .pending(let send), .uncertain(let send): return send
+            }
+        }
+    }
+    private var attempt: Attempt?
+    var pending: Companion.PendingComposerSend? {
+        get { if case .pending(let send) = attempt { return send }; return nil }
+        set { attempt = newValue.map(Attempt.pending) }
+    }
     struct ScopedReference {
         let value: ComposerReference
         let scope: Companion.BannerScope
@@ -76,7 +88,7 @@ struct ComposerAttempts {
     enum Effect {
         case unknown(Companion.PendingComposerSend)
         case accepted(Companion.PendingComposerSend, reference: ComposerReference?, warning: String?)
-        case settledOutsideAuthority
+        case settledOutsideAuthority(Companion.PendingComposerSend)
         case rejected(Companion.PendingComposerSend, String?)
     }
 
@@ -85,43 +97,46 @@ struct ComposerAttempts {
         switch event {
         case let .timeout(request, deadline):
             guard now >= deadline, let pending, pending.requestId == request else { return (self, nil) }
-            next.pending = nil
-            next.uncertain = pending
+            next.attempt = .uncertain(pending)
             return (next, .unknown(pending))
         case let .receipt(receipt, hubs):
             guard let request = receipt.request_id,
                   receipt.operation == nil || receipt.operation == "send_signal" else { return (self, nil) }
-            let succeeded = receipt.ok == true || receipt.committed == true
-            guard receipt.failed || receipt.op == "composer_result" || (receipt.operation == "send_signal" && succeeded)
-            else { return (self, nil) }
-            let submission: Companion.PendingComposerSend
-            if let pending, pending.requestId == request {
-                submission = pending
-                next.pending = nil
-            } else if let uncertain, uncertain.requestId == request {
-                submission = uncertain
-            } else { return (self, nil) }
-            if uncertain?.requestId == request || (succeeded && uncertain?.composerDraftIdempotencyKey == submission.composerDraftIdempotencyKey) {
-                next.uncertain = nil
-            }
+            // A state refresh is not a send receipt, even with the same request ID.
+            guard receipt.failed || receipt.op == "composer_result" else { return (self, nil) }
+            guard var submission = attempt?.submission, submission.requestId == request else { return (self, nil) }
+            next.attempt = nil
             let message = (receipt.error ?? receipt.warning).flatMap { $0.isEmpty ? nil : $0 }
-            let ownsAuthority = receipt.authority_changed != true && submission.authority.map { authority in
-                authority.sharesChannelAuthority(with: hubs.first { $0.name == authority.name && $0.enabled })
-            } == true
-            guard ownsAuthority else { return (next, .settledOutsideAuthority) }
-            guard succeeded else { return (next, .rejected(submission, message)) }
-            let reference = receipt.composerReference.flatMap { $0.hub == submission.owner.hub ? $0 : nil }
-            if submission.authority != nil, pending?.requestId == request || next.reference == nil {
-                next.reference = reference.map { .init(value: $0, scope: submission.owner.scope, revision: submission.scopeRevision) }
+            let hub = submission.owner.hub
+            guard receipt.authority_changed != true, receipt.hub == nil || receipt.hub == hub,
+                  let authority = submission.authority,
+                  let current = hubs.first(where: { $0.name == hub && $0.enabled }),
+                  authority.sharesChannelAuthority(with: current) else {
+                next.invalidate(hub: hub)
+                return (next, .settledOutsideAuthority(submission))
             }
+            guard !receipt.failed, receipt.committed ?? (receipt.ok == true) else {
+                return (next, .rejected(submission, message))
+            }
+            let reference = receipt.composerReference
+            if let id = receipt.signal_id, reference == nil || !(id.hasPrefix("\(hub):") || id.hasPrefix("signal/\(hub):")) {
+                return (next, .rejected(submission, "The reply reference did not match the selected Hub."))
+            }
+            // Only legacy acceptance without a publication receipt needs a local ACK.
+            if receipt.committed != nil || receipt.signal_id != nil || receipt.hub != nil ||
+                current.human_listener_id != authority.human_listener_id { submission.replyAck = nil }
+            next.reference = reference.map { .init(value: $0, scope: submission.owner.scope, revision: submission.scopeRevision) }
             return (next, .accepted(submission, reference: reference, warning: message))
         }
     }
 
-    mutating func invalidate(hub: String) {
+    @discardableResult
+    mutating func invalidate(hub: String) -> String? {
         if reference?.value.hub == hub { reference = nil }
-        if pending?.owner.hub == hub { pending?.replyAck = nil; pending?.authority = nil }
-        if uncertain?.owner.hub == hub { uncertain?.replyAck = nil; uncertain?.authority = nil }
+        guard attempt?.submission.owner.hub == hub else { return nil }
+        let request = pending?.requestId
+        attempt = nil
+        return request
     }
 }
 
@@ -233,6 +248,8 @@ extension Companion {
         struct ReplyAck {
             let authority: Hub
             let signalID: String
+            var listenerID: String?
+            var target: String?
         }
         let composerDraftIdempotencyKey: String
         let text: String
@@ -255,21 +272,21 @@ extension Companion {
     var pendingComposer: PendingComposerSend? {
         get { composerAttempts.pending }
         set {
-            let oldRequest = composerAttempts.pending?.requestId
-            if let newValue, oldRequest == newValue.requestId {
-                // Authority invalidation can remove a legacy acknowledgement from the frozen attempt.
-                composerAttempts.pending = newValue
-                return
-            }
             var submission = newValue
             submission?.authority = composerState.draft?.authority
             submission?.scopeRevision = workspaceNavigation.scopeRevision
+            if let ack = submission?.replyAck {
+                submission?.replyAck?.listenerID = activityAllItems.first {
+                    $0.hub == ack.authority.name && $0.signal_id.utf8.elementsEqual(ack.signalID.utf8) && $0.isUnreadHuman
+                }?.listener_id
+                submission?.replyAck?.target = composerState.draft?.target
+            }
             composerAttempts.pending = submission
             updateComposerPendingPresentation()
         }
     }
 
-    private func updateComposerPendingPresentation() {
+    func updateComposerPendingPresentation() {
         if let send = composerSendButton {
             send.reservedTitles = [("Send ⏎", nil), ("Sending…", nil), ("✓ Sent", nil)]
             if pendingComposer == nil {
@@ -332,13 +349,19 @@ extension Companion {
         case .unknown(let submission):
             showComposerFailure("Send outcome unknown. Check Activity before retrying.", for: submission)
         case .rejected(let submission, let message):
-            if submission.authority != nil { showComposerFailure(message, for: submission) }
-        case .settledOutsideAuthority:
-            break
+            showComposerFailure(message, for: submission)
+        case .settledOutsideAuthority(let submission):
+            if ownsComposerDraft(submission) {
+                composerState.draft?.authority = nil
+                layoutComposer()
+                updateDirectoryWarnings()
+            }
         case let .accepted(submission, reference, warning):
-            // Previous producers may require a separate local acknowledgement.
-            // A producer supplying a committed reference already reconciles the reply.
-            if reference == nil, let ack = submission.replyAck {
+            if let ack = submission.replyAck, activityAllItems.contains(where: {
+                $0.hub == ack.authority.name && $0.signal_id.utf8.elementsEqual(ack.signalID.utf8) &&
+                    $0.listener_id == ack.listenerID && (ack.authority.human_listener_id == nil || $0.listener_id == ack.authority.human_listener_id) &&
+                    $0.replyTarget == ack.target && $0.isUnreadHuman
+            }) {
                 emit(["op":"ack_signals", "hub":ack.authority.name, "signal_id":ack.signalID], userInitiated: false, from: .directory)
             }
             if ownsComposerDraft(submission) {

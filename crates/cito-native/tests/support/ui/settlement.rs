@@ -875,6 +875,78 @@ fn control_reopen_opens_settings_before_remote_inventory_settles() {
 }
 
 #[test]
+fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_listener() {
+    let _lock = serial();
+    let (f, ui) = ui_with_short_receipt_timeout();
+    send_ui_fixture(&f, ui, state());
+    control(&f, ui, "open_activity");
+    let project = |listener: &str| {
+        send_fixture(
+            &f,
+            ui,
+            json!({"op":"directory","peers":[],"activity_filter":"me","activity":[{
+            "hub":"personal","signal_id":"parent","listener_id":listener,"from_user":"bob","from_host_name":"laptop",
+            "from_scoped_id":"personal:bob","target_harness":"human","target_title":"Inbox","message":"Review?",
+            "created_at":"2030-01-01T00:00:00Z","unread":true,"can_reply":true}]}),
+        );
+    };
+    project("inbox");
+    control(&f, ui, "reader_reply:personal:parent");
+    f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+    let submit = || {
+        control(&f, ui, "composer_send");
+        latest(&f, ui, "send_signal")
+    };
+    let expired = submit();
+    wait(|| inspect(&f, ui).directory("composer_send")["enabled"] == true);
+    let retry = submit();
+    assert_eq!(expired["idempotency_key"], retry["idempotency_key"]);
+    assert_ne!(expired["request_id"], retry["request_id"]);
+    for frame in [
+        json!({"op":"composer_result","ok":true,"request_id":expired["request_id"]}),
+        json!({"op":"state","source_op":"send_signal","request_id":retry["request_id"],"ok":true}),
+    ] {
+        f.send(ui, frame);
+        assert_eq!(
+            inspect(&f, ui).directory("composer_send")["text"],
+            "Sending…"
+        );
+    }
+    let mut current = retry;
+    for mut frame in [
+        json!({"op":"composer_result","ok":false,"committed":true}),
+        json!({"op":"composer_result","ok":true,"committed":false}),
+        json!({"op":"composer_result","ok":true,"hub":"personal","signal_id":"work:other"}),
+    ] {
+        frame["request_id"] = current["request_id"].clone();
+        f.send(ui, frame);
+        let s = inspect(&f, ui);
+        assert_eq!(s.directory("composer_input")["text"], "Approved");
+        assert_eq!(s.directory("composer_send")["enabled"], true);
+        assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
+        current = submit();
+    }
+    project("replacement");
+    f.send(
+        ui,
+        json!({"op":"composer_result","request_id":current["request_id"],"ok":true}),
+    );
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    control(&f, ui, "reader_reply:personal:parent");
+    f.send(
+        ui,
+        json!({"op":"test_composer_input","value":"Another reply"}),
+    );
+    let send = submit();
+    f.send(ui, json!({"op":"composer_result","ok":true,"hub":"work","signal_id":"work:other","request_id":send["request_id"]}));
+    assert_eq!(
+        inspect(&f, ui).directory("composer_input")["text"],
+        "Another reply"
+    );
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+}
+
+#[test]
 fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
     let _lock = serial();
     for transition in ["none", "search", "filter", "selection", "authority"] {
