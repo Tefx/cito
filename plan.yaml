@@ -75459,7 +75459,7 @@ phases:
       history Tab->Enter, 12/12 fragments) -> exit 0.'
   - id: v104.fix-directory-copy-ax-and-design-notes
     name: Fix Directory Copy Accessibility Label, Design Notes & Release Binaries
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (closing the sole blocking finding from `v104.cutover-gate`\
       \ at `git:d4cef9c95a6adfad82cc5deb638f5f86e4757208` plus residual `docs/DESIGN.md`\
@@ -75527,3 +75527,5 @@ phases:
     depends_on:
     - v104.fix-site-docs-and-pages-guard
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T11:54:51.452248Z'
