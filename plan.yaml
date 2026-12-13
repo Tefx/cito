@@ -75266,7 +75266,7 @@ phases:
     agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (governed by Architect ruling `local:sig_2449232a5d97491ca5cbf61bfb4d962e`\
       \ following `v104` verification contradictions at `git:4da58180fb31958d020ea0884a462e8f71922a88`):\n\
@@ -75395,3 +75395,61 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T11:22:00.039894Z'
+    done_at: '2026-12-13T11:35:53.866214+00:00'
+    evidence: 'Commit: 534b37d4728ebb925b50ab1d6b241ea7cc906361 (fast-forwarded onto
+      integration HEAD; zero edits outside allowed_paths, zero changes to src/macos/,
+      crates/cito-native/src/, Cargo.toml, Cargo.lock, bin/, plugins/*/bin/).
+
+
+      Findings closed:
+
+      - SITE-FOCUS-01: site/styles/main.css:97,143 inset focus outline (`outline-offset:
+      -3px` + `.toc-compact > summary { padding-inline: .4rem; }`); Playwright Chromium
+      159.0.8154.6 JS-disabled verified 32/32 focus ring pixel diffs across 4 doc
+      pages x light/dark x 960/1024/1440px (1,764 changed pixels, 256x44) & 390px
+      (2,376 changed pixels, 358x44).
+
+      - SITE-HISTORY-01: site/index.html:76-102 & site/styles/main.css:54-62 relocated
+      `.step-actions` after all 3 `.signal-panel` elements while keeping exact 110/110
+      baseline da9d3856 path/ID parity (`#stage-send`, `#stage-arrive`, `#stage-reply`);
+      Chromium JS-disabled 390px light & dark both passed `#stage-send -> #stage-arrive
+      -> #stage-reply -> Start again -> Back(reply) -> Forward(send) -> Tab: Next:
+      Escalate a decision -> Enter(arrive)` with 1,566 changed focus pixels.
+
+      - SITE-TRACE-01: site/index.html:78 explicitly identifies unavailable `personal`
+      route and reachable `work` Codex session in Panel 1 (`#stage-send`).
+
+      - D02/D03: site/docs/architecture.html:176-178,196-199 & docs/DESIGN.md:139
+      explicitly distinguish Daemon stdio (`matched_count`/`online_count`, pre-validation
+      `FORBIDDEN` on `human`) vs Hosted `/mcp` (`{ ok, listeners }`, principal/session
+      binding + `INVALID_INPUT` on unknown `harness`).
+
+      - D04/D05/D06: docs/DESIGN.md:90-94,372, site/docs/guide.html:196-197 & site/docs/architecture.html:174
+      reconciled with daemon/AppKit behavior (unpinning keeps listener active; Pin/Pinned
+      & Pin/Unpin require Hub Auto-Listen; every fleet card renders More with Copy
+      while local mutation strip is gated on managed).
+
+      - D07/D01: docs/EXPERIENCE.md:168, docs/RELEASING.md:14-25,182-189, README.md:7,83
+      updated for workflow_dispatch-only + commit-matched release gate + candidate
+      vs public v0.32.0 boundary; packaging/release.py:578-609 verifies dereferenced
+      latest stable tag commit == checkout HEAD == GITHUB_SHA alongside uploaded nonempty
+      DMG & .sha256; packaging/test_release.py:1131-1174 adds offline positive/negative
+      tests (annotated & lightweight tags, wrong ref/commit, unreleased same-version
+      tree, missing/invalid assets); site-clipboard.mjs locks in all updated checks.
+
+
+      Commands & exits:
+
+      - node crates/cito-native/tests/support/site-clipboard.mjs -> exit 0 (40/40
+      passed)
+
+      - python3 packaging/release.py check -> exit 0 (0.32.0)
+
+      - python3 -m unittest discover -s packaging -p ''test_*.py'' -v -> exit 0 (Ran
+      64 tests, OK)
+
+      - python3 packaging/release.py bundle "$d/candidate.zip" -> exit 0 (Candidate
+      bundle and CLI verified)
+
+      - Chromium 159.0.8154.6 JS-disabled checks (32/32 TOC focus, 2/2 Back->Forward
+      history Tab->Enter, 12/12 fragments) -> exit 0.'
