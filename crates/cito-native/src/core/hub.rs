@@ -955,6 +955,7 @@ impl HubEngine {
                         super::http_boundary::ErrorCode::KvRevisionConflict.wire()
                     ));
                 }
+                refresh_owner(&mut reg, key, caller);
                 let visibility_drop = reg["scope"] == "workspace" && scope == "self";
                 reg["scope"] = json!(scope);
                 reg["scope_explicit"] = json!(true);
@@ -1306,6 +1307,12 @@ impl HubEngine {
                 .iter()
                 .any(|k| data.get(k).is_some())
                 {
+                    // An older daemon may renew a live Agent using its previous display fields.
+                    if let Some(identity) = caller.filter(|p| p["oidc"] == true) {
+                        if data["listener_id"] == key && !s(&data, "harness").is_empty() {
+                            refresh_owner(&mut data, key, identity);
+                        }
+                    }
                     data["remote_ingress"] = json!(context.remote_ingress);
                     raw = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
                 }
@@ -1943,6 +1950,7 @@ impl HubEngine {
                 if let Some(expected) = expected {
                     check_identity(expected, &service(c, id)?.0)?;
                 }
+                refresh_channel_owners(c, caller)?;
                 let hub_saved = changed || hub_patch;
                 if hub_saved { retire_service_warnings(c, id)?; }
                 // Persist the personal watermark before either replacement can produce a warning.
@@ -2117,6 +2125,7 @@ impl HubEngine {
         let mut events = Vec::new();
         let mut ack_frames = Vec::new();
         self.inner.db.transaction(|c| {
+            refresh_channel_owners(c, caller)?;
             if changed || hub_patch {
                 retire_service_warnings(c, id)?;
                 let candidates = save_channel_service(c, &plugin, &cfg)?;
@@ -2712,7 +2721,7 @@ impl HubEngine {
             let (service_cfg, _) = service(c, id)?;
             let active = ready(&plugin, &service_cfg, "hub") && ready(&plugin, &config, "user");
             let boundary = if let Some(old) = old.as_ref().filter(|old| n(old,"enabled") != 0) { n(old,"last_delivered_seq") } else { max_seq(c)? };
-            c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,1,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET remote_ingress=excluded.remote_ingress,enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
+            c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,1,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET remote_ingress=excluded.remote_ingress,owner_user=excluded.owner_user,enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
                 &[json!(binding_pid), json!(id), row["owner_user"].clone(), json!(channel_config_json(&config)?), f["display_label"].clone(), json!(boundary), json!(updated_ms),row["remote_ingress"].clone()])?;
             let candidates = replace_destination(c, &plugin, binding_pid, old.as_ref().map(|b|parse(b,"user_config_json")).as_ref(), &config)?;
             c.execute("UPDATE hub_channel_deliveries SET status='failed',attempts=0,next_retry_ms=0,last_error=NULL WHERE plugin_id=? AND principal_id IN (?,?) AND status='failed_permanent'", &[json!(id),json!(binding_pid),json!(alternate_oidc_principal(binding_pid))])?;
@@ -4617,6 +4626,76 @@ mod resilience_tests {
         assert_eq!(sse_wait(Some(0.0), 1000), Duration::ZERO);
     }
     #[test]
+    fn oidc_channel_reconfiguration_and_delayed_pairing_keep_current_handle() -> Result<(), String>
+    {
+        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let hub = TestEngine(HubEngine::open_with_auth_mode(&dir, "oidc")?);
+        hub.pause_worker();
+        *hub.inner.plugins.lock().unwrap() = vec![hub_plugins::test_descriptor(
+            &dir,
+            "sample",
+            vec![],
+            json!({"fields":[{"key":"destination","scope":"user","type":"text"}],"pairing":{"supported":true}}),
+        )];
+        let pid = "oidc:https://id.example.com|subject";
+        let legacy = alternate_oidc_principal(pid).unwrap();
+        let user = crate::core::auth::owner_user(&json!({}), pid);
+        let caller = json!({"principal_id":pid,"owner_user":user,"oidc":true});
+        let original = json!({"principal_id":legacy,"owner_user":"old","oidc":true});
+        let device = json!({"host_id":"device","host_name":"Device","channel_id":"device:human","owner_token":"owner","binding_generation":3});
+        let old = hub.rpc("human_device_attach", &device, Some(&original))?["record"].clone();
+        let id = s(&old, "listener_id");
+        hub.inner
+            .db
+            .transaction(|c| save_service(c, "sample", &json!({})))?;
+        hub.inner.db.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user) VALUES(?,'sample','old')", &[json!(legacy)])?;
+        hub.inner.db.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms) VALUES('pending','sample',?,'old',?,?)", &[json!(legacy),json!(now_ms()),json!(now_ms()+60000)])?;
+        hub.rpc(
+            "human_channels_configure",
+            &json!({"plugin_id":"sample","display_label":"Home"}),
+            Some(&caller),
+        )?;
+        let check = || {
+            hub.inner.db.read(|c| {
+                let (key, record) = find_human(c, &json!({"principal_id":pid}))?;
+                let record = record.unwrap();
+                assert_eq!(key, id);
+                assert_eq!(record["owner_user"], user);
+                assert_eq!(
+                    record["public_id"],
+                    super::super::identity::public_listener_id(&user, id)
+                );
+                assert_eq!(
+                    record["channels"]["device:human"],
+                    old["channels"]["device:human"]
+                );
+                assert_eq!(
+                    record["human_control_revision"],
+                    old["human_control_revision"]
+                );
+                assert_eq!(
+                    channel_binding(c, "sample", pid)?.unwrap()["owner_user"],
+                    user
+                );
+                assert_eq!(
+                    resolve_registration(c, s(&old, "public_id"))?.unwrap()["key"],
+                    id
+                );
+                Ok(())
+            })
+        };
+        check()?;
+        let redeem = json!({"code":"pending","is_private_chat":true,"external_chat_id":"room","external_user_id":"alice","user_config_patch":{"destination":"room"}});
+        for duplicate in [false, true] {
+            let ack = hub.redeem("sample", &redeem)?;
+            assert_eq!(ack["owner_user"], user);
+            assert_eq!(ack["duplicate"] == true, duplicate);
+            check()?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn committed_channel_configuration_survives_missing_executable() -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!(
             "cito-channel-commit-{}",
@@ -4760,6 +4839,31 @@ fn reconcile_directory_row(
     Ok(row)
 }
 
+fn refresh_owner(reg: &mut Value, id: &str, identity: &Value) {
+    let owner = s(identity, "owner_user");
+    if !owner.is_empty() {
+        reg["owner_user"] = json!(owner);
+        reg["public_id"] = json!(super::identity::public_listener_id(owner, id));
+    }
+}
+
+// Attachments and pairing callbacks can outlive a login. Keep their display metadata
+// coherent without touching configuration, delivery watermarks or ownership keys.
+fn refresh_channel_owners(c: &Connection, caller: &Value) -> Result<(), String> {
+    let pid = required(caller, "principal_id")?;
+    let owner = s(caller, "owner_user");
+    if !owner.is_empty() {
+        let args = [
+            json!(owner),
+            json!(pid),
+            json!(alternate_oidc_principal(pid)),
+        ];
+        c.execute("UPDATE hub_human_channels SET owner_user=?1 WHERE principal_id IN (?2,?3) AND owner_user<>?1", &args)?;
+        c.execute("UPDATE hub_pairing_codes SET owner_user=?1 WHERE principal_id IN (?2,?3) AND owner_user<>?1", &args)?;
+    }
+    Ok(())
+}
+
 /// Each operation owns one explicit write set under the Hub database transaction.
 fn human_operation(
     c: &Connection,
@@ -4783,8 +4887,10 @@ fn human_operation(
         if !matches!(op, "human_device_attach" | "human_inbox_update") {
             return Err("LISTENER_NOT_FOUND: Human inbox not found".into());
         }
-        json!({"listener_id":id,"public_id":super::identity::public_listener_id(s(caller,"owner_user"),&id),"principal_id":pid,"owner_user":caller["owner_user"],"harness":"human","session_id":"default","title":"Human","about":"Human","scope":default_scope,"human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"binding_generation":1,"channels":{}})
+        json!({"listener_id":id,"principal_id":pid,"harness":"human","session_id":"default","title":"Human","about":"Human","scope":default_scope,"human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"binding_generation":1,"channels":{}})
     };
+    refresh_owner(&mut reg, &id, caller);
+    refresh_channel_owners(c, caller)?;
     let (machine, display, legacy) = if matches!(
         op,
         "human_device_attach" | "human_device_heartbeat"
@@ -5000,6 +5106,12 @@ fn resolve_registration(c: &Connection, id: &str) -> Result<Option<Value>, Strin
     if let Some(row) = kv_row(c, id)? {
         return Ok(Some(row));
     }
+    // Historical replies may carry a previous public slug with the same exact ID.
+    if let Ok(canonical) = super::identity::canonical_node_id(id) {
+        if let Some(row) = kv_row(c, &canonical)? {
+            return Ok(Some(row));
+        }
+    }
     for row in c.query(KV_SELECT, &[])? {
         let v = parse(&row, "value");
         if s(&v, "public_id") == id {
@@ -5017,7 +5129,8 @@ fn attach(
 ) -> Result<(), String> {
     let pid = required(b, "principal_id")?;
     let (id, existing) = find_human(c, b)?;
-    let mut reg=existing.unwrap_or_else(||json!({"listener_id":id,"public_id":super::identity::public_listener_id(s(b,"owner_user"), &id),"principal_id":pid,"owner_user":b["owner_user"],"host_id":"hub","host_name":"Hub","harness":"human","session_id":"default","cwd":"","repo":null,"branch":null,"title":"Human","about":"Human","human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"scope":default_scope,"state":"ACTIVE","binding_generation":1,"owner_token":"hub","channels":{}}));
+    let mut reg=existing.unwrap_or_else(||json!({"listener_id":id,"principal_id":pid,"host_id":"hub","host_name":"Hub","harness":"human","session_id":"default","cwd":"","repo":null,"branch":null,"title":"Human","about":"Human","human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"scope":default_scope,"state":"ACTIVE","binding_generation":1,"owner_token":"hub","channels":{}}));
+    refresh_owner(&mut reg, &id, b);
     if !reg["channels"].is_object() {
         reg["channels"] = json!({})
     }
