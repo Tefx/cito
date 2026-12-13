@@ -75934,7 +75934,7 @@ phases:
       \ ignored)"
   - id: v104.fix-activity-human-fallback-and-oracle
     name: Fix Activity Human Fallback & HeadlessOracle Whole-Orbit Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (implementing upstream Architect formal ruling `local:sig_01142bb236b8422898d4497d65d65121`\
       \ — `PIVOT_PI_DOWN`, whole-orbit closure on `HeadlessOracle.swift` + reachable\
@@ -76053,3 +76053,46 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T13:50:10.962199Z'
+    done_at: '2026-12-13T14:14:53.155769+00:00'
+    evidence: "Commit: c11bbe3e1231e96c77585febeaa5fa3608359cb0 (fast-forwarded onto\
+      \ integration HEAD; strictly inside scope.allowed_paths across 12 files; worktree\
+      \ removed and CodeGraph synced).\n\nReachability & Implementation Summary:\n\
+      - Confirmed identity.rs:193-205,425-431 reachability end-to-end from config::validate_user(\"\
+      self.\") / auth::owner_user -> projection.rs:713-737 -> cito-ui: on non-default\
+      \ Hub \"work\", human target_display_address emits \"work:self-<id>\" (identical\
+      \ to target_scoped_id).\n- src/macos/MessageReaderView.swift:152-162: ActivityItem.readerDestination\
+      \ preserves readable human @handles (@alice, work:@alice) and falls back to\
+      \ \"You\" for incoming and non-empty distinct target_title or \"Human\" for\
+      \ outbound when target_display_address is blank or an opaque scoped ID (never\
+      \ calling outbound to another human \"You\"). Message Details (InboxSurface.swift:204-210)\
+      \ intact.\n- src/macos/HeadlessOracle.swift:1231-1286: generatedActivityText\
+      \ computes expected destination independently of readerDestination, skips empty\
+      \ from_host_name, and checks both non-empty target_display_address (except readable\
+      \ human @handle) and target_scoped_id across [scrubbedText] + scrubbedAlternate\
+      \ alongside #[a-zA-Z0-9]{4,} for !human.\n- docs/DESIGN.md:359: updated human\
+      \ destination fallback wording; DTO documentation intact.\n\nProducer->Consumer\
+      \ & Counterfactual Proof:\n- crates/cito-native/tests/support/ui/directory.rs:2134-2430:\
+      \ real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send exercises\
+      \ two real daemons (\"self.\" + \"alice\"), two Hubs (\"personal\" + \"work\"\
+      ), real send_signal + projection.rs + real Swift companion (incoming \"You\"\
+      \ and outbound \"Human\", zero default leak, exact \"To: work:self-<id>\" in\
+      \ Details); extended activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection\
+      \ covers hashless target_scoped_id, readable @handle, outbound human titles/fallbacks,\
+      \ user-authored IDs in message/quote/title, empty from_host_name, and colliding\
+      \ hub.\n- Counterfactual probes (reverted before commit):\n  1) Hashless scoped\
+      \ ID as destination -> failed (exit 101) with activity_route_leak: act_title:self-0123456789abcdef:scoped,\
+      \ reader_text;\n  2) Hashless scoped ID only in accessibilityLabel -> failed\
+      \ (exit 101) with activity_route_leak: reader_text;\n  3) Original renderer\
+      \ with real \"self.\" recipient -> failed (exit 101) with activity_route_leak:\
+      \ act_title:work:..., reader_text.\n\nChecks & exits (CARGO_TARGET_DIR=/Users/tefx/Projects/cito/target\
+      \ CARGO_BUILD_JOBS=4):\n- cargo fmt --all -- --check -> exit 0\n- cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings -> exit 0\n- RUSTFLAGS='-D\
+      \ warnings' cargo build --release --locked -> exit 0 (rebuilt bin/cito-native-darwin-arm64,\
+      \ bin/cito-ui-darwin-arm64, plugins/*/bin/*)\n- cargo test --workspace --locked\
+      \ -- ui::directory -> exit 0 (46 passed, 0 failed)\n- cargo test --workspace\
+      \ --locked -- ui::settlement -> exit 0 (41 passed, 0 failed)\n- cargo test --workspace\
+      \ --locked -- ui::oracle_e2e -> exit 0 (55 passed, 1 ignored)\n- node crates/cito-native/tests/support/site-clipboard.mjs\
+      \ -> exit 0 (40 passed)\n- /opt/homebrew/opt/python@3.14/libexec/bin/python3\
+      \ packaging/release.py check -> exit 0 (0.32.0)\n- Isolated candidate bundle\
+      \ + ditto extract + codesign --verify --deep --strict + Cito --version (\"cito\
+      \ v0.32.0\") -> exit 0 (scratch cleaned)."
