@@ -72144,7 +72144,7 @@ phases:
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
       Seams
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -72213,6 +72213,13 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-13T02:01:43.467503Z'
+    done_at: '2026-12-13T02:14:23.571172+00:00'
+    evidence: DELTA integration runtime verification passed on git:717cc27e25c9e08ddd5d965eae056e845ecccb47
+      (/tmp/cito-v103-verify-runtime.report.json, schema+binding valid:true, evidence_disposition:INCONCLUSIVE,
+      0 DISPROVEN). Executed fresh daemon (129 passed, including reviewed_join_resolves_before_account_publication_and_rechecks_the_subject)
+      and native daemon::discovery_and_setup (45 passed) suites; verified zero non-plan
+      diff on src/macos/, config.rs, login.rs since fed100b3 and reused fed100b3 build/OIDC/headless-hub
+      receipts. Live host/OAuth/Docker/interactive GUI checks remain UNPROVEN.
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
     status: pending
