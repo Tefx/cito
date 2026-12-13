@@ -75157,7 +75157,7 @@ phases:
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -75213,5 +75213,3 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-13T10:53:10.629426Z'
