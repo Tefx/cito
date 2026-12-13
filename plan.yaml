@@ -75070,6 +75070,7 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
+    - v104.fix-directory-copy-ax-and-design-notes
     agent: integration-verifier
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -75128,6 +75129,7 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
+    - v104.fix-directory-copy-ax-and-design-notes
     agent: uiux-auditor
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -75195,6 +75197,7 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
+    - v104.fix-directory-copy-ax-and-design-notes
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
@@ -75263,6 +75266,7 @@ phases:
     depends_on:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
+    - v104.fix-directory-copy-ax-and-design-notes
     agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
@@ -75453,3 +75457,73 @@ phases:
 
       - Chromium 159.0.8154.6 JS-disabled checks (32/32 TOC focus, 2/2 Back->Forward
       history Tab->Enter, 12/12 fragments) -> exit 0.'
+  - id: v104.fix-directory-copy-ax-and-design-notes
+    name: Fix Directory Copy Accessibility Label, Design Notes & Release Binaries
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (closing the sole blocking finding from `v104.cutover-gate`\
+      \ at `git:d4cef9c95a6adfad82cc5deb638f5f86e4757208` plus residual `docs/DESIGN.md`\
+      \ wording):\n- [V104-AX-FINGERPRINT-01] (`UX-03`, `docs/EXPERIENCE.md:34-36`):\
+      \ Update `src/macos/DirectorySurface.swift:388` so the ordinary Directory selection\
+      \ Copy control (`copy_dir:<id>`) exposes a fingerprint-free default AppKit accessibility\
+      \ label (`\"Copy address\"`, matching `MenuSurface.swift:972`) before activation\
+      \ AND after `✓ Copied` feedback expiry, while keeping `button.toolTip = address`,\
+      \ visible compact title, byte-exact clipboard copy (`qualified` in All Hubs,\
+      \ `display_address` in single-Hub), ID search, and deliberate access intact.\
+      \ Verify all sibling `accessibilityLabel` calls across `src/macos/*.swift` expose\
+      \ no agent fingerprints by default.\n- Update the authoritative native regressions\
+      \ in `crates/cito-native/tests/support/ui/directory.rs:1610, 3578-3622, 5718`\
+      \ to assert the fingerprint-free `\"Copy address\"` accessible label before\
+      \ activation and after feedback expiry (`test_expire_copy_feedback`) alongside\
+      \ byte-exact clipboard output, tooltip, and visible text.\n- Reconcile residual\
+      \ stale wording in `docs/DESIGN.md:259, 379, 485`:\n  - `docs/DESIGN.md:259`:\
+      \ `Load Full Message and Copy` in place of `Show More and Copy` (per `InboxSurface.swift:182,\
+      \ 193`), and `loading a full message` in place of `expansion`;\n  - `docs/DESIGN.md:379`:\
+      \ `loading a full message` in place of `expanding a message`;\n  - `docs/DESIGN.md:485`:\
+      \ `More` (`more:<id>`) remains visible on all fleet cards for `Copy`, with only\
+      \ the local mutation strip collapsed (`stripHeight = 0`) when `!managed` (per\
+      \ `MenuSurface.swift:965-999`).\n- Rebuild release binaries cleanly (`cargo\
+      \ fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --\
+      \ -D warnings`, `RUSTFLAGS='-D warnings' cargo build --release --locked`) and\
+      \ update only changed staged outputs under `bin/` / `plugins/*/bin/`, verifying\
+      \ isolated candidate bundle (`python3 packaging/release.py check` and `python3\
+      \ packaging/release.py bundle <tmp>/candidate.zip`) + `ui::directory` / `ui::settlement`\
+      \ / `ui::oracle_e2e` + `node crates/cito-native/tests/support/site-clipboard.mjs`.\n\
+      \nBoundary:\n- scope.allowed_paths: `src/macos/DirectorySurface.swift`, `crates/cito-native/tests/support/ui/directory.rs`,\
+      \ `docs/DESIGN.md`, `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ `plugins/*/bin/*`\n- scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`,\
+      \ `site/**`\n- Explicit prohibitions: Do NOT modify `plan.yaml`, `Cargo.toml`,\
+      \ `Cargo.lock`, or `site/**`; zero version bumps, git tags, `main` push, publishing,\
+      \ or live deployment.\n\nAdmit:\n- `cargo fmt --all -- --check`, `cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings`, and `RUSTFLAGS='-D warnings'\
+      \ cargo build --release --locked` exit 0 with zero warnings;\n- Targeted native\
+      \ regressions (`ui::directory`, `ui::settlement`, `ui::oracle_e2e`), `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `python3 packaging/release.py check`, and isolated candidate bundle (`python3\
+      \ packaging/release.py bundle <tmp>/candidate.zip`) all exit 0;\n- Sibling `accessibilityLabel`\
+      \ audit across `src/macos/*.swift` confirms zero agent fingerprints exposed\
+      \ by default, and `copy_dir:<id>` exposes `\"Copy address\"` before activation\
+      \ and after `✓ Copied` feedback expiry;\n- `git diff --name-only` stays strictly\
+      \ inside `scope.allowed_paths` and only changed staged binaries under `bin/`\
+      \ / `plugins/*/bin/` are updated.\n\nRecovery:\n- Revert step-local edits on\
+      \ failure; do not widen into blocked paths or trigger version/release mutations."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && RUSTFLAGS='-D warnings' cargo build --release --locked
+      && cargo test --workspace --locked ui::directory && cargo test --workspace --locked
+      ui::settlement && cargo test --workspace --locked ui::oracle_e2e && node crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 packaging/release.py check
+    evidence_template: Commit SHA; git diff --name-only confirming allowed_paths;
+      sibling accessibilityLabel audit across src/macos/*.swift; exact commands and
+      exit codes for fmt, clippy, release build, ui::directory, ui::settlement, ui::oracle_e2e,
+      site-clipboard.mjs, packaging/release.py check, and isolated candidate bundle;
+      list of changed staged outputs under bin/ and plugins/*/bin/.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/InboxSurface.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v104.fix-site-docs-and-pages-guard
+    agent: senior-engineer
