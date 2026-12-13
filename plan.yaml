@@ -74893,7 +74893,7 @@ phases:
   - id: v104.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build & Isolated Candidate
       Packaging
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fix\
       \ the `clippy::nonminimal_bool` lint error at `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`\
@@ -74991,6 +74991,25 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T10:48:23.394200Z'
+    done_at: '2026-12-13T10:53:02.006110+00:00'
+    evidence: 'Consolidated & fast-forwarded commits 1a5489182666c2800b5996878889ed00d4dca504,
+      9a97d170443cdf48d36033ada2f09716cc44691a, and 18a87a0c0c1a01b1f82a47594b79b56bc7d75c57
+      onto ux/experience-rebuild: (1) reconciled mcp_and_inbox.rs:6129 with 6cc0195c
+      cli.rs Host name placement; (2) reconciled oracle_e2e.rs:5891-6360 for v102
+      two-pane Inbox+Reader and Settings projections, regenerated all 6 real v102
+      AppKit dark captures + 1200x630 RGBA og-card.png ("Inbox and message reader"),
+      and aligned docs/IMAGEGEN_PROMPTS.md, site/**, README.md, site-clipboard.mjs,
+      and distribution.rs; (3) fixed clippy::nonminimal_bool at mcp.rs:2691-2693 and
+      test Clippy simplifications at directory.rs:1100 and menu.rs:916,922,954. Verified:
+      packaging/release.py check (0.32.0, exit 0), Python unittest 64 passed, ruby
+      -c Syntax OK, site-clipboard.mjs 38 passed, pi-bridge.mjs 1 passed, 110/110
+      da9d3856 path/ID parity, cargo fmt --check passed, cargo clippy --workspace
+      --all-targets --locked -- -D warnings 0 warnings (exit 0), full headless locked
+      workspace 1,425 passed / 0 failed / 10 ignored (plus follow-up daemon 166/166,
+      MCP 72/72, queue expiry 1/1, directory+menu 82/82), RUSTFLAGS=''-D warnings''
+      cargo build --release --locked (0 warnings, 8 tracked arm64 Mach-O artifacts
+      updated), and isolated candidate ZIP/Cito.app/health/status/stdio MCP smoke
+      passed with scratch cleaned. Zero version bump, push, tag, or publication.'
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
