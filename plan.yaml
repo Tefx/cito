@@ -74893,7 +74893,7 @@ phases:
   - id: v104.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build & Isolated Candidate
       Packaging
-    status: claimed
+    status: pending
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Reconcile\
       \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:6127-6132` with\
@@ -74966,8 +74966,6 @@ phases:
     - v104.site-redesign-and-assets
     - v104.docs-and-packaging-parity
     agent: senior-engineer
-    claimed_by: senior-engineer
-    claimed_at: '2026-12-13T09:39:12.403004Z'
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
