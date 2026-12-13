@@ -1949,6 +1949,182 @@ fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes()
 }
 
 #[test]
+fn clipboard_oidc_review_follows_account_switch_but_not_bearer_refresh() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&f);
+    let url = format!("http://127.0.0.1:{}", port());
+    let config = json!({"default_hub":"local","hubs":{"local":{"url":"local://","authMode":"none"},
+        "work":{"url":url,"enabled":true,"authMode":"oidc","issuer":issuer,"clientId":"client"}}});
+    fs::write(&f.config, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let old = format!("oidc:{issuer}|previous");
+    let cache = f.state.join("oidc-token-work.json");
+    let record = json!({"id_token":"expired","issuer":issuer,"client_id":"client","expires_at":1,
+        "verified_user":"alice","verified_principal_id":old,"token_sha256":cito_native::core::identity::hash("expired")});
+    cito_native::support::atomic_write_with_mode(
+        &cache,
+        record.to_string().as_bytes(),
+        Some(0o600),
+    )
+    .unwrap();
+    let browser = f.dir.join("browser");
+    script(&browser, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
+    let mut ui = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", browser.to_str().unwrap())]);
+    let hub = || {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    wait(|| hub()["principal_id"] == old);
+    let before = fs::read(&f.config).unwrap();
+    ui.open_panel("settings", None);
+    ui.control("settings_tab:hubs");
+    ui.send_command(json!({"op":"test_clipboard","text":url}));
+    ui.control("paste_hub_invite");
+    ui.until(|s| s.settings("settings_hub_name")["text"] == "work");
+    f.action_ok(json!({"op":"hub_action","action":"switch_account","hub":"work"}));
+    ui.until(|s| {
+        s.settings("add_hub_error")["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("account changed"))
+    });
+    let switched = read_json(&cache);
+    assert_eq!(
+        switched["verified_principal_id"],
+        format!("oidc:{issuer}|shared")
+    );
+    assert_eq!(switched["verified_user"], "alice");
+    ui.control("submit_add_hub");
+    ui.until(|s| {
+        s.settings("add_hub_error")["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("updated"))
+    });
+    assert_eq!(fs::read(&f.config).unwrap(), before);
+    f.action_ok(json!({"op":"hub_action","action":"login","hub":"work"}));
+    wait(|| hub()["user"] == "renamed");
+    let refreshed = read_json(&cache);
+    assert_eq!(
+        refreshed["verified_principal_id"],
+        switched["verified_principal_id"]
+    );
+    assert_ne!(refreshed["token_sha256"], switched["token_sha256"]);
+    assert_eq!(fs::read(&f.config).unwrap(), before);
+    ui.control("submit_add_hub");
+    ui.until(|s| s.settings("add_hub_form").is_null());
+    assert_eq!(read_json(&f.config)["default_hub"], "work");
+}
+
+#[test]
+fn clipboard_replacement_token_stays_at_its_reviewed_endpoint_over_real_pipes() {
+    let _lock = serial();
+    let original = format!("http://127.0.0.1:{}/work", port());
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "work":{"url":original,"authMode":"token","token":"saved","enabled":false}}}),
+    );
+    let mut ui = ClosedLoop::new(&f);
+    ui.open_panel("settings", None);
+    ui.control("settings_tab:hubs");
+    for (name, replacement) in [("personal", None), ("team", Some("team-replacement"))] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let destination = format!("http://{}", listener.local_addr().unwrap());
+        ui.send_command(json!({"op":"test_clipboard","text":original}));
+        ui.control("paste_hub_invite");
+        ui.until(|s| s.settings("settings_hub_name")["text"] == "work");
+        ui.input("settings_hub_token", "work-replacement");
+        ui.control("submit_add_hub");
+        ui.until(|s| {
+            s.settings("hub_visibility_caption")["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Includes a shared token"))
+        });
+        ui.input("settings_hub_url", &destination);
+        ui.control("submit_add_hub");
+        let review = ui.until(|s| {
+            s.settings("hub_visibility_caption")["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("New Hub · Enabled"))
+        });
+        assert!(!review.settings("hub_visibility_caption")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Includes a shared token"));
+        assert_eq!(
+            review.settings("settings_hub_auth_track")["selected_id"],
+            "settings_hub_auth:auto"
+        );
+        if let Some(token) = replacement {
+            ui.control("settings_hub_auth:token");
+            ui.input("settings_hub_token", token);
+            ui.input("settings_hub_url", &format!("{destination}/"));
+            ui.control("submit_add_hub");
+            ui.until(|s| {
+                s.settings("hub_visibility_caption")["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Includes a shared token"))
+            });
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        ui.control("submit_add_hub");
+        let respond = |line: &str, body: Value| {
+            let mut connection = None;
+            wait(|| {
+                connection = listener.accept().ok();
+                connection.is_some()
+            });
+            let (mut stream, _) = connection.unwrap();
+            let request = read_mock_request(&stream).unwrap();
+            assert_eq!(request.line, line);
+            assert!(!request
+                .headers
+                .values()
+                .any(|value| value.contains("work-replacement")));
+            reply_mock_http(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                body.to_string().as_bytes(),
+            )
+            .unwrap();
+            request.headers.get("authorization").cloned()
+        };
+        let mode = if replacement.is_some() {
+            "token"
+        } else {
+            "none"
+        };
+        assert_eq!(
+            respond(
+                "GET /health HTTP/1.1",
+                json!({"ok":true,"auth_mode":mode,"name":name})
+            ),
+            None
+        );
+        if let Some(token) = replacement {
+            assert_eq!(
+                respond("POST /v1/rpc HTTP/1.1", json!({"ok":true,"result":{}})),
+                Some(format!("Bearer {token}"))
+            );
+        }
+        ui.until(|s| s.settings("add_hub_form").is_null());
+        let saved = read_json(&f.config);
+        assert_eq!(saved["hubs"]["work"]["token"], "saved");
+        assert_eq!(saved["hubs"][name]["authMode"], mode);
+        assert_eq!(saved["hubs"][name]["token"].as_str(), replacement);
+        assert!(!saved.to_string().contains("work-replacement"));
+    }
+}
+
+#[test]
 fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
     let _lock = serial();
     let url = format!("http://127.0.0.1:{}", port());

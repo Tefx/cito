@@ -419,6 +419,10 @@ fn token_response(
     }
 }
 
+// A daemon login can publish outside the service mutex. Serialize only the final
+// account publication with reviewed joins, never browser or network waits.
+pub(super) static ACCOUNT_PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), String> {
     deadline.remaining()?;
     if !cache["id_token"]
@@ -427,6 +431,9 @@ fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), St
     {
         return Err("UNAUTHORIZED: Invalid OIDC bearer token".into());
     }
+    let _publication = ACCOUNT_PUBLICATION
+        .lock()
+        .map_err(|_| "Login lock poisoned")?;
     write_cache(path, cache, deadline, || {
         if cache["expires_at"]
             .as_f64()

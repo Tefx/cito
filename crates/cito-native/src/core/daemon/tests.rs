@@ -2403,6 +2403,87 @@ fn invite_confirmation_requires_the_reviewed_config_and_patch_before_discovery(
 }
 
 #[test]
+fn invite_confirmation_tracks_the_verified_oidc_subject_through_discovery() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    for switch_during_probe in [false, true] {
+        let (_dir, mut service) = TestService::local()?;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let issuer = "http://127.0.0.1:1";
+        service.mutate_config(|raw| {
+            raw["hubs"]["work"] = json!({"url":url,"enabled":true,"authMode":"oidc","issuer":issuer,"clientId":"client"});
+            Ok(())
+        })?;
+        let cache = service.config.state_dir.join("oidc-token-work.json");
+        let publish = move |subject: &str, user: &str, token: &str| {
+            let record = json!({"id_token":token,"token_sha256":crate::core::identity::hash(token),
+                "expires_at":1,"issuer":issuer,"client_id":"client","verified_user":user,
+                "verified_principal_id":format!("oidc:{issuer}|{subject}")});
+            crate::support::atomic_write_with_mode(
+                &cache,
+                record.to_string().as_bytes(),
+                Some(0o600),
+            )
+        };
+        let config = service.config.config_path.clone();
+        let snapshot = || {
+            (
+                fs::metadata(&config).unwrap().ino(),
+                fs::read(&config).unwrap(),
+            )
+        };
+        let before = snapshot();
+        let source = format!("cito setup --url {url}");
+        let preview = json!({"op":"paste_hub_invite","invite":source,"parse_only":true});
+        publish("one", "alice", "private-first")?;
+        let first = service.action(&preview)?;
+        assert!(!first.to_string().contains("private-first"));
+        let mut save = json!({"op":"setup_save_hub","set_default":true,
+            "reviewed_invite":{"invite":source,"revision":first["config"]["review"]["revision"]}});
+        publish("two", "alice", "private-second")?;
+        assert!(service.action(&save).unwrap_err().contains("changed"));
+        assert_eq!(snapshot(), before);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let fresh = service.action(&preview)?;
+        assert_ne!(first["config"]["review"], fresh["config"]["review"]);
+        save["reviewed_invite"]["revision"] = fresh["config"]["review"]["revision"].clone();
+        publish("two", "renamed", "private-renewed")?;
+        let server = thread::spawn(move || -> Result<(), String> {
+            let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream.set_nonblocking(false).unwrap();
+            let head = crate::core::http_boundary::read_head(&mut BufReader::new(&stream), 16384)
+                .map_err(|(_, e)| e)?;
+            assert_eq!(head.target, "/health");
+            assert!(!head.headers.contains_key("authorization"));
+            if switch_during_probe {
+                publish("three", "renamed", "private-third")?;
+            }
+            respond(&mut stream, 200, &json!({"ok":true,"auth_mode":"oidc"}));
+            Ok(())
+        });
+        let result = service.action(&save);
+        server.join().unwrap()?;
+        if switch_during_probe {
+            assert!(result.unwrap_err().contains("changed"));
+            assert_eq!(snapshot(), before);
+        } else {
+            assert_eq!(result?["committed"], true);
+            assert_eq!(service.raw_config()?["default_hub"], "work");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn invite_preview_and_save_agree_on_normalized_fields() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let url = "https://hub.example.com";

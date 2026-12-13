@@ -101,7 +101,12 @@ fn edited_hub(action: &Value) -> Option<String> {
         .or_else(|| resolve_explicit_hub_name(string(action, "name")))
 }
 
-fn preview_hub_invite(action: &Value, raw: &Value, remote_default: bool) -> Result<Value, String> {
+fn preview_hub_invite(
+    action: &Value,
+    raw: &Value,
+    remote_default: bool,
+    state_dir: &Path,
+) -> Result<Value, String> {
     let text = string(action, "invite").trim();
     let mut preview = if text.starts_with('{')
         || text
@@ -116,7 +121,7 @@ fn preview_hub_invite(action: &Value, raw: &Value, remote_default: bool) -> Resu
                 .is_some_and(crate::core::config::valid_hub_token)
         };
         preview["review"] = json!({
-            "revision": invite.review_revision(raw),
+            "revision": invite.review_revision(raw, state_dir),
             "rejoin": invite.base.is_some(),
             "enabled": hub_enabled(&invite.draft),
             "has_saved_token": invite.base.is_some_and(has_token),
@@ -1122,11 +1127,12 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let mut resolved = None;
         let mut replay = None;
         let review = action.get("reviewed_invite");
+        let state_dir = s.config.state_dir.clone();
         let (before, base) = if op == "paste_hub_invite" || review.is_some() {
             let (raw, remote_default) = s.config_snapshot()?.invite_config()?;
             // A preview must not reload slots, start workers or publish state.
             if op == "paste_hub_invite" && action["parse_only"] == true {
-                let preview = preview_hub_invite(action, &raw, remote_default)?;
+                let preview = preview_hub_invite(action, &raw, remote_default, &state_dir)?;
                 s.emit(json!({"op":"hub_invite","source_op":op,"request_id":action["request_id"],"config":preview}));
                 return Ok(json!({"ok":true,"config":preview}));
             }
@@ -1177,6 +1183,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     .and_then(|fields| fields.remove("trust"))
                     .or_else(|| submitted.get("trust").cloned());
                 let mut merged = merge_hub_config(&base, &patch)?;
+                if patch.get("token").is_some() {
+                    if let Some(bound) = submitted
+                        .get("token_url")
+                        .or_else(|| patch.get("token_url"))
+                    {
+                        super::host_hub::check_token_url(bound, &merged)?;
+                    }
+                }
                 let trust_choice = choice.filter(|_| {
                     submitted["trust_url"]
                         .as_str()
@@ -1210,9 +1224,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         } else {
             let (invite, trust_choice) = if let Some(intent) = review {
                 let mut invite = admit_invite_review(intent, &before)?;
-                if intent["revision"] != invite.review_revision(&before) {
-                    return Err("INVALID_INPUT: Hub configuration changed. Review the invite again before joining.".into());
-                }
+                invite.check_review(intent, &before, &state_dir)?;
                 // Default and Prompt Guard are local choices, never clipboard authority.
                 invite.patch["set_default"] = json!(action["set_default"]
                     .as_bool()
@@ -1254,6 +1266,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 replay.as_deref(),
                 &before,
                 trust_choice.as_ref(),
+                review,
             )?;
             let mut receipt = json!({"ok":true});
             if let Some(warning) = warning {
@@ -1627,6 +1640,7 @@ impl DaemonService {
         replay_destination: Option<&str>,
         before: &Value,
         trust_choice: Option<&Value>,
+        review: Option<&Value>,
     ) -> Result<Result<(), String>, String> {
         let editing = action["edit"] == true;
         let original = edited_hub(action).unwrap_or_default();
@@ -1664,9 +1678,21 @@ impl DaemonService {
         let mut renamed_order = None;
         let mut saved_config = Value::Null;
         let mut after = None;
+        let mut publication = None;
         self.mutate_config(|v| {
             if before != v {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
+            }
+            if let Some(intent) = review {
+                let invite = admit_invite_review(intent, v)?;
+                if invite.oidc_target().is_some() {
+                    publication = Some(
+                        crate::core::login::ACCOUNT_PUBLICATION
+                            .lock()
+                            .map_err(|_| "Login lock poisoned")?,
+                    );
+                    invite.check_review(intent, v, &self.config.state_dir)?;
+                }
             }
             // Materialize the implicit local Hub before saving/editing a
             // first explicit Hub, so first-run edits cannot discard it.
@@ -1741,6 +1767,7 @@ impl DaemonService {
                     "request_id",
                     "expected_url",
                     "trust_url",
+                    "token_url",
                 ] {
                     m.remove(k);
                 }
@@ -1888,6 +1915,7 @@ impl DaemonService {
             }
             Ok(())
         })?;
+        drop(publication);
         if editing && original != "local" && !source_profile.is_object() {
             return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
         }

@@ -1542,6 +1542,33 @@ fn setup_save_hub_rejects_preview_replay_before_discovery() {
     let intent = json!({"invite":invite,"revision":review["revision"]});
     reject(json!({"config":{"url":url,"reviewed_invite":intent}}));
 
+    // Token edits require their own destination binding even when the patch and
+    // revision would otherwise match a valid review for the final endpoint.
+    let mut edited = json!({"invite":format!("cito setup --url {url}/other"),
+        "changes":{"url":url,"token":"replacement"},"token_url":format!("{url}/"),
+        "op":"paste_hub_invite","parse_only":true});
+    let normalized = f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,
+        "invite":"cito setup --url https://hub.example.com/team", "changes":{"token":"replacement"},
+        "token_url":"https://HUB.example.com:443/team/"}));
+    assert_eq!(normalized["config"]["review"]["has_invite_token"], true);
+    let admitted = f.action_ok(edited.clone());
+    assert_eq!(admitted["config"]["review"]["has_invite_token"], true);
+    assert!(!admitted.to_string().contains("replacement"));
+    for bound in [None, Some(json!(format!("{url}/other")))] {
+        if let Some(bound) = bound {
+            edited["token_url"] = bound;
+        } else {
+            edited.as_object_mut().unwrap().remove("token_url");
+        }
+        assert_eq!(http(f.port, "/control", Some(&edited)).0, 400);
+        let mut intent = edited.clone();
+        intent["revision"] = admitted["config"]["review"]["revision"].clone();
+        reject(json!({"reviewed_invite":intent,"set_default":false}));
+    }
+
+    reject(json!({"url":url,"token":"replacement","token_url":format!("{url}/other")}));
+    reject(json!({"config":{"url":url,"token":"replacement","token_url":format!("{url}/other")}}));
+
     // The same preview can still be confirmed explicitly against the original Hub.
     let port = endpoint.local_addr().unwrap().port();
     drop(endpoint);

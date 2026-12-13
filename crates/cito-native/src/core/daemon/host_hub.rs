@@ -585,7 +585,23 @@ pub(super) fn admit_invite_review<'a>(
         // Reuse URL, name and alias admission for edited input as well.
         patch = normalize_hub_invite(patch)?;
     }
-    admit_invite_patch(patch, raw)
+    let invite = admit_invite_patch(patch, raw)?;
+    if intent["changes"].get("token").is_some() {
+        check_token_url(&intent["token_url"], &invite.draft)?;
+    }
+    Ok(invite)
+}
+
+pub(super) fn check_token_url(bound: &Value, draft: &Value) -> Result<(), String> {
+    if !crate::plugins::same_canonical_hub_endpoint(
+        bound.as_str().unwrap_or_default(),
+        string(draft, "url"),
+    ) {
+        return Err(
+            "INVALID_INPUT: Hub URL changed. Enter a token for this Hub and review again.".into(),
+        );
+    }
+    Ok(())
 }
 
 fn admit_invite_patch(patch: Value, raw: &Value) -> Result<HubInvite<'_>, String> {
@@ -616,9 +632,39 @@ fn admit_invite_patch(patch: Value, raw: &Value) -> Result<HubInvite<'_>, String
 }
 
 impl HubInvite<'_> {
-    // Same-principal comparison only; save_hub still compares the pre-image under config.lock.
-    pub(super) fn review_revision(&self, raw: &Value) -> String {
-        crate::core::identity::hash(&serde_json::to_string(&(raw, &self.patch)).unwrap())
+    fn auth_mode(&self) -> &str {
+        self.draft["authMode"]
+            .as_str()
+            .or_else(|| inferred_hub_auth_mode(&self.draft))
+            .unwrap_or("auto")
+    }
+
+    pub(super) fn oidc_target(&self) -> Option<&str> {
+        self.target
+            .as_deref()
+            .filter(|_| self.base.is_some() && self.auth_mode() == "oidc")
+    }
+
+    // Bind the verified account, not the rotating bearer or its expiry.
+    pub(super) fn review_revision(&self, raw: &Value, state_dir: &std::path::Path) -> String {
+        let account = self
+            .oidc_target()
+            .and_then(|name| crate::core::login::offline_identity(state_dir, name, &self.draft));
+        // A refresh may also change the display handle without changing the subject.
+        let principal = account.as_ref().map(|identity| &identity["principal_id"]);
+        crate::core::identity::hash(&serde_json::to_string(&(raw, &self.patch, principal)).unwrap())
+    }
+
+    pub(super) fn check_review(
+        &self,
+        intent: &Value,
+        raw: &Value,
+        state_dir: &std::path::Path,
+    ) -> Result<(), String> {
+        if intent["revision"] != self.review_revision(raw, state_dir) {
+            return Err("INVALID_INPUT: Hub configuration or account changed. Review the invite again before joining.".into());
+        }
+        Ok(())
     }
 
     pub(super) fn resolved_name(&self, raw: &Value, advertised: Option<&str>) -> String {
@@ -633,11 +679,7 @@ impl HubInvite<'_> {
     }
 
     pub(in crate::core) fn summary(&self, raw: &Value) -> Value {
-        let auth = self.draft["authMode"]
-            .as_str()
-            .or_else(|| inferred_hub_auth_mode(&self.draft))
-            .unwrap_or("auto");
-        json!({"resolved_name":self.resolved_name(raw, None),"auth_mode":auth,"trust":self.draft["trust"]})
+        json!({"resolved_name":self.resolved_name(raw, None),"auth_mode":self.auth_mode(),"trust":self.draft["trust"]})
     }
 }
 

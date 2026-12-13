@@ -50,14 +50,16 @@ extension Companion {
                 return edits
             }
 
-            func intent(_ edits: [String: String]) -> [String: Any] {
+            func intent(_ edits: [String: String], tokenURL: String?) -> [String: Any] {
                 var fields: [String: Any] = [:]
                 for (key, value) in edits {
                     if value.isEmpty { fields[key] = NSNull() }
                     else if key == "redirectPort" { fields[key] = Int(value) }
                     else { fields[key] = value }
                 }
-                return ["invite": source, "changes": fields]
+                var intent: [String: Any] = ["invite": source, "changes": fields]
+                if edits["token"] != nil { intent["token_url"] = tokenURL }
+                return intent
             }
         }
         enum Mode: Equatable {
@@ -126,7 +128,27 @@ extension Companion {
                 trustSelection = .explicit(trust, boundURL: boundURL, boundEndpoint: endpoint)
             }
         }
-        var token = ""
+        // Syncing mounted controls must not rebind an unchanged secret to a new URL.
+        var token = "" {
+            didSet {
+                guard !oldValue.utf8.elementsEqual(token.utf8) else { return }
+                tokenBinding = token.isEmpty ? nil : ResolvedDraft(url: effectiveURL, endpoint: knownEndpoint(knownHubs: []) ?? effectiveURL)
+                if var join, join.changes.removeValue(forKey: "token") != nil {
+                    join.config.review?.revision = ""
+                    mode = .join(join)
+                }
+            }
+        }
+        private(set) var tokenBinding: ResolvedDraft?
+
+        mutating func resolveToken(endpoint: String?, commit: Bool) {
+            guard let binding = tokenBinding else { return }
+            if binding.url.utf8.elementsEqual(effectiveURL.utf8) {
+                if let endpoint { tokenBinding = ResolvedDraft(url: effectiveURL, endpoint: endpoint) }
+            } else if (commit || endpoint != nil) && binding.endpoint != endpoint {
+                token = ""
+            }
+        }
         var user = ""
         var issuer = ""
         var clientId = ""
@@ -163,9 +185,15 @@ extension Companion {
             return hasOIDCDraft
         }
 
+        mutating func invalidateJoinReview() {
+            guard var join else { return }
+            join.config.review?.revision = ""
+            mode = .join(join)
+        }
+
         mutating func failSave(_ message: String, owner: DiagnosticOwner? = nil) {
             pendingSave = nil
-            if var join { join.config.review?.revision = ""; mode = .join(join) }
+            invalidateJoinReview()
             error = .init(message, owner: owner)
             if isOpen && authMode == .oidc { oidcManualExpanded = true }
         }
@@ -450,7 +478,10 @@ extension Companion {
         hubForm[keyPath: key] = text
         refreshMountedOIDCDisclosure()
         if editingURL || hubForm.isInviteDraft || hubForm.join != nil { hubForm.parseRequest = "" }
-        if editingURL { hubForm.proposedName = nil }
+        if editingURL {
+            hubForm.proposedName = nil
+            resolveHubToken(endpoint: hubForm.knownEndpoint(knownHubs: settings?.hubs ?? hubs))
+        }
         let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
         let url = hubForm.effectiveURL
         let scheme = url.lowercased()

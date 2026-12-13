@@ -261,10 +261,9 @@ extension Companion {
             }
             hubForm = HubFormState()
             settingsRoot?.joinReview = nil
-        } else if var join = hubForm.join {
+        } else if hubForm.join != nil {
             // A newer draft still owns its join choices, not an Edit of the completed save.
-            join.config.review?.revision = ""
-            hubForm.mode = .join(join)
+            hubForm.invalidateJoinReview()
         } else {
             var profile = saved?.formProfile ?? pending.profile
             if let savedName { profile.name = savedName }
@@ -450,6 +449,15 @@ extension Companion {
     var editingBuiltinHub: Bool {
         hubForm.isEditing && (settings?.hubs.first { $0.name == hubForm.originalName }?.is_builtin ?? hubs.first { $0.name == hubForm.originalName }?.is_builtin) == true
     }
+    func resolveHubToken(endpoint: String?, commit: Bool = false) {
+        guard !hubForm.token.isEmpty else { return }
+        hubForm.resolveToken(endpoint: endpoint, commit: commit)
+        if hubForm.token.isEmpty, let field = settingsFieldControls["settings_hub_token"] {
+            field.currentEditor()?.string = ""
+            field.stringValue = ""
+        }
+    }
+
     func syncAddHubFieldsFromControls() {
         guard !draftEditFenceActive, hubForm.isOpen else { return }
         if editingBuiltinHub, let hub = settings?.hubs.first(where: { $0.name == hubForm.originalName }) { hubForm.name = hub.name; hubForm.url = hub.url }
@@ -1065,6 +1073,14 @@ extension Companion {
                 let validationURL = self.hubForm.urlChanged ? url : url.trimmedWhitespace
                 let knownHubs = self.settings?.hubs ?? self.hubs
                 let endpoint = self.hubForm.knownEndpoint(knownHubs: knownHubs)
+                if let binding = self.hubForm.tokenBinding, endpoint == nil,
+                   !binding.url.utf8.elementsEqual(url.utf8), !self.hubForm.parseRequest.isEmpty {
+                    // Keep the correlated URL preview alive until the daemon resolves the destination.
+                    self.hubForm.error = .init("Review the updated Hub URL before submitting again.")
+                    self.refreshMountedHubFormFeedback()
+                    return
+                }
+                self.resolveHubToken(endpoint: endpoint, commit: true)
                 self.hubForm.resolveTrust(endpoint: endpoint, commit: true)
                 self.refreshMountedHubTrust()
                 let nameExplicit = !self.hubForm.name.trimmedWhitespace.isEmpty
@@ -1112,7 +1128,7 @@ extension Companion {
                         return
                     }
                     let edits = join.edits(in: self.hubForm)
-                    var intent = join.intent(edits)
+                    var intent = join.intent(edits, tokenURL: self.hubForm.tokenBinding?.url)
                     if edits != join.changes || review.revision.isEmpty {
                         // A different selector may resolve to another account or a fresh profile.
                         // Display a new admission; never submit it on the user's behalf.
@@ -1140,7 +1156,10 @@ extension Companion {
                     let usr = self.hubForm.user.trimmedWhitespace
                     let iss = self.hubForm.issuer.trimmedWhitespace
                     let cid = self.hubForm.clientId.trimmedWhitespace
-                    if self.hubForm.authMode == .token, !tok.isEmpty { action["token"] = tok }
+                    if self.hubForm.authMode == .token, !tok.isEmpty {
+                        action["token"] = tok
+                        action["token_url"] = self.hubForm.tokenBinding?.url
+                    }
                     if [.auto, .none, .token].contains(self.hubForm.authMode) { if !usr.isEmpty { action["user"]=usr } else if self.hubForm.isEditing { action["user"]=NSNull() } }
                     if self.hubForm.authMode == .oidc {
                         if !iss.isEmpty { action["issuer"] = iss } else if self.hubForm.isEditing { action["issuer"] = NSNull() }

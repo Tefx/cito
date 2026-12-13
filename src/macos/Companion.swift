@@ -376,6 +376,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     private func invalidateHubAuthority(_ hub: String) {
+        if let join = hubForm.join, join.config.review?.rejoin == true,
+           join.config.name == hub, join.config.auth_mode == "oidc" {
+            hubForm.invalidateJoinReview()
+            if !hubForm.isInviteDraft { hubForm.parseRequest = "" }
+            hubForm.error = .init("Hub account changed. Review the invite again before joining.")
+        }
         if settingsRoot?.hubRemoval?.name == hub { settingsRoot?.hubRemoval = nil }
         if mountedChannelsSettings?.hub == hub { mountedChannelsSettings?.cancelInlineConfirmation() }
         composerAttempts.invalidate(hub: hub)
@@ -1383,6 +1389,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let endpoint = cfg.endpoint.flatMap { $0.isEmpty ? nil : $0 }
             hubForm.resolvedDraft = endpoint.map { .init(url: hubForm.effectiveURL, endpoint: $0) }
             let urlEditing = settingsFieldControls["settings_hub_url"]?.currentEditor() != nil
+            resolveHubToken(endpoint: endpoint)
             hubForm.resolveTrust(endpoint: endpoint, commit: !urlEditing)
             if replacingDraft { rebuildSettingsPanel(revealAddHub: true, syncFields: false) }
             else if !urlEditing { refreshMountedHubTrust() }
