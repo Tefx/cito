@@ -329,22 +329,8 @@ fn verify_cache(
 pub fn offline_identity(dir: &Path, hub: &str, config: &Value) -> Option<Value> {
     let settings = Settings::new(config).ok()?;
     let cache = read_cache(&cache_path(dir, hub).ok()?, &settings).ok()??;
-    // Presentation only: a decoded payload cannot establish a principal or grant access.
-    // Older caches may have stored the subject as the username.
-    let principal = cache["verified_principal_id"].as_str()?;
-    let token = cache["id_token"].as_str()?;
-    let owner = jsonwebtoken::decode_header(token)
-        .ok()
-        .and_then(|_| unverified_payload(token).ok())
-        .and_then(|claims| {
-            let sub = claims["sub"].as_str().filter(|s| !s.trim().is_empty())?;
-            let canonical = format!("oidc:{}|{sub}", settings.issuer);
-            (claims["iss"] == settings.issuer
-                && super::auth::principal_ids_equal(principal, &canonical))
-            .then(|| super::auth::owner_user(&claims, &canonical))
-        });
     Some(
-        json!({"principal_id":principal,"owner_user":owner.as_deref().unwrap_or(cache["verified_user"].as_str()?),"oidc":true}),
+        json!({"principal_id":cache["verified_principal_id"],"owner_user":cache["verified_user"],"oidc":true}),
     )
 }
 fn random() -> Result<String, String> {

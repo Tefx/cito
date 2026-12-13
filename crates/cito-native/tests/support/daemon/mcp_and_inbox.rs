@@ -4529,35 +4529,6 @@ fn directory_local_candidates_keep_endpoint_readiness_when_target_hub_is_unavail
     }
 }
 
-fn oidc_cache(issuer: &str, subject: &str, mut profile: Value, old_user: &str) -> Value {
-    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-    let now = cito_native::plugins::now_ms() / 1000;
-    let key =
-        EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some("fixture".into());
-    profile["iss"] = json!(issuer);
-    profile["sub"] = json!(subject);
-    if profile["aud"].is_null() {
-        profile["aud"] = json!("client");
-    }
-    profile["iat"] = json!(now);
-    profile["exp"] = json!(now + 600);
-    let token = encode(&header, &profile, &key).unwrap();
-    json!({"id_token":token,"issuer":issuer,"client_id":"client",
-        "expires_at":now+600,"verified_user":old_user,"verified_principal_id":format!("oidc:{issuer}|{subject}"),
-        "token_sha256":cito_native::core::identity::hash(&token)})
-}
-
-fn seed_oidc(f: &Fixture, hub: &str, cache: &Value) {
-    cito_native::support::atomic_write_with_mode(
-        &f.state.join(format!("oidc-token-{hub}.json")),
-        cache.to_string().as_bytes(),
-        Some(0o600),
-    )
-    .unwrap();
-}
-
 fn wait_oidc(f: &Fixture, hub: &str) {
     wait(|| {
         f.snapshot()["hubs"].as_array().unwrap().iter().any(|row| {
@@ -4570,23 +4541,17 @@ fn wait_oidc(f: &Fixture, hub: &str) {
 
 #[test]
 fn cli_status_keeps_verified_oidc_identity_in_json_only() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::os::unix::fs::PermissionsExt;
+
     let _lock = serial();
     let host = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&host);
     let subject = cito_native::plugins::random_uuid_v4();
     let principal = format!("oidc:{issuer}|{subject}");
-    let fallback = format!(
-        "user-{}",
-        &cito_native::core::identity::hash(&principal)[..20]
-    );
-    let accounts = [
-        ("work", true, fallback.as_str()),
-        ("personal", false, fallback.as_str()),
-        ("cloud", false, "alice"),
-        ("profile", false, "chosen-name"),
-    ];
+    let accounts = [("work", true), ("personal", false)];
     let mut hubs = json!({});
-    for (hub, admin, _) in accounts {
+    for (hub, admin) in accounts {
         let hub_port = port();
         let server = host.spawn(
             NATIVE,
@@ -4616,51 +4581,40 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
     }
 
     let f = Fixture::new(json!({"default_hub":"local","hubs":hubs}));
-    let meta = f.provider("delivered_unconfirmed");
-    let account_sub = |hub: &str| {
-        if hub == "profile" {
-            "chosen-name"
-        } else {
-            subject.as_str()
-        }
-    };
-    for (hub, _, user) in accounts {
-        let profile = match hub {
-            "work" => json!({}),
-            "personal" => json!({"preferred_username":"  ","email":" @example.com"}),
-            _ => json!({"preferred_username":user,"email":"bob@example.com"}),
-        };
-        let cache = oidc_cache(
-            &issuer,
-            account_sub(hub),
-            profile,
-            if user == fallback { &subject } else { user },
-        );
-        seed_oidc(&f, hub, &cache);
-        let offline =
-            cito_native::core::login::offline_identity(&f.state, hub, &hubs[hub]).unwrap();
-        assert!(
-            offline["owner_user"] == user
-                && offline["principal_id"] == cache["verified_principal_id"]
-        );
+    let now = cito_native::plugins::now_ms() / 1000;
+    let key =
+        EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fixture".into());
+    let token = encode(
+        &header,
+        &json!({"iss":issuer,"sub":subject,"aud":"client",
+        "iat":now,"exp":now+600,"preferred_username":"alice"}),
+        &key,
+    )
+    .unwrap();
+    // Seed a signed cache as in the account-switch tests; both the daemon and Hubs verify it.
+    for (hub, _) in accounts {
+        let cache = f.state.join(format!("oidc-token-{hub}.json"));
+        fs::write(
+            &cache,
+            json!({"id_token":token,"issuer":issuer,"client_id":"client",
+            "expires_at":now+600,"verified_user":"alice","verified_principal_id":principal,
+            "token_sha256":cito_native::core::identity::hash(&token)})
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(cache, fs::Permissions::from_mode(0o600)).unwrap();
     }
     let daemon = f.daemon(&[]);
     // Health may precede OIDC recovery. Wait for the target slot, then request Settings once.
-    for (hub, _, user) in accounts {
+    for (hub, _) in accounts {
         wait_oidc(&f, hub);
         f.action_ok(json!({"op":"open_settings","hub":hub}));
-        let session = f.tool(
-            "cito_listen",
-            json!({"hub":hub,"about":"Review"}),
-            meta.clone(),
-        );
-        assert!(session["user"] == user);
-        let (ok, found, err) = f.command(NATIVE, &["find", "--hub", hub], "");
-        assert!(ok && err.is_empty() && found.contains(user) && !found.contains(&subject));
     }
     wait(|| {
         let snapshot = f.snapshot();
-        accounts.iter().all(|(hub, admin, _)| {
+        accounts.iter().all(|(hub, admin)| {
             snapshot["hubs"].as_array().unwrap().iter().any(|row| {
                 row["name"] == *hub
                     && row["status"] == "connected"
@@ -4695,7 +4649,7 @@ finally:
     if slave is not None:
         os.close(slave)
 "#;
-    for scope in std::iter::once(None).chain(accounts.map(|(hub, _, _)| Some(hub))) {
+    for scope in [None, Some("work"), Some("personal")] {
         let mut args = vec!["status"];
         if let Some(hub) = scope {
             args.extend(["--hub", hub]);
@@ -4729,17 +4683,11 @@ finally:
                 .split_once("HUBS\n")
                 .expect("missing Hub status section");
             let (_, normalized_rows) = normalized.split_once("HUBS\n").unwrap();
-            for (hub, admin, user) in accounts {
+            for (hub, admin) in accounts {
                 let row = normalized_rows
                     .lines()
                     .find(|row| row.starts_with(&format!("  {hub} · Connected")));
                 if scope.is_none_or(|scope| scope == hub) {
-                    if scope.is_some() {
-                        assert!(
-                            normalized.contains(&format!("{user}/fixture#")),
-                            "missing current address: {context}"
-                        );
-                    }
                     let admin = if admin { "yes" } else { "no" };
                     assert!(
                         row.is_some_and(|row| row.ends_with(&format!("Hub administrator: {admin}"))),
@@ -4769,24 +4717,13 @@ finally:
         names.sort_unstable();
         assert_eq!(
             names,
-            scope.map_or_else(
-                || vec!["cloud", "local", "personal", "profile", "work"],
-                |hub| vec![hub]
-            )
+            scope.map_or_else(|| vec!["local", "personal", "work"], |hub| vec![hub])
         );
-        for (hub, admin, user) in accounts
+        for (hub, admin) in accounts
             .into_iter()
-            .filter(|(hub, _, _)| scope.is_none_or(|s| s == *hub))
+            .filter(|(hub, _)| scope.is_none_or(|s| s == *hub))
         {
             let row = rows.iter().find(|row| row["name"] == hub).unwrap();
-            let subject = account_sub(hub);
-            let principal = format!("oidc:{issuer}|{subject}");
-            assert!(row["user"] == user);
-            assert!(status["listeners"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["hub"] == hub && r["harness"] == "fixture" && r["owner_user"] == user));
             assert!(
                 row["principal_id"] == principal,
                 "incorrect JSON principal for {hub}"
@@ -4799,329 +4736,6 @@ finally:
         }
     }
     assert_eq!(http(f.port, "/health", None).1["pid"], f.pid(daemon));
-}
-
-#[test]
-fn oidc_reconnect_refreshes_persisted_nodes_without_changing_routes() {
-    use cito_native::core::{
-        identity::{hash, listener_id, public_listener_id},
-        transport::HubClient,
-    };
-    let _lock = serial();
-    let host = Fixture::new(json!({}));
-    let issuer = renewable_oidc_issuer(&host);
-    let subject = &cito_native::plugins::random_uuid_v4()[..24];
-    let cache = oidc_cache(&issuer, subject, json!({}), subject);
-    let pid = cache["verified_principal_id"].as_str().unwrap();
-    let user = format!("user-{}", &hash(pid)[..20]);
-    let hub_port = port();
-    let url = format!("http://127.0.0.1:{hub_port}");
-    let config =
-        json!({"url":url,"authMode":"oidc","issuer":issuer,"clientId":"client","autoListen":false});
-    let start_hub = || {
-        let server = host.spawn(
-            NATIVE,
-            &[
-                "hub",
-                "--bind",
-                "127.0.0.1",
-                "--port",
-                &hub_port.to_string(),
-                "--data-dir",
-                host.state.join("work").to_str().unwrap(),
-                "--auth",
-                "oidc",
-                "--issuer",
-                &issuer,
-                "--client-id",
-                "client",
-                "--public-url",
-                "https://hub.example.com",
-            ],
-            &[],
-        );
-        wait(|| {
-            assert!(!host.exited(server));
-            std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok()
-        });
-        server
-    };
-    let f = Fixture::new(json!({"default_hub":"work","hubs":{"work":config}}));
-    let meta = f.provider("delivered_unconfirmed");
-    let listen = || {
-        f.tool(
-            "cito_listen",
-            json!({"hub":"work","about":"Review"}),
-            meta.clone(),
-        )
-    };
-    let hosted = |mut profile: Value| {
-        profile["aud"] = json!("https://hub.example.com/mcp");
-        let access = oidc_cache(&issuer, subject, profile, subject);
-        let response: Value = ureq::post(&format!("{url}/mcp")).timeout(std::time::Duration::from_secs(5))
-            .set("Authorization", &format!("Bearer {}", access["id_token"].as_str().unwrap()))
-            .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_listen","arguments":{"about":"Review"}}}))
-            .unwrap().into_json().unwrap();
-        let node = &response["result"]["structuredContent"];
-        assert_eq!(node["ok"], true);
-        node.clone()
-    };
-    // An explicit username equal to the subject produces the same persisted
-    // registration fields as a sub-only v0.32.0 login, without shipping an old binary.
-    let old_profile = json!({"preferred_username":subject});
-    let server = start_hub();
-    seed_oidc(
-        &f,
-        "work",
-        &oidc_cache(&issuer, subject, old_profile.clone(), subject),
-    );
-    let daemon = f.daemon(&[]);
-    wait_oidc(&f, "work");
-    let original = listen();
-    let mcp = hosted(old_profile);
-    let human = listener_id(pid, "human", "default");
-    let agent = listener_id(pid, "fixture", "session-1");
-    assert!(
-        original["canonical_listener_id"] == agent
-            && original["user"] == subject
-            && mcp["owner_user"] == subject
-    );
-    f.action_ok(json!({"op":"human_inbox_update","hub":"work","ack_on_delivery":false}));
-    let sent = f.tool(
-        "cito_send",
-        json!({"hub":"work","to":"@self","message":"Before upgrade"}),
-        meta.clone(),
-    );
-    let local = || {
-        f.rows(
-            "SELECT * FROM local_listeners WHERE hub='work' AND status='ACTIVE' ORDER BY harness",
-        )
-    };
-    wait(|| {
-        local().len() == 2 && f.rows("SELECT * FROM local_signals WHERE hub='work'").len() == 1
-    });
-    f.stop(daemon);
-    host.stop(server);
-    let old = local();
-    assert!(old.len() == 2 && old.iter().all(|r| r["owner_user"] == subject));
-    let db = host.db("work/hub.sqlite");
-    db.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,user_config_json,display_label,last_delivered_seq) VALUES(?,'sample',?,'{\"address\":\"room\"}','Home',1)", &[json!(pid), json!(subject)]).unwrap();
-    let signal_id = sent["signal_id"]
-        .as_str()
-        .unwrap()
-        .rsplit(':')
-        .next()
-        .unwrap();
-    let history = || {
-        db.query(
-            "SELECT hex(data) AS payload FROM hub_signals WHERE signal_id=?",
-            &[json!(signal_id)],
-        )
-        .unwrap()
-    };
-    let before = history();
-    assert_eq!(before.len(), 1);
-    start_hub();
-    // An unrelated JWT cannot override the cached identity, even with a matching token digest.
-    let mut mismatched = cache.clone();
-    mismatched["verified_principal_id"] = json!(format!("oidc:{issuer}|other"));
-    seed_oidc(&f, "work", &mismatched);
-    assert!(
-        cito_native::core::login::offline_identity(&f.state, "work", &config).unwrap()
-            ["owner_user"]
-            == subject
-    );
-    seed_oidc(&f, "work", &cache);
-    f.daemon(&[]);
-    wait_oidc(&f, "work");
-    let (ok, out, err) = f.command(NATIVE, &["status", "--hub", "work"], "");
-    assert!(
-        ok && err.is_empty() && out.contains(&user) && !out.contains(subject),
-        "retained active address not refreshed on reconnect"
-    );
-    let cloud = hosted(json!({}));
-    assert!(
-        cloud["listener_id"] == mcp["listener_id"]
-            && cloud["binding_generation"] == mcp["binding_generation"]
-            && cloud["owner_user"] == user
-            && cloud["public_id"]
-                == public_listener_id(&user, mcp["listener_id"].as_str().unwrap())
-    );
-    let client = HubClient::new(
-        "work".into(),
-        json!({"url":url,"authMode":"oidc","token":cache["id_token"]}),
-        "alice",
-        None,
-    );
-    // No explicit enrollment: even fresh leases must propagate drift on restart.
-    wait(|| {
-        [&agent, &human].iter().all(|id| {
-            let record = client.kv_get(id).unwrap().unwrap().0;
-            record["owner_user"] == user && record["public_id"] == public_listener_id(&user, id)
-        })
-    });
-    let device = &old[1];
-    let channel = format!("{}:human", device["host_id"].as_str().unwrap());
-    let request = json!({"node_id":human,"channel_id":channel,"binding_generation":device["binding_generation"],"owner_token":device["owner_token"]});
-    let heartbeat = client
-        .human_request("human_device_heartbeat", &request)
-        .unwrap();
-    let record = &heartbeat["record"];
-    assert!(
-        record["owner_user"] == user && record["public_id"] == public_listener_id(&user, &human)
-    );
-    assert_eq!(record["human_control_revision"], 2);
-    assert_eq!(record["human_ack_on_delivery"], false);
-    assert_eq!(record["channels"]["hub:sample"]["display_label"], "Home");
-    f.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
-    let rows = local();
-    assert_eq!(rows.len(), old.len());
-    for (row, previous) in rows.iter().zip(&old) {
-        for field in [
-            "listener_id",
-            "binding_generation",
-            "owner_token",
-            "principal_id",
-        ] {
-            assert!(row[field] == previous[field], "changed {field}");
-        }
-        assert!(
-            row["owner_user"] == user
-                && row["public_id"]
-                    == public_listener_id(&user, row["listener_id"].as_str().unwrap())
-        );
-    }
-    // The fixture uses its daemon's PID as the endpoint. Explicit registration
-    // replaces that endpoint once, not the Node, then reuses the new binding.
-    let current = listen();
-    assert_eq!(current["canonical_listener_id"], agent);
-    assert!(
-        current["binding_generation"].as_u64().unwrap()
-            > original["binding_generation"].as_u64().unwrap()
-    );
-    assert_eq!(
-        listen()["binding_generation"],
-        current["binding_generation"]
-    );
-    let bindings = db
-        .query(
-            "SELECT * FROM hub_human_channels WHERE principal_id=?",
-            &[json!(pid)],
-        )
-        .unwrap();
-    assert_eq!(bindings.len(), 1);
-    assert!(bindings[0]["owner_user"] == user);
-    assert_eq!(bindings[0]["user_config_json"], r#"{"address":"room"}"#);
-    assert_eq!(bindings[0]["last_delivered_seq"], 1);
-    assert_eq!(history(), before);
-    assert!(f.snapshot()["activity"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|r| r["message"] == "Before upgrade"
-            && r["listener_id"] == human
-            && r["unread"] == true));
-    let (ok, found, err) = f.command(NATIVE, &["find", "--hub", "work"], "");
-    assert!(ok && err.is_empty() && found.contains(&user) && !found.contains(subject));
-    let page = f.action_ok(json!({"op":"query_directory","hub":"work"}));
-    let peers = page["peers"].as_array().unwrap();
-    assert_eq!(peers.len(), 3);
-    for peer in peers {
-        assert!(peer["user"] == user && !peer["copy_address"].as_str().unwrap().contains(subject));
-    }
-    let address = |id: &str| {
-        peers.iter().find(|p| p["listener_id"] == id).unwrap()["copy_address"]
-            .as_str()
-            .unwrap()
-    };
-    assert!(
-        address(&agent).contains(&format!("{user}/fixture#"))
-            && address(&human).contains(&format!("@{user}"))
-    );
-    let delivered = f.tool(
-        "cito_send",
-        json!({"hub":"work","to":address(&human),"message":"After upgrade"}),
-        meta.clone(),
-    );
-    assert!(delivered["to"]
-        .as_str()
-        .unwrap()
-        .ends_with(&public_listener_id(&user, &human)));
-    wait(|| {
-        f.snapshot()["activity"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| {
-                r["message"] == "After upgrade"
-                    && r["listener_id"] == human
-                    && r["from_user"] == user
-            })
-    });
-    for (i, to) in [
-        address(&agent),
-        &agent,
-        current["listener_id"].as_str().unwrap(),
-        original["listener_id"].as_str().unwrap(),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let sent = send_human(
-            &f,
-            json!({"hub":"work","to":to,"message":format!("Delivery {i}")}),
-        );
-        assert!(sent["to"] == current["listener_id"]);
-    }
-    wait(|| {
-        f.tool(
-            "cito_inbox",
-            json!({"hub":"work","ack_all":false}),
-            meta.clone(),
-        )["signals"]
-            .as_array()
-            .unwrap()
-            .len()
-            == 4
-    });
-    wait(|| {
-        fs::read_to_string(f.state.join("plugins/fixture/calls.jsonl"))
-            .unwrap()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|frame| {
-                frame["op"] == "wake"
-                    && frame["text"]
-                        .as_str()
-                        .is_some_and(|text| text.contains(&user) && !text.contains(subject))
-            })
-    });
-    let miss = send_human_result(
-        &f,
-        json!({"hub":"work","to":original["display_address"],"message":"No redirect"}),
-    );
-    assert_eq!(miss["http_status"], 400);
-    let mut collision = client.kv_get(&agent).unwrap().unwrap().0;
-    let other = format!(
-        "{}{}",
-        &agent[..17],
-        if agent.ends_with('0') { '1' } else { '0' }
-    );
-    collision["listener_id"] = json!(other);
-    collision["session_id"] = json!("other");
-    client.kv_save(&other, &collision, None).unwrap();
-    let ambiguous = send_human_result(
-        &f,
-        json!({"hub":"work","to":address(&agent),"message":"Ambiguous"}),
-    );
-    assert_eq!(
-        ambiguous["error"],
-        "INVALID_INPUT: Ambiguous target; use full listener_id"
-    );
-    assert_eq!(
-        db.query("SELECT seq FROM hub_signals", &[]).unwrap().len(),
-        6
-    );
 }
 
 #[test]

@@ -129,9 +129,6 @@
 
       <h2 id="addressing">2. Node Identity &amp; Readable Addressing<a class="heading-anchor" href="#addressing" aria-label="Link to 2. Node Identity &amp; Readable Addressing">#</a></h2>
       <p>
-        OIDC handles use the first nonblank value from <code>preferred_username</code> and the email local-part. If neither is available, <code>user-&lt;20hex&gt;</code> uses 80 bits of SHA-256 over the verified issuer and exact subject. This stable non-subject handle is not an anonymizer or a credential. Reconnecting or registering again on an upgraded Hub refreshes live addresses without changing Node IDs. Older Hubs, disconnected records and historical messages may still show previous names.
-      </p>
-      <p>
         Because Node identity is independent of physical host IDs, each user has one stable <code>Human Node</code> per Hub alongside their active <code>Agent Session Nodes</code>. In <code>cito_send</code>, callers can target:
       </p>
       <ul>

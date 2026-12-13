@@ -508,15 +508,14 @@ impl OidcVerifier {
         {
             return Err("FORBIDDEN: Account lacks required OIDC role".into());
         }
-        let principal_id = format!("oidc:{}|{}", self.issuer, sub);
-        let owner = owner_user(&claims, &principal_id);
-        let identity = json!({"principal_id": principal_id, "owner_user": owner, "sub": sub, "oidc": true, "token_expires_at":claims["exp"], "legacy_principal_id":format!("{}#{}",self.issuer,sub)});
+        let owner = owner_user(&claims, sub);
+        let identity = json!({"principal_id": format!("oidc:{}|{}", self.issuer, sub), "owner_user": owner, "sub": sub, "oidc": true, "token_expires_at":claims["exp"], "legacy_principal_id":format!("{}#{}",self.issuer,sub)});
         Ok((identity, claims))
     }
 }
 
-pub(super) fn owner_user(claims: &Value, principal_id: &str) -> String {
-    let Some(owner) = claims["preferred_username"]
+fn owner_user(claims: &Value, sub: &str) -> String {
+    let owner = claims["preferred_username"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -527,12 +526,9 @@ pub(super) fn owner_user(claims: &Value, principal_id: &str) -> String {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
-    else {
-        // Stable non-subject handle, not an anonymizer or credential. Hash the exact
-        // verified principal before any display normalization of its opaque subject.
-        return format!("user-{}", &super::identity::hash(principal_id)[..20]);
-    };
-    owner
+        .unwrap_or(sub);
+    let owner: String = owner
+        .trim()
         .to_lowercase()
         .chars()
         .take(64)
@@ -543,48 +539,31 @@ pub(super) fn owner_user(claims: &Value, principal_id: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    owner
 }
 
 #[cfg(test)]
 mod owner_tests {
     use super::*;
     #[test]
-    fn profile_priority_and_exact_principal_fallback() {
-        let pid = "oidc:https://id.example.com|subject";
-        let handle = owner_user(&json!({}), pid);
-        assert_eq!(
-            handle,
-            format!("user-{}", &crate::core::identity::hash(pid)[..20])
-        );
-        assert_eq!(crate::core::identity::normalize_slug(&handle), handle);
+    fn blank_username_and_email_fall_back_to_nonempty_subject() {
         assert_eq!(
             owner_user(
                 &json!({"preferred_username":"  ","email":" @example.com"}),
-                pid
-            ),
-            handle
-        );
-        assert_ne!(
-            owner_user(&json!({}), "oidc:https://other.example.com|subject"),
-            handle
-        );
-        assert_eq!(
-            owner_user(
-                &json!({"preferred_username":"subject","email":"alice@example.com"}),
-                pid
+                " Subject "
             ),
             "subject"
         );
         assert_eq!(
             owner_user(
                 &json!({"preferred_username":"  ","email":" Alice @example.com"}),
-                pid
+                "subject"
             ),
             "alice"
         );
         assert_eq!(
-            owner_user(&json!({"preferred_username":" Bob "}), pid),
+            owner_user(&json!({"preferred_username":" Bob "}), "subject"),
             "bob"
         );
     }

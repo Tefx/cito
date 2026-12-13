@@ -1601,26 +1601,9 @@ impl DaemonService {
                 if changed {
                     self.state
                         .fence_listener_for(&row, "fenced_before_dispatch")?;
-                    continue;
-                }
-                if row["hub_url"].is_null() {
+                } else if row["hub_url"].is_null() {
                     // Legacy bindings predate URL persistence; record the first known profile.
                     self.state.db.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=? AND hub_url IS NULL", &[json!(client.binding_url()),row["hub"].clone(),row["listener_id"].clone()])?;
-                }
-                // A retained ACTIVE binding skips automatic enrollment. Refresh its
-                // display fields here, without replacing the lease or delivery fences.
-                let owner = string(&client.identity, "owner_user");
-                if client.identity["oidc"] == true && !owner.is_empty() {
-                    let id = string(&row, "listener_id");
-                    let public = super::identity::public_listener_id(owner, id);
-                    if row["owner_user"] != owner || row["public_id"] != public {
-                        self.state.db.execute("UPDATE local_listeners SET owner_user=?,public_id=? WHERE hub=? AND listener_id=? AND principal_id=? AND status!='FENCED_INACTIVE'", &[json!(owner),json!(public),json!(name),json!(id),row["principal_id"].clone()])?;
-                        if let Some(runtime) = self.hubs.get_mut(&name) {
-                            runtime
-                                .observations
-                                .remove(&HubWorker::Listener(id.to_owned()));
-                        }
-                    }
                 }
             }
             if !retained && client.can_schedule_rpc() {
@@ -2310,14 +2293,13 @@ impl DaemonService {
                 .find(|remote| remote["listener_id"] == row["listener_id"])
                 .and_then(|remote| remote["channels"][&channel]["updated_at_ms"].as_u64())
                 .is_some_and(|at| slot.server_now().saturating_sub(at) >= 20_000);
-            let observation = self
-                .hubs
-                .get(hub)
-                .and_then(|runtime| runtime.observations.get(&key.1));
-            let first_observation = observation.is_none();
             if !retry_due
                 && !heartbeat_due
-                && observation.is_some_and(|(seen, at)| *seen == revision && *at > Instant::now())
+                && self
+                    .hubs
+                    .get(hub)
+                    .and_then(|runtime| runtime.observations.get(&key.1))
+                    .is_some_and(|(seen, at)| *seen == revision && *at > Instant::now())
             {
                 continue;
             }
@@ -2345,7 +2327,6 @@ impl DaemonService {
                             &row,
                             &machine_name,
                             &host_name.current(),
-                            first_observation,
                         ) {
                             if error.starts_with("STALE_GENERATION:") {
                                 let _ = slot.with_current(|| {
@@ -2413,17 +2394,14 @@ impl DaemonService {
         row: &Value,
         machine_name: &str,
         host_name: &str,
-        first_observation: bool,
     ) -> Result<(), String> {
         let id = string(row, "listener_id");
         let channel = format!("{host_id}:human");
         let cached = slot.cached_directory();
-        let record = cached.iter().find(|record| record["listener_id"] == id);
-        // Try immediately on reconnect or a local rename. Older Hubs may only
-        // renew the lease; don't let their unchanged name drive a heartbeat loop.
-        let owner_drift =
-            first_observation && record.is_some_and(|r| Self::owner_drift(slot, row, r));
-        let mut attachment = record.and_then(|record| record["channels"].get(&channel));
+        let mut attachment = cached
+            .iter()
+            .find(|record| record["listener_id"] == id)
+            .and_then(|record| record["channels"].get(&channel));
         let legacy_drift = |ch: &Value| {
             super::lease::raw_machine_name(&ch["os_host_name"]).is_none()
                 && ch["host_name"] != machine_name
@@ -2461,8 +2439,7 @@ impl DaemonService {
         if attachment.is_none_or(|ch| {
             let metadata_drift = super::lease::raw_machine_name(&ch["os_host_name"]).is_some()
                 && (ch["os_host_name"] != machine_name || ch["host_name"] != host_name);
-            owner_drift
-                || metadata_drift
+            metadata_drift
                 || ch["updated_at_ms"]
                     .as_u64()
                     .is_none_or(|updated| slot.server_now().saturating_sub(updated) >= 20_000)
@@ -2471,13 +2448,6 @@ impl DaemonService {
             slot.human_request("human_device_heartbeat", &json!({"node_id":row["listener_id"],"channel_id":channel,"binding_generation":row["binding_generation"],"owner_token":row["owner_token"],"host_name":machine_name,"os_host_name":machine_name,"display_host_name":host_name}))?;
         }
         Ok(())
-    }
-
-    fn owner_drift(slot: &HubClient, row: &Value, remote: &Value) -> bool {
-        slot.identity["oidc"] == true
-            && !string(row, "owner_user").is_empty()
-            && (remote["owner_user"] != row["owner_user"]
-                || remote["public_id"] != row["public_id"])
     }
 
     fn heartbeat_agent(
@@ -2509,11 +2479,7 @@ impl DaemonService {
             Self::project_listener_scope(state, slot, channel, &row, &remote)?;
             let host_name = &row["host_name"];
             let mode = row["listen_mode"].as_str().unwrap_or("manual");
-            let mut changed = Self::owner_drift(slot, &row, &remote);
-            if changed {
-                remote["owner_user"] = row["owner_user"].clone();
-                remote["public_id"] = row["public_id"].clone();
-            }
+            let mut changed = false;
             if remote["host_id"] == host_id && remote["listen_mode"] != mode {
                 remote["listen_mode"] = json!(mode);
                 changed = true;

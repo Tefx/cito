@@ -375,7 +375,8 @@ fn update_node(
             let display = identity::sanitize_single_line_text(s(&params["clientInfo"], "name"));
             let title: String = display.trim().chars().take(128).collect();
             reg = json!({
-                "listener_id": id, "principal_id": principal["principal_id"], "harness": "mcp", "session_id": session,
+                "listener_id": id, "public_id": identity::public_listener_id(s(principal,"owner_user"), &id),
+                "principal_id": principal["principal_id"], "owner_user": principal["owner_user"], "harness": "mcp", "session_id": session,
                 "channels": {}, "scope": default_registration_scope(mode), "title": if title.is_empty() {"MCP"} else {&title},
                 "host_id": "hub", "host_name": "Hub", "remote_ingress": true
             });
@@ -394,7 +395,6 @@ fn update_node(
     if params["name"] == "cito_listen" && params["_meta"]["cito/renewLease"] == true {
         require_binding(&reg, &params["_meta"])?;
     }
-    refresh_owner(&mut reg, &id, principal);
     if !live || detach {
         reg["binding_generation"] = json!(n(&reg, "binding_generation")
             .checked_add(1)

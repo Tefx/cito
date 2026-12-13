@@ -227,41 +227,6 @@ fn verifier(alg: Algorithm) -> (KeyServer, OidcVerifier, EncodingKey) {
     (server, verifier, key)
 }
 #[test]
-fn verified_oidc_handles_distinguish_opaque_subjects_and_respect_profile_priority() {
-    let (server, verifier, key) = verifier(Algorithm::RS256);
-    let now = crate::plugins::now_ms() / 1000;
-    let mut handles = std::collections::HashSet::new();
-    for subject in ["subject", "Subject", " Subject ", " subject "] {
-        let pid = format!("oidc:{}|{subject}", server.issuer);
-        let handle = format!("user-{}", &crate::core::identity::hash(&pid)[..20]);
-        assert!(handles.insert(handle.clone()));
-        for (mut profile, expected) in [
-            (json!({}), handle.as_str()),
-            (
-                json!({"preferred_username":"  ","email":" @example.com"}),
-                &handle,
-            ),
-            (json!({"email":" Alice @example.com"}), "alice"),
-            (
-                json!({"preferred_username":" Bob ","email":"alice@example.com"}),
-                "bob",
-            ),
-            (json!({"preferred_username":subject}), "subject"),
-        ] {
-            profile["iss"] = json!(server.issuer);
-            profile["sub"] = json!(subject);
-            profile["aud"] = json!("client");
-            profile["iat"] = json!(now);
-            profile["exp"] = json!(now + 300);
-            let token = encode(&Header::new(Algorithm::RS256), &profile, &key).unwrap();
-            let identity = verifier.verify(&token).unwrap();
-            assert!(identity["principal_id"] == pid && identity["sub"] == subject);
-            assert!(identity["owner_user"] == expected);
-        }
-    }
-}
-
-#[test]
 fn mcp_metadata_and_health_use_only_the_validated_public_endpoint() {
     let issuer = "https://id.example.com/";
     let mut auth = HubAuth::new(
@@ -366,13 +331,7 @@ fn mcp_verifies_access_audiences_without_accepting_desktop_identities() {
             principal["principal_id"],
             format!("oidc:{}|Subject A", server.issuer)
         );
-        assert_eq!(
-            principal["owner_user"],
-            format!(
-                "user-{}",
-                &crate::core::identity::hash(principal["principal_id"].as_str().unwrap())[..20]
-            )
-        );
+        assert_eq!(principal["owner_user"], "subject_a");
     }
     let mut access = claims.clone();
     access["aud"] = json!(["other", "alternate"]);
