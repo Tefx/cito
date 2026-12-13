@@ -74694,7 +74694,7 @@ phases:
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
     contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: All v104 steps DONE; all 5 public site pages redesigned (110/110 baseline
     path/ID parity, real refreshed Mac screenshots, cobalt mountain relay art, no-JS
     walkthrough), operator/reference/release docs reconciled, heavy full-workspace
@@ -74709,7 +74709,7 @@ phases:
   - id: v104.site-redesign-and-assets
     name: Public Website Redesign (5 Pages, 110-ID Parity, Cobalt Relay Art & Real
       Mac Captures)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -74792,9 +74792,11 @@ phases:
     - site/scripts/hero-preview.js
     - crates/cito-native/tests/support/site-clipboard.mjs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-13T09:16:19.593839Z'
   - id: v104.docs-and-packaging-parity
     name: Specification Reconciliation, Operator/Release Docs & Packaging Parity
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -74860,6 +74862,8 @@ phases:
     - packaging/homebrew/cito.rb
     - crates/cito-native/tests/support/distribution.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T09:16:19.594234Z'
   - id: v104.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build & Isolated Candidate
       Packaging
