@@ -2135,6 +2135,156 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
 }
 
 #[test]
+fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_current_selection() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["hubs"][1]["enabled"] = json!(false);
+    let mut frame = state_with_settings(cfg.clone());
+    frame["hubs"].as_array_mut().unwrap().pop();
+    send_companion(&f, p, frame);
+    f.send(
+        p,
+        json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+    );
+    control(&f, p, "act_filter:all");
+    let item = |hub, id, target, outbound| {
+        json!({"hub":hub,"signal_id":id,"listener_id":"inbox",
+        "from_user":"bob","from_host_name":"laptop","from_title":"Review","target_harness":target,
+        "target_title":"Inbox","message":"Ready for review?","created_at":"2030-01-01T00:00:00Z",
+        "unread":true,"can_reply":false,"outbound":outbound})
+    };
+    let disabled = item("work", "retained", "human", false);
+    let missing = item("cloud", "retained", "human", false);
+    let mut held = item("personal", "held", "human", false);
+    held["held_reason"] = json!("unlistened");
+    held["can_reply"] = json!(true);
+    held["from_scoped_id"] = json!("personal:sender");
+    let page = json!({"op":"directory","peers":[],"activity_unread_count":3,"activity":[disabled,missing,held,
+        item("work","sent","human",true),item("work","agent","fixture",false)]});
+    send_fixture(&f, p, page.clone());
+    let recover = "details_hub_settings";
+    let details = |hub: &str| {
+        control(&f, p, &format!("activity_row:{hub}:retained"));
+        control(&f, p, &format!("activity_details:{hub}:retained"));
+        assert_eq!(inspect(&f, p).directory(recover)["enabled"], true);
+    };
+    for appearance in ["light", "dark"] {
+        f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+        for id in ["agent", "sent"] {
+            control(&f, p, &format!("activity_row:work:{id}"));
+            let s = inspect(&f, p);
+            assert_eq!(
+                s.directory(&format!("activity_details:work:{id}"))["enabled"],
+                true
+            );
+            for action in ["reader_reply", "mark_read_activity"] {
+                assert!(s.directory(&format!("{action}:work:{id}")).is_null());
+            }
+        }
+        for hub in ["work", "cloud"] {
+            control(&f, p, &format!("activity_row:{hub}:retained"));
+            let reader = inspect(&f, p);
+            assert!(reader.directory("reader_text")["text"]
+                .as_str()
+                .unwrap()
+                .contains("Check Hub access in Details"));
+            assert_eq!(
+                reader.directory(&format!("reader_reply:{hub}:retained"))["enabled"],
+                false
+            );
+            if hub == "work" {
+                render_png_as(
+                    &f,
+                    p,
+                    "directory",
+                    &format!("disabled-hub-reader-{appearance}.png"),
+                    Some(appearance),
+                );
+            }
+            control(&f, p, &format!("activity_details:{hub}:retained"));
+            let sheet = inspect(&f, p);
+            assert!(sheet.directory("details_text")["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("Hub: {hub}\n")));
+            let button = sheet.directory(recover);
+            assert_eq!(button["text"], "Open Hub Settings");
+            assert_eq!(button["enabled"], true);
+            if hub == "work" {
+                if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+                    let root = &sheet["directory_items"][0];
+                    let size = |axis: &str| (root[axis].as_f64().unwrap() * 2.0) as u32;
+                    capture_png(
+                        &f,
+                        p,
+                        "directory",
+                        &std::path::Path::new(&dir)
+                            .join(format!("disabled-hub-details-{appearance}.png")),
+                        Some(appearance),
+                        Some((size("width"), size("height"))),
+                    );
+                }
+            }
+            control(&f, p, recover);
+            let opened = inspect(&f, p);
+            assert_eq!(opened["settings_open"], true);
+            assert_eq!(opened["settings_tab"], "hubs");
+            if hub == "work" {
+                let enable = opened.settings("toggle_hub:work");
+                assert_eq!(enable["text"], "Enable");
+                assert_eq!(enable["focused"], true);
+                assert_eq!(enable["enabled"], true);
+            } else {
+                assert!(opened.settings("settings_hub:cloud").is_null());
+                assert_eq!(opened.settings("open_add_hub")["enabled"], true);
+            }
+            control(&f, p, "close_settings");
+        }
+        control(&f, p, "activity_row:personal:held");
+        control(&f, p, "activity_details:personal:held");
+        assert_eq!(inspect(&f, p).directory(recover)["enabled"], true);
+        control(&f, p, "details_done");
+        assert_eq!(inspect(&f, p)["settings_open"], false);
+    }
+    // The live principal can change before the next Settings frame arrives.
+    control(&f, p, "activity_details:personal:held");
+    let mut changed_live = state();
+    changed_live["hubs"].as_array_mut().unwrap().pop();
+    changed_live["hubs"][0]["principal_id"] = json!("new-account");
+    send_companion(&f, p, changed_live);
+    assert_eq!(inspect(&f, p).directory(recover)["enabled"], true);
+    control(&f, p, recover);
+    assert_eq!(inspect(&f, p)["settings_open"], false);
+    // A refresh can select the same signal ID on a different Hub underneath the sheet.
+    details("work");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[missing]}),
+    );
+    control(&f, p, recover);
+    let changed = inspect(&f, p);
+    assert_eq!(changed["directory_selected_activity"]["hub"], "cloud");
+    assert_eq!(changed["settings_open"], false);
+    // A newly configured Hub must not inherit an old sheet's recovery.
+    details("cloud");
+    let mut added = cfg["hubs"][1].clone();
+    added["name"] = json!("cloud");
+    cfg["hubs"].as_array_mut().unwrap().push(added);
+    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    control(&f, p, recover);
+    assert_eq!(inspect(&f, p)["settings_open"], false);
+    send_fixture(&f, p, page);
+    details("work");
+    cfg["hubs"][1]["enabled"] = json!(true);
+    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    control(&f, p, recover);
+    assert_eq!(inspect(&f, p)["settings_open"], false);
+    assert_eq!(f.frames_for(p, "setup_toggle_hub").count(), 0);
+}
+
+#[test]
 fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_row() {
     let _lock = serial();
     let (f, p) = ui_fixture();

@@ -309,7 +309,7 @@ extension Companion {
         if let add: MenuControl = findView(in: root, id: "open_add_hub") { add.isEnabled = !draftEditFenceActive && hubForm.pendingSave == nil }
         refreshMountedOIDCDisclosure()
         if settingsFieldControls["settings_hub_url"]?.currentEditor() == nil { refreshMountedHubTrust() }
-        settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
+        settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
         if let form = submit.superview as? SettingsHubForm,
            let cancel: MenuControl = findView(in: form, id: "cancel_add_hub") {
             if updateHubFormMCPRow(form), let scroll = form.enclosingScrollView, let document = scroll.documentView {
@@ -607,7 +607,7 @@ extension Companion {
                       leading: [title], flexible: field, trailing: [error, save])
             let placeholder = measureTextWidth(defaultName, font: .systemFont(ofSize: 12)) <= field.bounds.width - 8
                 ? defaultName : "System name"
-            if field.placeholderString != placeholder { field.placeholderString = placeholder }
+            field.setEntryPlaceholder(placeholder)
         }
     }
 

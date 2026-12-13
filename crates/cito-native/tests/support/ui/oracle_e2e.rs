@@ -2062,6 +2062,22 @@ fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances(
                     .find(Value::is_object)
                     .unwrap();
                 assert_eq!(view["dark"], appearance == "dark", "{id}");
+                if let Some(title) = match id {
+                    "composer_input" => Some("Write a message…"),
+                    "settings_hub_name" => Some("e.g. studio or work"),
+                    "channel_field:channel:account" => Some("Account"),
+                    _ if id.starts_with("rename_field:") => Some("Conversation title"),
+                    _ => None,
+                } {
+                    assert_eq!(view["placeholder"], title);
+                    assert_eq!(view["text"], "");
+                    assert!(
+                        view["placeholder_contrast"]
+                            .as_f64()
+                            .is_some_and(|ratio| ratio >= 4.5),
+                        "{appearance}: {view}"
+                    );
+                }
                 if segment {
                     assert_eq!(view["focused"], focused);
                     assert_eq!(view["accessibility_value"], 1);
@@ -2101,6 +2117,7 @@ fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances(
     control(&f, p, "more:personal:repo-abcdefghijkl");
     capture("menu", "menu-actions", None);
     control(&f, p, "rename:personal:repo-abcdefghijkl");
+    super::settlement::input(&f, p, "rename_field:personal:repo-abcdefghijkl", "");
     check("rename_field:personal:repo-abcdefghijkl", false);
     f.send(p, json!({"op":"test_menu_key","key":"escape"}));
     f.send(
@@ -2144,6 +2161,7 @@ fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances(
     capture("settings", "focused-channels", None);
     check("channel_hub_selector:personal", true);
     capture("settings", "focused-channel-hub", None);
+    check("channel_field:channel:account", false);
     control(&f, p, "edit_hub_service:channel");
     check("channel_field:channel:secret", false);
     control(&f, p, "settings_tab:hubs");
@@ -2155,6 +2173,63 @@ fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances(
     super::settlement::input(&f, p, "settings_hub_token", &"a".repeat(64));
     check("settings_hub_token", false);
     capture("settings", "settings-masked-token", None);
+}
+
+#[test]
+fn empty_secure_and_dynamic_placeholders_are_checked_for_contrast_and_width() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["host_name"] = json!({"effective":"Studio", "os_default":"Studio"});
+    send_companion(&f, p, state_with_settings(cfg));
+    for id in [
+        "open_settings",
+        "settings_tab:hubs",
+        "open_add_hub",
+        "settings_hub_auth:token",
+    ] {
+        control(&f, p, id);
+    }
+    let token = "settings_hub_token";
+    super::settlement::input(&f, p, "settings_hub_url", "https://work.example.com");
+    let parse = super::settlement::latest(&f, p, "paste_hub_invite");
+    f.send(p, json!({"op":"hub_invite","request_id":parse["request_id"],"config":{"resolved_name":"work-2"}}));
+    f.send(p, json!({"op":"test_focus_field","id":token}));
+    for appearance in ["light", "dark"] {
+        let s = inspect_as(&f, p, Some(appearance));
+        assert_eq!(s["field_editors"][0]["id"], token);
+        assert_eq!(s.settings(token)["secure"], true);
+        for (id, title) in [
+            (token, "Paste token from host Mac"),
+            ("settings_hub_name", "Default: work-2"),
+            ("host_name", "Studio"),
+        ] {
+            let field = s.settings(id);
+            assert_eq!(field["placeholder"], title);
+            assert!(
+                field["placeholder_contrast"]
+                    .as_f64()
+                    .is_some_and(|ratio| ratio >= 4.5),
+                "{appearance}: {field}"
+            );
+        }
+        for (faint, reason) in [(false, "missing explicit foreground"), (true, "1.00")] {
+            let bad = inspect_frame(
+                &f,
+                p,
+                json!({"op":"test_inspect_placeholder","id":token,"appearance":appearance,"faint":faint}),
+            );
+            assert_eq!(
+                bad["low_contrast_labels"],
+                json!([format!("{token} placeholder: {reason}")])
+            );
+            assert_eq!(bad["truncated_labels"], json!([token]));
+        }
+    }
+    super::settlement::input(&f, p, token, "private");
+    let filled = inspect(&f, p).settings(token);
+    assert_eq!(filled["text"], "••••");
+    assert!(filled["placeholder_contrast"].is_null());
 }
 
 #[test]

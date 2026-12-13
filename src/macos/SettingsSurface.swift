@@ -457,13 +457,13 @@ extension Companion {
         field.focusRingType = .none
         field.identifier = NSUserInterfaceItemIdentifier(id)
         field.setAccessibilityLabel(accessibilityLabel)
-        field.placeholderString = placeholder
         field.stringValue = value
         field.isEditable = !draftEditFenceActive
         field.isSelectable = true
         field.isBezeled = true
         field.bezelStyle = .roundedBezel
         field.font = .systemFont(ofSize: 12)
+        field.setEntryPlaceholder(placeholder)
         field.delegate = self
         settingsFieldControls[id] = field
         return field

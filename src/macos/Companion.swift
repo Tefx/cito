@@ -128,6 +128,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var settingsRebuildDeferred: Bool { !settingsDeferredTabs.isEmpty }
     #if CITO_HEADLESS_ORACLE
     var headlessMenuPanel: KeyWindow?
+    var testWorkspaceSheet: (alert: NSAlert, finish: (NSApplication.ModalResponse) -> Void)?
     #endif
     var directoryVisible = false
     #if CITO_HEADLESS_ORACLE
@@ -1387,7 +1388,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 if hubForm.hasOIDCDraft { hubForm.oidcManualExpanded = true }
             } else {
                 hubForm.proposedName = cfg.resolved_name
-                settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
+                settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
             }
             let endpoint = cfg.endpoint.flatMap { $0.isEmpty ? nil : $0 }
             hubForm.resolvedDraft = endpoint.map { .init(url: hubForm.effectiveURL, endpoint: $0) }

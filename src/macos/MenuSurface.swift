@@ -1028,6 +1028,7 @@ extension Companion: NSMenuDelegate {
                     field.setAccessibilityLabel("Conversation title")
                     field.delegate = self
                     field.font = .systemFont(ofSize: 12.5)
+                    field.setEntryPlaceholder("Conversation title")
                 }
                 field.frame = NSRect(x: titleX, y: path.frame.maxY, width: textWidth, height: 24)
                 field.isEditable = !draftEditFenceActive

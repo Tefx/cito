@@ -37,6 +37,25 @@ private final class OracleFieldCell: NSTextFieldCell {
 
 extension Companion {
     private var settingsInteractionWindow: NSWindow? { activeUninstallAlert?.window ?? settingsPanel }
+    private var directoryInteractionWindow: NSWindow? { testWorkspaceSheet?.alert.window ?? directoryPanel }
+
+    // Beginning a native sheet would order the hidden parent window on screen.
+    func presentOffscreenWorkspaceSheet(_ alert: NSAlert, finish: @escaping (NSApplication.ModalResponse) -> Void) {
+        testWorkspaceSheet = (alert, finish)
+        alert.window.appearance = testAppearance
+        alert.layout()
+        alert.window.layoutIfNeeded()
+        for button in alert.buttons {
+            button.target = self
+            button.action = #selector(pressWorkspaceSheetButton(_:))
+        }
+    }
+
+    @objc private func pressWorkspaceSheetButton(_ sender: NSButton) {
+        guard let sheet = testWorkspaceSheet, let index = sheet.alert.buttons.firstIndex(of: sender) else { return }
+        testWorkspaceSheet = nil
+        sheet.finish(index == 0 ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+    }
 
     func flushDirtyViews() {
         guard headless else { return }
@@ -56,7 +75,7 @@ extension Companion {
 
     private func appearanceTargets() -> [any NSAppearanceCustomization] {
         var targets: [any NSAppearanceCustomization] = cardMenu.items.compactMap { $0.view }
-        for window in [directoryPanel, settingsPanel, activeUninstallAlert?.window].compactMap({ $0 }) {
+        for window in [directoryPanel, settingsPanel, activeUninstallAlert?.window, testWorkspaceSheet?.alert.window].compactMap({ $0 }) {
             targets.append(window)
             if let root = window.contentView { targets.append(root) }
         }
@@ -287,6 +306,14 @@ extension Companion {
             if op.hasPrefix("test_"), !["test_menu_open", "test_menu_close"].contains(op) { flushDirtyViews() }
             if op == "test_inspect" || op == "test_inspect_menu" {
                 observe(in: requestedAppearance()) { inspectMenu(sampleEdge: object["sample_edge"] as? String) }
+                return true
+            }
+            if op == "test_inspect_placeholder", let id = object["id"] as? String,
+               let field = settingsFieldControls[id], let original = field.placeholderAttributedString {
+                defer { field.placeholderAttributedString = original }
+                let attributes: [NSAttributedString.Key: Any] = object["faint"] as? Bool == true ? [.foregroundColor: NSColor.clear] : [:]
+                field.placeholderAttributedString = NSAttributedString(string: String(repeating: original.string, count: 4), attributes: attributes)
+                observe(in: requestedAppearance()) { inspectMenu() }
                 return true
             }
             if op == "test_inspect_label_height", let root = settingsPanel?.contentView,
@@ -629,7 +656,7 @@ extension Companion {
                     return true
                 }
                 roots = cardMenu.items.filter { !$0.isHidden }.compactMap(\.view) +
-                    [directoryVisible ? directoryPanel?.contentView : nil,
+                    [directoryVisible ? directoryInteractionWindow?.contentView : nil,
                      settingsVisible ? settingsInteractionWindow?.contentView : nil].compactMap { $0 }
                 if let control = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: NSControl.self) })
                     .first(where: { !$0.isHiddenOrHasHiddenAncestor }) {
@@ -787,7 +814,7 @@ extension Companion {
                 }
             }
         }
-        else if surface == "directory", let content = directoryPanel?.contentView { view = content }
+        else if surface == "directory", let content = directoryInteractionWindow?.contentView { view = content }
         else if surface == "menu" {
             let rows=cardMenu.items.filter { !$0.isHidden }
             let height=rows.reduce(CGFloat(8)) { $0 + ($1.view?.frame.height ?? 9) }
@@ -1101,18 +1128,6 @@ extension Companion {
                 }
             }
             if visible, enabled, opacity > 0.6, let label = view as? NSTextField,
-               label.identifier?.rawValue == "directory_search", label.stringValue.isEmpty,
-               (label.currentEditor()?.string ?? "").isEmpty {
-                if let placeholder = label.placeholderAttributedString, placeholder.length > 0,
-                   let color = placeholder.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor {
-                    let ratio = contrastRatio(color, over: surface, opacity: opacity, in: view.effectiveAppearance)
-                    placeholderContrast = ratio
-                    if ratio < 4.5 { lowContrastLabels.append("directory_search placeholder: \(String(format: "%.2f", Double(ratio)))") }
-                } else {
-                    lowContrastLabels.append("directory_search placeholder: missing explicit foreground")
-                }
-            }
-            if visible, enabled, opacity > 0.6, let label = view as? NSTextField,
                !label.stringValue.isEmpty, let color = label.textColor {
                 let ratio = contrastRatio(color, over: surface, opacity: opacity, in: view.effectiveAppearance)
                 contrast = ratio
@@ -1138,7 +1153,20 @@ extension Companion {
                 }
             }
             if visible, let label = view as? NSTextField, isTextInput(label) {
-                if label.frame.width < 48 || measureTextWidth(label.placeholderString ?? "", font:label.font ?? .systemFont(ofSize:12)) > label.frame.width - 8 { truncatedLabels.append(name(label)) }
+                let placeholder = label.placeholderAttributedString
+                let title = placeholder?.string ?? label.placeholderString ?? ""
+                if label.frame.width < 48 || measureTextWidth(title, font: label.font ?? .systemFont(ofSize: 12)) > label.frame.width - 8 {
+                    truncatedLabels.append(name(label))
+                }
+                if enabled, !title.isEmpty, (label.currentEditor()?.string ?? label.stringValue).isEmpty {
+                    if let color = placeholder?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor {
+                        let ratio = contrastRatio(color, over: surface, opacity: opacity, in: view.effectiveAppearance)
+                        placeholderContrast = ratio
+                        if ratio < 4.5 { lowContrastLabels.append("\(name(label)) placeholder: \(String(format: "%.2f", Double(ratio)))") }
+                    } else {
+                        lowContrastLabels.append("\(name(label)) placeholder: missing explicit foreground")
+                    }
+                }
             }
             if visible, let label = view as? NSTextField, !isTextInput(label), let cell = label.cell {
                 let measuredHeight = label.measuredHeight(forWidth: label.bounds.width)
@@ -1359,9 +1387,9 @@ extension Companion {
                 }
             }
             let childViews: [NSView]
-            // Native field/image internals are AppKit rendering layers, not layout
-            // siblings authored by this UI (they intentionally overlay one another).
-            if view is NSTextField || view is NSImageView || view is NSButton {
+            // Native text/image internals are AppKit rendering layers, not layout
+            // siblings authored by this UI (TextKit 2 overlays selection and content).
+            if view is NSTextField || view is NSTextView || view is NSImageView || view is NSButton {
                 childViews = []
             } else if let table = view as? NSTableView {
                 let count = min(table.numberOfRows, 100)
@@ -1744,7 +1772,7 @@ extension Companion {
                 result["selection_emphasized"] = tableRow.isSelected && tableRow.isEmphasized
                 result["row_height"] = tableRow.frame.height
             }
-            if name(view) == "reader_text", let reader = view as? NSTextView {
+            if let reader = view as? NSTextView, ["reader_text", "details_text"].contains(name(view)) {
                 result["text"] = reader.string
                 result["selectable"] = reader.isSelectable
             }
@@ -1891,13 +1919,13 @@ extension Companion {
             if let root = item.view { checkHitTests(root,root:root,surface:"menu") }
         }
         if let root = settingsInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"settings") }
-        if let root = directoryPanel?.contentView { checkHitTests(root,root:root,surface:"directory") }
+        if let root = directoryInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"directory") }
         let items = cardMenu.items.compactMap { item -> [String: Any]? in
             guard let view = item.view else { return nil }
             var value = project(view, visible: !item.isHidden); value["hidden"] = item.isHidden; return value
         }
         let directoryItems: [[String: Any]]
-        if let rootView = directoryPanel?.contentView {
+        if let rootView = directoryInteractionWindow?.contentView {
             directoryItems = [project(rootView)]
         } else {
             directoryItems = []

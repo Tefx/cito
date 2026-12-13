@@ -590,6 +590,13 @@ final class SecureEntryField: NSSecureTextField {
 }
 
 extension NSTextField {
+    func setEntryPlaceholder(_ text: String) {
+        let placeholder = NSAttributedString(string: text, attributes: [
+            .foregroundColor: CitoPalette.secondaryText, .font: font ?? NSFont.systemFont(ofSize: 12)
+        ])
+        if placeholderAttributedString != placeholder { placeholderAttributedString = placeholder }
+    }
+
     func drawEntryOutline() {
         guard isEnabled else { return }
         let focused = currentEditor() != nil || window?.firstResponder === self

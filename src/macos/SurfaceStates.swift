@@ -371,7 +371,7 @@ extension Companion {
 
     func openHubSettings(hub name: String, edit: Bool) {
         guard !draftEditFenceActive || !edit else { return }
-        if !settingsVisible || activeSettingsTab != .hubs {
+        if !settingsVisible || activeSettingsTab != .hubs || mountedUpdates != nil {
             openSettingsPanel(tab: .hubs)
         } else if !headless, let window = settingsPanel, !window.isKeyWindow {
             presentPanel(window)
@@ -380,7 +380,8 @@ extension Companion {
               let window = settingsPanel, let root = window.contentView else { return }
         if (!edit || hubForm.initialHub?.name != name),
            !allowReplacingHubDraft("opening settings for \(name)") { return }
-        if edit, let hub = resolvedSettingsHubs.first(where: { $0.name == name }) {
+        let hub = resolvedSettingsHubs.first { $0.name == name }
+        if edit, let hub {
             if hubForm.initialHub?.name != name {
                 guard window.makeFirstResponder(nil) else { return }
                 hubForm = HubFormState(editing: hub)
@@ -394,9 +395,16 @@ extension Companion {
                 window.makeFirstResponder(field)
             }
         } else if !edit {
-            if hubForm.isOpen {
+            if hubForm.isOpen || hub?.enabled == false {
                 guard window.makeFirstResponder(nil) else { return }
                 hubForm = HubFormState()
+                if hub?.enabled == false {
+                    // Enable lives in the row's options, not in the edit form.
+                    settingsRoot?.hubRemoval = nil
+                    settingsRoot?.hubMenu = name
+                    repaintHubOptions(focus: "toggle_hub:\(name)")
+                    return
+                }
                 rebuildSettingsPanel(preservingEditor: false, syncFields: false, tabs: [.hubs])
             }
             if let row: NSView = findView(in: root, id: "settings_hub:\(name)") {
@@ -506,7 +514,7 @@ extension Companion {
             if hubForm.isEditing { action["original_name"] = hubForm.originalName }
             emit(action)
         }
-        settingsFieldControls["settings_hub_name"]?.placeholderString = hubNamePlaceholder
+        settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
     }
 
 }

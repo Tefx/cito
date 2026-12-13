@@ -198,6 +198,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         guard includes(directoryHub) else { return }
         if let panel = directoryPanel, let sheet = panel.attachedSheet { panel.endSheet(sheet, returnCode: .abort) }
+        #if CITO_HEADLESS_ORACLE
+        testWorkspaceSheet = nil
+        #endif
         directoryViewports.removeAll()
         mountedDirectoryMode = nil // Do not recapture the invalidated mounted viewport.
         directoryDirty = true
@@ -218,8 +221,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func layoutWorkspaceChrome() {
         guard let root = workspaceView, let searchBar = directorySearchField?.superview, let facets = directoryFacetBar else { return }
         let width = root.bounds.width
-        let placeholder = directorySearchPlaceholder
-        if directorySearchField?.placeholderAttributedString != placeholder { directorySearchField?.placeholderAttributedString = placeholder }
+        directorySearchField?.setEntryPlaceholder(directorySearchPlaceholder)
         searchBar.frame = NSRect(x: 0, y: root.bounds.height - 46, width: width, height: 46)
         searchBar.subviews.first(where: { $0 is SurfaceView })?.frame.size.width = width
         if let track = searchBar.subviews.first(where: { $0 is SegmentedPillStrip }), let field = directorySearchField {
@@ -441,6 +443,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 340, height: 128))
         scroll.hasVerticalScroller = true
         let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        text.identifier = NSUserInterfaceItemIdentifier("details_text")
         text.string = value
         text.font = .systemFont(ofSize: 13)
         text.isEditable = false
@@ -450,11 +453,17 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         text.textContainer?.widthTracksTextView = true
         scroll.documentView = text
         alert.accessoryView = scroll
-        alert.addButton(withTitle: "Done")
-        if recovery != nil { alert.addButton(withTitle: "Open Hub Settings") }
-        alert.beginSheetModal(for: panel) { response in
+        alert.addButton(withTitle: "Done").identifier = NSUserInterfaceItemIdentifier("details_done")
+        if recovery != nil {
+            alert.addButton(withTitle: "Open Hub Settings").identifier = NSUserInterfaceItemIdentifier("details_hub_settings")
+        }
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
             if response == .alertSecondButtonReturn { recovery?() }
         }
+        #if CITO_HEADLESS_ORACLE
+        if headless { presentOffscreenWorkspaceSheet(alert, finish: finish); return }
+        #endif
+        alert.beginSheetModal(for: panel, completionHandler: finish)
     }
 
     func showMessageCopyError(_ message: String) {
@@ -560,14 +569,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private static let directoryWidth: CGFloat = 736
     private static let facetRowHeight: CGFloat = 32
 
-    private var directorySearchPlaceholder: NSAttributedString {
-        let title: String
+    private var directorySearchPlaceholder: String {
         if workspaceView?.bounds.width ?? Self.directoryWidth < 520 {
-            title = activeDirectoryMode == .activity ? "Search messages…" : "Search Directory…"
-        } else {
-            title = activeDirectoryMode == .activity ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
+            return activeDirectoryMode == .activity ? "Search messages…" : "Search Directory…"
         }
-        return NSAttributedString(string: title, attributes: [.foregroundColor: CitoPalette.secondaryText])
+        return activeDirectoryMode == .activity ? "Search messages, people, or sessions…" : "Search by user, repo, title, host, or #id…"
     }
 
     func ensureDirectoryPanel(width: CGFloat = Companion.directoryWidth) {
@@ -595,7 +601,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         searchField.identifier = NSUserInterfaceItemIdentifier("directory_search")
         searchField.setAccessibilityLabel("Search directory and activity")
         searchField.focusRingType = .none
-        searchField.placeholderAttributedString = directorySearchPlaceholder
+        searchField.setEntryPlaceholder(directorySearchPlaceholder)
         searchField.delegate = self
         searchField.searchShortcut = { [weak self] in self?.focusDirectorySearch() }
         searchBar.addSubview(searchField)
@@ -744,13 +750,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let inputField = DirectoryComposerField(frame: NSRect(x: 138, y: 10, width: 274, height: 24))
         inputField.identifier = NSUserInterfaceItemIdentifier("composer_input")
         inputField.setAccessibilityLabel("Message")
-        inputField.placeholderString = "Write a message…"
         inputField.isEditable = !draftEditFenceActive
         inputField.isSelectable = true
         inputField.isBezeled = true
         inputField.bezelStyle = .roundedBezel
         inputField.focusRingType = .none
         inputField.font = .systemFont(ofSize: 12)
+        inputField.setEntryPlaceholder("Write a message…")
         inputField.cell?.usesSingleLineMode = false
         inputField.cell?.wraps = true
         inputField.lineBreakMode = .byWordWrapping
@@ -880,8 +886,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard directoryVisible || renderingForInspection else { directoryDirty = true; return }
         updateDirectoryShortcuts()
         guard let search = directorySearchField, let bar = search.superview else { return }
-        let placeholder = directorySearchPlaceholder
-        if search.placeholderAttributedString != placeholder { search.placeholderAttributedString = placeholder }
+        search.setEntryPlaceholder(directorySearchPlaceholder)
         let actTitle = unreadCount > 0 ? "Inbox · \(min(unreadCount, 99))\(unreadCount > 99 ? "+" : "")" : "Inbox"
         let previous = bar.subviews.compactMap { $0 as? SegmentedPillStrip }.first
         if let previous, let dir = directoryModeDirPill, let act = directoryModeActPill, act.label.stringValue == actTitle {
@@ -1454,6 +1459,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func closeDirectoryPanel() {
+        #if CITO_HEADLESS_ORACLE
+        testWorkspaceSheet = nil
+        #endif
         MenuControl.clearHoverWhere { $0.window === self.directoryPanel }
         directoryVisible = false
         directorySessionMode = .standard

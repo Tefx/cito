@@ -200,15 +200,27 @@ extension Companion {
                        "To: \(item.target_scoped_id ?? item.readerDestination)", "Time: \(item.created_at)",
                        item.in_reply_to.map { "Parent: \($0)" }].compactMap { $0 }.joined(separator: "\n")
         let recovery: (() -> Void)?
-        if item.activityHeldReason != nil || item.replyUnavailable, let hub = activityAuthorities.first(where: { $0.name == item.hub }) {
+        if item.activityHeldReason != nil || item.replyUnavailable {
+            // Retained mail may outlive the live connection or the configured profile.
+            let hub = resolvedSettingsHubs.first { $0.name == item.hub }
+            let live = hubs.first { $0.name == item.hub }
+            func unchanged(_ before: Hub?, _ after: Hub?) -> Bool {
+                guard let before, let after else { return before == nil && after == nil }
+                return before.enabled == after.enabled && before.sharesChannelAuthority(with: after)
+            }
             let visit = directoryVisitGeneration
             let revision = workspaceNavigation.scopeRevision
             recovery = { [weak self] in
                 guard let self, self.directoryVisible, self.directoryVisitGeneration == visit,
-                      self.workspaceNavigation.scopeRevision == revision, self.selectedActivity?.activityIdentity == item.activityIdentity,
-                      let current = self.activityAuthorities.first(where: { $0.name == hub.name }),
-                      hub.sharesChannelAuthority(with: current) else { return }
-                self.openHubSettings(hub: current.name, edit: current.readiness.recovery == .editHub)
+                      self.workspaceNavigation.scopeRevision == revision, self.matchesActivityProjection,
+                      self.selectedActivity?.activityIdentity == item.activityIdentity else { return }
+                let current = self.resolvedSettingsHubs.first { $0.name == item.hub }
+                guard unchanged(hub, current), unchanged(live, self.hubs.first { $0.name == item.hub }) else { return }
+                if let current {
+                    self.openHubSettings(hub: current.name, edit: current.readiness.recovery == .editHub)
+                } else {
+                    self.openSettingsPanel(tab: .hubs)
+                }
             }
         } else { recovery = nil }
         showWorkspaceText(title: "Message Details", text: details, recovery: recovery)
