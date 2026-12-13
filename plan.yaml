@@ -71443,7 +71443,7 @@ phases:
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
       (v102)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -71510,6 +71510,20 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T01:28:43.332821Z'
+    done_at: '2026-12-13T02:20:13.515488+00:00'
+    evidence: 'Rebased cleanly onto v103-completed HEAD (881a9109) as b2ff56541754054a5161bc6b4ab1672ffde3755a
+      (git range-diff bb9e5bab..b2ff5654 identical), fast-forwarded onto ux/experience-rebuild,
+      worktree/branch removed (~2.1 GB reclaimed), and CodeGraph synced. Post-rebase
+      verification on b2ff5654 passed: core::daemon::tests:: 130 passed (0 failed),
+      targeted real-pipe & stability ui:: tests 5 passed (0 failed, covering real_reply_commit_and_authority_switch_settle_in_either_pipe_order,
+      composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_listener,
+      timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edit,
+      activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply, daemon_ui_action_stream_accepts_full_messages_and_recovers_after_oversized_lines),
+      production + CITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds passed
+      (exit 0), scoped rustfmt and git diff --check passed (exit 0). Note: prior fed100b3
+      full Directory/Settlement runs hit pre-existing light-mode outline contrast
+      failures (copy_reload:local:fixture:reload 1.26, dir_mode:activity 1.32), to
+      be audited in v102.audit-uiux / v102.verify-ui-runtime.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
