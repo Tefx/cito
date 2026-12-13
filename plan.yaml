@@ -73130,7 +73130,7 @@ phases:
   - id: v103.fix-saved-preimage-token-binding
     name: Replace OIDC Saved Pre-Image Authority & Sum-Type Token Endpoint Binding
       Predicates (v103)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nAmend OPS-04 invite review & token endpoint binding per upstream\
       \ `software-architect` `PIVOT_PI_DOWN` ruling (`local:sig_06439b47315c43debdafb87568ad28c7`)\
@@ -73233,6 +73233,8 @@ phases:
     depends_on:
     - v103.fix-authority-drift-bindings
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T00:58:16.979157Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
