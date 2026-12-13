@@ -77076,7 +77076,7 @@ phases:
   - id: v104.fix-rename-refusal-and-unreachable-docs
     name: Fix Directory Rename Refusal Settlement, Qualify Unreachable-Hub Fallback
       Docs & Refresh Staged Binaries
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -77177,3 +77177,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-13T18:55:39.428070Z'
+    done_at: '2026-12-13T19:11:47.604446+00:00'
+    evidence: 'Commit cdbe717663b8eb92f21551bbc31a3b9e7acccb9a fast-forwarded onto
+      ux/experience-rebuild; worktree and temporary branch removed; CodeGraph synced.
+      Closed DELTA-MAC-RENAME-REFUSAL-SETTLEMENT (DirectorySurface.swift:1942, Companion.swift,
+      HeadlessOracle.swift, directory.rs:1570 — open Rename sheet retains user draft,
+      disables Rename button, keeps Cancel enabled, explains refusal in English, re-enables
+      only under original authority if restored, keeps unrelated Hub submission working
+      in All Hubs) and DOC-UNREACHABLE-FALLBACK-QUALIFICATION (docs/DESIGN.md:420,
+      site/docs/hosting.html:219 — qualifies unreachable fallback to none as applying
+      when no token or OIDC settings are supplied). Verified: swiftc -typecheck -warnings-as-errors
+      (debug+release) exit 0; cargo fmt --all -- --check exit 0; strict workspace
+      Clippy exit 0; ui::directory 48/48; ui::settlement 41/41; cargo build --locked
+      --release 0 warnings (release companion built without oracle); codesign --verify
+      --deep --strict exit 0; site-clipboard.mjs 41/41 (110/110 baseline IDs); packaging/release.py
+      check 0.32.0; 34705c6c protected-file parity exit 0.'
