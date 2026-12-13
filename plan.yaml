@@ -71429,9 +71429,19 @@ phases:
 
       Deliver:
 
-      - Terminal acceptance gate for `v102`: audit `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD
-      -- src/macos crates/cito-native/tests/support/ui` alongside `v102.verify-ui-runtime`
-      and `v102.audit-uiux` reports.
+      - Terminal acceptance gate for `v102` (independent `DELTA` pass after `v102.fix-send-reconcile-and-reader-exit`,
+      reusing unchanged upstream evidence from `v102.verify-ui-runtime`, `v102.audit-uiux`,
+      and closed `V102-GATE-03` / `Back` receipts): audit `git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD
+      -- src/macos crates/cito-native/src/core/daemon crates/cito-native/tests` alongside
+      prior gate/specialist reports.
+
+      - Verify closure of `V102-GATE-01` (shared empty-reply retirement on reader
+      exit across `Back`, `⌘K`, and sibling reader-hide/mode-switch paths), `V102-GATE-02`
+      (execution-side reconcile/replay-only fence on internal UI IPC with fail-closed
+      legacy daemon handling and `SHIP-04` MINOR compatibility check without version
+      bump or public MCP/Hub schema/TTL changes), `V102-GATE-04` (readiness-independent
+      committed settlement preserving IME/new edits/authority/out-of-order receipts),
+      and retention of `V102-GATE-03` (UTF-8 byte-exact `OpaqueSignalID`/`ActivityIdentity`).
 
       - Verify true redesign (`UX-01`), complete deletion ledger (`B2`: retired fixed-size
       row-as-reader layout, retired duplicate keyboard oracle, extracted scoped view
@@ -71454,10 +71464,10 @@ phases:
 
       Recovery:
 
-      - On `FAIL`, group defects by mechanism for bounded Wave 4 repair without reopening
+      - On `FAIL`, group defects by mechanism for bounded repair without reopening
       DONE steps.'
     verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD --
-      src/macos crates/cito-native/tests/support/ui
+      src/macos crates/cito-native/src/core/daemon crates/cito-native/tests
     evidence_template: 'gate.report.v2: verdict, cross-version diff vs v0.32.0, B2
       deletion/simplicity audit, parity map verification, gaps/UNPROVEN.'
     refs:
@@ -71466,6 +71476,13 @@ phases:
     - src/macos/DirectorySurface.swift
     - src/macos/GlobalHotKey.swift
     - src/macos/HeadlessOracle.swift
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - src/macos/WorkspaceState.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/Models.swift
+    - docs/DESIGN.md
     depends_on:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
@@ -71474,6 +71491,7 @@ phases:
     - v102.verify-ui-runtime
     - v102.audit-uiux
     - v102.fix-gate-defects
+    - v102.fix-send-reconcile-and-reader-exit
     agent: gate-reviewer
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
@@ -71952,6 +71970,134 @@ phases:
       322 passed / 0 failed / 1 ignored (/tmp/cito-v102-fix.30HavC/ui.log), production
       and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds passed (/tmp/cito-v102-fix.30HavC/{production,oracle}.log),
       rustfmt --edition 2021 --check and git diff --check passed.'
+  - id: v102.fix-send-reconcile-and-reader-exit
+    name: Fix Execution-Side Send Reconciliation, Readiness-Independent Settlement
+      & Shared Reader-Exit Closure (v102)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (Unified cross-stack closure for upstream Architect\
+      \ `PIVOT_PI_DOWN` ruling `local:sig_44f3261246e947ccb2fd72a5081e8953` following\
+      \ `FAIL` [`CONTRADICTION`] on `v102.gate` DELTA [`git:1fe3630a`, `/tmp/cito-v102-gate.report.json`]):\n\
+      \n1. **V102-GATE-02 (`MAC-06`, `E2E-07`, `SHIP-04`) — Execution-Side Reconcile-Only\
+      \ / Replay-Only Fence**:\n   - Do not rely solely on Swift-side deadlines. Because\
+      \ `crates/cito-native/src/core/daemon/ui_ipc.rs:184` queues serial actions and\
+      \ `crates/cito-native/src/core/daemon/mcp.rs:2530-2587` allocates fresh IDs\
+      \ on reservation miss while `:2614-2688` falls through to publish when `sent_sequence`\
+      \ returns `None` (`crates/cito-native/src/core/transport.rs:1831` / `crates/cito-native/src/core/hub.rs:3370`),\
+      \ unknown-send retries must enter an execution-time reconcile/replay-only mode\
+      \ rather than fresh allocation, fallback routing, or unproven re-publication.\n\
+      \   - Match original idempotency key, request content / `in_reply_to`, target,\
+      \ Hub, and authority; evaluate against the daemon's live non-expired records\
+      \ upon dequeue.\n   - If missing, at/past expiry, deauthorized, or unverifiable:\
+      \ emit NO new signal ID and perform NO fresh publication; preserve original\
+      \ uncertainty and draft while guiding the user to check Activity or create an\
+      \ explicit new intent.\n   - Absence of evidence (`None`) must never be treated\
+      \ as unsent; if protection cannot be guaranteed at the final publish point,\
+      \ restrict to receipt lookup and never fall through to normal pending publish.\n\
+      \   - Preserve confirmed-unsent rejections (allowing safe retry without treating\
+      \ every non-nil `submittedAt` as uncertain). A failed reconciliation, timeout,\
+      \ disconnect, or stale late receipt must never downgrade the same unresolved\
+      \ intent into a fresh initial send.\n   - Carry retry-only semantics strictly\
+      \ on the internal UI IPC boundary, stripped/isolated before MCP dispatch (`human_send_args`);\
+      \ if an older daemon cannot prove support for the retry-only contract, fail\
+      \ closed rather than silently falling back to ordinary `send_signal` (using\
+      \ a provable fail-closed UI IPC mechanism or capability gate).\n   - Preserve\
+      \ ordinary first-send and legacy caller semantics, and record a `SHIP-04` MINOR\
+      \ compatibility check in evidence without bumping product version.\n\n2. **V102-GATE-04\
+      \ (`MAC-06`, `E2E-07`) — Readiness-Independent Committed Settlement**:\n   -\
+      \ Remove `readiness == .connected` interference from committed convergence in\
+      \ `src/macos/WorkspaceState.swift:358-374`.\n   - Same-authority, same-intent,\
+      \ unedited `accepted` receipts must converge/lock without rotating `intent`\
+      \ key due to Hub readiness, control sync, receipt arrival, or IME state.\n \
+      \  - Only genuine new user text or an explicit new intent may rebuild `intent`.\n\
+      \   - Protect active IME composition and subsequent composition cancellation,\
+      \ newer edits, deauthorized receipts, and out-of-order initial vs retry receipts;\
+      \ preserve receipt references without duplicate ACKs; never treat a reconciliation\
+      \ rejection as unsent.\n\n3. **V102-GATE-01 (`MAC-02`, `MAC-05`, `SHIP-02`)\
+      \ — Shared Empty-Reply Retirement on Reader Exit**:\n   - Converge empty-reply\
+      \ retirement on reader exit into one shared transition (no duplicated guards)\
+      \ across `src/macos/InboxSurface.swift:140`, `src/macos/DirectorySurface.swift:916,1400,1451`,\
+      \ and sibling reader-hide / mode-switch paths, leaving nonempty, marked, in-flight,\
+      \ uncertain, and standalone compose drafts untouched.\n   - Both `Back` and\
+      \ `⌘K` back to list followed by `Return` must open the right message and focus\
+      \ the reply editor with zero sends.\n\n4. **End-to-End Cross-Stack Regressions\
+      \ & Verification**:\n   - Exercise real Swift action -> UI IPC -> daemon ->\
+      \ isolated Hub using controllable clocks or pre-seeded expiry/queue barriers\
+      \ (never sleeping 30 min).\n   - Cover: (a) in-window committed receipt reuse,\
+      \ (b) enqueue-in-window / dequeue-expired, (c) pruned expired row, (d) `PENDING_PUBLISH`\
+      \ without proof (`None`), (e) repeated clicks / second reconciliation, (f) retry\
+      \ after explicit rejection, (g) late success receipt, (h) same-authority transient\
+      \ disconnect -> reconnect, (i) different authority, and (j) legacy daemon fail-closed\
+      \ downgrade—verifying new signal IDs, publish counts, actual Hub rows, and draft\
+      \ state (not just UI banners).\n   - Preserve `V102-GATE-03` UTF-8 byte-exact\
+      \ `OpaqueSignalID`/`ActivityIdentity` regressions and all prior counterexamples\
+      \ (including `Back` -> `Return`).\n\nBoundary:\n- scope.allowed_paths: `crates/cito-native/src/core/daemon/ui_ipc.rs`,\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs`, `crates/cito-native/src/core/daemon/mcp.rs`,\
+      \ helper/test modules under `crates/cito-native/src/core/daemon/`, `src/macos/*.swift`,\
+      \ and coupled Rust/Swift/UI regression tests under `crates/cito-native/tests/`.\n\
+      - scope.blocked_paths: `plan.yaml`, `site/**`, `docs/**`, `Cargo.toml`, `Cargo.lock`,\
+      \ `bin/**`, `plugins/*/bin/**` (unless build hooks require staging).\n- Hard\
+      \ Exclusions: Do NOT reopen `v103` or any `DONE` step; do NOT alter public `cito_send`\
+      \ / MCP tool schemas, Hub wire protocol, or `1,800s` (`1_800_000 ms`) replay-protection\
+      \ TTLs; do NOT change product version or release metadata; keep `v102.fix-gate-defects`'s\
+      \ closed `V102-GATE-03` UTF-8 byte-exact `OpaqueSignalID`/`ActivityIdentity`\
+      \ and `Back` -> `Return` behavior intact.\n\nAdmit:\n- V102-GATE-02: Execution-side\
+      \ reconcile/replay-only mode enforces live non-expired record matching (key,\
+      \ content/`in_reply_to`, target, Hub, authority) at dequeue; missing/expired/deauthorized/unverifiable/`None`\
+      \ cases emit zero new signal IDs and zero fresh publications while preserving\
+      \ uncertainty and draft; confirmed-unsent rejections remain safely retryable;\
+      \ retry-only semantics live strictly on internal UI IPC (stripped before `human_send_args`\
+      \ / MCP dispatch) with fail-closed behavior against older daemons; `SHIP-04`\
+      \ MINOR compatibility check recorded with zero version bump.\n- V102-GATE-04:\
+      \ Committed same-authority same-intent unedited `accepted` receipts settle/lock\
+      \ independent of Hub `readiness`, control sync, receipt arrival, or IME state\
+      \ without rotating `intent` key; IME composition/cancellation, newer edits,\
+      \ deauthorized receipts, and out-of-order initial/retry receipts are protected\
+      \ with no duplicate ACKs.\n- V102-GATE-01: One shared reader-exit transition\
+      \ retires clean empty reply drafts across `Back`, `⌘K`, selection/mode switch,\
+      \ and sibling reader-hide paths while preserving nonempty/marked/in-flight/uncertain/standalone\
+      \ compose drafts; both `Back` -> `Return` and `⌘K` -> `Return` open the right\
+      \ message and focus the reply editor with zero sends.\n- Regressions & Checks:\
+      \ All 10 cross-stack scenarios verified on real Swift -> UI IPC -> daemon ->\
+      \ isolated Hub asserting signal IDs, publish counts, Hub rows, and draft state;\
+      \ `V102-GATE-03` byte-exact tests preserved; `ui::`, `core::daemon::tests::`,\
+      \ affected shared-send paths, both Swift `-O -warnings-as-errors` builds (production\
+      \ & `-DCITO_HEADLESS_ORACLE`), scoped `rustfmt --edition 2021 --check`, and\
+      \ `git diff --check` all pass.\n\nRecovery:\n- Repair in place strictly within\
+      \ `allowed_paths` without weakening assertions, altering public MCP/Hub wire\
+      \ schemas or `1,800s` TTLs, bumping version, or touching `DONE` steps."
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon::tests::
+      -- --test-threads=2 (plus affected shared-send tests, production and -DCITO_HEADLESS_ORACLE
+      Swift -O -warnings-as-errors builds, scoped rustfmt --edition 2021 --check,
+      and git diff --check)'
+    evidence_template: Commit SHA + touched files (within allowed_paths, zero hard-exclusion
+      breaches); V102-GATE-02 execution-side reconcile/replay-only proof + SHIP-04
+      MINOR compatibility check (no version bump); V102-GATE-04 readiness-independent
+      settlement proof; V102-GATE-01 shared reader-exit transition proof (Back & Cmd-K
+      -> Return); 10-scenario real Swift->UI IPC->daemon->Hub matrix results (signal
+      IDs, publish counts, Hub rows, draft state); V102-GATE-03 byte-exact retention;
+      command receipts for ui::, core::daemon::tests::, shared-send tests, both Swift
+      -O -warnings-as-errors builds, scoped rustfmt, and git diff --check.
+    refs:
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - src/macos/WorkspaceState.swift
+    - src/macos/Models.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v102.fix-gate-defects
+    agent: senior-engineer
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
