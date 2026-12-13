@@ -73270,7 +73270,7 @@ phases:
   - id: v103.fix-account-publication-dns-lock
     name: Decouple Self-Join DNS Resolution from ACCOUNT_PUBLICATION Lock in save_hub
       (v103)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nClose the sole remaining `v103.gate` DELTA FAIL (`fed100b3`)\
       \ `OPS-04` blocker (`v103.gate.reviewed-join-resolves-dns-under-account-publication`)\
@@ -73328,6 +73328,8 @@ phases:
     depends_on:
     - v103.fix-saved-preimage-token-binding
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T01:51:43.027665Z'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
