@@ -75172,7 +75172,7 @@ phases:
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent specification and documentation parity audit across `docs/DESIGN.md`,\
       \ `docs/EXPERIENCE.md`, `docs/FEEDBACK.md`, `README.md`, `docs/RELEASING.md`,\
@@ -75259,8 +75259,6 @@ phases:
     - v104.fix-feedback-raw-output-note
     - v104.fix-oidc-fallback-owner-user-and-status-test
     agent: doc-reviewer
-    claimed_by: doc-reviewer
-    claimed_at: '2026-12-13T16:40:52.148526Z'
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
     status: claimed
