@@ -286,6 +286,10 @@ pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) ->
     {
         return false;
     }
+    #[cfg(test)]
+    if let Some(ip) = super::tests::resolve_self_join_host(host, port) {
+        return reaches(ip);
+    }
     (host, port)
         .to_socket_addrs()
         .is_ok_and(|mut addrs| addrs.any(|a| reaches(a.ip())))

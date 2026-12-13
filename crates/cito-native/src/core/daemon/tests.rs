@@ -7,7 +7,8 @@ use super::{
 };
 use base64::Engine;
 use std::io::{BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
+use std::sync::mpsc;
 
 use crate::core::{
     auth::HubAuth,
@@ -2615,6 +2616,120 @@ fn edited_rejoin_guards_only_the_saved_oidc_account_before_and_during_discovery(
     Ok(())
 }
 
+type HostLookup = (String, u16, mpsc::Sender<IpAddr>);
+
+thread_local! {
+    static HOST_LOOKUPS: std::cell::RefCell<Option<mpsc::Sender<HostLookup>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn resolve_self_join_host(host: &str, port: u16) -> Option<IpAddr> {
+    HOST_LOOKUPS.with_borrow(|lookups| {
+        let requests = lookups.as_ref()?;
+        let (answer, reply) = mpsc::channel();
+        requests.send((host.into(), port, answer)).unwrap();
+        // Fail closed on timeout so a lock regression releases the blocked publisher.
+        Some(
+            reply
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or([127, 0, 0, 1].into()),
+        )
+    })
+}
+
+#[test]
+fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() -> Result<(), String>
+{
+    use std::os::unix::fs::MetadataExt;
+
+    let (_dir, mut service) = TestService::local()?;
+    service.action(
+        &json!({"op":"set_host_hub","enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}),
+    )?;
+    let port = service.host_server.as_ref().unwrap().port();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let config = service.config.clone();
+    service.mutate_config(|raw| {
+        raw["hubs"]["remote"] = json!({"url":format!("http://remote.example.ts.net:{port}"),"enabled":true});
+        for hub in ["work", "personal"] {
+            raw["hubs"][hub] = json!({"url":format!("https://hub.example.com/{hub}"),"enabled":false,
+                "authMode":"oidc","issuer":issuer,"clientId":"client"});
+        }
+        Ok(())
+    })?;
+    let personal = service.raw_config()?["hubs"]["personal"].clone();
+    seed_oidc_refresh(&config, &issuer, "personal", "alice")?;
+    seed_oidc_refresh(&config, &issuer, "work", "bob")?;
+    let snapshot = || {
+        (
+            fs::metadata(&config.config_path).unwrap().ino(),
+            fs::read(&config.config_path).unwrap(),
+        )
+    };
+    let before = snapshot();
+    let preview = json!({"op":"paste_hub_invite","parse_only":true,
+        "invite":"cito setup --hub work --url https://hub.example.com/work","changes":{"authMode":"none"}});
+    let review = service.action(&preview)?;
+    assert_eq!(review["config"]["auth_mode"], "none");
+    let mut save = json!({"op":"setup_save_hub","set_default":false,"reviewed_invite":preview});
+    save["reviewed_invite"]["revision"] = review["config"]["review"]["revision"].clone();
+    let (requests, lookups) = mpsc::channel::<HostLookup>();
+    let lookup = || {
+        let (host, requested, answer) = lookups.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(host, "remote.example.ts.net");
+        assert_eq!(requested, port);
+        answer
+    };
+    thread::scope(|scope| {
+        let saving = scope.spawn(move || {
+            HOST_LOOKUPS.set(Some(requests));
+            assert_eq!(service.action(&save).unwrap_err(), host_hub::OWN_HUB_ERROR);
+            assert_eq!(snapshot(), before);
+            let error = service.action(&save).unwrap_err();
+            assert!(error.contains("account changed"), "{error}");
+            assert_eq!(snapshot(), before);
+        });
+        // Each attempt first reloads slots. Fence that lookup so no worker
+        // contacts the hostname, then control the separate commit-time lookup.
+        let local = IpAddr::from([127, 0, 0, 1]);
+        let commit_lookup = || {
+            lookup().send(local).unwrap();
+            lookup()
+        };
+        commit_lookup().send(local).unwrap();
+        let pending = commit_lookup();
+        let token = sign_oidc_token(&issuer, "alice", now_ms() / 1000 + 600);
+        let server = respond_to_refresh(listener, &token);
+        let result = crate::core::login::recover_cancellable(
+            &config.state_dir,
+            "personal",
+            &personal,
+            None,
+            false,
+            false,
+            (&|| false, None),
+        );
+        server.join().unwrap()?;
+        assert_eq!(result?.0, token);
+        let published = fs::read(config.state_dir.join("oidc-token-personal.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&published).unwrap()["id_token"],
+            token
+        );
+        // Switch work from Bob to the newly verified Alice before DNS returns.
+        crate::support::atomic_write_with_mode(
+            &config.state_dir.join("oidc-token-work.json"),
+            &published,
+            Some(0o600),
+        )?;
+        pending
+            .send([192, 0, 2, 1].into())
+            .expect("publication waited for DNS");
+        saving.join().unwrap();
+        Ok(())
+    })
+}
+
 #[test]
 fn invite_preview_and_save_agree_on_normalized_fields() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
@@ -5184,6 +5299,55 @@ print(json.dumps(v))
     result
 }
 
+fn sign_oidc_token(issuer: &str, subject: &str, expires: u64) -> String {
+    let issued = expires.min(now_ms() / 1000).saturating_sub(1);
+    let claims =
+        json!({"iss":issuer,"sub":subject,"aud":"client","iat":issued,"exp":expires as f64 + 0.5});
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_ed_pem(include_bytes!(
+            "../../../tests/hub/fixtures/ed25519-private.pem"
+        ))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+fn seed_oidc_refresh(
+    config: &NativeConfig,
+    issuer: &str,
+    hub: &str,
+    subject: &str,
+) -> Result<(), String> {
+    let expired_at = now_ms() / 1000 - 60;
+    let expired = sign_oidc_token(issuer, subject, expired_at);
+    let cache = json!({"id_token":expired,"refresh_token":"refresh","issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash(&expired),"expires_at":expired_at as f64 + 0.5,"verified_user":subject,"verified_principal_id":format!("oidc:{issuer}|{subject}")});
+    crate::support::atomic_write_with_mode(
+        &config.state_dir.join(format!("oidc-token-{hub}.json")),
+        cache.to_string().as_bytes(),
+        Some(0o600),
+    )
+}
+
+fn respond_to_refresh(
+    listener: TcpListener,
+    token: &str,
+) -> thread::JoinHandle<Result<(), String>> {
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let der = include_bytes!("../../../tests/hub/fixtures/ed25519-public.der");
+    let jwk = json!({"kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&der[der.len()-32..])});
+    let discovery = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"authorization_endpoint":format!("{issuer}/authorize"),"token_endpoint":format!("{issuer}/token")});
+    serve_responses(
+        listener,
+        [
+            (200, discovery),
+            (200, json!({"id_token":token,"refresh_token":"refresh"})),
+            (200, json!({"keys":[jwk]})),
+        ],
+    )
+}
+
 #[test]
 fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacement(
 ) -> Result<(), String> {
@@ -5199,41 +5363,8 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
     let work = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
     let raw = json!({"hubs":{"local":{"url":"local://"},"work":{"url":format!("http://{}", work.address),"authMode":"oidc","issuer":issuer,"clientId":"client"}}});
     fs::write(&config.config_path, raw.to_string()).map_err(|e| e.to_string())?;
-    let sign = |expires: u64| {
-        let issued = expires.min(now_ms() / 1000).saturating_sub(1);
-        let claims = json!({"iss":issuer,"sub":"alice","aud":"client","iat":issued,"exp":expires as f64 + 0.5});
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
-            &claims,
-            &jsonwebtoken::EncodingKey::from_ed_pem(include_bytes!(
-                "../../../tests/hub/fixtures/ed25519-private.pem"
-            ))
-            .unwrap(),
-        )
-        .unwrap()
-    };
-    let expired_at = now_ms() / 1000 - 60;
-    let expired = sign(expired_at);
-    let cache = json!({"id_token":expired,"refresh_token":"refresh","issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash(&expired),"expires_at":expired_at as f64 + 0.5,"verified_user":"alice","verified_principal_id":format!("oidc:{issuer}|alice")});
-    crate::support::atomic_write_with_mode(
-        &config.state_dir.join("oidc-token-work.json"),
-        cache.to_string().as_bytes(),
-        Some(0o600),
-    )?;
-    let der = include_bytes!("../../../tests/hub/fixtures/ed25519-public.der");
-    let jwk = json!({"kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&der[der.len()-32..])});
-    let respond_to_refresh = |listener, token: &str| {
-        let discovery = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"authorization_endpoint":format!("{issuer}/authorize"),"token_endpoint":format!("{issuer}/token")});
-        serve_responses(
-            listener,
-            [
-                (200, discovery),
-                (200, json!({"id_token":token,"refresh_token":"refresh"})),
-                (200, json!({"keys":[jwk]})),
-            ],
-        )
-    };
-    let old_token = sign(now_ms() / 1000 + 25);
+    seed_oidc_refresh(&config, &issuer, "work", "alice")?;
+    let old_token = sign_oidc_token(&issuer, "alice", now_ms() / 1000 + 25);
     let first = respond_to_refresh(listener.try_clone().unwrap(), &old_token);
     service.reload_slots()?;
     first.join().unwrap()?;
@@ -5265,7 +5396,7 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
     ));
     assert_eq!(service.slot("work")?.cached_directory().len(), rows.len());
     let expires = now_ms() / 1000 + 2;
-    let token = sign(expires);
+    let token = sign_oidc_token(&issuer, "alice", expires);
     respond_to_refresh(listener, &token).join().unwrap()?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while service.slot("work")?.bearer().as_deref() != Some(&token) {

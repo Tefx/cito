@@ -1683,17 +1683,6 @@ impl DaemonService {
             if before != v {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
             }
-            if let Some(intent) = review {
-                let invite = admit_invite_review(intent, v)?;
-                if invite.oidc_target().is_some() {
-                    publication = Some(
-                        crate::core::login::ACCOUNT_PUBLICATION
-                            .lock()
-                            .map_err(|_| "Login lock poisoned")?,
-                    );
-                    invite.check_review(intent, v, &self.config.state_dir)?;
-                }
-            }
             // Materialize the implicit local Hub before saving/editing a
             // first explicit Hub, so first-run edits cannot discard it.
             if v["hubs"].is_null()
@@ -1912,6 +1901,20 @@ impl DaemonService {
                     })
                     .transpose()?;
                 after = Some((after_default_hub, hubs, after_effective));
+            }
+            // Endpoint validation can resolve names for any enabled profile. Only
+            // after it finishes, fence the saved account through the atomic write.
+            // The config lock still pins `before`, not the proposed access mode in v.
+            if let Some(intent) = review {
+                let invite = admit_invite_review(intent, before)?;
+                if invite.oidc_target().is_some() {
+                    publication = Some(
+                        crate::core::login::ACCOUNT_PUBLICATION
+                            .lock()
+                            .map_err(|_| "Login lock poisoned")?,
+                    );
+                    invite.check_review(intent, before, &self.config.state_dir)?;
+                }
             }
             Ok(())
         })?;
