@@ -76924,7 +76924,7 @@ phases:
   - id: v104.consolidate-remediation-and-release-build
     name: Consolidate Tier 2 Remediation, Warning-Free Release Build & Staged Binary
       Refresh
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -76997,3 +76997,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-13T17:51:58.066955Z'
+    done_at: '2026-12-13T18:28:15.757560+00:00'
+    evidence: 'Commit 1a28bcac3e24203f906b0468390bd7b578863fb4 fast-forwarded onto
+      ux/experience-rebuild; worktree and temporary branch removed. Reconciled tests
+      (`core/daemon/tests.rs` updated for `auto` invite preview while keeping explicit
+      `authMode:"token"` check; `ui/settlement.rs` formatted) and rebuilt all 8 staged
+      binaries cleanly via `cargo build --locked --release` with 0 Rust or Swift warnings,
+      version 0.32.0 unchanged, release `cito-ui` excluding `HeadlessOracle.swift`,
+      `codesign --verify --deep --strict` and `./cito --version` (`cito v0.32.0`)
+      passing on extracted candidate bundle. Verified OIDC baseline parity (`git diff
+      --exit-code 34705c6c -- auth.rs identity.rs auth_cases.rs DESIGN.md architecture.html
+      guide.html` = 0) and narrowing alignment (`http_actions.rs`, `oracle_e2e.rs`,
+      `DirectoryCell.swift:activityItem`, `HeadlessOracle.swift:generatedActivityText`
+      preserved untouched). Verified: `cargo fmt --all -- --check` (0), strict workspace
+      Clippy `-D warnings` (0 warnings), Rust 1,431 passed / 0 failed / 10 ignored
+      (lib 727/6, binaries 61/0, native integration 641/4), Site Node 41/41, Pi Node
+      1/1, `packaging/release.py check` pass, `python3 -m unittest discover -s packaging
+      -p ''test_*.py'' -v` 64/64 OK (after earlier transient macOS `hdiutil detach`
+      busy failure in worker run, verified clean on live replay with 0 lingering mounts).'
