@@ -72079,7 +72079,7 @@ phases:
   - id: v103.verify-public-contracts
     name: Black-Box Public Contract Verification (CLI, MCP Schemas, Manifests & Service
       Pages)
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -72126,10 +72126,12 @@ phases:
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-13T00:39:18.464133Z'
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
       Seams
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -72194,9 +72196,11 @@ phases:
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-13T00:39:18.464524Z'
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -72250,6 +72254,8 @@ phases:
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-13T00:39:18.464852Z'
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
       Again & Landing Copy Test)
