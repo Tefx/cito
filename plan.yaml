@@ -71429,28 +71429,29 @@ phases:
 
       Deliver:
 
-      - Terminal acceptance gate for `v102` (independent `DELTA` pass after `v102.fix-composer-legacy-and-lookup-receipts`,
+      - Terminal acceptance gate for `v102` (independent `DELTA` pass after `v102.fix-late-prepublication-rejection`,
       reusing unchanged upstream evidence from `v102.verify-ui-runtime`, `v102.audit-uiux`,
-      and prior closed `V102-GATE-01/02-daemon/03/04` receipts): audit `git diff 472f7a159edbb339cfb216de9cae3dbd405f9ca5..HEAD
+      and prior closed `V102-GATE-01..05` receipts): audit `git diff a01eff63a21bb0f14ff7f111766010e8967ba184..HEAD
       -- src/macos crates/cito-native/tests` (and cumulative `da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`
       parity) alongside prior gate/specialist reports.
 
-      - Verify closure of `V102-GATE-02` (`MAC-06`, `E2E-07`, `SHIP-04`: positive
-      non-publication proof `outcome_unknown == false && committed == false` so legacy
-      daemon errors omitting `outcome_unknown` keep drafts unresolved and block ordinary
-      `send_signal` through expiry and reconnect while preserving modern confirmed-unsent
-      retry and legacy success settlement) and `V102-GATE-05` (`MAC-06`, `E2E-07`:
-      tracking all unresolved request IDs `Set<String>` per intent so a valid committed
-      receipt from a prior lookup `R1` settles the intent once and preserves its exact
-      `ComposerReference` even after `R2` starts, with stale failures non-authoritative
-      and newer edited/deauthorized drafts untouched).
+      - Verify closure of `V102-GATE-06` (`MAC-06`, `E2E-07`: same-authority, single
+      current initial request with positive pre-publication non-publication proof
+      `op == "composer_result" && ok == false && committed == false && outcome_unknown
+      == false` entering `.rejected` and resetting `publication = .fresh` whether
+      arriving before or after the UI timeout when no lookup or newer attempt superseded
+      it, backed by a real daemon `LISTENER_NOT_FOUND` post-timeout regression restoring
+      normal single-publication retry, while keeping legacy ambiguity `outcome_unknown
+      == nil`, deauthorized receipts, stale failures `submission.requestId != request`,
+      multi-lookup failures, and newer edited drafts protected/fail-closed).
 
       - Verify retention of `V102-GATE-01` (Back & ⌘K -> Return shared reader exit),
-      `V102-GATE-02` daemon queue-expiry `ReconcileOnly`, `V102-GATE-03` (UTF-8 byte-exact
-      `OpaqueSignalID`/`ActivityIdentity`), `V102-GATE-04` (readiness-independent
-      settlement), zero Rust daemon/protocol/TTL/schema/version drift in the Swift-only
-      repair, true redesign (`UX-01`), complete deletion ledger (`B2`), Mac Parity
-      Map completeness (`SHIP-02`), and inherited regression coverage (`SHIP-03`).
+      `V102-GATE-02` (daemon queue-expiry `ReconcileOnly` & legacy ambiguity guard),
+      `V102-GATE-03` (UTF-8 byte-exact `OpaqueSignalID`/`ActivityIdentity`), `V102-GATE-04`
+      (readiness-independent settlement), `V102-GATE-05` (multi-lookup `Set<String>`
+      receipt preservation), zero Rust daemon/protocol/TTL/schema/version drift in
+      the Swift-only repair, true redesign (`UX-01`), complete deletion ledger (`B2`),
+      Mac Parity Map completeness (`SHIP-02`), and inherited regression coverage (`SHIP-03`).
 
       - Note: `MAC-09` clipboard rejoin evidence correlates with the integrated `v103.fix-clipboard-rejoin-confirm`
       implementation once merged (no cross-phase dependency edge).
@@ -71498,6 +71499,7 @@ phases:
     - v102.fix-gate-defects
     - v102.fix-send-reconcile-and-reader-exit
     - v102.fix-composer-legacy-and-lookup-receipts
+    - v102.fix-late-prepublication-rejection
     agent: gate-reviewer
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
@@ -72287,6 +72289,93 @@ phases:
       / 0 failed / 1 ignored (/tmp/cito-v102-composer.20rNCe/ui-final.log), both production
       and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds passed (/tmp/cito-v102-composer.20rNCe/{production,oracle}.log),
       scoped rustfmt --edition 2021 --check and git diff --check passed.'
+  - id: v102.fix-late-prepublication-rejection
+    name: Fix Late Definitive Pre-Publication Rejection After UI Timeout (V102-GATE-06)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V102-GATE-06] src/macos/WorkspaceState.swift:ComposerAttempts.reducing &
+      Companion.advanceComposer — Allow a same-authority, single current initial request
+      (`submission.requestId == request && requests.count == 1`) with positive pre-publication
+      non-publication proof (`receipt.op == "composer_result" && receipt.ok == false
+      && receipt.committed == false && receipt.outcome_unknown == false`) to settle
+      as `.rejected` and reset `publication = .fresh` (refreshing composer availability/warnings
+      for normal retry) whether the receipt arrives before or after the UI receipt
+      timeout, provided no lookup or newer attempt superseded it. Keep legacy ambiguity
+      (`outcome_unknown == nil`), deauthorized receipts, stale failures overtaken
+      by another request (`submission.requestId != request`), multi-request lookup
+      failures (`requests.count > 1`), and newer edited drafts protected/fail-closed.
+
+      - [REGRESSIONS] crates/cito-native/tests/support/ui/settlement.rs — Add a real
+      daemon-generated pre-publication denial (`LISTENER_NOT_FOUND`, `ok=false, committed=false,
+      outcome_unknown=false`) delivered after the UI receipt timeout with no intervening
+      lookup, then restore the recipient and verify one normal retry (`send_signal`
+      without `reconcile_only`) and one Hub publication while preserving existing
+      `unsent`, legacy ambiguity (`V102-GATE-02`), and multi-lookup (`V102-GATE-05`)
+      tests.
+
+
+      Implementation Notes (Non-Binding):
+
+      - In `src/macos/WorkspaceState.swift:105-108,137-143`, the positive-proof branch
+      currently checks `pending != nil`, which excludes `.uncertain` after `.timeout`;
+      confirm `submission.requestId == request && requests.count == 1` with the positive
+      non-publication tuple across both `.pending` and `.uncertain` states.
+
+      - In `Companion.advanceComposer` (`src/macos/WorkspaceState.swift:354-372`),
+      check that resetting `publication = .fresh` on `.rejected` refreshes composer
+      send availability and directory warnings (including if controls had become disabled
+      while `.unresolved`).
+
+      - Check sibling composer callers in `src/macos/WorkspaceState.swift` and `src/macos/DirectorySurface.swift`
+      for any related `pending != nil` assumptions on `.rejected` recovery.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`.
+
+      - scope.allowed_paths: `src/macos/WorkspaceState.swift` (and `src/macos/*.swift`
+      only if needed), `crates/cito-native/tests/support/ui/settlement.rs`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/**`, `crates/cito-native/Cargo.toml`,
+      `bin/**`.
+
+      - Strictly Swift production files + `settlement.rs` tests only; zero Rust daemon/protocol/TTL/SQLite
+      schema/version changes; all `DONE` steps and `v103` remain strictly immutable.
+
+
+      Admit:
+
+      - `CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native ui::
+      -- --test-threads=2`, both production and `-DCITO_HEADLESS_ORACLE` Swift `-O
+      -warnings-as-errors` builds, scoped `rustfmt --edition 2021 --check`, and `git
+      diff --check` all pass with zero warnings.
+
+
+      Recovery:
+
+      - Revert only touched Swift/test edits if an unexpected regression emerges;
+      never widen scope into Rust daemon/protocol code or mutate `plan.yaml`.'
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2 && rustfmt --edition 2021 --check crates/cito-native/tests/support/ui/settlement.rs
+      && git diff --check (plus both production and -DCITO_HEADLESS_ORACLE Swift -O
+      -warnings-as-errors builds)'
+    refs:
+    - src/macos/WorkspaceState.swift
+    - src/macos/DirectorySurface.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v102.fix-composer-legacy-and-lookup-receipts
+    agent: frontend-engineer
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
