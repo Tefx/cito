@@ -913,13 +913,13 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
     });
     ui.control(&format!("stop:{id}"));
     ui.until(|s| s.menu(&format!("session:{id}")).is_null());
-    assert_eq!(agents(), [pinned.clone()]);
+    assert_eq!(agents(), std::slice::from_ref(&pinned));
     assert!(auto_listen("work"));
     for (enabled, label) in [(false, "Auto-Listen: Off"), (true, "Auto-Listen: On")] {
         ui.control("toggle_auto_listen");
         ui.until(|s| s.menu("toggle_auto_listen")["text"] == label);
         assert_eq!(auto_listen("work"), enabled);
-        assert_eq!(agents(), [pinned.clone()]);
+        assert_eq!(agents(), std::slice::from_ref(&pinned));
     }
     ui.control("toggle_available");
     ui.until(|s| s.menu("listen:fixture:session-1")["enabled"] == true);
@@ -951,7 +951,7 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
     );
     assert!(filtered.menu(&format!("session:{id}")).is_null());
     ui.control("stop_all");
-    wait(|| agents() == [pinned.clone()]);
+    wait(|| agents() == std::slice::from_ref(&pinned));
     assert!(!auto_listen("work"));
     assert_eq!(
         remote.rows("SELECT status FROM local_listeners WHERE harness='fixture'"),

@@ -1097,7 +1097,7 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
     );
     assert_eq!(peer["title"], "Directory peer");
     assert!(peers.iter().all(|p| p["hub"] != "work"));
-    let cache = read_json(&f.state.join("oidc-token-work.json"));
+    let cache = read_json(f.state.join("oidc-token-work.json"));
     let token = cache["id_token"].as_str().unwrap();
     assert!(!frame.to_string().contains(token));
     assert!(!s.to_string().contains(token));
