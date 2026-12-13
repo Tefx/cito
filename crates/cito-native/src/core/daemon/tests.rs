@@ -2316,7 +2316,14 @@ fn invite_preview_keeps_saved_secrets_private_and_advertised_names_fresh() -> Re
     let mailbox = Arc::new(UiMailbox::default());
     service.ui = Some(mailbox.clone());
     for (patch, name, auth, trust) in [
-        (json!({"url":url,"token":""}), "Work", "token", "trusted"),
+        // A legacy saved token is a credential hint, not a saved access mode.
+        (json!({"url":url,"token":""}), "Work", "auto", "trusted"),
+        (
+            json!({"url":url,"token":"","authMode":"token"}),
+            "Work",
+            "token",
+            "trusted",
+        ),
         (
             json!({"url":url,"user":"bob"}),
             "remote",

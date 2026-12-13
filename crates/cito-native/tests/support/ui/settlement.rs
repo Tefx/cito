@@ -1170,7 +1170,9 @@ fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority(
     let wording = error["text"].as_str().unwrap();
     assert!(wording.contains("Send outcome unknown. This daemon cannot verify it"));
     assert!(wording.contains("Sending again may duplicate the message."));
-    assert!(wording.contains("Check Activity, but not seeing the message there does not prove it was not sent."));
+    assert!(wording.contains(
+        "Check Activity, but not seeing the message there does not prove it was not sent."
+    ));
     assert_eq!(blocked.directory("composer_input")["text"], "Approved");
     assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
 
@@ -2173,12 +2175,10 @@ fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
             }
             "composer draft" | "marked composer" => {
                 assert_eq!(settled["composer_target"], "personal:existing");
-                assert!(
-                    settled.directory("composer_error")["text"]
-                        .as_str()
-                        .unwrap()
-                        .contains("current draft")
-                );
+                assert!(settled.directory("composer_error")["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("current draft"));
                 let editor = |s: &Value| {
                     s["field_editors"]
                         .as_array()
