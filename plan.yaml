@@ -71336,6 +71336,7 @@ phases:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
     - v102.fix-ui-acceptance-defects
+    - v102.fix-placeholder-and-hub-recovery
     agent: integration-verifier
   - id: v102.audit-uiux
     name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
@@ -71388,6 +71389,7 @@ phases:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
     - v102.fix-ui-acceptance-defects
+    - v102.fix-placeholder-and-hub-recovery
     agent: uiux-auditor
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
@@ -71442,6 +71444,7 @@ phases:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
     - v102.fix-ui-acceptance-defects
+    - v102.fix-placeholder-and-hub-recovery
     - v102.verify-ui-runtime
     - v102.audit-uiux
     agent: gate-reviewer
@@ -71658,6 +71661,109 @@ phases:
       5 passed (/tmp/cito-v102-fix-captures.log), both production and -DCITO_HEADLESS_ORACLE
       Swift -O -warnings-as-errors builds passed (/tmp/cito-v102-fix-prod.log, /tmp/cito-v102-fix-oracle.log),
       and touched-file rustfmt + git diff --check passed.'
+  - id: v102.fix-placeholder-and-hub-recovery
+    name: Fix Enabled Input Placeholder Contrast (DELTA-01) & Disabled-Hub Activity
+      Details Recovery (DELTA-02) (v102)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (Close both `DISPROVEN` findings `DELTA-01` and `DELTA-02`\
+      \ from `v102.audit-uiux` [`/tmp/cito-v102-audit-uiux.report.json`] on `git:2aba644f73e8f83df7dfb44458625aeb0bc0a044`):\n\
+      \n1. **DELTA-01 (`UX-05`) — Enabled 12 pt input placeholder text contrast (`>=\
+      \ 4.5:1` in Light & Dark appearances)**:\n   - Files: `src/macos/UIPrimitives.swift`,\
+      \ `src/macos/PaletteAndMetrics.swift`, `src/macos/DirectorySurface.swift:563,744-754`,\
+      \ `src/macos/SettingsSurface.swift:455-469`, `src/macos/SettingsHubsTab.swift:312,610,931-979`,\
+      \ `src/macos/SettingsChannelsTab.swift:1160-1182`, `src/macos/SurfaceStates.swift:509`,\
+      \ `src/macos/Companion.swift:1390`, `src/macos/MenuSurface.swift:1023` (`rename_field`),\
+      \ `src/macos/HeadlessOracle.swift:1092-1145`.\n   - Light-mode default `placeholderString`\
+      \ text (`\"Write a message…\"`, `\"Paste token from host Mac\"`, Hub Name example,\
+      \ Human Channels Account) measured `3.93–3.95:1` against the `>= 4.5:1` normal-text\
+      \ requirement.\n   - Apply a single shared adaptive semantic attributed placeholder\
+      \ helper (`>= 4.5:1` in both `.aqua` and `.darkAqua`, reusing the existing semantic\
+      \ foreground token such as `CitoPalette.secondaryText`, while preserving native\
+      \ AppKit field editor, IME/marked text, and `NSSecureTextField` masking) across\
+      \ ALL enabled text inputs—including `makeEditableField`, `composer_input`, dynamic\
+      \ `settings_hub_name` and `host_name` placeholder updates (`SettingsHubsTab.swift:312,610`,\
+      \ `SurfaceStates.swift:509`, `Companion.swift:1390`), `rename_field` (if given\
+      \ a placeholder), and `directory_search`.\n   - Extend `HeadlessOracle.swift:1103-1128`\
+      \ placeholder contrast checking (`>= 4.5:1` with explicit attributed foreground)\
+      \ from `directory_search` alone to ALL enabled empty text-input fields (`isTextInput(label)`)\
+      \ that have a non-empty placeholder, and update the truncation check at `HeadlessOracle.swift:1141`\
+      \ to read `label.placeholderAttributedString?.string ?? label.placeholderString\
+      \ ?? \"\"` so placeholder width checks stay active with attributed placeholders.\n\
+      \n2. **DELTA-02 (`MAC-05`) — Details recovery for retained incoming Human mail\
+      \ on disabled/removed Hubs**:\n   - Files: `src/macos/InboxSurface.swift:32-34,198-216`,\
+      \ `src/macos/MessageReaderView.swift:91-97,151-156`, `src/macos/SurfaceStates.swift:372-405`\
+      \ (`openHubSettings`), `src/macos/DirectorySurface.swift:437-456` (`showWorkspaceText`).\n\
+      \   - Retained incoming Human mail on a disabled Hub renders `item.replyUnavailable`\
+      \ (`\"No authorized reply route. Check Hub access in Details or ask the sender\
+      \ to reconnect.\"`), yet `showActivityDetails` only checks `activityAuthorities`\
+      \ (enabled live hubs) and omits `\"Open Hub Settings\"` when the Hub is configured-disabled\
+      \ (or unconfigured/removed).\n   - Ensure every incoming Human row with `replyUnavailable`\
+      \ or `activityHeldReason` provides an honest, reachable Hub recovery path in\
+      \ Details: resolve across configured hubs (`resolvedSettingsHubs` / `settings?.hubs`\
+      \ including disabled configured hubs so Details offers `\"Open Hub Settings\"\
+      ` targeting that Hub row/edit view), and handle removed/unconfigured Hubs honestly\
+      \ (opening Hubs & Network settings or matching reader/Details copy so a missing\
+      \ Details control is never promised).\n   - Preserve visit/scope/selection/authority\
+      \ re-checks inside the recovery closure at click time, and keep `Reply` and\
+      \ `Mark Read` absent on outbound and agent history.\n\n3. **Regression coverage,\
+      \ refreshed captures & verification**:\n   - Add deterministic Light + Dark\
+      \ regression tests in `crates/cito-native/tests/support/ui/*.rs` covering DELTA-01\
+      \ (enabled empty input placeholder contrast across composer, Settings Hub/token,\
+      \ Human Channels, and generalized `HeadlessOracle` enforcement) and DELTA-02\
+      \ (retained incoming Human mail on a configured-disabled Hub and a removed/unconfigured\
+      \ Hub: reader guidance, Details `\"Open Hub Settings\"` reachability, click-time\
+      \ authority/selection re-check, and outbound/agent history action absence).\n\
+      \   - Refresh affected Light/Dark PNG captures in `/tmp/cito-v102-captures/`\
+      \ (`compact-composer-*`, `settings-masked-token-*`, `focused-trust-*`, `focused-channels-*`,\
+      \ plus disabled-Hub incoming Human reader/Details if useful).\n   - Run targeted\
+      \ + full `CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native\
+      \ ui:: -- --test-threads=2` and both Swift `-O -warnings-as-errors` builds (production\
+      \ and `-DCITO_HEADLESS_ORACLE`).\n\nBoundary:\n- scope.allowed_paths: `src/macos/*.swift`,\
+      \ `crates/cito-native/tests/support/ui/*.rs`.\n- scope.blocked_paths: `plan.yaml`,\
+      \ `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.\n- Write\
+      \ refreshed verification captures to `/tmp/cito-v102-captures/` (out of repo).\n\
+      \nAdmit:\n- All enabled text inputs meet `>= 4.5:1` placeholder contrast in\
+      \ both `.aqua` and `.darkAqua` while preserving native AppKit editing, IME,\
+      \ and `NSSecureTextField` masking; `HeadlessOracle` enforces `>= 4.5:1` placeholder\
+      \ contrast and truncation across all enabled empty text-input fields.\n- Incoming\
+      \ Human mail with `replyUnavailable` or `activityHeldReason` on disabled or\
+      \ removed Hubs provides an honest, working Hub recovery path in Details with\
+      \ visit/scope/selection/authority re-checks, while `Reply`/`Mark Read` remain\
+      \ absent on outbound and agent history.\n- Deterministic Light + Dark regressions\
+      \ and full `CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native\
+      \ ui:: -- --test-threads=2` pass with 0 failures; both production and `-DCITO_HEADLESS_ORACLE`\
+      \ Swift `-O -warnings-as-errors` builds succeed; refreshed Light/Dark PNG captures\
+      \ are written under `/tmp/cito-v102-captures/`; scoped formatting and `git diff\
+      \ --check` are clean.\n\nRecovery:\n- Repair in place strictly within `allowed_paths`\
+      \ without weakening assertions, fabricating oracle bypasses, or touching blocked\
+      \ paths."
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2 (plus production and -DCITO_HEADLESS_ORACLE Swift -O
+      -warnings-as-errors builds and refreshed /tmp/cito-v102-captures/ PNGs)'
+    evidence_template: 'Commit SHA, changed files, DELTA-01 placeholder contrast &
+      HeadlessOracle summary, DELTA-02 disabled/removed Hub Details recovery summary,
+      refreshed /tmp/cito-v102-captures/ list, full ui:: test output, both Swift -O
+      -warnings-as-errors build outputs, and git diff --check.'
+    refs:
+    - src/macos/UIPrimitives.swift
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SurfaceStates.swift
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v102.fix-ui-acceptance-defects
+    agent: senior-engineer
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
