@@ -72125,6 +72125,7 @@ phases:
     - v103.fix-clipboard-rejoin-confirm
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
+    - v103.fix-saved-preimage-token-binding
     agent: blind-tester
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
@@ -72193,6 +72194,7 @@ phases:
     - v103.fix-clipboard-rejoin-confirm
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
+    - v103.fix-saved-preimage-token-binding
     agent: integration-verifier
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
@@ -72249,6 +72251,9 @@ phases:
     - v103.fix-clipboard-rejoin-confirm
     - v103.fix-preview-replay-guard
     - v103.fix-authority-drift-bindings
+    - v103.fix-saved-preimage-token-binding
+    - v103.verify-public-contracts
+    - v103.verify-runtime
     agent: gate-reviewer
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
@@ -73122,6 +73127,112 @@ phases:
 
       - `v103.gate` `3eef42cb` findings (`v103.gate.review-misses-oidc-account-drift`,
       `v103.gate.reviewed-token-edit-follows-new-endpoint`); docs/EXPERIENCE.md OPS-04.'
+  - id: v103.fix-saved-preimage-token-binding
+    name: Replace OIDC Saved Pre-Image Authority & Sum-Type Token Endpoint Binding
+      Predicates (v103)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nAmend OPS-04 invite review & token endpoint binding per upstream\
+      \ `software-architect` `PIVOT_PI_DOWN` ruling (`local:sig_06439b47315c43debdafb87568ad28c7`)\
+      \ closing both `v103.gate` DELTA FAIL (`bef0e81c`) findings (`v103.gate.review-misses-oidc-account-drift`,\
+      \ `v103.gate.token-binding-clears-same-endpoint-before-resolution`) by replacing\
+      \ the two broken predicates directly—without rewriting the entire invite flow,\
+      \ stacking patches, or relaxing existing assertions:\n\n1. **OIDC saved pre-image\
+      \ authority (`v103.gate.review-misses-oidc-account-drift`)**:\n   - Bind \"\
+      which saved account this write affects\" strictly to the matched saved pre-image\
+      \ (`target` + `base` in `crates/cito-native/src/core/daemon/host_hub.rs` using\
+      \ a normalized auth-mode/profile helper shared with `crates/cito-native/src/core/config.rs:284`\
+      \ raw config snapshot, never `raw[\"authMode\"]` alone and completely independent\
+      \ of edited `draft` `authMode`/`issuer`/`clientId`).\n   - Use that matched\
+      \ saved pre-image to read `login::offline_identity` across preview revision\
+      \ (`review_revision`), pre-probe re-verification (`setup_save_hub`), and in-CAS\
+      \ `ACCOUNT_PUBLICATION`-locked re-verification through persistence (`save_hub`),\
+      \ never holding locks across network I/O; block `None<->Some` and `A->B` same-name\
+      \ different-subject switches while permitting same-subject bearer/display rotation\
+      \ and protecting non-targeted profiles.\n   - Remove the `join.config.auth_mode\
+      \ == \"oidc\"` gate in `src/macos/Companion.swift:379` (`invalidateHubAuthority`)\
+      \ so real authority changes for the exact open rejoin target invalidate its\
+      \ review directly (canceling stale replies without piggybacked global invalidation\
+      \ or clearing on routine refreshes), while Rust remains the commit authority.\n\
+      \n2. **Token endpoint-binding state (`v103.gate.token-binding-clears-same-endpoint-before-resolution`)**:\n\
+      \   - Eliminate the `knownEndpoint(...) ?? effectiveURL` false equivalence across\
+      \ `src/macos/SurfaceStates.swift`, `src/macos/Companion.swift`, `src/macos/SettingsHubsTab.swift`,\
+      \ and `crates/cito-native/src/core/daemon/http_actions.rs` (plus `host_hub.rs`)\
+      \ without duplicating two independent optionals that admit invalid combinations.\n\
+      \   - Model the minimal distinguishable token-binding state (sum type / enum):\
+      \ no token, input entered without a chosen destination, and bound raw source\
+      \ URL (canonical endpoint possibly unresolved).\n   - Typing a token while URL\
+      \ is empty must not bind `\"\"` or the first partial keystroke—only establish\
+      \ binding once a valid destination is chosen; once a source exists, clearing/retyping\
+      \ URL, reordered hints, control sync, rebuild, or re-review must not silently\
+      \ rebind that source to the current URL.\n   - Treat unresolved as neither equal\
+      \ nor different: compare only resolved canonical endpoints for the same source,\
+      \ retaining the token and original `token_url` when one or both sides are unresolved\
+      \ so Rust's `same_canonical_hub_endpoint`/`check_token_url` arbitrates before\
+      \ any token-bearing probe or save.\n   - On confirmed `A -> B`, clear the stale\
+      \ token and associated review or block submit requiring re-entry (never silently\
+      \ drop the token and submit using another credential). New UI paths must not\
+      \ omit `token_url` to bypass checks when unbound/unresolved, while preserving\
+      \ legitimate non-UI callers without adding duplicate Swift URL canonicalizers,\
+      \ new wire protocols, or secret transmission on ordinary typing hints. Avoid\
+      \ clearing valid drafts on intermediate input, stale replies, or unrelated authority\
+      \ changes.\n\n3. **Verification matrix (real isolated daemon/Swift event + persisted-config\
+      \ coverage)**:\n   - (a) Explicit same-endpoint OIDC rejoin with cleared/edited\
+      \ `clientId` or `issuer` and switched-away `authMode` when the saved account\
+      \ switches `None<->Some` or `A->B` same-name different-subject pre-review or\
+      \ mid-probe (assert zero write/probe and re-review required), plus same-subject\
+      \ refresh continuity, unchanged control, and sibling Hub isolation.\n   - (b)\
+      \ Add/Edit/Join with token-before-URL, URL-before-token, delayed/reordered first\
+      \ typing hint, default-port equivalent spelling, `A -> clear -> B`, non-equivalent\
+      \ `A -> B`, and re-entry (asserting equivalent spelling retains the token, `A\
+      \ -> B` blocks/clears before probing/writing `B`, and zero secret echo on typing\
+      \ hints).\n   - (c) Retain and pass all prior G1+ counterexamples without weakening\
+      \ assertions.\n\nBoundary:\n- scope.allowed_paths: `crates/cito-native/src/core/config.rs`,\
+      \ `crates/cito-native/src/core/daemon/host_hub.rs`, `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `crates/cito-native/src/core/login.rs`, `src/macos/SurfaceStates.swift`, `src/macos/Companion.swift`,\
+      \ `src/macos/SettingsHubsTab.swift`, `crates/cito-native/src/core/daemon/tests.rs`,\
+      \ `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`, `crates/cito-native/tests/support/ui/settings_hubs.rs`.\n\
+      - scope.blocked_paths: `plan.yaml`, `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`,\
+      \ `plugins/*/bin/**`.\n\nAdmit:\n- Matched saved OIDC pre-image (normalized\
+      \ from raw config snapshot, independent of edited draft `authMode`/`issuer`/`clientId`)\
+      \ binds `offline_identity` across preview, pre-probe admission, and `ACCOUNT_PUBLICATION`-locked\
+      \ commit (no lock held across network I/O); `invalidateHubAuthority` invalidates\
+      \ open rejoin reviews for the exact changed Hub without the `auth_mode == \"\
+      oidc\"` gate.\n- Minimal sum-type token-binding state replaces `knownEndpoint(...)\
+      \ ?? effectiveURL`: no unbound `\"\"`/partial-keystroke binding, no silent rebinding,\
+      \ unresolved-safe retention delegating arbitration to Rust `check_token_url`,\
+      \ confirmed `A -> B` clear/block requiring re-entry, non-omitted `token_url`\
+      \ on new UI paths, zero duplicate Swift URL canonicalizers, and zero secret\
+      \ transmission on typing hints.\n- Full verification matrix (a)+(b)+(c), targeted\
+      \ Rust unit/integration suites, Swift production & headless-oracle `-warnings-as-errors`\
+      \ builds, scoped formatting, and `git diff --check` all pass.\n\nRecovery:\n\
+      - Repair in place within `allowed_paths` without weakening assertions or touching\
+      \ blocked paths."
+    verification: 'RUST_TEST_THREADS=1 cargo test --locked -p cito-native --lib core::daemon::tests::
+      && CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native -- daemon::discovery_and_setup::
+      ui::settings_hubs::clipboard ui::settings_hubs::hosted_lan ui::settings_hubs::v39_invite
+      ui::oidc_settlement:: --test-threads=2 (plus Swift production & headless-oracle
+      -warnings-as-errors builds and git diff --check)'
+    evidence_template: Commit SHA, changed files, predicate replacements (saved pre-image
+      helper + Companion.swift gate removal + sum-type token-binding state), and exact
+      verification command outputs for matrix (a)/(b)/(c), daemon/native tests, Swift
+      production & oracle -warnings-as-errors builds, and git diff --check.
+    refs:
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/login.rs
+    - src/macos/SurfaceStates.swift
+    - src/macos/Companion.swift
+    - src/macos/SettingsHubsTab.swift
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v103.fix-authority-drift-bindings
+    agent: senior-engineer
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
