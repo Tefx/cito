@@ -73,7 +73,6 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
     private let titleLabel = textLabel("", .zero, size: CitoMetrics.rowText, weight: .semibold)
     private let detailLabel = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
     private let action: MenuControl?
-    let candidateHub: String
     private let recovery: HubReadiness.Recovery?
 
     init(_ candidate: DirectoryCandidate, visual: HarnessVisual, width: CGFloat, blockedRoute: HubReadiness?,
@@ -81,7 +80,6 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
          onCopy: @escaping (String, MenuControl) -> Void) {
         let session = "\(candidate.hub):\(candidate.harness):\(candidate.session_id)"
         let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
-        candidateHub = candidate.hub
         recovery = blockedRoute.map { $0.recovery ?? .hubSettings }
         if blockedRoute != nil {
             action = recoveryControl
@@ -143,8 +141,15 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func updateRecoveryPending(_ pending: Bool) {
-        guard let recovery, recovery.hubAction != nil, let action, action.isEnabled == pending else { return }
+    func updateActionAvailability(current: Bool, canListen: Bool, signingIn: Bool) {
+        guard let action else { return }
+        if recovery?.hubAction != nil { updateRecoveryPending(signingIn) }
+        action.isEnabled = action.identifier?.rawValue.hasPrefix("listen_directory:") == true ? canListen :
+            current && !(recovery?.hubAction != nil && signingIn)
+    }
+
+    private func updateRecoveryPending(_ pending: Bool) {
+        guard let recovery, let action, action.label.stringValue != (pending ? "Signing In…" : recovery.title) else { return }
         if pending {
             action.setPending("Signing In…")
         } else {

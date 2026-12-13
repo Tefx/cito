@@ -130,6 +130,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var headlessMenuPanel: KeyWindow?
     var testWorkspaceSheet: (alert: NSAlert, finish: (NSApplication.ModalResponse) -> Void)?
     #endif
+    var directoryRenameSheet: (hub: String, window: NSWindow)?
     var directoryVisible = false
     #if CITO_HEADLESS_ORACLE
     var directoryMode: String { activeDirectoryMode.rawValue }
@@ -159,13 +160,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     func canListenToDirectoryCandidate(_ candidate: DirectoryCandidate) -> Bool {
-        candidate.canListen && blockedDirectoryRoute(for: candidate) == nil
+        directoryActionsAvailable && localCandidates.contains(candidate) &&
+            candidate.canListen && blockedDirectoryRoute(for: candidate) == nil &&
+            hubs.contains { $0.name == candidate.hub && $0.enabled } &&
+            !isPending("listen_session", hub: candidate.hub, target: "\(candidate.harness):\(candidate.session_id)")
     }
 
     func listenToCandidate(_ candidate: DirectoryCandidate, compose: Bool = false) {
-        guard directoryVisible, directoryQuerySynchronized, localCandidates.contains(candidate),
-              canListenToDirectoryCandidate(candidate),
-              !isPending("listen_session", hub: candidate.hub, target: "\(candidate.harness):\(candidate.session_id)"),
+        guard canListenToDirectoryCandidate(candidate),
               let authority = hubs.first(where: { $0.name == candidate.hub && $0.enabled }) else { return }
         let target = DirectoryRow.candidate(candidate).id
         guard !compose || (listenAndCompose == nil && selectedDirectoryResult?.id == target) else { return }
@@ -178,6 +180,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             "harness":candidate.harness, "session_id":candidate.session_id, "cwd":candidate.cwd]
         if let pid = candidate.endpoint_pid { action["endpoint_pid"] = pid }
         emit(action, from: .directory)
+        updateDirectoryActionAvailability()
     }
     var enabledDirectoryHubs: [String] { hubs.filter { $0.enabled != false }.map(\.name) }
     var showDirectoryRowHub: Bool { enabledDirectoryHubs.count > 1 && directoryHub.isEmpty }
@@ -191,14 +194,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var directoryScrollView: NSScrollView?
     var directorySummaryLabel: NSTextField?
     var directoryShortcutsLabel: NSTextField?
-    var serverDirectoryQuery: String?
-    var serverDirectoryScope: DirectoryScopeFilter = .all
-    var serverDirectoryHarness: DirectoryHarnessSelection = .all
+    var directoryProjectionRevision: Int?
     var serverDirectoryHub = ""
-    var matchesDirectoryProjection: Bool {
-        (serverDirectoryQuery, serverDirectoryScope, serverDirectoryHarness, serverDirectoryHub) ==
-            (directoryQuery, activeDirectoryScope, directoryHarnessFilter, directoryHub)
-    }
+    var matchesDirectoryProjection: Bool { directoryProjectionRevision == workspaceNavigation.scopeRevision }
+    var directoryActionsAvailable: Bool { directoryVisible && activeDirectoryMode == .directory && matchesDirectoryProjection }
     var activityClearConfirmation: ActivityClearConfirmation?
     var activityClearConfirm: Bool { activityClearConfirmation != nil }
     var directoryFacetBar: NSView?
@@ -1295,12 +1294,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                    attempt.scopeRevision == workspaceNavigation.scopeRevision, attempt.visit == directoryVisitGeneration,
                    selectedDirectoryResult?.id == attempt.target,
                    attempt.authority.sharesChannelAuthority(with: hubs.first { $0.name == attempt.authority.name && $0.enabled }),
-                   envelope.hub == attempt.authority.name, !hasUnsavedDrafts,
+                   envelope.hub == attempt.authority.name,
                    let target = envelope.scoped_id, !target.isEmpty,
                    let address = envelope.display_address, !address.isEmpty {
                     openComposer(target: target, hub: attempt.authority.name, displayTarget: address)
                 }
             }
+            if matched?.op == "listen_session" { updateDirectoryActionAvailability() }
             if let portAdvisory, let owner = portAdvisory.owner {
                 updateActionBanner(portAdvisory.message, owner: owner, advisory: true)
             }
@@ -1622,9 +1622,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 directoryWarningKinds = kinds
                 localCandidates = frame.local_candidates ?? []
                 directoryAllPeers = peers
-                serverDirectoryQuery = directoryQuery
-                serverDirectoryScope = activeDirectoryScope
-                serverDirectoryHarness = directoryHarnessFilter
+                directoryProjectionRevision = workspaceNavigation.scopeRevision
                 serverDirectoryHub = hub
                 directoryMatchedCount = frame.matched_count ?? peers.count
                 scopedDirectoryOnlineCount = online

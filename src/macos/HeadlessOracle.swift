@@ -565,8 +565,8 @@ extension Companion {
                 return true
             }
             if op == "test_settings_input", let id = object["id"] as? String, let value = object["value"] as? String {
-                let composerField = id == "composer_input" ? composerInputField : nil
-                if let field = composerField ?? settingsFieldControls[id] ?? (settingsPanel?.contentView.flatMap { findView(in: $0, id: id, as: NSTextField.self) }) ?? cardMenu.items.compactMap({ $0.view }).compactMap({ findView(in: $0, id: id, as: NSTextField.self) }).first {
+                let directoryField = id == "composer_input" ? composerInputField : testWorkspaceSheet?.alert.accessoryView as? NSTextField
+                if let field = directoryField.flatMap({ $0.identifier?.rawValue == id ? $0 : nil }) ?? settingsFieldControls[id] ?? (settingsPanel?.contentView.flatMap { findView(in: $0, id: id, as: NSTextField.self) }) ?? cardMenu.items.compactMap({ $0.view }).compactMap({ findView(in: $0, id: id, as: NSTextField.self) }).first {
                     guard field.isEditable else { return true }
                     field.stringValue = value
                     field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
@@ -641,6 +641,17 @@ extension Companion {
                 if let pill = directoryFacetControls["dir_hub_filter"], !pill.isHiddenOrHasHiddenAncestor,
                    let menu = pill.menu, let index = menu.items.firstIndex(where: { $0.representedObject as? String == value }) {
                     menu.performActionForItem(at: index)
+                }
+                return true
+            }
+            if op == "test_directory_menu_command", let id = object["id"] as? String, let title = object["title"] as? String,
+               let root = directoryPanel?.contentView {
+                let menu = findView(in: root, id: id, as: MenuControl.self)?.menu ?? directoryTableView.flatMap { table in
+                    (0..<table.numberOfRows).lazy.compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: false) }
+                        .compactMap { $0 as? DirectoryNetworkPeerCellView }.first { $0.inspectionId == id }?.menu
+                }
+                if let item = menu?.items.first(where: { $0.title == title }), let action = item.action, item.isEnabled {
+                    NSApp.sendAction(action, to: item.target, from: item)
                 }
                 return true
             }

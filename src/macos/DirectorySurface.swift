@@ -112,9 +112,21 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         return directoryRow(at: row)
     }
 
-    func endDirectoryVisit() {
+    func endDirectoryVisit(invalidatedHub: String? = nil) {
+        if let rename = directoryRenameSheet, invalidatedHub == nil || invalidatedHub == rename.hub {
+            dismissDirectorySheet()
+        }
+        directoryProjectionRevision = nil
         directoryVisitGeneration += 1
         resetDirectoryActionContext()
+    }
+
+    private func dismissDirectorySheet() {
+        directoryRenameSheet = nil
+        if let panel = directoryPanel, let sheet = panel.attachedSheet { panel.endSheet(sheet, returnCode: .abort) }
+        #if CITO_HEADLESS_ORACLE
+        testWorkspaceSheet = nil
+        #endif
     }
 
     func resetDirectoryActionContext() {
@@ -184,7 +196,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         activityAllItems.removeAll { $0.hub == hub }
         activityFilteredItems.removeAll { $0.hub == hub }
         if includes(serverDirectoryHub) {
-            serverDirectoryQuery = nil
+            directoryProjectionRevision = nil
             directoryMatchedCount = directoryAllPeers.count
             scopedDirectoryOnlineCount = directoryAllPeers.count
             directoryWarnings = []
@@ -197,14 +209,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             activityUnreadCount = activityAllItems.count(where: \.unread)
         }
         guard includes(directoryHub) else { return }
-        if let panel = directoryPanel, let sheet = panel.attachedSheet { panel.endSheet(sheet, returnCode: .abort) }
-        #if CITO_HEADLESS_ORACLE
-        testWorkspaceSheet = nil
-        #endif
+        // Unscoped sheets and bulk Activity context still expire across All Hubs.
+        // Rename only owns its sheet and the authority of its destination Hub.
+        if directoryRenameSheet == nil { dismissDirectorySheet() }
         directoryViewports.removeAll()
         mountedDirectoryMode = nil // Do not recapture the invalidated mounted viewport.
         directoryDirty = true
-        endDirectoryVisit()
+        endDirectoryVisit(invalidatedHub: hub)
     }
 
     private enum WarningKind: String { case auth = "auth_required", unavailable, unknown }
@@ -375,7 +386,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 let message = control("Message", id: "msg_dir:\(id)", symbol: "bubble.left")
                 message.style = .prominent
                 message.pressed = { [weak self] in
-                    guard let self, self.directoryQuerySynchronized, case .peer(let current) = self.selectedDirectoryResult,
+                    guard let self, self.directoryActionsAvailable, case .peer(let current) = self.selectedDirectoryResult,
                           current.scoped_id == id else { return }
                     self.messageAction(for: current)?()
                 }
@@ -390,22 +401,52 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             button.maximumWidth = 220
             button.showFeedback(key: peer.copyFeedbackKey)
             button.pressed = { [weak self, weak button] in
-                guard let self, self.directoryQuerySynchronized, case .peer(let current) = self.selectedDirectoryResult,
+                guard let self, self.directoryActionsAvailable, case .peer(let current) = self.selectedDirectoryResult,
                       current.scoped_id == id, current.directoryCopyAddress == address else { return }
                 self.copyPeer(current, control: button)
             }
             if menu != nil {
                 let more = control("Actions…", id: "more_dir:\(id)")
-                more.pressed = { [weak self] in _ = self?.showDirectorySelectionMenu() }
+                more.pressed = { [weak self] in
+                    guard let self, self.selectedDirectoryResult?.id == .peer(id) else { return }
+                    _ = self.showDirectorySelectionMenu()
+                }
             }
         }
         if let more = bar.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(id)" }) as? MenuControl { more.menu = menu }
-        for case let control as MenuControl in bar.subviews { control.isEnabled = matchesDirectoryProjection }
+        updateDirectoryActionAvailability()
         layoutWorkspaceChrome()
     }
 
+    func updateDirectoryActionAvailability() {
+        let enabled = directoryActionsAvailable
+        if let bar = workspaceView?.selectionActions, case .peer(let peer) = selectedDirectoryResult {
+            for case let control as MenuControl in bar.subviews {
+                control.isEnabled = enabled && (control.identifier?.rawValue != "copy_dir:\(peer.scoped_id)" || !peer.directoryCopyAddress.isEmpty)
+            }
+        }
+        guard activeDirectoryMode == .directory, let table = directoryTableView else { return }
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.location != NSNotFound else { return }
+        for row in visible.location..<NSMaxRange(visible) {
+            let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false)
+            switch directoryRow(at: row) {
+            case .candidate(let candidate):
+                if let cell = cell as? DirectoryCandidateCellView { updateDirectoryCandidateAction(cell, candidate: candidate) }
+            case .peer(let peer):
+                if let cell, !enabled || cell.menu == nil { cell.menu = sessionMenu(for: peer) }
+            default: break
+            }
+        }
+    }
+
+    private func updateDirectoryCandidateAction(_ cell: DirectoryCandidateCellView, candidate: DirectoryCandidate) {
+        cell.updateActionAvailability(current: directoryActionsAvailable && localCandidates.contains(candidate),
+            canListen: canListenToDirectoryCandidate(candidate), signingIn: hubSignInPending(candidate.hub))
+    }
+
     private func showDirectorySelectionMenu() -> Bool {
-        guard directoryQuerySynchronized, case .peer(let peer) = selectedDirectoryResult,
+        guard directoryActionsAvailable, case .peer(let peer) = selectedDirectoryResult,
               let more = workspaceView?.selectionActions.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(peer.scoped_id)" }) as? MenuControl,
               let menu = more.menu else { return false }
         menu.popUp(positioning: nil, at: .zero, in: more)
@@ -483,9 +524,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryQueryOwner = bannerOwner(surface: .directory, op: op, hub: directoryHub,
                                           requestID: directoryRequestId, inlineTarget: .directoryQuery)
         directoryQuerySynchronized = false
-        if let bar = workspaceView?.selectionActions {
-            for case let control as MenuControl in bar.subviews { control.isEnabled = matchesDirectoryProjection }
-        }
+        updateDirectoryActionAvailability()
+        updateDirectoryShortcuts()
         emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":activeDirectoryScope.rawValue,"harness":directoryHarnessFilter.wireHarness,"harness_mode":directoryHarnessFilter.wireMode,"mode":activeDirectoryMode.rawValue,"filter":activeActivityFilter.rawValue])
     }
 
@@ -502,7 +542,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let draft = composerState.draft
         bar.isHidden = draft == nil
         guard let draft else { return }
-        cancel.isEnabled = !draftEditFenceActive
+        let canEdit = !draftEditFenceActive && !activityClearConfirm
+        cancel.isEnabled = canEdit
         cancel.label.stringValue=draft.replySignalId == nil ? "Close" : "Cancel"
         cancel.frame.size.width=MenuControl.intrinsicWidth(cancel.label.stringValue)
         cancel.toolTip=composerReplySignalId == nil ? "Close draft (Esc)" : "Cancel reply (Esc)"
@@ -511,7 +552,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if authorityChanged, input.currentEditor() != nil { directoryPanel?.makeFirstResponder(nil) }
         target.isHidden = authorityChanged
         input.isHidden = authorityChanged
-        input.isEditable = !authorityChanged && !draftEditFenceActive
+        input.isEditable = !authorityChanged && canEdit
         let otherReply = draft.replySignalId != nil && selectedActivity?.activityIdentity != draft.replyIdentity
         let error = availabilityError ?? draft.error
         let message = error.isEmpty && otherReply ? "This reply belongs to a different message. The destination has not changed." : error
@@ -540,7 +581,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composerErrorLabel?.toolTip = message
         composerErrorLabel?.isHidden = message.isEmpty
         if pendingComposer == nil {
-            send.isEnabled = !draftEditFenceActive && availabilityError == nil
+            send.isEnabled = canEdit && availabilityError == nil
             send.toolTip = availabilityError ?? "Send message (Return)"
         }
     }
@@ -842,7 +883,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         } else if activeDirectoryMode == .activity {
             directoryShortcutsLabel?.stringValue = canReply ? "↵ Reply    \(escape)" : escape
         } else {
-            switch selectedDirectoryResult {
+            switch directoryActionsAvailable ? selectedDirectoryResult : nil {
             case .peer(let peer):
                 let copy = previousFrontmostApp == nil ? "↵ Copy   " : "↵ Copy & Return   "
                 let message = messageAction(for: peer) == nil ? "" : "⇧↵ Message   "
@@ -932,16 +973,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     @discardableResult
     func openComposer(target: String, hub: String = "", replySignalId: String? = nil, displayTarget: String? = nil, acknowledgeReply: Bool = false) -> Bool {
-        guard !draftEditFenceActive else { return false }
+        guard !draftEditFenceActive, !activityClearConfirm else { return false }
         let targetHub = hub.isEmpty ? (directoryHub.isEmpty ? resolvedDefaultHub(requireEnabled: true) ?? effectiveTargetHub : directoryHub) : hub
         let reply = replySignalId.map { ActivityIdentity(hub: targetHub, signalID: $0) }
         let sameDraft = composerState.draft.map { targetHub == $0.hub && target == $0.target && reply == $0.replyIdentity } == true
         if composerState.draft != nil, !sameDraft, hasUnsavedComposerText {
             setComposerStatus("Send or press Esc to discard your current draft first.")
-            directoryPanel?.makeFirstResponder(composerInputField)
+            if composerInputField?.currentEditor() == nil { directoryPanel?.makeFirstResponder(composerInputField) }
             return false
         }
-        activityClearConfirmation = nil; updateDirectoryFacetStyles()
         ensureDirectoryPanel()
         let display = (displayTarget?.isEmpty == false ? displayTarget : nil) ?? target
         if sameDraft {
@@ -957,7 +997,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryWarnings()
         directoryScrollView?.layoutSubtreeIfNeeded()
         if let table = directoryTableView, let row = selectedDirectoryTableRow, row < table.numberOfRows { table.scrollRowToVisible(row) }
-        if let window = directoryPanel, let field = composerInputField, !field.isHidden {
+        if let window = directoryPanel, let field = composerInputField, !field.isHidden, field.currentEditor() == nil {
             window.makeFirstResponder(field)
         }
         return true
@@ -996,10 +1036,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         case .accepted: return "Message accepted. Edit the draft to send a new message."
         case .unresolved(_, let since) where pendingComposer == nil:
             guard since <= now, now < since.addingTimeInterval(ComposerDraft.Intent.protectionWindow) else {
-                return "Retry protection expired. Check Activity before sending again. Edit the draft to send a new message."
+                return "Retry protection expired. \(Self.unknownSendRisk) Edit the draft to send a new message."
             }
             guard supportsComposerReconciliation, hub.authority_epoch != nil, hub.authenticatedPrincipal != nil else {
-                return "Send outcome unknown. This daemon cannot verify it. Check Activity or edit the draft to send a new message."
+                return "Send outcome unknown. This daemon cannot verify it. \(Self.unknownSendRisk) Edit the draft to send a new message."
             }
         default: break
         }
@@ -1007,6 +1047,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if hub.readiness != .connected { return "Reconnect to this Hub to send. Your draft is preserved." }
         return nil
     }
+
+    private static let unknownSendRisk = "Sending again may duplicate the message. Check Activity, but not seeing the message there does not prove it was not sent."
 
     func composerDraftEdited() {
         guard let draft = composerState.draft else { return }
@@ -1217,22 +1259,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             markRead.isHidden = !isActivity || activityClearConfirm
             clear.isHidden = markRead.isHidden
         }
+        layoutComposer()
         layoutWorkspaceChrome()
         refreshMessageReader()
     }
 
     func updateDirectoryEmptyState() {
         guard let root=directoryPanel?.contentView else{return}
-        if activeDirectoryMode == .directory, let table = directoryTableView {
-            let visible = table.rows(in: table.visibleRect)
-            if visible.location != NSNotFound {
-                for row in visible.location..<NSMaxRange(visible) {
-                    if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DirectoryCandidateCellView {
-                        cell.updateRecoveryPending(hubSignInPending(cell.candidateHub))
-                    }
-                }
-            }
-        }
+        updateDirectoryActionAvailability()
         root.subviews.filter{$0.identifier?.rawValue=="directory_empty_state"}.forEach{$0.removeFromSuperview()}
         let empty = activeDirectoryMode == .directory
             ? directoryFilteredPeers.isEmpty && localCandidates.isEmpty : activityFilteredItems.isEmpty
@@ -1503,9 +1537,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func closeDirectoryPanel() {
-        #if CITO_HEADLESS_ORACLE
-        testWorkspaceSheet = nil
-        #endif
+        dismissDirectorySheet()
         MenuControl.clearHoverWhere { $0.window === self.directoryPanel }
         directoryVisible = false
         directorySessionMode = .standard
@@ -1593,7 +1625,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func handleDirectorySearchReturn(shift: Bool) {
         let editor = directorySearchField?.currentEditor() as? NSTextView
-        guard !activityClearConfirm, composerState.draft == nil, directoryQuerySynchronized,
+        guard directoryVisible, !activityClearConfirm, composerState.draft == nil, matchesCurrentProjection,
               editor?.hasMarkedText() != true, (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
               (editor?.string ?? directorySearchField?.stringValue ?? directoryQuery) == directoryQuery else { return }
         if activeDirectoryMode == .activity {
@@ -1796,16 +1828,21 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
                 return makeHubRecoveryControl(hub: candidate.hub, recovery: recovery, id: "recover_directory:\(id)",
                     frame: .zero, from: .directory) { [weak self] in
-                    guard let self, self.directoryVisible,
-                          let candidate = self.localCandidates.first(where: { DirectoryRow.candidate($0).id == DirectoryRow.candidate(candidate).id }),
+                    guard let self, self.directoryActionsAvailable, self.localCandidates.contains(candidate),
                           let current = self.blockedDirectoryRoute(for: candidate) else { return false }
                     return (current.recovery ?? .hubSettings) == recovery
                 }
             }
-            return DirectoryCandidateCellView(candidate, visual: resolveHarnessVisual(candidate.harness, harnesses: harnessMap), width: width,
+            let cell = DirectoryCandidateCellView(candidate, visual: resolveHarnessVisual(candidate.harness, harnesses: harnessMap), width: width,
                 blockedRoute: blocked, recoveryControl: recoveryControl,
                 onListen: { [weak self] in self?.listenFromDirectoryRow(candidate) },
-                onCopy: { [weak self] command, control in self?.copyText(command, control: control) })
+                onCopy: { [weak self] command, control in
+                    guard let self, self.directoryActionsAvailable, self.localCandidates.contains(candidate),
+                          self.blockedDirectoryRoute(for: candidate) == nil else { return }
+                    self.copyText(command, control: control)
+                })
+            updateDirectoryCandidateAction(cell, candidate: candidate)
+            return cell
         default: break
         }
         if activeDirectoryMode == .activity {
@@ -1848,22 +1885,28 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func listenFromDirectoryRow(_ candidate: DirectoryCandidate) {
-        guard directoryQuerySynchronized, canListenToDirectoryCandidate(candidate), let table = directoryTableView,
+        guard canListenToDirectoryCandidate(candidate), let table = directoryTableView,
               let row = directoryRows.firstIndex(of: .candidate(candidate)) else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         listenToCandidate(candidate, compose: false)
     }
 
     private func sessionMenu(for peer: RemotePeer) -> NSMenu? {
-        guard let name = peer.hub, let hub = hubs.first(where: { $0.name == name && $0.enabled }), peer.is_self_principal == true else { return nil }
+        guard directoryActionsAvailable, let name = peer.hub,
+              let hub = hubs.first(where: { $0.name == name && $0.enabled }), peer.is_self_principal == true else { return nil }
+        let revision = workspaceNavigation.scopeRevision
+        let visit = directoryVisitGeneration
         let menu = NSMenu()
         func add(_ title: String, canUse: @escaping (RemotePeer, Hub) -> Bool, run: @escaping (Companion, RemotePeer) -> Void) {
             guard canUse(peer, hub) else { return }
             let item = ActionMenuItem(title: title, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
             item.target = item
             item.selected = { [weak self] in
-                guard let self, self.directoryVisible, self.activeDirectoryMode == .directory, self.directoryQuerySynchronized,
-                      let current = self.directoryFilteredPeers.first(where: { $0.scoped_id == peer.scoped_id }),
+                guard let self, self.directoryActionsAvailable, self.workspaceNavigation.scopeRevision == revision,
+                      self.directoryVisitGeneration == visit,
+                      let current = self.directoryFilteredPeers.first(where: {
+                          $0.scoped_id == peer.scoped_id && $0.listener_id == peer.listener_id && $0.hub == name
+                      }),
                       let currentHub = self.hubs.first(where: { $0.name == name && $0.enabled }),
                       current.is_self_principal == true, currentHub.sharesChannelAuthority(with: hub), canUse(current, currentHub) else { return }
                 run(self, current)
@@ -1892,24 +1935,35 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func renameDirectorySession(_ peer: RemotePeer, on hub: Hub) {
-        guard !draftEditFenceActive, let window = directoryPanel, let session = peer.session_id else { return }
+        guard !draftEditFenceActive, let window = directoryPanel, window.attachedSheet == nil,
+              directoryRenameSheet == nil, let session = peer.session_id else { return }
+        #if CITO_HEADLESS_ORACLE
+        guard testWorkspaceSheet == nil else { return }
+        #endif
         let alert = NSAlert()
         alert.messageText = "Rename session"
         alert.informativeText = "Enter a title with 1 to 128 characters."
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Rename").identifier = NSUserInterfaceItemIdentifier("directory_rename_commit")
+        alert.addButton(withTitle: "Cancel").identifier = NSUserInterfaceItemIdentifier("directory_rename_cancel")
         let input = EntryField(string: peer.title)
+        input.identifier = NSUserInterfaceItemIdentifier("directory_rename_title")
         input.focusRingType = .none
         input.frame = NSRect(x: 0, y: 0, width: 270, height: 24)
         input.cell?.usesSingleLineMode = true
-        input.setAccessibilityLabel("Session title")
+        input.setAccessibilityLabel("Conversation title")
         alert.accessoryView = input
         alert.window.initialFirstResponder = input
-        let visit = directoryVisitGeneration
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self, self.directoryVisible, !self.draftEditFenceActive,
-                  self.directoryVisitGeneration == visit, hub.sharesChannelAuthority(with: self.hubs.first { $0.name == hub.name && $0.enabled }),
-                  self.directoryFilteredPeers.contains(where: { $0.scoped_id == peer.scoped_id && $0.can_rename == true }) else { return }
+        let sheet = alert.window
+        directoryRenameSheet = (hub.name, sheet)
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self, weak sheet] response in
+            guard let self, let sheet, self.directoryRenameSheet?.window === sheet else { return }
+            self.directoryRenameSheet = nil
+            guard response == .alertFirstButtonReturn, self.directoryVisible, !self.draftEditFenceActive,
+                  hub.sharesChannelAuthority(with: self.hubs.first { $0.name == hub.name && $0.enabled }),
+                  self.directoryFilteredPeers.contains(where: {
+                      $0.hub == hub.name && $0.scoped_id == peer.scoped_id && $0.listener_id == peer.listener_id &&
+                          $0.session_id == session && $0.can_rename == true && $0.is_self_principal == true
+                  }) else { return }
             let title = input.stringValue
             guard !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 else {
                 self.settleDirectoryAction("Title must contain 1 to 128 characters.")
@@ -1917,6 +1971,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             }
             self.emit(["op":"rename_session", "hub":hub.name, "harness":peer.harness, "session_id":session, "title":title], from: .directory)
         }
+        #if CITO_HEADLESS_ORACLE
+        if headless { presentOffscreenWorkspaceSheet(alert, finish: finish); return }
+        #endif
+        alert.beginSheetModal(for: window, completionHandler: finish)
     }
 
     private func messageAction(for peer: RemotePeer) -> (() -> Void)? {

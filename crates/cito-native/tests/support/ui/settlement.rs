@@ -162,12 +162,16 @@ c.listenToCandidate(row, compose: true)
 receive() // wrong request id
 precondition(c.composerTarget.isEmpty)
 c.hostNameEditor.draft = "edited"
-receive() // correct request, but a draft has appeared
-precondition(c.composerTarget.isEmpty)
-c.hostNameEditor.draft = nil
-c.listenToCandidate(row, compose: true)
-receive() // matching terminal receipt
+receive() // the Settings draft does not own the Directory composer
 precondition(!c.composerTarget.isEmpty && c.composerState.draft?.displayTarget.isEmpty == false && c.pendingComposer == nil)
+precondition(c.hostNameEditor.draft == "edited")
+c.hostNameEditor.draft = nil
+c.closeComposer()
+c.listenToCandidate(row, compose: true)
+precondition(c.openComposer(target: "local:other", hub: "local"))
+c.composerInputField!.stringValue = "Preserved edit"
+receive() // the existing composer draft, unlike Settings, owns this editor
+precondition(c.composerTarget == "local:other" && c.composerDraftText == "Preserved edit")
 c.closeComposer()
 c.listenToCandidate(row, compose: true)
 c.endDirectoryVisit()
@@ -1162,10 +1166,11 @@ fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority(
     f.send(ui, json!({"op":"test_directory_key","key":"return"}));
     let blocked = inspect(&f, ui);
     assert_eq!(blocked.directory("composer_send")["enabled"], false);
-    assert!(blocked.directory("composer_error")["text"]
-        .as_str()
-        .unwrap()
-        .contains("Send outcome unknown. This daemon cannot verify it"));
+    let error = blocked.directory("composer_error");
+    let wording = error["text"].as_str().unwrap();
+    assert!(wording.contains("Send outcome unknown. This daemon cannot verify it"));
+    assert!(wording.contains("Sending again may duplicate the message."));
+    assert!(wording.contains("Check Activity, but not seeing the message there does not prove it was not sent."));
     assert_eq!(blocked.directory("composer_input")["text"], "Approved");
     assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
 
@@ -2048,10 +2053,25 @@ fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_l
 #[test]
 fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
     let _lock = serial();
-    for transition in ["none", "search", "filter", "selection", "authority"] {
+    for transition in [
+        "none",
+        "search",
+        "filter",
+        "selection",
+        "authority",
+        "settings draft",
+        "composer draft",
+        "marked composer",
+    ] {
         let (f, p) = ui_fixture();
         let mut frame = state();
         frame["hubs"][0]["authority_epoch"] = json!(1);
+        frame["settings"] = settings();
+        frame["settings"]["host_name"] =
+            json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
+        let mut existing = peer("existing");
+        existing["is_self_principal"] = json!(true);
+        frame["remote_fleet_fixture"] = json!([existing]);
         send_ui_fixture(&f, p, frame.clone());
         control(&f, p, "open_directory");
         let candidate = |session: &str| {
@@ -2092,6 +2112,36 @@ fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
                 send_ui_fixture(&f, p, frame);
                 publish();
             }
+            "settings draft" => {
+                control(&f, p, "open_settings");
+                control(&f, p, "settings_tab:hubs");
+                f.send(p, json!({"op":"test_focus_field","id":"host_name"}));
+                input(&f, p, "host_name", "Untouched device name");
+                assert_eq!(
+                    inspect(&f, p).settings("host_name")["text"],
+                    "Untouched device name"
+                );
+            }
+            "composer draft" | "marked composer" => {
+                control(&f, p, "more:remote:personal:existing");
+                control(&f, p, "message:remote:personal:existing");
+                assert_eq!(inspect(&f, p)["composer_target"], "personal:existing");
+                f.send(
+                    p,
+                    json!({"op":"test_focus_field","id":"composer_input","caret_only":true}),
+                );
+                if transition == "marked composer" {
+                    f.send(
+                        p,
+                        json!({"op":"test_editor_marked","surface":"directory","value":"中"}),
+                    );
+                } else {
+                    f.send(
+                        p,
+                        json!({"op":"test_composer_input","value":"An existing edit"}),
+                    );
+                }
+            }
             _ => {}
         }
         let before = inspect(&f, p);
@@ -2107,11 +2157,52 @@ fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
         f.send(p, json!({"op":"state","source_op":"listen_session","request_id":request["request_id"],
             "hub":"personal","ok":true,"committed":true,"scoped_id":"personal:review","display_address":"alice/fixture#abcd"}));
         let settled = inspect(&f, p);
-        assert_eq!(
-            settled["composer_open"],
-            transition == "none",
-            "{transition}"
-        );
+        match transition {
+            "none" | "settings draft" => {
+                assert_eq!(
+                    settled["composer_target"], "personal:review",
+                    "{transition}"
+                );
+                assert_eq!(settled.directory("composer_send")["enabled"], true);
+                if transition == "settings draft" {
+                    assert_eq!(
+                        settled.settings("host_name")["text"],
+                        "Untouched device name"
+                    );
+                }
+            }
+            "composer draft" | "marked composer" => {
+                assert_eq!(settled["composer_target"], "personal:existing");
+                assert!(
+                    settled.directory("composer_error")["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("current draft")
+                );
+                let editor = |s: &Value| {
+                    s["field_editors"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|e| e["id"] == "composer_input")
+                        .unwrap()
+                        .clone()
+                };
+                assert_eq!(editor(&settled)["marked"], transition == "marked composer");
+                for key in ["selection_location", "selection_length", "attached"] {
+                    assert_eq!(
+                        editor(&settled)[key],
+                        editor(&before)[key],
+                        "{transition}: {key}"
+                    );
+                }
+                assert_eq!(
+                    settled.directory("composer_input")["text"],
+                    before.directory("composer_input")["text"]
+                );
+            }
+            _ => assert_eq!(settled["composer_open"], false, "{transition}"),
+        }
         assert_eq!(settled["pending_controls"], json!([]), "{transition}");
         assert_eq!(f.frames_for(p, "send_signal").count(), 0, "{transition}");
     }
