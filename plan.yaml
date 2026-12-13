@@ -76507,7 +76507,7 @@ phases:
   - id: v104.revert-oidc-pseudonym-keep-readiness-and-note
     name: Forward-Revert OIDC Pseudonym to 34705c6c Baseline, Keep wait_oidc Readiness
       Fix & Add Hosting OIDC Note
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE — Architect\
       \ formal ruling `local:sig_4b8161ab5aaa4242b898b0de70a73655`] Restore `34705c6c`\
@@ -76593,3 +76593,5 @@ phases:
     depends_on:
     - v104.fix-oidc-fallback-owner-user-and-status-test
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T16:55:18.780968Z'
