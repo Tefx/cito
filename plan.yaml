@@ -73003,7 +73003,7 @@ phases:
       - docs/EXPERIENCE.md OPS-04; Architect Binding Contract 2–3 (`local:sig_7166f748a1994ec49cb50e257b1a71ec`).'
   - id: v103.fix-authority-drift-bindings
     name: Fix Invite Review OIDC Account Drift & Endpoint-Bound Token Edits (v103)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (closing both `v103.gate` `3eef42cb` findings):\n\
       1. **OIDC account drift binding (`v103.gate.review-misses-oidc-account-drift`)**:\n\
@@ -73074,6 +73074,54 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T00:20:59.891388Z'
+    done_at: '2026-12-13T00:39:09.147654+00:00'
+    evidence: 'Artifact:
+
+      - Branch/Commit: ux/experience-rebuild @ fa1214711f1367e260b8626f73e27dcae4cf3228
+      (fast-forwarded from vectl/v103.fix-authority-drift-bindings; worktree & temp
+      branch removed; CodeGraph synced).
+
+      - Changed 9 files: `crates/cito-native/src/core/{daemon/{host_hub.rs,http_actions.rs,tests.rs},login.rs}`,
+      `crates/cito-native/tests/support/{daemon/discovery_and_setup.rs,ui/settings_hubs.rs}`,
+      `src/macos/{Companion.swift,SettingsHubsTab.swift,SurfaceStates.swift}`.
+
+
+      Summary of Implementation:
+
+      - OIDC Account Drift (`v103.gate.review-misses-oidc-account-drift`): `HubInvite::review_revision`
+      binds `verified_principal_id` from `login::offline_identity` across preview,
+      submit-time admission, and in-lock `save_hub` serialized with `login::ACCOUNT_PUBLICATION`;
+      routine same-subject refreshes preserve the review, while account switches invalidate
+      open OIDC `.join` reviews (`Companion.swift:invalidateHubAuthority`) and reject
+      stale confirmations before discovery or writes.
+
+      - Endpoint-Bound Token Edits (`v103.gate.reviewed-token-edit-follows-new-endpoint`):
+      Added `tokenBinding` + `resolveHubToken` in Swift (`SurfaceStates.swift`, `SettingsHubsTab.swift`,
+      `Companion.swift`) and `check_token_url` (`token_url` endpoint verification)
+      in Rust (`host_hub.rs`, `http_actions.rs`) so replacement tokens entered for
+      endpoint A are cleared on endpoint change and rejected by daemon if mismatched,
+      while canonically equivalent URLs retain the token.
+
+
+      Verification:
+
+      - `RUST_TEST_THREADS=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 cargo test
+      --locked -p cito-native --lib core::daemon::tests::` -> 127 passed, 0 failed
+      (including `invite_confirmation_tracks_the_verified_oidc_subject_through_discovery`).
+
+      - `CITO_UI_HEADLESS=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 cargo test --locked
+      -p cito-native --test native -- daemon::discovery_and_setup:: ui::settings_hubs::clipboard
+      ui::settings_hubs::hosted_lan ui::settings_hubs::v39_invite ui::oidc_settlement::
+      --test-threads=2` -> 68 passed, 0 failed.
+
+      - Swift production & headless-oracle `-warnings-as-errors` builds passed; `rustfmt
+      --edition 2021` and `git diff --check` passed.
+
+
+      Spec link:
+
+      - `v103.gate` `3eef42cb` findings (`v103.gate.review-misses-oidc-account-drift`,
+      `v103.gate.reviewed-token-edit-follows-new-endpoint`); docs/EXPERIENCE.md OPS-04.'
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
