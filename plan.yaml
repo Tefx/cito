@@ -73270,7 +73270,7 @@ phases:
   - id: v103.fix-account-publication-dns-lock
     name: Decouple Self-Join DNS Resolution from ACCOUNT_PUBLICATION Lock in save_hub
       (v103)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nClose the sole remaining `v103.gate` DELTA FAIL (`fed100b3`)\
       \ `OPS-04` blocker (`v103.gate.reviewed-join-resolves-dns-under-account-publication`)\
@@ -73330,6 +73330,28 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T01:51:43.027665Z'
+    done_at: '2026-12-13T02:01:26.153459+00:00'
+    evidence: "Integrated 3cba8dfbc9a8d38c426fa89d8560b482da66c222 (`vectl/v103.fix-account-publication-dns-lock`)\
+      \ onto ux/experience-rebuild by fast-forward.\n\n1. Moved `ACCOUNT_PUBLICATION`\
+      \ lock acquisition and `invite.check_review(intent, before, &self.config.state_dir)`\
+      \ after `validate_hub_endpoints` inside `DaemonService::save_hub`'s `mutate_config`\
+      \ closure (`crates/cito-native/src/core/daemon/http_actions.rs:1905-1918`),\
+      \ ensuring DNS lookups in `is_own_host_hub_url` never execute while holding\
+      \ `ACCOUNT_PUBLICATION` while still pinning `before` (`before != v`) and keeping\
+      \ the OIDC saved-subject CAS atomic through `config.json` persistence.\n2. Added\
+      \ `#[cfg(test)]` deterministic host resolver override in `crates/cito-native/src/core/daemon/host_hub.rs:289-292`\
+      \ and regression test `reviewed_join_resolves_before_account_publication_and_rechecks_the_subject`\
+      \ in `crates/cito-native/src/core/daemon/tests.rs:2639-2731` verifying concurrent\
+      \ `login::recover_cancellable` completes while `.ts.net` DNS resolution is blocked,\
+      \ in-flight OIDC subject switch rejects with zero `config.json` write, and current-port\
+      \ self-join fencing rejects self-pointing `.ts.net` profiles.\n3. Verification\
+      \ receipts (3cba8dfb):\n   - `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test\
+      \ --locked -p cito-native --lib core::daemon::tests::` -> `129 passed; 0 failed;\
+      \ 0 ignored`\n   - `CARGO_BUILD_JOBS=2 CITO_UI_HEADLESS=1 cargo test --locked\
+      \ -p cito-native --test native -- daemon::discovery_and_setup:: --test-threads=2`\
+      \ -> `45 passed; 0 failed; 0 ignored`\n   - `rustfmt --edition 2021 --check`\
+      \ on `host_hub.rs`, `http_actions.rs`, `tests.rs` & `git diff --check`: exit\
+      \ 0."
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
