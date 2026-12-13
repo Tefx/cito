@@ -75616,7 +75616,7 @@ phases:
   - id: v104.fix-activity-destination-details-and-captures
     name: Fix Activity Destination Fingerprint Leak, Message Details, Oracle & Site
       Captures
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (implementing upstream Architect formal ruling A `local:sig_b47035598b1545ca8e481bdcfa91e7a5`,\
       \ `REVISE` on `UX-03` finding `V104-AX-ACTIVITY-DESTINATION-01`):\n1. Shared\
@@ -75717,3 +75717,69 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T12:32:21.125196Z'
+    done_at: '2026-12-13T12:54:34.456518+00:00'
+    evidence: 'Commit: 6edd170d7cc99d3dacf1f56f03d603d92c402e13 (fast-forwarded onto
+      integration HEAD; strictly inside scope.allowed_paths across 15 files; detached
+      worktree removed and CodeGraph synced).
+
+
+      Changes & zero-DTO-change confirmation:
+
+      - src/macos/MessageReaderView.swift:152-156: ActivityItem.readerDestination
+      updated so non-human destinations use singleLineActivityText of target_title
+      with neutral "Agent" fallback when empty/whitespace, never exposing target_display_address/#fingerprint
+      by default, preserving human display ("@user" or "You") and user-authored "#"
+      hashtags, with zero daemon/DTO/protocol changes.
+
+      - src/macos/InboxSurface.swift:204-210: showActivityDetails retains both non-empty
+      target_display_address ("To:") and non-empty target_scoped_id ("Target ID:"),
+      ignoring blank strings and deduplicating identical values in selectable/copyable
+      Message Details.
+
+      - src/macos/HeadlessOracle.swift:1229-1274, 1830-1834: generatedActivityText
+      distinguishes rendered user fields precisely (checking target_title against
+      explicit delimiters, stripping body/quote/host spans only) and flags activity_route_leak
+      in act_title:* and reader_text text, accessibility_value, accessibility_label,
+      and tooltip while preserving user-authored "#".
+
+      - docs/DESIGN.md:359: updated Inbox/Details presentation documentation with
+      DTO docs intact.
+
+      - site/assets/screenshots/activity-dark.png: regenerated via real AppKit capture
+      (`generate_site_screenshots`); inspected visually (rows 4 and 5 show "Release
+      · @alice -> Build" and "You -> Design"); other 5 screenshots byte-identical,
+      og-card.png untouched.
+
+      - bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/*/bin/*: rebuilt
+      cleanly via release build and staged.
+
+
+      Verification & counterfactual receipts:
+
+      - Counterfactual probe: original MessageReaderView.swift against new HeadlessOracle
+      failed with `activity_route_leak: act_title:personal:probe` and `activity_route_leak:
+      reader_text`; fixed build passed with user-authored addresses in body preserved.
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings -> exit 0
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked -> exit 0
+
+      - cargo test --workspace --locked -- ui::directory -> exit 0 (45 passed, 0 failed)
+
+      - cargo test --workspace --locked -- ui::settlement -> exit 0 (41 passed, 0
+      failed)
+
+      - cargo test --workspace --locked -- ui::oracle_e2e -> exit 0 (55 passed, 1
+      ignored)
+
+      - Opt-in ui::oracle_e2e::generate_site_screenshots --ignored -> exit 0 (1 passed)
+
+      - node crates/cito-native/tests/support/site-clipboard.mjs -> exit 0 (40 passed)
+
+      - /opt/homebrew/opt/python@3.14/libexec/bin/python3 packaging/release.py check
+      -> exit 0 (0.32.0)
+
+      - Isolated candidate bundle + ditto extract + codesign --verify --deep --strict
+      + Cito --version ("cito v0.32.0") -> exit 0 (scratch removed).'
