@@ -1227,19 +1227,25 @@ extension Companion {
                 return text.range(of: jargonPattern, options: .regularExpression) != nil
             }
             func generatedActivityText(_ text: String, item: ActivityItem, reader: Bool) -> String {
-                // Match the actual title at its field boundaries, not readerDestination:
-                // a regression rendering a route instead must remain observable.
                 let prefix = reader ? "\(item.readerSender)\nTo: " : item.senderPrefix
                 let separator = reader ? "\n" : " · "
-                var generated = text
-                if let target = stripPrefix(prefix, from: text) {
-                    generated = target
-                    let title = item.target_title.singleLineActivityText
-                    if item.target_harness != "human", !title.isEmpty, target.hasPrefix(title + separator) {
-                        generated.removeFirst(title.count)
+                let human = item.target_harness == "human"
+                let title = item.target_title.singleLineActivityText
+                // Check agent destinations independently of the renderer. A Hub can
+                // spell the same as a route, but only belongs after the expected title.
+                let expected = human ? item.readerDestination : (title.isEmpty ? "Agent" : title)
+                func scrub(_ raw: String) -> String {
+                    var generated = raw
+                    if let target = stripPrefix(prefix, from: raw) {
+                        generated = target
+                        if target.hasPrefix(expected + separator) {
+                            generated.removeFirst(expected.count)
+                            if let suffix = stripPrefix(separator + item.hub + " · ", from: generated) {
+                                generated = separator + " · " + suffix
+                            }
+                        }
                     }
-                }
-                if reader {
+                    guard reader else { return generated }
                     // A pasted address in the original message or quote is user data.
                     if let body = generated.range(of: "\n\n" + item.message, options: .backwards) {
                         generated.replaceSubrange(body, with: "\n\n")
@@ -1247,19 +1253,20 @@ extension Companion {
                     if let quote = item.reply_preview ?? item.in_reply_to?.wrappedValue {
                         generated = generated.replacingOccurrences(of: "\nIn reply to: \(quote)\n", with: "\n")
                     }
-                    generated = generated.replacingOccurrences(of: "\nFrom device: \(item.from_host_name)\n", with: "\n")
+                    return generated.replacingOccurrences(of: "\nFrom device: \(item.from_host_name)\n", with: "\n")
                 }
-                if item.target_harness != "human" {
+                let scrubbedText = scrub(text)
+                if !human {
                     let address = item.target_display_address?.trimmedWhitespace ?? ""
-                    let alternate = [view.toolTip, view.accessibilityLabel(), view.accessibilityValue() as? String]
-                        .compactMap { $0 }.filter { $0 != text }
-                    if ([generated] + alternate).contains(where: { value in
+                    let scrubbedAlternate = [view.toolTip, view.accessibilityLabel(), view.accessibilityValue() as? String]
+                        .compactMap { $0 }.filter { $0 != text }.map(scrub)
+                    if ([scrubbedText] + scrubbedAlternate).contains(where: { value in
                         (!address.isEmpty && value.contains(address)) || value.range(of: "#[a-zA-Z0-9]{4,}", options: .regularExpression) != nil
                     }) {
                         semanticViolations.append("activity_route_leak: \(name(view))")
                     }
                 }
-                return generated
+                return scrubbedText
             }
             if visible, let reader = view as? NSTextView, name(reader) == "reader_text", let item = selectedActivity {
                 _ = generatedActivityText(reader.string, item: presentedActivity(item), reader: true)

@@ -2141,8 +2141,29 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
     );
     control(&f, p, "act_filter:all");
     let title = "Review #issue-123";
+    let collision = "self-0123456789abcdef";
+    let scoped = format!("{collision}:target");
     let cases = [
         (
+            collision,
+            "named",
+            "fixture",
+            "Build",
+            collision,
+            scoped.as_str(),
+            "Build",
+        ),
+        (
+            collision,
+            "fallback",
+            "fixture",
+            "",
+            collision,
+            scoped.as_str(),
+            "Agent",
+        ),
+        (
+            "personal",
             "first",
             "fixture",
             "\n Review #issue-123 \r\nsecond line",
@@ -2151,6 +2172,7 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             title,
         ),
         (
+            "personal",
             "second",
             "fixture",
             title,
@@ -2159,6 +2181,7 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             title,
         ),
         (
+            "personal",
             "sent",
             "fixture",
             "#feed",
@@ -2167,6 +2190,7 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             "#feed",
         ),
         (
+            "personal",
             "empty",
             "fixture",
             " \n\t",
@@ -2175,6 +2199,7 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             "Agent",
         ),
         (
+            "personal",
             "human",
             "human",
             "Inbox",
@@ -2182,11 +2207,19 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             "personal:alice",
             "@alice",
         ),
-        ("blank", "human", "Inbox", " \t", "personal:person", "You"),
-        ("missing", "", "", "", "", "Agent"),
+        (
+            "personal",
+            "blank",
+            "human",
+            "Inbox",
+            " \t",
+            "personal:person",
+            "You",
+        ),
+        ("personal", "missing", "", "", "", "", "Agent"),
     ];
-    let activity = cases.map(|(id, harness, name, address, scoped, _)| {
-        let mut item = json!({"hub":"personal","signal_id":id,"listener_id":id,
+    let activity = cases.map(|(hub, id, harness, name, address, scoped, _)| {
+        let mut item = json!({"hub":hub,"signal_id":id,"listener_id":id,
             "from_user":"alice","from_host_name":"laptop","from_title":"Checks #1234",
             "target_harness":harness,"target_title":name,"outbound":id == "sent",
             "message":format!("{id} #issue-123\nKeep #dead"),"reply_preview":"See #beef",
@@ -2202,10 +2235,11 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         p,
         json!({"op":"directory","peers":[],"activity":activity}),
     );
-    for (id, _, _, address, scoped, destination) in cases {
-        let key = format!("personal:{id}");
+    for (hub, id, _, _, address, scoped, destination) in cases {
+        let key = format!("{hub}:{id}");
         control(&f, p, &format!("activity_row:{key}"));
         let snapshot = inspect(&f, p);
+        assert_eq!(snapshot["directory_selected_activity"]["hub"], hub);
         assert_eq!(snapshot["directory_selected_activity"]["signal_id"], id);
         let row = snapshot.directory(&format!("act_title:{key}"));
         let reader = snapshot.directory("reader_text");
@@ -2217,11 +2251,11 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         assert!(row["text"]
             .as_str()
             .unwrap()
-            .starts_with(&format!("{sender} → {destination} · personal · ")));
+            .starts_with(&format!("{sender} → {destination} · {hub} · ")));
         assert_eq!(row["tooltip"], row["text"]);
         assert_eq!(reader["accessibility_label"], "Message content");
         let text = reader["text"].as_str().unwrap();
-        assert!(text.starts_with(&format!("{sender}\nTo: {destination}\npersonal · ")));
+        assert!(text.starts_with(&format!("{sender}\nTo: {destination}\n{hub} · ")));
         assert!(text.contains("In reply to: See #beef"));
         let message = format!("{id} #issue-123\nKeep #dead");
         assert!(text.ends_with(&message));
@@ -2252,7 +2286,12 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             "blank" => format!("To: {scoped}"),
             _ => format!("To: {address}\nTarget ID: {scoped}"),
         };
-        assert_eq!(details["text"], format!("Hub: personal\nSignal ID: {id}\nFrom: {sender}\n{routes}\nTime: 2030-01-01T00:00:00Z"));
+        assert_eq!(
+            details["text"],
+            format!(
+                "Hub: {hub}\nSignal ID: {id}\nFrom: {sender}\n{routes}\nTime: 2030-01-01T00:00:00Z"
+            )
+        );
         control(&f, p, "details_done");
     }
 }
