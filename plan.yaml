@@ -76507,7 +76507,7 @@ phases:
   - id: v104.revert-oidc-pseudonym-keep-readiness-and-note
     name: Forward-Revert OIDC Pseudonym to 34705c6c Baseline, Keep wait_oidc Readiness
       Fix & Add Hosting OIDC Note
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE — Architect\
       \ formal ruling `local:sig_4b8161ab5aaa4242b898b0de70a73655`] Restore `34705c6c`\
@@ -76595,3 +76595,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-13T16:55:18.780968Z'
+    done_at: '2026-12-13T17:05:44.558964+00:00'
+    evidence: 'Commit 0a6f80a51f0c2972d201d4cbfb3dc21aacd8bd9f fast-forwarded onto
+      ux/experience-rebuild; worktree and temporary branch removed. Preserved 9a6245a4
+      in local git history, 40946a18, and 3e9f3115. Verified `git diff --exit-code
+      34705c6c 0a6f80a5 -- crates/cito-native/src crates/cito-native/tests/hub/auth_cases.rs
+      docs/DESIGN.md site/docs/architecture.html site/docs/guide.html bin plugins`
+      exited 0 (byte-for-byte parity with 34705c6c); only `mcp_and_inbox.rs:4532`
+      (`wait_oidc` readiness poll before `open_settings`) and `site/docs/hosting.html:218`
+      (concise English fallback-slug operational note) differ from 34705c6c. Targeted
+      checks passed: `cargo fmt --all -- --check` (0), `cargo clippy --workspace --all-targets
+      --locked -- -D warnings` (0 warnings), `cargo test --locked --lib core::auth`
+      (23 passed), `core::cli` (20 passed), `core::hub::` (156 passed, 1 ignored),
+      `core::login::` (24 passed, 1 ignored), `core::hub_plugins::` (10 passed, 2
+      ignored), `cargo test --locked --test native hub_http_errors_keep_retryability_through_tools_call`
+      (1 passed), `daemon::mcp_and_inbox -- --test-threads=1` (73 passed), `distribution`
+      with Homebrew Python 3.14 (10 passed, 1 ignored), `node --test crates/cito-native/tests/support/site-clipboard.mjs`
+      (40 passed, 110/110 baseline IDs), `python3 packaging/release.py check` (0.32.0),
+      `python3 -m unittest discover -s packaging -p ''test_*.py'' -v` (64 tests OK),
+      and `git diff --check` (0).'
