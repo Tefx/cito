@@ -72081,7 +72081,7 @@ phases:
   - id: v103.verify-public-contracts
     name: Black-Box Public Contract Verification (CLI, MCP Schemas, Manifests & Service
       Pages)
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -72132,6 +72132,15 @@ phases:
     agent: blind-tester
     claimed_by: blind-tester
     claimed_at: '2026-12-13T02:01:43.467146Z'
+    done_at: '2026-12-13T02:14:14.357778+00:00'
+    evidence: DELTA black-box verification passed on git:717cc27e25c9e08ddd5d965eae056e845ecccb47
+      (/tmp/cito-v103-verify-public-contracts.report.json, schema+binding valid:true,
+      evidence_disposition:INCONCLUSIVE, 0 DISPROVEN). Executed 5 live active-sharing
+      self-join + OIDC subject-switch scenario groups (HTTP 400 with zero config write
+      on localhost/127.0.0.1 active self-join and in-flight subject switch; parse-only
+      preview non-committing; fresh review + same-subject refresh commits); reused
+      fed100b3 PROVEN receipts for untouched surfaces. Untouched external hosts/TLS/Docker/GUI
+      remain UNPROVEN.
   - id: v103.verify-runtime
     name: Verify Agent Plugins, Dual MCP, Hosted Listener App, Event Push & CLI Runtime
       Seams
