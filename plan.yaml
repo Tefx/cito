@@ -75013,7 +75013,7 @@ phases:
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite]\n\nDeliver:\n- Independent cutover runtime & installed-app\
       \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`), incorporating Architect ruling\
@@ -75071,10 +75071,12 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-13T11:36:08.192514Z'
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
       Mac Captures)
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent multimodal visual, UX, and accessibility audit of all 5 redesigned\
       \ public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),\
@@ -75129,10 +75131,12 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-13T11:36:08.192889Z'
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent specification and documentation parity audit across `docs/DESIGN.md`,\
       \ `docs/EXPERIENCE.md`, `README.md`, `docs/RELEASING.md`, `deploy/hub/README.md`,\
@@ -75196,9 +75200,11 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     agent: doc-reviewer
+    claimed_by: doc-reviewer
+    claimed_at: '2026-12-13T11:36:08.193201Z'
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
       \ **FULL** cutover acceptance gate for the entire Cito Experience Rebuild against\
@@ -75264,6 +75270,8 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-13T11:36:08.193511Z'
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
     status: done
