@@ -75013,7 +75013,7 @@ phases:
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite]\n\nDeliver:\n- Independent cutover runtime & installed-app\
       \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`), incorporating Architect ruling\
@@ -75071,8 +75071,6 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-13T11:36:08.192514Z'
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
       Mac Captures)
