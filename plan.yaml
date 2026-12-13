@@ -74709,7 +74709,7 @@ phases:
   - id: v104.site-redesign-and-assets
     name: Public Website Redesign (5 Pages, 110-ID Parity, Cobalt Relay Art & Real
       Mac Captures)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -74794,6 +74794,20 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-13T09:16:19.593839Z'
+    done_at: '2026-12-13T09:37:16.975700+00:00'
+    evidence: 'Committed 25aba523e69ff940952b2b9a63a6f32ec8e1a63a (rebased & integrated
+      into 067860cb71bc7fe6f465fc32a5fab0ec055a0515): redesigned all 5 public pages
+      (site/index.html, site/docs/{guide,hosting,plugins,architecture}.html), site/styles/{tokens,main}.css,
+      site/scripts/hero-preview.js, site/assets/art/{mountain-relay,architecture-topology,architecture-topology-mobile}.svg,
+      docs/IMAGEGEN_PROMPTS.md, and crates/cito-native/tests/support/site-clipboard.mjs.
+      Verified: 110/110 baseline v0.32.0 path/ID pairs preserved exactly once; 38/38
+      Node tests (site-clipboard.mjs) passed; packaging/release.py check passed at
+      0.32.0; headless Chromium checked 100 no-JS viewport/theme/200%-zoom layouts
+      with 0 overflow (min contrast 6.25 light / 6.70 dark) and all 6 walkthrough
+      fragment variants + Enter. Refreshed menu-dark.png (680x1034) and directory-dark.png
+      (1472x880) via AppKit renderer; remaining screenshot refresh (blocked at out-of-scope
+      oracle_e2e.rs:6234 250.46pt > 184pt Activity title width), distribution.rs:972
+      PNG dimension update, and final og-card.png swap handed to v104.consolidate-and-release-build.'
   - id: v104.docs-and-packaging-parity
     name: Specification Reconciliation, Operator/Release Docs & Packaging Parity
     status: done
