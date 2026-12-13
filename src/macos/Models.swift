@@ -32,16 +32,16 @@ struct ComposerDraft {
     struct Intent {
         enum Publication {
             case fresh
-            case unresolved(request: String, since: Date)
+            case unresolved(requests: Set<String>, since: Date)
             case accepted
         }
         let key = UUID().uuidString
         let text: String
         var publication = Publication.fresh
 
-        var originalRequest: String? {
-            if case .unresolved(let request, _) = publication { return request }
-            return nil
+        var isUnresolved: Bool {
+            if case .unresolved = publication { return true }
+            return false
         }
         static let protectionWindow: TimeInterval = 1_800
     }

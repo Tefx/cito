@@ -884,9 +884,18 @@ pub(super) fn publish_and_hold_receipt(f: &Fixture, action: &Value) -> Value {
 #[test]
 fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
     let _lock = serial();
+    for transition in ["expired", "unchanged", "edited", "deauthorized"] {
+        verify_late_lookup_settlement(transition);
+    }
+}
+
+fn verify_late_lookup_settlement(transition: &str) {
+    use std::io::Write;
+
+    eprintln!("Late lookup settlement: {transition}");
     let f = Fixture::new(json!({}));
     let caller = f.provider("delivered_unconfirmed");
-    f.recording_daemon();
+    let mut pipe = composer_pipe(&f);
     f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
     f.tool(
         "cito_send",
@@ -894,12 +903,9 @@ fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
         caller,
     );
     wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
-    let ui = f.spawn(
-        test_ui_binary(),
-        &[],
-        &[("CITO_UI_RECEIPT_TIMEOUT", "0.35")],
-    );
-    f.send(ui, f.snapshot());
+    let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "1.0")]);
+    let live = f.snapshot();
+    f.send(ui, live.clone());
     f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
     let page = f.action_ok(latest(&f, ui, "open_directory"));
     let parent = page["activity"][0]["signal_id"]
@@ -912,56 +918,139 @@ fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
     let time = |seconds: f64| f.send(ui, json!({"op":"test_composer_time","seconds":seconds}));
     let submit = || {
         control(&f, ui, "composer_send");
-        let action = latest(&f, ui, "send_signal");
-        let receipt = publish_and_hold_receipt(&f, &action);
-        wait(|| {
-            inspect(&f, ui).directory("composer_error")["text"]
-                == "Send outcome unknown. Check Activity before retrying."
-        });
-        (action, receipt)
+        latest(&f, ui, "send_signal")
+    };
+    let timeout = || {
+        wait(|| inspect(&f, ui).directory("composer_send")["enabled"] == true);
     };
     time(0.0);
-    let (first, original) = submit();
-    time(1799.999);
-    let (retry, late) = submit();
-    assert_ne!(first["request_id"], retry["request_id"]);
-    assert_eq!(first["idempotency_key"], retry["idempotency_key"]);
-    assert_eq!(first["expected_authority"], retry["expected_authority"]);
+    let first = submit();
     assert!(first.get("reconcile_only").is_none());
-    assert_eq!(retry["reconcile_only"], true);
-    assert_eq!(late["signal_id"], original["signal_id"]);
-    for seconds in [1800.0, 1801.0] {
-        time(seconds);
-        control(&f, ui, "composer_send");
-        f.send(
-            ui,
-            json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+    writeln!(pipe, "{first}").unwrap();
+    let original = recorded_frame(&f, "composer_result", &first["request_id"]);
+    assert_eq!(original["committed"], true);
+    timeout();
+    time(1799.999);
+    let lookup = submit();
+    writeln!(pipe, "{lookup}").unwrap();
+    let late = recorded_frame(&f, "composer_result", &lookup["request_id"]);
+    assert_eq!(late["committed"], true);
+    let reference = json!({"hub":late["hub"],"signal_id":late["signal_id"]});
+    assert_eq!(
+        reference,
+        json!({"hub":original["hub"],"signal_id":original["signal_id"]})
+    );
+    timeout();
+    let newer = if transition == "expired" {
+        for seconds in [1800.0, 1801.0] {
+            time(seconds);
+            control(&f, ui, "composer_send");
+            f.send(
+                ui,
+                json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+            );
+            let blocked = inspect(&f, ui);
+            assert_eq!(blocked.directory("composer_send")["enabled"], false);
+            assert_eq!(blocked.directory("composer_input")["text"], "Approved");
+            assert_eq!(blocked["composer_reply_signal_id"], parent);
+            assert!(blocked.directory("composer_error")["text"]
+                .as_str()
+                .unwrap()
+                .contains("Check Activity"));
+            assert_eq!(f.frames_for(ui, "send_signal").count(), 2);
+        }
+        None
+    } else {
+        let newer = submit();
+        assert_ne!(lookup["request_id"], newer["request_id"]);
+        assert_eq!(
+            inspect(&f, ui).directory("composer_send")["text"],
+            "Sending…"
         );
-        let blocked = inspect(&f, ui);
-        assert_eq!(blocked.directory("composer_send")["enabled"], false);
-        assert_eq!(blocked.directory("composer_input")["text"], "Approved");
-        assert_eq!(blocked["composer_reply_signal_id"], parent);
-        assert!(blocked.directory("composer_error")["text"]
-            .as_str()
-            .unwrap()
-            .contains("Check Activity"));
-        assert_eq!(f.frames_for(ui, "send_signal").count(), 2);
+        // Submit before protection expires; dispatch after the original reservation expires.
+        time(1800.0);
+        Some(newer)
+    };
+    for action in std::iter::once(&lookup).chain(newer.as_ref()) {
+        assert_ne!(action["request_id"], first["request_id"]);
+        assert_eq!(action["idempotency_key"], first["idempotency_key"]);
+        assert_eq!(action["expected_authority"], first["expected_authority"]);
+        assert_eq!(action["reconcile_only"], true);
+    }
+    if transition == "edited" {
+        f.send(ui, json!({"op":"test_composer_input","value":"New draft"}));
+    } else if transition == "deauthorized" {
+        let mut changed = live;
+        changed["hubs"][0]["authority_epoch"] = json!(0);
+        f.send(ui, changed);
     }
     f.send(ui, late.clone());
-    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    let assert_settled = || {
+        let settled = inspect(&f, ui);
+        assert_eq!(
+            settled["composer_open"],
+            matches!(transition, "edited" | "deauthorized")
+        );
+        assert_eq!(
+            render_state(&f, ui)["composer_reference"],
+            if transition == "deauthorized" {
+                Value::Null
+            } else {
+                reference.clone()
+            }
+        );
+        if transition == "edited" {
+            assert_eq!(settled.directory("composer_input")["text"], "New draft");
+            assert_eq!(settled.directory("composer_send")["enabled"], true);
+        } else if transition == "deauthorized" {
+            assert_eq!(settled.directory("composer_input")["text"], "Approved");
+            assert_eq!(settled.directory("composer_send")["enabled"], false);
+        }
+    };
+    assert_settled();
+    let hub = f.db("hub.sqlite");
+    let signal_id = late["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("local:")
+        .unwrap();
+    if let Some(newer) = &newer {
+        expire_composer_reservation(&f, signal_id);
+        writeln!(pipe, "{newer}").unwrap();
+        let failure = recorded_frame(&f, "composer_result", &newer["request_id"]);
+        assert_eq!(failure["committed"], false);
+        assert_eq!(failure["outcome_unknown"], true);
+        assert!(failure["signal_id"].is_null());
+        f.send(ui, failure);
+        f.send(ui, late.clone());
+        assert_settled();
+    }
     assert_eq!(
-        render_state(&f, ui)["composer_reference"]["signal_id"],
-        late["signal_id"]
+        f.frames_for(ui, "send_signal").count(),
+        2 + usize::from(newer.is_some())
     );
     assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
-    let signals = f
-        .db("hub.sqlite")
-        .query(
-            "SELECT signal_id FROM hub_signals WHERE signal_id IS NOT NULL",
-            &[],
-        )
+    let signals = hub
+        .query("SELECT signal_id FROM hub_signals ORDER BY seq", &[])
         .unwrap();
-    assert_eq!(signals.len(), 2, "One parent and one reply: {signals:?}");
+    assert_eq!(
+        signals,
+        vec![json!({"signal_id":parent}), json!({"signal_id":signal_id})]
+    );
+    assert_eq!(
+        hub.query("SELECT action FROM hub_audit_log WHERE action='ack'", &[])
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+fn expire_composer_reservation(f: &Fixture, signal_id: &str) -> u64 {
+    let now = cito_native::plugins::now_ms();
+    assert_eq!(f.db("state.sqlite").execute(
+        "UPDATE local_sent_idempotency SET expires_at_ms=? WHERE signal_id=? AND expires_at_ms>?", &[json!(now), json!(signal_id), json!(now)]
+    ).unwrap(), 1);
+    now
 }
 
 // Relay the companion's actual actions through the supervised stdio reader. Holding
@@ -1013,6 +1102,168 @@ fn recorded_frame(f: &Fixture, op: &str, request: &Value) -> Value {
 }
 
 #[test]
+fn legacy_composer_error_after_hub_commit_cannot_authorize_resend() {
+    use std::io::Write;
+
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, hub_port) = host.hub();
+    let proxy_port = port();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://","enabled":false},
+        "work":{"url":format!("http://127.0.0.1:{proxy_port}"),"authMode":"none","user":"alice"}
+    }}));
+    // Lose the publication response only after the backend has completed it.
+    // The daemon (not the relay) must produce the ambiguous error.
+    let proxy = f.dir.join("publication-proxy.py");
+    script(
+        &proxy,
+        r#"#!/usr/bin/env python3
+import http.server, json, sys, urllib.request
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        request = urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + self.path,
+            data=body, headers={k: v for k, v in self.headers.items()
+                if k.lower() in ('authorization', 'x-cito-user', 'content-type')})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            result = response.read()
+        if json.loads(body)['op'] == 'send_reply_from_human':
+            return
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(result)))
+        self.end_headers()
+        self.wfile.write(result)
+
+with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Proxy) as server:
+    print('{"op":"ready"}', flush=True)
+    server.serve_forever()
+"#,
+    );
+    let relay = f.spawn(
+        "python3",
+        &[
+            proxy.to_str().unwrap(),
+            &proxy_port.to_string(),
+            &hub_port.to_string(),
+        ],
+        &[],
+    );
+    wait(|| f.frames_for(relay, "ready").next().is_some());
+    let caller = f.provider("delivered_unconfirmed");
+    let mut pipe = composer_pipe(&f);
+    f.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Review"}),
+        caller,
+    );
+    let mut live = f.snapshot();
+    assert_eq!(
+        live.as_object_mut()
+            .unwrap()
+            .remove("composer_reconcile_only"),
+        Some(json!(true))
+    );
+    let ui = f.spawn(test_ui_binary(), &[], &[]);
+    f.send(ui, live.clone());
+    f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
+    let page = f.action_ok(latest(&f, ui, "open_directory"));
+    let target = page["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["harness"] == "fixture")
+        .unwrap()["scoped_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.send(ui, page);
+    control(&f, ui, &format!("dir_peer:{target}"));
+    control(&f, ui, &format!("msg_dir:{target}"));
+    f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+    f.send(ui, json!({"op":"test_composer_time","seconds":0.0}));
+    control(&f, ui, "composer_send");
+    let publish = latest(&f, ui, "send_signal");
+    assert_eq!(publish["hub"], "work");
+    assert!(publish.get("reconcile_only").is_none());
+    writeln!(pipe, "{publish}").unwrap();
+    let mut receipt = recorded_frame(&f, "composer_result", &publish["request_id"]);
+    assert_eq!(receipt["ok"], false, "{receipt}");
+    assert_eq!(receipt["committed"], false);
+    assert!(
+        receipt["error"]
+            .as_str()
+            .unwrap()
+            .contains("closed by peer"),
+        "{receipt}"
+    );
+    // Relay the ambiguous error with the previous daemon's field set.
+    assert_eq!(
+        receipt.as_object_mut().unwrap().remove("outcome_unknown"),
+        Some(json!(true))
+    );
+    let hub = host.db("hub/hub.sqlite");
+    let signals = || {
+        hub.query("SELECT signal_id FROM hub_signals ORDER BY seq", &[])
+            .unwrap()
+    };
+    let original = signals();
+    assert_eq!(original.len(), 1, "{original:?}");
+    let signal_id = original[0]["signal_id"].as_str().unwrap();
+
+    f.send(ui, receipt);
+    let assert_blocked = |reason: &str| {
+        control(&f, ui, "composer_send");
+        f.send(
+            ui,
+            json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+        );
+        let blocked = inspect(&f, ui);
+        assert_eq!(blocked["composer_open"], true);
+        assert_eq!(blocked.directory("composer_input")["text"], "Approved");
+        assert_eq!(blocked.directory("composer_send")["enabled"], false);
+        assert!(blocked.directory("composer_error")["text"]
+            .as_str()
+            .unwrap()
+            .contains(reason));
+        assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
+        assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+    };
+    assert_blocked("cannot verify");
+    let mut offline = live.clone();
+    let work = offline["hubs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|h| h["name"] == "work")
+        .unwrap();
+    work["status"] = json!("disconnected");
+    work["connected"] = json!(false);
+    f.send(ui, offline);
+    f.send(ui, json!({"op":"test_composer_time","seconds":1801.0}));
+    let now = expire_composer_reservation(&f, signal_id);
+    assert_eq!(
+        hub.execute(
+            "UPDATE hub_signals SET created_ms=? WHERE signal_id=?",
+            &[json!(now - 1_800_001), json!(signal_id)]
+        )
+        .unwrap(),
+        1
+    );
+    f.send(ui, live);
+    assert_blocked("Retry protection expired");
+    assert_eq!(signals(), original);
+    assert_eq!(
+        hub.query("SELECT id FROM hub_audit_log WHERE action='send'", &[])
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+}
+
+#[test]
 fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races() {
     use std::io::Write;
     let _lock = serial();
@@ -1027,11 +1278,22 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
         Offline,
         Replaced,
         Legacy,
+        LegacySuccess,
         Marked,
     }
     use Case::*;
     for case in [
-        Expired, Pruned, Pending, Recovered, Unsent, Late, Offline, Replaced, Legacy, Marked,
+        Expired,
+        Pruned,
+        Pending,
+        Recovered,
+        Unsent,
+        Late,
+        Offline,
+        Replaced,
+        Legacy,
+        LegacySuccess,
+        Marked,
     ] {
         eprintln!("Composer case: {case:?}");
         let f = Fixture::new(json!({}));
@@ -1042,7 +1304,7 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
         let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "0.5")]);
         let mut live = f.snapshot();
         assert_eq!(live["composer_reconcile_only"], true);
-        if case == Legacy {
+        if matches!(case, Legacy | LegacySuccess) {
             live.as_object_mut()
                 .unwrap()
                 .remove("composer_reconcile_only");
@@ -1094,6 +1356,7 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
         let mut requests = 1;
         if case == Unsent {
             assert_eq!(receipt["outcome_unknown"], false, "{receipt}");
+            assert_eq!(receipt["committed"], false);
             assert!(published().is_empty() && allocated().is_empty() && count() == 0);
             f.send(ui, receipt);
             assert_eq!(
@@ -1148,7 +1411,7 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
                 f.send(ui, json!({"op":"test_cancel_marked"}));
                 wait(|| inspect(&f, ui)["composer_open"] == false);
             }
-            Unsent => f.send(ui, receipt.clone()),
+            Unsent | LegacySuccess => f.send(ui, receipt.clone()),
             Legacy => wait(|| {
                 inspect(&f, ui).directory("composer_error")["text"]
                     .as_str()
@@ -1206,8 +1469,8 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
                     )
                     .unwrap();
                     assert_eq!(probe.join().unwrap().0, 200);
-                    let now = cito_native::plugins::now_ms();
-                    assert_eq!(state.execute("UPDATE local_sent_idempotency SET expires_at_ms=? WHERE expires_at_ms>?", &[json!(now),json!(now)]).unwrap(), 1);
+                    let now =
+                        expire_composer_reservation(&f, original[0]["signal_id"].as_str().unwrap());
                     hub.execute(
                         "UPDATE hub_signals SET created_ms=?",
                         &[json!(now - 1_800_001)],
@@ -1338,6 +1601,7 @@ fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_l
     assert_ne!(expired["request_id"], retry["request_id"]);
     for frame in [
         json!({"op":"composer_result","ok":true,"request_id":expired["request_id"]}),
+        json!({"op":"composer_result","source_op":"send_signal","ok":false,"committed":false,"outcome_unknown":false,"request_id":expired["request_id"]}),
         json!({"op":"state","source_op":"send_signal","request_id":retry["request_id"],"ok":true}),
     ] {
         f.send(ui, frame);

@@ -1084,7 +1084,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     let changed = changedHubAuthorities(from: current, to: projection, live: source.1)
                     return current.filter { !changed.contains($0.name) }
                 }
-                if advanceComposer(.receipt(receipt, hubs: composerAuthorities)) { return true }
+                let activeRequest = pendingComposer?.requestId
+                if advanceComposer(.receipt(receipt, hubs: composerAuthorities)) {
+                    // A verified older receipt can settle the currently pending lookup.
+                    if let activeRequest, activeRequest != request {
+                        receiptTimers.removeValue(forKey: activeRequest)?.invalidate()
+                    }
+                    return true
+                }
             }
             if request == pendingBulkActivityRequest,
                (operation == ActivityBulkIntent.markRead.operation || operation == ActivityBulkIntent.clearHistory.operation || receipt.operation == nil),

@@ -111,33 +111,38 @@ struct ComposerAttempts {
                   receipt.operation == nil || receipt.operation == "send_signal" else { return (self, nil) }
             // A state refresh is not a send receipt, even with the same request ID.
             guard receipt.failed || receipt.op == "composer_result" else { return (self, nil) }
-            guard var submission = attempt?.submission else { return (self, nil) }
-            // A verified original commit can overtake its lookup. An older failure
-            // or legacy receipt cannot settle a newer request.
+            guard var submission = attempt?.submission,
+                  case .unresolved(let requests, _) = submission.intent.publication,
+                  requests.contains(request) else { return (self, nil) }
+            let hub = submission.owner.hub
+            let current = hubs.first { $0.name == hub && $0.enabled }
+            let sameAuthority = receipt.authority_changed != true && (receipt.hub == nil || receipt.hub == hub) &&
+                submission.authority.sharesChannelAuthority(with: current)
+            let reference = receipt.composerReference.flatMap { value in
+                value.scopedID.hasPrefix("\(hub):") || value.scopedID.hasPrefix("signal/\(hub):") ? value : nil
+            }
+            // An older request can supply proof of publication, but cannot reject
+            // or revoke the newer attempt.
             if submission.requestId != request {
-                guard submission.intent.originalRequest == request, receipt.committed == true,
-                      !receipt.failed, receipt.composerReference != nil else { return (self, nil) }
+                guard sameAuthority, receipt.committed == true, !receipt.failed,
+                      reference != nil else { return (self, nil) }
             }
             next.attempt = nil
             let message = (receipt.error ?? receipt.warning).flatMap { $0.isEmpty ? nil : $0 }
-            let hub = submission.owner.hub
-            guard receipt.authority_changed != true, receipt.hub == nil || receipt.hub == hub,
-                  let current = hubs.first(where: { $0.name == hub && $0.enabled }),
-                  submission.authority.sharesChannelAuthority(with: current) else {
+            guard sameAuthority, let current else {
                 next.invalidate(hub: hub)
                 next.awaitingAuthority.insert(hub)
                 return (next, .settledOutsideAuthority(submission))
             }
             guard !receipt.failed, receipt.committed ?? (receipt.ok == true) else {
-                if pending != nil, submission.intent.originalRequest == nil, receipt.op == "composer_result",
-                   receipt.ok == false, receipt.committed != true, receipt.outcome_unknown != true {
+                if pending != nil, requests.count == 1, receipt.op == "composer_result",
+                   receipt.ok == false, receipt.committed == false, receipt.outcome_unknown == false {
                     return (next, .rejected(submission, message))
                 }
                 next.attempt = .uncertain(submission)
-                return (next, .unknown(submission, submission.intent.originalRequest == nil ? message : nil))
+                return (next, .unknown(submission, requests.count == 1 ? message : nil))
             }
-            let reference = receipt.composerReference
-            if let id = receipt.signal_id, reference == nil || !(id.hasPrefix("\(hub):") || id.hasPrefix("signal/\(hub):")) {
+            if receipt.signal_id != nil, reference == nil {
                 next.attempt = .uncertain(submission)
                 return (next, .unknown(submission))
             }
@@ -268,7 +273,7 @@ extension Companion {
             let listenerID: String
             let target: String
         }
-        // Capture the pre-submit state: a lookup failure is never a rejection of the original send.
+        // Capture the unresolved intent, including this request and any earlier lookups.
         let intent: ComposerDraft.Intent
         let owner: DiagnosticOwner
         var requestId: String? { owner.requestID }

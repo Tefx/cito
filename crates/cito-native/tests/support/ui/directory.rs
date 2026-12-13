@@ -3784,7 +3784,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     assert!(!failed["request_id"].as_str().unwrap().is_empty());
     f.send(
         p,
-        json!({"op":"composer_result","ok":false,"error":"Hub unavailable. Retry.","request_id":failed["request_id"]}),
+        json!({"op":"composer_result","ok":false,"committed":false,"outcome_unknown":false,"error":"Hub unavailable. Retry.","request_id":failed["request_id"]}),
     );
     let s = inspect(&f, p);
     assert_eq!(s["composer_open"], true);

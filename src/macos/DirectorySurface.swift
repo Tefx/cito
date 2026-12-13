@@ -1040,7 +1040,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     var hasUnsavedComposerText: Bool {
-        pendingComposer != nil || composerState.draft?.intent.originalRequest != nil || !composerDraftText.isEmpty ||
+        pendingComposer != nil || composerState.draft?.intent.isUnresolved == true || !composerDraftText.isEmpty ||
             (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true
     }
 
@@ -1049,7 +1049,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
               (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true else { return }
         composerDraftEdited()
         let now = composerNow()
-        guard let submission = composerState.draft, let authority = submission.authority, composerAvailabilityError(at: now) == nil else {
+        guard var submission = composerState.draft, let authority = submission.authority, composerAvailabilityError(at: now) == nil else {
             layoutComposer()
             updateDirectoryWarnings()
             return
@@ -1078,7 +1078,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             action["expected_authority"] = ["epoch": epoch, "endpoint": authority.resolvedEndpoint,
                                             "auth_mode": authority.auth_mode, "principal_id": principal] as [String: Any]
         }
-        if submission.intent.originalRequest != nil { action["reconcile_only"] = true }
+        if submission.intent.isUnresolved { action["reconcile_only"] = true }
         var replyAck: PendingComposerSend.ReplyAck?
         if let reply = submission.replyIdentity, !reply.signalID.isEmpty {
             let current = activityAllItems.first { $0.activityIdentity == reply }
@@ -1097,8 +1097,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let owner = bannerOwner(surface: .directory, op: "send_signal", hub: submission.hub,
                                 requestID: requestId, inlineTarget: .directoryAction)
-        if case .fresh = submission.intent.publication {
-            composerState.draft?.intent.publication = .unresolved(request: requestId, since: now)
+        switch submission.intent.publication {
+        case .accepted: return
+        case .unresolved(let requests, let since):
+            submission.intent.publication = .unresolved(requests: requests.union([requestId]), since: since)
+        case .fresh:
+            submission.intent.publication = .unresolved(requests: [requestId], since: now)
             // The timer refreshes idle controls. Admission always checks the clock independently.
             let timer = Timer(timeInterval: ComposerDraft.Intent.protectionWindow, repeats: false) { [weak self] _ in
                 self?.layoutComposer()
@@ -1107,6 +1111,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             composerExpiryTimer = timer
             RunLoop.main.add(timer, forMode: .common)
         }
+        composerState.draft = submission
         pendingComposer = PendingComposerSend(intent: submission.intent, owner: owner, replyAck: replyAck,
                                              authority: authority, scopeRevision: workspaceNavigation.scopeRevision)
         setComposerStatus("")

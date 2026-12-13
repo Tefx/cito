@@ -1526,7 +1526,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         send_companion(
             &f,
             p,
-            json!({"op":"composer_result","ok":false,"request_id":submitted["request_id"],"error":error}),
+            json!({"op":"composer_result","ok":false,"committed":false,"outcome_unknown":false,"request_id":submitted["request_id"],"error":error}),
         );
         let s = stress_inspect();
         assert_eq!(s.directory("composer_input")["text"], "Keep this draft");
