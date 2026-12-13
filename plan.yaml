@@ -75074,7 +75074,7 @@ phases:
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
       Mac Captures)
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent multimodal visual, UX, and accessibility audit of all 5 redesigned\
       \ public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),\
@@ -75129,8 +75129,6 @@ phases:
     - v104.consolidate-and-release-build
     - v104.fix-site-docs-and-pages-guard
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-13T11:36:08.192889Z'
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
