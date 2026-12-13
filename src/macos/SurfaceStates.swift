@@ -344,7 +344,7 @@ extension Companion {
         if let field = composerInputField, ending == nil || ending === field, let editor = field.currentEditor(),
            (editor as? NSTextInputClient)?.hasMarkedText() == true || !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
             field.stringValue = editor.string
-            composerState.draft?.idempotencyKey = UUID().uuidString
+            composerDraftEdited()
         }
         for (field, text) in liveSettingsDrafts where ending == nil || ending === field {
             guard let id = field.identifier?.rawValue else { continue }
@@ -363,7 +363,7 @@ extension Companion {
     var hasUnsavedDrafts: Bool {
         sessionRenameDraft.map { !(renameField?.currentEditor()?.string ?? $0.text).utf8.elementsEqual($0.initialTitle.utf8) } == true ||
             (renameField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
-            !composerDraftText.isEmpty || pendingComposer != nil || (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
+            hasUnsavedComposerText ||
             !liveSettingsDrafts.isEmpty || hubForm.hasUnsavedDraft ||
             hostNameEditor.draft != nil || hostPort.draft.map { $0 != settings?.host_hub.port.description } == true ||
             settingsChannels.editors.values.contains { !$0.drafts.isEmpty }
@@ -480,7 +480,7 @@ extension Companion {
             sessionRenameDraft?.text = field.stringValue
             return
         }
-        if let field = obj.object as? NSTextField, field === composerInputField { composerState.draft?.idempotencyKey = UUID().uuidString }
+        if let field = obj.object as? NSTextField, field === composerInputField { composerDraftEdited() }
         if let field = obj.object as? NSTextField, field.identifier?.rawValue == "host_hub_port" {
             editHostPort(field.stringValue)
         }

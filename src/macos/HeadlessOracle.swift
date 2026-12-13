@@ -70,7 +70,7 @@ extension Companion {
     private func activityControlSelection(_ id: String) -> Int? {
         guard id.hasPrefix("activity_row:") else { return nil }
         let identity = id.dropFirst("activity_row:".count)
-        return directoryMode == "activity" ? activityFilteredItems.firstIndex { $0.activityIdentity == identity } ?? -1 : -1
+        return directoryMode == "activity" ? activityFilteredItems.firstIndex { $0.activityIdentity.controlID == identity } ?? -1 : -1
     }
 
     private func appearanceTargets() -> [any NSAppearanceCustomization] {
@@ -181,6 +181,12 @@ extension Companion {
             if op == "test_resize_panel", let width = object["width"] as? CGFloat, let height = object["height"] as? CGFloat {
                 let panel = object["surface"] as? String == "settings" ? settingsPanel : directoryPanel
                 panel?.setContentSize(NSSize(width: width, height: height))
+                return true
+            }
+            if op == "test_composer_time", let seconds = object["seconds"] as? TimeInterval {
+                composerNow = { Date(timeIntervalSinceReferenceDate: seconds) }
+                layoutComposer()
+                updateDirectoryWarnings()
                 return true
             }
             if op == "test_clipboard_writes", let enabled = object["enabled"] as? Bool {
@@ -452,7 +458,7 @@ extension Companion {
                     }
                     if object["refresh"] != nil {
                         let mounted: MenuControl? = self.findView(in: root, id: id)
-                        diagnostic("tracked-row-press \(RunLoop.current.currentMode == .eventTracking) \(mounted === control) \(self.selectedActivity?.activityIdentity ?? "")")
+                        diagnostic("tracked-row-press \(RunLoop.current.currentMode == .eventTracking) \(mounted === control) \(self.selectedActivity?.activityIdentity.controlID ?? "")")
                     }
                     NSApp.postEvent(up, atStart: true)
                 }
@@ -651,6 +657,16 @@ extension Companion {
                 let roots: [NSView]
                 if let row = activityControlSelection(id) {
                     guard row >= 0, !activityClearConfirm, let table = directoryTableView else { return true }
+                    if object["pointer"] as? Bool == true, let window = table.window {
+                        makeEventProbeKey(window)
+                        let rect = table.rect(ofRow: row)
+                        let point = NSPoint(x: rect.midX, y: rect.midY)
+                        guard let down = mouseEvent(.leftMouseDown, in: table, at: point),
+                              let up = mouseEvent(.leftMouseUp, in: table, at: point) else { return true }
+                        NSApp.postEvent(up, atStart: true)
+                        window.sendEvent(down)
+                        return true
+                    }
                     table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                     openActivitySelection(row, editing: false)
                     return true
@@ -1941,8 +1957,6 @@ extension Companion {
             settingsItems.append(sheet)
         }
         let selectedId: String
-        let selectedActivity = directoryMode == "activity" && activityFilteredItems.indices.contains(directorySelectedIndex)
-            ? activityFilteredItems[directorySelectedIndex] : nil
         if directoryMode == "activity" {
             selectedId = selectedActivity?.signal_id ?? ""
         } else if directoryRows.indices.contains(directorySelectedIndex) {

@@ -874,6 +874,100 @@ fn control_reopen_opens_settings_before_remote_inventory_settles() {
     l.until(|s| s.settings("settings_channel:remote-channel").is_object());
 }
 
+pub(super) fn publish_and_hold_receipt(f: &Fixture, action: &Value) -> Value {
+    assert_eq!(f.action_ok(action.clone())["committed"], true);
+    let receipt = || {
+        ui_frames(f).into_iter().find(|frame| {
+            frame["op"] == "composer_result" && frame["request_id"] == action["request_id"]
+        })
+    };
+    wait(|| receipt().is_some());
+    let receipt = receipt().unwrap();
+    assert_eq!(receipt["committed"], true);
+    receipt
+}
+
+#[test]
+fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
+    f.tool(
+        "cito_send",
+        json!({"to":"@self","message":"Review?"}),
+        caller,
+    );
+    wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
+    let ui = f.spawn(
+        test_ui_binary(),
+        &[],
+        &[("CITO_UI_RECEIPT_TIMEOUT", "0.35")],
+    );
+    f.send(ui, f.snapshot());
+    f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+    let page = f.action_ok(latest(&f, ui, "open_directory"));
+    let parent = page["activity"][0]["signal_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.send(ui, page);
+    control(&f, ui, &format!("reader_reply:local:{parent}"));
+    f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+    let time = |seconds: f64| f.send(ui, json!({"op":"test_composer_time","seconds":seconds}));
+    let submit = || {
+        control(&f, ui, "composer_send");
+        let action = latest(&f, ui, "send_signal");
+        let receipt = publish_and_hold_receipt(&f, &action);
+        wait(|| {
+            inspect(&f, ui).directory("composer_error")["text"]
+                == "Send outcome unknown. Check Activity before retrying."
+        });
+        (action, receipt)
+    };
+    time(0.0);
+    let (first, original) = submit();
+    time(1799.999);
+    let (retry, late) = submit();
+    assert_ne!(first["request_id"], retry["request_id"]);
+    assert_eq!(first["idempotency_key"], retry["idempotency_key"]);
+    assert_eq!(first["expected_authority"], retry["expected_authority"]);
+    assert_eq!(late["signal_id"], original["signal_id"]);
+    for seconds in [1800.0, 1801.0] {
+        time(seconds);
+        control(&f, ui, "composer_send");
+        f.send(
+            ui,
+            json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+        );
+        let blocked = inspect(&f, ui);
+        assert_eq!(blocked.directory("composer_send")["enabled"], false);
+        assert_eq!(blocked.directory("composer_input")["text"], "Approved");
+        assert_eq!(blocked["composer_reply_signal_id"], parent);
+        assert!(blocked.directory("composer_error")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Check Activity"));
+        assert_eq!(f.frames_for(ui, "send_signal").count(), 2);
+    }
+    f.send(ui, late.clone());
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    assert_eq!(
+        render_state(&f, ui)["composer_reference"]["signal_id"],
+        late["signal_id"]
+    );
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+    let signals = f
+        .db("hub.sqlite")
+        .query(
+            "SELECT signal_id FROM hub_signals WHERE signal_id IS NOT NULL",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(signals.len(), 2, "One parent and one reply: {signals:?}");
+}
+
 #[test]
 fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_listener() {
     let _lock = serial();

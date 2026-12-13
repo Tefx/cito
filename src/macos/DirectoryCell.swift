@@ -11,9 +11,7 @@ extension String {
 }
 
 extension ActivityItem {
-    // Hub names cannot contain colons; the entire suffix is the opaque signal ID.
-    var activityIdentity: String { "\(hub):\(signal_id)" }
-    var copyFeedbackKey: TransientFeedbackStore.Key { .init(.activityCopy, activityIdentity) }
+    var copyFeedbackKey: TransientFeedbackStore.Key { .init(.activityCopy, activityIdentity.controlID) }
 
     var senderPrefix: String { readerSender + " → " }
 
@@ -247,7 +245,7 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
     func configure(with item: ActivityItem, harnesses: [String: HarnessMeta]) {
         self.item = item
         identifier = Self.reuseID
-        let id = item.activityIdentity
+        let id = item.activityIdentity.controlID
         inspectionId = "activity_row:\(id)"
         let harness = item.from_harness ?? item.target_harness
         let headline = [item.senderPrefix + item.readerDestination,

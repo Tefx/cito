@@ -75,7 +75,7 @@ extension Companion {
         discard.hasDestructiveAction = true
         alert.beginSheetModal(for: panel) { [weak self] response in
             guard let self, response == .alertSecondButtonReturn,
-                  self.composerState.draft?.idempotencyKey == draft.idempotencyKey else { return }
+                  self.composerState.draft?.intent.key == draft.intent.key else { return }
             self.closeComposer()
         }
     }

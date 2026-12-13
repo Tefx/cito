@@ -4698,6 +4698,155 @@ fn show_more_reports_only_the_current_rows_failure_or_timeout() {
 }
 
 #[test]
+fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let suffix = "1000000000000000";
+    register_search_peer(port, suffix, "Review", "acme/service", "Release review");
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"}}}),
+    );
+    f.recording_daemon();
+    let inbox = || {
+        f.rows("SELECT listener_id FROM local_listeners WHERE hub='work' AND harness='human' AND status='ACTIVE'")
+    };
+    wait(|| !inbox().is_empty());
+    let node = inbox()[0]["listener_id"].as_str().unwrap().to_owned();
+    let signals = [
+        ("thread:\u{e9}", "thread:%C3%A9", "First body. ".repeat(130)),
+        (
+            "thread:e\u{301}",
+            "thread:e%CC%81",
+            "Second body. ".repeat(130),
+        ),
+    ];
+    for (id, _, body) in &signals {
+        let (status, result) = http(
+            port,
+            "/v1/rpc",
+            Some(
+                &json!({"op":"js_publish","subject":format!("cito.signal.{node}"),
+            "data":{"signal_id":id,"to":node,"message":body,"from":{"principal_id":"none#bob","user":"bob","host_name":"desktop","harness":"agent","listener_id":format!("bob-{suffix}"),"title":"Review"}}}),
+            ),
+        );
+        assert_eq!((status, &result["ok"]), (200, &json!(true)), "{result}");
+    }
+    wait(|| {
+        f.rows("SELECT signal_id FROM local_signals WHERE hub='work'")
+            .len()
+            == 2
+    });
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+    let page = f.action_ok(latest(&f, ui, "open_directory"));
+    let rows = page["activity"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let [first, second] = [0, 1].map(|index| {
+        assert_eq!(rows[index]["message_truncated"], true);
+        assert_eq!(rows[index]["can_reply"], true, "{}", rows[index]);
+        signals
+            .iter()
+            .find(|(id, _, _)| rows[index]["signal_id"] == *id)
+            .unwrap()
+    });
+    assert_ne!(first.0, second.0);
+    f.send(ui, page);
+    let press = |action: &str, key: &str| control(&f, ui, &format!("{action}:work:{key}"));
+    let capture = |op: &str, id: &str| {
+        let action = latest(&f, ui, op);
+        assert_eq!(action["hub"], "work");
+        assert_eq!(action["signal_id"], id);
+        action
+    };
+    let delayed = |(id, key, body): &(&str, &str, String)| {
+        press("activity_row", key);
+        let read = f.action_ok(capture("read_activity_message", id));
+        assert_eq!(read["message"], *body);
+        press("reader_copy", key);
+        let copy = capture("copy_activity_message", id);
+        f.action_ok(copy.clone());
+        let receipt = || {
+            ui_frames(&f)
+                .into_iter()
+                .find(|v| v["op"] == "activity_message" && v["request_id"] == copy["request_id"])
+        };
+        wait(|| receipt().is_some());
+        [read, receipt().unwrap()]
+    };
+    f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
+    let stale = delayed(first);
+    press("mark_read_activity", first.1);
+    f.action_ok(capture("ack_signals", first.0));
+    let current = delayed(second);
+    assert_eq!(inspect(&f, ui)["directory_selected_index"], 1);
+    // The first row changes under a live selection and two pending requests.
+    f.send(ui, json!({"op":"test_directory_query","query":""}));
+    let refresh = f.action_ok(latest(&f, ui, "query_directory"));
+    assert_eq!(refresh["activity"][0]["unread"], false);
+    assert_eq!(refresh["activity"][1]["unread"], true);
+    f.send(ui, refresh);
+    for frame in stale {
+        f.send(ui, frame);
+        let s = inspect(&f, ui);
+        assert_eq!(
+            s["directory_selected_activity"],
+            json!({"hub":"work","signal_id":second.0})
+        );
+        assert_eq!(
+            s.directory(&format!("activity_row:work:{}", second.1))["selected"],
+            true
+        );
+        assert_eq!(s["clipboard"], "Unchanged");
+        assert!(!s.directory("reader_text")["text"]
+            .as_str()
+            .unwrap()
+            .contains(&first.2));
+    }
+    for frame in current {
+        f.send(ui, frame);
+    }
+    let s = inspect(&f, ui);
+    assert_eq!(s["clipboard"], second.2);
+    assert!(s.directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(&second.2));
+    assert!(s["activity_copy_remaining"][format!("work:{}", second.1)].is_number());
+    assert!(s["activity_copy_remaining"][format!("work:{}", first.1)].is_null());
+    press("reader_remove", first.1);
+    press("reader_reply", first.1);
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    assert_eq!(f.frames_for(ui, "clear_activity_history").count(), 0);
+    press("mark_read_activity", second.1);
+    f.action_ok(capture("ack_signals", second.0));
+    press("reader_reply", second.1);
+    f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+    press("activity_row", first.1);
+    press("reader_reply", first.1);
+    assert_eq!(inspect(&f, ui)["composer_reply_signal_id"], second.0);
+    press("activity_row", second.1);
+    control(&f, ui, "composer_send");
+    let reply = latest(&f, ui, "send_signal");
+    assert_eq!(reply["in_reply_to"], format!("work:{}", second.0));
+    let receipt = settlement::publish_and_hold_receipt(&f, &reply);
+    f.send(ui, receipt);
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 2);
+    press("reader_remove", second.1);
+    f.action_ok(capture("clear_activity_history", second.0));
+    assert_eq!(
+        f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=0")[0]["signal_id"],
+        first.0
+    );
+    assert_eq!(
+        f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=1")[0]["signal_id"],
+        second.0
+    );
+}
+
+#[test]
 fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -5214,6 +5363,73 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                 restored["directory_selected_activity"],
                 json!({"hub":"personal","signal_id":"stress"})
             );
+
+            let replyable = |id: &str| {
+                json!({"hub":"personal","signal_id":id,"listener_id":"c_target","from_user":"bob",
+                "from_host_name":"desktop","from_scoped_id":"personal:sender","target_harness":"human","target_title":"You",
+                "message":"Review?","created_at":"2030-01-01T00:00:00Z","unread":true,"can_reply":true})
+            };
+            send_fixture(
+                &f,
+                p,
+                json!({"op":"directory","peers":[],"activity":[replyable("stress"),replyable("other")]}),
+            );
+            let click = |id: &str| f.send(p, json!({"op":"test_control","id":id,"pointer":true}));
+            let enter = || {
+                f.send(p, json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}))
+            };
+            let check_editor = || {
+                let s = inspect(&f, p);
+                assert_eq!(s.directory("message_reader")["hidden"], false);
+                assert_eq!(s["composer_reply_signal_id"], "stress");
+                assert!(s["field_editors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["id"] == "composer_input" && e["attached"] == true));
+                assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+                s
+            };
+            click("activity_row:personal:stress");
+            check_editor();
+            click("reader_back");
+            let list = inspect(&f, p);
+            assert_eq!(list.directory("message_reader")["hidden"], true);
+            assert_eq!(
+                list.directory("activity_row:personal:stress")["selected"],
+                true
+            );
+            assert_eq!(list["composer_open"], false);
+            enter();
+            check_editor();
+            f.send(
+                p,
+                json!({"op":"test_editor_marked","surface":"directory","value":"Draft"}),
+            );
+            click("reader_back");
+            assert_eq!(check_editor()["field_editors"][0]["marked"], true);
+            f.send(p, json!({"op":"test_end_editing"}));
+            f.send(p, json!({"op":"test_composer_input","value":"Approved"}));
+            click("reader_back");
+            inspect(&f, p);
+            click("activity_row:personal:other");
+            let draft = inspect(&f, p);
+            assert_eq!(draft["composer_reply_signal_id"], "stress");
+            assert_eq!(draft.directory("composer_input")["text"], "Approved");
+            assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+            control(&f, p, "composer_send");
+            assert_eq!(
+                latest(&f, p, "send_signal")["in_reply_to"],
+                "personal:stress"
+            );
+            f.send(p, json!({"op":"test_composer_input","value":""}));
+            click("reader_back");
+            inspect(&f, p);
+            enter();
+            let pending = inspect(&f, p);
+            assert_eq!(pending["composer_reply_signal_id"], "stress");
+            assert_eq!(pending.directory("composer_send")["enabled"], false);
+            assert_eq!(f.frames_for(p, "send_signal").count(), 1);
         }
     }
 }

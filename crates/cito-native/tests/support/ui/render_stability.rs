@@ -644,17 +644,10 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
         json!({"op":"test_composer_input","value":"Submitted text"}),
     );
     f.send(ui, json!({"op":"test_focus_field","id":"composer_input"}));
+    f.send(ui, json!({"op":"test_composer_time","seconds":100}));
     press_return();
     let submitted = latest(&f, ui, "send_signal");
-    f.action_ok(submitted.clone());
-    let mut receipt = None;
-    wait(|| {
-        receipt = ui_frames(&f).into_iter().find(|frame| {
-            frame["op"] == "composer_result" && frame["request_id"] == submitted["request_id"]
-        });
-        receipt.is_some()
-    });
-    let receipt = receipt.unwrap();
+    let receipt = settlement::publish_and_hold_receipt(&f, &submitted);
     assert_eq!(receipt["ok"], true);
     let published = f
         .db("hub.sqlite")
@@ -672,10 +665,25 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
             == "Send outcome unknown. Check Activity before retrying."
     });
     assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
+    f.send(ui, json!({"op":"test_composer_time","seconds":1901}));
+    press_return();
+    let expired = inspect(&f, ui);
+    assert_eq!(expired.directory("composer_send")["enabled"], false);
+    assert_eq!(
+        expired.directory("composer_input")["text"],
+        "Submitted text"
+    );
+    assert!(expired.directory("composer_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Edit the draft"));
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
     f.send(
         ui,
         json!({"op":"test_composer_input","value":"A newer edit"}),
     );
+    // The field schedules its layout after AppKit finishes editing.
+    wait(|| inspect(&f, ui).directory("composer_send")["enabled"] == true);
     f.send(ui, receipt.clone());
     assert_eq!(
         inspect(&f, ui).directory("composer_input")["text"],

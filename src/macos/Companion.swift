@@ -100,7 +100,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let previousChange = appPasteboard.changeCount
         appPasteboard.clearContents()
         guard appPasteboard.setString(text, forType: .string),
-              appPasteboard.changeCount != previousChange, readPasteboardString() == text else {
+              appPasteboard.changeCount != previousChange, readPasteboardString().utf8.elementsEqual(text.utf8) else {
             if let key { self.feedback.expire(key) }
             return false
         }
@@ -218,6 +218,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var composerDraftText: String { composerInputField?.currentEditor()?.string ?? composerInputField?.stringValue ?? "" }
 
     var composerAttempts = ComposerAttempts()
+    var composerNow: () -> Date = Date.init
+    var composerExpiryTimer: Timer?
     var settings: SettingsPayload? { didSet { discardOutOfScopeBanners() } }
 
     var hostNameEditor = HostNameEditor()
@@ -1053,21 +1055,19 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 pendingMessageCopy = nil
                 guard directoryVisible, matchesActivityProjection, !activityClearConfirm,
                       appPasteboard.changeCount == copy.changeCount, let item = selectedActivity,
-                      item.hub == copy.hub, item.signal_id == copy.signalId else { refreshMessageReader(); return true }
+                      item.activityIdentity == copy.identity else { refreshMessageReader(); return true }
                 copyReaderText(text, for: item)
                 return true
             }
             if case let .pending(identity, bodyRequest) = activityBody, request == bodyRequest,
                receipt.operation == nil || operation == "read_activity_message",
                failed || receipt.op == "activity_message_body" || projectionUnavailable {
-                guard directoryVisible, activeDirectoryMode == .activity,
-                      activityFilteredItems.indices.contains(directorySelectedIndex),
-                      activityFilteredItems[directorySelectedIndex].activityIdentity == identity else {
+                guard directoryVisible, matchesActivityProjection, selectedActivity?.activityIdentity == identity else {
                     activityBody = nil
                     return true
                 }
                 if !failed, receipt.error == nil, let frame, let hub = frame.hub, let signal = frame.signal_id,
-                   identity == "\(hub):\(signal)", let text = frame.message {
+                   identity == ActivityIdentity(hub: hub, signalID: signal), let text = frame.message {
                     activityBody = .expanded(identity: identity, fullBody: text)
                 } else {
                     if request == latestDirectoryActionRequestId { settleDirectoryAction(message ?? "Message retrieval failed.") }

@@ -138,11 +138,12 @@ extension Companion {
     }
 
     func backToActivityList() {
+        guard (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
         workspaceView?.reading = false
+        if composerReplySignalId != nil, !hasUnsavedComposerText { closeComposer(restoringFocus: false) }
         layoutWorkspaceChrome()
-        if let table = directoryTableView, let item = selectedActivity,
-           let index = activityFilteredItems.firstIndex(where: { $0.activityIdentity == item.activityIdentity }) {
-            table.scrollRowToVisible(index)
+        if let table = directoryTableView, selectedActivity != nil {
+            table.scrollRowToVisible(directorySelectedIndex)
             directoryPanel?.makeFirstResponder(table)
         }
     }
@@ -169,7 +170,7 @@ extension Companion {
         let identity = item.activityIdentity
         func command(_ name: String, _ id: String, enabled: Bool = true,
                      run: @escaping (Companion, ActivityItem, MenuControl) -> Void) -> MessageReaderView.Action {
-            .init(title: name, id: "\(id):\(identity)", enabled: enabled && !activityClearConfirm) { [weak self] control in
+            .init(title: name, id: "\(id):\(identity.controlID)", enabled: enabled && !activityClearConfirm) { [weak self] control in
                 guard let self, self.directoryVisible, self.matchesActivityProjection, !self.activityClearConfirm,
                       let current = self.selectedActivity, current.activityIdentity == identity else { return }
                 run(self, self.presentedActivity(current), control)
@@ -198,7 +199,7 @@ extension Companion {
     private func showActivityDetails(_ item: ActivityItem) {
         let details = ["Hub: \(item.hub)", "Signal ID: \(item.signal_id)", "From: \(item.from_scoped_id ?? item.readerSender)",
                        "To: \(item.target_scoped_id ?? item.readerDestination)", "Time: \(item.created_at)",
-                       item.in_reply_to.map { "Parent: \($0)" }].compactMap { $0 }.joined(separator: "\n")
+                       item.in_reply_to.map { "Parent: \($0.wrappedValue)" }].compactMap { $0 }.joined(separator: "\n")
         let recovery: (() -> Void)?
         if item.activityHeldReason != nil || item.replyUnavailable {
             // Retained mail may outlive the live connection or the configured profile.

@@ -28,8 +28,20 @@ struct ComposerDraft {
     var displayTarget: String
     let acknowledgeReply: Bool
     var authority: Hub?
-    var idempotencyKey = UUID().uuidString
+    // A new edit is a new intent. Retries share the original reservation deadline.
+    struct Intent {
+        let key = UUID().uuidString
+        var submittedAt: Date?
+        var expiresAt: Date? { submittedAt?.addingTimeInterval(1_800) }
+
+        func canSubmit(at now: Date) -> Bool {
+            guard let submittedAt, let expiresAt else { return true }
+            return submittedAt <= now && now < expiresAt
+        }
+    }
+    var intent = Intent()
     var error = ""
+    var replyIdentity: ActivityIdentity? { replySignalId.map { .init(hub: hub, signalID: $0) } }
 }
 
 enum ComposerState {
@@ -457,9 +469,35 @@ struct FleetEntry: Codable, Equatable {
         return row
     }
 }
+// Swift String equality folds canonically equivalent spellings. The Hub and
+// SQLite distinguish those bytes, including in synthesized projection equality.
+@propertyWrapper
+struct OpaqueSignalID: Decodable, Hashable {
+    let wrappedValue: String
+
+    init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws { wrappedValue = try decoder.singleValueContainer().decode(String.self) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.wrappedValue.utf8.elementsEqual(rhs.wrappedValue.utf8) }
+    func hash(into hasher: inout Hasher) { hasher.combine(Data(wrappedValue.utf8)) }
+}
+
+struct ActivityIdentity: Hashable {
+    let hub: String
+    @OpaqueSignalID var signalID: String
+
+    // Hub names are ASCII without colons. Escape the opaque suffix (including
+    // literal percent signs) only at String-keyed AppKit and feedback boundaries.
+    var controlID: String {
+        let allowed = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: ":"))
+        return "\(hub):" + signalID.addingPercentEncoding(withAllowedCharacters: allowed)!
+    }
+}
+
 struct ActivityItem: Decodable, Equatable {
     let hub: String
-    let signal_id: String
+    @OpaqueSignalID var signal_id: String
+    var activityIdentity: ActivityIdentity { .init(hub: hub, signalID: signal_id) }
     let listener_id: String
     let from_user: String
     let from_host_name: String
@@ -475,7 +513,7 @@ struct ActivityItem: Decodable, Equatable {
     var unread: Bool
     var can_reply: Bool? = nil
     var display_from_title: String? = nil
-    @OptionalProjection var in_reply_to: String?
+    @OptionalProjection var in_reply_to: OpaqueSignalID?
     @OptionalProjection var reply_preview: String?
     @OptionalProjection var target_display_address: String?
     @OptionalProjection var target_scoped_id: String?
@@ -793,7 +831,7 @@ private struct FleetWireTrace: Encodable {
 
 struct ComposerReference: Equatable {
     let hub: String
-    let scopedID: String
+    @OpaqueSignalID var scopedID: String
 }
 
 // A legacy activity_snapshot is not evidence: older daemons may ignore new fields.

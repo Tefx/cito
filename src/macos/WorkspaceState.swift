@@ -70,6 +70,7 @@ struct ComposerAttempts {
         }
     }
     private var attempt: Attempt?
+    var submission: Companion.PendingComposerSend? { attempt?.submission }
     var pending: Companion.PendingComposerSend? {
         get { if case .pending(let send) = attempt { return send }; return nil }
         set { attempt = newValue.map(Attempt.pending) }
@@ -116,9 +117,8 @@ struct ComposerAttempts {
             let message = (receipt.error ?? receipt.warning).flatMap { $0.isEmpty ? nil : $0 }
             let hub = submission.owner.hub
             guard receipt.authority_changed != true, receipt.hub == nil || receipt.hub == hub,
-                  let authority = submission.authority,
                   let current = hubs.first(where: { $0.name == hub && $0.enabled }),
-                  authority.sharesChannelAuthority(with: current) else {
+                  submission.authority.sharesChannelAuthority(with: current) else {
                 next.invalidate(hub: hub)
                 next.awaitingAuthority.insert(hub)
                 return (next, .settledOutsideAuthority(submission))
@@ -132,7 +132,7 @@ struct ComposerAttempts {
             }
             // Only legacy acceptance without a publication receipt needs a local ACK.
             if receipt.committed != nil || receipt.signal_id != nil || receipt.hub != nil ||
-                current.human_listener_id != authority.human_listener_id { submission.replyAck = nil }
+                current.human_listener_id != submission.authority.human_listener_id { submission.replyAck = nil }
             next.reference = reference.map { .init(value: $0, scope: submission.owner.scope, revision: submission.scopeRevision) }
             return (next, .accepted(submission, reference: reference, warning: message))
         }
@@ -229,15 +229,14 @@ extension Companion {
     }
     struct PendingMessageCopy {
         let requestId: String
-        let hub: String
-        let signalId: String
+        let identity: ActivityIdentity
         let changeCount: Int
     }
     enum ActivityBody {
-        case pending(identity: String, request: String)
-        case expanded(identity: String, fullBody: String?)
+        case pending(identity: ActivityIdentity, request: String)
+        case expanded(identity: ActivityIdentity, fullBody: String)
 
-        var identity: String {
+        var identity: ActivityIdentity {
             switch self {
             case .pending(let identity, _), .expanded(let identity, _): return identity
             }
@@ -254,21 +253,20 @@ extension Companion {
     }
     struct PendingComposerSend {
         struct ReplyAck {
-            let authority: Hub
-            let signalID: String
-            var listenerID: String?
-            var target: String?
+            let identity: ActivityIdentity
+            let listenerID: String
+            let target: String
         }
-        let composerDraftIdempotencyKey: String
+        let intent: ComposerDraft.Intent
         let text: String
         let owner: DiagnosticOwner
         var requestId: String? { owner.requestID }
         var replyAck: ReplyAck?
-        var authority: Hub? = nil
-        var scopeRevision = 0
+        let authority: Hub
+        let scopeRevision: Int
     }
     private func ownsComposerDraft(_ submission: PendingComposerSend) -> Bool {
-        composerState.draft?.idempotencyKey == submission.composerDraftIdempotencyKey
+        composerState.draft?.intent.key == submission.intent.key
     }
     func showComposerFailure(_ error: String?, for submission: PendingComposerSend) {
         if ownsComposerDraft(submission) {
@@ -280,16 +278,7 @@ extension Companion {
     var pendingComposer: PendingComposerSend? {
         get { composerAttempts.pending }
         set {
-            var submission = newValue
-            submission?.authority = composerState.draft?.authority
-            submission?.scopeRevision = workspaceNavigation.scopeRevision
-            if let ack = submission?.replyAck {
-                submission?.replyAck?.listenerID = activityAllItems.first {
-                    $0.hub == ack.authority.name && $0.signal_id.utf8.elementsEqual(ack.signalID.utf8) && $0.isUnreadHuman
-                }?.listener_id
-                submission?.replyAck?.target = composerState.draft?.target
-            }
-            composerAttempts.pending = submission
+            composerAttempts.pending = newValue
             updateComposerPendingPresentation()
         }
     }
@@ -360,8 +349,7 @@ extension Companion {
         case .settledOutsideAuthority(let submission):
             updateDirectoryWarnings()
             if ownsCurrentComposerScope(submission.owner.scope, revision: submission.scopeRevision),
-               let authority = submission.authority,
-               authority.sharesChannelAuthority(with: hubs.first { $0.name == submission.owner.hub && $0.enabled }) {
+               submission.authority.sharesChannelAuthority(with: hubs.first { $0.name == submission.owner.hub && $0.enabled }) {
                 let currentDraft = composerState.draft?.hub == submission.owner.hub
                 let message = currentDraft ? Self.composerAuthorityRecovery : "Check the Hub and signed-in account in Settings before sending again."
                 if !currentDraft { showComposerDirectoryNotice(message, owner: submission.owner) }
@@ -369,19 +357,20 @@ extension Companion {
             }
         case let .accepted(submission, reference, warning):
             if let ack = submission.replyAck, activityAllItems.contains(where: {
-                $0.hub == ack.authority.name && $0.signal_id.utf8.elementsEqual(ack.signalID.utf8) &&
-                    $0.listener_id == ack.listenerID && (ack.authority.human_listener_id == nil || $0.listener_id == ack.authority.human_listener_id) &&
+                $0.activityIdentity == ack.identity && $0.listener_id == ack.listenerID &&
+                    (submission.authority.human_listener_id == nil || $0.listener_id == submission.authority.human_listener_id) &&
                     $0.replyTarget == ack.target && $0.isUnreadHuman
             }) {
-                emit(["op":"ack_signals", "hub":ack.authority.name, "signal_id":ack.signalID], userInitiated: false, from: .directory)
+                emit(["op":"ack_signals", "hub":ack.identity.hub, "signal_id":ack.identity.signalID], userInitiated: false, from: .directory)
             }
             if ownsComposerDraft(submission) {
                 let editor = composerInputField?.currentEditor() as? NSTextView
-                if editor?.hasMarkedText() != true && composerDraftText.utf8.elementsEqual(submission.text.utf8) {
+                if editor?.hasMarkedText() != true && composerDraftText.utf8.elementsEqual(submission.text.utf8),
+                   hubs.first(where: { $0.name == submission.owner.hub })?.readiness == .connected {
                     let focused = directoryPanel?.firstResponder
                     closeComposer(restoringFocus: focused === editor || focused === composerInputField || focused === composerSendButton)
                 }
-                else { composerState.draft?.idempotencyKey = UUID().uuidString }
+                else { composerDraftEdited() }
             }
             guard ownsCurrentComposerScope(submission.owner.scope, revision: submission.scopeRevision) else { return true }
             if let warning { showComposerDirectoryNotice(warning, owner: submission.owner, advisory: true) }

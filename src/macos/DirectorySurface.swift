@@ -169,11 +169,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func invalidateDirectoryAuthority(_ hub: String) {
-        if pendingComposer?.replyAck?.authority.name == hub { pendingComposer?.replyAck = nil }
         // Fence the open draft even if live Hub metadata has not caught up to Settings.
         if composerState.draft?.hub == hub {
             composerState.draft?.authority = nil
-            refreshComposerAvailability()
+            layoutComposer()
         }
         func includes(_ selection: String) -> Bool { selection.isEmpty || selection == hub }
         func belongs(_ peer: RemotePeer) -> Bool { peer.hub == hub || (peer.hub == nil && peer.scoped_id.hasPrefix(hub + ":")) }
@@ -263,7 +262,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let width = root.bounds.width
         let listWidth = split ? root.listWidth : width
         let readerX = split ? listWidth + 1 : 0
-        let replyingToSelection = selectedActivity.map { $0.hub == composerState.draft?.hub && $0.signal_id == composerReplySignalId } == true
+        let replyingToSelection = selectedActivity.map { $0.activityIdentity == composerState.draft?.replyIdentity } == true
         let composerX = split && replyingToSelection ? readerX : 0
         let footer: CGFloat = 28
         let hasComposer = composerState.draft != nil
@@ -472,7 +471,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         pendingMessageCopy = nil
         refreshMessageReader()
         if matchesActivityProjection, let copy, let item = selectedActivity,
-           item.hub == copy.hub, item.signal_id == copy.signalId {
+           item.activityIdentity == copy.identity {
             setReaderCopyHelp(message, for: item)
         }
         guard ownsFeedback else { return }
@@ -506,15 +505,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         cancel.label.stringValue=draft.replySignalId == nil ? "Close" : "Cancel"
         cancel.frame.size.width=MenuControl.intrinsicWidth(cancel.label.stringValue)
         cancel.toolTip=composerReplySignalId == nil ? "Close draft (Esc)" : "Cancel reply (Esc)"
-        let availabilityError = composerAvailabilityError
+        let availabilityError = composerAvailabilityError(at: composerNow())
         let authorityChanged = draft.authority?.sharesChannelAuthority(with: hubs.first { $0.name == draft.hub && $0.enabled }) != true
         if authorityChanged, input.currentEditor() != nil { directoryPanel?.makeFirstResponder(nil) }
         target.isHidden = authorityChanged
         input.isHidden = authorityChanged
         input.isEditable = !authorityChanged && !draftEditFenceActive
-        let otherReply = draft.replySignalId != nil && selectedActivity.map {
-            $0.signal_id != draft.replySignalId || $0.hub != draft.hub
-        } != false
+        let otherReply = draft.replySignalId != nil && selectedActivity?.activityIdentity != draft.replyIdentity
         let error = availabilityError ?? draft.error
         let message = error.isEmpty && otherReply ? "This reply belongs to a different message. The destination has not changed." : error
         composerErrorLabel?.textColor = error.isEmpty ? CitoPalette.secondaryText : CitoPalette.dangerText
@@ -932,7 +929,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func openComposer(target: String, hub: String = "", replySignalId: String? = nil, displayTarget: String? = nil, acknowledgeReply: Bool = false) -> Bool {
         guard !draftEditFenceActive else { return false }
         let targetHub = hub.isEmpty ? (directoryHub.isEmpty ? resolvedDefaultHub(requireEnabled: true) ?? effectiveTargetHub : directoryHub) : hub
-        let sameDraft = composerState.draft.map { (targetHub, target, replySignalId) == ($0.hub, $0.target, $0.replySignalId) } == true
+        let reply = replySignalId.map { ActivityIdentity(hub: targetHub, signalID: $0) }
+        let sameDraft = composerState.draft.map { targetHub == $0.hub && target == $0.target && reply == $0.replyIdentity } == true
         if composerState.draft != nil, !sameDraft, hasUnsavedComposerText {
             setComposerStatus("Send or press Esc to discard your current draft first.")
             directoryPanel?.makeFirstResponder(composerInputField)
@@ -950,7 +948,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                                         authority: hubs.first { $0.name == targetHub && $0.enabled }))
         }
         updateComposerTargetPresentation()
-        refreshComposerAvailability()
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
         directoryScrollView?.layoutSubtreeIfNeeded()
@@ -981,7 +978,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     static let composerAuthorityRecovery = "The Hub or signed-in account changed. Check Hub access in Settings. Your draft is preserved."
 
-    private var composerAvailabilityError: String? {
+    private func composerAvailabilityError(at now: Date) -> String? {
         guard let draft = composerState.draft else { return nil }
         if composerAttempts.awaitingAuthority.contains(draft.hub) { return Self.composerAuthorityRecovery }
         guard let hub = hubs.first(where: { $0.name == draft.hub && $0.enabled }) else {
@@ -990,23 +987,26 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard draft.authority?.sharesChannelAuthority(with: hub) == true else {
             return Self.composerAuthorityRecovery
         }
+        if pendingComposer == nil, !draft.intent.canSubmit(at: now) {
+            return "Retry protection expired. Check Activity before sending again. Edit the draft to send a new message."
+        }
         if hub.readiness.requiresAuthentication { return "Restore access to this Hub to send. Your draft is preserved." }
         if hub.readiness != .connected { return "Reconnect to this Hub to send. Your draft is preserved." }
         return nil
     }
 
-    private func refreshComposerAvailability() {
-        guard composerState.draft != nil else { return }
-        if let pendingComposer, composerAvailabilityError != nil,
-           composerState.draft?.idempotencyKey == pendingComposer.composerDraftIdempotencyKey {
-            // Settlement may acknowledge the old submission but cannot clear this draft.
-            composerState.draft?.idempotencyKey = UUID().uuidString
-        }
-        layoutComposer()
+    func composerDraftEdited() {
+        guard let draft = composerState.draft else { return }
+        if let send = composerAttempts.submission, send.intent.key == draft.intent.key,
+           composerDraftText.utf8.elementsEqual(send.text.utf8) { return }
+        composerExpiryTimer?.invalidate()
+        composerState.draft?.intent = .init()
+        composerState.draft?.error = ""
     }
 
     func closeComposer(restoringFocus: Bool = true) {
         // Keep the entire pending-send snapshot until its result, even after Cancel.
+        composerExpiryTimer?.invalidate()
         composerState = .closed
         composerInputField?.stringValue = ""
         layoutComposer()
@@ -1019,14 +1019,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     var hasUnsavedComposerText: Bool {
-        pendingComposer != nil || !composerDraftText.isEmpty || (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true
+        pendingComposer != nil || composerState.draft?.intent.submittedAt != nil || !composerDraftText.isEmpty ||
+            (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true
     }
 
     func submitComposer() {
         guard !activityClearConfirm, !draftEditFenceActive, pendingComposer == nil,
               (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true else { return }
-        refreshComposerAvailability()
-        guard let submission = composerState.draft, let authority = submission.authority, composerAvailabilityError == nil else {
+        let now = composerNow()
+        guard let submission = composerState.draft, let authority = submission.authority, composerAvailabilityError(at: now) == nil else {
+            layoutComposer()
             updateDirectoryWarnings()
             return
         }
@@ -1047,16 +1049,20 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             "to": submission.target,
             "message": text,
             "request_id": requestId,
-            "idempotency_key": submission.idempotencyKey
+            "idempotency_key": submission.intent.key
         ]
         if !submission.hub.isEmpty { action["hub"] = submission.hub }
-        if let replyId = submission.replySignalId, !replyId.isEmpty {
-            if let current = activityAllItems.first(where: { $0.hub == submission.hub && $0.signal_id == replyId }),
-               current.replyTarget != submission.target {
+        var replyAck: PendingComposerSend.ReplyAck?
+        if let reply = submission.replyIdentity, !reply.signalID.isEmpty {
+            let current = activityAllItems.first { $0.activityIdentity == reply }
+            if let current, current.replyTarget != submission.target {
                 setComposerStatus("This message’s reply route is no longer available. Your draft is preserved.")
                 return
             }
-            action["in_reply_to"] = submission.hub.isEmpty ? replyId : "\(submission.hub):\(replyId)"
+            if submission.acknowledgeReply, let current, current.isUnreadHuman {
+                replyAck = .init(identity: reply, listenerID: current.listener_id, target: submission.target)
+            }
+            action["in_reply_to"] = reply.hub.isEmpty ? reply.signalID : "\(reply.hub):\(reply.signalID)"
         }
         guard let data = try? JSONSerialization.data(withJSONObject: action, options: [.sortedKeys]), data.count <= 1_048_576 else {
             setComposerStatus("Message is too large to send")
@@ -1064,10 +1070,22 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let owner = bannerOwner(surface: .directory, op: "send_signal", hub: submission.hub,
                                 requestID: requestId, inlineTarget: .directoryAction)
-        pendingComposer = PendingComposerSend(composerDraftIdempotencyKey: submission.idempotencyKey,
-            text: draft, owner: owner, replyAck: submission.acknowledgeReply ? submission.replySignalId.map {
-                .init(authority: authority, signalID: $0)
-            } : nil)
+        var intent = submission.intent
+        if intent.submittedAt == nil {
+            intent.submittedAt = now
+            composerState.draft?.intent = intent
+            // The timer refreshes idle controls. Admission always checks the clock independently.
+            if let expiry = intent.expiresAt {
+                let timer = Timer(timeInterval: expiry.timeIntervalSince(now), repeats: false) { [weak self] _ in
+                    self?.layoutComposer()
+                    self?.updateDirectoryWarnings()
+                }
+                composerExpiryTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        pendingComposer = PendingComposerSend(intent: intent, text: draft, owner: owner, replyAck: replyAck,
+                                             authority: authority, scopeRevision: workspaceNavigation.scopeRevision)
         setComposerStatus("")
         emit(action)
     }
@@ -1369,7 +1387,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let selected = activityFilteredItems.indices.contains(directorySelectedIndex) ? activityFilteredItems[directorySelectedIndex] : nil
         let items = serverActivityHub == directoryHub ? activityAllItems : []
         directorySelectedIndex = selected.flatMap { previous in
-            items.firstIndex { $0.hub == previous.hub && $0.signal_id == previous.signal_id }
+            items.firstIndex { $0.activityIdentity == previous.activityIdentity }
         } ?? (items.isEmpty ? 0 : min(max(0, directorySelectedIndex), items.count - 1))
         let current = items.indices.contains(directorySelectedIndex) ? items[directorySelectedIndex] : nil
         let selectionChanged = selected?.activityIdentity != current?.activityIdentity
@@ -1393,7 +1411,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directorySummaryLabel?.stringValue = "\(count) message\(count == 1 ? "" : "s") · \(unread) unread"
         updateTableRows(from: previous, to: activityFilteredItems, id: { $0.activityIdentity },
             selectedRow: selectedDirectoryTableRow, revealSelection: mountedDirectoryMode == activeDirectoryMode && selectionChanged, offset: viewport.offset,
-            anchorIndex: anchor.flatMap { previous in activityFilteredItems.firstIndex { $0.hub == previous.hub && $0.signal_id == previous.signal_id } }, deltaY: viewport.deltaY)
+            anchorIndex: anchor.flatMap { previous in items.firstIndex { $0.activityIdentity == previous.activityIdentity } }, deltaY: viewport.deltaY)
         updateDirectoryFacetStyles()
     }
 
@@ -1408,7 +1426,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func refreshDirectoryViews(resetDirectoryViewport: Bool = false) {
-        refreshComposerAvailability()
+        layoutComposer()
         updateDirectoryModePills()
         rebuildDirectoryFacetBar()
         updateDirectoryWarnings()
@@ -1543,7 +1561,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func deleteActivity(_ item: ActivityItem) {
-        guard canDeleteActivity, let snapshot = activitySnapshot else { return }
+        guard canDeleteActivity, selectedActivity?.activityIdentity == item.activityIdentity, let snapshot = activitySnapshot else { return }
         emit(["op":"clear_activity_history","hub":item.hub,"signal_id":item.signal_id,"activity_snapshot":snapshot])
     }
 
@@ -1691,13 +1709,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         guard matchesActivityProjection, let snapshot = activitySnapshot else { return }
         let request = UUID().uuidString
-        pendingMessageCopy = .init(requestId: request, hub: item.hub, signalId: item.signal_id, changeCount: appPasteboard.changeCount)
+        pendingMessageCopy = .init(requestId: request, identity: item.activityIdentity, changeCount: appPasteboard.changeCount)
         emit(["op":"copy_activity_message", "request_id":request, "hub":item.hub, "signal_id":item.signal_id, "activity_snapshot":snapshot], from: .directory)
         refreshMessageReader()
     }
     func requestActivityBody(_ item: ActivityItem) {
-        guard directoryVisible, activeDirectoryMode == .activity, matchesActivityProjection, !activityClearConfirm,
-              let snapshot = activitySnapshot else { return }
+        guard directoryVisible, selectedActivity?.activityIdentity == item.activityIdentity, matchesActivityProjection,
+              !activityClearConfirm, let snapshot = activitySnapshot else { return }
         let request = UUID().uuidString
         activityBody = .pending(identity: item.activityIdentity, request: request)
         emit(["op":"read_activity_message", "hub":item.hub, "signal_id":item.signal_id, "request_id":request, "activity_snapshot":snapshot], from: .directory)
@@ -1708,13 +1726,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func markActivityRead(_ item: ActivityItem) {
-        guard canMarkActivityRead, item.isUnreadHuman,
-              activityFilteredItems.contains(where: { $0.activityIdentity == item.activityIdentity && $0.isUnreadHuman }) else { return }
+        guard canMarkActivityRead, let current = selectedActivity, current.activityIdentity == item.activityIdentity,
+              current.isUnreadHuman else { return }
         emit(["op":"ack_signals", "hub":item.hub, "signal_id":item.signal_id], from: .directory)
     }
 
     func presentedActivity(_ item: ActivityItem) -> ActivityItem {
-        guard case let .expanded(identity, message?) = activityBody, identity == item.activityIdentity else { return item }
+        guard case let .expanded(identity, message) = activityBody, identity == item.activityIdentity else { return item }
         var result = item
         result.message = message
         result.message_truncated = false

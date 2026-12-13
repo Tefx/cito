@@ -5,7 +5,7 @@ final class MessageReaderView: NSView {
     private let text = NSTextView()
     private let actions = NSView()
     let back = MenuControl("Back to Inbox", frame: .zero, leadingSymbol: "chevron.left")
-    private(set) var identity: String?
+    private var identity: ActivityIdentity?
     private var renderedText: NSAttributedString?
     private var actionIDs: [String] = []
 
@@ -58,9 +58,9 @@ final class MessageReaderView: NSView {
         text.sizeToFit()
     }
 
-    func copyButton(for identity: String) -> MenuControl? {
+    func copyButton(for identity: ActivityIdentity) -> MenuControl? {
         guard self.identity == identity else { return nil }
-        return actions.subviews.first { $0.identifier?.rawValue == "reader_copy:\(identity)" } as? MenuControl
+        return actions.subviews.first { $0.identifier?.rawValue == "reader_copy:\(identity.controlID)" } as? MenuControl
     }
 
     struct Action {
@@ -85,7 +85,7 @@ final class MessageReaderView: NSView {
             if !item.from_host_name.isEmpty {
                 line("From device: \(item.from_host_name)\n", size: 12, color: CitoPalette.secondaryText)
             }
-            if let context = item.reply_preview ?? item.in_reply_to {
+            if let context = item.reply_preview ?? item.in_reply_to?.wrappedValue {
                 line("\nIn reply to: \(context)\n", size: 12, color: CitoPalette.secondaryText)
             }
             if let held = item.activityHeldReason {
