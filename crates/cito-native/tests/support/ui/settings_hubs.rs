@@ -2576,6 +2576,188 @@ fn a_late_parse_failure_cannot_consume_the_current_invite() {
 }
 
 #[test]
+fn joined_hub_order_sharing_and_removal_preserve_both_stores() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let (_, remote_port) = remote.hub();
+    let share_port = port();
+    let url = format!("http://127.0.0.1:{remote_port}");
+    let f = Fixture::new(
+        json!({"default_hub":"local","hub_order":["local","archive"],
+        "hubs":{"local":{"url":"local://"},"archive":{"url":"https://archive.example.com","enabled":false}},
+        "host_hub":{"enabled":false,"bind":"127.0.0.1","port":share_port,"auth_mode":"none"}}),
+    );
+    let meta = f.provider("delivered_unconfirmed");
+    let mut cycle = RelayLoop::new(&f);
+    f.tool(
+        "cito_listen",
+        json!({"hub":"local","title":"Local review","about":"Review locally"}),
+        meta.clone(),
+    );
+    let listeners = || {
+        f.rows("SELECT listener_id,binding_generation FROM local_listeners WHERE hub='local' AND status='ACTIVE' ORDER BY listener_id")
+    };
+    wait(|| listeners().len() == 2);
+    let before = listeners();
+    cycle.until(|s| s.menu("header").is_object());
+    f.send(
+        cycle.ui,
+        json!({"op":"test_open_panel","surface":"settings"}),
+    );
+    cycle.until(|s| s.settings("settings_hubs_tab").is_object());
+    cycle.control("settings_tab:hubs");
+    let committed = read_json(&f.config);
+    for cancel in [true, false] {
+        f.send(cycle.ui, json!({"op":"test_clipboard","text":format!("cito setup --hub work --url {url} --auth none")}));
+        cycle.control("paste_hub_invite");
+        let reviewed = cycle.until(|s| s.settings("settings_hub_name")["text"] == "work");
+        if reviewed.settings("join_hub_set_default")["accessibility_value"] == 1 {
+            cycle.control("join_hub_set_default");
+        }
+        assert_eq!(read_json(&f.config), committed);
+        if cancel {
+            cycle.control("cancel_add_hub");
+            cycle.until(|s| s.settings("add_hub_form").is_null());
+            assert_eq!(f.frames_for(cycle.ui, "setup_save_hub").count(), 0);
+        } else {
+            cycle.control("submit_add_hub");
+            cycle.until(|s| s.settings("settings_hub:work").is_object());
+        }
+    }
+    let order = |s: &Value| {
+        nodes(&s["settings_items"])
+            .into_iter()
+            .filter_map(|row| {
+                Some(
+                    row["id"]
+                        .as_str()?
+                        .strip_prefix("settings_hub:")?
+                        .to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&inspect(&f, cycle.ui)), ["local", "archive", "work"]);
+    f.tool(
+        "cito_listen",
+        json!({"hub":"work","title":"Remote review","about":"Review remotely"}),
+        meta.clone(),
+    );
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":"work:@self","message":"Keep remote history"}),
+        meta.clone(),
+    );
+    let remote_db = remote.db("hub/hub.sqlite");
+    let signals = || {
+        remote_db
+            .query(
+                "SELECT signal_id,CAST(data AS TEXT) AS data FROM hub_signals ORDER BY seq",
+                &[],
+            )
+            .unwrap()
+    };
+    let registrations = || {
+        remote_db
+            .query("SELECT key FROM hub_kv ORDER BY key", &[])
+            .unwrap()
+    };
+    let remote_signals = signals();
+    assert_eq!(remote_signals.len(), 1);
+    assert_eq!(
+        sent["signal_id"],
+        format!("work:{}", remote_signals[0]["signal_id"].as_str().unwrap())
+    );
+
+    cycle.control("hub_options:archive");
+    cycle.control("move_hub_down:archive");
+    cycle.until(|s| order(s) == ["local", "work", "archive"]);
+    assert_eq!(read_json(&f.config)["default_hub"], "local");
+    cycle.control("hub_options:work");
+    cycle.control("set_default_hub:work");
+    let changed = cycle.until(|s| s.settings("default_hub:work")["text"] == "Default");
+    assert_eq!(order(&changed), ["local", "work", "archive"]);
+    assert_eq!(read_json(&f.config)["default_hub"], "work");
+
+    cycle.control("host_hub_options");
+    cycle.input("host_hub_port", "not-a-port");
+    cycle.control("toggle_host_hub");
+    cycle.until(|s| s.settings("toggle_host_hub")["text"] == "Stop Sharing");
+    let start = latest(&f, cycle.ui, "set_host_hub");
+    assert_eq!(start["enabled"], true);
+    assert!(start.get("port").is_none());
+    assert_eq!(read_json(&f.config)["host_hub"]["port"], share_port);
+    assert_eq!(http(share_port, "/health", None).0, 200);
+    cycle.control("toggle_host_hub");
+    cycle.until(|s| s.settings("toggle_host_hub")["text"] == "Start Sharing");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", share_port)).is_err());
+    assert_eq!(listeners(), before);
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":"local:@self","message":"Still local"}),
+        meta,
+    );
+    let id = sent["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("local:")
+        .unwrap();
+    wait(|| {
+        f.db("state.sqlite")
+            .query(
+                "SELECT signal_id FROM local_signals WHERE hub='local' AND signal_id=?",
+                &[json!(id)],
+            )
+            .unwrap()
+            .len()
+            == 1
+    });
+
+    let nodes_before = registrations();
+    assert!(nodes_before.len() >= 2);
+    if inspect(&f, cycle.ui).settings("remove_hub:work").is_null() {
+        cycle.control("hub_options:work");
+    }
+    cycle.control("remove_hub:work");
+    assert!(inspect(&f, cycle.ui)
+        .settings("confirm_remove_hub:work")
+        .is_object());
+    assert_eq!(f.frames_for(cycle.ui, "setup_remove_hub").count(), 0);
+    cycle.control("confirm_remove_hub:work");
+    cycle.until(|s| s.settings("settings_hub:work").is_null());
+    assert!(read_json(&f.config)["hubs"].get("work").is_none());
+    assert_eq!(signals(), remote_signals);
+    assert_eq!(registrations(), nodes_before);
+    assert_eq!(listeners(), before);
+    for op in [
+        "setup_save_hub",
+        "setup_reorder_hub",
+        "setup_set_default_hub",
+        "set_host_hub",
+        "setup_remove_hub",
+    ] {
+        let requests = f.frames_for(cycle.ui, op).collect::<Vec<_>>();
+        assert_eq!(
+            requests.len(),
+            if op == "set_host_hub" { 2 } else { 1 },
+            "{op}"
+        );
+        for action in requests {
+            assert!(action["request_id"].is_string(), "{action}");
+            assert!(
+                cycle
+                    .frames
+                    .iter()
+                    .any(|frame| frame["request_id"] == action["request_id"]
+                        && frame["source_op"] == op
+                        && frame["ok"] == true),
+                "{action}"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_apply_validates_the_port_draft_and_start_uses_the_committed_port() {
     let _lock = serial();
     let (f, p) = ui_fixture();

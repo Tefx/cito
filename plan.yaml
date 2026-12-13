@@ -70754,12 +70754,16 @@ phases:
 - id: v102
   name: 'V102 Native macOS Client Rebuild (B2 State Extraction + Message-First Workspace,
     Menu & Settings) [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: All v102 steps DONE; native macOS client rebuilt (not reskinned) with single
     keyboard/interaction authority, extracted deterministic view state, adaptive message-first
     Inbox/Reader/Inline Composer, Quick Picker/Directory, lightweight Menu, Settings/First-Run/Updates,
-    zero old/new parallel stack, UX-01/04/05 & MAC-01..10 & E2E-02..09/12..14/18(native)
-    proven against v0.32.0, and peer verify-ui-runtime + audit-uiux + gate PASS.
+    zero old/new parallel stack, UX-01/04/05, MAC-01..10, E2E-02..09/12..14/18(native)
+    (including composed E2E-06/07/08/12), and SHIP-04 real v0.32.0 bidirectional IPC
+    + prior-state upgrade/rollback proven against v0.32.0 with zero version bump;
+    ONLY hardware/OS/permission-blocked live-desktop legs and the pre-existing 6cc0195c
+    CLI status baseline mismatch explicitly recorded as v102 exclusions/handovers
+    to v104; peer verify-journeys-and-compat + gate PASS.
   depends_on:
   - v101
   steps:
@@ -71419,60 +71423,65 @@ phases:
       and live CJK IME candidate windows remain UNPROVEN.'
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
-    status: pending
-    description: 'step_type: gate
-
-      repo_change_policy: no_repo_change
-
-      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
-
-
-      Deliver:
-
-      - Terminal acceptance gate for `v102` (independent `DELTA` pass after `v102.fix-late-prepublication-rejection`,
-      reusing unchanged upstream evidence from `v102.verify-ui-runtime`, `v102.audit-uiux`,
-      and prior closed `V102-GATE-01..05` receipts): audit `git diff a01eff63a21bb0f14ff7f111766010e8967ba184..HEAD
-      -- src/macos crates/cito-native/tests` (and cumulative `da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`
-      parity) alongside prior gate/specialist reports.
-
-      - Verify closure of `V102-GATE-06` (`MAC-06`, `E2E-07`: same-authority, single
-      current initial request with positive pre-publication non-publication proof
-      `op == "composer_result" && ok == false && committed == false && outcome_unknown
-      == false` entering `.rejected` and resetting `publication = .fresh` whether
-      arriving before or after the UI timeout when no lookup or newer attempt superseded
-      it, backed by a real daemon `LISTENER_NOT_FOUND` post-timeout regression restoring
-      normal single-publication retry, while keeping legacy ambiguity `outcome_unknown
-      == nil`, deauthorized receipts, stale failures `submission.requestId != request`,
-      multi-lookup failures, and newer edited drafts protected/fail-closed).
-
-      - Verify retention of `V102-GATE-01` (Back & ⌘K -> Return shared reader exit),
-      `V102-GATE-02` (daemon queue-expiry `ReconcileOnly` & legacy ambiguity guard),
-      `V102-GATE-03` (UTF-8 byte-exact `OpaqueSignalID`/`ActivityIdentity`), `V102-GATE-04`
-      (readiness-independent settlement), `V102-GATE-05` (multi-lookup `Set<String>`
-      receipt preservation), zero Rust daemon/protocol/TTL/schema/version drift in
-      the Swift-only repair, true redesign (`UX-01`), complete deletion ledger (`B2`),
-      Mac Parity Map completeness (`SHIP-02`), and inherited regression coverage (`SHIP-03`).
-
-      - Note: `MAC-09` clipboard rejoin evidence correlates with the integrated `v103.fix-clipboard-rejoin-confirm`
-      implementation once merged (no cross-phase dependency edge).
-
-
-      Boundary:
-
-      - Read-only (`no_repo_change`).
-
-
-      Admit:
-
-      - `gate.report.v2` emitting `PASS` or `FAIL` with exact path:line findings.
-
-
-      Recovery:
-
-      - On `FAIL`, group defects by mechanism for bounded repair without reopening
-      DONE steps.'
-    verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD --
-      src/macos crates/cito-native/src/core/daemon crates/cito-native/tests
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Terminal\
+      \ acceptance gate for `v102` (independent `DELTA` pass per Architect formal\
+      \ Path A ruling `local:sig_32cf7aa5bcb24d8e995f09a38209f450` and `INTERNAL_CONTRACT_REPAIR`\
+      \ / `REVISE` ruling `local:sig_daafb9e160774394aa7e33cb1a174416` following `v102.fix-composer-legacy-send-compat`):\
+      \ audit `git diff 28067350760d019adc94cb9d708549570e5e4ab7..HEAD` (plus cumulative\
+      \ `da9d385612c1db838bd81e563066ac8b7aada39e..HEAD` parity), consuming peer `v102.verify-journeys-and-compat`\
+      \ (`verifier.report.v2` at `/tmp/cito-v102-verify-journeys-compat.report.json`\
+      \ bound to new candidate `HEAD`) alongside retained `v102.verify-ui-runtime`,\
+      \ `v102.audit-uiux`, and closed `V102-GATE-01..06` receipts.\n- Verify closure\
+      \ of BOTH locally exercisable `v102` evidence gaps:\n  1. `V102-PHASE-COMPOSED-JOURNEYS`\
+      \ (`E2E-06, E2E-07, E2E-08, E2E-12`): mapped unchanged evidence + minimal isolated\
+      \ gap regressions proving dual-Hub ambiguity/revocation non-publication, full\
+      \ Mac `A->B->C->D(UI)->E(->A)` + channel chain including degraded projection/maintenance/parent\
+      \ effects, large mixed `>80`-row dual-Hub bulk race matrix with zero lost agent\
+      \ work, and Hub invite/join/reorder/default/committed-port/stop-sharing/remove-profile\
+      \ data retention.\n  2. `V102-PHASE-PEER-COMPATIBILITY` (`SHIP-04`, governed\
+      \ by Architect ruling `local:sig_daafb9e160774394aa7e33cb1a174416`):\n     -\
+      \ `SHIP-04-OLD-UI-NEW-DAEMON` (`Hold + INTERNAL_CONTRACT_REPAIR`, `docs/EXPERIENCE.md:66-68`):\
+      \ confirm legacy `ack_signals{ack_all:true}` is NOT rejected, altered, or backed\
+      \ by fabricated snapshots; verify compatibility parity between `da9d3856 UI\
+      \ <-> da9d3856 daemon` and `da9d3856 UI <-> candidate daemon` under identical\
+      \ inputs/race timing (other Hubs, non-matching queries, and agent work unaffected;\
+      \ legacy Clear snapshot boundary preserved), with legacy caller limitation explicitly\
+      \ recorded (never claiming protected-bulk PASS for old UI) and candidate UI\
+      \ confirmed never to fall back to unprotected `ack_all` (disables bulk with\
+      \ explanation when `activity_bulk` is absent, uses protected dual-set when present).\n\
+      \     - `SHIP-04-NEW-UI-OLD-DAEMON` (`REVISE`, closed by `v102.fix-composer-legacy-send-compat`):\
+      \ verify real compiled `candidate UI <-> da9d3856 daemon` (ordinary first send\
+      \ & reply succeed in one shot with no fabricated references; unresolved outcome\
+      \ never resends or strips fields to reconcile; missing bulk capability disables\
+      \ bulk) alongside `candidate UI <-> candidate daemon` authority fencing & change\
+      \ rejection (`composer_reconcile_only == true` + `expected_authority`).\n  \
+      \   - Real `da9d3856` state upgrade + independent pre-upgrade snapshot restore\
+      \ back to `da9d3856` without replaying uncertain sends, exact binary provenance,\
+      \ and MINOR compatibility review with zero version bump.\n- Enforce formal Path\
+      \ A `v102` exclusions/handovers to `v104`: allow ONLY true hardware/OS/permission-blocked\
+      \ live-desktop legs (`VoiceOver`, real IME candidate windows, physical Retina/1x\
+      \ screens & display disconnect/Spaces, system pasteboard, signed installed-app\
+      \ switch/relocation/login-item -> `v104.verify-cutover-runtime`) as `UNPROVEN`\
+      \ exclusions (never excluding locally provable gaps), and account the pre-existing\
+      \ `6cc0195c` CLI status first-line mismatch as pre-existing (not counted green,\
+      \ handed to `v104` for full suite rerun).\n- Do NOT reopen closed `V102-GATE-01..06`\
+      \ or `v101`/`v103`; confirm zero unauthorized product version bump, `main`/real-`~/.cito`\
+      \ touch, or `v104` packaging pre-runs, and retain `UX-01`, `B2` deletion ledger,\
+      \ `MAC-09` (`v103.fix-clipboard-rejoin-confirm` correlation), `SHIP-02`, and\
+      \ `SHIP-03`.\n\nBoundary:\n- Read-only (`no_repo_change`); peer terminal acceptance\
+      \ barrier paired with `v102.verify-journeys-and-compat` on the same candidate\
+      \ `HEAD` (both depend on `v102.fix-composer-legacy-send-compat`; `v102.gate`\
+      \ does NOT depend on `v102.verify-journeys-and-compat` so Orchestrator claims\
+      \ both via `vectl_claim_many`).\n\nAdmit:\n- `gate.report.v2` emitting decisive\
+      \ `PASS` or `FAIL` with exact path:line findings and binding receipts.\n\nRecovery:\n\
+      - On `FAIL`, group defects by mechanism for bounded repair and defer peer terminal\
+      \ steps (`v102.verify-journeys-and-compat`, `v102.gate`) back to `PENDING` together\
+      \ without reopening `DONE` steps."
+    verification: git diff --stat 28067350760d019adc94cb9d708549570e5e4ab7..HEAD &&
+      git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD -- src/macos
+      crates/cito-native/src/core/daemon crates/cito-native/tests
     evidence_template: 'gate.report.v2: verdict, cross-version diff vs v0.32.0, B2
       deletion/simplicity audit, parity map verification, gaps/UNPROVEN.'
     refs:
@@ -71489,6 +71498,7 @@ phases:
     - src/macos/Models.swift
     - docs/DESIGN.md
     - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/src/core/daemon/projection.rs
     depends_on:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
@@ -71500,7 +71510,24 @@ phases:
     - v102.fix-send-reconcile-and-reader-exit
     - v102.fix-composer-legacy-and-lookup-receipts
     - v102.fix-late-prepublication-rejection
+    - v102.close-e2e-journey-gaps
+    - v102.fix-composer-legacy-send-compat
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-13T08:56:46.536090Z'
+    done_at: '2026-12-13T09:14:51.606520+00:00'
+    evidence: Validated gate.report.v2 (PHASE_GATE DELTA PASS) at /tmp/cito-v102-gate.report.json
+      (valid:true, binding_checked:true, evidence_disposition=POSITIVE_GATE_EVIDENCE)
+      bound to git:e73b17654d2ae16931adab3e1da0a57758f3d5e4 (13/13 bound requirements
+      PROVEN, zero findings). Closed V102-GATE-01..06 retained; V102-PHASE-COMPOSED-JOURNEYS
+      (E2E-06/07/08/12) and V102-PHASE-PEER-COMPATIBILITY (SHIP-04 bidirectional real
+      binary runs + old-to-old/old-to-new parity + da9d3856 snapshot upgrade/rollback
+      + zero version bump) proven via /tmp/cito-v102-verify-journeys-compat.report.json
+      and DirectorySurface.swift:986-1008,1074-1082. Authorized hardware/OS/permission
+      UNPROVEN legs (VoiceOver, real IME candidate windows, physical Retina/1x & display
+      disconnect/Spaces, system pasteboard, signed installed-app switch/relocation/login-item)
+      handed to v104.verify-cutover-runtime; pre-existing 6cc0195c CLI failure deferred
+      to v104 full-suite rerun.
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
       (v102)
@@ -72400,6 +72427,394 @@ phases:
       both production and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors builds
       passed (/tmp/cito-v102-late-rejection.yV9ia6/{production,oracle}.log); scoped
       rustfmt --edition 2021 --check and git diff --check passed.'
+  - id: v102.close-e2e-journey-gaps
+    name: Close Native Composed Journey Evidence Gaps (E2E-06, E2E-07, E2E-08, E2E-12)
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver (Architect Path A ruling `local:sig_32cf7aa5bcb24d8e995f09a38209f450`
+      — close `V102-PHASE-COMPOSED-JOURNEYS` harness gaps for `E2E-06/07/08/12`, `docs/EXPERIENCE.md:141,150-152,156`):
+
+      - [Evidence Mapping First] Run existing unchanged entrypoints (`state_tests`,
+      `support::daemon::human_and_channels`, `support::ui::*`) first and map already-covered
+      same-contract segments by actual inputs, correlation IDs, and terminal effects;
+      add minimal isolated regressions ONLY for genuine harness gaps (keep production
+      `src/` untouched unless a newly added journey test exposes a genuine defect).
+
+      - [E2E-06] `crates/cito-native/tests/support/ui/directory.rs`: dual-Hub duplicate
+      titles & ambiguous short addresses, denied sibling Hub, visibility revoked after
+      selection -> zero guessing/private leakage/publication (`0` Hub sends), healthy
+      Hub results & original draft preserved.
+
+      - [E2E-07] `crates/cito-native/tests/support/ui/settlement.rs` (+ mapped `human_and_channels`
+      / channel evidence): full Mac `A->B->C->D(UI)->E(->A)` causal chain + separate
+      channel evidence verifying one `D`, `E->A` (`in_reply_to: A`, not C/D), open-without-read,
+      pre-commit failure & safe retry, delayed success behind newer edit (edit survives),
+      lost projection + maintenance warning, late receipt/timeout, exact receipt copy,
+      retained vs pruned parent effects, and no false completion.
+
+      - [E2E-08] `crates/cito-native/tests/support/ui/directory.rs` (+ mapped `state_tests`
+      / `capabilities`): two Hubs with identical opaque suffixes, `>80` mixed history
+      rows (inbound + outbound + agent work), racing body/query/clipboard, both bulk
+      actions (`Mark All Read` + `Clear History`) against backdated arrival, same-count
+      replacement, another device reading, same-name account change, duplicate confirm,
+      and unsupported legacy peer — exact affected sets, zero lost agent work.
+
+      - [E2E-12] `crates/cito-native/tests/support/ui/settings_hubs.rs`: cancel invite,
+      join, reorder middle of 3 Hubs independently from changing default, share with
+      invalid unsaved port (uses committed port), stop sharing (local `local://` service
+      & listeners stay alive), remove remote Hub profile (isolated remote Hub SQLite
+      data retained).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Prefer extending existing test modules in `crates/cito-native/tests/support/ui/{directory,settlement,settings_hubs}.rs`
+      over creating new patch-named test files; assert real daemon/Hub/SQLite terminal
+      effects and correlation IDs rather than UI banners alone.
+
+      - Do not reopen closed `V102-GATE-01..06` fixes or re-run `SHIP-04` (owned by
+      `v102.verify-journeys-and-compat`) or `v104` packaging builds.
+
+
+      Boundary:
+
+      - Owner: `software-engineer`.
+
+      - scope.allowed_paths: `crates/cito-native/tests/support/ui/directory.rs`, `crates/cito-native/tests/support/ui/settlement.rs`,
+      `crates/cito-native/tests/support/ui/settings_hubs.rs`, `crates/cito-native/tests/support/ui/mod.rs`,
+      `crates/cito-native/tests/support/ui/capabilities.rs` (only if a genuine behavioral
+      defect is proven by a new journey test: minimal fix in `src/macos/*.swift` or
+      `crates/cito-native/src/core/daemon/{http_actions,mcp,projection}.rs` with zero
+      public MCP/Hub wire/SQLite schema/TTL/version changes).
+
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `crates/cito-native/Cargo.toml`,
+      `bin/**`, `plugins/*/bin/**`, `site/**`, `docs/**`, `packaging/**`.
+
+      - Hard Exclusions: Do NOT bump product version, touch `main` or real `~/.cito`,
+      reopen `V102-GATE-01..06` or `v101`/`v103`, or pre-run `v104` package/installer/CLI-link
+      builds.
+
+
+      Admit:
+
+      - Existing `state_tests`, `support::daemon::human_and_channels`, and affected
+      `support::ui::*` tests plus all new minimal `E2E-06/07/08/12` gap regressions
+      pass; mapped evidence table records exact test names, inputs, correlation IDs,
+      and terminal effects; scoped `rustfmt --edition 2021 --check` and `git diff
+      --check` clean (and both Swift `-O -warnings-as-errors` builds pass if `src/macos/*.swift`
+      was modified).
+
+
+      Recovery:
+
+      - Revert only step-local edits on failure; never weaken assertions, fabricate
+      stubs, or widen scope into `v101`/`v103`/`v104` or version/release files.'
+    verification: 'cargo test --locked -p cito-native --lib state_tests -- -x && cargo
+      test --locked -p cito-native --test native daemon::human_and_channels:: -- -x
+      && CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native ui::
+      -- --test-threads=2 -x'
+    evidence_template: Mapped existing tests + newly added regressions for E2E-06/07/08/12
+      (test names, inputs, correlation IDs, terminal Hub/SQLite effects), commands
+      + exit codes, whether src/ remained untouched, scoped rustfmt + git diff --check
+      receipts.
+    refs:
+    - docs/EXPERIENCE.md
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/src/core/state_tests.rs
+    depends_on:
+    - v102.fix-late-prepublication-rejection
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T07:21:31.291600Z'
+    done_at: '2026-12-13T08:14:25.073483+00:00'
+    evidence: 'Integrated 380b48d53fd62b8dfbdb3ea9ece1c1f5b1fd8e2a onto ux/experience-rebuild
+      (production Rust/Swift sources untouched; only crates/cito-native/tests/support/ui/{directory,settlement,settings_hubs}.rs
+      and headless-only src/macos/HeadlessOracle.swift test_copy_last_sent_message
+      driver added).
+
+
+      Mapped & newly closed native journey regressions (all real Fixture Hubs/daemons/SQLite
+      + real AppKit UI pipes):
+
+      - E2E-06: directory_role_denial_preserves_healthy_peers_and_names_the_denied_hub
+      (crates/cito-native/tests/support/ui/directory.rs:1004) + v29_readable_aliases_reject_ambiguous_live_prefixes_even_for_one_principal
+      (mcp_and_inbox.rs:3712): dual-Hub duplicate titles, ambiguous personal:bob/agent#a1b2
+      rejection, role-denied work Hub named without exposing OIDC token, healthy peers
+      preserved, post-selection cito_unlisten revocation blocks send (0 Hub publications)
+      and preserves composer draft.
+
+      - E2E-07: human_reply_round_trip_preserves_the_original_agent_correlation (crates/cito-native/tests/support/ui/settlement.rs:1267,
+      both pruned=false and pruned=true) + mapped human_desktop_replies_commit_publication_and_ack_atomically_then_reconcile_local_state
+      (daemon/human_and_channels.rs:1861): real Pi->Codex(A)->Pi(B->A)->Codex(C to
+      @self)->Human(D via Mac UI)->Codex(E->A) causal chain; open C without read,
+      pre-commit fail & retry with same idempotency_key/new request_id publishing
+      1 D, delayed receipt preserving newer draft + exact signal_id copy, retained
+      vs pruned parent effects, maintenance fault branch, E referencing A.
+
+      - E2E-08: activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page (directory.rs:5012)
+      + activity_bulk_fences_confirmations_after_a_same_name_account_switch (directory.rs:5378)
+      + mapped core::state::tests:: (57 passed): >80-row mixed history (80-row page),
+      identical opaque suffixes on 2 Hubs, delayed body/copy racing Hub query, Mark
+      All Read + Clear History across backdated arrival, same-count replacement, another
+      reader, duplicate confirm, unsupported legacy omission of activity_bulk, same-name
+      OIDC subject switch fencing both held confirmations, zero lost agent work.
+
+      - E2E-12: joined_hub_order_sharing_and_removal_preserve_both_stores (settings_hubs.rs:2579):
+      cancel & join invite, middle Hub reorder independent of default Hub change,
+      invalid unsaved host port ignored in favor of committed port when starting sharing,
+      stop sharing preserves local:// listeners & delivery, remove remote Hub profile
+      preserves remote SQLite hub_signals & hub_kv registrations.
+
+
+      Verification commands & exits (logs in /tmp/cito-v102-journeys.YN8M6B/):
+
+      - cargo test --locked -p cito-native --lib core::state::tests:: (exit 0: 57
+      passed, 0 failed)
+
+      - cargo test --locked -p cito-native --test native daemon::human_and_channels::
+      (exit 0: 23 passed, 0 failed)
+
+      - CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native ui:: --
+      --test-threads=2 (exit 0: 328 passed, 0 failed, 1 ignored)
+
+      - swiftc -O -warnings-as-errors (production Swift excluding HeadlessOracle.swift,
+      exit 0), rustfmt --edition 2021 --check (exit 0), git diff --check (exit 0).'
+  - id: v102.verify-journeys-and-compat
+    name: Independent Verification of E2E-06/07/08/12 Journeys, SHIP-04 Real-Peer
+      Compatibility & Live Boundaries
+    status: done
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver (Architect Path A ruling `local:sig_32cf7aa5bcb24d8e995f09a38209f450`
+      + `INTERNAL_CONTRACT_REPAIR` / `REVISE` ruling `local:sig_daafb9e160774394aa7e33cb1a174416`
+      — independent `verifier.report.v2` closing `V102-PHASE-COMPOSED-JOURNEYS` and
+      `V102-PHASE-PEER-COMPATIBILITY` on candidate `HEAD`):
+
+      - [E2E-06/07/08/12] Reuse/retain and verify native journey evidence (`state_tests`,
+      `support::daemon::human_and_channels`, `support::ui::{directory,settlement,settings_hubs}`
+      / affected `ui::` cone) bound to the new candidate `HEAD`, confirming actual
+      inputs, correlation IDs, terminal Hub/SQLite effects, and retention of closed
+      `V102-GATE-01..06`.
+
+      - [SHIP-04-OLD-UI-NEW-DAEMON (`Hold + INTERNAL_CONTRACT_REPAIR`, `docs/EXPERIENCE.md:66-68`)]
+      Compile real `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`) binaries
+      (`cito-native` + UI companion) in an isolated `/tmp` detached worktree/checkout
+      without touching real `~/.cito`, `main`, or product version. Do NOT expect rejection,
+      fabricated snapshots, or alterations to legacy `ack_signals{ack_all:true}`.
+      Verify **compatibility parity** between `da9d3856 UI <-> da9d3856 daemon` and
+      `da9d3856 UI <-> candidate daemon` under identical inputs and race timing (matching
+      late-arrival unread Human rows behave identically across old->old and old->new,
+      while other Hubs, non-matching queries, and agent work remain unaffected, and
+      legacy Clear retains its snapshot boundary); explicitly record the legacy caller
+      limitation (NEVER claiming protected-bulk PASS for old UI), while confirming
+      candidate UI never falls back to unprotected `ack_all` (disables bulk with explanation
+      when `activity_bulk` is absent, uses protected dual-set when present).
+
+      - [SHIP-04-NEW-UI-OLD-DAEMON (`REVISE`)] Re-verify real compiled `candidate
+      UI <-> da9d3856 daemon`: ordinary first send and reply succeed in one shot with
+      no fabricated references; unresolved outcome never resends or strips fields
+      to reconcile (fail-closed); missing bulk capability disables bulk with explanation
+      — alongside `candidate UI <-> candidate daemon` authority fencing and change
+      rejection (`composer_reconcile_only == true` + `expected_authority`).
+
+      - [SHIP-04 Prior-State Upgrade & Rollback + MINOR Review] Retain/verify reading/upgrading
+      real `da9d3856` state (`state.sqlite` + `config.json`) AND restoring an independent
+      pre-upgrade snapshot back to `da9d3856` without replaying uncertain sends (never
+      handing an upgraded DB to the old binary). Record exact binary provenance (commit,
+      paths, hashes), commands, exits, terminal states, and MINOR compatibility review
+      of additive IPC fields bound to new candidate `HEAD`.
+
+      - [6cc0195c CLI Baseline] Reuse/retain the pre-existing `6cc0195c` CLI status
+      first-line failure baseline comparison (`tests/support/daemon/mcp_and_inbox.rs:6123-6140`
+      vs `src/core/cli.rs:840-868,1045-1053`) bound to new candidate `HEAD`, recording
+      it strictly as pre-existing (NOT counted green) and handing full suite rerun
+      to `v104`.
+
+      - [Strict UNPROVEN Exclusions -> v104] Strictly record ONLY true hardware/OS/permission-blocked
+      live-desktop legs (`VoiceOver`, real IME candidate windows, physical Retina/1x
+      screens & display disconnect/Spaces, system pasteboard, signed installed-app
+      switch/relocation/login-item -> `v104.verify-cutover-runtime`) as `UNPROVEN`
+      exclusions; explicitly prohibited from excluding locally provable gaps (`E2E-06/07/08/12`,
+      `SHIP-04`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Write `verifier.report.v2` to `/tmp/cito-v102-verify-journeys-compat.report.json`
+      bound to new candidate `HEAD`; clean up disposable `/tmp` scratch worktree after
+      recording provenance/logs (never copy repo trees inside the active worktree).
+
+      - Peer terminal acceptance step paired with `v102.gate` (Orchestrator claims
+      both via `vectl_claim_many`, holds both `CLAIMED` until `v102.gate` passes on
+      the same `HEAD`, and defers both back to `PENDING` on `FAIL`).
+
+
+      Boundary:
+
+      - Owner: `integration-verifier`.
+
+      - Read-only (`no_repo_change`); disposable `/tmp` worktree & temp state dirs
+      only.
+
+      - Hard Exclusions: Zero repo edits, zero product version changes, zero `main`
+      or real `~/.cito` access, zero `v104` full package/installer/CLI-link builds
+      (`v104.verify-cutover-runtime` retains those), zero reopening of `V102-GATE-01..06`
+      or `v101`/`v103`.
+
+
+      Admit:
+
+      - Valid `verifier.report.v2` (`/tmp/cito-v102-verify-journeys-compat.report.json`)
+      bound to new candidate `HEAD` with commands, exits, E2E-06/07/08/12 correlation/terminal-effect
+      receipts, `SHIP-04-OLD-UI-NEW-DAEMON` old->old vs old->new compatibility parity
+      + explicit legacy caller limitation + candidate UI no-fallback receipts, `SHIP-04-NEW-UI-OLD-DAEMON`
+      real compiled candidate UI <-> `da9d3856` daemon + candidate UI <-> candidate
+      daemon authority fencing receipts, prior-state upgrade/rollback + MINOR review
+      receipts, `6cc0195c` CLI baseline comparison, and strictly hardware/permission-only
+      `UNPROVEN` exclusions.
+
+
+      Recovery:
+
+      - Report reproducible counterexamples with exact binary/command/terminal-state
+      evidence without editing repository files.'
+    verification: Independent execution/binding on new candidate HEAD of E2E-06/07/08/12
+      suites + isolated /tmp v0.32.0 (da9d3856) <-> candidate SHIP-04-OLD-UI-NEW-DAEMON
+      parity & SHIP-04-NEW-UI-OLD-DAEMON + candidate<->candidate fencing & prior-state
+      upgrade/rollback + 6cc0195c CLI baseline producing /tmp/cito-v102-verify-journeys-compat.report.json
+    evidence_template: Path to verifier.report.v2 (/tmp/cito-v102-verify-journeys-compat.report.json)
+      bound to candidate HEAD, binary provenance (da9d3856 vs candidate commits/paths/hashes),
+      SHIP-04-OLD-UI-NEW-DAEMON parity (old->old vs old->new + legacy limitation +
+      candidate UI non-fallback), SHIP-04-NEW-UI-OLD-DAEMON first-send/reply/fail-closed
+      + candidate->candidate fencing, E2E-06/07/08/12 + prior-state upgrade/rollback
+      + 6cc0195c baseline receipts, and strictly hardware/OS/permission-only UNPROVEN
+      exclusions.
+    refs:
+    - docs/EXPERIENCE.md
+    - AGENTS.md
+    - /tmp/cito-v102-gate.report.json
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    depends_on:
+    - v102.fix-composer-legacy-send-compat
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-13T08:56:46.535718Z'
+    done_at: '2026-12-13T09:14:44.645286+00:00'
+    evidence: 'Validated verifier.report.v2 at /tmp/cito-v102-verify-journeys-compat.report.json
+      (valid:true, binding_checked:true, evidence_disposition=POSITIVE_EVIDENCE) bound
+      to git:e73b17654d2ae16931adab3e1da0a57758f3d5e4 (9/9 PROVEN). Real compiled
+      v0.32.0 (da9d3856) <-> candidate (e73b1765) bidirectional IPC verified: candidate
+      UI <-> da9d3856 first send & reply succeed once with 0 unknown-arg errors/fabricated
+      references, unresolved outcome stays fail-closed, missing activity_bulk disables
+      bulk controls; candidate UI <-> candidate daemon keeps composer_reconcile_only
+      negotiation, authority fencing, and reconcile_only lookup recovery; da9d3856
+      UI <-> da9d3856 vs da9d3856 UI <-> e73b1765 exhibit identical terminal Hub/SQLite
+      effects (legacy Read All limitation preserved without protected-bulk claim,
+      Legacy Clear bounded by snapshot, candidate UI never falls back). Retained E2E-06/07/08/12,
+      da9d3856 snapshot upgrade/rollback, 85 ui::settlement/directory tests, Swift
+      -O -warnings-as-errors, pre-existing 6cc0195c CLI failure deferred to v104,
+      and strictly hardware/OS/permission UNPROVEN exclusions handed to v104.verify-cutover-runtime.'
+  - id: v102.fix-composer-legacy-send-compat
+    name: Fix Composer Legacy Daemon First-Send Compatibility (SHIP-04-NEW-UI-OLD-DAEMON)
+      (v102)
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (per upstream Architect ruling `local:sig_daafb9e160774394aa7e33cb1a174416`\
+      \ — `REVISE` for `SHIP-04-NEW-UI-OLD-DAEMON`):\n- [Gate `expected_authority`\
+      \ / `reconcile_only` on Positive Capability] In `src/macos/DirectorySurface.swift`\
+      \ (`submitComposer`, around lines 1077-1081), attach `expected_authority` (and\
+      \ `reconcile_only`) ONLY when the currently connected daemon positively advertises\
+      \ `supportsComposerReconciliation` (`frame.composer_reconcile_only == true`\
+      \ from `src/macos/Companion.swift`) AND complete authority identity (`authority_epoch`\
+      \ + `authenticatedPrincipal`) is present.\n- [Preserve Local Authority & Fail-Closed\
+      \ Reconciliation Guards] Preserve all local authority/draft/target checks (`sharesChannelAuthority`,\
+      \ `awaitingAuthority`, `pendingComposer`, `composerAvailabilityError`) and fail-closed\
+      \ blocking for unresolved retries when `supportsComposerReconciliation == false`.\n\
+      - [Verify New-Daemon Capability Projection] Confirm new daemon normal `state`\
+      \ frames (`crates/cito-native/src/core/daemon/projection.rs:978`) emit `composer_reconcile_only:\
+      \ true` without weakening any new-daemon assertion for old fixtures.\n- [Targeted\
+      \ Settlement Tests] Add targeted UI/settlement tests in `crates/cito-native/tests/support/ui/settlement.rs`\
+      \ covering:\n  (a) omitted `composer_reconcile_only` with `authority_epoch`\
+      \ + `authenticatedPrincipal` present -> ordinary first send and reply succeed\
+      \ without `expected_authority` or `reconcile_only`, while unresolved retry stays\
+      \ blocked (fail-closed);\n  (b) `composer_reconcile_only == true` -> `expected_authority`\
+      \ is sent and authority drift/rejection remains fenced.\n\nHard Prohibitions:\n\
+      - NEVER strip unknown fields and retry after a failure.\n- NEVER merge composer\
+      \ capability (`composer_reconcile_only` / `supportsComposerReconciliation`)\
+      \ with `activity_bulk`.\n- NEVER modify the `ack_signals` legacy handler, MCP\
+      \ `cito_send` schema, or product version.\n\nBoundary:\n- Owner: `senior-engineer`.\n\
+      - scope.allowed_paths: `src/macos/DirectorySurface.swift`, `crates/cito-native/tests/support/ui/settlement.rs`\
+      \ (plus `src/macos/Companion.swift` and `crates/cito-native/src/core/daemon/projection.rs`\
+      \ ONLY if inspection reveals a genuine gap).\n- scope.blocked_paths: `plan.yaml`,\
+      \ `Cargo.toml`, `Cargo.lock`, `crates/cito-native/Cargo.toml`, `bin/**`, `plugins/*/bin/**`,\
+      \ `site/**`, `docs/**`, `packaging/**`, `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `crates/cito-native/src/core/daemon/tools.json`, `crates/cito-native/src/core/daemon/mcp.rs`.\n\
+      - Hard Exclusions: Zero product version changes, zero `ack_signals` legacy handler\
+      \ edits, zero MCP `cito_send` schema edits, zero `main` or real `~/.cito` touch.\n\
+      \nAdmit:\n- Targeted UI settlement and directory tests pass with non-zero executed\
+      \ tests (`crates/cito-native/tests/support/ui/{settlement,directory}.rs`, mounted\
+      \ under `--test native` as `ui::settlement` and `ui::directory`); Swift `-O\
+      \ -warnings-as-errors` build and `cargo test --locked --workspace --no-run`\
+      \ pass cleanly; scoped `rustfmt --edition 2021 --check` and `git diff --check`\
+      \ exit 0.\n\nRecovery:\n- Revert only step-local edits on failure; never weaken\
+      \ assertions, strip-and-retry after failure, or touch blocked paths."
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui::settlement:: && CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test
+      native ui::directory:: && cargo test --locked --workspace --no-run && swiftc
+      -O -warnings-as-errors check'
+    evidence_template: Commit SHA, files changed, exact verification commands and
+      non-zero test counts for ui::settlement and ui::directory, Swift -O -warnings-as-errors
+      build exit, and confirmation that expected_authority/reconcile_only gating preserves
+      local authority checks, fail-closed unresolved retry blocking, and new-daemon
+      authority fencing without modifying ack_signals, MCP cito_send schema, or product
+      version.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - docs/EXPERIENCE.md
+    - AGENTS.md
+    depends_on:
+    - v102.close-e2e-journey-gaps
+    agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T08:44:20.602657Z'
+    done_at: '2026-12-13T08:56:35.907259+00:00'
+    evidence: 'Commit 06ca77c13b13976709fcf36296b0dcfb849f1c20 (fast-forwarded onto
+      ux/experience-rebuild): changed src/macos/DirectorySurface.swift (lines 1077-1082,
+      gated expected_authority and reconcile_only strictly on supportsComposerReconciliation
+      == true and complete epoch + principal_id) and crates/cito-native/tests/support/ui/settlement.rs
+      (lines 1104-1181 & 1268/1705/1837, added assert_legacy_composer_action using
+      strict cito_send validation, composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority
+      covering reply/downgrade/fail-closed unresolved blocking/late acceptance, and
+      strengthened capable-daemon expected_authority assertions). Verified in isolated
+      worktree prior to ff-merge: `CITO_UI_HEADLESS=1 cargo test --locked -p cito-native
+      --test native ui::settlement::` (41 passed, 0 failed, exit 0), `CITO_UI_HEADLESS=1
+      cargo test --locked -p cito-native --test native ui::directory::` (44 passed,
+      0 failed, exit 0), `cargo test --locked --workspace --no-run` (9 executables
+      built with Swift `-O -warnings-as-errors`, exit 0), `rustfmt --edition 2021
+      --check` & `git diff --check` passed (exit 0). Confirmed projection.rs:978 emits
+      composer_reconcile_only: true and Companion.swift:1543-1549 resets supportsComposerReconciliation
+      on omitted/false frames; ack_signals, MCP cito_send schema, Hub protocol, and
+      product version are unchanged. Remaining live-binary da9d3856 <-> candidate
+      bidirectional cross-version IPC verification belongs to v102.verify-journeys-and-compat.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
@@ -74279,7 +74694,7 @@ phases:
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
     contract-and-simplicity]'
-  status: locked
+  status: pending
   gate: All v104 steps DONE; all 5 public site pages redesigned (110/110 baseline
     path/ID parity, real refreshed Mac screenshots, cobalt mountain relay art, no-JS
     walkthrough), operator/reference/release docs reconciled, heavy full-workspace

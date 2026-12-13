@@ -193,6 +193,12 @@ extension Companion {
                 testClipboardWritesEnabled = enabled
                 return true
             }
+            if op == "test_copy_last_sent_message" {
+                guard let panel = directoryPanel, panel.attachedSheet == nil else { return true }
+                showLastSentMessage(nil)
+                if let sheet = panel.attachedSheet { panel.endSheet(sheet, returnCode: .alertFirstButtonReturn) }
+                return true
+            }
             if op == "test_open_panel" {
                 if object["surface"] as? String == "settings" { openSettingsPanel() }
                 else {

@@ -1074,11 +1074,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             "idempotency_key": submission.intent.key
         ]
         if !submission.hub.isEmpty { action["hub"] = submission.hub }
-        if let epoch = authority.authority_epoch, let principal = authority.authenticatedPrincipal {
+        // Older daemons project Hub identity but reject both composer-only arguments.
+        if supportsComposerReconciliation, let epoch = authority.authority_epoch, let principal = authority.authenticatedPrincipal {
             action["expected_authority"] = ["epoch": epoch, "endpoint": authority.resolvedEndpoint,
                                             "auth_mode": authority.auth_mode, "principal_id": principal] as [String: Any]
+            if submission.intent.isUnresolved { action["reconcile_only"] = true }
         }
-        if submission.intent.isUnresolved { action["reconcile_only"] = true }
         var replyAck: PendingComposerSend.ReplyAck?
         if let reply = submission.replyIdentity, !reply.signalID.isEmpty {
             let current = activityAllItems.first { $0.activityIdentity == reply }

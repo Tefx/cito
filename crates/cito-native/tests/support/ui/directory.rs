@@ -1003,9 +1003,22 @@ fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
 #[test]
 fn directory_role_denial_preserves_healthy_peers_and_names_the_denied_hub() {
     let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    for suffix in ["a1b2000000000000", "a1b2ffffffffffff"] {
+        register_search_peer(
+            port,
+            suffix,
+            "Directory peer",
+            "acme/service",
+            "Workspace review",
+        );
+    }
+    let remote = host.db("hub/hub.sqlite");
     let mut f = Fixture::new(json!({}));
     let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
-    fs::write(&f.config, json!({"hubs":{"local":{"url":"local://"},
+    fs::write(&f.config, json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "personal":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"},
         "work":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}}).to_string()).unwrap();
     let browser = f.dir.join("browser");
     script(
@@ -1022,8 +1035,8 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
     let mut cycle = RelayLoop::new(&f);
     f.tool(
         "cito_listen",
-        json!({"hub":"local","about":"Directory peer"}),
-        meta,
+        json!({"hub":"local","title":"Directory peer","about":"Workspace review"}),
+        meta.clone(),
     );
     f.action_ok(json!({"op":"hub_action","hub":"work","action":"login"}));
     cycle.until(|s| s.menu("hub:work").is_object());
@@ -1032,14 +1045,26 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
             hub["name"] == "work" && hub["capabilities"]["auth_reason"] == "oidc_role_denied"
         })
     });
-    cycle.control("open_directory");
-    let s = cycle.until(|s| s.directory("directory_warning_label")["hidden"] == false);
-    let frame = cycle
-        .frames
-        .iter()
-        .rev()
-        .find(|frame| frame["op"] == "directory")
-        .unwrap();
+    f.send(
+        cycle.ui,
+        json!({"op":"test_open_panel","surface":"directory","mode":"directory"}),
+    );
+    cycle.until(|s| s["directory_open"] == true);
+    f.send(
+        cycle.ui,
+        json!({"op":"test_select_directory_hub","value":""}),
+    );
+    let request = latest(&f, cycle.ui, "query_directory");
+    f.action_ok(request.clone());
+    let projected = || {
+        ui_frames(&f).into_iter().find(|frame| {
+            frame["op"] == "directory" && frame["request_id"] == request["request_id"]
+        })
+    };
+    wait(|| projected().is_some());
+    let frame = projected().unwrap();
+    f.send(cycle.ui, frame.clone());
+    let s = inspect(&f, cycle.ui);
     assert_eq!(frame["warning_kinds"], json!({"work":"auth_required"}));
     let peer = frame["peers"]
         .as_array()
@@ -1060,6 +1085,83 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
         tooltip.starts_with("work: ") && tooltip.contains("required OIDC role"),
         "{tooltip}"
     );
+    let id = id.to_owned();
+    let local_target = peer["public_id"].clone();
+    let peers = frame["peers"].as_array().unwrap();
+    assert_eq!(
+        peers
+            .iter()
+            .filter(|p| p["hub"] == "personal" && p["title"] == "Directory peer")
+            .count(),
+        2
+    );
+    assert_eq!(peer["title"], "Directory peer");
+    assert!(peers.iter().all(|p| p["hub"] != "work"));
+    let cache = read_json(&f.state.join("oidc-token-work.json"));
+    let token = cache["id_token"].as_str().unwrap();
+    assert!(!frame.to_string().contains(token));
+    assert!(!s.to_string().contains(token));
+    let (status, refusal) = f.action(json!({"op":"send_signal","to":"personal:bob/agent#a1b2","message":"Do not guess","request_id":"ambiguous-directory-address"}));
+    assert_eq!(status, 400, "{refusal}");
+    assert_eq!(
+        refusal["error"],
+        "INVALID_INPUT: Ambiguous target; use full listener_id"
+    );
+    cycle.control(&format!("dir_peer:{id}"));
+    cycle.control(&format!("msg_dir:{id}"));
+    f.send(
+        cycle.ui,
+        json!({"op":"test_composer_input","value":"Keep this draft"}),
+    );
+    assert_eq!(
+        inspect(&f, cycle.ui).directory("composer_input")["text"],
+        "Keep this draft"
+    );
+    f.tool("cito_unlisten", json!({"hub":"local"}), meta);
+    // Deliberately submit against the projection the user selected before revocation.
+    cycle.control("composer_send");
+    let action = latest(&f, cycle.ui, "send_signal");
+    assert_eq!(
+        action["to"],
+        format!("local:{}", local_target.as_str().unwrap())
+    );
+    let rejected =
+        cycle.until(|s| s.directory("composer_error")["text"] == "Target listener was revoked");
+    assert_eq!(
+        rejected.directory("composer_input")["text"],
+        "Keep this draft"
+    );
+    assert_eq!(rejected["composer_open"], true);
+    assert!(!rejected.to_string().contains(token));
+    let receipt = cycle
+        .frames
+        .iter()
+        .find(|r| r["op"] == "composer_result" && r["request_id"] == action["request_id"])
+        .unwrap();
+    assert_eq!(receipt["committed"], false);
+    assert!(receipt["signal_id"].is_null());
+    for db in [f.db("hub.sqlite"), remote] {
+        assert!(db
+            .query("SELECT signal_id FROM hub_signals", &[])
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .query("SELECT id FROM hub_audit_log WHERE action='send'", &[])
+            .unwrap()
+            .is_empty());
+    }
+    cycle.control("composer_cancel");
+    let healthy = cycle.until(|s| s.directory("directory_warning_label")["hidden"] == false);
+    assert!(healthy.directory("directory_warning_label")["tooltip"]
+        .as_str()
+        .unwrap()
+        .contains("work: "));
+    assert!(nodes(&healthy["directory_items"])
+        .iter()
+        .any(|row| row["text"] == "Directory peer"
+            && row["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("dir_title:personal:"))));
 }
 
 #[test]
@@ -4904,6 +5006,510 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
     assert_eq!(action["signal_id"], "thread:one");
     assert_eq!(action["activity_snapshot"], "2:fixture");
     assert!(action.get("bulk").is_none());
+}
+
+#[test]
+fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let _lock = serial();
+    let work = Fixture::new(json!({}));
+    let personal = Fixture::new(json!({}));
+    let (_, work_port) = work.hub();
+    let (_, personal_port) = personal.hub();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://","enabled":false},
+        "work":{"url":format!("http://127.0.0.1:{work_port}"),"authMode":"none"},
+        "personal":{"url":format!("http://127.0.0.1:{personal_port}"),"authMode":"none"}}}));
+    let meta = f.provider("delivered_unconfirmed");
+    let mut cycle = RelayLoop::new(&f);
+    let agent = f.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Agent review"}),
+        meta.clone(),
+    );
+    let human = |hub: &str| {
+        let sql = format!("SELECT listener_id FROM local_listeners WHERE hub='{hub}' AND harness='human' AND status='ACTIVE'");
+        wait(|| f.rows(&sql).len() == 1);
+        f.rows(&sql)[0]["listener_id"].as_str().unwrap().to_owned()
+    };
+    let work_human = human("work");
+    let personal_human = human("personal");
+    let publish = |port, to: &str, id: &str, message: &str, created_at: &str| {
+        let binding = f.db("state.sqlite").query("SELECT binding_generation FROM local_listeners WHERE listener_id=? AND harness='human' AND status='ACTIVE'", &[json!(to)]).unwrap();
+        let body = json!({"signal_id":id,"to":to,"target_generation":binding[0]["binding_generation"],"message":message,"created_at":created_at,
+            "from":{"listener_id":"c_external","principal_id":"none#alice","user":"alice","host_name":"Desktop","harness":"agent","title":"Sender"}});
+        let request = json!({"op":"js_publish","subject":format!("cito.signal.{to}"),"data_b64":STANDARD.encode(body.to_string())});
+        let (status, receipt) = http(port, "/v1/rpc", Some(&request));
+        assert_eq!((status, &receipt["ok"]), (200, &json!(true)), "{receipt}");
+    };
+    let now = "2030-01-01T00:00:00.000Z";
+    let late = "2029-12-31T00:00:00.000Z";
+    let ids = (0..81)
+        .map(|i| format!("review:{i:02}"))
+        .collect::<Vec<_>>();
+    let shared = ids.last().unwrap();
+    let work_body = "Work review details. ".repeat(40) + "End.";
+    let personal_body = "Personal review details. ".repeat(40) + "End.";
+    for id in &ids {
+        publish(
+            work_port,
+            &work_human,
+            id,
+            if id == shared { &work_body } else { "Review" },
+            now,
+        );
+    }
+    publish(personal_port, &personal_human, shared, &personal_body, now);
+    publish(work_port, &work_human, "replacement", "Other topic", now);
+    let outbound = f.action_ok(json!({"op":"send_signal","hub":"work","to":agent["listener_id"],"message":"Review agent work"}));
+    let agent_id = outbound["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("work:")
+        .unwrap();
+    let local = f.db("state.sqlite");
+    let hub = work.db("hub/hub.sqlite");
+    let rows = |db: &cito_native::database::Database, sql: &str| db.query(sql, &[]).unwrap();
+    let signals = || {
+        rows(&local, "SELECT hub,signal_id,state,acknowledged_at_ms,activity_hidden FROM local_signals ORDER BY hub,signal_id")
+    };
+    let pending = || {
+        rows(
+            &local,
+            "SELECT hub,signal_id FROM pending_hub_acks ORDER BY hub,signal_id",
+        )
+    };
+    let acked = || {
+        rows(
+            &hub,
+            "SELECT signal_id FROM hub_signals WHERE acked_at_ms IS NOT NULL ORDER BY signal_id",
+        )
+    };
+    let personal_acks = || {
+        rows(
+            &personal.db("hub/hub.sqlite"),
+            "SELECT signal_id FROM hub_signals WHERE acked_at_ms IS NOT NULL",
+        )
+    };
+    wait(|| {
+        signals()
+            .iter()
+            .any(|r| r["signal_id"] == agent_id && r["state"] == "DISPATCHED")
+            && signals().len() >= 84
+    });
+    assert_eq!(signals().len(), 84);
+    let original = signals();
+    let agent_row = original
+        .iter()
+        .find(|r| r["signal_id"] == agent_id)
+        .unwrap();
+    let twin = original
+        .iter()
+        .find(|r| r["hub"] == "personal" && r["signal_id"] == *shared)
+        .unwrap();
+    assert!(agent_row["acknowledged_at_ms"].is_null());
+    assert!(twin["acknowledged_at_ms"].is_null());
+    cycle.until(|s| s.menu("header").is_object());
+    f.send(
+        cycle.ui,
+        json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+    );
+    cycle.until(|s| s["directory_mode"] == "activity");
+    f.send(
+        cycle.ui,
+        json!({"op":"test_select_directory_hub","value":"work"}),
+    );
+    cycle.control("act_filter:all");
+    let query = |cycle: &mut RelayLoop, text| {
+        f.send(cycle.ui, json!({"op":"test_directory_query","query":text}));
+        cycle.until(|s| s["directory_hub"] == "work" && s["directory_query"] == text);
+    };
+    query(&mut cycle, "Review");
+    cycle.until(|s| {
+        s.directory("activity_mark_all_read")["enabled"] == true
+            && s.directory("activity_clear")["enabled"] == true
+    });
+    let page = cycle
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame["op"] == "directory" && frame["activity_query"] == "Review")
+        .unwrap();
+    assert_eq!(page["activity"].as_array().unwrap().len(), 80);
+    assert!(page["activity_total"].as_u64().unwrap() > 80);
+    assert_eq!(page["activity_unread_count"], 81);
+
+    let ui = cycle.ui;
+    cycle.control(&format!("activity_row:work:{shared}"));
+    f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
+    cycle.control(&format!("reader_copy:work:{shared}"));
+    cycle.control(&format!("expand_activity:work:{shared}"));
+    let delayed = [
+        ("copy_activity_message", "activity_message"),
+        ("read_activity_message", "activity_message_body"),
+    ]
+    .map(|(op, response_op)| {
+        let request = latest(&f, ui, op);
+        assert_eq!(request["hub"], "work");
+        assert_eq!(request["signal_id"], *shared);
+        f.action_ok(request.clone());
+        let projected = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == response_op && frame["request_id"] == request["request_id"]
+            })
+        };
+        wait(|| projected().is_some());
+        let result = projected().unwrap();
+        assert_eq!(result["message"], work_body.trim());
+        result
+    });
+    f.send(
+        ui,
+        json!({"op":"test_select_directory_hub","value":"personal"}),
+    );
+    cycle.until(|s| {
+        s["directory_selected_activity"] == json!({"hub":"personal","signal_id":shared})
+    });
+    for result in delayed {
+        f.send(ui, result);
+    }
+    let personal_selection = inspect(&f, ui);
+    assert_eq!(personal_selection["clipboard"], "Unchanged");
+    assert_eq!(
+        personal_selection.directory(&format!("expand_activity:personal:{shared}"))["enabled"],
+        true
+    );
+    cycle.control(&format!("reader_copy:personal:{shared}"));
+    cycle.until(|s| s["clipboard"] == personal_body.trim());
+    f.send(ui, json!({"op":"test_select_directory_hub","value":"work"}));
+    cycle.until(|s| {
+        s["directory_hub"] == "work" && s.directory("activity_mark_all_read")["enabled"] == true
+    });
+
+    // A legacy companion peer emits the same result without the capability envelope.
+    let prior = latest(&f, ui, "query_directory");
+    f.send(ui, json!({"op":"test_directory_query","query":"review"}));
+    wait(|| latest(&f, ui, "query_directory")["request_id"] != prior["request_id"]);
+    let legacy_request = latest(&f, ui, "query_directory");
+    let legacy = f.action_ok(legacy_request.clone());
+    assert_eq!(legacy["request_id"], legacy_request["request_id"]);
+    let mut legacy = legacy;
+    assert!(legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("activity_bulk")
+        .is_some());
+    f.send(ui, legacy);
+    for (button, op) in [
+        ("activity_mark_all_read", "mark_activity_read"),
+        ("activity_clear", "clear_activity_history_protected"),
+    ] {
+        assert_eq!(inspect(&f, ui).directory(button)["enabled"], false);
+        cycle.control(button);
+        cycle.control("activity_clear_confirm_commit");
+        assert_eq!(f.frames_for(ui, op).count(), 0);
+    }
+    query(&mut cycle, "Review");
+    cycle.until(|s| s.directory("activity_mark_all_read")["enabled"] == true);
+
+    for (button, op) in [
+        ("activity_mark_all_read", "mark_activity_read"),
+        ("activity_clear", "clear_activity_history_protected"),
+    ] {
+        // A matching projected count with different members does not authorize either action.
+        cycle.control(button);
+        let old = inspect(&f, cycle.ui).directory("activity_clear_confirm_label")["text"].clone();
+        assert!(old.is_string());
+        local.execute("UPDATE local_signals SET message=CASE signal_id WHEN 'replacement' THEN 'Review' ELSE 'Other topic' END WHERE hub='work' AND signal_id IN ('replacement','review:00')", &[]).unwrap();
+        cycle.control("activity_clear_confirm_commit");
+        let stale = latest(&f, cycle.ui, op);
+        let unchanged = signals();
+        cycle.pump();
+        assert!(cycle
+            .results
+            .iter()
+            .any(|(action, status, result)| *action == stale
+                && *status == 400
+                && result["error"]
+                    .as_str()
+                    .is_some_and(|error| error.starts_with("STALE_GENERATION:"))));
+        assert!(pending().is_empty());
+        assert_eq!(signals(), unchanged);
+        local.execute("UPDATE local_signals SET message=CASE signal_id WHEN 'replacement' THEN 'Other topic' ELSE 'Review' END WHERE hub='work' AND signal_id IN ('replacement','review:00')", &[]).unwrap();
+        let marking = op == "mark_activity_read";
+        let remote_read = if marking {
+            "review:01"
+        } else {
+            "read-on-other-device"
+        };
+        if !marking {
+            publish(
+                work_port,
+                &work_human,
+                remote_read,
+                "Review on another device",
+                now,
+            );
+            wait(|| signals().iter().any(|r| r["signal_id"] == remote_read));
+        }
+        query(&mut cycle, if marking { "review" } else { "Review" });
+        cycle.until(|s| s.directory(button)["enabled"] == true);
+        cycle.control(button);
+        let (status, receipt) = http(
+            work_port,
+            "/v1/rpc",
+            Some(
+                &json!({"op":"signal_ack","node_id":work_human,"channel_id":"other-device:human","signal_ids":[remote_read]}),
+            ),
+        );
+        assert_eq!((status, &receipt["ok"]), (200, &json!(true)), "{receipt}");
+        wait(|| {
+            signals()
+                .iter()
+                .any(|r| r["signal_id"] == remote_read && r["acknowledged_at_ms"].is_number())
+        });
+        cycle.control("activity_clear_confirm_commit");
+        let remote_stale = latest(&f, ui, op);
+        assert_ne!(remote_stale["request_id"], stale["request_id"]);
+        cycle.pump();
+        assert!(cycle
+            .results
+            .iter()
+            .any(|(action, status, result)| *action == remote_stale
+                && *status == 400
+                && result["error"]
+                    .as_str()
+                    .is_some_and(|error| error.starts_with("STALE_GENERATION:"))));
+        assert!(pending().is_empty());
+        query(&mut cycle, "REVIEW");
+        cycle.until(|s| s.directory(button)["enabled"] == true);
+        cycle.control(button);
+        let backdated = if op == "mark_activity_read" {
+            "late-for-read"
+        } else {
+            "late-for-clear"
+        };
+        publish(work_port, &work_human, backdated, "Review backdated", late);
+        wait(|| signals().iter().any(|r| r["signal_id"] == backdated));
+        // The receiver uses Hub time, not the sender's payload timestamp.
+        local.execute("UPDATE local_signals SET created_at='2020-01-01T00:00:00.000Z' WHERE hub='work' AND signal_id=?", &[json!(backdated)]).unwrap();
+        hub.execute("CREATE TRIGGER hold_device_ack BEFORE UPDATE OF acked_at_ms ON hub_signals BEGIN SELECT RAISE(ABORT,'Hold delivery of device ACKs'); END", &[]).unwrap();
+        let before = f.frames_for(cycle.ui, op).count();
+        cycle.control("activity_clear_confirm_commit");
+        cycle.control("activity_clear_confirm_commit");
+        let action = latest(&f, cycle.ui, op);
+        assert_ne!(action["request_id"], stale["request_id"]);
+        assert_eq!(f.frames_for(cycle.ui, op).count(), before + 1);
+        assert_eq!(action["hub"], "work");
+        assert_eq!(action["filter"], "all");
+        cycle.pump();
+        assert!(cycle
+            .results
+            .iter()
+            .any(|(request, status, _)| *request == action && *status == 200));
+        assert_eq!(f.action(action).0, 400, "The used fence cannot be replayed");
+        let after = signals();
+        assert!(after.iter().any(|r| r["signal_id"] == backdated
+            && r["activity_hidden"] == 0
+            && r["acknowledged_at_ms"].is_null()));
+        assert!(after.contains(twin));
+        let preserved = after.iter().find(|r| r["signal_id"] == agent_id).unwrap();
+        assert_eq!(preserved["state"], agent_row["state"]);
+        assert!(preserved["acknowledged_at_ms"].is_null());
+        let expected_pending = if marking {
+            ids.iter()
+                .filter(|id| id.as_str() != remote_read)
+                .map(|id| json!({"hub":"work","signal_id":id}))
+                .collect::<Vec<_>>()
+        } else {
+            vec![json!({"hub":"work","signal_id":"late-for-read"})]
+        };
+        assert_eq!(pending(), expected_pending);
+        let existing = if marking {
+            vec![json!({"signal_id":remote_read})]
+        } else {
+            let mut previous = ids
+                .iter()
+                .map(|id| json!({"signal_id":id}))
+                .collect::<Vec<_>>();
+            previous.insert(0, json!({"signal_id":remote_read}));
+            previous
+        };
+        assert_eq!(acked(), existing);
+        hub.execute("DROP TRIGGER hold_device_ack", &[]).unwrap();
+        let mut expected = ids.clone();
+        if !marking {
+            expected.extend(["late-for-read".into(), remote_read.into()]);
+        }
+        expected.sort();
+        let expected = expected
+            .iter()
+            .map(|id| json!({"signal_id":id}))
+            .collect::<Vec<_>>();
+        wait(|| pending().is_empty() && acked() == expected);
+        assert!(personal_acks().is_empty());
+        if op == "mark_activity_read" {
+            assert!(after
+                .iter()
+                .filter(|r| r["hub"] == "work" && ids.iter().any(|id| r["signal_id"] == *id))
+                .all(|r| r["acknowledged_at_ms"].is_number() && r["activity_hidden"] == 0));
+        } else {
+            assert!(!after.iter().any(|r| r["hub"] == "work"
+                && (r["signal_id"] == "late-for-read"
+                    || r["signal_id"] == remote_read
+                    || ids.iter().any(|id| r["signal_id"] == *id))
+                && r["activity_hidden"] == 0));
+            let inbox = f.tool(
+                "cito_inbox",
+                json!({"hub":"work","ack_all":false}),
+                meta.clone(),
+            );
+            assert!(inbox["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["signal_id"] == outbound["signal_id"]));
+        }
+    }
+}
+
+#[test]
+fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
+    let port = port();
+    let url = format!("http://127.0.0.1:{port}");
+    let server = host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--data-dir",
+            host.state.join("hub").to_str().unwrap(),
+            "--auth",
+            "oidc",
+            "--issuer",
+            &issuer,
+            "--client-id",
+            "client",
+        ],
+        &[],
+    );
+    wait(|| {
+        assert!(!host.exited(server), "{}", host.output(server, true));
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    let mut f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "work":{"url":url,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}}));
+    let now = cito_native::plugins::now_ms() / 1000;
+    let old = format!("oidc:{issuer}|previous");
+    let key =
+        EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fixture".into());
+    let token = encode(&header, &json!({"iss":issuer,"sub":"previous","aud":"client","iat":now,"exp":now+600,"preferred_username":"alice"}), &key).unwrap();
+    cito_native::support::atomic_write_with_mode(&f.state.join("oidc-token-work.json"),
+        json!({"id_token":token,"issuer":issuer,"client_id":"client","expires_at":now+600,
+            "verified_user":"alice","verified_principal_id":old,"token_sha256":cito_native::core::identity::hash(&token)}).to_string().as_bytes(), Some(0o600)).unwrap();
+    let browser = f.dir.join("browser");
+    script(&browser, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
+    f.env
+        .insert("CITO_BROWSER_BIN".into(), browser.display().to_string());
+    let meta = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    let authenticated = |id: &str| {
+        f.snapshot()["hubs"].as_array().unwrap().iter().any(|h| {
+            h["name"] == "work"
+                && h["user"] == "alice"
+                && h["principal_id"] == id
+                && h["capabilities"]["auth_valid"] == true
+        })
+    };
+    wait(|| authenticated(&old));
+    f.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Review"}),
+        meta.clone(),
+    );
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":"work:@self","message":"Old account inbox"}),
+        meta,
+    );
+    let id = sent["signal_id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("work:")
+        .unwrap();
+    let local = f.db("state.sqlite");
+    let hub = host.db("hub/hub.sqlite");
+    let old_row = || {
+        local.query("SELECT signal_id,activity_hidden,acknowledged_at_ms FROM local_signals WHERE hub='work' AND signal_id=?", &[json!(id)]).unwrap()
+    };
+    let hub_ack = || {
+        hub.query(
+            "SELECT acked_at_ms FROM hub_signals WHERE signal_id=?",
+            &[json!(id)],
+        )
+        .unwrap()
+    };
+    wait(|| old_row().len() == 1);
+    let before = old_row();
+    let mut held = Vec::new();
+    for (button, op) in [
+        ("activity_mark_all_read", "mark_activity_read"),
+        ("activity_clear", "clear_activity_history_protected"),
+    ] {
+        let ui = start(&f);
+        f.send(ui, f.snapshot());
+        f.send(
+            ui,
+            json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+        );
+        f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+        assert_eq!(inspect(&f, ui).directory(button)["enabled"], true);
+        control(&f, ui, button);
+        control(&f, ui, "activity_clear_confirm_commit");
+        let request = latest(&f, ui, op);
+        assert!(request["activity_snapshot"].is_string());
+        held.push((ui, request));
+    }
+    f.action_ok(json!({"op":"hub_action","action":"switch_account","hub":"work"}));
+    wait(|| authenticated(&format!("oidc:{issuer}|shared")));
+    for (ui, request) in held {
+        let (status, result) = f.action(request.clone());
+        assert_eq!(status, 400, "{result}");
+        assert!(result["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("STALE_GENERATION:"));
+        let receipt = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == "error" && frame["request_id"] == request["request_id"]
+            })
+        };
+        wait(|| receipt().is_some());
+        f.send(ui, f.snapshot());
+        f.send(ui, receipt().unwrap());
+        let refreshed = f.action_ok(latest(&f, ui, "query_directory"));
+        assert!(refreshed["activity"].as_array().unwrap().is_empty());
+        f.send(ui, refreshed);
+        let s = inspect(&f, ui);
+        for button in ["activity_mark_all_read", "activity_clear"] {
+            assert_eq!(s.directory(button)["enabled"], false);
+        }
+        assert!(!s.to_string().contains("Old account inbox"));
+    }
+    assert_eq!(old_row(), before);
+    assert_eq!(hub_ack(), [json!({"acked_at_ms":null})]);
+    assert!(f.rows("SELECT signal_id FROM pending_hub_acks").is_empty());
 }
 
 #[test]

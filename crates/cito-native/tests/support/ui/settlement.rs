@@ -1101,6 +1101,85 @@ fn recorded_frame(f: &Fixture, op: &str, request: &Value) -> Value {
     find().unwrap()
 }
 
+fn assert_legacy_composer_action(action: &Value) {
+    assert!(action.get("expected_authority").is_none());
+    assert!(action.get("reconcile_only").is_none());
+    // Legacy daemons remove only the UI envelope before strict tool validation.
+    let mut args = action.clone();
+    let fields = args.as_object_mut().unwrap();
+    fields.remove("op");
+    fields.remove("request_id");
+    cito_native::core::mcp_protocol::validate_tool_input("cito_send", &args).unwrap();
+}
+
+#[test]
+fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority() {
+    let _lock = serial();
+    let (f, ui) = ui_with_short_receipt_timeout();
+    let caller = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
+    let parent = f.tool(
+        "cito_send",
+        json!({"to":"@self","message":"Review?"}),
+        caller,
+    );
+    wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
+    let live = f.snapshot();
+    assert_eq!(live["composer_reconcile_only"], true);
+    assert_eq!(live["activity_bulk"]["version"], 1);
+    assert!(live["hubs"][0]["authority_epoch"].is_u64());
+    assert!(!live["hubs"][0]["principal_id"].as_str().unwrap().is_empty());
+    f.send(ui, live.clone());
+    f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+    f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+    let id = format!("local:{}", parent["signal_id"].as_str().unwrap());
+    control(&f, ui, &format!("reader_reply:{id}"));
+    f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+
+    let mut legacy = live.clone();
+    legacy["composer_reconcile_only"] = json!(false);
+    f.send(ui, legacy.clone());
+    control(&f, ui, "composer_send");
+    let reply = latest(&f, ui, "send_signal");
+    assert_eq!(reply["in_reply_to"], id);
+    assert_legacy_composer_action(&reply);
+    f.action_ok(reply.clone());
+    let mut receipt = recorded_frame(&f, "composer_result", &reply["request_id"]);
+    assert_eq!(receipt["committed"], true);
+
+    // Withhold acceptance until the draft is uncertain, then withdraw support by omission.
+    wait(|| inspect(&f, ui).directory("composer_send")["text"] == "Send ⏎");
+    assert_eq!(inspect(&f, ui).directory("composer_send")["enabled"], false);
+    f.send(ui, live);
+    assert_eq!(inspect(&f, ui).directory("composer_send")["enabled"], true);
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("composer_reconcile_only");
+    f.send(ui, legacy);
+    control(&f, ui, "composer_send");
+    f.send(ui, json!({"op":"test_directory_key","key":"return"}));
+    let blocked = inspect(&f, ui);
+    assert_eq!(blocked.directory("composer_send")["enabled"], false);
+    assert!(blocked.directory("composer_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Send outcome unknown. This daemon cannot verify it"));
+    assert_eq!(blocked.directory("composer_input")["text"], "Approved");
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+
+    receipt.as_object_mut().unwrap().retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "op" | "request_id" | "ok" | "error" | "warning"
+        )
+    });
+    f.send(ui, receipt);
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+}
+
 #[test]
 fn legacy_composer_error_after_hub_commit_cannot_authorize_resend() {
     use std::io::Write;
@@ -1186,7 +1265,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Proxy) as 
     control(&f, ui, "composer_send");
     let publish = latest(&f, ui, "send_signal");
     assert_eq!(publish["hub"], "work");
-    assert!(publish.get("reconcile_only").is_none());
+    assert_legacy_composer_action(&publish);
     writeln!(pipe, "{publish}").unwrap();
     let mut receipt = recorded_frame(&f, "composer_result", &publish["request_id"]);
     assert_eq!(receipt["ok"], false, "{receipt}");
@@ -1261,6 +1340,274 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Proxy) as 
         1
     );
     assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+}
+
+#[test]
+fn human_reply_round_trip_preserves_the_original_agent_correlation() {
+    let _lock = serial();
+    for pruned in [false, true] {
+        check_human_reply_round_trip(pruned);
+    }
+}
+
+fn check_human_reply_round_trip(pruned: bool) {
+    use std::io::Write;
+
+    let port = port();
+    let pi = Fixture::new(json!({"default_hub":"work","hubs":{
+        "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none","user":"alice"}}}));
+    let codex = Fixture::new(json!({"default_hub":"work","hubs":{"work":{"url":"local://"}}}));
+    // Use deterministic providers for the two callers; the Hub, daemons and companion are real.
+    let caller = |f: &Fixture, harness: &str, name: &str| {
+        let plugin = install_builtin_override(
+            f,
+            harness,
+            json!({"id":harness,"kind":"agent-harness","displayName":name,"tier":"stable","command":["python3","./driver.py"]}),
+        );
+        fs::write(
+            plugin.join("driver.py"),
+            include_str!("../provider.py").replace("\"fixture\"", &format!("\"{harness}\"")),
+        )
+        .unwrap();
+        fs::write(
+            plugin.join("options.json"),
+            json!({"session_id":"review","status":"alive","outcome":"delivered_unconfirmed"})
+                .to_string(),
+        )
+        .unwrap();
+        json!({"expected_harness":harness,"expected_session_id":"review"})
+    };
+    let p = caller(&pi, "pi", "Pi");
+    let c = caller(&codex, "codex", "Codex");
+    let mut pipe = composer_pipe(&codex);
+    codex.action_ok(json!({"op":"set_host_hub","enabled":true,"port":port,"bind":"127.0.0.1","auth_mode":"none"}));
+    pi.daemon(&[]);
+    let listen = |f: &Fixture, meta| {
+        f.tool(
+            "cito_listen",
+            json!({"about":"Review changes","scope":"workspace"}),
+            meta,
+        )
+    };
+    let p_target = listen(&pi, p.clone());
+    let c_target = listen(&codex, c.clone());
+    let send = |f: &Fixture, sender: &Value, to: &Value, text: &str, parent: &Value| {
+        let mut args = json!({"hub":"work","to":to,"message":text});
+        if parent.is_string() {
+            args["in_reply_to"] = parent.clone();
+        }
+        f.tool("cito_send", args, sender.clone())["signal_id"].clone()
+    };
+    let receive = |f: &Fixture, meta: &Value, id: &Value, parent: &Value| {
+        let mut delivered = Value::Null;
+        wait(|| {
+            let inbox = f.tool(
+                "cito_inbox",
+                json!({"hub":"work","ack_all":false}),
+                meta.clone(),
+            );
+            delivered = inbox["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| &row["signal_id"] == id)
+                .cloned()
+                .unwrap_or_default();
+            delivered.is_object()
+        });
+        assert_eq!(&delivered["in_reply_to"], parent, "{delivered}");
+    };
+    let a = send(
+        &pi,
+        &p,
+        &c_target["listener_id"],
+        "A: Review the change",
+        &Value::Null,
+    );
+    receive(&codex, &c, &a, &Value::Null);
+    let b = send(
+        &codex,
+        &c,
+        &p_target["listener_id"],
+        "B: Review started",
+        &a,
+    );
+    receive(&pi, &p, &b, &a);
+    let notice = send(
+        &codex,
+        &c,
+        &json!("@self"),
+        "C: Approve the change?",
+        &Value::Null,
+    );
+    let parent = notice.as_str().unwrap().strip_prefix("work:").unwrap();
+    let hub = codex.db("hub.sqlite");
+    let local = codex.db("state.sqlite");
+    let parent_ack =
+        |db: &cito_native::database::Database, sql: &str| db.query(sql, &[json!(parent)]).unwrap();
+    let hub_ack = || {
+        parent_ack(
+            &hub,
+            "SELECT acked_at_ms AS ack FROM hub_signals WHERE signal_id=?",
+        )
+    };
+    let local_ack = || {
+        parent_ack(
+            &local,
+            "SELECT acknowledged_at_ms AS ack FROM local_signals WHERE signal_id=?",
+        )
+    };
+    wait(|| local_ack().len() == 1);
+    let ui = codex.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "1.0")]);
+    codex.send(ui, codex.snapshot());
+    codex.send(
+        ui,
+        json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+    );
+    let open = latest(&codex, ui, "open_directory");
+    let page = codex.action_ok(open.clone());
+    assert!(page["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["signal_id"] == parent && row["unread"] == true));
+    codex.send(ui, page);
+    control(&codex, ui, &format!("activity_row:work:{parent}"));
+    control(&codex, ui, &format!("reader_reply:work:{parent}"));
+    assert_eq!(inspect(&codex, ui)["composer_reply_signal_id"], parent);
+    assert_eq!(local_ack(), [json!({"ack":null})]);
+    assert_eq!(hub_ack(), [json!({"ack":null})]);
+
+    let input = |text| codex.send(ui, json!({"op":"test_composer_input","value":text}));
+    let submit = || {
+        control(&codex, ui, "composer_send");
+        latest(&codex, ui, "send_signal")
+    };
+    let published = || {
+        hub.query("SELECT signal_id FROM hub_signals WHERE json_extract(CAST(data AS TEXT),'$.in_reply_to')=?", &[json!(parent)]).unwrap()
+    };
+    let draft = "D: Approved";
+    input(draft);
+    codex.tool("cito_unlisten", json!({"hub":"work"}), c.clone());
+    let first = submit();
+    assert_eq!(first["in_reply_to"], notice);
+    writeln!(pipe, "{first}").unwrap();
+    let failed = recorded_frame(&codex, "composer_result", &first["request_id"]);
+    assert_eq!(failed["committed"], false);
+    assert_eq!(failed["outcome_unknown"], false, "{failed}");
+    assert!(published().is_empty());
+    assert_eq!(local_ack(), [json!({"ack":null})]);
+    assert_eq!(hub_ack(), [json!({"ack":null})]);
+    codex.send(ui, failed);
+    assert_eq!(
+        inspect(&codex, ui).directory("composer_input")["text"],
+        draft
+    );
+
+    assert_eq!(
+        listen(&codex, c.clone())["listener_id"],
+        c_target["listener_id"]
+    );
+    if pruned {
+        // Reproduce the post-prune storage boundary while the local parent is still visible.
+        hub.execute(
+            "DELETE FROM hub_signals WHERE signal_id=?",
+            &[json!(parent)],
+        )
+        .unwrap();
+    } else {
+        local.execute("CREATE TRIGGER reject_sent_commit BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'Injected history maintenance failure'); END", &[]).unwrap();
+    }
+    let retry = submit();
+    assert_ne!(retry["request_id"], first["request_id"]);
+    assert_eq!(retry["idempotency_key"], first["idempotency_key"]);
+    writeln!(pipe, "{retry}").unwrap();
+    let success = recorded_frame(&codex, "composer_result", &retry["request_id"]);
+    assert_eq!(success["committed"], true);
+    if pruned {
+        assert!(success["warning"].is_null());
+    } else {
+        assert!(success["warning"]
+            .as_str()
+            .unwrap()
+            .contains("local sent history"));
+    }
+    let rows = published();
+    assert_eq!(rows.len(), 1);
+    let d = json!(format!("work:{}", rows[0]["signal_id"].as_str().unwrap()));
+    assert_eq!(success["signal_id"], d);
+    if pruned {
+        assert!(hub_ack().is_empty());
+        assert!(hub
+            .query("SELECT id FROM hub_audit_log WHERE action='ack'", &[])
+            .unwrap()
+            .is_empty());
+    } else {
+        assert!(hub_ack()[0]["ack"].is_number());
+    }
+    // Hold the publication receipt and omit its passive reprojection until the UI times out.
+    wait(|| inspect(&codex, ui).directory("composer_send")["enabled"] == true);
+    let uncertain = inspect(&codex, ui);
+    assert!(uncertain.directory("composer_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("outcome unknown"));
+    assert_eq!(uncertain.directory("composer_input")["text"], draft);
+    assert_eq!(render_state(&codex, ui)["composer_reference"], Value::Null);
+    let newer = "Newer unsent edit";
+    input(newer);
+    codex.send(ui, success);
+    let settled = inspect(&codex, ui);
+    assert_eq!(settled["composer_open"], true);
+    assert_eq!(settled.directory("composer_input")["text"], newer);
+    if !pruned {
+        assert!(settled.directory("directory_warning_label")["text"]
+            .as_str()
+            .unwrap()
+            .contains("local sent history"));
+    }
+    assert_eq!(
+        render_state(&codex, ui)["composer_reference"],
+        json!({"hub":"work","signal_id":d})
+    );
+    codex.send(ui, json!({"op":"test_clipboard","text":"Not the receipt"}));
+    codex.send(ui, json!({"op":"test_copy_last_sent_message"}));
+    wait(|| inspect(&codex, ui)["clipboard"] == d);
+    assert_eq!(
+        inspect(&codex, ui).directory("composer_input")["text"],
+        newer
+    );
+    assert_eq!(codex.frames_for(ui, "ack_signals").count(), 0);
+    assert_eq!(codex.frames_for(ui, "send_signal").count(), 2);
+    if !pruned {
+        local
+            .execute("DROP TRIGGER reject_sent_commit", &[])
+            .unwrap();
+    }
+    let mut reconcile = retry;
+    reconcile["request_id"] = json!("reconcile-committed-reply");
+    reconcile["reconcile_only"] = json!(true);
+    writeln!(pipe, "{reconcile}").unwrap();
+    let recovered = recorded_frame(&codex, "composer_result", &reconcile["request_id"]);
+    assert_eq!(recovered["signal_id"], d);
+    assert_eq!(recovered["committed"], true);
+    wait(|| local_ack()[0]["ack"].is_number());
+    assert!(local
+        .query("SELECT signal_id FROM pending_hub_acks", &[])
+        .unwrap()
+        .is_empty());
+    receive(&codex, &c, &d, &notice);
+    let e = send(
+        &codex,
+        &c,
+        &p_target["listener_id"],
+        "E: Review finished",
+        &a,
+    );
+    receive(&pi, &p, &e, &a);
+    assert_ne!(a, notice);
+    assert_ne!(a, d);
+    assert_eq!(published(), rows);
 }
 
 #[test]
@@ -1355,7 +1702,21 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
             f.send(ui, json!({"op":"test_composer_time","seconds":0.0}));
         }
         let first = submit();
-        assert!(first.get("reconcile_only").is_none());
+        let authority = &live["hubs"][0];
+        assert!(authority["authority_epoch"].is_u64());
+        assert!(!authority["principal_id"].as_str().unwrap().is_empty());
+        if matches!(case, Legacy | LegacySuccess) {
+            assert_legacy_composer_action(&first);
+        } else {
+            assert!(first.get("reconcile_only").is_none());
+            assert_eq!(
+                first["expected_authority"],
+                json!({
+                    "epoch":authority["authority_epoch"], "endpoint":authority["endpoint"],
+                    "auth_mode":authority["auth_mode"], "principal_id":authority["principal_id"]
+                })
+            );
+        }
         writeln!(pipe, "{first}").unwrap();
         let mut receipt = recorded_frame(&f, "composer_result", &first["request_id"]);
         let mut requests = 1;
@@ -1473,6 +1834,7 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
                 requests += 1;
                 assert_ne!(retry["request_id"], first["request_id"]);
                 assert_eq!(retry["idempotency_key"], first["idempotency_key"]);
+                assert_eq!(retry["expected_authority"], first["expected_authority"]);
                 assert_eq!(retry["reconcile_only"], true);
                 control(&f, ui, "composer_send");
                 enter();
