@@ -2688,9 +2688,9 @@ impl HubAccess {
             if reservation["status"] != "wake_accepted"
                 || !slot.auth_valid()
                 || slot.closed.load(Ordering::Acquire)
-                || !reservation["expires_at_ms"]
+                || reservation["expires_at_ms"]
                     .as_u64()
-                    .is_some_and(|expiry| expiry > now_ms())
+                    .is_none_or(|expiry| expiry <= now_ms())
             {
                 return Err(UNKNOWN.into());
             }
