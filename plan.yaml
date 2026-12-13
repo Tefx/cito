@@ -71973,7 +71973,7 @@ phases:
   - id: v102.fix-send-reconcile-and-reader-exit
     name: Fix Execution-Side Send Reconciliation, Readiness-Independent Settlement
       & Shared Reader-Exit Closure (v102)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Unified cross-stack closure for upstream Architect\
       \ `PIVOT_PI_DOWN` ruling `local:sig_44f3261246e947ccb2fd72a5081e8953` following\
@@ -72100,6 +72100,47 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T05:24:12.401713Z'
+    done_at: '2026-12-13T06:02:50.174571+00:00'
+    evidence: 'Fast-forwarded commit 092311ea6e60d9ce93a85a682869adbf011d420e onto
+      ux/experience-rebuild (14 files strictly within allowed_paths; zero blocked
+      paths; zero v103/DONE modifications), removed worktree and temporary branch
+      (~2.07 GB reclaimed), and synced CodeGraph.
+
+
+      - V102-GATE-02 + SHIP-04 MINOR compatibility: human_send_args strips internal
+      reconcile_only/expected_authority before validate_tool_input("cito_send"); SendMode::ReconcileOnly
+      enforces live non-expired direct reservation matching at dequeue and at final
+      settlement (no fallback routing, no fresh IDs, no PENDING_PUBLISH fallthrough
+      on None/missing/expired/deauthorized); projection.rs emits composer_reconcile_only=true
+      and Swift fails closed against legacy daemons; outcome_unknown distinguishes
+      unproven lookups from confirmed-unsent rejections; public MCP schemas, Hub protocol,
+      SQLite schema, 1,800s TTLs, and product version unchanged.
+
+      - V102-GATE-04: Removed readiness==.connected interference from accepted convergence
+      in WorkspaceState.swift; ComposerDraft.Intent.Publication (.fresh/.unresolved/.accepted)
+      converges/locks same-authority unedited accepted drafts across transient disconnects/IME
+      cancellation while preserving active IME composition, newer edits, deauthorized
+      receipts, and out-of-order initial/retry receipts.
+
+      - V102-GATE-01: Unified empty-reply retirement into InboxSurface.swift exitActivityReader()
+      across Back, Cmd-K (focusDirectorySearch), resetDirectoryActionContext, and
+      selection/mode-switch paths; Back->Return and Cmd-K->Return reopen selected
+      row with reply focus and zero sends while preserving nonempty/marked/in-flight/uncertain/standalone
+      drafts.
+
+      - V102-GATE-03: UTF-8 byte-exact OpaqueSignalID/ActivityIdentity regressions
+      retained and passing.
+
+      - Cross-stack 10-scenario matrix (real Swift -> UI IPC -> daemon -> isolated
+      Hub including serial-dispatch queue barrier crossing reservation expiry) and
+      verification on 092311ea: headless ui:: 323 passed / 0 failed / 1 ignored (/tmp/cito-v102-send.dNqmUH/ui.log),
+      core::daemon::tests:: 131 passed / 0 failed (/tmp/cito-v102-send.dNqmUH/daemon.log),
+      shared-lib http_actions:: 8 passed / 0 failed (/tmp/cito-v102-send.dNqmUH/shared-lib.log),
+      broad shared-send integration 73 passed / 1 pre-existing unrelated CLI Host
+      name ordering failure from base 6cc0195c (cli.rs:857 vs mcp_and_inbox.rs:6129,
+      both untouched), both production and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors
+      builds passed (/tmp/cito-v102-send.dNqmUH/{production,oracle}.log), rustfmt
+      --edition 2021 --check and git diff --check passed.'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
