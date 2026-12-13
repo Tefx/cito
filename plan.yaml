@@ -71814,7 +71814,7 @@ phases:
   - id: v102.fix-gate-defects
     name: 'Fix v102 Gate Defects: Compact Inbox Back+Return Parity, Uncertain Composer
       Deduplication Window & Byte-Preserving ActivityIdentity (v102)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Close all three blocking `DISPROVEN` findings `V102-GATE-01`,\
       \ `V102-GATE-02`, and `V102-GATE-03` from `v102.gate` [`/tmp/cito-v102-gate.report.json`]\
@@ -71933,6 +71933,8 @@ phases:
     depends_on:
     - v102.fix-placeholder-and-hub-recovery
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T04:51:03.987812Z'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
