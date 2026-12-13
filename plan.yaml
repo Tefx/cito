@@ -75044,7 +75044,7 @@ phases:
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite]\n\nDeliver:\n- Independent FULL/DELTA cutover runtime & installed-app\
       \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`) bound to post-`v104.fix-rename-refusal-and-unreachable-docs`\
@@ -75148,8 +75148,6 @@ phases:
     - v104.consolidate-remediation-and-release-build
     - v104.fix-rename-refusal-and-unreachable-docs
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-13T19:12:22.556083Z'
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
       Mac Captures)
