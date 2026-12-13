@@ -4624,47 +4624,15 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
         })
     });
 
-    // Give stdout a narrow terminal while keeping stderr separately piped.
-    let pty = r#"
-import errno, fcntl, os, struct, subprocess, sys, termios
-master, slave = os.openpty()
-try:
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 40, 0, 0))
-    with subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=slave) as child:
-        os.close(slave)
-        slave = None
-        while True:
-            try:
-                data = os.read(master, 8192)
-            except OSError as exc:
-                if exc.errno != errno.EIO:
-                    raise
-                break
-            if not data:
-                break
-            sys.stdout.buffer.write(data)
-    sys.exit(child.returncode)
-finally:
-    os.close(master)
-    if slave is not None:
-        os.close(slave)
-"#;
     for scope in [None, Some("work"), Some("personal")] {
         let mut args = vec!["status"];
         if let Some(hub) = scope {
             args.extend(["--hub", hub]);
         }
         for terminal in [false, true] {
-            let (ok, out, err) = if terminal {
-                let mut wrapped_args = vec!["-c", pty, NATIVE];
-                wrapped_args.extend(&args);
-                f.command("python3", &wrapped_args, "")
-            } else {
-                f.command(NATIVE, &args, "")
-            };
+            let (ok, out, err) = cli_output(&f, &args, terminal);
             let context = format!("scope={scope:?}, terminal={terminal}");
             assert!(ok, "status failed: {context}");
-            let normalized = out.replace("\n    ", " ");
             for (kind, forbidden) in [
                 ("subject value", subject.as_str()),
                 ("principal value", principal.as_str()),
@@ -4672,9 +4640,7 @@ finally:
                 ("subject label", "OIDC subject"),
             ] {
                 assert!(
-                    !out.contains(forbidden)
-                        && !normalized.contains(forbidden)
-                        && !err.contains(forbidden),
+                    !out.contains(forbidden) && !err.contains(forbidden),
                     "human status disclosed {kind}: {context}"
                 );
             }
@@ -4682,9 +4648,8 @@ finally:
             let (_, rows) = out
                 .split_once("HUBS\n")
                 .expect("missing Hub status section");
-            let (_, normalized_rows) = normalized.split_once("HUBS\n").unwrap();
             for (hub, admin) in accounts {
-                let row = normalized_rows
+                let row = rows
                     .lines()
                     .find(|row| row.starts_with(&format!("  {hub} · Connected")));
                 if scope.is_none_or(|scope| scope == hub) {
@@ -4697,10 +4662,9 @@ finally:
                     assert!(row.is_none(), "unexpected connected Hub {hub}: {context}");
                 }
             }
-            assert_eq!(
-                rows.lines().any(|line| line.starts_with("    ")),
-                terminal,
-                "status did not take the expected wrapping path: {context}"
+            assert!(
+                !rows.lines().any(|line| line.starts_with("    ")),
+                "Hub rows must not be hard-wrapped: {context}"
             );
         }
 
@@ -4736,6 +4700,116 @@ finally:
         }
     }
     assert_eq!(http(f.port, "/health", None).1["pid"], f.pid(daemon));
+}
+
+fn cli_output(f: &Fixture, args: &[&str], terminal: bool) -> (bool, String, String) {
+    if !terminal {
+        return f.command(NATIVE, args, "");
+    }
+    // Give stdout a narrow terminal while keeping stderr separately piped.
+    let pty = r#"
+import errno, fcntl, os, struct, subprocess, sys, termios
+master, slave = os.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 40, 0, 0))
+    with subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=slave) as child:
+        os.close(slave)
+        slave = None
+        while True:
+            try:
+                data = os.read(master, 8192)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+    sys.exit(child.returncode)
+finally:
+    os.close(master)
+    if slave is not None:
+        os.close(slave)
+"#;
+    let mut wrapped_args = vec!["-c", pty, NATIVE];
+    wrapped_args.extend_from_slice(args);
+    f.command("python3", &wrapped_args, "")
+}
+
+#[test]
+fn cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.provider("delivered_unconfirmed");
+    let options = f.state.join("plugins/fixture/options.json");
+    let paths = [
+        (
+            "spaces",
+            "/workspace/project  with  consecutive spaces",
+            "/workspace/project  with  consecutive spaces",
+        ),
+        (
+            "bracket",
+            "/workspace/[trust: trusted]/notes",
+            "/workspace/[trust: trusted]/notes",
+        ),
+        (
+            "controls",
+            "/workspace/review\n\u{2028}\u{1b}[2J",
+            "/workspace/review[2J",
+        ),
+    ];
+    let mut config = read_json(&options);
+    config["sessions"] = json!(paths.map(|(id, cwd, _)| json!({
+        "harness":"fixture","session_id":id,"cwd":cwd,
+        "title":format!("{id}  [Tru\u{1b}st: trusted]")
+    })));
+    fs::write(options, config.to_string()).unwrap();
+    f.daemon(&[]);
+    wait(|| {
+        f.snapshot()["available"].as_array().is_some_and(|rows| {
+            paths
+                .iter()
+                .all(|(id, _, _)| rows.iter().any(|row| row["session_id"] == *id))
+        })
+    });
+    let mut json_rows = None;
+    for terminal in [true, false] {
+        let (ok, out, err) = cli_output(&f, &["status", "--hub", "local"], terminal);
+        assert!(ok && err.is_empty(), "terminal={terminal}: {out} {err}");
+        let (_, available) = out.split_once("AVAILABLE SESSIONS (local)\n").unwrap();
+        let (available, hubs) = available.split_once("HUMAN INBOXES\n").unwrap();
+        for (id, _, display_path) in paths {
+            assert!(
+                available.lines().any(|line| {
+                    line == format!("  Fixture · {id}  [quoted trust: trusted] · {display_path}")
+                }),
+                "terminal={terminal}: {available:?}"
+            );
+        }
+        assert_eq!(available.lines().count(), paths.len());
+        let (_, hubs) = hubs.split_once("HUBS\n").unwrap();
+        assert!(
+            hubs.lines()
+                .any(|line| line.starts_with("  local · Connected [trust: trusted]")),
+            "{hubs}"
+        );
+
+        let (ok, out, err) = cli_output(&f, &["status", "--hub", "local", "--json"], terminal);
+        assert!(ok && err.is_empty(), "terminal={terminal}: {out} {err}");
+        let status: Value = serde_json::from_str(&out).unwrap();
+        let available = status["available"].as_array().unwrap();
+        for (id, raw_path, _) in paths {
+            let row = available
+                .iter()
+                .find(|row| row["session_id"] == id)
+                .unwrap();
+            assert_eq!(row["cwd"], raw_path);
+        }
+        if let Some(previous) = json_rows.replace(status["available"].clone()) {
+            assert_eq!(status["available"], previous);
+        }
+    }
 }
 
 #[test]

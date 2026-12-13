@@ -617,10 +617,9 @@ finally:
         assert!(out.contains("1 listener (1 online)"), "{out}");
         assert!(out.lines().any(|line| line.trim() == exact), "{out}");
         let guidance = "  Use an exact route with cito send --to.";
-        assert_eq!(
+        assert!(
             out.lines().any(|line| line == guidance),
-            guidance.len() <= width.parse().unwrap(),
-            "{out}"
+            "The terminal, not the CLI, wraps the guidance at {width} columns: {out}"
         );
         let (ok, status, err) = f.command(
             "python3",

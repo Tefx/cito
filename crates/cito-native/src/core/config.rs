@@ -1121,7 +1121,7 @@ fn probe_shared_token(url: &str, token: &str) -> Result<Option<&'static str>, St
     }
 }
 
-pub(super) fn inferred_hub_auth_mode(config: &Value) -> Option<&'static str> {
+fn inferred_hub_auth_mode(config: &Value) -> Option<&'static str> {
     let nonempty = |key: &str| config[key].as_str().is_some_and(|s| !s.trim().is_empty());
     if nonempty("token") {
         Some("token")

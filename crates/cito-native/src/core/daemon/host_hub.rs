@@ -2,9 +2,8 @@ use super::DaemonService;
 use crate::core::{
     auth::HubAuth,
     config::{
-        available_hub_name, canonicalize_hub_aliases, inferred_hub_auth_mode, merge_hub_config,
-        normalize_saved_hub_auth, unique_hub_at_endpoint, valid_advertised_name,
-        validate_hub_draft, HubNameUse,
+        available_hub_name, canonicalize_hub_aliases, merge_hub_config, normalize_saved_hub_auth,
+        unique_hub_at_endpoint, valid_advertised_name, validate_hub_draft, HubNameUse,
     },
     hub::{HubServer, PreparedHubServer},
     identity::{normalize_slug, os_host_name, resolve_explicit_hub_name, string},
@@ -638,10 +637,12 @@ fn admit_invite_patch(patch: Value, raw: &Value) -> Result<HubInvite<'_>, String
 
 impl HubInvite<'_> {
     fn auth_mode(&self) -> &str {
-        self.draft["authMode"]
-            .as_str()
-            .or_else(|| inferred_hub_auth_mode(&self.draft))
-            .unwrap_or("auto")
+        if self.draft["url"] == "local://" {
+            "none"
+        } else {
+            // Credential hints are only a fallback when discovery has no answer.
+            self.draft["authMode"].as_str().unwrap_or("auto")
+        }
     }
 
     // Only the matched saved profile owns an account, even when the draft

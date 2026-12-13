@@ -1238,6 +1238,8 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
         (format!("cito setup --url {url} --redirect-port 65536"), invalid),
         (json!({"url":format!(" {url} "),"auth_mode":"none","redirectPort":0}).to_string(), fresh),
         (json!({"url":url,"authMode":"none","auth_mode":42,"redirect_port":65535,"oidcRedirectPort":-1}).to_string(), fresh),
+        (json!({"url":url,"token":"invite-token"}).to_string(), Ok(("remote", "auto", "untrusted"))),
+        (json!({"url":url,"issuer":"https://id.example.com","clientId":"desktop"}).to_string(), Ok(("remote", "auto", "untrusted"))),
         (json!({"url":url,"token":""}).to_string(), empty),
         (json!({"url":url,"token":null}).to_string(), Err("token must be a string")),
         (json!({"url":url,"token":"invalid token"}).to_string(), Err("Invalid Hub token")),
@@ -1292,7 +1294,7 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     let mut two = one.clone();
     two["personal"] = json!({"url":token_url,"enabled":false,"auth":"ToKeN","token":"other-token",
         "user":"bob","oidcIssuer":"https://id.example.com","oidcClientId":"personal"});
-    let rejoin = Ok(("Work", "token", "trusted"));
+    let rejoin = Ok(("Work", "auto", "trusted"));
     let personal = Ok(("personal", "token", "untrusted"));
     let ambiguous = Err("Multiple saved Hub profiles match this URL. Specify a Hub name.");
     let preserve = json!({"url":token_url,"token":""}).to_string();
@@ -1328,7 +1330,7 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     let daemon = Fixture::new(json!({}));
     let pid = daemon.daemon(&[]);
     let check_public = |text: &str| {
-        for private in [token, secret, "other-token"] {
+        for private in [token, secret, "other-token", "invite-token"] {
             assert!(!text.contains(private), "exposed saved credential");
         }
     };
@@ -1432,18 +1434,24 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     for (raw, action, name, auth, trust) in admitted {
         fs::write(&daemon.config, raw).unwrap();
         let reenabled = action["invite"] == reenable;
+        let has_invite_token = action["invite"].as_str().unwrap().contains("invite-token");
         let receipt = daemon.action_ok(action);
         check_public(&receipt.to_string());
         assert_eq!(receipt["committed"], true);
         assert!(receipt["warning"].is_null());
         let saved = read_json(&daemon.config);
         let profile = &saved["hubs"][name];
-        assert_eq!(
-            profile["authMode"],
-            if auth == "auto" { "none" } else { auth }
-        );
+        // Legacy Work has token material, not a saved mode. Discovery (or its
+        // disabled fallback) selects Token; the public endpoint overrides both
+        // fresh Token and Team Sign-In hints with No Auth.
+        let saved_auth = if name == "Work" || auth == "token" {
+            "token"
+        } else {
+            "none"
+        };
+        assert_eq!(profile["authMode"], saved_auth);
         assert_eq!(profile["trust"], trust);
-        if auth == "token" {
+        if saved_auth == "token" {
             assert_eq!(profile["url"], token_url);
             assert_eq!(
                 profile["token"],
@@ -1464,7 +1472,12 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
             }
         } else {
             assert_eq!(profile["url"], url);
-            assert!(profile.get("token").is_none() && profile.get("clientSecret").is_none());
+            if has_invite_token {
+                assert_eq!(profile["token"], "invite-token");
+            } else {
+                assert!(profile.get("token").is_none());
+            }
+            assert!(profile.get("clientSecret").is_none());
             assert!(profile.get("enabled").is_none());
         }
     }

@@ -194,11 +194,12 @@ function scanPage(html) {
 }
 const scanPages = documents => new Map(Array.from(documents, ([page, html]) => [page, scanPage(html)]));
 const publishedPages = scanPages(documents);
-const anchorIds = new Map();
-for (const [page, {ids}] of publishedPages) {
-  assert.equal(new Set(ids).size, ids.length, `${page}: duplicate IDs`);
-  anchorIds.set(page, new Set(ids));
+function uniqueAnchorIds(page, ids) {
+  const unique = new Set(ids);
+  assert.equal(unique.size, ids.length, `${page}: duplicate IDs`);
+  return unique;
 }
+const anchorIds = new Map(Array.from(publishedPages, ([page, {ids}]) => [page, uniqueAnchorIds(page, ids)]));
 const downloadCounts = new Map([
   ['index.html', 3], [guidePage, 3], ['docs/hosting.html', 2],
   ['docs/plugins.html', 2], ['docs/architecture.html', 2],
@@ -681,7 +682,11 @@ test('docs expose complete page outlines at all widths and honor legacy fragment
   }
 });
 
-test('all 110 published path/ID pairs match da9d3856 even in shallow checkouts', () => {
+function assertBaselineAnchors(page, actual, required) {
+  for (const id of required) assert.ok(actual.has(id), `${page}: missing anchor #${id}`);
+}
+
+test('all 110 published path/ID pairs from da9d3856 remain available in shallow checkouts', () => {
   const baseline = {
     'index.html': `main-content hero-heading workflows-heading walkthrough-caption signal-send signal-arrive signal-reply
       stage-send stage-arrive stage-reply moment-01-enroll moment-01-enroll-tab directory-heading moment-01-discover
@@ -702,7 +707,19 @@ test('all 110 published path/ID pairs match da9d3856 even in shallow checkouts',
       cmd-version cmd-setup cmd-hub`,
   };
   assert.deepEqual(pages, Object.keys(baseline).sort());
-  for (const [page, ids] of Object.entries(baseline)) assert.deepEqual(anchorIds.get(page), new Set(ids.split(/\s+/)), page);
+  assert.equal(Object.values(baseline).flatMap(ids => ids.split(/\s+/)).length, 110);
+  for (const [page, ids] of Object.entries(baseline)) assertBaselineAnchors(page, anchorIds.get(page), ids.split(/\s+/));
+});
+
+test('WEB-01 permits new anchors but rejects duplicate and missing IDs', () => {
+  const page = 'docs/example.html';
+  const check = html => assertBaselineAnchors(page, uniqueAnchorIds(page, scanPage(html).ids), ['existing']);
+  const existing = '<h2 id="existing">Existing section</h2>';
+  const extra = '<h2 id="extra">New section</h2>';
+  assert.doesNotThrow(() => check(existing + extra));
+  assert.throws(() => check(existing + existing), /duplicate IDs/);
+  assert.throws(() => check(existing + extra + extra), /duplicate IDs/);
+  assert.throws(() => check(extra), /missing anchor #existing/);
 });
 
 test('published screenshots expose alternative text and reserve their natural aspect ratio', () => {

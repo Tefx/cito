@@ -1922,6 +1922,19 @@ fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes()
         ui.control("cancel_add_hub");
         assert_eq!(read_json(&f.config), saved);
     }
+    // Token material on an undetermined invite is a discovery hint, not
+    // a selected access mode in the review form.
+    let automatic =
+        json!({"url":format!("{root}/automatic"),"name":"automatic","token":"invite-token"});
+    paste(&mut ui, &automatic.to_string());
+    let review = ui.until(|s| s.settings("settings_hub_name")["text"] == "automatic");
+    assert_eq!(
+        review.settings("settings_hub_auth_track")["selected_id"],
+        "settings_hub_auth:auto"
+    );
+    ui.control("cancel_add_hub");
+    assert_eq!(read_json(&f.config), saved);
+
     let fresh =
         json!({"url":format!("{root}/new"),"name":"work","enabled":false,"auth_mode":"none"});
     paste(&mut ui, &fresh.to_string());

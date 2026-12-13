@@ -234,9 +234,25 @@ try {
   const lines=card.render(40);assert.equal(lines[0],padding);assert.equal(lines.at(-1),padding);assert.match(lines[1],/Cito ·/);
  }
  const receipt={content:[{type:'text',text:'{"signal_id":"work:sig:1","to":"work:bob/agent#123","expires_at":"later"}'}]};
- assert.match(title.render(60).join('\n'),/Sending…[\s\S]*Requested Hub: work[\s\S]*Next: Wait for the response[\s\S]*Requested target: work:bob\/agent#123/);
+ for(const [action,outcome,subject] of [
+  ['send','Sending…','Requested target: work:bob/agent#123'],
+  ['find','Finding sessions…','Query: Review'],
+  ['listen','Starting listener…','About: Review'],
+  ['unlisten','Stopping listeners…'], ['inbox','Checking inbox…'], ['status','Checking status…'],
+ ]) {
+  const tool=toolRenderer(`mcp__cito__cito_${action}`,()=>undefined);
+  for(const expanded of [false,true]) {
+   const pending=tool.renderCall({...args,hub:'work',query:'Review',about:'Review'},plain,{...renderContext,expanded,state:{}}).render(60).join('\n');
+   assert.ok(pending.includes(`Cito · ${outcome}`));
+   assert.ok(pending.includes('Requested Hub: work'));
+   if(subject) assert.ok(pending.includes(subject));
+   assert.doesNotMatch(pending,/Next:/);
+  }
+ }
+ const pending=title.render(60).join('\n');
+ assert.match(pending,/Sending…[\s\S]*Requested Hub: work[\s\S]*Requested target: work:bob\/agent#123/);
  assert.deepEqual(send.renderResult(receipt,{expanded:true,isPartial:true},plain,renderContext).render(60),[]);
- assert.match(title.render(60).join('\n'),/Sending…/,'Partial output cannot settle a pending action');
+ assert.equal(title.render(60).join('\n'),pending,'Partial output cannot settle a pending action');
  for(const expanded of [true,false]) {
   const rendered=send.renderResult(receipt,{expanded},plain,renderContext).render(100).join('\n');
   assert.match(rendered,/Accepted by Hub[\s\S]*Hub: work[\s\S]*Next: Use the signal reference[\s\S]*work:sig:1/);

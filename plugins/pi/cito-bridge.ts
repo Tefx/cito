@@ -325,7 +325,7 @@ export default function citoBridge(pi: BridgeAPI): void {
       renderShell: "self",
       renderCall(args, theme, context) {
         const subject = action === "send" ? args.to : action === "find" ? args.query : action === "listen" ? args.about : undefined;
-        const lines = [`Cito · ${pendingOutcome[action]}`, toolHub(action, undefined, args), "Next: Wait for the response."];
+        const lines = [`Cito · ${pendingOutcome[action]}`, toolHub(action, undefined, args)];
         if (typeof subject === "string" && subject) {
           lines.push(`${action === "send" ? "Requested target" : action === "find" ? "Query" : "About"}: ${subject.split(aboutLineBreak).join(" ")}`);
         }

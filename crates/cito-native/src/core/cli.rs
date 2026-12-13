@@ -3,7 +3,6 @@ use crate::plugins::{ensure_daemon, http_post_mcp, LoadedPlugins, NativeConfig};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
 use std::{io::IsTerminal, time::Duration};
-use unicode_width::UnicodeWidthStr;
 
 pub const USAGE: &str = "Usage: cito <command> [options]
        cito help [command]
@@ -938,7 +937,7 @@ pub fn format_status(payload: &Value) -> String {
             "  {} · {} · {}{}",
             app,
             super::state::header_label(title),
-            super::state::header_label(compact_cwd.as_deref().unwrap_or(cwd)),
+            super::identity::sanitize_single_line_text(compact_cwd.as_deref().unwrap_or(cwd)),
             if row["needs_reload"] == true {
                 " · Reload the app integration to listen"
             } else {
@@ -1377,59 +1376,6 @@ fn terminal_text(text: &str) -> String {
         .collect()
 }
 
-fn terminal_columns() -> Option<usize> {
-    if !std::io::stdout().is_terminal() {
-        return None;
-    }
-    let mut size = libc::winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: TIOCGWINSZ writes a winsize to the supplied local buffer.
-    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
-    Some(if ok && size.ws_col > 0 {
-        size.ws_col.into()
-    } else {
-        80
-    })
-}
-
-fn wrap_receipt(text: &str, columns: usize) -> String {
-    use std::fmt::Write;
-    let mut output = String::new();
-    for line in text.lines() {
-        // Keep the bytes of message lines and literal route/reference tokens.
-        // The terminal itself soft-wraps a token wider than its viewport.
-        if line.starts_with("    ") || line.contains("-encoded ") || line.width() <= columns {
-            let _ = writeln!(output, "{line}");
-            continue;
-        }
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        output.push_str(&line[..indent]);
-        let continuation = (indent + 2).min(4);
-        let mut used = indent;
-        for (i, word) in line.split_whitespace().enumerate() {
-            let width = word.width();
-            if i != 0 {
-                if used + 1 + width > columns {
-                    output.push('\n');
-                    output.push_str(&"    "[..continuation]);
-                    used = continuation;
-                } else {
-                    output.push(' ');
-                    used += 1;
-                }
-            }
-            output.push_str(word);
-            used += width;
-        }
-        output.push('\n');
-    }
-    output
-}
-
 pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugins: &LoadedPlugins) {
     let result = (|| -> Result<(), String> {
         let (input, meta) = parse_cli(cmd, args, plugins)?;
@@ -1497,19 +1443,15 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
         if args.iter().any(|a| a == "--json") {
             println!("{payload}");
         } else {
-            let columns = terminal_columns();
             let text = terminal_text(&format_receipt(
                 cmd,
                 &payload,
                 &input,
                 &meta,
-                columns.is_some(),
+                std::io::stdout().is_terminal(),
             ));
-            if let Some(columns) = columns {
-                print!("{}", wrap_receipt(&text, columns));
-            } else {
-                print!("{text}");
-            }
+            // Let the terminal soft-wrap without altering literal data.
+            print!("{text}");
             for warning in receipt_warnings(&payload) {
                 eprintln!("Warning: {}", terminal_text(&warning));
             }
