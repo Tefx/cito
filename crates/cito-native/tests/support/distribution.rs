@@ -987,12 +987,12 @@ fn website_diagram_is_accessible_and_png_assets_decode() {
     for (path, width, height) in [
         ("apple-touch-icon.png", 180, 180),
         ("assets/og-card.png", 1200, 630),
-        ("assets/screenshots/menu-dark.png", 760, 988),
+        ("assets/screenshots/menu-dark.png", 680, 1034),
         ("assets/screenshots/directory-dark.png", 1472, 880),
         ("assets/screenshots/activity-dark.png", 1472, 880),
         ("assets/screenshots/settings-apps-dark.png", 1040, 1304),
         ("assets/screenshots/settings-channels-dark.png", 1040, 920),
-        ("assets/screenshots/settings-hubs-dark.png", 1040, 1148),
+        ("assets/screenshots/settings-hubs-dark.png", 1040, 1156),
     ] {
         let bytes = fs::read(site.join(path)).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");

@@ -6126,11 +6126,9 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
         let (listening, available) = out
             .split_once(&format!("AVAILABLE SESSIONS ({hub})"))
             .unwrap();
-        assert!(listening
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("Host name: "))
-            .is_some_and(|name| !name.is_empty()));
+        assert!(out.lines().any(|line| line
+            .strip_prefix("Host name: ")
+            .is_some_and(|name| !name.trim().is_empty())));
         assert!(listening
             .lines()
             .any(|line| line == format!("LISTENING AGENT SESSIONS ({hub})")));

@@ -369,6 +369,10 @@ test('all published pages carry the canonical URL, social metadata, and static r
     assert.equal(metadata.get('og:url'), canonical, page);
     assert.equal(metadata.get('og:type'), page === 'index.html' ? 'website' : 'article', page);
     assert.equal(metadata.get('og:image'), card, page);
+    assert.equal(metadata.get('og:image:width'), '1200', page);
+    assert.equal(metadata.get('og:image:height'), '630', page);
+    assert.ok(metadata.get('og:image:alt')?.trim(), page);
+    assert.equal(metadata.get('twitter:image:alt'), metadata.get('og:image:alt'), page);
     assert.equal(metadata.get('twitter:card'), 'summary_large_image', page);
     for (const key of ['title', 'description', 'image']) {
       assert.ok(metadata.get(`og:${key}`), `${page}: missing og:${key}`);
@@ -680,6 +684,11 @@ test('docs expose complete page outlines at all widths and honor legacy fragment
 });
 
 test('published screenshots expose alternative text and reserve their natural aspect ratio', () => {
+  const captures = readdirSync(new URL('assets/screenshots/', site)).filter(name => name.endsWith('.png')).sort();
+  const guideCaptures = publishedPages.get(guidePage).sources
+    .filter(({name, attrs}) => name === 'img' && attrs.src?.includes('/screenshots/'))
+    .map(({attrs}) => attrs.src.split('/').at(-1));
+  assert.deepEqual(guideCaptures.sort(), captures, 'Guide should show each native capture once');
   let directory;
   for (const [page, html] of [...documents, ['../README.md', readme]]) {
     for (const [, markup] of html.matchAll(/<img\b([^>]*src="[^" ]*\/screenshots\/[^" ]+"[^>]*)>/g)) {

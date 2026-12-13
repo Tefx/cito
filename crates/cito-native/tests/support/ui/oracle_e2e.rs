@@ -5942,17 +5942,16 @@ fn generate_site_screenshots() {
             .unwrap()
     };
     let reload_hint = manifest(reload)["reloadHint"].as_str().unwrap();
-    let setup_detail = |id: &str| {
-        let hint = manifest(id)["postSetupHint"].as_str().unwrap();
-        hint.strip_prefix("Connected · ").unwrap_or(hint)
-    };
     let mut cfg = builtin_settings_fixture(&inventory);
     cfg["global_shortcut"] = json!("default");
     for app in cfg["apps"].as_array_mut().unwrap() {
         let id = app["id"].as_str().unwrap();
         let configured = [review, listening, reload].contains(&id);
-        app["detail"] = if configured {
-            json!(setup_detail(id))
+        app["needs_reload"] = json!(id == reload);
+        app["detail"] = if app["needs_reload"] == true {
+            json!(reload_hint)
+        } else if configured {
+            json!("Connected")
         } else {
             json!("Click Set Up to connect")
         };
@@ -6159,12 +6158,13 @@ fn generate_site_screenshots() {
 
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
+    let now = cito_native::plugins::now_ms();
     let activity: Vec<_> = [
-        (1, "The design is ready for review.", true, true),
-        (2, "Build checks passed on main.", true, true),
-        (3, "Release notes are ready.", true, false),
-        (4, "The build log is ready for the release review.", false, false),
-        (0, "Thanks, I’ll review the design before the release.", false, false),
+        (4, "Hold the release?\n\nThe rollback test is missing. Should I wait for it before approving the release?", true, true),
+        (2, "Design ready for review.", true, true),
+        (3, "Build checks passed on main.", true, false),
+        (4, "Please share the build log.", false, false),
+        (0, "I’ll review the design today.", false, false),
     ].into_iter().enumerate().map(|(i, (sender, message, for_me, unread))| {
         let row = &peers[sender];
         let human_target = if row["hub"] == "personal" { "@alice" } else { "@bob" };
@@ -6174,15 +6174,17 @@ fn generate_site_screenshots() {
             "target_harness":if for_me { "human" } else if i == 4 { review } else { build },
             "target_title":if for_me { "Inbox" } else if i == 4 { "Design" } else { "Build" },
             "target_display_address":if for_me { json!(human_target) } else if i == 4 { peers[2]["copy_address"].clone() } else { peers[3]["display_address"].clone() },
-            "outbound":i == 4,"reply_preview":(i == 4).then_some("The design is ready for review."),
-            "acknowledged_at_ms":(!unread && for_me).then_some(4_070_908_800_000_u64),
-            "message":message,"created_at":"2099-01-01T00:00:00Z","unread":unread,"for_me":for_me,"can_reply":for_me})
+            "outbound":i == 4,"reply_preview":(i == 4).then_some("Can you review the design?"),
+            "acknowledged_at_ms":(!unread && for_me).then_some(now),
+            "message":message,"created_at":cito_native::core::identity::iso(now - i as u64 * 60_000),
+            "unread":unread,"for_me":for_me,"can_reply":for_me})
     }).collect();
     send_fixture(
         &f,
         p,
         json!({"op":"directory","peers":peers,"activity":activity,"activity_filter":"all",
-        "activity_total":activity.len(),"activity_unread_count":2,"unread_count":2,"activity_snapshot":"1:example"}),
+        "activity_total":activity.len(),"activity_unread_count":2,"unread_count":2,"activity_snapshot":"1:example",
+        "activity_bulk":{"version":1,"mark_read_snapshot":"example-read","clear_history_snapshot":"example-clear"}}),
     );
     let stream = inspect_as(&f, p, Some("dark"));
     assert_eq!(stream.menu("activity_unread_badge")["text"], "2 unread");
@@ -6195,17 +6197,46 @@ fn generate_site_screenshots() {
         .as_str()
         .unwrap()
         .starts_with("You → "));
-    for item in &activity {
-        let row = format!(
-            "{}:{}",
-            item["hub"].as_str().unwrap(),
-            item["signal_id"].as_str().unwrap()
-        );
+    // Leave the unread release question selected for the capture.
+    for item in activity.iter().rev() {
+        let hub = item["hub"].as_str().unwrap();
+        let row = format!("{hub}:{}", item["signal_id"].as_str().unwrap());
+        let message = item["message"].as_str().unwrap();
         let preview = stream.directory(&format!("act_msg:{row}"));
+        let prefix = if item["unread"] == true {
+            "Unread · "
+        } else {
+            ""
+        };
+        assert_eq!(preview["hidden"], false);
         assert_eq!(
-            preview["text"].as_str().unwrap().starts_with("Unread · "),
-            item["unread"] == true && item["target_harness"] == "human" && item["outbound"] != true
+            preview["text"],
+            format!("{prefix}{}", message.lines().next().unwrap())
         );
+        assert!(
+            preview["label_measured_width"].as_f64().unwrap()
+                <= preview["label_width"].as_f64().unwrap(),
+            "Activity excerpt would truncate: {row}: {}",
+            preview["text"]
+        );
+        // The compact list elides route metadata; the tooltip and reader must not.
+        let sender = if item["outbound"] == true {
+            "You".to_owned()
+        } else {
+            format!(
+                "{} · @{}",
+                item["from_title"].as_str().unwrap(),
+                item["from_user"].as_str().unwrap()
+            )
+        };
+        let to = item["target_display_address"].as_str().unwrap();
+        let title = stream.directory(&format!("act_title:{row}"));
+        assert_eq!(title["hidden"], false);
+        assert!(title["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{sender} → {to} · {hub} · ")));
+        assert_eq!(title["tooltip"], title["text"]);
         control(&f, p, &format!("activity_row:{row}"));
         let reader = inspect_as(&f, p, Some("dark"));
         let reply = reader.directory(&format!("reader_reply:{row}"));
@@ -6224,26 +6255,21 @@ fn generate_site_screenshots() {
             reader.directory(&format!("reader_copy:{row}"))["enabled"],
             true
         );
-        for prefix in ["act_title", "act_msg"] {
-            let view = stream.directory(&format!("{prefix}:{row}"));
-            assert_eq!(view["hidden"], false, "Activity: {prefix}:{row}");
-            if let (Some(needed), Some(width)) = (
-                view["label_measured_width"].as_f64(),
-                view["label_width"].as_f64(),
-            ) {
-                assert!(
-                    needed <= width,
-                    "Activity: {prefix}:{row} would truncate ({needed}pt > {width}pt): {}",
-                    view["text"]
-                );
-            }
+        let body = reader.directory("reader_text");
+        assert_eq!(body["hidden"], false);
+        assert_eq!(body["selectable"], true);
+        let text = body["text"].as_str().unwrap();
+        assert!(text.starts_with(&format!("{sender}\nTo: {to}\n{hub} · ")));
+        assert!(text.ends_with(&format!("\n\n{message}")));
+        if let Some(quote) = item["reply_preview"].as_str() {
+            assert!(text.contains(&format!("In reply to: {quote}\n")));
         }
+        assert_eq!(
+            reader.directory("reader_body_scroll")["scroll_required"],
+            false,
+            "{row}"
+        );
     }
-    assert_eq!(
-        stream.directory("act_title:work:example-3")["text"],
-        "@alice (Release) → work:bob/antigravity#0103"
-    );
-    assert_eq!(stream.directory("act_host:work:example-3")["text"], "work");
     capture("directory", "activity");
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
@@ -6296,12 +6322,17 @@ fn generate_site_screenshots() {
                         manifest(id)["surfaces"],
                         "Agent Apps surfaces: {id}"
                     );
-                    if [review, listening, reload].contains(&id) {
-                        assert_eq!(
-                            snapshot.settings(&format!("settings_app_status:{id}"))["text"],
-                            format!("Connected · {}", setup_detail(id))
-                        );
-                    }
+                    let status = if id == reload {
+                        format!("Connected · {reload_hint}")
+                    } else if id == build {
+                        "Not Set Up · Click Set Up to connect".to_owned()
+                    } else {
+                        format!("Connected · {} active", usize::from(id == listening))
+                    };
+                    assert_eq!(
+                        snapshot.settings(&format!("settings_app_status:{id}"))["text"],
+                        status
+                    );
                 }
                 assert_eq!(snapshot.settings("global_shortcut_row")["hidden"], false);
                 assert_eq!(

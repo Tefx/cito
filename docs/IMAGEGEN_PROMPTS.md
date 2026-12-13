@@ -1,6 +1,6 @@
 # Cito Brand & Website Artwork
 
-Cito uses a clean cobalt identity and real AppKit screenshots. Assets must describe the shipped four-surface interface: menu bar, Directory, Activity, and Settings. Use generic users, repositories, and network examples. Paths below are relative to the repository root; only published web assets live under `site/`.
+Cito uses a clean cobalt identity and real AppKit screenshots. Assets must describe the shipped four-surface interface: menu bar, Directory, Inbox, and Settings. Use generic users, repositories, and network examples. Paths below are relative to the repository root; only published web assets live under `site/`.
 
 ## App icon
 
@@ -27,20 +27,20 @@ CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env CITO_UPDATE_SCREENSHOTS=1 
   -- ui::oracle_e2e::generate_site_screenshots --ignored --test-threads=1
 ```
 
-Inspect all six PNGs at their native sizes. Set HTML `width` and `height` to the 1× dimensions, including in the README, and keep the PNGs at 2× Retina. Keep alternative text and captions consistent across the pages that share an image. If a renderer assertion stops the run, distinguish the captures actually written from the previous files; do not relabel an earlier view as the current one.
+Inspect all six PNGs at their native sizes. Set HTML `width` and `height` to the 1× dimensions, including in the README, and keep the PNGs at 2× Retina. Keep alternative text and captions consistent across the pages that share an image.
 
 - `menu-dark.png` (680 × 1034; 1×: 340 × 517): Personal and work Hub selectors, Inbox with `2 unread`, Quick Search, and Settings. The listening fleet shows `Release review` on this Mac and `API migration` on another device. `AVAILABLE ON THIS MAC` shows Pi (`Build checks` with `/reload`) and Claude Code (`Design review` with `+ Listen`).
 - `directory-dark.png` (1472 × 880; 1×: 736 × 440): Alternative text: “Directory showing network peers and local sessions grouped by Hub.” Caption: “Directory on macOS: the footer counts local candidates separately from network matches.” `All Nodes`, `Mine`, and `All Hubs`, with unclipped `People`, `Pi`, `Codex`, `Claude Code`, and `Antigravity` filters. Network rows show names and disambiguating app, Hub and device metadata; the selected Human row exposes its copyable route below the list. Under `Available on This Mac · personal`, `Design review` offers `+ Listen` and `Build checks` offers `/reload`. The footer shows `2 on this Mac` separately from the network counts.
-- `activity-dark.png` (1472 × 880; 1×: 736 × 440): The retained earlier All Activity layout shows unread inbox messages, agent history and a sent reply with a quote. The current renderer stops before writing this file when the Activity fixture's list title exceeds its available width. After that check passes, use the new native reader capture and update its caption and social-card label. The Settings captures below were also retained because the renderer stops before those tabs.
+- `activity-dark.png` (1472 × 880; 1×: 736 × 440): Alternative text: “Inbox with two unread messages and a reader showing the release question from @alice to @bob on the work Hub”. Caption: “All Activity lists incoming messages, agent history and sent replies. The reader shows the full question with Reply and Mark Read.” The compact list shows one-line excerpts; full routes are available in title tooltips and the selected message’s reader.
 - `settings-apps-dark.png` (1040 × 1304; 1×: 520 × 652): The default global shortcut and local app controls appear above `Remote MCP Connectors`, which displays `https://cito.example.com/mcp` and `Copy MCP URL`.
 - `settings-channels-dark.png` (1040 × 920; 1×: 520 × 460): Hub selector, Hub-scoped `Inbox · @alice` showing `Telegram · Activity`, and paired Telegram with `@example_bot · Replies enabled`. Manage Service… is separate from the personal account controls.
-- `settings-hubs-dark.png` (1040 × 1148; 1×: 520 × 574): Hubs & Network shows Tailscale and Local IP, expanded Sharing Options, and connected Hubs. Sharing Options contains Prompt Guard, access, port, and Copy MCP URL. Copy Invite Code stays next to the selected address. The built-in `personal` Hub is marked Default; `work` has its own Copy MCP URL.
+- `settings-hubs-dark.png` (1040 × 1156; 1×: 520 × 578): Hubs & Network shows Tailscale and Local IP, expanded Sharing Options, and connected Hubs. Sharing Options contains Prompt Guard, access, port, and Copy MCP URL. Copy Invite Code stays next to the selected address. The built-in `personal` Hub is marked Default; `work` has its own Copy MCP URL.
 
 Do not generate mock UI artwork or modify labels in an image editor. Screenshot geometry, tooltips, accessibility, and contrast are checked against the rendered native view tree.
 
 ## Social preview
 
-`site/assets/og-card.png` is a 1200 × 630 RGBA PNG with a slate dot-grid, cobalt Cito lockup, the headline “Let your agents talk to each other.”, the subtitle “Signals between coding sessions and people.”, and a cobalt `brew install --cask tefx/tap/cito` pill. Composite menu and Activity using AppKit/CoreGraphics at their original aspect ratios. Place them side by side below the headline without overlapping or obscuring unread rows. The current labels are “Menubar inbox” and “Earlier Activity layout”; replace the latter after the reader capture is refreshed.
+`site/assets/og-card.png` is a 1200 × 630 RGBA PNG with a slate dot-grid, cobalt Cito lockup, the headline “Let your agents talk to each other.”, the subtitle “Signals between coding sessions and people.”, and a cobalt `brew install --cask tefx/tap/cito` pill. Composite `menu-dark.png` and `activity-dark.png` using AppKit/CoreGraphics at their original aspect ratios. Place them side by side below the headline without overlapping or obscuring unread rows. Label them “Menu bar” and “Inbox and message reader”.
 
 ## Architecture diagram
 

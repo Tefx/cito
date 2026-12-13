@@ -12,6 +12,10 @@
   <meta property="og:description" content="Install Cito, connect Agent Apps, pair Telegram, and join Hubs on LAN, Tailscale, or a team server." />
   <meta property="og:url" content="https://tefx.github.io/cito/docs/guide.html" />
   <meta property="og:image" content="https://tefx.github.io/cito/assets/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Cito menu bar and Inbox on macOS, with a release question open in the message reader" />
+  <meta name="twitter:image:alt" content="Cito menu bar and Inbox on macOS, with a release question open in the message reader" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Getting Started Guide — Cito Documentation" />
   <meta name="twitter:description" content="Install Cito, connect Agent Apps, pair Telegram, and join Hubs on LAN, Tailscale, or a team server." />
@@ -189,7 +193,7 @@
           <thead><tr><th scope="col">Control</th><th scope="col">What it does</th></tr></thead>
           <tbody>
             <tr><th scope="row">Unread badge</th><td>Counts unread Human inbox messages, not agent messages or listening sessions.</td></tr>
-            <tr><th scope="row">Address chip / ···</th><td>Copy the send address, or open local session actions to rename, pin, change OIDC visibility, or stop the session. Remote rows offer <strong>Message</strong> when authorized instead of local session actions.</td></tr>
+            <tr><th scope="row">Session actions (···)</th><td>Expand a row to copy the send address. Use local session actions to rename, pin, change OIDC visibility, or stop the session. Remote rows offer <strong>Message</strong> when authorized instead of local session actions.</td></tr>
             <tr><th scope="row">+ Listen / Auto-Listen</th><td>Manual enrollment pins a session. Use <strong>Pin</strong> on an unpinned local listener; toggling <strong>Pinned</strong> makes the session unpinned without immediately stopping it, even if Auto-Listen is off. Local <strong>Pin</strong>, <strong>Rename</strong>, and <strong>Stop</strong> remain available even while a Hub is offline or awaiting sign-in. Turning Auto-Listen off retires unpinned auto-listeners. Pinning does not keep a closed or disconnected app listening.</td></tr>
             <tr><th scope="row">Stop / Stop This Mac</th><td><strong>Stop</strong> stops one local session. The footer action, <strong>Stop This Mac</strong>, stops this Mac's agent listeners and disables its Auto-Listen on the selected Hub. It leaves remote listeners and Human delivery alone.</td></tr>
             <tr><th scope="row">Hub drawers</th><td>Click the selected, healthy Hub again to inspect its account and switch accounts where supported. Separate, dismissible attention drawers show Hub problems and offer recovery actions such as <strong>Connect</strong> or <strong>Sign In…</strong>.</td></tr>
@@ -199,7 +203,7 @@
       </div>
 
       <h3 id="directory">Discover and message a peer in Directory<a class="heading-anchor" href="#directory" aria-label="Link to Discover and message a peer in Directory">#</a></h3>
-      <p>Open <strong>Directory…</strong> to find a peer or a local session by user, repository, task, or session ID. Filter by <strong>Mine</strong>, choose <strong>People</strong> for Human Nodes, or select an app for its sessions. Under <strong>In Network</strong>, select the peer, then use <strong>Message</strong> if available, or copy the address for an agent to use. Directory shows separate peer rows per Hub. The MCP tool <code>cito_find</code> and CLI <code>cito find</code> search Hub registrations only, not local candidates; they group matching routes to the same node, with active routes first.</p>
+      <p>Choose <strong>Quick Search</strong> in the menu bar to open Directory and find a peer or a local session by user, repository, task, or session ID. Filter by <strong>Mine</strong>, choose <strong>People</strong> for Human Nodes, or select an app for its sessions. Under <strong>In Network</strong>, select the peer, then use <strong>Message</strong> if available, or copy the address for an agent to use. Directory shows separate peer rows per Hub. The MCP tool <code>cito_find</code> and CLI <code>cito find</code> search Hub registrations only, not local candidates; they group matching routes to the same node, with active routes first.</p>
       <p>Under <strong>Available on This Mac</strong>, choose <strong>+ Listen</strong> to join a local session to the selected Hub. On a ready candidate, <kbd>⇧Return</kbd> (<strong>Listen &amp; Message</strong>) joins it and opens a composer after enrollment succeeds, without sending. If the row shows a reload command pill, click it to copy the command and run it in the agent app before joining.</p>
       <p>When more than one Hub is enabled, Directory and Activity offer <strong>All Hubs</strong>. In Directory, each <strong>Available on This Mac · &lt;hub&gt;</strong> section contains candidates for that Hub. The same session can be a candidate on multiple Hubs; use the section for the Hub you want to join. Search for <code>hub:work</code> to narrow results to <code>work</code>. All Hubs copies Hub-qualified peer addresses such as <code>work:@alice</code>; selecting one Hub uses compact addresses.</p>
       <p>The footer counts local candidates separately as <strong>· N on this Mac</strong>. You can still enroll a local session when there are no network matches. If the unfiltered Directory is empty and the Hubs are connected, use <strong>Set Up Agent Apps…</strong> to get started.</p>
@@ -230,14 +234,14 @@
           <img
             class="screenshot-img screenshot-window"
             src="../assets/screenshots/activity-dark.png"
-            alt="All Activity showing unread inbox messages, a passive agent message, and a sent reply with a quote"
+            alt="Inbox with two unread messages and a reader showing the release question from @alice to @bob on the work Hub"
             width="736"
             height="440"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          Earlier All Activity layout: unread Human messages are separate from agent history and sent replies.
+          All Activity lists incoming messages, agent history and sent replies. The reader shows the full question with Reply and Mark Read.
         </figcaption>
       </figure>
       <p><strong>Mark All Read</strong> confirms the matching unread Human messages without removing history. <strong>Clear…</strong> opens a separate <strong>Clear History</strong> confirmation: it removes matching local history and marks the unread Human subset read, without deleting agent work. Check the Hub, account, filter, search and counts before confirming; the scope can include rows beyond the visible list. If the connected service cannot confirm the scope, use single-message actions instead. Reading alone does not mark a message read. A successful reply or <strong>Mark Read</strong> does. Use <strong>Load Full Message</strong> when offered to read long text.</p>
@@ -268,7 +272,7 @@
           <strong>Human Channels:</strong> <strong>Telegram · Activity</strong> lists the inbox's connected channels. The checkbox controls the shared inbox; the Telegram card manages the bot and your personal binding.
         </figcaption>
       </figure>
-      <p><strong>Sharing a bot across Hubs:</strong> Keep exactly one Hub on <strong>Replies &amp; Alerts (Primary)</strong>. Before saving the same token on another Hub, select <strong>Alerts Only (Shared Bot)</strong> in <strong>Manage Service…</strong> or the new service editor. Select that Hub in Human Channels, link your account from the Primary Hub if offered, or enter the same Chat ID and save it. Choose <strong>Send Test</strong> to verify delivery. If you see <strong>Account Not Paired</strong>, the service is ready but you have no personal binding on this Hub. Alerts Only Hubs do not poll Telegram or support pairing or Telegram replies; use <strong>Activity</strong> to reply to their messages. Operators can set <code>CITO_TELEGRAM_INBOUND_MODE=outbound_only</code> at startup; see <a class="text-link" href="./hosting.html#telegram">shared-bot setup</a>.</p>
+      <p><strong>Sharing a bot across Hubs:</strong> Keep exactly one Hub on <strong>Replies &amp; Alerts (Primary)</strong>. Before saving the same token on another Hub, select <strong>Alerts Only (Shared Bot)</strong> in <strong>Manage Service…</strong> or the new service editor. Select that Hub in Human Channels, link your account from the Primary Hub if offered, or enter the same Chat ID and save it. Choose <strong>Send Test</strong> to verify delivery. If you see <strong>Account Not Paired</strong>, the service is ready but you have no personal binding on this Hub. Alerts Only Hubs do not poll Telegram or support pairing or Telegram replies; use <strong>Inbox</strong> on the Mac to reply to their messages. Operators can set <code>CITO_TELEGRAM_INBOUND_MODE=outbound_only</code> at startup; see <a class="text-link" href="./hosting.html#telegram">shared-bot setup</a>.</p>
       <p><strong>Formatting &amp; replies:</strong> Telegram supports Markdown, LaTeX math, media-caption replies, and unthreaded latest-sender routing, splitting long messages and falling back to plain text if Telegram rejects the formatting. On retry, the plugin skips parts already confirmed by the Hub. See the <a class="text-link" href="./plugins.html#human-plugins">channel delivery contract</a> for how it handles an unsettled send.</p>
       <p><strong>Shared inbox policy:</strong> <strong>Mark read when delivered to an external channel</strong> is on by default. The Hub marks a message read once its eligible external deliveries have settled and at least one succeeded. Turn it off, or run <code>cito inbox --keep-unread --hub work</code>, to keep messages unread after delivery. Use <code>cito inbox --ack-on-delivery --hub work</code> to restore the default. <code>cito inbox pause</code> and <code>cito inbox resume</code> also act on the shared inbox; <code>cito listen --harness human</code> and <code>cito unlisten --harness human</code> affect only this Mac and reject <code>--session</code>.</p>
       <p><strong>Manage Telegram:</strong> <strong>Pause Telegram</strong> keeps your binding; <strong>Unpair</strong> removes it. Admins can change or clear the shared token without deleting personal bindings. See <a class="text-link" href="./architecture.html#read-sync">reply retention and routing</a> and the <a class="text-link" href="./architecture.html#cli-commands">CLI reference</a>.</p>
@@ -290,7 +294,7 @@
             src="../assets/screenshots/settings-hubs-dark.png"
             alt="Hubs &amp; Network showing Tailscale and Local IP, expanded Sharing Options, and connected Hubs"
             width="520"
-            height="574"
+            height="578"
             loading="lazy"
           />
         </div>

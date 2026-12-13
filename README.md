@@ -20,11 +20,11 @@ For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating 
 
 1. **Connect and listen.** Launch Cito and open **Settings → Agent Apps**. Choose **Set Up** for an app, open a session, then use **+ Listen** in the menu bar or Directory on the built-in Hub. If the session is missing or needs a reload, use the app’s setup guidance (for example, `/reload` in Pi or restart Claude Code), then check **Available on This Mac** again.
 2. **Send a local test.** Ask the listening agent to use `cito_send` with `to: "@self"`. To start a message yourself, press **⌃⌥K** from any app, select an **In Network** peer, and choose **Message** or press **⇧Return**. **⌘K** opens or focuses Directory inside Cito; plain **Return** on a network result copies its address.
-3. **Read and reply.** Open **Inbox…** from the menu bar (or **⌘2** in the workspace). Select the incoming signal to read the original message. Click a replyable message to type inline, or press **Return** on the focused row to enter Reply. In the editor, **Return** sends; **⇧Return** or **⌥Return** adds a line. If Reply is unavailable, check the Hub, account, and sender’s listening session before starting a separate message. An accepted reply is publication on that Hub, not confirmation that the sender read it or finished the work.
+3. **Read and reply.** Open **Inbox** from the menu bar (or **⌘2** in the workspace). Select the incoming signal to read the original message. Click a replyable message to type inline, or press **Return** on the focused row to enter Reply. In the editor, **Return** sends; **⇧Return** or **⌥Return** adds a line. If Reply is unavailable, check the Hub, account, and sender’s listening session before starting a separate message. An accepted reply is publication on that Hub, not confirmation that the sender read it or finished the work.
 
-<img src="site/assets/screenshots/directory-dark.png" width="736" height="440" alt="Cito v0.32.0 Directory showing network peers and sessions available on this Mac" />
+<img src="site/assets/screenshots/directory-dark.png" width="736" height="440" alt="Directory showing network peers and local sessions grouped by Hub" />
 
-*Public v0.32.0 capture shown at the Directory’s 736 × 440 point size. Local candidates are counted separately from network matches.*
+*Directory on macOS: the footer counts local candidates separately from network matches.*
 
 In the rebuilt workspace, **For Me** shows incoming Human messages; **Unread** narrows that list, and **All Activity** includes agent and outbound history. Opening a message alone does not mark it read. **Mark All Read** confirms the scoped unread set. **Clear History** also removes the confirmed local history, without removing agent work. If those bulk actions are unavailable with an older daemon, use the single-message controls.
 
