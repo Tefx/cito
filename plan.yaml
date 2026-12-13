@@ -76661,7 +76661,7 @@ phases:
   - id: v104.remediate-macos-directory-and-oracle
     name: Remediate macOS Directory/Composer Scoping, Bulk-Confirm Send, Unknown-Send
       Wording & HeadlessOracle Activity Overfitting
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -76770,10 +76770,12 @@ phases:
     depends_on:
     - v104.revert-oidc-pseudonym-keep-readiness-and-note
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-13T17:15:11.495672Z'
   - id: v104.remediate-cli-join-pi-and-site-test
     name: Remediate CLI Real-Data Preservation, Join Preview Auto/Dedup, Pi Pending
       Card & Site WEB-01 Anchor Check
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -76885,6 +76887,8 @@ phases:
     depends_on:
     - v104.revert-oidc-pseudonym-keep-readiness-and-note
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T17:15:11.496068Z'
   - id: v104.consolidate-remediation-and-release-build
     name: Consolidate Tier 2 Remediation, Warning-Free Release Build & Staged Binary
       Refresh
