@@ -71664,7 +71664,7 @@ phases:
   - id: v102.fix-placeholder-and-hub-recovery
     name: Fix Enabled Input Placeholder Contrast (DELTA-01) & Disabled-Hub Activity
       Details Recovery (DELTA-02) (v102)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (Close both `DISPROVEN` findings `DELTA-01` and `DELTA-02`\
       \ from `v102.audit-uiux` [`/tmp/cito-v102-audit-uiux.report.json`] on `git:2aba644f73e8f83df7dfb44458625aeb0bc0a044`):\n\
@@ -71764,6 +71764,8 @@ phases:
     depends_on:
     - v102.fix-ui-acceptance-defects
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T04:00:05.467206Z'
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
