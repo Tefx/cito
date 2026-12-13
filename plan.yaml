@@ -76124,7 +76124,7 @@ phases:
       \ v0.32.0\") -> exit 0 (scratch cleaned)."
   - id: v104.fix-cli-status-provider-subject-disclosure
     name: Remove Incidental OIDC Subject & Principal ID from Human-Readable cito status
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [V104-CLI-INCIDENTAL-PROVIDER-SUBJECT-01] (`UX-03`,\
       \ `docs/EXPERIENCE.md:36`, Architect ruling `local:sig_adb2c72dd9304cf0bf687627fdbba487`):\n\
@@ -76218,3 +76218,66 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-13T15:01:07.621764Z'
+    done_at: '2026-12-13T15:19:13.126818+00:00'
+    evidence: 'Commit: 40946a18e51f84f20a6e8c1c0b35790c4250588a (fast-forwarded onto
+      integration HEAD; strictly inside scope.allowed_paths across 9 files; worktree
+      removed and CodeGraph synced).
+
+
+      Implementation & Contract Summary (Architect ruling local:sig_adb2c72dd9304cf0bf687627fdbba487):
+
+      - crates/cito-native/src/core/cli.rs:1020-1031: removed ONLY ("principal_id",
+      "Principal ID") and ("sub", "OIDC subject") from human-readable format_status
+      (HUBS section), preserving Hub administrator: yes/no under its exact original
+      visibility guard, health/access/recovery text, --json, DTO, Mac Settings → More,
+      auth/filtering, and product version 0.32.0 unchanged with no new --details flag.
+
+      - crates/cito-native/tests/hub/auth_cases.rs:584-606: retained account_info
+      and can_configure_hub positive/negative checks and verified format_status omits
+      both labels and raw subject/principal while keeping Hub administrator: yes/no.
+
+      - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:4532-4730 (cli_status_keeps_verified_oidc_identity_in_json_only):
+      isolated two-OIDC-Hub (work admin, personal non-admin) + real daemon -> real
+      cito status CLI test across scoped/unscoped and both piped and PTY-wrapped runs
+      verifying stdout/stderr omit raw synthetic subject, principal_id, and labels
+      while Hub administrator renders accurately, and --json / --hub <hub> --json
+      on the same daemon positively assert exact principal_id, sub, Hub scope, and
+      can_configure_hub.
+
+      - docs/DESIGN.md:136, docs/FEEDBACK.md:36 (FB-20 keeping RESOLVED (v100) + explicit
+      paths), site/docs/{architecture,guide,hosting}.html (110/110 paths & IDs intact):
+      reconciled explicit lookup paths (cito status --hub <hub> --json and macOS Settings
+      → Hubs & Network → More) and warned against sharing raw --json/debug output.
+
+      - bin/cito-native-darwin-arm64 only updated among staged binaries after Mach-O
+      section verification.
+
+
+      Counterfactual & Verification Exits:
+
+      - Counterfactual: original format_status failed cli_status_keeps_verified_oidc_identity_in_json_only
+      (exit 101) due to subject disclosure in piped output; reverted to fix.
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings -> exit 0
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked -> exit 0
+
+      - cargo test --workspace --locked -- core::auth::tests -> exit 0 (22 passed)
+
+      - cargo test --workspace --locked -- core::cli -> exit 0 (20 passed)
+
+      - cargo test --workspace --locked -- daemon::mcp_and_inbox -> exit 0 (73 passed)
+
+      - cargo test --workspace --locked -- distribution (with Python 3.14 on PATH)
+      -> exit 0 (12 passed, 1 ignored)
+
+      - node --test crates/cito-native/tests/support/site-clipboard.mjs -> exit 0
+      (40 passed)
+
+      - /opt/homebrew/opt/python@3.14/libexec/bin/python3 packaging/release.py check
+      -> exit 0
+
+      - Isolated candidate bundle + ditto extract + codesign --verify --deep --strict
+      + Cito --version ("cito v0.32.0") -> exit 0 (scratch cleaned).'
