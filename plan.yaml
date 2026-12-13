@@ -75240,7 +75240,7 @@ phases:
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL/DELTA specification and documentation parity audit across\
       \ `docs/DESIGN.md`, `docs/EXPERIENCE.md`, `docs/FEEDBACK.md`, `README.md`, `docs/RELEASING.md`,\
@@ -75317,8 +75317,6 @@ phases:
     - v104.consolidate-remediation-and-release-build
     - v104.fix-rename-refusal-and-unreachable-docs
     agent: doc-reviewer
-    claimed_by: doc-reviewer
-    claimed_at: '2026-12-13T19:12:22.556863Z'
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
     status: pending
