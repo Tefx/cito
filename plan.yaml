@@ -71286,7 +71286,7 @@ phases:
       audit findings.'
   - id: v102.verify-ui-runtime
     name: Verify Mac Native Client Runtime, Real Daemon/UI Pipe & Accessibility Seams
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -71340,6 +71340,17 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-13T04:23:24.839909Z'
+    done_at: '2026-12-13T04:42:49.172696+00:00'
+    evidence: 'DELTA runtime verification passed on git:214a9ed6855ea40809b8c302a5eab5a92ba6fb46
+      (/tmp/cito-v102-verify-runtime.report.json, schema+binding valid:true, evidence_disposition:INCONCLUSIVE,
+      0 DISPROVEN). Executed full CITO_UI_HEADLESS=1 cargo test --locked -p cito-native
+      --test native ui:: -- --test-threads=2 in isolated archive: 320 passed, 0 failed,
+      1 ignored; both production and -DCITO_HEADLESS_ORACLE Swift -O -warnings-as-errors
+      builds passed; verified crates/cito-native/src/ unchanged since e3b532f7 (reusing
+      130/130 daemon receipt); verified DELTA-01 placeholder contrast/width oracle
+      and DELTA-02 disabled/removed Hub Details recovery + authority/selection guards.
+      Live VoiceOver, window/Spaces/display removal, CJK IME candidate windows, system
+      clipboard, and signed installed-artifact handover remain UNPROVEN.'
   - id: v102.audit-uiux
     name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
     status: claimed
