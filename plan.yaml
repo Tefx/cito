@@ -74700,9 +74700,10 @@ phases:
     walkthrough, and `site/docs/hosting.html#oidc` fallback operational note), operator/reference/release
     docs reconciled, `34705c6c` OIDC pseudonym-revert baseline intact (`auth.rs`,
     `identity.rs`, `auth_cases.rs`, `docs/DESIGN.md`, `site/docs/{architecture,guide}.html`)
-    with `wait_oidc` readiness fix and `40946a18`/`3e9f3115` preserved, all 5 Tier
-    2 remediation mechanisms from `local:sig_dd8766b9eae942498bd57740c7d77d47` implemented
-    and verified with counterfactual tests, `UX-03` narrowed interpretation + `SCOPE_BOUNDARY_CLOSE`
+    with `wait_oidc` readiness fix and `40946a18`/`3e9f3115` preserved, the retained
+    Tier 2 remediation scope from `local:sig_dd8766b9eae942498bd57740c7d77d47` as
+    narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040` implemented and verified
+    with counterfactual tests, `UX-03` narrowed interpretation + `SCOPE_BOUNDARY_CLOSE`
     exclusion (`local:sig_4b8161ab5aaa4242b898b0de70a73655`) applied, heavy full-workspace
     regression + warning-free release build + refreshed staged binaries (`bin/**`,
     `plugins/*/bin/**`) green at version `0.32.0`, and unified independent FULL cutover
@@ -74712,20 +74713,26 @@ phases:
   context: 'Architect formal ruling PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE (`local:sig_4b8161ab5aaa4242b898b0de70a73655`)
     restored `34705c6c` as the OIDC pseudonym-revert baseline via forward revert (`v104.revert-oidc-pseudonym-keep-readiness-and-note`,
     keeping `40946a18`, `3e9f3115`, `wait_oidc`, and `site/docs/hosting.html#oidc`).
-    Architect ruling `local:sig_dd8766b9eae942498bd57740c7d77d47` then explicitly
-    authorized 5 Tier 2 over-engineering cleanup & targeted remediation mechanisms
-    on top of that baseline (macOS Directory/Companion/SurfaceStates + HeadlessOracle/DirectoryCell,
-    CLI real-data preservation, Join preview `"auto"` + in-lock reuse, `site-clipboard.mjs`
-    `WEB-01` inclusion+uniqueness, and Pi pending call card cleanup) plus warning-free
-    release binary staging (`v104.consolidate-remediation-and-release-build`, version
-    `0.32.0` unchanged) before unified independent FULL cutover verification (`v104.verify-cutover-runtime`,
-    `v104.audit-site-and-docs`, `v104.verify-docs-parity`, `v104.cutover-gate`, preserving
-    prior FAIL reports `d4cef9c9` and `34705c6c`). Under `UX-03` narrowed interpretation
-    + `SCOPE_BOUNDARY_CLOSE`: retain the original, reusable, existing-visibility-bounded
-    public username and route required by OPS even when derived from `sub` in the
-    absence of profile claims; exclude ONLY that necessary public address derivation
-    (`auth.rs:517` `owner_user` / `identity.rs` / `34705c6c` baseline behavior), never
-    exempting extra printing of raw `sub`, `issuer`, `principal_id`, or expanded visibility.'
+    Architect ruling `local:sig_dd8766b9eae942498bd57740c7d77d47`, as narrowed by
+    `local:sig_0c17b6f606a94f8bac0d546a34fdc040`, explicitly authorized the retained
+    Tier 2 remediation scope on top of that baseline (`MAC-*` Directory/Companion/SurfaceStates
+    fixes with minimal `HeadlessOracle.swift` `test_directory_menu_command`/`directoryInteractionWindow`
+    helpers and `DirectoryCell.swift` `DirectoryCandidateCellView.updateActionAvailability`,
+    CLI real-data preservation, Join undetermined invite preview `"auto"` / `"none"`
+    for `local://`, `site-clipboard.mjs` `WEB-01` 110-pair inclusion+uniqueness, and
+    Pi `cito-bridge.ts:328` pending call card cleanup—explicitly withdrawing in-lock
+    `admit_invite_review` deduplication at `http_actions.rs:1936`, `HeadlessOracle.swift:1229-1287`
+    `generatedActivityText` rewrites, and release `DirectoryCell.swift` `activityItem`
+    removal/gating) plus warning-free release binary staging (`v104.consolidate-remediation-and-release-build`,
+    version `0.32.0` unchanged) before unified independent FULL cutover verification
+    (`v104.verify-cutover-runtime`, `v104.audit-site-and-docs`, `v104.verify-docs-parity`,
+    `v104.cutover-gate`, preserving prior FAIL reports `d4cef9c9` and `34705c6c`).
+    Under `UX-03` narrowed interpretation + `SCOPE_BOUNDARY_CLOSE`: retain the original,
+    reusable, existing-visibility-bounded public username and route required by OPS
+    even when derived from `sub` in the absence of profile claims; exclude ONLY that
+    necessary public address derivation (`auth.rs:517` `owner_user` / `identity.rs`
+    / `34705c6c` baseline behavior), never exempting extra printing of raw `sub`,
+    `issuer`, `principal_id`, or expanded visibility.'
   depends_on:
   - v102
   - v103
@@ -75044,37 +75051,50 @@ phases:
       \ `HEAD`, incorporating Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
       \ `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,\
       \ `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE` `local:sig_4b8161ab5aaa4242b898b0de70a73655`,\
-      \ and Tier 2 remediation ruling `local:sig_dd8766b9eae942498bd57740c7d77d47`:\n\
-      \  1. Confirm OIDC pseudonym-revert baseline files (`crates/cito-native/src/core/auth.rs`,\
+      \ and Tier 2 remediation ruling `local:sig_dd8766b9eae942498bd57740c7d77d47`\
+      \ as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`:\n  1. Confirm\
+      \ OIDC pseudonym-revert baseline files (`crates/cito-native/src/core/auth.rs`,\
       \ `crates/cito-native/src/core/identity.rs`, `crates/cito-native/tests/hub/auth_cases.rs`,\
       \ `docs/DESIGN.md`, `site/docs/{architecture,guide}.html`) remain byte-identical\
       \ to `34705c6c`, while verifying the rebuilt staged binaries (`bin/**`, `plugins/*/bin/**`,\
       \ version `0.32.0` unchanged) and installed-app smoke runtime on the post-remediation\
-      \ `HEAD`:\n     - Verify the 5 authorized mechanisms from `local:sig_dd8766b9eae942498bd57740c7d77d47`\
-      \ (macOS cross-Hub rename scope / `Listen -> Compose` conflict / projection\
-      \ unification / bulk-confirm Send state / unknown-send prompt + HeadlessOracle/DirectoryCell;\
-      \ CLI real-data consecutive spaces & unbadged `[trust:` local path preservation;\
-      \ Join preview `\"auto\"` + in-lock `HubInvite` reuse; `site-clipboard.mjs`\
-      \ `WEB-01` inclusion+uniqueness; Pi pending call card without mechanical `\"\
+      \ `HEAD`:\n     - Verify the retained authorized remediation scope from `local:sig_dd8766b9eae942498bd57740c7d77d47`\
+      \ as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040` (`MAC-*` All Hubs\
+      \ rename Hub-scoping, `Listen -> Compose` `openComposer` conflict check without\
+      \ unrelated Settings draft blocking, unified Directory projection availability/execution\
+      \ without same-scope background-refresh click swallowing, bulk-confirm `Send`/`Cancel`/edit\
+      \ disabled state, and unknown-send duplication & Activity non-proof warning;\
+      \ `CLI` removal of `split_whitespace` secondary re-wrapping and unbadged `compact_cwd`\
+      \ using `sanitize_single_line_text` while keeping `--json` and `[trust:` badge\
+      \ anti-spoofing; `Join` undetermined invite preview returning `\"auto\"` / `\"\
+      none\"` for `local://` while preserving explicit/saved modes and discovery fallback;\
+      \ `site-clipboard.mjs` `WEB-01` 110-pair inclusion+uniqueness check not freezing\
+      \ new IDs; `Pi` `cito-bridge.ts:328` pending call card without mechanical `\"\
       Next: Wait for the response.\"`), plus the `wait_oidc` readiness fix (`cli_status_keeps_verified_oidc_identity_in_json_only`)\
       \ and `40946a18` human-readable `cito status` omitting `Principal ID:` / `OIDC\
       \ subject:` while `--json` and macOS **Settings → Hubs & Network → More** preserve\
-      \ verified claims.\n  2. Apply `UX-03` narrowed scope + `SCOPE_BOUNDARY_CLOSE`\
-      \ (`local:sig_4b8161ab5aaa4242b898b0de70a73655`): retain the original, reusable,\
-      \ existing-visibility-bounded public username and route required by OPS even\
-      \ when derived from `sub` in the absence of profile claims; exclude ONLY that\
-      \ necessary public address derivation (`auth.rs:517` `owner_user` / `identity.rs`\
-      \ / `34705c6c` baseline behavior); do NOT exempt extra printing of raw `sub`,\
-      \ `issuer`, `principal_id`, or expanded visibility. Accept on accurate usability\
-      \ of normal addresses and absence of extraneous diagnostic disclosures (no global\
-      \ banned-word grep).\n  3. Real browser verification of `site/` (focused on\
-      \ `site/docs/hosting.html#oidc` delta + `site-clipboard.mjs` + cross-viewport\
-      \ traces across `320/375/390/760/768/1024/1280/1440 px` & `200%` zoom, dark/light,\
-      \ keyboard/focus, no-JS walkthrough deep links, clipboard deny/delay/double-click\
-      \ fallback (`E2E-01`, `E2E-17`)):\n     - [V104-RUNTIME-WEB-01 `INTERNAL_CONTRACT_REPAIR`]\
-      \ Map `E2E-17` walkthrough panel 2 directly to `#stage-arrive` (110/110 baseline\
-      \ IDs; no `#stage-escalate` alias).\n     - Confirm `SITE-FOCUS-01`, `SITE-HISTORY-01`,\
-      \ and `SITE-TRACE-01` remain closed.\n  4. [D07 `INTERNAL_CONTRACT_REPAIR`]\
+      \ verified claims. Per `local:sig_0c17b6f606a94f8bac0d546a34fdc040`, do NOT\
+      \ require in-lock `admit_invite_review` deduplication at `http_actions.rs:1936`\
+      \ (`http_actions.rs` remains unchanged from `15def17c`, keeping existing `ACCOUNT_PUBLICATION`\
+      \ lock + `check_review`), rewriting `HeadlessOracle.swift:1229-1287` (`generatedActivityText`),\
+      \ or removing/gating release `DirectoryCell.swift` `activityItem` retention\
+      \ (`HeadlessOracle.swift` only adds minimal `test_directory_menu_command` /\
+      \ `directoryInteractionWindow` helpers; `DirectoryCell.swift` only updates `DirectoryCandidateCellView.updateActionAvailability`).\n\
+      \  2. Apply `UX-03` narrowed scope + `SCOPE_BOUNDARY_CLOSE` (`local:sig_4b8161ab5aaa4242b898b0de70a73655`):\
+      \ retain the original, reusable, existing-visibility-bounded public username\
+      \ and route required by OPS even when derived from `sub` in the absence of profile\
+      \ claims; exclude ONLY that necessary public address derivation (`auth.rs:517`\
+      \ `owner_user` / `identity.rs` / `34705c6c` baseline behavior); do NOT exempt\
+      \ extra printing of raw `sub`, `issuer`, `principal_id`, or expanded visibility.\
+      \ Accept on accurate usability of normal addresses and absence of extraneous\
+      \ diagnostic disclosures (no global banned-word grep).\n  3. Real browser verification\
+      \ of `site/` (focused on `site/docs/hosting.html#oidc` delta + `site-clipboard.mjs`\
+      \ + cross-viewport traces across `320/375/390/760/768/1024/1280/1440 px` & `200%`\
+      \ zoom, dark/light, keyboard/focus, no-JS walkthrough deep links, clipboard\
+      \ deny/delay/double-click fallback (`E2E-01`, `E2E-17`)):\n     - [V104-RUNTIME-WEB-01\
+      \ `INTERNAL_CONTRACT_REPAIR`] Map `E2E-17` walkthrough panel 2 directly to `#stage-arrive`\
+      \ (110/110 baseline IDs; no `#stage-escalate` alias).\n     - Confirm `SITE-FOCUS-01`,\
+      \ `SITE-HISTORY-01`, and `SITE-TRACE-01` remain closed.\n  4. [D07 `INTERNAL_CONTRACT_REPAIR`]\
       \ Verify `packaging/release.py check`, candidate `bundle` compatibility with\
       \ the rebuilt staged binaries, and offline `packaging/test_release.py` (positive\
       \ + negative `check_pages_release` commit-matching guard cases) without triggering\
@@ -75087,15 +75107,16 @@ phases:
       \ zero external sends, zero publishing, zero live GitHub Actions triggers.\n\
       \nAdmit:\n- `verifier.report.v2` bound to final post-`v104.consolidate-remediation-and-release-build`\
       \ `HEAD` with commands, exit codes, rebuilt binary/installed-app smoke proof,\
-      \ targeted verification of all 5 `local:sig_dd8766b9eae942498bd57740c7d77d47`\
-      \ mechanisms & `wait_oidc` readiness/docs, and honest `UNPROVEN` list.\n\nRecovery:\n\
-      - Report blocking cutover defects with exact reproduction steps without altering\
-      \ repo files."
+      \ targeted verification of the retained `local:sig_dd8766b9eae942498bd57740c7d77d47`\
+      \ / `local:sig_0c17b6f606a94f8bac0d546a34fdc040` remediation scope & `wait_oidc`\
+      \ readiness/docs, and honest `UNPROVEN` list.\n\nRecovery:\n- Report blocking\
+      \ cutover defects with exact reproduction steps without altering repo files."
     verification: Independent FULL cutover runtime & installed-app smoke on rebuilt
-      post-remediation HEAD binaries (verifying all 5 local:sig_dd8766b9eae942498bd57740c7d77d47
-      mechanisms, wait_oidc readiness fix, 34705c6c OIDC baseline files, site-clipboard.mjs,
-      pi-bridge.mjs, site/docs/hosting.html#oidc browser verification, and packaging/release.py
-      check + offline test_release.py; marking unavailable hosts/browsers UNPROVEN).
+      post-remediation HEAD binaries (verifying retained local:sig_dd8766b9eae942498bd57740c7d77d47
+      remediation mechanisms as narrowed by local:sig_0c17b6f606a94f8bac0d546a34fdc040,
+      wait_oidc readiness fix, 34705c6c OIDC baseline files, site-clipboard.mjs, pi-bridge.mjs,
+      site/docs/hosting.html#oidc browser verification, and packaging/release.py check
+      + offline test_release.py; marking unavailable hosts/browsers UNPROVEN).
     evidence_template: 'verifier.report.v2: isolated Cito.app smoke, v0.32.0 upgrade/rollback
       check, E2E-01/17 browser viewport traces, unstubbed host checks, explicit UNPROVEN
       list.'
@@ -75292,8 +75313,8 @@ phases:
       \ as reconciled by Architect formal rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
       \ `local:sig_b47035598b1545ca8e481bdcfa91e7a5`, `local:sig_01142bb236b8422898d4497d65d65121`,\
       \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
-      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`, and Tier 2 over-engineering\
-      \ cleanup & targeted remediation ruling `local:sig_dd8766b9eae942498bd57740c7d77d47`).\n\
+      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`, and Tier 2 remediation ruling\
+      \ `local:sig_dd8766b9eae942498bd57740c7d77d47` as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`).\n\
       - Run a unified independent **FULL** review on the final post-remediation `HEAD`,\
       \ **preserving the two prior `FAIL` reports (`d4cef9c9` and `34705c6c`)** in\
       \ historical traceability.\n- Synthesize direct cross-version diff (`git diff\
@@ -75343,35 +75364,47 @@ phases:
       \ extra printing of raw `sub`, `issuer`, `principal_id`, or expanded visibility.\
       \ Accept on accurate usability of normal addresses and absence of extraneous\
       \ diagnostic disclosures (no global banned-word grep).\n  7. Tier 2 Over-Engineering\
-      \ Cleanup & Targeted Remediation (`local:sig_dd8766b9eae942498bd57740c7d77d47`\
-      \ — explicitly authorized beyond `34705c6c` pseudonym-revert parity):\n    \
-      \ - Confirm all 5 authorized mechanisms + negative counterfactual tests are\
-      \ cleanly landed without weakening any invariants: (a) macOS cross-Hub rename\
-      \ scope, `Listen -> Compose` conflict check, directory projection enabled/executable\
-      \ unification, bulk-confirm `Send` non-clickable state, and unknown-send duplicate/Activity\
-      \ wording; (b) CLI verbatim real-data consecutive spaces & unbadged `[trust:`\
-      \ local path preservation with `--json` unchanged; (c) Join preview `\"auto\"\
-      ` for undetermined invites & verified `before`-preimage in-lock `HubInvite`\
-      \ reuse preserving `ACCOUNT_PUBLICATION` / `check_review`; (d) `site-clipboard.mjs`\
-      \ `WEB-01` inclusion+uniqueness & independent `HeadlessOracle.swift` activity\
-      \ expectations + gated/removed release `DirectoryCell` `activityItem` retention;\
-      \ (e) Pi pending call card removal of mechanical `\"Next: Wait for the response.\"\
-      `;\n     - Confirm `bin/**` and `plugins/*/bin/**` are cleanly rebuilt via warning-free\
-      \ `cargo build --release` at version `0.32.0` unchanged.\n- Certify: (1) all\
-      \ 50 obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`,\
-      \ `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18` closed under reconciled contracts\
-      \ with genuine UI/UX redesign; (2) complete Explicit Deletion Ledger with zero\
-      \ capability loss or old/new stack residue; (3) complete Parity Map & rollback\
-      \ readiness; (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks;\
-      \ (5) ZERO unauthorized push to `main`, version bump (`0.32.0` unchanged), tag,\
-      \ publishing, deployment, live GitHub Actions trigger, real user contact, production\
-      \ credential use, or host mutation.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\
-      \nAdmit:\n- `gate.report.v2` emitting `PASS` or `FAIL` for independent **FULL**\
-      \ cutover readiness on the final `HEAD` (preserving historical references to\
-      \ prior `FAIL` reports `d4cef9c9` and `34705c6c`; approval to cut over remains\
-      \ a separate decision outside this plan).\n\nRecovery:\n- On `FAIL`, emit minimal\
-      \ grouped repair obligations and defer peer terminal steps without reopening\
-      \ DONE history."
+      \ Cleanup & Targeted Remediation (`local:sig_dd8766b9eae942498bd57740c7d77d47`,\
+      \ narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040` — explicitly authorized\
+      \ beyond `34705c6c` pseudonym-revert parity):\n     - Confirm the retained authorized\
+      \ remediation scope + negative counterfactual tests are cleanly landed without\
+      \ weakening any invariants:\n       (a) `MAC-*`: All Hubs rename Hub-scoping,\
+      \ `Listen -> Compose` `openComposer` conflict check without unrelated Settings\
+      \ draft blocking, unified Directory projection availability/execution without\
+      \ same-scope background-refresh click swallowing, bulk-confirm `Send`/`Cancel`/edit\
+      \ disabled state, and unknown-send duplication & Activity non-proof warning;\n\
+      \       (b) `CLI` real-data preservation: removal of `split_whitespace` secondary\
+      \ re-wrapping and unbadged `compact_cwd` using `sanitize_single_line_text` while\
+      \ keeping `--json` and `[trust:` badge anti-spoofing;\n       (c) `Join` undetermined\
+      \ invite preview returning `\"auto\"` (`\"none\"` for `local://`) while preserving\
+      \ explicit/saved modes and discovery fallback;\n       (d) `WEB-01`: `site-clipboard.mjs`\
+      \ 110-pair inclusion + uniqueness check (not freezing new IDs);\n       (e)\
+      \ `Pi` `cito-bridge.ts:328` pending call card removal of mechanical `\"Next:\
+      \ Wait for the response.\"`;\n     - Withdrawn clauses per `local:sig_0c17b6f606a94f8bac0d546a34fdc040`\
+      \ (do NOT require):\n       1. Do NOT require in-lock `admit_invite_review`\
+      \ deduplication at `http_actions.rs:1936` (`http_actions.rs` remains unchanged\
+      \ from `15def17c`, keeping existing `ACCOUNT_PUBLICATION` lock + `check_review`).\n\
+      \       2. Do NOT require rewriting `HeadlessOracle.swift:1229-1287` (`generatedActivityText`)\
+      \ or removing/gating release `DirectoryCell.swift` `activityItem` retention\
+      \ (`HeadlessOracle.swift` only adds minimal `test_directory_menu_command` /\
+      \ `directoryInteractionWindow` helpers; `DirectoryCell.swift` only updates `DirectoryCandidateCellView.updateActionAvailability`).\n\
+      \     - Confirm `bin/**` and `plugins/*/bin/**` are cleanly rebuilt via warning-free\
+      \ `cargo build --release` at version `0.32.0` unchanged, preserving `34705c6c`\
+      \ OIDC pseudonym-revert parity and narrowed `UX-03` + `SCOPE_BOUNDARY_CLOSE`\
+      \ (`local:sig_4b8161ab5aaa4242b898b0de70a73655`).\n- Certify: (1) all 50 obligations\
+      \ (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`,\
+      \ `SHIP-01..04`) and `E2E-01..18` closed under reconciled contracts with genuine\
+      \ UI/UX redesign; (2) complete Explicit Deletion Ledger with zero capability\
+      \ loss or old/new stack residue; (3) complete Parity Map & rollback readiness;\
+      \ (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks; (5) ZERO\
+      \ unauthorized push to `main`, version bump (`0.32.0` unchanged), tag, publishing,\
+      \ deployment, live GitHub Actions trigger, real user contact, production credential\
+      \ use, or host mutation.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n\
+      - `gate.report.v2` emitting `PASS` or `FAIL` for independent **FULL** cutover\
+      \ readiness on the final `HEAD` (preserving historical references to prior `FAIL`\
+      \ reports `d4cef9c9` and `34705c6c`; approval to cut over remains a separate\
+      \ decision outside this plan).\n\nRecovery:\n- On `FAIL`, emit minimal grouped\
+      \ repair obligations and defer peer terminal steps without reopening DONE history."
     verification: git diff --exit-code 34705c6c -- crates/cito-native/src/core/auth.rs
       crates/cito-native/src/core/identity.rs crates/cito-native/tests/hub/auth_cases.rs
       docs/DESIGN.md site/docs/architecture.html site/docs/guide.html && git diff
