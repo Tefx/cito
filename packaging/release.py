@@ -575,6 +575,22 @@ def release_info(tag):
     return gh(["release", "view", tag, "--repo", repository(), "--json", "assets,isDraft,tagName"], missing_ok=True)
 
 
+def check_pages_release():
+    expected = check_metadata()
+    latest = gh(["api", f"repos/{repository()}/releases/latest"])
+    if (not isinstance(latest, dict) or latest.get("tag_name") != f"v{expected}"
+            or latest.get("draft") is not False or latest.get("prerelease") is not False):
+        raise ReleaseError("Pages metadata must match the latest public stable release.")
+    assets = latest.get("assets")
+    if not isinstance(assets, list) or not {ARCHIVE, ARCHIVE + ".sha256"}.issubset(
+        asset.get("name") for asset in assets if isinstance(asset, dict)
+        and isinstance(asset.get("name"), str) and asset.get("state") == "uploaded"
+        and type(asset.get("size")) is int and asset["size"] > 0
+    ):
+        raise ReleaseError("The latest release must serve the DMG and its checksum before Pages deploys.")
+    return expected
+
+
 def candidate(sha, destination):
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ReleaseError("Candidate lookup requires an exact source commit.")
@@ -846,6 +862,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check")
+    commands.add_parser("check-pages-release")
     command = commands.add_parser("bundle")
     command.add_argument("destination", type=Path)
     command = commands.add_parser("render-cask")
@@ -874,6 +891,8 @@ def main():
             raise ReleaseError("Selected release does not match the canonical version.")
         if args.command == "check":
             print(check_metadata())
+        elif args.command == "check-pages-release":
+            print(check_pages_release())
         elif args.command == "bundle":
             bundle(args.destination.resolve())
         elif args.command == "render-cask":

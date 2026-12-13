@@ -11,6 +11,7 @@ cask "cito" do
   depends_on arch: :arm64
   depends_on macos: :ventura
 
+  # Homebrew owns the installed app and both command links, including custom appdir installs.
   app "Cito.app"
   binary "#{appdir}/Cito.app/Contents/MacOS/Cito", target: "cito"
   binary "#{appdir}/Cito.app/Contents/MacOS/Cito", target: "cito-mcp"

@@ -11,13 +11,16 @@ below applies starting with `v0.30.0`; older tags retain their own workflows.
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | Push to `main`, pull request, manual run | Checks, tests, arm64 build, and an ad-hoc-signed candidate artifact |
 | `.github/workflows/release.yml` | Push of `v*`, manual run for an existing tag | Developer ID signing, notarization, GitHub Release, install verification, and Homebrew tap update |
-| `.github/workflows/pages.yml` | Push to `main`, manual run | Checks and deploys the static `site/` directory to GitHub Pages |
+| `.github/workflows/pages.yml` | Manual run on `main` | Checks the static site and latest public installer metadata, then deploys `site/` to GitHub Pages |
 
 The independent Pages workflow runs the site clipboard, link, anchor, and
-reference checks (`node crates/cito-native/tests/support/site-clipboard.mjs`)
-and `python3 packaging/release.py check` before upload. A normal `main`
-push never publishes an application release, runs notarization, or updates the
-Homebrew tap. Local development on multiple Macs needs no Developer ID private
+reference checks (`node crates/cito-native/tests/support/site-clipboard.mjs`).
+`python3 packaging/release.py check-pages-release` verifies local version parity
+and checks the latest public stable release for the matching tag and both
+uploaded, nonempty assets (DMG and checksum) before upload. This is a metadata
+check, not a replacement for release signature or install verification. A normal
+`main` push does not deploy Pages, publish an application release, run
+notarization, or update the Homebrew tap. Local development on multiple Macs needs no Developer ID private
 key when formal signing happens in Actions.
 
 ## Checks and candidates
@@ -88,9 +91,8 @@ commit on `main` updating:
   for macOS** for the homepage hero and all page footers. Preserve the guide's
   `#installation` and `#option-2-download-cito-app-for-macos` fragments.
   `crates/cito-native/tests/support/site-clipboard.mjs` enforces the cutover
-  against the website metadata. Pages deploys on pushes to `main`: arrange to
-  hold the cutover deployment before pushing the version commit. Deploy it
-  only once the latest public release serves the DMG.
+  against the website metadata. Dispatch Pages separately, only once the latest
+  public release serves the DMG and supports the instructions.
 - When the UI changes, refresh the matching images in `site/assets/screenshots/`
   (Menu, Directory, Activity, Agent Apps, Human Channels, and Hubs & Network).
   Check their rendered dimensions, alt text, and captions against the new images.
@@ -129,6 +131,59 @@ Prerelease channels are not configured. Do not move an existing tag or replace
 assets of an existing published version. Preparation, tagging, and runtime
 configuration remain separate from internal Vectl phase and SQLite schema
 versions.
+
+## Rebuilt experience: compatibility and rollback
+
+The preservation baseline is `v0.32.0`. The rebuilt checkout still uses that
+version for development; it does not make the rebuilt UI part of the public
+`v0.32.0` installer. New optional daemon/UI fields and actions require at least a
+MINOR release review (SHIP-04). Keep the release version, profile schema,
+publication, and Pages dispatch separate decisions.
+
+Test both directions on isolated profiles before cutover:
+
+| Peer pairing | Required verification |
+| --- | --- |
+| Rebuilt companion → previous daemon | Without `composer_reconcile_only: true`, omit `expected_authority` and `reconcile_only`. A legacy acceptance can settle without a copyable reference; an unknown outcome cannot authorize a resend. Without `activity_bulk.version == 1` and the matching operation token, disable protected bulk actions, explain why, and retain safe single-item controls. Legacy `activity_snapshot` alone proves no protected capability. |
+| Previous companion → rebuilt daemon | Accept ordinary sends without the new fields and preserve the correlated legacy receipt fields. Preserve `ack_signals` with `ack_all: true` and the legacy clear operation for old callers. Neither is the new protected contract; never translate a protected request into a legacy one. |
+| Rebuilt companion → rebuilt daemon | Use positive capability evidence and current authority for lookup-only reconciliation. Verify a late/missing receipt without another publication; verify Mark All Read and Clear History against full scoped membership, changed membership/account, backdated arrival, and duplicate confirmation. |
+
+The `support/ui/settlement.rs`, `support/ui/capabilities.rs`, daemon Activity and
+composer regressions, and `support/distribution.rs` cover producer/consumer
+behavior and installed-bundle paths. Compatibility projections in tests do not
+replace an isolated smoke run with the previous release and rebuilt binaries.
+Separately exercise standalone relocation, legacy Formula migration, a Cask
+upgrade/uninstall, and saved login and history. Expect compatible daemon reuse
+(same major, no older release tuple), or identity-checked `SIGTERM` and clean
+replacement for an incompatible daemon. Neither bundle relocation nor
+ordinary Cask uninstall grants permission to purge a profile.
+
+Before testing an upgrade, stop the relevant writers and snapshot the complete
+profile, including config, credential caches, both SQLite stores and any
+remaining WAL files, or use a consistent SQLite backup of each store together
+with the corresponding configuration. Protect backups like credentials. Include
+any separately managed Hub data only if that Hub is also in scope; a Mac
+snapshot does not rewind a remote Hub. Record the original install owner,
+version, and effective state directory. Test restoration in an isolated profile.
+
+For rollback, stop the candidate daemon and any other writers and preserve the
+post-upgrade profile separately. Restore the **pre-upgrade** snapshot before
+starting the previous signed `v0.32.0` binary, using the original install owner.
+Do not point it at a database already opened or migrated by the candidate.
+Restoration will not reverse sends already accepted anywhere or restore all
+later local changes. Leave uncertain sends unsent: check their durable receipt
+or authoritative Hub history, and reconcile externally visible work before
+resuming. Do not replay a queue or paste a draft merely because its receipt is
+missing from the restored profile. A shipped fix needs a new immutable signed
+release, not replacement of an existing tag or asset.
+
+Restore the website independently. Review compatible content on `main`, retain
+stable paths and fragments, keep version metadata/footer and download guidance
+aligned with the latest public signed installer, and rerun the site and metadata
+checks before manual Pages dispatch. If a newer candidate version is on `main`,
+wait for matching reviewed release metadata or reconcile the source under review;
+do not bypass the deployment guard. Do not advertise the rebuilt walkthrough
+or new captures on the live site while the download is still `v0.32.0`.
 
 ## Signing and notarization credentials
 
@@ -269,7 +324,11 @@ on a branch cannot stand in for an explicitly selected tag.
 
 Use authenticated native tools to inspect detailed Apple errors locally. Never
 paste passwords, private keys, or unredacted authentication logs into issues or
-agent messages.
+agent messages. Support disclosure is opt-in: review and redact before sharing
+version and install ownership, a concise reproduction, and only relevant
+sanitized diagnostics. Exclude tokens, pairing codes, account subjects, private
+routes, message bodies, raw state databases, and credential-bearing logs. Do not
+upload the profile or backup as a diagnostic.
 
 ## Consumer and agent guidance
 

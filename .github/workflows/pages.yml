@@ -1,9 +1,6 @@
 name: Deploy Website to GitHub Pages
 
-on:
-  push:
-    branches:
-      - main
+"on":
   workflow_dispatch:
 
 permissions:
@@ -17,6 +14,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -25,11 +23,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -37,9 +30,16 @@ jobs:
         with:
           node-version: "24"
       - name: Verify the site before upload
-        run: |
-          node crates/cito-native/tests/support/site-clipboard.mjs
-          python3 packaging/release.py check
+        run: node crates/cito-native/tests/support/site-clipboard.mjs
+      - name: Match the latest public installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/release.py check-pages-release
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload static site artifact
         uses: actions/upload-pages-artifact@v3

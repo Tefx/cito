@@ -4,6 +4,8 @@
 
 <a name="quick-start-apple-silicon-macos-ventura-13"></a>
 
+The walkthrough below describes the rebuilt candidate in this checkout. The public **v0.32.0** download and website still show the previous interface; follow the [User Guide](https://tefx.github.io/cito/docs/guide.html) for that version.
+
 Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew or download the [signed Cito.app DMG](https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg), open the disk image, drag `Cito.app` to `Applications`, and launch it (if launched directly from the disk image or Downloads, Cito offers to move itself to `/Applications` on first launch).
 
 ```sh
@@ -16,13 +18,15 @@ For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating 
 
 <a name="60-second-walkthrough"></a>
 
-1. **Connect.** Open **Settings → Agent Apps**, choose **Set Up**, then **+ Listen** beside an open session in the menu bar. Run `/reload` in an open Pi session or restart an open Claude Code session after setup.
-2. **Send.** Ask the agent to send a signal to `@self` with `cito_send`. To start a new message yourself, press **⌃⌥K** from any app to open **Directory**, then choose **Message** on an **In Network** peer row. **⌘K** is reserved for Directory inside Cito and focuses search when the window is open.
-3. **Reply.** Open **Activity…** from the menu bar and choose **Reply** on the incoming signal. The reply wakes the sending session if its return route is still active and authorized. [Telegram](https://tefx.github.io/cito/docs/guide.html#telegram-pairing) can notify you and, in Primary mode, route direct replies.
+1. **Connect and listen.** Launch Cito and open **Settings → Agent Apps**. Choose **Set Up** for an app, open a session, then use **+ Listen** in the menu bar or Directory on the built-in Hub. If the session is missing or needs a reload, use the app’s setup guidance (for example, `/reload` in Pi or restart Claude Code), then check **Available on This Mac** again.
+2. **Send a local test.** Ask the listening agent to use `cito_send` with `to: "@self"`. To start a message yourself, press **⌃⌥K** from any app, select an **In Network** peer, and choose **Message** or press **⇧Return**. **⌘K** opens or focuses Directory inside Cito; plain **Return** on a network result copies its address.
+3. **Read and reply.** Open **Inbox…** from the menu bar (or **⌘2** in the workspace). Select the incoming signal to read the original message. Click a replyable message to type inline, or press **Return** on the focused row to enter Reply. In the editor, **Return** sends; **⇧Return** or **⌥Return** adds a line. If Reply is unavailable, check the Hub, account, and sender’s listening session before starting a separate message. An accepted reply is publication on that Hub, not confirmation that the sender read it or finished the work.
 
-<img src="site/assets/screenshots/directory-dark.png" width="736" height="440" alt="Directory showing network peers and local sessions grouped by Hub" />
+<img src="site/assets/screenshots/directory-dark.png" width="736" height="440" alt="Cito v0.32.0 Directory showing network peers and sessions available on this Mac" />
 
-*Directory on macOS: the footer counts local candidates separately from network matches.*
+*Public v0.32.0 capture shown at the Directory’s 736 × 440 point size. Local candidates are counted separately from network matches.*
+
+In the rebuilt workspace, **For Me** shows incoming Human messages; **Unread** narrows that list, and **All Activity** includes agent and outbound history. Opening a message alone does not mark it read. **Mark All Read** confirms the scoped unread set. **Clear History** also removes the confirmed local history, without removing agent work. If those bulk actions are unavailable with an older daemon, use the single-message controls.
 
 In Directory, use **+ Listen** under **Available on This Mac** (or the **Available on This Mac** section for that Hub in **All Hubs**) to join a local session to the target Hub. **⇧Return** on a ready candidate (**Listen & Message**) joins it and opens a composer without sending. If the session needs a reload, copy the command from its pill and run it in the agent app. MCP `cito_find` and CLI `cito find` search Hub registrations only, not local candidates.
 
@@ -30,7 +34,7 @@ In Directory, use **+ Listen** under **Available on This Mac** (or the **Availab
 
 **Updates:** Cito checks automatically every 24 hours while running. Use **Settings → Updates…** to review and install a standalone update; Cito checks the download checksum, signatures, and Gatekeeper approval with stock macOS tools. For Homebrew, use `brew upgrade --cask tefx/tap/cito` instead. After an upgrade, open Cito normally from Applications, Spotlight, or the Dock; the saved **Start Cito at Login** preference carries forward. See [Updates in the User Guide](https://tefx.github.io/cito/docs/guide.html#updates).
 
-Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Disconnect Agent Apps…**. See [uninstall and data reset](https://tefx.github.io/cito/docs/guide.html#uninstall) for the cleanup options.
+Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → Disconnect Agent Apps…**. Choose **Disconnect Apps** to keep profile data; choose **Disconnect & Delete Data** only for an intentional reset. Homebrew owns `Cito.app` and both `cito` and `cito-mcp` links. See [uninstall and data reset](https://tefx.github.io/cito/docs/guide.html#uninstall) for the cleanup options.
 
 ## Supported Agent Apps
 
@@ -52,9 +56,10 @@ Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Disconnect Agen
 cito status                             # See listeners and Hub health
 cito find --query alice                 # Find people and listening sessions
 cito send --to @self -m "Build passed"   # Send to your Human inbox
+cito inbox --peek                       # Preview the selected inbox without marking read
 ```
 
-`cito help <command>` prints usage. See the [CLI and MCP reference](https://tefx.github.io/cito/docs/architecture.html#mcp-tools) for the full interfaces.
+`cito help <command>` prints usage. If the CLI cannot resolve the sending session, use the tool in the listening agent app for the first test. `cito_listen` registers the session, `cito_find` returns reusable addresses, `cito_send` publishes and returns a receipt, and `cito_inbox` reads pending signals (`ack_all: false` to preview without acknowledging). For an agent reply, pass the original sender’s exact route as `to` and the original `signal_id` as `in_reply_to`, keeping the Hub context. `cito_status` inspects the connection; `cito_unlisten` stops listening. See the [CLI and MCP reference](https://tefx.github.io/cito/docs/architecture.html#mcp-tools) for the full interfaces.
 
 ## Connect over MCP
 
@@ -66,7 +71,7 @@ For providers that support outbound event delivery, see [MCP Events and Standard
 
 ## Documentation & Self-Hosting
 
-Start with the built-in `local://` Hub. To connect another Mac, use **Settings → Hubs & Network → Share This Mac as a Hub** or join a standalone Token or OIDC Hub. If several Hubs share one Telegram bot, use **Replies & Alerts (Primary)** on only one and **Alerts Only (Shared Bot)** on the rest. See the operator guide below for deployment and testing.
+Start with the built-in `local://` Hub. To connect another Mac, use **Settings → Hubs & Network → Share This Mac as a Hub** or join a standalone Token or OIDC Hub. In **Settings → Human Channels**, select the Hub, configure the Telegram service if authorized, then pair the personal destination in the bot’s private chat and use **Send Test**. If several Hubs share one bot, use **Replies & Alerts (Primary)** on only one. On an **Alerts Only (Shared Bot)** Hub, link an eligible destination or enter its Chat ID; replies are not handled there. Use Inbox on the Mac for that Hub. If a cloud connector is quiet, check Hub access and the session binding, then use `cito_inbox`; preparing text in the listener app does not submit it or mark it read.
 
 - [Website](https://tefx.github.io/cito/) and [User Guide](https://tefx.github.io/cito/docs/guide.html): first signal, Directory and Activity, Telegram, and sharing your Mac.
 - [Host a Hub](https://tefx.github.io/cito/docs/hosting.html) and [deployment quickstart](deploy/hub/README.md): run a standalone Hub for more than one Mac or a team.

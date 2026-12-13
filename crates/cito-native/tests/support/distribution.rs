@@ -484,6 +484,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     let mut f = Fixture::new(json!({}));
     f.env
         .insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into());
+    let caller = f.provider("delivered_unconfirmed");
     let (ok, out, err) = f.command(
         NATIVE,
         &["setup", "--enable", "claude", "--no-login-item", "--json"],
@@ -535,6 +536,12 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         pid
     };
     let original_pid = check_generation(&f, &original, f.pid(old_daemon));
+    f.tool(
+        "cito_send",
+        json!({"hub":"local","to":"@self","message":"Review before upgrade"}),
+        caller,
+    );
+    wait(|| f.snapshot()["activity_unread_count"] == 1);
     let client = f.spawn(
         original
             .join("Contents/Helpers/cito-native")
@@ -573,6 +580,17 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     assert!(ok, "In-place app rebuild failed: {out} {err}");
     check_receipt(&out, app);
     let moved_pid = check_generation(&f, app, original_pid);
+    let snapshot = f.snapshot();
+    assert_eq!(snapshot["activity_unread_count"], 1);
+    assert_eq!(snapshot["composer_reconcile_only"], true);
+    assert_eq!(snapshot["activity_bulk"]["version"], 1);
+    assert!(snapshot["activity_bulk"]["mark_read_snapshot"].is_string());
+    // A legacy companion can still use its old bulk request, without a protected token.
+    f.action_ok(json!({"op":"ack_signals","hub":"local","ack_all":true}));
+    let snapshot = f.snapshot();
+    assert_eq!(snapshot["activity_unread_count"], 0);
+    assert_eq!(snapshot["activity_total"], 1);
+    assert!(snapshot["activity_bulk"]["mark_read_snapshot"].is_null());
     f.send(
         client,
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),

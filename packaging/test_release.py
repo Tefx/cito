@@ -550,6 +550,9 @@ class Probe
   def binary(source, target:)
     @data["binaries"] << [source, target]
   end
+  def depends_on(**kwargs)
+    (@data["depends_on"] ||= {}).merge!(kwargs)
+  end
   def method_missing(name, *args, **kwargs)
     @data[name.to_s] = kwargs.empty? ? args : kwargs
   end
@@ -941,6 +944,8 @@ class ArtifactTests(unittest.TestCase):
         source = release.ROOT / "packaging/homebrew/cito.rb"
         template = source.read_text()
         uninstall = cask_data(source)["uninstall"]
+        self.assertEqual(set(uninstall), {"launchctl", "quit", "delete"})
+        self.assertEqual(uninstall["delete"], f"~/Library/LaunchAgents/{uninstall['launchctl']}.plist")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cito.rb"
             for version, checksum in (("1.2.3", "a" * 64), ("2.0.1", "b" * 64)):
@@ -956,7 +961,8 @@ class ArtifactTests(unittest.TestCase):
                         [f"{appdir}/Cito.app/Contents/MacOS/Cito", "cito-mcp"],
                     ])
                     self.assertEqual(data["uninstall"], uninstall)
-                    self.assertIn("~/.cito", data["zap"]["trash"])
+                    self.assertEqual(data["zap"], {"trash": "~/.cito"})
+                    self.assertEqual(data["depends_on"], {"arch": "arm64", "macos": "ventura"})
 
     def test_release_cli_preserves_caller_umask(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1106,13 +1112,36 @@ def yaml_data(relative):
 
 class WorkflowAndComposeTests(unittest.TestCase):
     def test_pages_deploy_consumes_the_artifact_from_its_own_attempt(self):
-        steps = yaml_data(".github/workflows/pages.yml")["jobs"]["deploy"]["steps"]
+        workflow = yaml_data(".github/workflows/pages.yml")
+        self.assertEqual(workflow["on"], {"workflow_dispatch": None})
+        job = workflow["jobs"]["deploy"]
+        self.assertEqual(job["if"], "github.ref == 'refs/heads/main'")
+        steps = job["steps"]
+        gate, = (step for step in steps if step.get("run") == "python3 packaging/release.py check-pages-release")
         upload, = (step for step in steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
         deploy, = (step for step in steps if step.get("uses", "").startswith("actions/deploy-pages@"))
         name = upload["with"]["name"]
         self.assertTrue(name.endswith("-${{ github.run_attempt }}"), name)
         self.assertEqual(deploy["with"]["artifact_name"], name)
+        self.assertLess(steps.index(gate), steps.index(upload))
         self.assertLess(steps.index(upload), steps.index(deploy))
+
+    def test_pages_requires_matching_public_dmg_and_checksum(self):
+        expected = release.check_metadata()
+        assets = [{"name": name, "state": "uploaded", "size": 1}
+                  for name in (release.ARCHIVE, release.ARCHIVE + ".sha256")]
+        public = {"tag_name": f"v{expected}", "draft": False, "prerelease": False, "assets": assets}
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "acme/service"}), patch.object(release, "gh") as github:
+            github.return_value = public
+            self.assertEqual(release.check_pages_release(), expected)
+            github.assert_called_once_with(["api", "repos/acme/service/releases/latest"])
+            for changed in (None, {**public, "tag_name": "v0.0.0"}, {**public, "draft": True},
+                            {**public, "prerelease": True}, {**public, "assets": assets[:1]},
+                            {**public, "assets": [assets[0], {**assets[1], "state": "new"}]},
+                            {**public, "assets": [{**assets[0], "size": 0}, assets[1]]}):
+                with self.subTest(latest=changed), self.assertRaises(release.ReleaseError):
+                    github.return_value = changed
+                    release.check_pages_release()
 
     def test_release_serializes_tags_without_replacing_pending_runs(self):
         concurrency = yaml_data(".github/workflows/release.yml")["concurrency"]
