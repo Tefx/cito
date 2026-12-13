@@ -76364,7 +76364,7 @@ phases:
   - id: v104.fix-oidc-fallback-owner-user-and-status-test
     name: Derive Non-Subject OIDC Fallback owner_user, Preserve Cross-Version Routing
       & Fix open_settings Readiness Race
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [V104-CLI-INCIDENTAL-PROVIDER-SUBJECT-01 / OIDC-FALLBACK-OWNER-USER]\
       \ (`UX-03` in `v104.cutover-gate`, Architect `REVISE` ruling `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\n\
@@ -76503,3 +76503,33 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T16:23:14.198406Z'
+    done_at: '2026-12-13T16:40:34.946673+00:00'
+    evidence: 'Commit 9a6245a48e286e8ed7f105dff5aacdce4c166252 (rebased cleanly from
+      b99f49e69f9ea7ae27ca5ec8f4e549ba6f2b1bc6; diff-identical non-Plan content);
+      19 files strictly inside scope.allowed_paths (auth.rs, daemon/mod.rs, hub.rs,
+      hub/mcp.rs, login.rs, auth_cases.rs, mcp_and_inbox.rs, docs/DESIGN.md, site/docs/{architecture,guide,hosting}.html,
+      plus rebuilt staged bin/ and plugins/*/bin/; Cargo.toml/Cargo.lock/plan.yaml/version
+      0.32.0 untouched). Summary: OIDC owner_user preserves preferred_username ->
+      email local-part priority and exact explicit usernames, and only when both are
+      missing/blank derives user- + 20 lowercase hex chars from identity::hash over
+      exact canonical verified principal_id; hub.rs, hub/mcp.rs, daemon/mod.rs (slot
+      reload + immediate metadata-drift heartbeat_agent/heartbeat_human), and login.rs
+      (offline_identity JWT verification with synthetic cache fallback) preserve canonical
+      listener_id, Human channel bindings, and messages while refreshing current display
+      owner_user/public_id on live reconnect/re-registration without silent redirects,
+      history-body rewrites, or alias tables (legacy Hubs/disconnected records/historical
+      message payloads documented honestly); mcp_and_inbox.rs fixes open_settings
+      readiness via bounded read-only wait_oidc check and adds sub-only/blank/normal/persistent-upgrade/exact-address/ambiguity
+      coverage; docs/DESIGN.md and site/docs/{architecture,guide,hosting}.html updated
+      with 110/110 paths & IDs intact. Verification (all exit 0): cargo fmt --all
+      -- --check; cargo clippy --workspace --all-targets --locked -- -D warnings;
+      RUSTFLAGS=''-D warnings'' cargo build --release --locked; core::auth (24 passed);
+      core::cli (20 passed); core::hub (167 passed, 3 ignored); core::login (24 passed,
+      1 ignored); daemon::mcp_and_inbox --test-threads=1 (74 passed, 140.19s); distribution
+      (12 passed, 1 ignored, Python 3.14.11); additional daemon identity/heartbeat
+      tests (8 passed); tagged v0.32.0 selector compat (1 passed); node site-clipboard.mjs
+      (40 passed); python3 packaging/release.py check (0.32.0); packaging test suite
+      (64 passed); isolated candidate bundle + strict deep codesign + cito --version
+      (cito v0.32.0); counterfactual check reproduced stale retained address on tracked
+      34705c6c binary and confirmed refresh on candidate. Worktree removed and CodeGraph
+      synced.'
