@@ -73130,7 +73130,7 @@ phases:
   - id: v103.fix-saved-preimage-token-binding
     name: Replace OIDC Saved Pre-Image Authority & Sum-Type Token Endpoint Binding
       Predicates (v103)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nAmend OPS-04 invite review & token endpoint binding per upstream\
       \ `software-architect` `PIVOT_PI_DOWN` ruling (`local:sig_06439b47315c43debdafb87568ad28c7`)\
@@ -73235,6 +73235,33 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T00:58:16.979157Z'
+    done_at: '2026-12-13T01:28:25.908574+00:00'
+    evidence: "Integrated fd7f51693abccbee12e8e61a2edc1afaa780617d (`vectl/v103.fix-saved-preimage-token-binding`)\
+      \ onto ux/experience-rebuild by fast-forward.\n\n1. OIDC saved pre-image authority:\
+      \ Added `normalize_saved_hub_auth` in `crates/cito-native/src/core/config.rs`\
+      \ (shared with `try_normalize_existing_config`) and updated `HubInvite::oidc_target`\
+      \ & `HubInvite::review_revision` in `crates/cito-native/src/core/daemon/host_hub.rs`\
+      \ to bind `login::offline_identity` strictly from the matched saved `(target,\
+      \ base)` pre-image rather than edited `draft` fields. Removed the `join.config.auth_mode\
+      \ == \"oidc\"` gate in `src/macos/Companion.swift:378` (`invalidateHubAuthority`).\n\
+      2. Sum-type token endpoint binding: Replaced `ResolvedDraft(url:endpoint:)`\
+      \ / `knownEndpoint ?? effectiveURL` in `src/macos/SurfaceStates.swift` with\
+      \ `enum TokenBinding { case none, unbound, bound(url: String, endpoint: String?)\
+      \ }` and updated `src/macos/SettingsHubsTab.swift` and `src/macos/Companion.swift`\
+      \ so token-before-URL stays `.unbound`, unresolved spellings retain original\
+      \ `token_url` for Rust `check_token_url`, and confirmed `A -> B` mismatches\
+      \ clear/block pending re-entry/re-review without secret transmission on typing\
+      \ hints or Swift URL canonicalizers.\n3. Verification receipts (fd7f5169):\n\
+      \   - `RUST_TEST_THREADS=1 cargo test --locked -p cito-native --lib core::daemon::tests::`\
+      \ -> `128 passed; 0 failed; 0 ignored`\n   - `core::config` + `core::login`\
+      \ + validation precedence -> `49 passed; 0 failed; 2 ignored`\n   - `ui::oidc_settlement`\
+      \ + `ui::settings_hubs::hub_token_binding` -> `17 passed; 0 failed; 0 ignored`\n\
+      \   - `daemon::discovery_and_setup::` + `ui::settings_hubs::` -> `103 passed;\
+      \ 1 failed` (sole failure `ui::settings_hubs::settings_tab_press_and_slide_keep_geometry_and_white_symbol_mask`,\
+      \ `low_contrast_labels: [\"settings_tab:channels outline: 1.32\"]`, independently\
+      \ confirmed reproducing on unchanged base `e3db0591`)\n   - Production & `CITO_HEADLESS_ORACLE`\
+      \ Swift `-O -warnings-as-errors` builds: PASS\n   - Scoped `rustfmt --edition\
+      \ 2021 --check` (5 Rust files) & `git diff --check`: PASS."
 - id: v104
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
