@@ -71335,6 +71335,7 @@ phases:
     depends_on:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
+    - v102.fix-ui-acceptance-defects
     agent: integration-verifier
   - id: v102.audit-uiux
     name: Audit Rebuilt macOS Visual Hierarchy, Contrast, Compact Layout & Accessibility
@@ -71386,6 +71387,7 @@ phases:
     depends_on:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
+    - v102.fix-ui-acceptance-defects
     agent: uiux-auditor
   - id: v102.gate
     name: Phase v102 Native macOS Rebuild Gate
@@ -71439,6 +71441,9 @@ phases:
     depends_on:
     - v102.mac-consolidate
     - v102.fix-send-signal-authority
+    - v102.fix-ui-acceptance-defects
+    - v102.verify-ui-runtime
+    - v102.audit-uiux
     agent: gate-reviewer
   - id: v102.fix-send-signal-authority
     name: Fix send_signal / composer_result Authority Cut-Set & Arrival-Order Handling
@@ -71524,6 +71529,116 @@ phases:
       full Directory/Settlement runs hit pre-existing light-mode outline contrast
       failures (copy_reload:local:fixture:reload 1.26, dir_mode:activity 1.32), to
       be audited in v102.audit-uiux / v102.verify-ui-runtime.'
+  - id: v102.fix-ui-acceptance-defects
+    name: Fix v102 macOS UI Contrast, Menu, Activity Reader, Composer Authority, Updates
+      Layout & Keyboard Parity Defects (v102)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (Close all DISPROVEN findings from `v102.audit-uiux`\
+      \ [/tmp/cito-v102-audit-uiux.report.json] and `v102.verify-ui-runtime` [/tmp/cito-v102-verify-runtime.report.json]\
+      \ on git:e3b532f78ca8e2694ee77eeba64cd6f87d858227):\n\n1. UI-01 (`UX-05`) —\
+      \ Input & form field contrast (`>= 3:1` idle & focus in both Light & Dark appearances):\n\
+      \   - Files: `src/macos/DirectorySurface.swift:412-428,590-600,751-769`, `src/macos/SettingsSurface.swift:455-468`,\
+      \ `src/macos/SettingsHubsTab.swift:947-979`, `src/macos/SettingsChannelsTab.swift:1178`,\
+      \ `src/macos/MenuSurface.swift` (`rename_field`).\n   - Native search (`1.41:1`\
+      \ Light / `1.31:1` Dark vs canvas), inline composer (`1.41:1`/`1.32:1`), `directory_copy_fallback`,\
+      \ and Settings Hub/token fields fall below `3:1`. Enabled fields and their real\
+      \ painted idle and keyboard-focus states must meet `>= 3:1` in both appearances\
+      \ while retaining native editing, marked text/IME, and `NSSecureTextField`.\n\
+      \n2. Focus-outline & control-outline Light-mode contrast (`UX-05`, `SHIP-03`,\
+      \ closing all 8 `low_contrast_labels` failures + `W-01`):\n   - Files: `src/macos/UIPrimitives.swift:1215-1218`\
+      \ (2pt white focus border on selected `.prominent` `SegmentedPillStrip` is `1.14:1`\
+      \ against Light outer track and fails `low_contrast_labels` at `1.32:1` on `dir_mode:activity`,\
+      \ `settings_tab:channels`, `channel_hub_selector:*`, `settings_hub_trust:*`),\
+      \ `src/macos/UIPrimitives.swift:1277` (emphasized row control `copy_reload:*`\
+      \ fails at `1.26:1`), and `src/macos/HeadlessOracle.swift:1084-1090`.\n   -\
+      \ Ensure BOTH inner edge against cobalt/emphasized fill AND outer edge against\
+      \ Light/Dark canvas/track meet `>= 3:1` in real painted `.aqua` and `.darkAqua`\
+      \ states, and test both appearances deterministically in headless `ui::` suites\
+      \ rather than depending on host OS theme.\n\n3. UI-02 (`UX-01`, `MAC-03`) —\
+      \ Populated status Menu cleanup:\n   - Files: `src/macos/MenuSurface.swift:230-249,445-498,982-1014`.\n\
+      \   - Retire repeating `makeAddressCopyControl` fingerprint/address chips mounted\
+      \ by default on every fleet row (`UX-01`), while preserving discoverable, explicitly\
+      \ named exact Copy (on explicit selection or accessible contextual action, including\
+      \ remote rows without mutation actions) whose accessible label and native `Menu\
+      \ Commands` item name the Copy action without reading fingerprints by default.\n\
+      \n4. UI-03 (`MAC-05`) — All Activity reader Human-only action scoping:\n   -\
+      \ Files: `src/macos/InboxSurface.swift:158-189`, `src/macos/DirectoryCell.swift:19-25`,\
+      \ `src/macos/MessageReaderView.swift:108-132`.\n   - Omit Human `Reply` (and\
+      \ `Mark Read`) buttons on outbound and agent-addressed history records in `refreshMessageReader`,\
+      \ while retaining unavailable-route reason/recovery guidance for incoming Human\
+      \ mail whose reply route is unavailable.\n\n5. UI-04 (`MAC-06`) — Composer authority\
+      \ rejection with newer draft edit:\n   - Files: `src/macos/WorkspaceState.swift:95-134,262-299,341-381`,\
+      \ `src/macos/Companion.swift:1454-1461`, `src/macos/DirectorySurface.swift:497-531,1008-1055`.\n\
+      \   - When a receipt-only `composer_result` with `authority_changed=true` arrives\
+      \ after a newer draft edit changed `composerDraftIdempotencyKey` (before replacement\
+      \ `state` arrives), `.settledOutsideAuthority` clears `pending` but suppresses\
+      \ recovery UI and can re-enable Send from stale cached Hub authority. Preserve\
+      \ the newer edit, settle pending once, show one scoped route/account recovery\
+      \ diagnostic, and keep the stale route disabled until valid authority arrives\
+      \ (without showing a prior-account receipt in a replacement scope).\n\n6. UI-05\
+      \ (`MAC-10`, `UX-05`) — Updates minimum `480×360` reachability:\n   - Files:\
+      \ `src/macos/UpdateSurface.swift:279-319`, `src/macos/SettingsSurface.swift:361-368,741-776`.\n\
+      \   - At minimum `480×360` Settings size, `copy_update_homebrew_command` sits\
+      \ at negative `y` outside the Updates view hit region (`NSView.hitTest` fails)\
+      \ in the footer. Use scrollable or responsive placement so Retry and Homebrew\
+      \ copy/upgrade remain visible, clickable (`hitTest`), and keyboard-reachable\
+      \ at `480×360` in both appearances without footer overlap.\n\n7. Shortcut hint\
+      \ & Modal Escape parity (`SHIP-02`, `MAC-02`, `MAC-10`, `W-06`):\n   - `src/macos/HeadlessOracle.swift:553-556`\
+      \ / `src/macos/SettingsAppsTab.swift:395`: Retire the duplicate test-only `alert.buttons[0].performClick(nil)`\
+      \ Escape bypass in `test_settings_key` so uninstall modal Escape drives the\
+      \ production AppKit modal key path.\n   - `src/macos/DirectorySurface.swift:816-839,1613-1625`,\
+      \ `src/macos/InboxSurface.swift:136-144`: Align `directory_shortcuts` on compact\
+      \ Inbox reader to advertise `Back to Inbox` (matching `backToActivityList`)\
+      \ rather than `\"⎋ Close\"`.\n\n8. Exact-target captures & verification:\n \
+      \  - Refresh exact-target Light + Dark PNG captures under `/tmp/cito-v102-captures/`\
+      \ (covering populated Menu, Hub form/token, compact reader/composer, Updates\
+      \ `480×360` Homebrew failure, and focus states).\n   - Run full `CITO_UI_HEADLESS=1\
+      \ cargo test --locked -p cito-native --test native ui:: -- --test-threads=2`,\
+      \ targeted `core::daemon::tests::`, and both Swift `-O -warnings-as-errors`\
+      \ builds (production and `-DCITO_HEADLESS_ORACLE`).\n\nBoundary:\n- scope.allowed_paths:\
+      \ `src/macos/*.swift`, `crates/cito-native/tests/support/ui/*.rs`.\n- scope.blocked_paths:\
+      \ `plan.yaml`, `site/**`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`.\n\
+      - Write refreshed verification captures to `/tmp/cito-v102-captures/` (out of\
+      \ repo).\n\nAdmit:\n- All 7 defects (UI-01..UI-05, focus/control outline contrast\
+      \ in Light & Dark including all 8 prior `low_contrast_labels` failures, modal\
+      \ Escape production routing, and compact reader Escape hint) are closed with\
+      \ deterministic Light + Dark regression coverage in `crates/cito-native/tests/support/ui/*.rs`;\
+      \ full `ui::` suite passes with 0 failures; `core::daemon::tests::` passes with\
+      \ 0 failures; both production and `-DCITO_HEADLESS_ORACLE` Swift `-O -warnings-as-errors`\
+      \ builds succeed; exact-target Light + Dark PNG captures are refreshed under\
+      \ `/tmp/cito-v102-captures/`; scoped formatting and `git diff --check` are clean.\n\
+      \nRecovery:\n- Repair in place within `allowed_paths` without weakening assertions,\
+      \ fabricating oracle bypasses, or touching blocked paths."
+    verification: 'CITO_UI_HEADLESS=1 cargo test --locked -p cito-native --test native
+      ui:: -- --test-threads=2 && cargo test --locked -p cito-native --lib core::daemon::tests::
+      -- --test-threads=2 && swiftc -O -warnings-as-errors (production + -DCITO_HEADLESS_ORACLE)'
+    evidence_template: 'Commit SHA, summary of fixes for UI-01..UI-05 + focus/outline
+      contrast + modal Escape/shortcut hint, exact command & pass counts for `CITO_UI_HEADLESS=1
+      cargo test --locked -p cito-native --test native ui:: -- --test-threads=2`,
+      `core::daemon::tests::`, both Swift `-O -warnings-as-errors` builds, and refreshed
+      `/tmp/cito-v102-captures/` Light + Dark PNG inventory.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/Companion.swift
+    depends_on:
+    - v102.fix-send-signal-authority
+    agent: senior-engineer
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
