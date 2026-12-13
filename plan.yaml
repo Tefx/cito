@@ -74895,9 +74895,14 @@ phases:
       Packaging
     status: pending
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
-      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Reconcile\
-      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:6127-6132` with\
-      \ the shipped `6cc0195c` `crates/cito-native/src/core/cli.rs:840-868,1045-1053`\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fix\
+      \ the `clippy::nonminimal_bool` lint error at `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`\
+      \ (`!reservation[\"expires_at_ms\"].as_u64().is_some_and(|expiry| expiry > now_ms())`\
+      \ -> `reservation[\"expires_at_ms\"].as_u64().is_none_or(|expiry| expiry <=\
+      \ now_ms())`), preserving missing/expired rejection semantics, and re-verify\
+      \ targeted `daemon::mcp` tests + `clippy -D warnings` + `--release` + isolated\
+      \ candidate bundle to close the lint gate cleanly.\n- Reconcile `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:6127-6132`\
+      \ with the shipped `6cc0195c` `crates/cito-native/src/core/cli.rs:840-868,1045-1053`\
       \ `cito status` output (`Host name:` appears below `HUBS` rather than line 1\
       \ of `listening`), preserving non-empty `Host name:` plus `LISTENING AGENT SESSIONS`,\
       \ `AVAILABLE SESSIONS`, and Hub-scoping assertions.\n- Reconcile `crates/cito-native/tests/support/ui/oracle_e2e.rs:5891-6360`\
@@ -74932,16 +74937,20 @@ phases:
       Boundary:\n- scope.allowed_paths: `site/**`, `README.md`, `docs/DESIGN.md`,\
       \ `docs/RELEASING.md`, `docs/IMAGEGEN_PROMPTS.md`, `packaging/**`, `crates/cito-native/tests/support/distribution.rs`,\
       \ `crates/cito-native/tests/support/site-clipboard.mjs`, `crates/cito-native/tests/support/ui/oracle_e2e.rs`,\
-      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `bin/**`, `plugins/*/bin/**`\n\
-      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `crates/cito-native/src/**`,\
-      \ `src/macos/**`\n- No git push, tag, release publication, Homebrew tap mutation,\
-      \ version bump, or host mutation.\n\nAdmit:\n- Reconciled `mcp_and_inbox.rs`\
-      \ status test and `oracle_e2e.rs` screenshot generator pass with real rebuilt\
-      \ `v102` captures and refreshed `og-card.png`; every repository check, Node\
-      \ suite, locked workspace test suite, warning-free release build, and isolated\
-      \ candidate bundle check exits 0; transient staging zip deleted.\n\nRecovery:\n\
-      - Fix consolidation mismatches within `scope.allowed_paths`; remove temporary\
-      \ bundle staging files in `finally`/cleanup before exiting."
+      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `crates/cito-native/src/core/daemon/mcp.rs`\
+      \ (strictly limited to fixing the `clippy::nonminimal_bool` lint error at lines\
+      \ 2691-2693), `bin/**`, `plugins/*/bin/**`\n- scope.blocked_paths: `plan.yaml`,\
+      \ `Cargo.toml`, `Cargo.lock`, all other `crates/cito-native/src/**` (except\
+      \ `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`), `src/macos/**`\n-\
+      \ No git push, tag, release publication, Homebrew tap mutation, version bump,\
+      \ or host mutation.\n\nAdmit:\n- `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`\
+      \ `clippy::nonminimal_bool` fix preserves missing/expired rejection semantics;\
+      \ reconciled `mcp_and_inbox.rs` status test and `oracle_e2e.rs` screenshot generator\
+      \ pass with real rebuilt `v102` captures and refreshed `og-card.png`; every\
+      \ repository check, Node suite, locked workspace test suite, warning-free clippy/release\
+      \ build, and isolated candidate bundle check exits 0; transient staging zip\
+      \ deleted.\n\nRecovery:\n- Fix consolidation mismatches within `scope.allowed_paths`;\
+      \ remove temporary bundle staging files in `finally`/cleanup before exiting."
     verification: python3 packaging/release.py check && python3 -m unittest discover
       -s packaging -p 'test_*.py' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
       && node --test crates/cito-native/tests/support/site-clipboard.mjs && node --test
@@ -74962,6 +74971,7 @@ phases:
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     - docs/IMAGEGEN_PROMPTS.md
+    - crates/cito-native/src/core/daemon/mcp.rs
     depends_on:
     - v104.site-redesign-and-assets
     - v104.docs-and-packaging-parity
