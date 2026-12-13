@@ -1581,6 +1581,7 @@ fn directory_copy_feedback_is_keyed_to_the_selected_route_and_survives_reselecti
     let before = inspect(&f, p);
     let resting = before.directory(id);
     assert!(before.directory("copy_dir:personal:two").is_null());
+    assert_eq!(resting["accessibility_label"], "Copy address");
     control(&f, p, id);
     let feedback = inspect(&f, p).directory(id);
     assert_eq!(feedback["text"], "✓ Copied");
@@ -1607,7 +1608,7 @@ fn directory_copy_feedback_is_keyed_to_the_selected_route_and_survives_reselecti
     let restored = inspect(&f, p).directory(id);
     assert_eq!(restored["width"], resting["width"]);
     assert_eq!(restored["text"], one["display_address"]);
-    assert_eq!(restored["accessibility_label"], "Copy address @a");
+    assert_eq!(restored["accessibility_label"], "Copy address");
     select("down");
     let other = inspect(&f, p);
     assert_eq!(other["clipboard"], two["display_address"]);
@@ -3586,22 +3587,29 @@ fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
     let qualified = format!("personal:{display}");
     row["copy_address"] = json!(qualified);
     send_fixture(&f, p, json!({"op":"directory","peers":[row.clone()]}));
-    // Inspect both address roles explicitly: the legacy global oracle assumes one address per row.
-    let initial = inspect_unchecked(&f, p, None);
+    assert!(display.contains('#'));
     let id = "copy_dir:personal:same-peer";
-    let copy = initial.directory(id);
-    assert_eq!(copy["text"], qualified);
-    assert_eq!(copy["tooltip"], qualified);
-    assert_eq!(
-        copy["accessibility_label"],
-        format!("Copy address {qualified}")
-    );
-    f.send(p, json!({"op":"test_directory_key","key":"return"}));
-    let copied = inspect_unchecked(&f, p, None);
-    assert_eq!(copied["directory_open"], true);
-    assert_eq!(copied["clipboard"], qualified);
-    assert_eq!(copied.directory(id)["text"], "✓ Copied");
+    let check_copy = |address: &str| {
+        let check_resting = || {
+            let copy = inspect(&f, p).directory(id);
+            assert_eq!(copy["accessibility_label"], "Copy address");
+            assert_eq!(copy["text"], address);
+            assert_eq!(copy["tooltip"], address);
+        };
+        check_resting();
+        f.send(p, json!({"op":"test_directory_key","key":"return"}));
+        let copied = inspect(&f, p);
+        assert_eq!(copied["directory_open"], true);
+        assert_eq!(copied["clipboard"], address);
+        assert_eq!(copied.directory(id)["text"], "✓ Copied");
+        assert_eq!(copied.directory(id)["accessibility_label"], "✓ Copied");
+        f.send(p, json!({"op":"test_expire_copy_feedback","id":id}));
+        check_resting();
+    };
+    check_copy(&qualified);
 
+    // Changing Hub scope must not carry over feedback for the qualified route.
+    control(&f, p, id);
     f.send(
         p,
         json!({"op":"test_select_directory_hub","value":"personal"}),
@@ -3613,11 +3621,7 @@ fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
         p,
         json!({"op":"directory","hub":"personal","peers":[row]}),
     );
-    let scoped = inspect(&f, p).directory(id);
-    assert_eq!(scoped["text"], display);
-    assert_eq!(scoped["tooltip"], display);
-    f.send(p, json!({"op":"test_directory_key","key":"return"}));
-    assert_eq!(inspect(&f, p)["clipboard"], display);
+    check_copy(&display);
 }
 
 #[test]
@@ -5716,7 +5720,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     let initial = inspect(&f, p);
     assert_eq!(
         initial.directory("copy_dir:personal:alice-one")["accessibility_label"],
-        "Copy address @alice"
+        "Copy address"
     );
     let context = initial.directory("dir_meta:personal:alice-one");
     assert!(context["text"]

@@ -385,7 +385,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             let button = control(short, id: copyID, symbol: "doc.on.doc")
             button.label.font = font
             button.toolTip = address
-            button.setAccessibilityLabel("Copy address \(address)")
+            button.setAccessibilityLabel("Copy address")
             button.reservedTitles = [(short, "doc.on.doc"), ("✓ Copied", nil)]
             button.maximumWidth = 220
             button.showFeedback(key: peer.copyFeedbackKey)
