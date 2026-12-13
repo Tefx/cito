@@ -77076,7 +77076,7 @@ phases:
   - id: v104.fix-rename-refusal-and-unreachable-docs
     name: Fix Directory Rename Refusal Settlement, Qualify Unreachable-Hub Fallback
       Docs & Refresh Staged Binaries
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -77175,3 +77175,5 @@ phases:
     depends_on:
     - v104.consolidate-remediation-and-release-build
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-13T18:55:39.428070Z'
