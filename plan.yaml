@@ -75459,7 +75459,7 @@ phases:
       history Tab->Enter, 12/12 fragments) -> exit 0.'
   - id: v104.fix-directory-copy-ax-and-design-notes
     name: Fix Directory Copy Accessibility Label, Design Notes & Release Binaries
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (closing the sole blocking finding from `v104.cutover-gate`\
       \ at `git:d4cef9c95a6adfad82cc5deb638f5f86e4757208` plus residual `docs/DESIGN.md`\
@@ -75529,3 +75529,57 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-13T11:54:51.452248Z'
+    done_at: '2026-12-13T12:13:12.776075+00:00'
+    evidence: 'Commit: eb66328ec3e3c298e1aae0060615a4f9033c2da8 (fast-forwarded onto
+      integration HEAD; strictly inside allowed_paths; worktree removed and CodeGraph
+      synced).
+
+
+      Resolution & sibling audit:
+
+      - V104-AX-FINGERPRINT-01 (UX-03, docs/EXPERIENCE.md:34-36): src/macos/DirectorySurface.swift:388
+      updated to set resting accessibility label "Copy address" (matching MenuSurface.swift:972)
+      while retaining full tooltip, visible compact text, byte-exact clipboard payload,
+      and ID search. Audited all 21 Swift files (102 accessibility label/help lines
+      across 14 files): DirectorySurface.swift:388 was the sole ordinary action-control
+      fingerprint exposure; MenuControl feedback capture/restore (UIPrimitives.swift:1278-1315)
+      restores "Copy address" after feedback expiry; DirectorySurface.swift:980 sets
+      shownTarget on the non-interactive composer recipient badge only upon deliberate
+      Message/Reply.
+
+      - Native regressions: crates/cito-native/tests/support/ui/directory.rs:1584,
+      1611, 3590-3624, 5722 updated to verify resting "Copy address" before copy and
+      after test_expire_copy_feedback expiry alongside exact clipboard, tooltip, and
+      visible text in both All Hubs and single-Hub scopes.
+
+      - docs/DESIGN.md:259, 378, 485 updated for Load Full Message (InboxSurface.swift:182,
+      193), read-state semantics, and persistent More disclosure with conditional
+      mutation strips (MenuSurface.swift:965-999); zero stale residue matches.
+
+
+      Commands & exits (CARGO_TARGET_DIR=/Users/tefx/Projects/cito/target CARGO_BUILD_JOBS=4
+      Python 3.14.11):
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings -> exit 0
+
+      - RUSTFLAGS=''-D warnings'' cargo build --release --locked -> exit 0 (rebuilt
+      bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, plugins/*/bin/*)
+
+      - cargo test --workspace --locked -- ui::directory -> exit 0 (44 passed, 0 failed)
+
+      - cargo test --workspace --locked -- ui::settlement -> exit 0 (41 passed, 0
+      failed)
+
+      - cargo test --workspace --locked -- ui::oracle_e2e -> exit 0 (55 passed, 1
+      ignored [opt-in generate_site_screenshots])
+
+      - node crates/cito-native/tests/support/site-clipboard.mjs -> exit 0 (40/40
+      passed)
+
+      - python3 packaging/release.py check -> exit 0 (0.32.0)
+
+      - python3 packaging/release.py bundle <tmp>/candidate.zip + ditto extract +
+      codesign --verify --deep --strict + Cito --version ("cito v0.32.0") -> exit
+      0 (tmp removed).'
