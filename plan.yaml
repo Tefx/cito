@@ -76364,7 +76364,7 @@ phases:
   - id: v104.fix-oidc-fallback-owner-user-and-status-test
     name: Derive Non-Subject OIDC Fallback owner_user, Preserve Cross-Version Routing
       & Fix open_settings Readiness Race
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [V104-CLI-INCIDENTAL-PROVIDER-SUBJECT-01 / OIDC-FALLBACK-OWNER-USER]\
       \ (`UX-03` in `v104.cutover-gate`, Architect `REVISE` ruling `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\n\
@@ -76501,3 +76501,5 @@ phases:
     depends_on:
     - v104.fix-feedback-raw-output-note
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T16:23:14.198406Z'
