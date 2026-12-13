@@ -74893,7 +74893,7 @@ phases:
   - id: v104.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build & Isolated Candidate
       Packaging
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fix\
       \ the `clippy::nonminimal_bool` lint error at `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`\
@@ -74976,6 +74976,8 @@ phases:
     - v104.site-redesign-and-assets
     - v104.docs-and-packaging-parity
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T10:40:26.688580Z'
   - id: v104.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
