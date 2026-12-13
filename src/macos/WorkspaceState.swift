@@ -70,7 +70,6 @@ struct ComposerAttempts {
         }
     }
     private var attempt: Attempt?
-    var submission: Companion.PendingComposerSend? { attempt?.submission }
     var pending: Companion.PendingComposerSend? {
         get { if case .pending(let send) = attempt { return send }; return nil }
         set { attempt = newValue.map(Attempt.pending) }
@@ -94,7 +93,7 @@ struct ComposerAttempts {
         case receipt(ReceiptEnvelope, hubs: [Hub])
     }
     enum Effect {
-        case unknown(Companion.PendingComposerSend)
+        case unknown(Companion.PendingComposerSend, String? = nil)
         case accepted(Companion.PendingComposerSend, reference: ComposerReference?, warning: String?)
         case settledOutsideAuthority(Companion.PendingComposerSend)
         case rejected(Companion.PendingComposerSend, String?)
@@ -112,7 +111,13 @@ struct ComposerAttempts {
                   receipt.operation == nil || receipt.operation == "send_signal" else { return (self, nil) }
             // A state refresh is not a send receipt, even with the same request ID.
             guard receipt.failed || receipt.op == "composer_result" else { return (self, nil) }
-            guard var submission = attempt?.submission, submission.requestId == request else { return (self, nil) }
+            guard var submission = attempt?.submission else { return (self, nil) }
+            // A verified original commit can overtake its lookup. An older failure
+            // or legacy receipt cannot settle a newer request.
+            if submission.requestId != request {
+                guard submission.intent.originalRequest == request, receipt.committed == true,
+                      !receipt.failed, receipt.composerReference != nil else { return (self, nil) }
+            }
             next.attempt = nil
             let message = (receipt.error ?? receipt.warning).flatMap { $0.isEmpty ? nil : $0 }
             let hub = submission.owner.hub
@@ -124,11 +129,17 @@ struct ComposerAttempts {
                 return (next, .settledOutsideAuthority(submission))
             }
             guard !receipt.failed, receipt.committed ?? (receipt.ok == true) else {
-                return (next, .rejected(submission, message))
+                if pending != nil, submission.intent.originalRequest == nil, receipt.op == "composer_result",
+                   receipt.ok == false, receipt.committed != true, receipt.outcome_unknown != true {
+                    return (next, .rejected(submission, message))
+                }
+                next.attempt = .uncertain(submission)
+                return (next, .unknown(submission, submission.intent.originalRequest == nil ? message : nil))
             }
             let reference = receipt.composerReference
             if let id = receipt.signal_id, reference == nil || !(id.hasPrefix("\(hub):") || id.hasPrefix("signal/\(hub):")) {
-                return (next, .rejected(submission, "The reply reference did not match the selected Hub."))
+                next.attempt = .uncertain(submission)
+                return (next, .unknown(submission))
             }
             // Only legacy acceptance without a publication receipt needs a local ACK.
             if receipt.committed != nil || receipt.signal_id != nil || receipt.hub != nil ||
@@ -257,8 +268,8 @@ extension Companion {
             let listenerID: String
             let target: String
         }
+        // Capture the pre-submit state: a lookup failure is never a rejection of the original send.
         let intent: ComposerDraft.Intent
-        let text: String
         let owner: DiagnosticOwner
         var requestId: String? { owner.requestID }
         var replyAck: ReplyAck?
@@ -342,9 +353,13 @@ extension Companion {
         composerAttempts = state
         updateComposerPendingPresentation()
         switch effect {
-        case .unknown(let submission):
-            showComposerFailure("Send outcome unknown. Check Activity before retrying.", for: submission)
+        case .unknown(let submission, let message):
+            showComposerFailure(message ?? "Send outcome unknown. Check Activity before retrying.", for: submission)
         case .rejected(let submission, let message):
+            if ownsComposerDraft(submission) {
+                composerExpiryTimer?.invalidate()
+                composerState.draft?.intent.publication = .fresh
+            }
             showComposerFailure(message, for: submission)
         case .settledOutsideAuthority(let submission):
             updateDirectoryWarnings()
@@ -364,13 +379,13 @@ extension Companion {
                 emit(["op":"ack_signals", "hub":ack.identity.hub, "signal_id":ack.identity.signalID], userInitiated: false, from: .directory)
             }
             if ownsComposerDraft(submission) {
-                let editor = composerInputField?.currentEditor() as? NSTextView
-                if editor?.hasMarkedText() != true && composerDraftText.utf8.elementsEqual(submission.text.utf8),
-                   hubs.first(where: { $0.name == submission.owner.hub })?.readiness == .connected {
-                    let focused = directoryPanel?.firstResponder
-                    closeComposer(restoringFocus: focused === editor || focused === composerInputField || focused === composerSendButton)
+                composerExpiryTimer?.invalidate()
+                composerState.draft?.intent.publication = .accepted
+                composerDraftEdited()
+                if composerState.draft != nil {
+                    layoutComposer()
+                    updateDirectoryWarnings()
                 }
-                else { composerDraftEdited() }
             }
             guard ownsCurrentComposerScope(submission.owner.scope, revision: submission.scopeRevision) else { return true }
             if let warning { showComposerDirectoryNotice(warning, owner: submission.owner, advisory: true) }

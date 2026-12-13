@@ -505,6 +505,10 @@ extension Companion {
                 }
                 return true
             }
+            if op == "test_cancel_marked", let editor = directoryPanel?.firstResponder as? NSTextView, editor.hasMarkedText() {
+                editor.insertText("", replacementRange: editor.markedRange())
+                return true
+            }
             if op == "test_end_editing" {
                 for window in [settingsPanel, headlessMenuPanel, directoryPanel].compactMap({ $0 }) { window.makeFirstResponder(nil) }
                 return true

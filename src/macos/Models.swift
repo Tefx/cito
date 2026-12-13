@@ -30,16 +30,22 @@ struct ComposerDraft {
     var authority: Hub?
     // A new edit is a new intent. Retries share the original reservation deadline.
     struct Intent {
-        let key = UUID().uuidString
-        var submittedAt: Date?
-        var expiresAt: Date? { submittedAt?.addingTimeInterval(1_800) }
-
-        func canSubmit(at now: Date) -> Bool {
-            guard let submittedAt, let expiresAt else { return true }
-            return submittedAt <= now && now < expiresAt
+        enum Publication {
+            case fresh
+            case unresolved(request: String, since: Date)
+            case accepted
         }
+        let key = UUID().uuidString
+        let text: String
+        var publication = Publication.fresh
+
+        var originalRequest: String? {
+            if case .unresolved(let request, _) = publication { return request }
+            return nil
+        }
+        static let protectionWindow: TimeInterval = 1_800
     }
-    var intent = Intent()
+    var intent = Intent(text: "")
     var error = ""
     var replyIdentity: ActivityIdentity? { replySignalId.map { .init(hub: hub, signalID: $0) } }
 }
@@ -758,6 +764,7 @@ struct ReceiptEnvelope: Decodable {
     }
     var ok: Bool?
     var committed: Bool?
+    @OptionalProjection var outcome_unknown: Bool?
     var authority_changed: Bool?
     var error: String?
     var warning: String?
@@ -846,6 +853,7 @@ struct ProtectedActivityBulk: Decodable, Equatable {
 }
 
 struct FrameProjection: Decodable {
+    @OptionalProjection var composer_reconcile_only: Bool?
     let reopen_id: String?
     let config: HubInviteConfig?
     let warnings: [String]?

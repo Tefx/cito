@@ -342,7 +342,7 @@ extension Companion {
         guard !draftEditFenceActive else { return }
         if ending == nil || ending === renameField, let text = renameField?.currentEditor()?.string { sessionRenameDraft?.text = text }
         if let field = composerInputField, ending == nil || ending === field, let editor = field.currentEditor(),
-           (editor as? NSTextInputClient)?.hasMarkedText() == true || !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
+           (editor as? NSTextInputClient)?.hasMarkedText() != true, !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
             field.stringValue = editor.string
             composerDraftEdited()
         }

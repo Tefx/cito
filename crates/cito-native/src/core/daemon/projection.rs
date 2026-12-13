@@ -975,6 +975,7 @@ impl DaemonService {
             })
             .collect();
         let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":inventory.rows,"discovery":discovery,"my_remote_listeners":remote,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
+        frame["composer_reconcile_only"] = json!(true);
         frame["update"] = settings["update"].clone();
         frame["global_shortcut"] = settings["global_shortcut"].clone();
         frame["fleet"] = json!(fleet);

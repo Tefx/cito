@@ -32,6 +32,7 @@ final class DirectoryComposerField: EntryField, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ notification: Notification) { onChange?(notification); scheduleLayout() }
+    func controlTextDidEndEditing(_ notification: Notification) { scheduleLayout() }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard !textView.hasMarkedText() else { return false }

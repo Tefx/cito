@@ -218,6 +218,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var composerDraftText: String { composerInputField?.currentEditor()?.string ?? composerInputField?.stringValue ?? "" }
 
     var composerAttempts = ComposerAttempts()
+    var supportsComposerReconciliation = false
     var composerNow: () -> Date = Date.init
     var composerExpiryTimer: Timer?
     var settings: SettingsPayload? { didSet { discardOutOfScopeBanners() } }
@@ -1532,7 +1533,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 blockedDirectoryRoute(for: candidate) != candidate.blockedRoute(h.first { $0.name == candidate.hub }?.readiness)
             }) { directoryDirty = true }
             hubs = h
-            if frame.authority_changed != true, !composerAttempts.awaitingAuthority.isEmpty {
+            let supportsReconciliation = frame.composer_reconcile_only == true
+            let capabilityChanged = supportsComposerReconciliation != supportsReconciliation
+            supportsComposerReconciliation = supportsReconciliation
+            if frame.authority_changed != true, capabilityChanged || !composerAttempts.awaitingAuthority.isEmpty {
                 composerAttempts.didReceiveLiveState()
                 layoutComposer()
                 updateDirectoryWarnings()
@@ -1640,11 +1644,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             menuBannerError = nil; rebuild(preservingEditor: true)
         }
         var outgoing = action
-        if operation == "send_signal", let authority = pendingComposer?.authority,
-           let epoch = authority.authority_epoch, let principal = authority.authenticatedPrincipal {
-            outgoing["expected_authority"] = ["epoch": epoch, "endpoint": authority.resolvedEndpoint,
-                                              "auth_mode": authority.auth_mode, "principal_id": principal] as [String: Any]
-        }
         // Titles are display projections. Only rename_session authors a title.
         if operation == "listen_session" { outgoing.removeValue(forKey: "title") }
         let isParsePreview = operation == "paste_hub_invite" && (action["parse_only"] as? Bool == true)

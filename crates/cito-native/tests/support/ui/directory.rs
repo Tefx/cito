@@ -4016,7 +4016,11 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
 fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    send_ui_fixture(&f, p, state());
+    let mut initial = state();
+    initial["composer_reconcile_only"] = json!(true);
+    initial["hubs"][0]["authority_epoch"] = json!(1);
+    initial["hubs"][0]["principal_id"] = json!("alice-id");
+    send_ui_fixture(&f, p, initial);
     control(&f, p, "open_directory");
     send_fixture(&f, p, json!({"op":"directory","peers":[peer("one")]}));
     let submit = |draft: &str| {
@@ -4087,6 +4091,22 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
         p,
         json!({"op":"composer_result","ok":true,"request_id":request}),
     );
+    assert_eq!(
+        inspect(&f, p)["composer_open"],
+        false,
+        "Legacy acceptance also settles while offline"
+    );
+    frame["hubs"][0]["status"] = json!("connected");
+    send_ui_fixture(&f, p, frame.clone());
+    send_fixture(&f, p, json!({"op":"directory","peers":[peer("one")]}));
+    // An explicit new draft, unlike the accepted one, remains editable after reconnect.
+    control(&f, p, "msg_dir:personal:one");
+    f.send(
+        p,
+        json!({"op":"test_composer_input","value":"Keep this draft"}),
+    );
+    frame["hubs"][0]["status"] = json!("auth_required");
+    send_ui_fixture(&f, p, frame.clone());
     let signed_out = inspect(&f, p);
     assert_eq!(
         signed_out.directory("composer_input")["text"],
@@ -5391,6 +5411,16 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                 s
             };
             click("activity_row:personal:stress");
+            check_editor();
+            f.send(p, json!({"op":"test_key_event","surface":"directory","character":"k","key_code":40,"modifiers":["command"]}));
+            let search = inspect(&f, p);
+            assert_eq!(search.directory("message_reader")["hidden"], true);
+            assert_eq!(search["composer_open"], false);
+            assert_eq!(
+                search.directory("activity_row:personal:stress")["selected"],
+                true
+            );
+            enter();
             check_editor();
             click("reader_back");
             let list = inspect(&f, p);

@@ -118,6 +118,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func resetDirectoryActionContext() {
+        exitActivityReader()
         activityClearConfirmation = nil
         listenAndCompose = nil
         removeAddressFallback()
@@ -759,7 +760,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         inputField.lineBreakMode = .byWordWrapping
         inputField.delegate = inputField
         inputField.onChange = { [weak self] in self?.controlTextDidChange($0) }
-        inputField.onLayout = { [weak self] in self?.layoutComposer(); self?.updateDirectoryWarnings() }
+        inputField.onLayout = { [weak self] in
+            guard let self else { return }
+            if case .accepted = self.composerState.draft?.intent.publication { self.composerDraftEdited() }
+            self.layoutComposer()
+            self.updateDirectoryWarnings()
+        }
         inputField.onSubmit = { [weak self] in self?.submitComposer() }
         inputField.onCancel = { [weak self] in self?.handleDirectoryKey("escape") }
         composer.addSubview(inputField)
@@ -913,7 +919,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if mountedDirectoryMode == activeDirectoryMode { saveDirectoryViewport() }
         directoryWarnings.removeAll()
         directoryWarningKinds.removeAll()
-        workspaceView?.reading = false
         activeDirectoryMode = mode
         endDirectoryVisit()
         directoryDirty = true
@@ -987,8 +992,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard draft.authority?.sharesChannelAuthority(with: hub) == true else {
             return Self.composerAuthorityRecovery
         }
-        if pendingComposer == nil, !draft.intent.canSubmit(at: now) {
-            return "Retry protection expired. Check Activity before sending again. Edit the draft to send a new message."
+        switch draft.intent.publication {
+        case .accepted: return "Message accepted. Edit the draft to send a new message."
+        case .unresolved(_, let since) where pendingComposer == nil:
+            guard since <= now, now < since.addingTimeInterval(ComposerDraft.Intent.protectionWindow) else {
+                return "Retry protection expired. Check Activity before sending again. Edit the draft to send a new message."
+            }
+            guard supportsComposerReconciliation, hub.authority_epoch != nil, hub.authenticatedPrincipal != nil else {
+                return "Send outcome unknown. This daemon cannot verify it. Check Activity or edit the draft to send a new message."
+            }
+        default: break
         }
         if hub.readiness.requiresAuthentication { return "Restore access to this Hub to send. Your draft is preserved." }
         if hub.readiness != .connected { return "Reconnect to this Hub to send. Your draft is preserved." }
@@ -997,10 +1010,18 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func composerDraftEdited() {
         guard let draft = composerState.draft else { return }
-        if let send = composerAttempts.submission, send.intent.key == draft.intent.key,
-           composerDraftText.utf8.elementsEqual(send.text.utf8) { return }
+        let editor = composerInputField?.currentEditor() as? NSTextView
+        guard editor?.hasMarkedText() != true else { return }
+        let text = composerDraftText
+        if text.utf8.elementsEqual(draft.intent.text.utf8) {
+            if case .accepted = draft.intent.publication {
+                let focused = directoryPanel?.firstResponder
+                closeComposer(restoringFocus: focused === editor || focused === composerInputField || focused === composerSendButton)
+            }
+            return
+        }
         composerExpiryTimer?.invalidate()
-        composerState.draft?.intent = .init()
+        composerState.draft?.intent = .init(text: text)
         composerState.draft?.error = ""
     }
 
@@ -1019,13 +1040,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     var hasUnsavedComposerText: Bool {
-        pendingComposer != nil || composerState.draft?.intent.submittedAt != nil || !composerDraftText.isEmpty ||
+        pendingComposer != nil || composerState.draft?.intent.originalRequest != nil || !composerDraftText.isEmpty ||
             (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true
     }
 
     func submitComposer() {
         guard !activityClearConfirm, !draftEditFenceActive, pendingComposer == nil,
               (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        composerDraftEdited()
         let now = composerNow()
         guard let submission = composerState.draft, let authority = submission.authority, composerAvailabilityError(at: now) == nil else {
             layoutComposer()
@@ -1052,6 +1074,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             "idempotency_key": submission.intent.key
         ]
         if !submission.hub.isEmpty { action["hub"] = submission.hub }
+        if let epoch = authority.authority_epoch, let principal = authority.authenticatedPrincipal {
+            action["expected_authority"] = ["epoch": epoch, "endpoint": authority.resolvedEndpoint,
+                                            "auth_mode": authority.auth_mode, "principal_id": principal] as [String: Any]
+        }
+        if submission.intent.originalRequest != nil { action["reconcile_only"] = true }
         var replyAck: PendingComposerSend.ReplyAck?
         if let reply = submission.replyIdentity, !reply.signalID.isEmpty {
             let current = activityAllItems.first { $0.activityIdentity == reply }
@@ -1070,21 +1097,17 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let owner = bannerOwner(surface: .directory, op: "send_signal", hub: submission.hub,
                                 requestID: requestId, inlineTarget: .directoryAction)
-        var intent = submission.intent
-        if intent.submittedAt == nil {
-            intent.submittedAt = now
-            composerState.draft?.intent = intent
+        if case .fresh = submission.intent.publication {
+            composerState.draft?.intent.publication = .unresolved(request: requestId, since: now)
             // The timer refreshes idle controls. Admission always checks the clock independently.
-            if let expiry = intent.expiresAt {
-                let timer = Timer(timeInterval: expiry.timeIntervalSince(now), repeats: false) { [weak self] _ in
-                    self?.layoutComposer()
-                    self?.updateDirectoryWarnings()
-                }
-                composerExpiryTimer = timer
-                RunLoop.main.add(timer, forMode: .common)
+            let timer = Timer(timeInterval: ComposerDraft.Intent.protectionWindow, repeats: false) { [weak self] _ in
+                self?.layoutComposer()
+                self?.updateDirectoryWarnings()
             }
+            composerExpiryTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
-        pendingComposer = PendingComposerSend(intent: intent, text: draft, owner: owner, replyAck: replyAck,
+        pendingComposer = PendingComposerSend(intent: submission.intent, owner: owner, replyAck: replyAck,
                                              authority: authority, scopeRevision: workspaceNavigation.scopeRevision)
         setComposerStatus("")
         emit(action)
@@ -1397,9 +1420,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             if pendingMessageCopy?.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
             pendingMessageCopy = nil
             if selectionChanged {
-                workspaceView?.reading = false
+                exitActivityReader()
                 activityClearConfirmation = nil
-                if composerReplySignalId != nil, !hasUnsavedComposerText { closeComposer(restoringFocus: false) }
             }
         }
         activityFilteredItems = items
@@ -1447,10 +1469,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         previousFrontmostApp = nil
         guard !activityClearConfirm, (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
         updateDirectoryShortcuts()
-        if workspaceView?.compact == true, workspaceView?.reading == true {
-            workspaceView?.reading = false
-            layoutWorkspaceChrome()
-        }
+        exitActivityReader()
+        layoutWorkspaceChrome()
         (directorySearchField as? DirectorySearchField)?.focusForSearch()
     }
 
@@ -1913,7 +1933,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             if pendingMessageCopy?.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
             pendingMessageCopy = nil
             activityClearConfirmation = nil
-            if composerReplySignalId != nil, !hasUnsavedComposerText { closeComposer(restoringFocus: false) }
+            exitActivityReader()
             layoutComposer()
             refreshMessageReader()
         }

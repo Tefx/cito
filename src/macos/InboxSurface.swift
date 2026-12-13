@@ -137,10 +137,14 @@ extension Companion {
         workspaceView?.compact == true && workspaceView?.reading == true && selectedActivity != nil && matchesActivityProjection
     }
 
-    func backToActivityList() {
-        guard (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+    func exitActivityReader() {
         workspaceView?.reading = false
         if composerReplySignalId != nil, !hasUnsavedComposerText { closeComposer(restoringFocus: false) }
+    }
+
+    func backToActivityList() {
+        guard (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        exitActivityReader()
         layoutWorkspaceChrome()
         if let table = directoryTableView, selectedActivity != nil {
             table.scrollRowToVisible(directorySelectedIndex)

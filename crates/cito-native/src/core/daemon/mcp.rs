@@ -194,6 +194,12 @@ impl Detaches {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SendMode {
+    Publish,
+    ReconcileOnly,
+}
+
 pub(super) enum ToolCall {
     Ready(Value),
     RegistrationEdit {
@@ -221,6 +227,7 @@ pub(super) enum ToolCall {
         caller: Value,
     },
     Send {
+        mode: SendMode,
         hub: String,
         args: Value,
         caller: Option<Value>,
@@ -308,7 +315,12 @@ impl ToolCall {
                 return snapshot.find_listeners(args, Some((harness.as_deref(), *mine)), |_| Ok(()))
             }
             Self::Listen { hub, args, caller } => snapshot.listen(hub, args, caller),
-            Self::Send { hub, args, caller } => snapshot.send_from(hub, args, caller.clone()),
+            Self::Send {
+                hub,
+                args,
+                caller,
+                mode,
+            } => snapshot.send_from(hub, args, caller.clone(), *mode),
             Self::McpSend {
                 hub,
                 args,
@@ -414,7 +426,9 @@ impl ToolCall {
             }
             Self::Listen { hub, .. } | Self::HubControl { hub, .. } => hub == name,
             Self::Rename { .. } => true,
-            Self::Send { hub, args, caller }
+            Self::Send {
+                hub, args, caller, ..
+            }
             | Self::McpSend {
                 hub, args, caller, ..
             } => {
@@ -2299,10 +2313,12 @@ impl HubAccess {
         default: &str,
         args: &Value,
         caller: Option<Value>,
+        mode: SendMode,
     ) -> Result<Value, String> {
         self.send_with_caller(
             default,
             args,
+            mode,
             caller.as_ref().map(|identity| SendCaller {
                 identity,
                 mcp_meta: None,
@@ -2325,6 +2341,7 @@ impl HubAccess {
         self.send_with_caller(
             default,
             args,
+            SendMode::Publish,
             caller.map(|identity| SendCaller {
                 identity,
                 mcp_meta: Some(meta),
@@ -2337,6 +2354,7 @@ impl HubAccess {
         &self,
         default: &str,
         args: &Value,
+        mode: SendMode,
         sender: Option<SendCaller<'_>>,
     ) -> Result<SendReceipt, String> {
         let caller = sender.map(|sender| sender.identity);
@@ -2535,7 +2553,22 @@ impl HubAccess {
         } else {
             None
         };
-        let (mut reservation, prepared) = if let Some(row) = local.or(direct) {
+        // Reconciliation is a receipt lookup, never permission to reserve or publish.
+        // Only the submitted route on this exact authority can prove the intent.
+        const UNKNOWN: &str =
+            "Send outcome unknown. Check Activity or edit the draft to send a new message.";
+        let (mut reservation, prepared) = if mode == SendMode::ReconcileOnly {
+            let slot = self.slot(hub)?;
+            let row = direct
+                .filter(|row| {
+                    row["fallback_to"] == to
+                        && row["dedup_id"] == dedup_id(slot, string(row, "to_listener_id"))
+                        && row["fallback_public_id"].is_string()
+                        && valid_raw_id(string(row, "signal_id"))
+                })
+                .ok_or(UNKNOWN)?;
+            (row, None)
+        } else if let Some(row) = local.or(direct) {
             (row, None)
         } else {
             let (hub, prepared, fallback_error) = match prepare(hub, None, None) {
@@ -2648,6 +2681,27 @@ impl HubAccess {
             }
         };
         let pending = reservation["status"] == "PENDING_PUBLISH";
+        if mode == SendMode::ReconcileOnly {
+            // sent_sequence can return None (including on older Hubs), or the
+            // reservation may expire during that RPC. Neither permits a send.
+            let slot = self.slot(hub)?;
+            if reservation["status"] != "wake_accepted"
+                || !slot.auth_valid()
+                || slot.closed.load(Ordering::Acquire)
+                || !reservation["expires_at_ms"]
+                    .as_u64()
+                    .is_some_and(|expiry| expiry > now_ms())
+            {
+                return Err(UNKNOWN.into());
+            }
+            let (signal_id, seq) = publication_receipt(&reservation, None)?;
+            return Ok(receipt(
+                string(&reservation, "fallback_public_id"),
+                &signal_id,
+                seq,
+                maintenance_warning,
+            ));
+        }
         if !pending && same_target {
             if let Some(public_id) = reservation["fallback_public_id"].as_str().filter(|_| {
                 authority_unavailable || self.slot(hub).is_ok_and(|slot| slot.auth_valid())

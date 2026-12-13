@@ -1,6 +1,6 @@
 use super::{
     host_hub::{advertised_hub_host, tailscale_host_from_status},
-    mcp::default_session_title,
+    mcp::{default_session_title, SendMode},
     projection::{address_peers, sender_display_address},
     ui_ipc::resolve_ui_binary,
     *,
@@ -4715,6 +4715,7 @@ fn poll_dispatches_due_wake_retry_without_live_sse() -> Result<(), String> {
         "work",
         &json!({"to":format!("work:{id}"),"message":"Wake once"}),
         None,
+        SendMode::Publish,
     )?;
     assert_eq!(sent["ok"], true, "{sent}");
     service.poll()?;
@@ -6165,9 +6166,9 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
         assert_eq!(recovered["signal_id"], committed["signal_id"]);
         assert_eq!(recovered["seq"], committed["seq"]);
         assert!(recovered["maintenance_warning"].is_null());
-        let first = service.send_from("local", &args, None)?;
+        let first = service.send_from("local", &args, None, SendMode::Publish)?;
         assert_eq!(
-            service.send_from("local", &args, None)?["signal_id"],
+            service.send_from("local", &args, None, SendMode::Publish)?["signal_id"],
             first["signal_id"]
         );
         // Keep the embedded transport hermetic while changing the target URL input
@@ -7885,6 +7886,7 @@ fn directory_history_records_only_explicit_copy_and_successful_send_or_reply() -
         "local",
         &json!({"to":"@self","message":"Please reply"}),
         Some(agent),
+        SendMode::Publish,
     )?;
     let human_key = format!("local:{}", string(&source, "to"));
     assert_eq!(
@@ -7944,6 +7946,7 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
             "work",
             &json!({"to":to,"message":text,"in_reply_to":parent["signal_id"]}),
             Some(caller.clone()),
+            SendMode::Publish,
         )
     };
     let a = send(
@@ -7963,7 +7966,7 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
         &json!({"op":"send_signal","hub":"work","to":codex["listener_id"],
         "message":"Wait for tomorrow's test run.","in_reply_to":c["signal_id"]}),
     )?;
-    let e = service.send_from("work", &json!({"to":pi["listener_id"],"message":"Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer))?;
+    let e = service.send_from("work", &json!({"to":pi["listener_id"],"message":"Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer), SendMode::Publish)?;
     let work = crate::core::database::Database::open(&dir.join("work/hub.sqlite"))?;
     let rows = work.query(
         "SELECT signal_id, CAST(data AS TEXT) AS payload FROM hub_signals ORDER BY seq",
@@ -8002,6 +8005,7 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
             "work",
             &json!({"to":codex["listener_id"],"message":"Follow up"}),
             Some(requester),
+            SendMode::Publish,
         )
         .unwrap_err();
     assert!(error.starts_with("HUB_UNAVAILABLE:"), "{error}");
@@ -8060,6 +8064,56 @@ fn queued_composer_send_cannot_publish_under_a_replaced_profile() -> Result<(), 
 }
 
 #[test]
+fn composer_reconciliation_requires_the_original_request_and_live_authority() -> Result<(), String>
+{
+    let (_dir, mut service) = TestService::local()?;
+    let target = service.listen(
+        "local",
+        &json!({"about":"Review"}),
+        &json!({"harness":"fixture","session_id":"review"}),
+    )?;
+    let hub = &service.snapshot()?["hubs"][0];
+    let mut send = json!({"op":"send_signal","hub":"local","to":target["listener_id"],
+        "message":"Approved","idempotency_key":"review","request_id":"initial",
+        "expected_authority":{"epoch":hub["authority_epoch"],"endpoint":hub["endpoint"],
+            "principal_id":hub["principal_id"],"auth_mode":hub["auth_mode"]}});
+    let original = service.action(&send)?;
+    send["request_id"] = json!("lookup");
+    send["reconcile_only"] = json!(true);
+    assert_eq!(service.action(&send)?["signal_id"], original["signal_id"]);
+    for (field, value) in [
+        ("message", json!("Changed")),
+        ("in_reply_to", json!("source")),
+        ("to", json!("@self")),
+        ("hub", json!("other")),
+        ("idempotency_key", json!("other")),
+        ("reconcile_only", json!("true")),
+    ] {
+        let mut different = send.clone();
+        different[field] = value;
+        assert!(service.action(&different).is_err(), "{field}");
+    }
+    for field in ["hub", "idempotency_key", "expected_authority"] {
+        let mut incomplete = send.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        assert!(service.action(&incomplete).is_err(), "{field}");
+    }
+    send["expected_authority"]["epoch"] = json!(0);
+    assert_eq!(service.action(&send).unwrap_err(), mcp::STALE_HUB);
+    assert_eq!(
+        service
+            .state
+            .db
+            .query("SELECT signal_id FROM local_sent_idempotency", &[])?
+            .len(),
+        1
+    );
+    let args = json!({"to":target["listener_id"],"message":"Approved","reconcile_only":true});
+    assert!(crate::core::mcp_protocol::validate_tool_input("cito_send", &args).is_err());
+    Ok(())
+}
+
+#[test]
 fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fails(
 ) -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
@@ -8074,6 +8128,7 @@ fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fai
             "local",
             &json!({"to":to,"message":message,"in_reply_to":parent}),
             Some(caller.clone()),
+            SendMode::Publish,
         )
     };
     let a = send(
@@ -8171,7 +8226,7 @@ fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fai
         [json!({"n":4})]
     );
 
-    let e = service.send_from("local", &json!({"to":requester_route,"message":"E: Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer))?;
+    let e = service.send_from("local", &json!({"to":requester_route,"message":"E: Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer), SendMode::Publish)?;
     assert_eq!(row(&b)?.0["in_reply_to"], a["signal_id"]);
     assert_eq!(row(&e)?.0["in_reply_to"], a["signal_id"]);
     assert_eq!(
@@ -8208,6 +8263,7 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
         "local",
         &json!({"to":"@self","message":"Please review"}),
         Some(json!({"harness":"fixture","session_id":"remote"})),
+        SendMode::Publish,
     )?;
     let slot = sender.slot("local")?;
     let human = crate::core::registration::local_node(&sender.state, slot, "human", "default")?
@@ -8515,11 +8571,13 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
     let raw = "Work:review";
     let mut args = json!({"to":target["listener_id"],"message":"Raw reply","in_reply_to":raw});
     assert_eq!(
-        service.send_from("local", &args, None).unwrap_err(),
+        service
+            .send_from("local", &args, None, SendMode::Publish)
+            .unwrap_err(),
         "INVALID_INPUT: Reply belongs to another Hub"
     );
     args["in_reply_to_is_raw"] = json!(true);
-    let receipt = service.send_from("local", &args, None)?;
+    let receipt = service.send_from("local", &args, None, SendMode::Publish)?;
     let row = hub.query("SELECT json_extract(CAST(data AS TEXT),'$.in_reply_to') AS source FROM hub_signals WHERE seq=?", &[receipt["seq"].clone()])?;
     assert_eq!(row, [json!({"source":raw})]);
     Ok(())
@@ -8643,6 +8701,7 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
                 "work",
                 &json!({"to":target["listener_id"],"message":"Approved","in_reply_to":parent}),
                 Some(json!({"harness":"human","session_id":"default"})),
+                SendMode::Publish,
             )?;
             assert_eq!(reply["ok"], true);
             assert_eq!(events.try_recv().unwrap()["type"], "signal");

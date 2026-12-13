@@ -876,13 +876,7 @@ fn control_reopen_opens_settings_before_remote_inventory_settles() {
 
 pub(super) fn publish_and_hold_receipt(f: &Fixture, action: &Value) -> Value {
     assert_eq!(f.action_ok(action.clone())["committed"], true);
-    let receipt = || {
-        ui_frames(f).into_iter().find(|frame| {
-            frame["op"] == "composer_result" && frame["request_id"] == action["request_id"]
-        })
-    };
-    wait(|| receipt().is_some());
-    let receipt = receipt().unwrap();
+    let receipt = recorded_frame(f, "composer_result", &action["request_id"]);
     assert_eq!(receipt["committed"], true);
     receipt
 }
@@ -933,6 +927,8 @@ fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
     assert_ne!(first["request_id"], retry["request_id"]);
     assert_eq!(first["idempotency_key"], retry["idempotency_key"]);
     assert_eq!(first["expected_authority"], retry["expected_authority"]);
+    assert!(first.get("reconcile_only").is_none());
+    assert_eq!(retry["reconcile_only"], true);
     assert_eq!(late["signal_id"], original["signal_id"]);
     for seconds in [1800.0, 1801.0] {
         time(seconds);
@@ -968,11 +964,355 @@ fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
     assert_eq!(signals.len(), 2, "One parent and one reply: {signals:?}");
 }
 
+// Relay the companion's actual actions through the supervised stdio reader. Holding
+// the return frames here lets the test order timeouts, projections and receipts.
+fn composer_pipe(f: &Fixture) -> fs::File {
+    let fifo = f.home.join("ui-actions");
+    assert!(
+        f.command("/usr/bin/mkfifo", &[fifo.to_str().unwrap()], "")
+            .0
+    );
+    let input = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fifo)
+        .unwrap();
+    let relay = f.dir.join("relay.py");
+    script(
+        &relay,
+        r#"#!/usr/bin/env python3
+import os, sys, threading
+os.chdir(os.environ['HOME'])
+def actions():
+    with open('ui-actions') as stream:
+        for line in stream:
+            print(line, end='', flush=True)
+threading.Thread(target=actions, daemon=True).start()
+with open('ui-frames', 'a') as frames:
+    for line in sys.stdin:
+        frames.write(line)
+        frames.flush()
+"#,
+    );
+    f.daemon(&[
+        ("CITO_DISABLE_UI", "0"),
+        ("CITO_UI_BINARY", relay.to_str().unwrap()),
+    ]);
+    wait(|| !ui_frames(f).is_empty());
+    input
+}
+
+fn recorded_frame(f: &Fixture, op: &str, request: &Value) -> Value {
+    let find = || {
+        ui_frames(f)
+            .into_iter()
+            .find(|frame| frame["op"] == op && frame["request_id"] == *request)
+    };
+    wait(|| find().is_some());
+    find().unwrap()
+}
+
+#[test]
+fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races() {
+    use std::io::Write;
+    let _lock = serial();
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Case {
+        Expired,
+        Pruned,
+        Pending,
+        Recovered,
+        Unsent,
+        Late,
+        Offline,
+        Replaced,
+        Legacy,
+        Marked,
+    }
+    use Case::*;
+    for case in [
+        Expired, Pruned, Pending, Recovered, Unsent, Late, Offline, Replaced, Legacy, Marked,
+    ] {
+        eprintln!("Composer case: {case:?}");
+        let f = Fixture::new(json!({}));
+        let caller = f.provider("delivered_unconfirmed");
+        let mut pipe = composer_pipe(&f);
+        let listen = || f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
+        listen();
+        let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "0.5")]);
+        let mut live = f.snapshot();
+        assert_eq!(live["composer_reconcile_only"], true);
+        if case == Legacy {
+            live.as_object_mut()
+                .unwrap()
+                .remove("composer_reconcile_only");
+        }
+        f.send(ui, live.clone());
+        f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
+        let page = f.action_ok(latest(&f, ui, "open_directory"));
+        let peer = page["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["harness"] == "fixture")
+            .unwrap();
+        let target = peer["scoped_id"].as_str().unwrap().to_owned();
+        f.send(ui, page);
+        control(&f, ui, &format!("dir_peer:{target}"));
+        control(&f, ui, &format!("msg_dir:{target}"));
+        f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+        let enter = || {
+            f.send(
+                ui,
+                json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}),
+            )
+        };
+        let submit = || {
+            control(&f, ui, "composer_send");
+            latest(&f, ui, "send_signal")
+        };
+        let state = f.db("state.sqlite");
+        let hub = f.db("hub.sqlite");
+        let published = || {
+            hub.query("SELECT signal_id FROM hub_signals ORDER BY seq", &[])
+                .unwrap()
+        };
+        let allocated =
+            || f.rows("SELECT signal_id FROM local_sent_idempotency ORDER BY signal_id");
+        let count = || {
+            hub.query("SELECT id FROM hub_audit_log WHERE action='send'", &[])
+                .unwrap()
+                .len()
+        };
+        if case == Unsent {
+            f.tool("cito_unlisten", json!({}), caller.clone());
+        }
+        let first = submit();
+        assert!(first.get("reconcile_only").is_none());
+        writeln!(pipe, "{first}").unwrap();
+        let mut receipt = recorded_frame(&f, "composer_result", &first["request_id"]);
+        let mut requests = 1;
+        if case == Unsent {
+            assert_eq!(receipt["outcome_unknown"], false, "{receipt}");
+            assert!(published().is_empty() && allocated().is_empty() && count() == 0);
+            f.send(ui, receipt);
+            assert_eq!(
+                inspect(&f, ui).directory("composer_input")["text"],
+                "Approved"
+            );
+            listen();
+            let retry = submit();
+            assert_ne!(retry["request_id"], first["request_id"]);
+            assert_eq!(retry["idempotency_key"], first["idempotency_key"]);
+            assert!(retry.get("reconcile_only").is_none());
+            writeln!(pipe, "{retry}").unwrap();
+            receipt = recorded_frame(&f, "composer_result", &retry["request_id"]);
+            requests += 1;
+        }
+        assert_eq!(receipt["committed"], true, "{case:?}: {receipt}");
+        let original = published();
+        assert_eq!(original.len(), 1);
+        assert_eq!(allocated(), original);
+        assert_eq!(
+            receipt["signal_id"],
+            format!("local:{}", original[0]["signal_id"].as_str().unwrap())
+        );
+        match case {
+            Offline | Replaced => {
+                let mut changed = live.clone();
+                if case == Offline {
+                    changed["hubs"][0]["status"] = json!("disconnected");
+                    changed["hubs"][0]["connected"] = json!(false);
+                } else {
+                    changed["hubs"][0]["authority_epoch"] = json!(0);
+                }
+                f.send(ui, changed);
+                assert_eq!(inspect(&f, ui).directory("composer_send")["enabled"], false);
+                f.send(ui, receipt.clone());
+                assert_eq!(inspect(&f, ui)["composer_open"], case == Replaced);
+                f.send(ui, live);
+            }
+            Marked => {
+                f.send(
+                    ui,
+                    json!({"op":"test_focus_field","id":"composer_input","caret_only":true}),
+                );
+                f.send(
+                    ui,
+                    json!({"op":"test_editor_marked","surface":"directory","value":"preedit"}),
+                );
+                f.send(ui, receipt.clone());
+                let marked = inspect(&f, ui);
+                assert_eq!(marked["field_editors"][0]["marked"], true);
+                assert_eq!(marked.directory("composer_send")["enabled"], false);
+                f.send(ui, json!({"op":"test_cancel_marked"}));
+                wait(|| inspect(&f, ui)["composer_open"] == false);
+            }
+            Unsent => f.send(ui, receipt.clone()),
+            Legacy => wait(|| {
+                inspect(&f, ui).directory("composer_error")["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Check Activity"))
+            }),
+            Expired | Pruned | Pending | Recovered | Late => {
+                wait(|| inspect(&f, ui).directory("composer_send")["enabled"] == true);
+                if matches!(case, Pending | Recovered) {
+                    state
+                        .execute(
+                            "UPDATE local_sent_idempotency SET status='PENDING_PUBLISH',seq=0",
+                            &[],
+                        )
+                        .unwrap();
+                    if case == Pending {
+                        hub.execute("DELETE FROM hub_signals", &[]).unwrap();
+                    }
+                }
+                if case == Expired {
+                    writeln!(pipe, "{}", json!({"op":"reopen_ui","request_id":"barrier"})).unwrap();
+                }
+                let retry = submit();
+                requests += 1;
+                assert_ne!(retry["request_id"], first["request_id"]);
+                assert_eq!(retry["idempotency_key"], first["idempotency_key"]);
+                assert_eq!(retry["reconcile_only"], true);
+                control(&f, ui, "composer_send");
+                enter();
+                inspect(&f, ui);
+                assert_eq!(f.frames_for(ui, "send_signal").count(), requests);
+                if case == Pruned {
+                    state
+                        .execute("DELETE FROM local_sent_idempotency", &[])
+                        .unwrap();
+                    hub.execute("DELETE FROM hub_signals", &[]).unwrap();
+                }
+                writeln!(pipe, "{retry}").unwrap();
+                if case == Expired {
+                    // The serial dispatcher is waiting for the first ACK. A second,
+                    // out-of-band ACK proves the reader enqueued the retry before expiry.
+                    let release = recorded_frame(&f, "reopen_ui", &json!("barrier"));
+                    let port = f.port;
+                    let probe = std::thread::spawn(move || {
+                        http(
+                            port,
+                            "/ui",
+                            Some(&json!({"op":"reopen_ui","request_id":"probe"})),
+                        )
+                    });
+                    let seen = recorded_frame(&f, "reopen_ui", &json!("probe"));
+                    writeln!(
+                        pipe,
+                        "{}",
+                        json!({"op":"reopen_ack","reopen_id":seen["reopen_id"]})
+                    )
+                    .unwrap();
+                    assert_eq!(probe.join().unwrap().0, 200);
+                    let now = cito_native::plugins::now_ms();
+                    assert_eq!(state.execute("UPDATE local_sent_idempotency SET expires_at_ms=? WHERE expires_at_ms>?", &[json!(now),json!(now)]).unwrap(), 1);
+                    hub.execute(
+                        "UPDATE hub_signals SET created_ms=?",
+                        &[json!(now - 1_800_001)],
+                    )
+                    .unwrap();
+                    writeln!(
+                        pipe,
+                        "{}",
+                        json!({"op":"reopen_ack","reopen_id":release["reopen_id"]})
+                    )
+                    .unwrap();
+                }
+                let lookup = recorded_frame(&f, "composer_result", &retry["request_id"]);
+                if matches!(case, Recovered | Late) {
+                    assert_eq!(lookup["signal_id"], receipt["signal_id"]);
+                    if case == Late {
+                        f.send(ui, receipt.clone());
+                        assert_eq!(inspect(&f, ui)["composer_open"], false);
+                    }
+                    f.send(ui, lookup);
+                } else {
+                    assert_eq!(lookup["outcome_unknown"], true, "{case:?}: {lookup}");
+                    assert!(lookup["signal_id"].is_null());
+                    f.send(ui, lookup);
+                    let again = submit();
+                    requests += 1;
+                    assert_ne!(again["request_id"], retry["request_id"]);
+                    assert_eq!(again["idempotency_key"], first["idempotency_key"]);
+                    assert_eq!(again["reconcile_only"], true);
+                    writeln!(pipe, "{again}").unwrap();
+                    let failed = recorded_frame(&f, "composer_result", &again["request_id"]);
+                    assert_eq!(failed["committed"], false);
+                    assert!(failed["signal_id"].is_null());
+                    f.send(ui, failed);
+                }
+            }
+        }
+        let settled = inspect(&f, ui);
+        if matches!(case, Expired | Pruned | Pending | Legacy | Replaced) {
+            assert_eq!(
+                settled.directory("composer_input")["text"],
+                "Approved",
+                "{case:?}"
+            );
+            assert_eq!(settled["composer_open"], true);
+            assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
+            if case == Replaced {
+                assert_eq!(settled.directory("composer_input")["hidden"], true);
+            }
+            if case == Legacy {
+                assert_eq!(settled.directory("composer_send")["enabled"], false);
+            }
+            if case == Expired {
+                f.send(ui, receipt.clone());
+                assert_eq!(inspect(&f, ui)["composer_open"], false);
+                assert_eq!(
+                    render_state(&f, ui)["composer_reference"]["signal_id"],
+                    receipt["signal_id"]
+                );
+            }
+        } else {
+            assert_eq!(settled["composer_open"], false, "{case:?}");
+            assert_eq!(
+                render_state(&f, ui)["composer_reference"]["signal_id"],
+                receipt["signal_id"]
+            );
+        }
+        if !matches!(case, Pruned | Pending) {
+            control(&f, ui, "composer_send");
+            enter();
+            inspect(&f, ui);
+        }
+        assert_eq!(
+            f.frames_for(ui, "send_signal").count(),
+            requests,
+            "{case:?}"
+        );
+        assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+        assert_eq!(count(), 1, "{case:?}");
+        assert_eq!(
+            published(),
+            if matches!(case, Pending | Pruned) {
+                vec![]
+            } else {
+                original.clone()
+            },
+            "{case:?}"
+        );
+        assert_eq!(
+            allocated(),
+            if case == Pruned { vec![] } else { original },
+            "{case:?}"
+        );
+    }
+}
+
 #[test]
 fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_listener() {
     let _lock = serial();
     let (f, ui) = ui_with_short_receipt_timeout();
-    send_ui_fixture(&f, ui, state());
+    let mut frame = state();
+    frame["composer_reconcile_only"] = json!(true);
+    frame["hubs"][0]["authority_epoch"] = json!(1);
+    frame["hubs"][0]["principal_id"] = json!("alice-id");
+    send_ui_fixture(&f, ui, frame);
     control(&f, ui, "open_activity");
     let project = |listener: &str| {
         send_fixture(
@@ -1019,6 +1359,8 @@ fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_l
         assert_eq!(s.directory("composer_send")["enabled"], true);
         assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
         current = submit();
+        assert_eq!(current["reconcile_only"], true);
+        assert_eq!(current["idempotency_key"], expired["idempotency_key"]);
     }
     project("replacement");
     f.send(

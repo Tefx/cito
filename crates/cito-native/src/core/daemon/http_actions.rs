@@ -4,7 +4,7 @@ use super::{
         admit_hub_invite, admit_invite_review, host_hub_server_config, prepare_host_hub_server,
         validate_hub_endpoints,
     },
-    mcp::{run_captured, Detaches, ToolCall},
+    mcp::{run_captured, Detaches, SendMode, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
     DaemonService, HubWorker, SHUTDOWN_REQUESTED,
 };
@@ -1440,16 +1440,31 @@ pub(super) fn mutating_action(action: &Value) -> bool {
         )
 }
 
-fn human_send_args(action: &Value) -> Result<Value, String> {
+fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
     let mut args = action.clone();
     let fields = args
         .as_object_mut()
         .ok_or("INVALID_INPUT: Action must be an object")?;
     fields.remove("op");
     fields.remove("request_id");
-    fields.remove("expected_authority");
+    let authority = fields.remove("expected_authority");
+    let mode = match fields.remove("reconcile_only") {
+        None | Some(Value::Bool(false)) => SendMode::Publish,
+        Some(Value::Bool(true))
+            if authority.is_some()
+                && fields.contains_key("hub")
+                && fields.get("idempotency_key").is_some_and(Value::is_string) =>
+        {
+            SendMode::ReconcileOnly
+        }
+        _ => {
+            return Err(
+                "INVALID_INPUT: Reconciliation requires the original Hub, authority and key".into(),
+            )
+        }
+    };
     validate_tool_input("cito_send", &args)?;
-    Ok(args)
+    Ok((args, mode))
 }
 
 pub(super) fn hub_control(
@@ -2340,6 +2355,22 @@ impl DaemonService {
             json!({"op":"composer_result","request_id":action["request_id"],"ok":result.is_ok()});
         if action["request_id"].is_string() {
             frame["source_op"] = json!("send_signal");
+            // A failed lookup or transport error does not establish non-publication.
+            if let Err(error) = result {
+                frame["outcome_unknown"] = json!(
+                    action["reconcile_only"] == true
+                        || !matches!(
+                            action_error_code(error),
+                            Some(
+                                ErrorCode::ListenerNotFound
+                                    | ErrorCode::ForbiddenTargetScope
+                                    | ErrorCode::SelfSendForbidden
+                                    | ErrorCode::Forbidden
+                                    | ErrorCode::Unauthorized
+                            )
+                        )
+                );
+            }
             frame["committed"] = json!(result.is_ok());
             frame["authority_changed"] = json!(authority_changed);
         }
@@ -2796,13 +2827,15 @@ impl DaemonService {
                 });
             }
             "send_signal" => {
+                let (args, mode) = human_send_args(action)?;
                 return Ok(ToolCall::Send {
                     hub,
-                    args: human_send_args(action)?,
+                    args,
+                    mode,
                     caller: Some(
                         json!({"harness":"human","session_id":"default","cwd":"","title":"Human"}),
                     ),
-                })
+                });
             }
             "cli_rename" | "rename_session" => {
                 let caller = if op == "cli_rename" {
