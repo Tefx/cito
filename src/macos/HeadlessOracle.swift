@@ -1231,9 +1231,22 @@ extension Companion {
                 let separator = reader ? "\n" : " · "
                 let human = item.target_harness == "human"
                 let title = item.target_title.singleLineActivityText
-                // Check agent destinations independently of the renderer. A Hub can
-                // spell the same as a route, but only belongs after the expected title.
-                let expected = human ? item.readerDestination : (title.isEmpty ? "Agent" : title)
+                let address = item.target_display_address?.singleLineActivityText ?? ""
+                let scoped = item.target_scoped_id?.trimmedWhitespace ?? ""
+                let readableHumanAddress = human && !address.isEmpty && address != scoped &&
+                    (address.hasPrefix("@") || address.contains(":@"))
+                // Derive the allowed destination independently of the renderer. Only
+                // the following Hub field may repeat a route as the Hub name.
+                let expected: String
+                if !human {
+                    expected = title.isEmpty ? "Agent" : title
+                } else if readableHumanAddress {
+                    expected = address
+                } else if item.outbound == true {
+                    expected = !title.isEmpty && title != address && title != scoped ? title : "Human"
+                } else {
+                    expected = "You"
+                }
                 func scrub(_ raw: String) -> String {
                     var generated = raw
                     if let target = stripPrefix(prefix, from: raw) {
@@ -1253,18 +1266,22 @@ extension Companion {
                     if let quote = item.reply_preview ?? item.in_reply_to?.wrappedValue {
                         generated = generated.replacingOccurrences(of: "\nIn reply to: \(quote)\n", with: "\n")
                     }
-                    return generated.replacingOccurrences(of: "\nFrom device: \(item.from_host_name)\n", with: "\n")
-                }
-                let scrubbedText = scrub(text)
-                if !human {
-                    let address = item.target_display_address?.trimmedWhitespace ?? ""
-                    let scrubbedAlternate = [view.toolTip, view.accessibilityLabel(), view.accessibilityValue() as? String]
-                        .compactMap { $0 }.filter { $0 != text }.map(scrub)
-                    if ([scrubbedText] + scrubbedAlternate).contains(where: { value in
-                        (!address.isEmpty && value.contains(address)) || value.range(of: "#[a-zA-Z0-9]{4,}", options: .regularExpression) != nil
-                    }) {
-                        semanticViolations.append("activity_route_leak: \(name(view))")
+                    if !item.from_host_name.isEmpty {
+                        generated = generated.replacingOccurrences(of: "\nFrom device: \(item.from_host_name)\n", with: "\n")
                     }
+                    return generated
+                }
+                var routes: [String] = []
+                if !readableHumanAddress && !address.isEmpty { routes.append(address) }
+                if !scoped.isEmpty && !["You", "Human", "Agent"].contains(scoped) { routes.append(scoped) }
+                let scrubbedText = scrub(text)
+                let scrubbedAlternate = [view.toolTip, view.accessibilityLabel(), view.accessibilityValue() as? String]
+                    .compactMap { $0 }.filter { $0 != text }.map(scrub)
+                if ([scrubbedText] + scrubbedAlternate).contains(where: { value in
+                    routes.contains(where: { value.contains($0) }) ||
+                        (!human && value.range(of: "#[a-zA-Z0-9]{4,}", options: .regularExpression) != nil)
+                }) {
+                    semanticViolations.append("activity_route_leak: \(name(view))")
                 }
                 return scrubbedText
             }

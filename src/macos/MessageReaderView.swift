@@ -150,9 +150,15 @@ extension ActivityItem {
     }
 
     var readerDestination: String {
-        let human = target_harness == "human"
-        let name = (human ? target_display_address ?? "" : target_title).singleLineActivityText
-        return name.isEmpty ? (human ? "You" : "Agent") : name
+        let title = target_title.singleLineActivityText
+        guard target_harness == "human" else { return title.isEmpty ? "Agent" : title }
+        let address = target_display_address?.singleLineActivityText ?? ""
+        let scoped = target_scoped_id?.trimmedWhitespace ?? ""
+        if !address.isEmpty, address != scoped, address.hasPrefix("@") || address.contains(":@") {
+            return address
+        }
+        guard outbound == true else { return "You" }
+        return !title.isEmpty && title != address && title != scoped ? title : "Human"
     }
 
     var replyUnavailable: Bool { isIncomingHuman && replyTarget == nil }

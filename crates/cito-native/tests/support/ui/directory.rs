@@ -2131,6 +2131,83 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
 }
 
 #[test]
+fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
+    let _lock = serial();
+    let personal = Fixture::new(json!({}));
+    let work = Fixture::new(json!({}));
+    let (_, personal_port) = personal.hub();
+    let (_, work_port) = work.hub();
+    let client = |user: &str| {
+        let f = Fixture::new(json!({"default_hub":"personal","hubs":{
+            "personal":{"url":format!("http://127.0.0.1:{personal_port}"),"authMode":"none"},
+            "work":{"url":format!("http://127.0.0.1:{work_port}"),"authMode":"none","user":user}
+        }}));
+        f.daemon(&[("CITO_USER", user)]);
+        f
+    };
+    let recipient = client("self.");
+    let human = "SELECT owner_user, listener_id FROM local_listeners WHERE hub='work' AND harness='human' AND status='ACTIVE'";
+    wait(|| recipient.rows(human).len() == 1);
+    let target = &recipient.rows(human)[0];
+    assert_eq!(target["owner_user"], "self.");
+    let id = target["listener_id"].as_str().unwrap();
+    let route = format!("work:self-{}", id.strip_prefix("c_").unwrap());
+    let sender = client("alice");
+    wait(|| sender.rows(human).len() == 1);
+    let sent =
+        sender.action_ok(json!({"op":"send_signal","hub":"work","to":id,"message":"Review ready"}));
+    let key = sent["signal_id"].as_str().unwrap();
+    let signal = key.strip_prefix("work:").unwrap();
+    wait(|| {
+        recipient
+            .rows("SELECT signal_id FROM local_signals WHERE hub='work'")
+            .iter()
+            .any(|row| row["signal_id"] == signal)
+    });
+
+    for (f, outbound, destination) in [(&recipient, false, "You"), (&sender, true, "Human")] {
+        let ui = start(f);
+        f.send(ui, f.snapshot());
+        f.send(
+            ui,
+            json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+        );
+        control(f, ui, "act_filter:all");
+        let page = f.action_ok(latest(f, ui, "query_directory"));
+        let item = &page["activity"][0];
+        assert_eq!(item["signal_id"], signal, "{page}");
+        assert_eq!(item["outbound"], outbound);
+        assert_eq!(item["target_harness"], "human");
+        assert_eq!(item["target_display_address"], route);
+        assert_eq!(item["target_scoped_id"], route);
+        f.send(ui, page);
+        control(f, ui, &format!("activity_row:{key}"));
+        let snapshot = inspect(f, ui);
+        for (view, expected) in [
+            (
+                format!("act_title:{key}"),
+                format!(" → {destination} · work · "),
+            ),
+            (
+                "reader_text".to_owned(),
+                format!("\nTo: {destination}\nwork · "),
+            ),
+        ] {
+            let node = snapshot.directory(&view);
+            let text = node["text"].as_str().unwrap();
+            assert!(text.contains(&expected) && !text.contains(&route), "{text}");
+        }
+        control(f, ui, &format!("activity_details:{key}"));
+        let details = inspect(f, ui).directory("details_text");
+        assert!(details["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .any(|line| line == format!("To: {route}")));
+    }
+}
+
+#[test]
 fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -2144,6 +2221,18 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
     let collision = "self-0123456789abcdef";
     let scoped = format!("{collision}:target");
     let cases = [
+        (
+            collision,
+            "scoped",
+            "fixture",
+            "Review self-0123456789abcdef",
+            "bob/fixture#abcd",
+            collision,
+            "Review self-0123456789abcdef",
+        ),
+        (
+            collision, "handle", "human", "Inbox", "@alice", collision, "@alice",
+        ),
         (
             collision,
             "named",
@@ -2217,14 +2306,54 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             "You",
         ),
         ("personal", "missing", "", "", "", "", "Agent"),
+        (
+            "work",
+            "sent-handle",
+            "human",
+            "Inbox",
+            "work:@alice",
+            "work:alice",
+            "work:@alice",
+        ),
+        (
+            "personal",
+            "sent-named",
+            "human",
+            "\n Alice \nInbox",
+            collision,
+            scoped.as_str(),
+            "Alice",
+        ),
+        (
+            "personal",
+            "sent-scoped",
+            "human",
+            scoped.as_str(),
+            collision,
+            scoped.as_str(),
+            "Human",
+        ),
+        (
+            "personal",
+            "sent-address",
+            "human",
+            collision,
+            collision,
+            scoped.as_str(),
+            "Human",
+        ),
+        ("personal", "sent-missing", "human", "", "", "", "Human"),
+        (
+            "personal", "same", "human", "Inbox", "@alice", "@alice", "You",
+        ),
     ];
     let activity = cases.map(|(hub, id, harness, name, address, scoped, _)| {
         let mut item = json!({"hub":hub,"signal_id":id,"listener_id":id,
-            "from_user":"alice","from_host_name":"laptop","from_title":"Checks #1234",
-            "target_harness":harness,"target_title":name,"outbound":id == "sent",
-            "message":format!("{id} #issue-123\nKeep #dead"),"reply_preview":"See #beef",
+            "from_user":"alice","from_host_name":if scoped == collision { "" } else { "laptop" },"from_title":"Checks #1234",
+            "target_harness":harness,"target_title":name,"outbound":id.starts_with("sent"),
+            "message":format!("{id} #issue-123\nKeep #dead {collision}"),"reply_preview":format!("See #beef {collision}"),
             "created_at":"2030-01-01T00:00:00Z","unread":false});
-        if id != "missing" {
+        if !address.is_empty() {
             item["target_display_address"] = json!(address);
             item["target_scoped_id"] = json!(scoped);
         }
@@ -2243,7 +2372,7 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         assert_eq!(snapshot["directory_selected_activity"]["signal_id"], id);
         let row = snapshot.directory(&format!("act_title:{key}"));
         let reader = snapshot.directory("reader_text");
-        let sender = if id == "sent" {
+        let sender = if id.starts_with("sent") {
             "You"
         } else {
             "Checks #1234 · @alice"
@@ -2256,8 +2385,9 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         assert_eq!(reader["accessibility_label"], "Message content");
         let text = reader["text"].as_str().unwrap();
         assert!(text.starts_with(&format!("{sender}\nTo: {destination}\n{hub} · ")));
-        assert!(text.contains("In reply to: See #beef"));
-        let message = format!("{id} #issue-123\nKeep #dead");
+        assert!(text.contains(&format!("In reply to: See #beef {collision}")));
+        assert_eq!(text.contains("From device: "), scoped != collision);
+        let message = format!("{id} #issue-123\nKeep #dead {collision}");
         assert!(text.ends_with(&message));
         for view in [&row, &reader] {
             assert_eq!(view["hidden"], false);
@@ -2280,10 +2410,11 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         control(&f, p, &format!("activity_details:{key}"));
         let details = inspect(&f, p).directory("details_text");
         assert_eq!(details["selectable"], true);
-        let routes = match id {
-            "missing" => format!("To: {destination}"),
-            "sent" | "empty" => format!("To: {address}"),
-            "blank" => format!("To: {scoped}"),
+        let routes = match (address.trim(), scoped.trim()) {
+            ("", "") => format!("To: {destination}"),
+            ("", _) => format!("To: {scoped}"),
+            (_, "") => format!("To: {address}"),
+            _ if address == scoped => format!("To: {address}"),
             _ => format!("To: {address}\nTarget ID: {scoped}"),
         };
         assert_eq!(
