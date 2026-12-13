@@ -75934,7 +75934,7 @@ phases:
       \ ignored)"
   - id: v104.fix-activity-human-fallback-and-oracle
     name: Fix Activity Human Fallback & HeadlessOracle Whole-Orbit Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver (implementing upstream Architect formal ruling `local:sig_01142bb236b8422898d4497d65d65121`\
       \ — `PIVOT_PI_DOWN`, whole-orbit closure on `HeadlessOracle.swift` + reachable\
@@ -76051,3 +76051,5 @@ phases:
     depends_on:
     - v104.fix-oracle-activity-hub-collision
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-13T13:50:10.962199Z'
