@@ -74796,7 +74796,7 @@ phases:
     claimed_at: '2026-12-13T09:16:19.593839Z'
   - id: v104.docs-and-packaging-parity
     name: Specification Reconciliation, Operator/Release Docs & Packaging Parity
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -74864,6 +74864,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-13T09:16:19.594234Z'
+    done_at: '2026-12-13T09:37:04.661658+00:00'
+    evidence: 'Committed 11e5e369cd548ec7dafcce870549d598d2db6f72 (integrated into
+      067860cb71bc7fe6f465fc32a5fab0ec055a0515): reconciled README.md, docs/DESIGN.md,
+      docs/RELEASING.md, .github/workflows/pages.yml, packaging/release.py, packaging/test_release.py,
+      packaging/homebrew/cito.rb, and crates/cito-native/tests/support/distribution.rs
+      at unchanged version 0.32.0. Verified in isolated worktree: packaging/release.py
+      check (exit 0, 0.32.0), python3 -m unittest discover -s packaging -p ''test_*.py''
+      -v (64 passed, exit 0), /usr/bin/ruby -c packaging/homebrew/cito.rb (Syntax
+      OK, exit 0), and distribution:: (9 passed, 1 inherited failure in out-of-scope
+      site-clipboard.mjs:394 fixed by sibling v104.site-redesign-and-assets; remaining
+      distribution.rs:972 PNG dimension sync and full screenshot refresh handed to
+      v104.consolidate-and-release-build).'
   - id: v104.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build & Isolated Candidate
       Packaging
