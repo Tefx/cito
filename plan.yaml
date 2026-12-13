@@ -74899,9 +74899,12 @@ phases:
       \ the `clippy::nonminimal_bool` lint error at `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`\
       \ (`!reservation[\"expires_at_ms\"].as_u64().is_some_and(|expiry| expiry > now_ms())`\
       \ -> `reservation[\"expires_at_ms\"].as_u64().is_none_or(|expiry| expiry <=\
-      \ now_ms())`), preserving missing/expired rejection semantics, and re-verify\
-      \ targeted `daemon::mcp` tests + `clippy -D warnings` + `--release` + isolated\
-      \ candidate bundle to close the lint gate cleanly.\n- Reconcile `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:6127-6132`\
+      \ now_ms())`), preserving missing/expired rejection semantics, and fix the unmasked\
+      \ test-only Clippy `-D warnings` diagnostics in `crates/cito-native/tests/support/ui/directory.rs:1100`\
+      \ and `crates/cito-native/tests/support/ui/menu.rs:916,922,954` (`[pinned.clone()]`\
+      \ / lint equivalents), preserving exact test assertions and semantics, then\
+      \ re-verify targeted `daemon::mcp` tests + `clippy -D warnings` + `--release`\
+      \ + isolated candidate bundle to close the lint gate cleanly.\n- Reconcile `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:6127-6132`\
       \ with the shipped `6cc0195c` `crates/cito-native/src/core/cli.rs:840-868,1045-1053`\
       \ `cito status` output (`Host name:` appears below `HUBS` rather than line 1\
       \ of `listening`), preserving non-empty `Host name:` plus `LISTENING AGENT SESSIONS`,\
@@ -74937,20 +74940,28 @@ phases:
       Boundary:\n- scope.allowed_paths: `site/**`, `README.md`, `docs/DESIGN.md`,\
       \ `docs/RELEASING.md`, `docs/IMAGEGEN_PROMPTS.md`, `packaging/**`, `crates/cito-native/tests/support/distribution.rs`,\
       \ `crates/cito-native/tests/support/site-clipboard.mjs`, `crates/cito-native/tests/support/ui/oracle_e2e.rs`,\
-      \ `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, `crates/cito-native/src/core/daemon/mcp.rs`\
-      \ (strictly limited to fixing the `clippy::nonminimal_bool` lint error at lines\
-      \ 2691-2693), `bin/**`, `plugins/*/bin/**`\n- scope.blocked_paths: `plan.yaml`,\
-      \ `Cargo.toml`, `Cargo.lock`, all other `crates/cito-native/src/**` (except\
-      \ `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`), `src/macos/**`\n-\
-      \ No git push, tag, release publication, Homebrew tap mutation, version bump,\
+      \ `crates/cito-native/tests/support/ui/directory.rs` (strictly for fixing the\
+      \ unmasked test-only Clippy `-D warnings` diagnostic at line 1100, preserving\
+      \ exact test assertions and semantics), `crates/cito-native/tests/support/ui/menu.rs`\
+      \ (strictly for fixing the unmasked test-only Clippy `-D warnings` diagnostics\
+      \ at lines 916, 922, and 954 `[pinned.clone()]` / lint equivalents, preserving\
+      \ exact test assertions and semantics), `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`,\
+      \ `crates/cito-native/src/core/daemon/mcp.rs` (strictly limited to fixing the\
+      \ `clippy::nonminimal_bool` lint error at lines 2691-2693), `bin/**`, `plugins/*/bin/**`\n\
+      - scope.blocked_paths: `plan.yaml`, `Cargo.toml`, `Cargo.lock`, all other `crates/cito-native/src/**`\
+      \ (except `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`), `src/macos/**`\n\
+      - No git push, tag, release publication, Homebrew tap mutation, version bump,\
       \ or host mutation.\n\nAdmit:\n- `crates/cito-native/src/core/daemon/mcp.rs:2691-2693`\
       \ `clippy::nonminimal_bool` fix preserves missing/expired rejection semantics;\
-      \ reconciled `mcp_and_inbox.rs` status test and `oracle_e2e.rs` screenshot generator\
-      \ pass with real rebuilt `v102` captures and refreshed `og-card.png`; every\
-      \ repository check, Node suite, locked workspace test suite, warning-free clippy/release\
-      \ build, and isolated candidate bundle check exits 0; transient staging zip\
-      \ deleted.\n\nRecovery:\n- Fix consolidation mismatches within `scope.allowed_paths`;\
-      \ remove temporary bundle staging files in `finally`/cleanup before exiting."
+      \ test-only Clippy `-D warnings` fixes in `crates/cito-native/tests/support/ui/directory.rs:1100`\
+      \ and `crates/cito-native/tests/support/ui/menu.rs:916,922,954` preserve exact\
+      \ test assertions and semantics; reconciled `mcp_and_inbox.rs` status test and\
+      \ `oracle_e2e.rs` screenshot generator pass with real rebuilt `v102` captures\
+      \ and refreshed `og-card.png`; every repository check, Node suite, locked workspace\
+      \ test suite, warning-free clippy/release build, and isolated candidate bundle\
+      \ check exits 0; transient staging zip deleted.\n\nRecovery:\n- Fix consolidation\
+      \ mismatches within `scope.allowed_paths`; remove temporary bundle staging files\
+      \ in `finally`/cleanup before exiting."
     verification: python3 packaging/release.py check && python3 -m unittest discover
       -s packaging -p 'test_*.py' -v && /usr/bin/ruby -c packaging/homebrew/cito.rb
       && node --test crates/cito-native/tests/support/site-clipboard.mjs && node --test
@@ -74972,6 +74983,8 @@ phases:
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     - docs/IMAGEGEN_PROMPTS.md
     - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/menu.rs
     depends_on:
     - v104.site-redesign-and-assets
     - v104.docs-and-packaging-parity
