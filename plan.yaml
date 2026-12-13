@@ -75016,76 +75016,104 @@ phases:
     status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ system-rewrite]\n\nDeliver:\n- Independent cutover runtime & installed-app\
-      \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`):\n  1. Isolated installed `Cito.app`\
+      \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`), incorporating Architect ruling\
+      \ `local:sig_2449232a5d97491ca5cbf61bfb4d962e`:\n  1. Isolated installed `Cito.app`\
       \ smoke (relocatable app launch, CLI shims, daemon/UI real pipe, compatible\
       \ daemon reuse & stale handover, fresh profile & `v0.32.0`-data upgrade + rollback\
       \ without replaying uncertain sends, boundary-sized payloads).\n  2. Real browser\
       \ verification of `site/` served under a project prefix at `320/375/390/760/768/1024/1280/1440\
       \ px` and `200%` zoom (Safari and/or Chromium as available on host), dark/light,\
       \ keyboard/focus, no-JS walkthrough deep links, clipboard deny/delay/double-click\
-      \ fallback (`E2E-01`, `E2E-17`).\n  3. Unstubbed local host verification for\
+      \ fallback (`E2E-01`, `E2E-17`):\n     - [V104-RUNTIME-WEB-01 `INTERNAL_CONTRACT_REPAIR`]\
+      \ Map `E2E-17` walkthrough panel 2 directly to `#stage-arrive` (matching baseline\
+      \ `da9d3856:site/index.html:66/71/76` `#stage-send`, `#stage-arrive`, `#stage-reply`\
+      \ — 110/110 baseline IDs; do NOT expect or require a `#stage-escalate` alias).\n\
+      \     - Verify `SITE-FOCUS-01` (desktop `.toc-compact` sticky disclosure focus\
+      \ ring across all 4 doc pages in dark & light at `960/1024/1440 px` and `390\
+      \ px`), `SITE-HISTORY-01` (JS-disabled Back `#stage-reply` -> Forward `#stage-send`\
+      \ lets keyboard navigation continue to the panel's appropriate next action with\
+      \ visible focus and without skipping content, without requiring a specific `activeElement`\
+      \ node if progression works cleanly), and `SITE-TRACE-01` (`#stage-send` explicitly\
+      \ showing the unavailable `personal` route alongside reachable `work` Codex).\n\
+      \  3. [D07 `INTERNAL_CONTRACT_REPAIR`] Verify `packaging/release.py check`,\
+      \ candidate `bundle` compatibility, and offline `packaging/test_release.py`\
+      \ (positive + negative `check_pages_release` commit-matching guard cases) without\
+      \ triggering live GitHub Actions.\n  4. Unstubbed local host verification for\
       \ changed agent integrations where installed; explicitly tag any unavailable\
-      \ browser engine, host app, real Telegram/OIDC provider, or production deployment\
-      \ check as `UNPROVEN` (never simulated pass or silent waiver).\n\nBoundary:\n\
-      - Read-only (`no_repo_change`); disposable temp directories only; zero host\
-      \ `/Applications` or user `~/.cito` mutation, zero external sends, zero publishing.\n\
-      \nAdmit:\n- `verifier.report.v2` with commands, exit codes, installed-app &\
-      \ browser traces, baseline-vs-candidate measurements (agent find, human identify+reply,\
-      \ visitor installer selection), and honest `UNPROVEN` list.\n\nRecovery:\n-\
-      \ Report blocking cutover defects with exact reproduction steps without altering\
-      \ repo files."
-    verification: Isolated installed-app smoke + site prefix browser checks across
-      320..1440px & 200% zoom + v0.32.0 data upgrade/rollback check (marking unavailable
-      hosts/browsers UNPROVEN).
+      \ browser engine, host app, physical display / Increase Contrast, real Telegram/OIDC\
+      \ provider, or production deployment check as `UNPROVEN` (never simulated pass\
+      \ or silent waiver). Note `MAC-CONTRAST-01` is `SCOPE_BOUNDARY_CLOSE` (uncustomized\
+      \ native AppKit checkbox border in offscreen `darkAqua`; no `src/macos/` edits).\n\
+      \nBoundary:\n- Read-only (`no_repo_change`); disposable temp directories only;\
+      \ zero host `/Applications` or user `~/.cito` mutation, zero external sends,\
+      \ zero publishing, zero live GitHub Actions triggers.\n\nAdmit:\n- `verifier.report.v2`\
+      \ bound to post-`v104.fix-site-docs-and-pages-guard` `HEAD` with commands, exit\
+      \ codes, installed-app & browser traces, baseline-vs-candidate measurements\
+      \ (agent find, human identify+reply, visitor installer selection), and honest\
+      \ `UNPROVEN` list.\n\nRecovery:\n- Report blocking cutover defects with exact\
+      \ reproduction steps without altering repo files."
+    verification: 'Isolated installed-app smoke + site prefix browser checks across
+      320..1440px & 200% zoom (E2E-17 panel 2 = #stage-arrive) + packaging/release.py
+      check & offline test_release.py + v0.32.0 data upgrade/rollback check (marking
+      unavailable hosts/browsers UNPROVEN).'
     evidence_template: 'verifier.report.v2: isolated Cito.app smoke, v0.32.0 upgrade/rollback
       check, E2E-01/17 browser viewport traces, unstubbed host checks, explicit UNPROVEN
       list.'
     refs:
     - docs/EXPERIENCE.md
     - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/pages.yml
+    - site/index.html
     - crates/cito-native/tests/support/distribution.rs
     - crates/cito-native/tests/support/site-clipboard.mjs
     depends_on:
     - v104.consolidate-and-release-build
+    - v104.fix-site-docs-and-pages-guard
     agent: integration-verifier
   - id: v104.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
       Mac Captures)
     status: pending
-    description: 'step_type: review
-
-      repo_change_policy: no_repo_change
-
-
-      Deliver:
-
-      - Independent multimodal visual, UX, and accessibility audit of all 5 redesigned
-      public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),
-      refreshed real Mac screenshots, text-free cobalt mountain relay hero illustration,
-      1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-04`, `UX-05`,
-      `WEB-01..10`).
-
-      - Verify genuine redesign (not reskin), 4.5:1/3:1 contrast in dark & light modes,
-      zero horizontal overflow across 320..1440 px & 200% zoom, legible endpoints/signal
-      arc, no mock screenshot acting as control, and full keyboard/focus/no-JS parity.
-
-
-      Boundary:
-
-      - Read-only (`no_repo_change`).
-
-
-      Admit:
-
-      - `verifier.report.v2` with per-page visual/accessibility verdicts and any blocking
-      defects.
-
-
-      Recovery:
-
-      - Report exact viewport/page/element defects without editing repo files.'
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent multimodal visual, UX, and accessibility audit of all 5 redesigned\
+      \ public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),\
+      \ refreshed real Mac screenshots, text-free cobalt mountain relay hero illustration,\
+      \ 1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-04`,\
+      \ `UX-05`, `WEB-01..10`), governed by Architect ruling `local:sig_2449232a5d97491ca5cbf61bfb4d962e`:\n\
+      \  - Verify genuine redesign (not reskin), 4.5:1/3:1 contrast in dark & light\
+      \ modes, zero horizontal overflow across 320..1440 px & 200% zoom, legible endpoints/signal\
+      \ arc, no mock screenshot acting as control, and full keyboard/focus/no-JS parity\
+      \ (using baseline `#stage-send`, `#stage-arrive`, `#stage-reply` IDs; no `#stage-escalate`\
+      \ alias).\n  - Verify closure of `SITE-FOCUS-01` (desktop `.toc-compact` sticky\
+      \ disclosure focus ring visibility across all 4 doc pages in dark & light themes\
+      \ at `960/1024/1440 px` and mobile `390 px`), `SITE-HISTORY-01` (JS-disabled\
+      \ Back `#stage-reply` -> Forward `#stage-send` lets keyboard navigation continue\
+      \ to the panel's appropriate next action with visible focus and without skipping\
+      \ content, not requiring a specific `activeElement` node if progression works\
+      \ cleanly), and `SITE-TRACE-01` (`#stage-send` explicitly shows the unavailable\
+      \ `personal` route alongside the reachable `work` Codex session).\n  - [D01]\
+      \ Keep `site/` as target release copy and real refreshed captures without hardcoding\
+      \ stale `0.32.0` prose or permanent \"next version\" banners; verify `site/index.html`\
+      \ and `site/docs/guide.html` do not directly assert that the existing `v0.32.0`\
+      \ DMG contains unreleased features.\n  - [MAC-CONTRAST-01 `SCOPE_BOUNDARY_CLOSE`\
+      \ exclusion]: Strictly exclude ONLY the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
+      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
+      \ `SettingsSurface.swift:19-28, 804-833` confirmed native with no custom background/opacity/clipping/disabled\
+      \ fault). Do NOT require `src/macos/` changes or a fake checkbox. Keep measured\
+      \ `1.35:1` vs baseline documented, keep physical display / Increase Contrast\
+      \ `UNPROVEN`, and still verify text contrast, keyboard focus, AX role/state,\
+      \ and operability. Never expand this exclusion to custom controls, focus rings,\
+      \ or other contrast checks.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\n\
+      Admit:\n- `verifier.report.v2` bound to post-`v104.fix-site-docs-and-pages-guard`\
+      \ `HEAD` with per-page visual/accessibility verdicts, documented `MAC-CONTRAST-01`\
+      \ baseline comparison & `UNPROVEN` disclosures, and any blocking defects.\n\n\
+      Recovery:\n- Report exact viewport/page/element defects without editing repo\
+      \ files."
     verification: Visual and accessibility inspection of rendered site pages (dark/light,
-      320..1440px, 200% zoom), refreshed screenshots, and og-card.png.
+      320..1440px, 200% zoom; SITE-FOCUS-01/HISTORY-01/TRACE-01 closed), refreshed
+      screenshots, og-card.png, and scoped MAC-CONTRAST-01 native checkbox exclusion
+      disclosure.
     evidence_template: 'verifier.report.v2: 5-page visual/contrast/responsive/a11y
       audit, hero art & real Mac screenshot check, 110-ID & no-JS walkthrough verdict,
       blocking defects.'
@@ -75099,47 +75127,55 @@ phases:
     - site/styles/main.css
     depends_on:
     - v104.consolidate-and-release-build
+    - v104.fix-site-docs-and-pages-guard
     agent: uiux-auditor
   - id: v104.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
     status: pending
-    description: 'step_type: review
-
-      repo_change_policy: no_repo_change
-
-
-      Deliver:
-
-      - Independent specification and documentation parity audit across `docs/DESIGN.md`,
-      `docs/EXPERIENCE.md`, `README.md`, `docs/RELEASING.md`, `deploy/hub/README.md`,
-      and `site/docs/{guide,hosting,plugins,architecture}.html` (`WEB-04..07`, `WEB-10`,
-      `OPS-04..06`, `SHIP-02`, `SHIP-04`).
-
-      - Verify every documented CLI flag, MCP tool signature, plugin manifest example,
-      read default, reply/failure example, shortcut, backup/restore instruction, and
-      compatibility/rollback rule matches real shipped producers, with zero unshipped
-      promises, zero company/environment-specific names, English-only content, and
-      unchanged crate version.
-
-
-      Boundary:
-
-      - Read-only (`no_repo_change`).
-
-
-      Admit:
-
-      - `verifier.report.v2` listing verified doc-to-producer matches and any factual
-      drift or missing reconciliation.
-
-
-      Recovery:
-
-      - Report exact doc path:line mismatches against producer source without editing
-      files.'
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent specification and documentation parity audit across `docs/DESIGN.md`,\
+      \ `docs/EXPERIENCE.md`, `README.md`, `docs/RELEASING.md`, `deploy/hub/README.md`,\
+      \ `.github/workflows/pages.yml`, `packaging/release.py`, `packaging/test_release.py`,\
+      \ and `site/{index.html,docs/{guide,hosting,plugins,architecture}.html}` (`WEB-04..07`,\
+      \ `WEB-10`, `OPS-04..06`, `SHIP-02`, `SHIP-04`), governed by Architect ruling\
+      \ `local:sig_2449232a5d97491ca5cbf61bfb4d962e`:\n  - Verify every documented\
+      \ CLI flag, MCP tool signature, plugin manifest example, read default, reply/failure\
+      \ example, shortcut, backup/restore instruction, and compatibility/rollback\
+      \ rule matches real shipped producers, with zero unshipped promises, zero company/environment-specific\
+      \ names, English-only content, and unchanged crate version.\n  - [D02, D03]\
+      \ Verify `site/docs/architecture.html` separates Daemon stdio vs Hosted `/mcp`\
+      \ for `cito_find` counts (`matched_count`/`online_count` vs `{ ok, listeners\
+      \ }`) and caller validation (`FORBIDDEN` pre-validation on daemon stdio vs authenticated\
+      \ session/`INVALID_INPUT` on hosted `/mcp`).\n  - [D04, D05, D06] Verify `docs/DESIGN.md`\
+      \ and `site/docs/guide.html` accurately match daemon/AppKit behavior for unpin\
+      \ (`set_listen_mode: auto` commits `auto` without retiring when Auto-Listen\
+      \ is off), `Pin`/`Pinned` Auto-Listen visibility precondition in Menu/Directory,\
+      \ and `More` button presence on all fleet cards for `Copy` (local mutation strip\
+      \ gated on `managed`).\n  - [SITE-TRACE-01] Verify `site/index.html` Panel 1\
+      \ (`#stage-send`) explicitly shows the unavailable `personal` route alongside\
+      \ the reachable `work` Codex session.\n  - [D07 `INTERNAL_CONTRACT_REPAIR`]\
+      \ Verify `.github/workflows/pages.yml` remains `workflow_dispatch`-only (do\
+      \ NOT expect `push: main`), `docs/EXPERIENCE.md:168` (and related refs) reflects\
+      \ `workflow_dispatch`-only + commit-verified release match while preserving\
+      \ the rule against unauthorized/mismatched deployment, and `packaging/release.py:check_pages_release`\
+      \ requires the checked-out commit (`HEAD`) to match the dereferenced commit\
+      \ of the selected latest stable tag (plus uploaded nonempty DMG & `.sha256`),\
+      \ backed by offline positive/negative cases in `packaging/test_release.py` (never\
+      \ triggering live GitHub Actions).\n  - [D01] Accept `site/` as target release\
+      \ copy and real refreshed captures without hardcoding stale `0.32.0` prose or\
+      \ permanent \"next version\" banners, contingent on `D07` blocking premature\
+      \ deployment of the candidate tree as current-download docs, `README.md`/`docs/RELEASING.md`\
+      \ remaining explicit on preview vs public `v0.32.0` boundaries, and `site/index.html`/`site/docs/guide.html`\
+      \ not directly asserting that the existing `v0.32.0` DMG contains unreleased\
+      \ features.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2`\
+      \ bound to post-`v104.fix-site-docs-and-pages-guard` `HEAD` listing verified\
+      \ doc-to-producer matches and any factual drift or missing reconciliation.\n\
+      \nRecovery:\n- Report exact doc path:line mismatches against producer source\
+      \ without editing files."
     verification: Cross-check all documented commands, flags, tool schemas, manifests,
-      and compatibility rules against real producer source and test outputs.
+      Pages workflow/guard contract (D07/D01), and D02..D06 fixes against real producer
+      source and offline test outputs.
     evidence_template: 'verifier.report.v2: doc-to-producer parity matrix across DESIGN.md/README/RELEASING/deploy/site
       docs, neutral-examples & English-only check, defects.'
     refs:
@@ -75148,59 +75184,70 @@ phases:
     - docs/RELEASING.md
     - README.md
     - deploy/hub/README.md
+    - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/pages.yml
+    - site/index.html
     - site/docs/guide.html
     - site/docs/hosting.html
     - site/docs/plugins.html
     - site/docs/architecture.html
     depends_on:
     - v104.consolidate-and-release-build
+    - v104.fix-site-docs-and-pages-guard
     agent: doc-reviewer
   - id: v104.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
     status: pending
-    description: 'step_type: gate
-
-      repo_change_policy: no_repo_change
-
-      [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]
-
-
-      Deliver:
-
-      - Independent **FULL** cutover acceptance gate for the entire Cito Experience
-      Rebuild against pinned baseline `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`)
-      and `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`).
-
-      - Synthesize direct cross-version diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`)
-      with `v104.verify-cutover-runtime`, `v104.audit-site-and-docs`, `v104.verify-docs-parity`,
-      and prior phase gates (`v101.gate`, `v102.gate`, `v103.gate`).
-
-      - Certify: (1) all 50 obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`,
-      `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18` closed with genuine
-      UI/UX redesign (not reskin); (2) complete Explicit Deletion Ledger with zero
-      capability loss or old/new stack residue; (3) complete Parity Map & rollback
-      readiness; (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks;
-      (5) ZERO unauthorized push to `main`, version bump, tag, publishing, deployment,
-      real user contact, production credential use, or host mutation.
-
-
-      Boundary:
-
-      - Read-only (`no_repo_change`).
-
-
-      Admit:
-
-      - `gate.report.v2` emitting `PASS` or `FAIL` for cutover readiness (approval
-      to cut over remains a separate decision outside this plan).
-
-
-      Recovery:
-
-      - On `FAIL`, emit minimal grouped repair obligations and defer peer terminal
-      steps without reopening DONE history.'
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
+      \ **FULL** cutover acceptance gate for the entire Cito Experience Rebuild against\
+      \ pinned baseline `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`) and\
+      \ `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`, as reconciled\
+      \ by Architect formal ruling `local:sig_2449232a5d97491ca5cbf61bfb4d962e`).\n\
+      - Synthesize direct cross-version diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`)\
+      \ with post-`v104.fix-site-docs-and-pages-guard` peer reports (`v104.verify-cutover-runtime`,\
+      \ `v104.audit-site-and-docs`, `v104.verify-docs-parity`), `v104.consolidate-and-release-build`\
+      \ binary/test receipts (valid while `src/macos/` and `crates/cito-native/src/`\
+      \ remain untouched), and prior phase gates (`v101.gate`, `v102.gate`, `v103.gate`).\n\
+      - Apply formal Architect rulings from `local:sig_2449232a5d97491ca5cbf61bfb4d962e`:\n\
+      \  1. `MAC-CONTRAST-01` (`SCOPE_BOUNDARY_CLOSE`): strictly limited to the uncustomized\
+      \ native AppKit `NSButton(checkboxWithTitle:)` offscreen `darkAqua` indicator\
+      \ border (`1.35:1`, identical to `da9d3856` baseline; `SettingsSurface.swift:19-28,\
+      \ 804-833` native; zero `src/macos/` edit or fake checkbox). Confirm measured\
+      \ `1.35:1` vs baseline is documented, physical display / Increase Contrast stays\
+      \ `UNPROVEN`, text contrast / keyboard focus / AX role & state / operability\
+      \ are verified, and the exclusion is never expanded to custom controls, focus\
+      \ rings, or other contrast checks.\n  2. `D07` (`INTERNAL_CONTRACT_REPAIR`):\
+      \ confirm `.github/workflows/pages.yml` stays `workflow_dispatch`-only, `docs/EXPERIENCE.md:168`\
+      \ matches `workflow_dispatch`-only + commit-verified release match, and `packaging/release.py:check_pages_release`\
+      \ verifies checked-out commit (`HEAD`) == dereferenced commit of latest stable\
+      \ release tag + uploaded nonempty DMG and `.sha256` with offline positive/negative\
+      \ tests in `packaging/test_release.py` and intact local `check`/`bundle`.\n\
+      \  3. `D01`: confirm `site/` stays target release copy with refreshed captures\
+      \ (no stale `0.32.0` prose or permanent \"next version\" banners), contingent\
+      \ on `D07` blocking premature candidate deploy, explicit `README.md`/`docs/RELEASING.md`\
+      \ preview vs public `v0.32.0` boundaries, and `site/index.html`/`site/docs/guide.html`\
+      \ not asserting the existing `v0.32.0` DMG ships unreleased features.\n  4.\
+      \ `V104-RUNTIME-WEB-01` (`INTERNAL_CONTRACT_REPAIR`): confirm `E2E-17` panel\
+      \ 2 maps directly to `#stage-arrive` (110/110 baseline `da9d3856` IDs; no `#stage-escalate`\
+      \ alias).\n  5. Confirm closure of all 8 approved site/docs findings (`SITE-FOCUS-01`,\
+      \ `SITE-HISTORY-01`, `SITE-TRACE-01`, `D02`, `D03`, `D04`, `D05`, `D06`).\n\
+      - Certify: (1) all 50 obligations (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`,\
+      \ `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and `E2E-01..18` closed with genuine\
+      \ UI/UX redesign (not reskin); (2) complete Explicit Deletion Ledger with zero\
+      \ capability loss or old/new stack residue; (3) complete Parity Map & rollback\
+      \ readiness; (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks;\
+      \ (5) ZERO unauthorized push to `main`, version bump, tag, publishing, deployment,\
+      \ live GitHub Actions trigger, real user contact, production credential use,\
+      \ or host mutation.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n\
+      - `gate.report.v2` emitting `PASS` or `FAIL` for cutover readiness (approval\
+      \ to cut over remains a separate decision outside this plan).\n\nRecovery:\n\
+      - On `FAIL`, emit minimal grouped repair obligations and defer peer terminal\
+      \ steps without reopening DONE history."
     verification: git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD &&
-      python3 packaging/release.py check
+      python3 packaging/release.py check && python3 -m unittest discover -s packaging
+      -p 'test_*.py' -v
     evidence_template: 'gate.report.v2: FULL cutover verdict, cross-version diff vs
       v0.32.0, 50-obligation & E2E-01..18 closure matrix, deletion/rollback/no-publish
       check, explicit UNPROVEN list.'
@@ -75210,6 +75257,139 @@ phases:
     - docs/RELEASING.md
     - README.md
     - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/pages.yml
+    - site/index.html
     depends_on:
     - v104.consolidate-and-release-build
+    - v104.fix-site-docs-and-pages-guard
     agent: gate-reviewer
+  - id: v104.fix-site-docs-and-pages-guard
+    name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver (governed by Architect ruling `local:sig_2449232a5d97491ca5cbf61bfb4d962e`\
+      \ following `v104` verification contradictions at `git:4da58180fb31958d020ea0884a462e8f71922a88`):\n\
+      - [SITE-FOCUS-01] `site/styles/main.css` (and doc templates if needed): Restore\
+      \ full desktop `.toc-compact` sticky disclosure focus-ring visibility across\
+      \ all 4 doc pages (`site/docs/{guide,hosting,plugins,architecture}.html`) in\
+      \ both dark and light themes at desktop (`960/1024/1440 px`) and mobile (`390\
+      \ px`), verified with real Chromium pixel/geometry checks (no clipped or obscured\
+      \ outline).\n- [SITE-HISTORY-01] `site/index.html` / `site/styles/main.css`\
+      \ / `site/scripts/hero-preview.js`: Ensure Back (`#stage-reply`) -> Forward\
+      \ (`#stage-send`) with JavaScript disabled lets keyboard navigation continue\
+      \ cleanly to the active panel's appropriate next action with visible focus and\
+      \ without skipping content (not requiring a specific `activeElement` node if\
+      \ keyboard progression works cleanly). Preserve exact 110/110 baseline `da9d3856`\
+      \ path/ID parity (`#stage-send`, `#stage-arrive`, `#stage-reply` — do NOT add\
+      \ a `#stage-escalate` alias).\n- [SITE-TRACE-01] `site/index.html`: Update walkthrough\
+      \ Panel 1 (`#stage-send`) so it explicitly shows the unavailable `personal`\
+      \ route alongside the reachable `work` Codex session (`UX-02`, `WEB-03`).\n\
+      - [D02, D03] `site/docs/architecture.html`: Explicitly separate Daemon stdio\
+      \ vs Hosted `/mcp` contracts for `cito_find` counts (`matched_count`/`online_count`\
+      \ on daemon stdio vs `{ ok, listeners }` on hosted `/mcp`) and caller validation\
+      \ (`FORBIDDEN` pre-validation on daemon stdio vs authenticated session / `INVALID_INPUT`\
+      \ on hosted `/mcp`).\n- [D04, D05, D06] `docs/DESIGN.md`, `site/docs/guide.html`:\
+      \ Reconcile with shipped daemon/AppKit behavior for:\n  - `D04`: unpin (`set_listen_mode:\
+      \ auto`) commits `auto` without retiring the active listener when Auto-Listen\
+      \ is off;\n  - `D05`: `Pin` / `Pinned` visibility precondition in Menu and Directory\
+      \ requires Auto-Listen;\n  - `D06`: `More` button is present on all fleet cards\
+      \ for `Copy`, while the local mutation strip is gated on `managed`.\n- [D07,\
+      \ D01] `.github/workflows/pages.yml`, `docs/EXPERIENCE.md`, `packaging/release.py`,\
+      \ `packaging/test_release.py`, `README.md`, `docs/RELEASING.md`, `site/index.html`,\
+      \ `site/docs/guide.html`:\n  - Keep `.github/workflows/pages.yml` `workflow_dispatch`-only\
+      \ (do NOT restore `push: main`); adjust checkout/tag fetching only if needed\
+      \ so tag/commit dereferencing works reliably in CI.\n  - Update `docs/EXPERIENCE.md:168`\
+      \ (and any related references) to match `workflow_dispatch`-only + commit-verified\
+      \ release match while preserving the rule against unauthorized/mismatched deployment.\n\
+      \  - Strengthen `packaging/release.py:check_pages_release` (using minimal existing\
+      \ Git/GitHub mechanisms) to verify that the actual checked-out commit (`HEAD`)\
+      \ matches the dereferenced commit of the selected latest public stable release\
+      \ tag (plus uploaded nonempty `Cito-macos-arm64.dmg` and `Cito-macos-arm64.dmg.sha256`),\
+      \ rejecting wrong refs, missing/empty/un-uploaded assets, or unreleased candidate\
+      \ trees that still carry `0.32.0` — without breaking candidate local `packaging/release.py\
+      \ check` or `bundle` runs.\n  - Add offline unit tests in `packaging/test_release.py`\
+      \ covering positive (matching tag commit + uploaded nonempty DMG & `.sha256`)\
+      \ and negative (mismatched commit / wrong ref, missing/empty asset, unreleased\
+      \ tree carrying matching `0.32.0` version) cases; NEVER trigger live GitHub\
+      \ Actions.\n  - [D01] Keep `site/` as target release copy and real refreshed\
+      \ captures without hardcoding stale `0.32.0` prose or permanent \"next version\"\
+      \ banners; verify `site/index.html` and `site/docs/guide.html` do not directly\
+      \ assert that the existing `v0.32.0` DMG ships unreleased features; verify `README.md`\
+      \ and `docs/RELEASING.md` stay explicit on preview vs public `v0.32.0` boundaries.\n\
+      - Update `crates/cito-native/tests/support/site-clipboard.mjs` assertions as\
+      \ needed so automated doc/site regression checks lock in the repaired contracts.\n\
+      \nBoundary:\n- scope.allowed_paths: `site/**`, `docs/DESIGN.md`, `docs/EXPERIENCE.md`,\
+      \ `docs/RELEASING.md`, `README.md`, `packaging/release.py`, `packaging/test_release.py`,\
+      \ `.github/workflows/pages.yml`, `crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      - scope.blocked_paths: `plan.yaml`, `src/macos/**`, `crates/cito-native/src/**`,\
+      \ `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`\n- Explicit prohibitions:\
+      \ Do NOT modify `src/macos/` (`MAC-CONTRAST-01` is `SCOPE_BOUNDARY_CLOSE` —\
+      \ never draw a fake checkbox), `crates/cito-native/src/`, `Cargo.toml`, versions,\
+      \ tags, publishing, or live workflows; do NOT trigger live GitHub Actions or\
+      \ push to `main`. Keeping `src/macos/` and `crates/cito-native/src/` untouched\
+      \ avoids unnecessary Rust/Swift binary rebuilds.\n\nAdmit:\n- `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `python3 packaging/release.py check`, and `python3 -m unittest discover -s\
+      \ packaging -p 'test_*.py' -v` all exit 0;\n- Real Chromium checks confirm `SITE-FOCUS-01`\
+      \ (visible focus ring geometry/pixels on `.toc-compact` across all 4 doc pages\
+      \ in dark & light themes at `960/1024/1440 px` and `390 px`) and `SITE-HISTORY-01`\
+      \ (JS-disabled `#stage-reply` -> Back -> Forward `#stage-send` keyboard progression\
+      \ with visible focus and no skipped content);\n- 110/110 baseline `da9d3856`\
+      \ path/ID parity preserved; `git diff --name-only` stays strictly inside `scope.allowed_paths`.\n\
+      \nRecovery:\n- Revert step-local edits on failure; do not widen into `src/macos/`\
+      \ or `crates/cito-native/src/`."
+    verification: node crates/cito-native/tests/support/site-clipboard.mjs && python3
+      packaging/release.py check && python3 -m unittest discover -s packaging -p 'test_*.py'
+      -v
+    evidence_template: 'Commit: <sha>
+
+      Findings closed:
+
+      - SITE-FOCUS-01: <Chromium geometry/pixel proof across 4 doc pages x dark/light
+      x 960/1024/1440/390px>
+
+      - SITE-HISTORY-01: <Chromium JS-disabled #stage-reply -> Back -> Forward #stage-send
+      keyboard focus/progression proof>
+
+      - SITE-TRACE-01: <site/index.html #stage-send unavailable personal + reachable
+      work Codex proof>
+
+      - D02/D03: <site/docs/architecture.html Daemon stdio vs Hosted /mcp counts &
+      caller validation proof>
+
+      - D04/D05/D06: <docs/DESIGN.md & site/docs/guide.html unpin auto, Pin Auto-Listen
+      precondition, More Copy vs managed strip proof>
+
+      - D07/D01: <docs/EXPERIENCE.md:168, .github/workflows/pages.yml workflow_dispatch-only,
+      packaging/release.py:check_pages_release commit-match guard, offline positive/negative
+      test_release.py cases, site/index.html & site/docs/guide.html + README.md/RELEASING.md
+      boundary check>
+
+      Commands & exits:
+
+      - node crates/cito-native/tests/support/site-clipboard.mjs -> <exit & summary>
+
+      - python3 packaging/release.py check -> <exit & summary>
+
+      - python3 -m unittest discover -s packaging -p ''test_*.py'' -v -> <exit & summary>
+
+      Scope & prohibitions: <git diff --name-only confirming src/macos/, crates/cito-native/src/,
+      Cargo.toml untouched; zero tags/publishing/live workflows>'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - README.md
+    - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/pages.yml
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - site/styles/main.css
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v104.consolidate-and-release-build
+    agent: senior-engineer
