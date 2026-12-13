@@ -201,8 +201,12 @@ extension Companion {
     }
 
     private func showActivityDetails(_ item: ActivityItem) {
+        let address = item.target_display_address.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
+        let scopedID = item.target_scoped_id.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
         let details = ["Hub: \(item.hub)", "Signal ID: \(item.signal_id)", "From: \(item.from_scoped_id ?? item.readerSender)",
-                       "To: \(item.target_scoped_id ?? item.readerDestination)", "Time: \(item.created_at)",
+                       "To: \(address ?? scopedID ?? item.readerDestination)",
+                       address != nil && scopedID != address ? scopedID.map { "Target ID: \($0)" } : nil,
+                       "Time: \(item.created_at)",
                        item.in_reply_to.map { "Parent: \($0.wrappedValue)" }].compactMap { $0 }.joined(separator: "\n")
         let recovery: (() -> Void)?
         if item.activityHeldReason != nil || item.replyUnavailable {

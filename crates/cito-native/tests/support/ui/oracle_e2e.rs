@@ -6219,7 +6219,7 @@ fn generate_site_screenshots() {
             "Activity excerpt would truncate: {row}: {}",
             preview["text"]
         );
-        // The compact list elides route metadata; the tooltip and reader must not.
+        // Default surfaces share a readable destination; routes belong in Details.
         let sender = if item["outbound"] == true {
             "You".to_owned()
         } else {
@@ -6229,7 +6229,12 @@ fn generate_site_screenshots() {
                 item["from_user"].as_str().unwrap()
             )
         };
-        let to = item["target_display_address"].as_str().unwrap();
+        let address = item["target_display_address"].as_str().unwrap();
+        let to = if item["target_harness"] == "human" {
+            address
+        } else {
+            item["target_title"].as_str().unwrap()
+        };
         let title = stream.directory(&format!("act_title:{row}"));
         assert_eq!(title["hidden"], false);
         assert!(title["text"]
@@ -6261,6 +6266,20 @@ fn generate_site_screenshots() {
         let text = body["text"].as_str().unwrap();
         assert!(text.starts_with(&format!("{sender}\nTo: {to}\n{hub} · ")));
         assert!(text.ends_with(&format!("\n\n{message}")));
+        for view in [&title, &body] {
+            assert_eq!(view["accessibility_value"], view["text"]);
+            for field in [
+                "text",
+                "accessibility_value",
+                "accessibility_label",
+                "tooltip",
+            ] {
+                assert!(
+                    !view[field].as_str().unwrap().contains('#'),
+                    "{row}: {field}"
+                );
+            }
+        }
         if let Some(quote) = item["reply_preview"].as_str() {
             assert!(text.contains(&format!("In reply to: {quote}\n")));
         }
@@ -6269,6 +6288,14 @@ fn generate_site_screenshots() {
             false,
             "{row}"
         );
+        control(&f, p, &format!("activity_details:{row}"));
+        let details = inspect(&f, p).directory("details_text");
+        assert_eq!(details["selectable"], true);
+        assert!(details["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("\nTo: {address}\n")));
+        control(&f, p, "details_done");
     }
     capture("directory", "activity");
     control(&f, p, "close_directory");

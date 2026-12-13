@@ -149,7 +149,11 @@ extension ActivityItem {
         return name.isEmpty ? "Unknown sender" : name
     }
 
-    var readerDestination: String { target_display_address ?? (target_harness == "human" ? "You" : target_title) }
+    var readerDestination: String {
+        let human = target_harness == "human"
+        let name = (human ? target_display_address ?? "" : target_title).singleLineActivityText
+        return name.isEmpty ? (human ? "You" : "Agent") : name
+    }
 
     var replyUnavailable: Bool { isIncomingHuman && replyTarget == nil }
 

@@ -1226,21 +1226,50 @@ extension Companion {
                 }
                 return text.range(of: jargonPattern, options: .regularExpression) != nil
             }
+            func generatedActivityText(_ text: String, item: ActivityItem, reader: Bool) -> String {
+                // Match the actual title at its field boundaries, not readerDestination:
+                // a regression rendering a route instead must remain observable.
+                let prefix = reader ? "\(item.readerSender)\nTo: " : item.senderPrefix
+                let separator = reader ? "\n" : " · "
+                var generated = text
+                if let target = stripPrefix(prefix, from: text) {
+                    generated = target
+                    let title = item.target_title.singleLineActivityText
+                    if item.target_harness != "human", !title.isEmpty, target.hasPrefix(title + separator) {
+                        generated.removeFirst(title.count)
+                    }
+                }
+                if reader {
+                    // A pasted address in the original message or quote is user data.
+                    if let body = generated.range(of: "\n\n" + item.message, options: .backwards) {
+                        generated.replaceSubrange(body, with: "\n\n")
+                    }
+                    if let quote = item.reply_preview ?? item.in_reply_to?.wrappedValue {
+                        generated = generated.replacingOccurrences(of: "\nIn reply to: \(quote)\n", with: "\n")
+                    }
+                    generated = generated.replacingOccurrences(of: "\nFrom device: \(item.from_host_name)\n", with: "\n")
+                }
+                if item.target_harness != "human" {
+                    let address = item.target_display_address?.trimmedWhitespace ?? ""
+                    let alternate = [view.toolTip, view.accessibilityLabel(), view.accessibilityValue() as? String]
+                        .compactMap { $0 }.filter { $0 != text }
+                    if ([generated] + alternate).contains(where: { value in
+                        (!address.isEmpty && value.contains(address)) || value.range(of: "#[a-zA-Z0-9]{4,}", options: .regularExpression) != nil
+                    }) {
+                        semanticViolations.append("activity_route_leak: \(name(view))")
+                    }
+                }
+                return generated
+            }
+            if visible, let reader = view as? NSTextView, name(reader) == "reader_text", let item = selectedActivity {
+                _ = generatedActivityText(reader.string, item: presentedActivity(item), reader: true)
+            }
             if visible, let label = view as? NSTextField, !isTextInput(label) {
                 let id = name(label)
                 let data = isDataRow(label) && !(label.superview is MenuControl) && !id.hasPrefix("dir_user:")
                 var generatedText = label.stringValue
                 if id.hasPrefix("act_title:"), let item = (label.superview as? DirectoryPeerCellView)?.activityItem {
-                    // Provenance comes from the rendered cell, including its Hub. Remove
-                    // only verified user spans; generated targets and held suffixes remain.
-                    let senderSpan = item.senderPrefix
-                    if generatedText.hasPrefix(senderSpan) {
-                        var target = String(generatedText.dropFirst(senderSpan.count))
-                        if item.target_harness != "human", target.hasPrefix(item.target_title) {
-                            target = String(target.dropFirst(item.target_title.count))
-                        }
-                        generatedText = "→ " + target
-                    }
+                    generatedText = generatedActivityText(generatedText, item: item, reader: false)
                 }
                 if id == "activity_clear_confirm_label" {
                     // Account identities and search terms are user data. Keep the fixed
@@ -1797,6 +1826,11 @@ extension Companion {
                 result["selected"] = tableRow.isSelected
                 result["selection_emphasized"] = tableRow.isSelected && tableRow.isEmphasized
                 result["row_height"] = tableRow.frame.height
+            }
+            if name(view) == "reader_text" || name(view).hasPrefix("act_title:") {
+                result["accessibility_value"] = view.accessibilityValue() as? String
+                result["accessibility_label"] = view.accessibilityLabel() ?? ""
+                result["tooltip"] = view.toolTip ?? ""
             }
             if let reader = view as? NSTextView, ["reader_text", "details_text"].contains(name(view)) {
                 result["text"] = reader.string

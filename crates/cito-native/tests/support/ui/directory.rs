@@ -2131,6 +2131,133 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
 }
 
 #[test]
+fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    f.send(
+        p,
+        json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+    );
+    control(&f, p, "act_filter:all");
+    let title = "Review #issue-123";
+    let cases = [
+        (
+            "first",
+            "fixture",
+            "\n Review #issue-123 \r\nsecond line",
+            "bob/fixture#abcd",
+            "personal:bob-1234",
+            title,
+        ),
+        (
+            "second",
+            "fixture",
+            title,
+            "bob/fixture#5678",
+            "personal:bob-5678",
+            title,
+        ),
+        (
+            "sent",
+            "fixture",
+            "#feed",
+            "personal:bob/fixture#cafe",
+            " \t",
+            "#feed",
+        ),
+        (
+            "empty",
+            "fixture",
+            " \n\t",
+            "bob/fixture#9876",
+            "bob/fixture#9876",
+            "Agent",
+        ),
+        (
+            "human",
+            "human",
+            "Inbox",
+            "@alice",
+            "personal:alice",
+            "@alice",
+        ),
+        ("blank", "human", "Inbox", " \t", "personal:person", "You"),
+        ("missing", "", "", "", "", "Agent"),
+    ];
+    let activity = cases.map(|(id, harness, name, address, scoped, _)| {
+        let mut item = json!({"hub":"personal","signal_id":id,"listener_id":id,
+            "from_user":"alice","from_host_name":"laptop","from_title":"Checks #1234",
+            "target_harness":harness,"target_title":name,"outbound":id == "sent",
+            "message":format!("{id} #issue-123\nKeep #dead"),"reply_preview":"See #beef",
+            "created_at":"2030-01-01T00:00:00Z","unread":false});
+        if id != "missing" {
+            item["target_display_address"] = json!(address);
+            item["target_scoped_id"] = json!(scoped);
+        }
+        item
+    });
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":activity}),
+    );
+    for (id, _, _, address, scoped, destination) in cases {
+        let key = format!("personal:{id}");
+        control(&f, p, &format!("activity_row:{key}"));
+        let snapshot = inspect(&f, p);
+        assert_eq!(snapshot["directory_selected_activity"]["signal_id"], id);
+        let row = snapshot.directory(&format!("act_title:{key}"));
+        let reader = snapshot.directory("reader_text");
+        let sender = if id == "sent" {
+            "You"
+        } else {
+            "Checks #1234 · @alice"
+        };
+        assert!(row["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{sender} → {destination} · personal · ")));
+        assert_eq!(row["tooltip"], row["text"]);
+        assert_eq!(reader["accessibility_label"], "Message content");
+        let text = reader["text"].as_str().unwrap();
+        assert!(text.starts_with(&format!("{sender}\nTo: {destination}\npersonal · ")));
+        assert!(text.contains("In reply to: See #beef"));
+        let message = format!("{id} #issue-123\nKeep #dead");
+        assert!(text.ends_with(&message));
+        for view in [&row, &reader] {
+            assert_eq!(view["hidden"], false);
+            assert_eq!(view["accessibility_value"], view["text"]);
+            for field in [
+                "text",
+                "accessibility_value",
+                "accessibility_label",
+                "tooltip",
+            ] {
+                let value = view[field].as_str().unwrap();
+                assert!(
+                    !value.contains("/fixture") && !value.contains("personal:bob"),
+                    "{field}: {value}"
+                );
+            }
+        }
+        control(&f, p, &format!("reader_copy:{key}"));
+        assert_eq!(inspect(&f, p)["clipboard"], message);
+        control(&f, p, &format!("activity_details:{key}"));
+        let details = inspect(&f, p).directory("details_text");
+        assert_eq!(details["selectable"], true);
+        let routes = match id {
+            "missing" => format!("To: {destination}"),
+            "sent" | "empty" => format!("To: {address}"),
+            "blank" => format!("To: {scoped}"),
+            _ => format!("To: {address}\nTarget ID: {scoped}"),
+        };
+        assert_eq!(details["text"], format!("Hub: personal\nSignal ID: {id}\nFrom: {sender}\n{routes}\nTime: 2030-01-01T00:00:00Z"));
+        control(&f, p, "details_done");
+    }
+}
+
+#[test]
 fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
     let _lock = serial();
     let (f, p) = ui_fixture();
