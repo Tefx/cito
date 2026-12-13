@@ -1274,6 +1274,7 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
         Pending,
         Recovered,
         Unsent,
+        LateUnsent,
         Late,
         Offline,
         Replaced,
@@ -1288,6 +1289,7 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
         Pending,
         Recovered,
         Unsent,
+        LateUnsent,
         Late,
         Offline,
         Replaced,
@@ -1346,25 +1348,59 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
                 .unwrap()
                 .len()
         };
-        if case == Unsent {
+        if matches!(case, Unsent | LateUnsent) {
             f.tool("cito_unlisten", json!({}), caller.clone());
+        }
+        if case == LateUnsent {
+            f.send(ui, json!({"op":"test_composer_time","seconds":0.0}));
         }
         let first = submit();
         assert!(first.get("reconcile_only").is_none());
         writeln!(pipe, "{first}").unwrap();
         let mut receipt = recorded_frame(&f, "composer_result", &first["request_id"]);
         let mut requests = 1;
-        if case == Unsent {
+        if matches!(case, Unsent | LateUnsent) {
+            assert_eq!(receipt["ok"], false);
             assert_eq!(receipt["outcome_unknown"], false, "{receipt}");
             assert_eq!(receipt["committed"], false);
+            assert!(receipt["signal_id"].is_null());
+            // The companion projection strips the LISTENER_NOT_FOUND code.
+            let denial = "Target listener was revoked";
+            assert_eq!(receipt["error"], denial, "{receipt}");
             assert!(published().is_empty() && allocated().is_empty() && count() == 0);
+            if case == LateUnsent {
+                // The actual receipt timer ends Sending. Then expire the UI protection
+                // window without issuing any lookup or modifying the draft.
+                wait(|| inspect(&f, ui).directory("composer_send")["enabled"] == true);
+                f.send(ui, json!({"op":"test_composer_time","seconds":1800.0}));
+                let expired = inspect(&f, ui);
+                assert_eq!(expired.directory("composer_send")["enabled"], false);
+                assert!(expired.directory("composer_error")["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Retry protection expired"));
+                assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+            }
             f.send(ui, receipt);
-            assert_eq!(
-                inspect(&f, ui).directory("composer_input")["text"],
-                "Approved"
-            );
+            let rejected = inspect(&f, ui);
+            assert_eq!(rejected["composer_open"], true);
+            assert_eq!(rejected.directory("composer_input")["text"], "Approved");
+            assert_eq!(rejected.directory("composer_send")["enabled"], true);
+            assert_eq!(rejected.directory("composer_error")["text"], denial);
+            assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
             listen();
-            let retry = submit();
+            let retry = if case == LateUnsent {
+                f.send(
+                    ui,
+                    json!({"op":"test_focus_field","id":"composer_input","caret_only":true}),
+                );
+                enter();
+                latest(&f, ui, "send_signal")
+            } else {
+                submit()
+            };
+            assert_eq!(retry["to"], first["to"]);
+            assert_eq!(retry["message"], first["message"]);
             assert_ne!(retry["request_id"], first["request_id"]);
             assert_eq!(retry["idempotency_key"], first["idempotency_key"]);
             assert!(retry.get("reconcile_only").is_none());
@@ -1411,7 +1447,7 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
                 f.send(ui, json!({"op":"test_cancel_marked"}));
                 wait(|| inspect(&f, ui)["composer_open"] == false);
             }
-            Unsent | LegacySuccess => f.send(ui, receipt.clone()),
+            Unsent | LateUnsent | LegacySuccess => f.send(ui, receipt.clone()),
             Legacy => wait(|| {
                 inspect(&f, ui).directory("composer_error")["text"]
                     .as_str()
@@ -1612,6 +1648,7 @@ fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_l
     }
     let mut current = retry;
     for mut frame in [
+        json!({"op":"composer_result","ok":false,"committed":false,"outcome_unknown":false}),
         json!({"op":"composer_result","ok":false,"committed":true}),
         json!({"op":"composer_result","ok":true,"committed":false}),
         json!({"op":"composer_result","ok":true,"hub":"personal","signal_id":"work:other"}),

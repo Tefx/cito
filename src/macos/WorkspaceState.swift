@@ -135,7 +135,8 @@ struct ComposerAttempts {
                 return (next, .settledOutsideAuthority(submission))
             }
             guard !receipt.failed, receipt.committed ?? (receipt.ok == true) else {
-                if pending != nil, requests.count == 1, receipt.op == "composer_result",
+                // A receipt timeout does not supersede the initial request.
+                if requests.count == 1, receipt.op == "composer_result",
                    receipt.ok == false, receipt.committed == false, receipt.outcome_unknown == false {
                     return (next, .rejected(submission, message))
                 }
