@@ -71513,7 +71513,7 @@ phases:
 - id: v103
   name: 'V103 Agent Hosts, Dual MCP Transports, Hosted Listener App, Event Push, CLI/Setup
     & Service Pages [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: All v103 steps DONE; dual MCP transports, CLI/setup/plugin SDK, all agent
     host plugins (Pi, Codex, Claude, Antigravity), sandboxed hosted MCP App, event
     push, and service-owned Hub/login pages satisfy AG-01/02/06..10, OPS-01..05, WEB-08,
@@ -72222,7 +72222,7 @@ phases:
       receipts. Live host/OAuth/Docker/interactive GUI checks remain UNPROVEN.
   - id: v103.gate
     name: Phase v103 Agent Hosts, MCP, CLI & Service Pages Gate
-    status: claimed
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -72282,6 +72282,17 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-13T02:14:28.940016Z'
+    done_at: '2026-12-13T02:14:47.553428+00:00'
+    evidence: 'DELTA Gate PASS at git:717cc27e25c9e08ddd5d965eae056e845ecccb47 (/tmp/cito-v103-gate.report.json,
+      schema+binding valid:true, evidence_disposition:POSITIVE_GATE_EVIDENCE, 0 blocking
+      findings, 23/23 scoped requirements PROVEN; git diff --exit-code 717cc27e HEAD
+      -- . '':!plan.yaml'' exited 0). Closed v103.gate.reviewed-join-resolves-dns-under-account-publication:
+      save_hub completes endpoint validation/DNS resolution before acquiring ACCOUNT_PUBLICATION,
+      rechecks saved OIDC subject under lock through atomic config persistence, and
+      enforces current-port self-join rejection without network I/O under ACCOUNT_PUBLICATION.
+      Backed by 129 daemon tests, 45 native discovery/setup tests, 5/5 live loopback
+      black-box scenarios, and reused fed100b3 receipts; known v102 light-mode contrast
+      issue and external/interactive host flows remain UNPROVEN/deferred to v102/v104.'
   - id: v103.fix-verify-findings
     name: Fix v103 Verification Findings (Unnamed Hub Hostname Leak, MCP App Send
       Again & Landing Copy Test)
