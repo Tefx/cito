@@ -78724,7 +78724,7 @@ phases:
   - id: v106.workspace-reply-empty-identity-and-query
     name: Derived Reply Relation, Empty-State Refit, Hub-Canonical Reply Identity,
       UTF-8 Query Alignment & E2E Matrix (S-3, M-4, M-6, M-7, M-8)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: contract-and-simplicity]\
       \ [REQUIRES_SKILL: dse-closure]\n\nDeliver (Closing `[S-3]` derived reply relation,\
@@ -78808,6 +78808,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T16:46:20.677599Z'
+    done_at: '2026-12-14T17:13:30.437674+00:00'
+    evidence: Integrated as e6d6ae2113c97c0b2d5ad66e246fe4a73f82910f on ux/experience-rebuild
+      (worktree cleaned, CodeGraph synced). Closed S-3 single derived composerRepliesToSelection
+      predicate across InboxSurface/DirectorySurface; M-4 bottom-up layoutDirectoryEmptyState
+      recenter/refit across 1200->480->wide in Directory and Inbox; M-6 Hub-canonical
+      sameReplyTarget comparison within Hub across openComposer/submitComposer/ReplyAck
+      without rewriting submitted target or loosening cross-Hub equality; M-7 UTF-8
+      byte equality (utf8.elementsEqual) across Scope/ActivityProjection/Companion/DirectorySurface
+      aligning NFC<->NFD with Rust state.rs:matches_activity; M-8 full E2E real-daemon
+      mixed CJK/Markdown tail scroll in overlay & legacy scroller styles, pending->full,
+      split<->compact<->split, draft/focus preservation, and clipboard/raw fidelity.
+      Both Swift -typecheck -warnings-as-errors & rustfmt --check passed; ui::directory
+      53, render_stability 19, oracle_e2e 56/1 ignored passed (0 failures).
   - id: v106.consolidate-captures-docs-and-release
     name: Consolidation, Real Light/Dark Captures, Docs Parity, Heavy Workspace Suite,
       Release Build & Isolated Smoke (M-8)
