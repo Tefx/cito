@@ -77141,7 +77141,7 @@ phases:
   - id: v105.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
       Parity Review
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\nauthority_refs:\
       \ local:sig_47456098fe98481e9d37213b00d80327, local:sig_2449232a5d97491ca5cbf61bfb4d962e,\
       \ local:sig_01142bb236b8422898d4497d65d65121, local:sig_adb2c72dd9304cf0bf687627fdbba487,\
@@ -77214,8 +77214,6 @@ phases:
     depends_on:
     - v105.fix-rename-validation-notice-leak
     agent: doc-reviewer
-    claimed_by: doc-reviewer
-    claimed_at: '2026-12-14T02:48:33.958337Z'
   - id: v105.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
     status: pending
