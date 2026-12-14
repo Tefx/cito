@@ -516,10 +516,23 @@ fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
             );
         }
         assert_eq!(after.directory(spectator)["hovered"], true);
-        assert_eq!(
-            after.directory(&format!("msg_dir:personal:{selected}"))["enabled"],
-            true
+        let bar = after.directory("directory_selection_actions");
+        let title = format!(
+            "Selected: {}",
+            after.directory(&format!("dir_title:personal:{selected}"))["text"]
+                .as_str()
+                .unwrap()
         );
+        assert!(
+            nodes(&bar["children"])
+                .iter()
+                .any(|node| node["text"] == title),
+            "expected {title}: {bar}"
+        );
+        let action = format!("msg_dir:personal:{selected}");
+        assert!(nodes(&bar["children"])
+            .iter()
+            .any(|node| node["id"] == action && node["enabled"] == true));
         assert_eq!(render_state(&f, p)["directory_reloads"], reloads);
     }
 }

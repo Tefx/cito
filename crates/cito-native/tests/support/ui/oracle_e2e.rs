@@ -6220,16 +6220,10 @@ fn generate_site_screenshots() {
         let row = format!("{hub}:{}", item["signal_id"].as_str().unwrap());
         let message = item["message"].as_str().unwrap();
         let preview = stream.directory(&format!("act_msg:{row}"));
-        let prefix = if item["unread"] == true {
-            "Unread · "
-        } else {
-            ""
-        };
+        let dot = stream.directory(&format!("act_unread:{row}"));
+        assert_eq!(dot["hidden"], item["unread"] != true);
         assert_eq!(preview["hidden"], false);
-        assert_eq!(
-            preview["text"],
-            format!("{prefix}{}", message.lines().next().unwrap())
-        );
+        assert_eq!(preview["text"], message.lines().next().unwrap());
         assert!(
             preview["label_measured_width"].as_f64().unwrap()
                 <= preview["label_width"].as_f64().unwrap(),
@@ -6254,11 +6248,16 @@ fn generate_site_screenshots() {
         };
         let title = stream.directory(&format!("act_title:{row}"));
         assert_eq!(title["hidden"], false);
-        assert!(title["text"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("{sender} → {to} · {hub} · ")));
+        assert_eq!(title["text"], format!("{sender} → {to} · {hub}"));
         assert_eq!(title["tooltip"], title["text"]);
+        let time = stream.directory(&format!("act_time:{row}"));
+        let right_edge =
+            |node: &Value| node["x"].as_f64().unwrap() + node["width"].as_f64().unwrap();
+        assert_eq!(time["hidden"], false);
+        assert_eq!(time["y"], title["y"]);
+        assert!(right_edge(&title) < time["x"].as_f64().unwrap());
+        assert_eq!(right_edge(&time), right_edge(&preview));
+        assert!(!time["text"].as_str().unwrap().is_empty());
         control(&f, p, &format!("activity_row:{row}"));
         let reader = inspect_as(&f, p, Some("dark"));
         let reply = reader.directory(&format!("reader_reply:{row}"));

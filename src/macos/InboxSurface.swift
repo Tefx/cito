@@ -3,11 +3,24 @@ import AppKit
 final class WorkspaceView: NSView {
     let reader = MessageReaderView(frame: .zero)
     let selectionActions = NSView()
+    let selectionTitle = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 20), size: 12, weight: .semibold)
     let readerDivider = roundedView(.zero, radius: 0, color: .separatorColor)
     var onResize: (() -> Void)?
+    var onWindowUpdate: (() -> Void)?
     var reading = false
     var compact: Bool { bounds.width < 720 }
-    var listWidth: CGFloat { min(320, max(248, (bounds.width * 0.32).rounded())) }
+    var listWidth: CGFloat { min(480, (bounds.width * 0.54).rounded()) }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        let center = NotificationCenter.default
+        if let window { center.removeObserver(self, name: NSWindow.didUpdateNotification, object: window) }
+        if let newWindow {
+            center.addObserver(self, selector: #selector(windowDidUpdate), name: NSWindow.didUpdateNotification, object: newWindow)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    @objc private func windowDidUpdate() { onWindowUpdate?() }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         super.resizeSubviews(withOldSize: oldSize)
@@ -62,7 +75,9 @@ extension Companion {
             confirm: intent.title, destructive: intent == .clearHistory)
         let invoker = directoryFacetControls[intent == .markRead ? "activity_mark_all_read" : "activity_clear"]
         presentConfirmationSheet(alert, over: window, from: invoker) { [weak self] confirmed in
-            guard let self, confirmed else { return }
+            guard let self else { return }
+            self.refreshMessageReader()
+            guard confirmed else { return }
             guard self.directoryVisible, self.matchesActivityProjection, self.workspaceNavigation.scopeRevision == revision,
                   self.directoryVisitGeneration == visit, self.pendingBulkActivityRequest == nil,
                   self.activityProjection.protectedBulk?.supported == true,
@@ -120,6 +135,7 @@ extension Companion {
         layoutWorkspaceChrome()
         if editing && item.replyTarget != nil && !hasUnsavedComposerText { replyToActivity(item) }
         else if workspaceView?.compact == true { directoryPanel?.makeFirstResponder(workspaceView?.reader.back) }
+        updateDirectoryShortcuts()
     }
 
     func refreshMessageReader() {
@@ -130,9 +146,9 @@ extension Companion {
         }
         let item = presentedActivity(selected)
         let identity = item.activityIdentity
-        func command(_ name: String, _ id: String, enabled: Bool = true,
+        func command(_ name: String, _ id: String, enabled: Bool = true, style: MenuControl.Style = .neutral,
                      run: @escaping (Companion, ActivityItem, MenuControl) -> Void) -> MessageReaderView.Action {
-            .init(title: name, id: "\(id):\(identity.controlID)", enabled: enabled) { [weak self] control in
+            .init(title: name, id: "\(id):\(identity.controlID)", enabled: enabled, style: style) { [weak self] control in
                 guard let self, self.directoryVisible, self.matchesActivityProjection, !self.activityClearConfirm,
                       let current = self.selectedActivity, current.activityIdentity == identity else { return }
                 run(self, self.presentedActivity(current), control)
@@ -141,10 +157,12 @@ extension Companion {
         var commands = [
             command("Copy", "reader_copy", enabled: pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)) { app, item, _ in app.copyActivity(item) },
             command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) },
-            command("Remove", "reader_remove", enabled: canDeleteActivity) { app, item, _ in app.deleteActivity(item) }
+            command("Remove", "reader_remove", enabled: canDeleteActivity, style: .destructiveHover) { app, item, control in
+                app.deleteActivity(item, from: control)
+            }
         ]
         if item.isIncomingHuman {
-            commands.insert(command("Reply", "reader_reply", enabled: item.replyTarget != nil) { app, item, _ in app.replyToActivity(item) }, at: 0)
+            commands.insert(command("Reply", "reader_reply", enabled: item.replyTarget != nil, style: .prominent) { app, item, _ in app.replyToActivity(item) }, at: 0)
         }
         if item.isUnreadHuman {
             commands.insert(command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) }, at: 2)

@@ -594,6 +594,123 @@ fn local_candidates_recover_their_resolved_hub_without_listening() {
 }
 
 #[test]
+fn local_rows_do_not_turn_incomplete_network_coverage_into_a_no_match() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    send_ui_fixture(&f, p, frame.clone());
+    control(&f, p, "open_directory");
+    let candidate = |index| {
+        json!({"hub":"personal","harness":"fixture","harness_label":"Fixture",
+        "session_id":format!("local-{index}"),"title":"Review","cwd":"/tmp","repo":"","branch":"",
+        "hub_ready":true,"endpoint_ready":true,"ready_to_listen":true,"needs_reload":false})
+    };
+    let send = |warnings: Value, shown, total| {
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"warnings":warnings,
+            "matched_count":0,"online_count":12,"local_candidates":(0..shown).map(candidate).collect::<Vec<_>>(),
+            "local_candidate_total":total}),
+        );
+        inspect(&f, p)
+    };
+    let initial = send(json!([]), 1, 1);
+    let section = "dir_section:network";
+    assert!(initial
+        .directory("dir_section:no_network_matches")
+        .is_object());
+    assert_eq!(
+        initial.directory("directory_summary")["text"],
+        "0 shown · 0 matched · 12 online · 1 on this Mac"
+    );
+
+    let warning = send(json!(["work: Unavailable"]), 1, 1);
+    assert!(warning
+        .directory("dir_section:no_network_matches")
+        .is_null());
+    assert_eq!(
+        warning.directory("dir_section:network_incomplete")["text"],
+        "Network results may be incomplete"
+    );
+    assert_eq!(
+        warning.directory(section)["instance"],
+        initial.directory(section)["instance"]
+    );
+    send(json!([]), 1, 1);
+    frame["hubs"][1]["status"] = json!("disconnected");
+    send_ui_fixture(&f, p, frame);
+    let offline = inspect(&f, p);
+    assert!(offline
+        .directory("dir_section:network_incomplete")
+        .is_object());
+    let capped = send(json!([]), 50, 57);
+    assert_eq!(
+        capped.directory("directory_summary")["text"],
+        "0 shown · 0 matched · 12 online"
+    );
+}
+
+#[test]
+fn directory_escape_clears_the_focused_search_before_the_draft() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_directory");
+    send_fixture(&f, p, json!({"op":"directory","peers":[peer("review")]}));
+    control(&f, p, "msg_dir:personal:review");
+    super::settlement::input_field_editor(&f, p, "composer_input", "Draft to keep");
+    f.send(p, json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36,"modifiers":["shift"]}));
+    f.send(p, json!({"op":"test_settings_input","id":"composer_input","value":"Second line","via_editor":true}));
+    let editing = inspect(&f, p);
+    assert_eq!(
+        editing.directory("directory_shortcuts")["text"],
+        "↵ Send    ⎋ Close Draft"
+    );
+    let destination = editing.directory("composer_destination");
+    let target = editing.directory("composer_target");
+    let input = editing.directory("composer_input");
+    let send = editing.directory("composer_send");
+    let coord = |node: &Value, key: &str| node[key].as_f64().unwrap();
+    assert_eq!(input["x"], target["x"]);
+    assert!(coord(&destination, "y") > coord(&input, "y") + coord(&input, "height"));
+    assert!(coord(&input, "x") + coord(&input, "width") <= coord(&send, "x"));
+    assert!(
+        coord(&input, "height") > 24.0,
+        "{input}; editors: {}",
+        editing["field_editors"]
+    );
+
+    f.send(p, json!({"op":"test_directory_key","key":"command-f"}));
+    f.send(
+        p,
+        json!({"op":"test_key_event","surface":"directory","character":"r","key_code":15}),
+    );
+    let searching = inspect(&f, p);
+    assert_eq!(searching.directory("directory_search")["text"], "r");
+    assert_eq!(
+        searching.directory("directory_shortcuts")["text"],
+        "⎋ Clear Search"
+    );
+    f.send(
+        p,
+        json!({"op":"test_key_event","surface":"directory","character":"\u{1b}","key_code":53}),
+    );
+    let cleared = inspect(&f, p);
+    assert_eq!(latest(&f, p, "query_directory")["query"], "");
+    assert_eq!(cleared.directory("directory_search")["text"], "");
+    assert_eq!(
+        cleared.directory("composer_input")["text"],
+        "Draft to keep\nSecond line"
+    );
+    assert_eq!(
+        cleared.directory("directory_shortcuts")["text"],
+        "⎋ Close Draft"
+    );
+    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+}
+
+#[test]
 fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -2079,7 +2196,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
     );
     assert_eq!(
         failed.directory("act_msg:personal:review")["text"],
-        "Unread · Review ready"
+        "Review ready"
     );
     assert_eq!(failed.directory("activity_mark_all_read")["enabled"], true);
     f.send(
@@ -2439,11 +2556,11 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         let act = inspect(&f, p);
         assert_eq!(
             act.directory("act_title:personal:legacy-human")["text"],
-            format!("{expected} · personal · Just now")
+            format!("{expected} · personal")
         );
         assert_eq!(
             act.directory("act_msg:personal:legacy-human")["tooltip"],
-            "personal · laptop"
+            "Review complete"
         );
     }
 }
@@ -2504,7 +2621,7 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
         for (view, expected) in [
             (
                 format!("act_title:{key}"),
-                format!(" → {destination} · work · "),
+                format!(" → {destination} · work"),
             ),
             (
                 "reader_text".to_owned(),
@@ -2695,10 +2812,7 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         } else {
             "Checks #1234 · @alice"
         };
-        assert!(row["text"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("{sender} → {destination} · {hub} · ")));
+        assert_eq!(row["text"], format!("{sender} → {destination} · {hub}"));
         assert_eq!(row["tooltip"], row["text"]);
         assert_eq!(reader["accessibility_label"], "Message content");
         let text = reader["text"].as_str().unwrap();
@@ -3188,7 +3302,12 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         "act_filter:me"
     );
     let preview = s.directory("act_msg:personal:personal:sig_unread");
-    assert_eq!(preview["text"], "Unread · Approve?");
+    assert_eq!(preview["text"], "Approve?");
+    assert_eq!(preview["tooltip"], "Approve?");
+    assert_eq!(
+        s.directory("act_unread:personal:personal:sig_unread")["hidden"],
+        false
+    );
     assert_eq!(preview["maximum_lines"], 1);
     assert_eq!(s.directory("act_filter:unread")["border_width"], 0);
     assert_eq!(s.directory("act_filter:me")["border_width"], 0);
@@ -3205,22 +3324,49 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         .iter()
         .any(|n| n["id"].as_str().unwrap_or_default().starts_with("reader_")));
     assert!(!children.iter().any(|n| n["id"] == "online_presence_dot"));
-    assert!(
-        s.directory("act_title:personal:personal:sig_unread")["text"]
-            .as_str()
-            .unwrap()
-            .contains("Just now")
-    );
+    assert!(s.directory("act_time:personal:personal:sig_unread")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Just now"));
     assert_eq!(s.directory("message_reader")["hidden"], false);
     control(&f, p, "reader_remove:personal:personal:sig_unread");
+    let confirmation = inspect(&f, p).directory("confirmation_sheet");
+    assert_eq!(confirmation["default_id"], "confirmation_cancel");
+    assert!(confirmation["informative_text"]
+        .as_str()
+        .unwrap()
+        .contains("mark it read across devices on personal"));
+    assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
+    control(&f, p, "confirmation_cancel");
+    assert!(inspect(&f, p).directory("confirmation_sheet").is_null());
+    assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
+    control(&f, p, "reader_remove:personal:personal:sig_unread");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[activity[0]],"activity_filter":"me","activity_snapshot":"3:fixture"}),
+    );
+    control(&f, p, "confirmation_accept");
+    assert_eq!(
+        inspect(&f, p).directory("directory_warning_label")["text"],
+        "The message changed. Review it and try again."
+    );
+    assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
+    control(&f, p, "reader_remove:personal:personal:sig_unread");
+    control(&f, p, "confirmation_accept");
     wait(|| {
         f.frames(p).iter().any(|v| {
             v["op"] == "clear_activity_history"
                 && v["hub"] == "personal"
                 && v["signal_id"] == "personal:sig_unread"
+                && v["activity_snapshot"] == "3:fixture"
         })
     });
     let deletions = f.frames_for(p, "clear_activity_history").count();
+    let reply = s.directory("reader_reply:personal:personal:sig_unread");
+    let copy = s.directory("reader_copy:personal:personal:sig_unread");
+    assert!(reply["background"].is_array() && reply["background"] != copy["background"]);
+    assert!(reply["x"].as_f64().unwrap() < copy["x"].as_f64().unwrap());
     f.send(p, json!({"op":"test_focus_field","id":"directory_search"}));
     f.send(p, json!({"op":"test_directory_key","key":"delete"}));
     inspect(&f, p);
@@ -3266,7 +3412,11 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         );
         assert_eq!(tiled.directory(long_row)["row_height"], 52);
         assert_eq!(preview["maximum_lines"], 1);
-        assert_eq!(preview["tooltip"], "personal · desktop");
+        assert_eq!(preview["tooltip"], activity[1]["message"]);
+        assert_eq!(
+            tiled.directory("act_unread:personal:personal:sig_read")["hidden"],
+            true
+        );
     }
     send_fixture(
         &f,
@@ -3789,6 +3939,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     control(&f, p, "open_settings");
     let request = || {
         control(&f, p, "reader_remove:personal:sig-0");
+        control(&f, p, "confirmation_accept");
         inspect(&f, p);
         f.frames_for(p, "clear_activity_history")
             .next_back()
@@ -5480,6 +5631,7 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
     assert_eq!(inspect(&f, ui)["composer_open"], false);
     assert_eq!(f.frames_for(ui, "ack_signals").count(), 2);
     press("reader_remove", second.1);
+    control(&f, ui, "confirmation_accept");
     f.action_ok(capture("clear_activity_history", second.0));
     assert_eq!(
         f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=0")[0]["signal_id"],
@@ -5512,7 +5664,7 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
     for hub in ["personal", "work"] {
         assert_eq!(
             initial.directory(&format!("act_title:{hub}:thread:one"))["text"],
-            format!("Build · @bob → You · {hub} · Just now")
+            format!("Build · @bob → You · {hub}")
         );
     }
     control(&f, p, "reader_remove:thread:one");
@@ -6526,7 +6678,19 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
         assert_eq!(s.directory("directory_panel")["width"], expected_width);
         assert_eq!(s.directory("message_reader")["hidden"], compact);
         assert_eq!(s.directory("act_title:personal:stress")["maximum_lines"], 1);
-        assert_eq!(s.directory("act_msg:personal:stress")["maximum_lines"], 1);
+        let preview = s.directory("act_msg:personal:stress");
+        let title = s.directory("act_title:personal:stress");
+        let time = s.directory("act_time:personal:stress");
+        let dot = s.directory("act_unread:personal:stress");
+        let x = |node: &Value| node["x"].as_f64().unwrap();
+        let right = |node: &Value| x(node) + node["width"].as_f64().unwrap();
+        assert_eq!(preview["maximum_lines"], 1);
+        assert!(
+            preview["label_width"].as_f64().unwrap()
+                >= preview["label_measured_width"].as_f64().unwrap()
+        );
+        assert!(right(&title) < x(&time) && right(&dot) < x(&preview));
+        assert_eq!(title["y"], time["y"]);
         f.send(p, json!({"op":"test_directory_key","key":"return"}));
         let reader = inspect(&f, p);
         assert_eq!(reader.directory("message_reader")["hidden"], false);

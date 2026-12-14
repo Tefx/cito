@@ -44,13 +44,28 @@ final class MessageReaderView: NSView {
     }
 
     func layoutReader() {
-        let footer: CGFloat = actions.subviews.isEmpty ? 0 : 36
-        actions.isHidden = footer == 0
+        let buttons = actionIDs.compactMap { id in actions.subviews.first { $0.identifier?.rawValue == id } as? MenuControl }
+        let available = max(0, bounds.width - 24)
+        let gap: CGFloat = 4
+        var rows: [[MenuControl]] = []
+        var remaining: CGFloat = 0
+        for button in buttons {
+            let width = button.unfittedWidth
+            if rows.isEmpty || width > remaining {
+                rows.append([])
+                remaining = available
+            }
+            rows[rows.count - 1].append(button)
+            remaining -= width + gap
+        }
+        let footer: CGFloat = rows.isEmpty ? 0 : 8 + CGFloat(rows.count) * 28
+        actions.isHidden = rows.isEmpty
         let header: CGFloat = back.isHidden ? 0 : 34
         actions.frame = NSRect(x: 0, y: 0, width: bounds.width, height: footer)
-        let buttons = actionIDs.compactMap { id in actions.subviews.first { $0.identifier?.rawValue == id } as? MenuControl }
-        fitActionRow(buttons, width: max(0, bounds.width - 24))
-        layoutBar(in: actions, insetLeft: 12, insetRight: 12, y: 6, height: 24, spacing: 4, leading: buttons)
+        for (index, row) in rows.reversed().enumerated() {
+            fitActionRow(row, width: available, spacing: gap)
+            layoutBar(in: actions, insetLeft: 12, insetRight: 12, y: 6 + CGFloat(index) * 28, height: 24, spacing: gap, leading: row)
+        }
         back.frame = NSRect(x: 12, y: bounds.height - 32, width: back.reservedWidth, height: 24)
         scroll.frame = NSRect(x: 0, y: footer, width: bounds.width, height: max(0, bounds.height - header - footer))
         text.frame.size.width = scroll.contentSize.width
@@ -66,6 +81,7 @@ final class MessageReaderView: NSView {
         let title: String
         let id: String
         var enabled = true
+        var style: MenuControl.Style = .neutral
         let run: (MenuControl) -> Void
     }
 
@@ -78,7 +94,7 @@ final class MessageReaderView: NSView {
             content.append(NSAttributedString(string: value, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]))
         }
         if let item {
-            line("\(item.readerSender)\n", size: CitoMetrics.questionText, weight: .semibold)
+            line("\(item.readerSender)\n", size: 15, weight: .semibold)
             let time = activityDate(item.created_at)?.formatted(date: .abbreviated, time: .shortened) ?? item.created_at
             line("To: \(item.readerDestination)\n\(item.hub) · \(time)\n", size: 12, color: CitoPalette.secondaryText)
             if !item.from_host_name.isEmpty {
@@ -94,7 +110,13 @@ final class MessageReaderView: NSView {
                 line("\nNo authorized reply route. Check Hub access in Details or ask the sender to reconnect.\n", size: 12, color: CitoPalette.warningText)
             }
             line("\n", size: CitoMetrics.readerText)
-            line(item.message, size: CitoMetrics.readerText)
+            if item.isIncomingHuman {
+                let bodyStart = item.message.firstIndex(where: \.isNewline) ?? item.message.endIndex
+                line(String(item.message[..<bodyStart]), size: CitoMetrics.questionText, weight: .medium)
+                line(String(item.message[bodyStart...]), size: CitoMetrics.readerText)
+            } else {
+                line(item.message, size: CitoMetrics.readerText)
+            }
             if item.message_truncated == true {
                 line(waiting ? "\n\nLoading the full message…" : "\n\nThis is a preview. Choose Load Full Message to retrieve the original.", size: 12, color: CitoPalette.secondaryText)
             }
@@ -116,6 +138,7 @@ final class MessageReaderView: NSView {
             for command in commands where !actions.subviews.contains(where: { $0.identifier?.rawValue == command.id }) {
                 let control = MenuControl(command.title, frame: NSRect(x: 0, y: 0, width: 0, height: 24), paddingX: 6)
                 control.identifier = NSUserInterfaceItemIdentifier(command.id)
+                control.style = command.style
                 if command.id.hasPrefix("reader_copy:") {
                     control.setAccessibilityLabel("Copy message")
                     control.reservedTitles = [(command.title, nil), ("✓ Copied", nil)]

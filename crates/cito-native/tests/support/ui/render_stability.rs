@@ -538,6 +538,57 @@ fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
 }
 
 #[test]
+fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["hubs"][0]["auto_listen"] = json!(false);
+    send_ui_fixture(&f, p, frame.clone());
+    control(&f, p, "open_directory");
+    let mut row = peer("review");
+    row["is_self_principal"] = json!(true);
+    row["can_pin"] = json!(true);
+    row["can_rename"] = json!(true);
+    row["session_id"] = json!("review-session");
+    send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
+    let id = "dir_peer:personal:review";
+    let pinned = || f.frames_for(p, "set_listen_mode").count();
+    let pin_from_row = || {
+        f.send(
+            p,
+            json!({"op":"test_directory_menu_command","id":id,"title":"Pin"}),
+        )
+    };
+    let before = inspect(&f, p);
+    assert_eq!(
+        before.directory("more_dir:personal:review")["enabled"],
+        true
+    );
+    pin_from_row();
+    inspect(&f, p);
+    assert_eq!(pinned(), 0);
+
+    frame["hubs"][0]["auto_listen"] = json!(true);
+    send_ui_fixture(&f, p, frame.clone());
+    let after = inspect(&f, p);
+    assert_eq!(
+        after.directory(id)["instance"],
+        before.directory(id)["instance"]
+    );
+    pin_from_row();
+    let pin = latest(&f, p, "set_listen_mode");
+    assert_eq!(pin["listener_id"], row["listener_id"]);
+    assert_eq!(pin["hub"], "personal");
+    assert_eq!(pin["listen_mode"], "manual");
+
+    frame["hubs"][0]["auto_listen"] = json!(false);
+    send_ui_fixture(&f, p, frame);
+    pin_from_row();
+    inspect(&f, p);
+    assert_eq!(pinned(), 1);
+}
+
+#[test]
 fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     let _lock = serial();
     let (f, p) = ui_fixture();

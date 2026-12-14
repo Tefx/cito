@@ -219,7 +219,17 @@ class DirectoryPeerCellView: DirectoryResultCellView {
 final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("DirectoryPeerCell")
 
-    func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], showHub: Bool, sessionMenu: NSMenu?) {
+    private var sessionMenu: (() -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? { menu }
+
+    override var menu: NSMenu? {
+        get { sessionMenu == nil ? super.menu : sessionMenu?() }
+        set { super.menu = newValue }
+    }
+
+    func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], showHub: Bool,
+                   sessionMenu: @escaping () -> NSMenu?) {
         let id = peer.scoped_id
         identifier = Self.reuseID
         inspectionId = "dir_peer:\(id)"
@@ -238,14 +248,49 @@ final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
                   detailID: "dir_meta:\(id)", harness: peer.harness, visual: visual)
         title.toolTip = [title.stringValue, meta].filter { !$0.isEmpty }.joined(separator: " · ")
         title.setAccessibilityHelp(title.toolTip)
-        menu = sessionMenu
+        self.sessionMenu = sessionMenu
     }
 }
 
 final class DirectoryActivityCellView: DirectoryPeerCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("DirectoryActivityCell")
     private var item: ActivityItem?
+    private let time = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+    private let unreadDot = roundedView(.zero, radius: 3, color: CitoPalette.infoText)
     override var activityItem: ActivityItem? { item }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        time.alignment = .right
+        time.maximumNumberOfLines = 1
+        addSubview(time)
+        unreadDot.setAccessibilityElement(true)
+        unreadDot.setAccessibilityRole(.staticText)
+        unreadDot.setAccessibilityLabel("Unread")
+        unreadDot.toolTip = "Unread"
+        addSubview(unreadDot)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { unreadDot.fillColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : CitoPalette.infoText }
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        layoutActivityRow()
+    }
+
+    private func layoutActivityRow() {
+        let right = bounds.width - 12
+        let timeWidth = ceil(time.requiredSingleLineWidth) + 2
+        time.frame = NSRect(x: right - timeWidth, y: 26, width: timeWidth, height: 18)
+        title.frame.size.width = max(0, time.frame.minX - 8 - title.frame.minX)
+        unreadDot.frame = NSRect(x: 52, y: 12, width: 6, height: 6)
+        subtitle.frame.origin.x = unreadDot.isHidden ? 52 : 64
+        subtitle.frame.size.width = max(0, right - subtitle.frame.minX)
+    }
 
     func configure(with item: ActivityItem, harnesses: [String: HarnessMeta]) {
         self.item = item
@@ -253,18 +298,19 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         let id = item.activityIdentity.controlID
         inspectionId = "activity_row:\(id)"
         let harness = item.from_harness ?? item.target_harness
-        let headline = [item.senderPrefix + item.readerDestination,
-                        item.hub, relativeTime(item.created_at)].joined(separator: " · ")
-        let excerpt = (item.isUnreadHuman ? "Unread · " : "") + item.message.singleLineActivityText
+        let headline = "\(item.senderPrefix)\(item.readerDestination) · \(item.hub)"
+        let excerpt = item.message.singleLineActivityText
         setLabels(title: headline, subtitle: excerpt, titleID: "act_title:\(id)", detailID: "act_msg:\(id)",
                   harness: harness, visual: resolveHarnessVisual(harness, harnesses: harnesses))
-        let host = cleanHostDisplay(item.from_host_name)
-        if !host.isEmpty {
-            subtitle.toolTip = "\(item.hub) · \(host)"
-            title.setAccessibilityHelp(subtitle.toolTip)
-        } else {
-            title.setAccessibilityHelp(nil)
-        }
+        time.identifier = NSUserInterfaceItemIdentifier("act_time:\(id)")
+        time.stringValue = relativeTime(item.created_at)
+        let timestamp = activityDate(item.created_at)?.formatted(date: .abbreviated, time: .shortened) ?? item.created_at
+        time.toolTip = timestamp
+        unreadDot.identifier = NSUserInterfaceItemIdentifier("act_unread:\(id)")
+        unreadDot.isHidden = !item.isUnreadHuman
+        subtitle.toolTip = item.message.isEmpty ? nil : item.message
+        title.setAccessibilityHelp([item.hub, cleanHostDisplay(item.from_host_name)].filter { !$0.isEmpty }.joined(separator: " · "))
         title.font = .systemFont(ofSize: CitoMetrics.rowText, weight: item.isUnreadHuman ? .semibold : .medium)
+        layoutActivityRow()
     }
 }

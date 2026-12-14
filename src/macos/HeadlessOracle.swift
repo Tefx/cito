@@ -1232,9 +1232,12 @@ extension Companion {
                     var generated = raw
                     if let target = stripPrefix(prefix, from: raw) {
                         generated = target
-                        if target.hasPrefix(expected + separator) {
+                        if !reader, target == expected + separator + item.hub {
+                            // The row's last field is the Hub name. Time is a separate label.
+                            generated = ""
+                        } else if target.hasPrefix(expected + separator) {
                             generated.removeFirst(expected.count)
-                            if let suffix = stripPrefix(separator + item.hub + " · ", from: generated) {
+                            if reader, let suffix = stripPrefix(separator + item.hub + " · ", from: generated) {
                                 generated = separator + " · " + suffix
                             }
                         }
