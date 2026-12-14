@@ -79192,7 +79192,7 @@ phases:
   - id: v107.swift-ui-primitives
     name: Swift Shared UI Primitives, Native Pickers/Command Menus, Intrinsic Fit
       & Hover-Exit Hook (S8 S9 M5 M4)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79253,6 +79253,14 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T19:17:08.605390Z'
+    done_at: '2026-12-14T19:43:06.987509+00:00'
+    evidence: Integrated as c2cba7ae onto ux/experience-rebuild (worktree removed,
+      CodeGraph synced). Added typed InventoryPicker<Value>, NSMenu.addCommand, CitoPalette.Status
+      + native separator/statusLabel helpers, padding-first layoutBar bar fitting
+      (302pt & 287pt verified via native AppKit probe without font shrinking), and
+      synchronous hover-exit callback on mouseExited/disable/detachment. Verified
+      swiftc -typecheck -warnings-as-errors (both oracle & shipping) 0 warnings, ui::render_stability
+      19/19, ui::menu 38/38.
   - id: v107.swift-shared-core
     name: Swift Shared Settlement Core, Target-Owned Diagnostics, Cross-Window Copy
       & Honest HeadlessOracle (S3 M1 M3 M10 M12)
