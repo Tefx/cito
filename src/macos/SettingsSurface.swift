@@ -9,7 +9,7 @@ enum SettingsTab: String, CaseIterable {
         if Companion.channelControlOps.contains(operation) || operation == "human_inbox_update" { return .channels }
         if Companion.hubOrderOps.contains(operation) { return .hubs }
         switch operation {
-        case "setup_apply", "setup_remove_app", "setup_disconnect_all", "set_launch_at_login": return .apps
+        case "setup_apply", "setup_remove_app", "setup_disconnect_all", "set_launch_at_login", "set_global_shortcut": return .apps
         case "set_host_name", "set_host_hub", "hub_action", "setup_toggle_hub", "setup_remove_hub", "set_auto_listen": return .hubs
         default: return nil
         }
@@ -155,10 +155,13 @@ extension Companion {
             launchAtLogin: settings?.launch_at_login == true, firstSignal: firstSignalStep)
     }
 
-    func acceptSettings(_ value: SettingsPayload, hub: String? = nil, channelSave: PendingControl? = nil, savedRequest: String? = nil, sourceOp: String? = nil, confirmHubSave: Bool = false, savedHub: String? = nil, projectedHostAction: DiagnosticOwner? = nil) {
+    func acceptSettings(_ value: SettingsPayload, hub: String? = nil, channelSave: PendingControl? = nil, savedRequest: String? = nil, sourceOp: String? = nil, confirmHubSave: Bool = false, savedHub: String? = nil, receiptFailed: Bool = false, projectedHostAction: DiagnosticOwner? = nil) {
         let target = settingsHub(value, hub: hub)
         if projectedHostAction != nil || settings?.host_hub.error != value.host_hub.error {
             projectedHostActionOwner = projectedHostAction
+        }
+        if settings?.host_hub.enabled == true && !value.host_hub.enabled {
+            settingsRoot?.sharingOptionsExpanded = false
         }
         settings = value
         reconcileHostName(value.host_name)
@@ -166,7 +169,7 @@ extension Companion {
             settingsChannels.selectedHub = value.hubs.first(where: { $0.enabled })?.name ?? ""
             if settingsVisible && !settingsChannels.selectedHub.isEmpty { emit(["op": "open_settings", "hub": settingsChannels.selectedHub], userInitiated:false) }
         }
-        reconcileHubSettings(value, savedRequest: savedRequest, confirmHubSave: confirmHubSave, savedHub: savedHub)
+        reconcileHubSettings(value, savedRequest: savedRequest, confirmHubSave: confirmHubSave, savedHub: savedHub, receiptFailed: receiptFailed)
         reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)
         reconcileFirstLaunch(value.apps)
     }
@@ -387,6 +390,9 @@ extension Companion {
         let key = key.lowercased()
         guard confirmationSheet?.parent !== settingsPanel || confirmationSheet == nil,
               allowPanelKey(key, in: settingsPanel), !handleTextEditShortcut(key, in: settingsPanel) else { return }
+        let responder = settingsPanel?.firstResponder
+        let field = (responder as? NSTextView)?.delegate as? NSTextField ?? responder as? NSTextField
+        let fieldId = field?.identifier?.rawValue ?? ""
         switch key {
         case "command-comma": openSettingsPanel()
         case "command-w": if headless && settingsVisible { settingsPanel?.performClose(nil) }
@@ -398,26 +404,49 @@ extension Companion {
             if let updates = mountedUpdates {
                 if !updates.cancelConfirmation() { closeUpdates() }
             }
-            else if !draftEditFenceActive && activeSettingsTab == .hubs && hubForm.isOpen {
-                hubForm = HubFormState(); settingsRoot?.joinReview = nil; rebuildSettingsPanel()
+            else if !draftEditFenceActive && activeSettingsTab == .hubs {
+                switch fieldId {
+                case "host_name", "host_hub_port":
+                    guard settingsPanel?.makeFirstResponder(nil) == true else { return }
+                    if fieldId == "host_name" {
+                        hostNameEditor.draft = nil
+                        if case .pending = hostNameEditor.settlement {} else { hostNameEditor.settlement = .idle }
+                    } else {
+                        hostPort.draft = nil
+                        hostPort.error = nil
+                        feedback.expire(.init(.hostPort))
+                    }
+                    rebuildSettingsPanel(syncFields: false, tabs: [.hubs])
+                default:
+                    let owner = field ?? responder as? NSView
+                    if let form: NSView = settingsRoot.flatMap({ findView(in: $0, id: "add_hub_form") }),
+                       owner?.isDescendant(of: form) == true {
+                        guard settingsPanel?.makeFirstResponder(nil) == true else { return }
+                        hubForm = HubFormState(); settingsRoot?.joinReview = nil
+                        rebuildSettingsPanel(syncFields: false, tabs: [.hubs])
+                    } else { closeSettingsPanel() }
+                }
             }
-            else if !draftEditFenceActive && activeSettingsTab == .channels, let mounted = mountedChannelsSettings { cancelChannelEditing(in: mounted) }
+            else if !draftEditFenceActive && activeSettingsTab == .channels, let mounted = mountedChannelsSettings {
+                if !cancelChannelEditing(in: mounted, focused: field ?? responder as? NSView) { closeSettingsPanel() }
+            }
             else { closeSettingsPanel() }
         case "return":
-            if let focused = settingsPanel?.firstResponder as? NSControl, focused is MenuControl || focused is InventoryPicker {
-                if !focused.isHiddenOrHasHiddenAncestor { focused.performClick(nil) }
+            if let focused = responder as? NSControl, focused is MenuControl || focused is InventoryPicker {
+                if focused.isEnabled && !focused.isHiddenOrHasHiddenAncestor { focused.performClick(nil) }
                 return
             }
-            let id = (settingsPanel?.firstResponder as? NSTextView)?.delegate as? NSTextField
-            let field=id?.identifier?.rawValue ?? ""
+            guard let field, settingsFieldControls[fieldId] === field, !field.isHiddenOrHasHiddenAncestor else { return }
             let actionId: String
-            if activeSettingsTab == .hubs && field == "host_hub_port" { actionId="apply_host_hub_port" }
-            else if activeSettingsTab == .hubs && field == "host_name" { actionId="save_host_name" }
-            else if activeSettingsTab == .channels, let (channel, schema) = mountedChannelsSettings?.channelField(field) {
+            if activeSettingsTab == .hubs && fieldId == "host_hub_port" { actionId="apply_host_hub_port" }
+            else if activeSettingsTab == .hubs && fieldId == "host_name" { actionId="save_host_name" }
+            else if activeSettingsTab == .channels, let (channel, schema) = mountedChannelsSettings?.channelField(fieldId) {
                 actionId=(schema.scope == "hub" ? "save_hub_service:" : "save_channel:")+channel.id
-            } else if activeSettingsTab == .hubs && hubForm.isOpen { actionId="submit_add_hub" }
+            } else if activeSettingsTab == .hubs && HubFormState.fieldKeys[fieldId] != nil { actionId="submit_add_hub" }
             else { return }
-            if let root=settingsPanel?.contentView, let control: MenuControl = findView(in:root,id:actionId), control.isEnabled { control.pressed?() }
+            syncLiveDraftEditors(only: field)
+            if let root = settingsRoot, let control: MenuControl = findView(in: root, id: actionId),
+               control.isEnabled && !control.isHiddenOrHasHiddenAncestor { control.pressed?() }
         default: break
         }
     }
@@ -598,7 +627,7 @@ extension Companion {
             layoutSettingsScroll(scroll, top: top)
             switch tab {
             case .apps: buildAppsTab(in: scroll)
-            case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub, previous: previousChannels)
+            case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub)
             case .hubs: buildHubsTab(in: scroll)
             }
             retileSettingsScroll(scroll, style: testScrollerStyleOverride ?? scroll.scrollerStyle)
@@ -779,6 +808,7 @@ extension Companion {
 
         let updates = MenuControl("Updates…", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
         updates.identifier = NSUserInterfaceItemIdentifier("open_updates")
+        updates.reservedTitles = [("Updates…", nil), ("Updates… · Approval Needed", nil)]
         updates.pressed = { [weak self] in self?.showUpdates() }
         footerBar.addSubview(updates)
         layoutBar(in: footerBar, insetLeft: CitoMetrics.settingsInset, insetRight: CitoMetrics.settingsInset, y: 10, height: 24, leading: [loginBtn], trailing: [updates])
@@ -798,11 +828,20 @@ extension Companion {
         login?.state = state
         login?.isHidden = !loginVisible
         login?.isEnabled = loginVisible && !draftEditFenceActive && !isPending("set_launch_at_login")
+        let approval = draftRestartRequest != nil
+        let updates: MenuControl? = findView(in: root, id: "open_updates")
+        let updatesTitle = approval ? "Updates… · Approval Needed" : "Updates…"
+        let updatesChanged = updates?.label.stringValue != updatesTitle
+        if updatesChanged, let updates {
+            updates.clearFeedback(title: updatesTitle, accessibilityLabel: updatesTitle)
+            updates.toolTip = approval ? "An update is waiting for restart approval." : nil
+            layoutSettingsChrome(in: root)
+        }
         let existing = root.subviews.first { $0.identifier?.rawValue == "settings_error_banner" }
         let label: NSTextField? = existing.flatMap { findView(in: $0, id: "settings_error_label") }
         let notice = mountedUpdates == nil ? visibleSettingsBanner : nil
         let ink = notice?.advisory == true ? CitoPalette.warningText : CitoPalette.dangerText
-        guard label?.stringValue != notice?.message || (notice != nil && label?.textColor != ink) else { return loginChanged }
+        guard label?.stringValue != notice?.message || (notice != nil && label?.textColor != ink) else { return loginChanged || updatesChanged }
         existing?.removeFromSuperview()
         if let message = notice?.message {
             let banner=roundedView(NSRect(x:CitoMetrics.settingsInset,y:368,width:root.bounds.width - 2 * CitoMetrics.settingsInset,height:40),radius:6,color:ink.withAppearanceAlpha(0.10))
@@ -863,7 +902,7 @@ extension Companion {
             rebuild(preservingEditor: true)
         }
         recordingGlobalHotKey = false
-        settingsChannels.subscribedHub = ""
+        settingsChannels.subscription = nil
         settingsBannerError = nil; hostPort.error = nil
         if !hubForm.isOpen { hubForm.error = nil }
         settingsDirty = true

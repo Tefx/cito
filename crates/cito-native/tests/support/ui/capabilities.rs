@@ -119,6 +119,17 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
         inspect(&f, ui).settings("global_shortcut_status")["text"],
         "Default · ⌃⌥K"
     );
+    let pending = inspect(&f, ui);
+    for id in [
+        "record_global_shortcut",
+        "clear_global_shortcut",
+        "reset_global_shortcut",
+        "open_uninstall_confirm",
+    ] {
+        assert_eq!(pending.settings(id)["enabled"], false, "{id}");
+        control(&f, ui, id);
+    }
+    assert_eq!(f.frames_for(ui, "set_global_shortcut").count(), 1);
     commit(&save);
     assert_eq!(project()["active_global_shortcut"], "⌃⌥J");
 
@@ -249,6 +260,24 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
         restored.menu("directory_global_shortcut_badge")["text"],
         "⌃⌥K"
     );
+    control(&f, ui, "open_uninstall_confirm");
+    control(&f, ui, "confirmation_accept");
+    let disconnect = super::settlement::latest(&f, ui, "setup_disconnect_all");
+    let pending_disconnect = inspect(&f, ui);
+    for id in [
+        "setup_app:codex",
+        "app_maintenance:pi",
+        "open_uninstall_confirm",
+        "record_global_shortcut",
+        "clear_global_shortcut",
+        "reset_global_shortcut",
+    ] {
+        assert_eq!(pending_disconnect.settings(id)["enabled"], false, "{id}");
+    }
+    f.send(ui, json!({"op":"error","source_op":"setup_disconnect_all","request_id":disconnect["request_id"],"error":"Disconnect rolled back"}));
+    let settled = inspect(&f, ui);
+    assert_eq!(settled.settings("setup_app:codex")["enabled"], true);
+    assert_eq!(settled.settings("record_global_shortcut")["enabled"], true);
 }
 
 fn channels(f: &Fixture, ui: usize, cfg: &Value) -> Value {
@@ -391,6 +420,29 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         cfg["channels"][0]["channel_authority"]
     );
     assert_eq!(action["expected_service_identity"], "new-service");
+    confirm_channel_action(&f, ui, "disconnect_human_channel");
+    let controls = inspect(&f, ui);
+    assert!(controls.settings("toggle_inbox")["tooltip"]
+        .as_str()
+        .unwrap()
+        .contains("all devices and external channels"));
+    assert!(controls.settings("toggle_channel:channel")["tooltip"]
+        .as_str()
+        .unwrap()
+        .contains("your personal destination only"));
+    control(&f, ui, "unpair_channel:channel");
+    assert!(
+        inspect(&f, ui).settings("confirmation_sheet")["informative_text"]
+            .as_str()
+            .unwrap()
+            .contains("other accounts are not changed")
+    );
+    control(&f, ui, "confirmation_accept");
+    let unpair = super::settlement::latest(&f, ui, "channel_unpair");
+    assert_eq!(unpair["expected_authority"], action["expected_authority"]);
+    assert_eq!(unpair["expected_service_identity"], "new-service");
+    assert_eq!(unpair["reset_hub"], false);
+    assert_eq!(unpair["reset_user"], true);
 }
 
 #[test]
@@ -552,8 +604,13 @@ fn v48_host_hub_and_nonconnected_drawers_gate_only_projected_affordances() {
         cfg["host_hub"]["error"] = json!("Sharing stopped");
         f.send(ui, json!({"op":"settings","settings":cfg}));
         let s = inspect(&f, ui);
+        if !enabled {
+            assert!(s.settings("host_hub_options_pane").is_null());
+            control(&f, ui, "host_hub_options");
+        }
+        let expanded = inspect(&f, ui);
         assert_eq!(
-            s.settings("copy_host_hub_token")["hidden"],
+            expanded.settings("copy_host_hub_token")["hidden"],
             mode != "token" || token.is_empty()
         );
         let invite = s.settings("copy_hub_invite");
@@ -651,9 +708,17 @@ fn v48_failed_destructive_receipts_preserve_drafts_and_newer_intent() {
         if ok {
             f.send(ui, json!({"op":"test_settings_input","id":"channel_field:channel:account","value":value}));
         }
-        f.send(ui, json!({"op":if ok {"settings"} else {"error"},"ok":ok,"committed":ok,"source_op":"channel_unpair","request_id":request["request_id"],"hub":request["hub"],"channel_id":"channel","error":if ok {Value::Null} else {json!("Permission denied")}}));
+        f.send(ui, json!({"op":if ok {"settings"} else {"error"},"ok":ok,"committed":ok,"source_op":"channel_unpair","request_id":request["request_id"],"hub":request["hub"],"channel_id":"channel","error_code":if ok {Value::Null} else {json!("CHANNEL_AUTHORITY_MISMATCH")},"error":if ok {Value::Null} else {json!("Review the current channel and try again.")}}));
+        let settled = inspect(&f, ui);
+        if !ok {
+            assert_eq!(settled.settings("unpair_channel:channel")["enabled"], true);
+            assert!(settled.settings("settings_error_label")["text"]
+                .as_str()
+                .unwrap()
+                .contains("Review the current channel"));
+        }
         assert_eq!(
-            inspect(&f, ui).settings("channel_field:channel:account")["text"],
+            settled.settings("channel_field:channel:account")["text"],
             value
         );
     }

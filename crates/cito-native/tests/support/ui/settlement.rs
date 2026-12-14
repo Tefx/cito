@@ -155,7 +155,12 @@ let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], t
 c.recordingGlobalHotKey = true
 editor.setMarkedText("a", selectedRange: NSRange(location:1,length:0), replacementRange: NSRange(location:NSNotFound,length:0))
 precondition(!c.recordGlobalHotKey(esc, in: w) && c.recordingGlobalHotKey)
+for key in ["escape", "return", "command-w", "command-comma", "command-k", "command-1", "command-2", "command-3"] {
+    precondition(!c.allowPanelKey(key, in: w))
+    precondition(w.firstResponder === editor && editor.hasMarkedText())
+}
 editor.unmarkText()
+precondition(c.allowPanelKey("command-2", in: w))
 precondition(c.recordGlobalHotKey(esc, in: w) && !c.recordingGlobalHotKey && c.globalHotKeyPreference == .custom(custom))
 c.settingsPanel = nil
 c.ensureDirectoryPanel()
@@ -348,6 +353,89 @@ print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observe
     );
     assert_eq!(f.frames_for(p, "set_global_shortcut").count(), 2);
     assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+}
+
+#[test]
+fn update_recovery_retries_the_failed_operation_and_delivery_mode_requires_restart_approval() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.daemon(&[]);
+    let mut cfg = settings();
+    cfg["channels"][0]["supports_outbound_only"] = json!(true);
+    cfg["apps"][0]["status"] = json!("repair_needed");
+    open_settings(&f, p, &cfg, "apps");
+    let mut update = super::capabilities::update_fixture(
+        &f.snapshot()["update"],
+        "standalone_managed",
+        "available",
+        Some("0.99.0"),
+    );
+    let push = |update: &Value| {
+        let mut frame = state();
+        frame["update"] = update.clone();
+        send_ui_fixture(&f, p, frame);
+    };
+    push(&update);
+    control(&f, p, "open_updates");
+    for (op, title) in [
+        ("check_for_updates", "Check Again"),
+        ("install_update", "Retry Install"),
+    ] {
+        control(&f, p, op);
+        let attempt = latest(&f, p, op);
+        let mut failed = update.clone();
+        failed["progress"] = json!("failed");
+        failed["error"] = json!("Update operation failed");
+        f.send(p, json!({"op":"error","source_op":op,"request_id":attempt["request_id"],"ok":false,"error":failed["error"],"update":failed}));
+        assert_eq!(inspect(&f, p).settings("retry_update")["text"], title);
+        control(&f, p, "retry_update");
+        let retry = latest(&f, p, op);
+        assert_ne!(retry["request_id"], attempt["request_id"]);
+        if op == "install_update" {
+            assert_eq!(retry["version"], attempt["version"]);
+        }
+        f.send(p, json!({"op":"state","source_op":op,"request_id":retry["request_id"],"ok":true,"committed":true,"update":update}));
+    }
+    control(&f, p, "close_updates");
+    control(&f, p, "settings_tab:channels");
+    control(&f, p, "edit_hub_service:channel");
+    control(&f, p, "channel_delivery_mode:channel:outbound_only");
+    control(&f, p, "settings_tab:apps");
+    update["progress"] = json!("staged");
+    update["restart_request"] = json!("approval");
+    push(&update);
+    assert!(inspect(&f, p).settings("update_confirmation").is_object());
+    assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 0);
+    control(&f, p, "close_updates");
+    assert_eq!(
+        inspect(&f, p).settings("open_updates")["text"],
+        "Updates… · Approval Needed"
+    );
+    control(&f, p, "open_updates");
+    control(&f, p, "confirm_update");
+    assert_eq!(latest(&f, p, "confirm_staged_restart")["confirm"], true);
+    control(&f, p, "close_updates");
+    let fenced = inspect(&f, p);
+    assert_eq!(fenced.settings("open_updates")["text"], "Updates…");
+    for id in [
+        "setup_app:pi",
+        "remove_app:pi",
+        "open_uninstall_confirm",
+        "record_global_shortcut",
+        "clear_global_shortcut",
+        "reset_global_shortcut",
+    ] {
+        assert_eq!(fenced.settings(id)["enabled"], false, "{id}");
+        control(&f, p, id);
+    }
+    for op in [
+        "setup_apply",
+        "setup_remove_app",
+        "setup_disconnect_all",
+        "set_global_shortcut",
+    ] {
+        assert_eq!(f.frames_for(p, op).count(), 0, "{op}");
+    }
 }
 
 #[test]
@@ -2942,6 +3030,9 @@ fn menu_close_removes_inline_rename_without_a_background_frame() {
         json!({"op":"test_focus_field","id":"rename_field:personal:repo-abcdefghijkl"}),
     );
     assert_eq!(render_state(&f, p)["mounted_rename"], true);
+    f.send(p, json!({"op":"test_key_event","surface":"menu","character":"\r","key_code":36,"repeat":true}));
+    assert_eq!(render_state(&f, p)["mounted_rename"], true);
+    assert_eq!(f.frames_for(p, "rename_session").count(), 0);
     f.send(p, json!({"op":"test_menu_close"}));
     let closed = render_state(&f, p);
     assert_eq!(
@@ -3006,7 +3097,7 @@ fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
         f.send(p, json!({"op":"settings","source_op":"set_host_hub","ok":true,"request_id":request["request_id"],"settings":cfg}));
         let s = inspect(&f, p);
         let apply = s.settings("apply_host_hub_port");
-        assert_eq!(apply["text"], "Apply");
+        assert_eq!(apply["text"], "Apply Port");
         assert_eq!(apply["enabled"], true);
         assert_eq!(s.settings("host_hub_port")["text"], " 4600 ");
     }

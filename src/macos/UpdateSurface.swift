@@ -96,6 +96,7 @@ final class UpdateSurface: NSView {
         let error: String?
         let confirmation: Confirmation?
         let restart: String?
+        let retryInstall: Bool
     }
 
     private static let releases = URL(string: "https://github.com/Tefx/cito/releases")!
@@ -171,7 +172,8 @@ final class UpdateSurface: NSView {
         let candidate = UpdateCandidate(state)
         if let confirmation, confirmation.candidate != candidate || companion.updateBusy { self.confirmation = nil }
         let view = Presentation(update: state, pending: companion.pendingUpdateProgress,
-                                error: state?.error ?? companion.updateOperationError, confirmation: confirmation, restart: companion.draftRestartRequest)
+                                error: companion.updateOperationError ?? state?.error, confirmation: confirmation,
+                                restart: companion.draftRestartRequest, retryInstall: companion.updateInstallFailed)
         guard rendered != view else { return }
         rendered = view
         let priorFocus = (window?.firstResponder as? MenuControl).flatMap { $0.isDescendant(of: self) ? $0.identifier?.rawValue : nil }
@@ -215,7 +217,7 @@ final class UpdateSurface: NSView {
         }
         notes.setAccessibilityRole(.link)
         notes.toolTip = release.absoluteString
-        check.isEnabled = !companion.updateBusy && confirmation == nil
+        check.isEnabled = !companion.updateBusy && confirmation == nil && view.restart == nil
         layoutBar(in: self, insetLeft: inset, y: top - 101, height: 24, leading: [check, notes])
 
         let progress: UpdateState.Progress
@@ -284,7 +286,15 @@ final class UpdateSurface: NSView {
             detail.lineBreakMode = .byWordWrapping
             detail.cell?.truncatesLastVisibleLine = true
             detail.toolTip = error
-            let retry = button("Retry", "retry_update", action: checkForUpdates)
+            let retry: MenuControl
+            if view.retryInstall, let candidate, !candidate.homebrew {
+                retry = button("Retry Install", "retry_update") { [weak self] in
+                    self?.requestInstall(candidate, hasDrafts: false)
+                }
+            } else {
+                retry = button("Check Again", "retry_update", action: checkForUpdates)
+            }
+            retry.isEnabled = !companion.updateBusy
             recovery.append(retry)
             if state?.install_ownership != .homebrewManaged {
                 let manualURL = Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg")

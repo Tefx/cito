@@ -64,6 +64,13 @@ private final class RemoteMCPCard: SurfaceView {
 }
 
 extension Companion {
+    private func appActionsBlocked(_ app: String? = nil) -> Bool {
+        draftEditFenceActive || isPending("setup_disconnect_all") || pendingControls.values.contains {
+            (["setup_apply", "setup_remove_app"].contains($0.op) && (app == nil || $0.target == app)) ||
+                (app == nil && $0.op == "set_global_shortcut")
+        }
+    }
+
     var remoteMCPGuideDestination: URL? {
         guard !headless else { return nil }
         return URL(string: "https://tefx.github.io/cito/docs/guide.html#cloud-chat")
@@ -252,11 +259,10 @@ extension Companion {
             }
             let applying = isPending("setup_apply", target: app.id)
             let disconnecting = isPending("setup_remove_app", target: app.id)
-            let actionable = !checking && !applying && !disconnecting && !isPending("setup_disconnect_all")
+            let actionable = !checking && !appActionsBlocked(app.id)
             let apply = { [weak self] in
                 guard let self, let current = resolvedSettingsApps.first(where: { $0.id == app.id }),
-                      current.status != "checking", !isPending("setup_disconnect_all"), !isPending("setup_apply", target: app.id),
-                      !isPending("setup_remove_app", target: app.id) else { return }
+                      current.status != "checking", !appActionsBlocked(current.id) else { return }
                 if current.status == "not_configured", case .setup = firstSignalStep,
                    !resolvedSettingsApps.contains(where: { self.isPending("setup_apply", target: $0.id) }) {
                     settingsRoot?.firstSignal = FirstSignalFlow(app: current.id)
@@ -266,8 +272,7 @@ extension Companion {
             }
             let disconnect = { [weak self] in
                 guard let self, let current = resolvedSettingsApps.first(where: { $0.id == app.id }),
-                      current.isConfigured || current.status == "repair_needed", !isPending("setup_apply", target: app.id),
-                      !isPending("setup_remove_app", target: app.id), !isPending("setup_disconnect_all") else { return }
+                      current.isConfigured || current.status == "repair_needed", !appActionsBlocked(current.id) else { return }
                 emit(["op":"setup_remove_app","harness":app.id])
             }
             var trailing: [NSView] = []
@@ -339,7 +344,7 @@ extension Companion {
             width: MenuControl.intrinsicWidth("Disconnect Agent Apps…"), height: 24))
         disconnect.identifier = NSUserInterfaceItemIdentifier("open_uninstall_confirm")
         disconnect.style = .destructiveHover
-        disconnect.isEnabled = !isPending("setup_disconnect_all")
+        disconnect.isEnabled = !appActionsBlocked()
         disconnect.pressed = { [weak self] in self?.presentUninstallAlert() }
         appsView.addSubview(disconnect)
         mountSettingsCards(appsView, on: scroll)
@@ -371,12 +376,12 @@ extension Companion {
         let recordTitle = recordingGlobalHotKey ? "Recording…" : activeGlobalHotKeyBinding == nil ? "Record…" : "Change…"
         let record = MenuControl(recordTitle, frame: NSRect(x: 0, y: 0, width: 0, height: 24))
         record.identifier = NSUserInterfaceItemIdentifier("record_global_shortcut")
-        record.isEnabled = !draftEditFenceActive
+        record.isEnabled = !shortcutControlsBlocked
         record.reservedTitles = recordTitles.map { ($0, nil) }
         record.setAccessibilityLabel(recordingGlobalHotKey ? "Recording Global Shortcut" : "Record Global Shortcut")
         record.toolTip = "Record a shortcut with Command, Option, or Control. Press Esc to cancel."
         record.pressed = { [weak self, weak record] in
-            guard let self, !draftEditFenceActive, activeSettingsTab == .apps, !recordingGlobalHotKey else { return }
+            guard let self, !shortcutControlsBlocked, activeSettingsTab == .apps, !recordingGlobalHotKey else { return }
             recordingGlobalHotKey = true
             settingsPanel?.makeFirstResponder(record)
             rebuildSettingsPanel(tabs: [.apps])
@@ -384,9 +389,9 @@ extension Companion {
         let clear = MenuControl("Clear", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
         clear.identifier = NSUserInterfaceItemIdentifier("clear_global_shortcut")
         clear.setAccessibilityLabel("Clear Global Shortcut")
-        clear.isEnabled = activeGlobalHotKeyBinding != nil || recordingGlobalHotKey || globalHotKeyError != nil
-        clear.pressed = { [weak self] in
-            guard let self else { return }
+        clear.isEnabled = !shortcutControlsBlocked && (activeGlobalHotKeyBinding != nil || recordingGlobalHotKey || globalHotKeyError != nil)
+        clear.pressed = { [weak self, weak record] in
+            guard let self, !shortcutControlsBlocked else { return }
             clearGlobalHotKey()
             settingsPanel?.makeFirstResponder(record)
             rebuildSettingsPanel(tabs: [.apps])
@@ -396,8 +401,9 @@ extension Companion {
         reset.setAccessibilityLabel("Reset Global Shortcut to Default")
         reset.toolTip = "Restore the default shortcut (\(GlobalHotKey.Binding.standard.title))"
         reset.isHidden = globalHotKeyPreference == .default && activeGlobalHotKeyBinding != nil
-        reset.pressed = { [weak self] in
-            guard let self else { return }
+        reset.isEnabled = !shortcutControlsBlocked
+        reset.pressed = { [weak self, weak record] in
+            guard let self, !shortcutControlsBlocked else { return }
             setGlobalHotKeyDefault()
             settingsPanel?.makeFirstResponder(record)
             rebuildSettingsPanel(tabs: [.apps])
@@ -411,7 +417,7 @@ extension Companion {
     }
 
     func presentUninstallAlert() {
-        guard let window = settingsPanel, !isPending("setup_disconnect_all") else { return }
+        guard let window = settingsPanel, !appActionsBlocked() else { return }
         let alert = makeConfirmationAlert(title: "Disconnect Agent Apps?",
             detail: "This disconnects all Agent Apps from Cito. Local data and Hub settings are kept unless you choose to delete them.",
             confirm: "Disconnect Apps", destructive: true)
@@ -426,9 +432,9 @@ extension Companion {
         }
         presentConfirmationSheet(alert, over: window) { [weak self] confirmed in
             guard let self else { return }
-            if confirmed && !isPending("setup_disconnect_all") {
+            if confirmed && !appActionsBlocked() {
+                recordingGlobalHotKey = false
                 emit(["op": "setup_disconnect_all", "purge_data": alert.suppressionButton?.state == .on])
-                rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
             }
             if settingsVisible, let request = draftRestartRequest,
                updateState?.progress == .staged, updateState?.restart_request == request {

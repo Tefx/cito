@@ -49,11 +49,15 @@ private enum HubServiceState {
     }
 }
 
-private enum ChannelDeliveryMode: String, CaseIterable {
+enum ChannelDeliveryMode: String, CaseIterable {
     case primary
     case outboundOnly = "outbound_only"
 
     var title: String { self == .primary ? "Replies & Alerts (Primary)" : "Alerts Only (Shared Bot)" }
+}
+
+private extension ChannelSetupItem {
+    var projectedDeliveryMode: ChannelDeliveryMode { inbound_mode.flatMap(ChannelDeliveryMode.init(rawValue:)) ?? .primary }
 }
 
 private let hubServiceStatusFrame = NSRect(x: 0, y: 0, width: 164, height: 14)
@@ -67,7 +71,6 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     var settlementFocus: [String]?
     private weak var companion: Companion?
     private var actionRefreshes: [() -> Void] = []
-    fileprivate var deliveryModes: [String: ChannelDeliveryMode] = [:]
 
     init(hub: String, authority: Hub?, channels: [ChannelSetupItem], companion: Companion) {
         self.hub = hub
@@ -280,19 +283,30 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         return (values, complete)
     }
 
-    private func testAllowed(_ channel: ChannelSetupItem, in companion: Companion) -> Bool {
-        canAct(in: companion) && channel.hub_ready == true && channel.can_test == true && candidate(channel, in: companion).complete
+    private func testBlockReason(_ channel: ChannelSetupItem, in companion: Companion) -> String? {
+        if companion.draftEditFenceActive { return "Cito is preparing to restart." }
+        if companion.channelHubReadiness(hub) != .connected { return "Connect to this Hub before sending a test." }
+        if !canAct(in: companion) { return "Reload the channel settings before sending a test." }
+        if channel.hub_ready != true { return "Configure the shared Hub service first." }
+        if channel.can_test != true { return "This destination does not currently allow a test." }
+        if !candidate(channel, in: companion).complete { return "Fill in the required channel fields before sending a test." }
+        return nil
     }
 
     private func refreshTestControl(channel id: String, in companion: Companion) {
         guard let test: MenuControl = companion.findView(in: self, id: "test_channel:\(id)") else { return }
+        let reason: String?
         if companion.isPending("channel_test", hub: hub, target: id) {
             test.setPending("Testing…")
+            reason = "A test is already in progress for this channel."
         } else {
             test.clearFeedback(title: "Send Test", accessibilityLabel: "Send Test")
-            test.toolTip = "Send Test"
-            test.isEnabled = currentChannel(id, in: companion).map { testAllowed($0, in: companion) } == true
+            if let channel = currentChannel(id, in: companion) { reason = testBlockReason(channel, in: companion) }
+            else { reason = "This channel is no longer available here." }
+            test.isEnabled = reason == nil
         }
+        test.toolTip = reason ?? "Send Test"
+        test.setAccessibilityHelp(reason)
     }
 
     func refreshSaveControl(channel id: String, scope: String) {
@@ -381,7 +395,10 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             action["values"] = candidate(channel, scope: scope, in: companion).values
             if scope == "hub" {
                 action["scope"] = scope
-                if channel.supports_outbound_only == true, let mode = deliveryModes[id] { action["inbound_mode"] = mode.rawValue }
+                if channel.supports_outbound_only == true {
+                    let draft = companion.settingsChannels.editors[editorKey(id, in: companion)]?.deliveryMode
+                    action["inbound_mode"] = (draft ?? channel.projectedDeliveryMode).rawValue
+                }
             } else {
                 action["enabled"] = true
                 if let service = channel.service_identity, !service.isEmpty { action["expected_service_identity"] = service }
@@ -392,7 +409,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             action["op"] = "channel_pair"
             action["values"] = candidate(channel, scope: "user", in: companion).values
         case .test:
-            guard testAllowed(channel, in: companion), !companion.isPending("channel_test", hub: hub, target: id) else { return }
+            guard testBlockReason(channel, in: companion) == nil, !companion.isPending("channel_test", hub: hub, target: id) else { return }
             action["op"] = "channel_test"
             action["values"] = candidate(channel, in: companion).values
         }
@@ -418,10 +435,11 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
               companion.activeSettingsTab == .channels, companion.mountedUpdates == nil, canAct(in: companion),
               let row = currentChannel(id, in: companion), intent.allowed(row, companion),
               let captured = row.channel_authority else { return }
+        let serviceIdentity = row.service_identity
         let account = companion.channelsPresentation(hub: hub).user
         let target = "\(row.display_name) on \(hub)"
         let scope = intent == .clearService
-            ? "Clear the shared service configuration for \(target). It will stop serving this Hub until configured again. Personal bindings are kept."
+            ? "Clear the shared service configuration for \(target) for everyone on this Hub. The service stops until configured again. Personal bindings are kept."
             : "Remove the personal binding for @\(account) from \(target). The shared Hub service and other accounts are not changed."
         let hub = self.hub
         companion.presentConfirmationSheet(companion.makeConfirmationAlert(title: "\(intent.title): \(target)?",
@@ -430,11 +448,11 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
                   companion.activeSettingsTab == .channels, companion.mountedUpdates == nil,
                   let mounted = companion.mountedChannelsSettings, mounted.hub == hub, mounted.canAct(in: companion), !companion.isPending(intent.operation, hub: hub, target: id),
                   let current = mounted.currentChannel(id, in: companion), intent.allowed(current, companion),
-                  current.channel_authority == captured, current.service_identity == row.service_identity else { return }
+                  current.channel_authority == captured, current.service_identity == serviceIdentity else { return }
             companion.emit(["op": intent.operation, "hub": hub, "channel_id": id,
                             "reset_hub": intent == .clearService, "reset_user": intent == .unpair,
                             "expected_authority": captured.wireValue,
-                            "expected_service_identity": row.service_identity as Any? ?? NSNull()])
+                            "expected_service_identity": serviceIdentity as Any? ?? NSNull()])
         }
     }
 
@@ -661,7 +679,9 @@ extension Companion {
                     }
                     return draft == nil || current == normalizedChannelFieldValue(field.value, type: field.type)
                 }
-                acknowledged = (scope: entry.scope, values: entry.values, unchanged: unchanged)
+                let modeUnchanged = ui.deliveryMode == nil || ui.deliveryMode == entry.deliveryMode
+                if entry.scope == "hub", modeUnchanged { ui.deliveryMode = nil }
+                acknowledged = (scope: entry.scope, values: entry.values, unchanged: unchanged && (entry.scope != "hub" || modeUnchanged))
             }
             for field in channel.fields {
                 let draftKey = channelDraftKey(scope: field.scope, key: field.key)
@@ -675,6 +695,7 @@ extension Companion {
                     ui.drafts.removeValue(forKey: draftKey)
                 }
             }
+            if ui.deliveryMode == channel.projectedDeliveryMode { ui.deliveryMode = nil }
             let personalSave = acknowledged?.scope == "user"
             if channel.configured && channel.status != "pairing_pending" && (personalSave || (!preservePairing &&
                 (previous?.configured == false || (!ui.pairingInstruction.isEmpty && (channel.pairing_instruction ?? "").isEmpty)))) {
@@ -723,8 +744,11 @@ extension Companion {
         pendingControls.values.contains { pending in
             guard pending.op == op && pending.hub == hub && pending.target == channel,
                   pending.channelEditor == channelEditorKey(hub: hub, channel: channel), let sent = pending.channelSave, sent.scope == scope else { return false }
-            let fields = settingsChannels.inventory[hub]?.first { $0.id == channel }?.fields ?? []
-            let drafts = settingsChannels.editors[channelEditorKey(hub: hub, channel: channel)]?.drafts ?? [:]
+            let row = settingsChannels.inventory[hub]?.first { $0.id == channel }
+            let ui = pending.channelEditor.flatMap { settingsChannels.editors[$0] }
+            if let mode = sent.deliveryMode, (ui?.deliveryMode ?? row?.projectedDeliveryMode) != mode { return false }
+            let fields = row?.fields ?? []
+            let drafts = ui?.drafts ?? [:]
             return fields.filter { $0.scope == scope }.allSatisfy { field in
                 let draft = drafts[channelDraftKey(scope: field.scope, key: field.key)]
                 return normalizedChannelFieldValue(draft ?? field.value, type: field.type) ==
@@ -744,26 +768,52 @@ extension Companion {
     var mountedChannelsSettings: ChannelsSettingsView? {
         settingsPanel?.contentView?.subviews.lazy.compactMap { ($0 as? NSScrollView)?.documentView as? ChannelsSettingsView }.first
     }
-    func cancelChannelEditing(in view: ChannelsSettingsView) {
-        guard view.ownsAuthority(in: self) else { return }
-        let hub = view.hub
-        let editingGateway = view.channels.filter { settingsChannels.editors[channelEditorKey(hub: hub, channel: $0.id)]?.editingGateway == true }
-        let editing = editingGateway.isEmpty
-            ? view.channels.filter { settingsChannels.editors[channelEditorKey(hub: hub, channel: $0.id)]?.editingPersonal == true }
-            : editingGateway
-        guard !editing.isEmpty else { closeSettingsPanel(); return }
-        for channel in editing {
-            let key = channelEditorKey(hub: hub, channel: channel.id)
-            clearChannelDrafts(channel, scope: editingGateway.isEmpty ? "user" : "hub", hub: hub)
-            if editingGateway.isEmpty { settingsChannels.editors[key]?.resetPersonal() }
-            else { settingsChannels.editors[key]?.resetGateway() }
+    func cancelChannelEditing(in view: ChannelsSettingsView, focused: NSView?) -> Bool {
+        guard let focused, focused.isDescendant(of: view) else { return false }
+        var ancestor: NSView? = focused
+        while let node = ancestor, node !== view {
+            for scope in ["hub", "user"] {
+                if let row = view.channels.first(where: { node.identifier?.rawValue == "stratum_\(scope):\($0.id)" }) {
+                    cancelChannelEditing(in: view, channel: row, scope: scope)
+                    return true
+                }
+            }
+            ancestor = node.superview
         }
-        rebuildSettingsPanel()
+        return false
+    }
+
+    private func cancelChannelEditing(in view: ChannelsSettingsView, channel: ChannelSetupItem, scope: String) {
+        guard !draftEditFenceActive, let window = settingsPanel, view.ownsAuthority(in: self),
+              allowPanelKey("escape", in: window) else { return }
+        syncLiveDraftEditors()
+        let hub = view.hub
+        let key = channelEditorKey(hub: hub, channel: channel.id)
+        let ui = settingsChannels.editors[key]
+        let hasDraft = ui?.drafts.keys.contains { $0.hasPrefix(scope + "|") } == true ||
+            (scope == "hub" && ui?.deliveryMode != nil)
+        guard hasDraft || (scope == "hub" ? ui?.editingGateway : ui?.editingPersonal) == true else { return }
+        let discard = { [weak self, weak window] in
+            guard let self, let window, settingsVisible, activeSettingsTab == .channels,
+                  view.ownsAuthority(in: self), !draftEditFenceActive,
+                  window.makeFirstResponder(nil) else { return }
+            clearChannelDrafts(channel, scope: scope, hub: hub)
+            if scope == "hub" { settingsChannels.editors[key]?.resetGateway() }
+            else { settingsChannels.editors[key]?.resetPersonal() }
+            rebuildSettingsPanel(syncFields: false, tabs: [.channels])
+        }
+        if hasDraft {
+            let target = scope == "hub" ? "shared service" : "personal destination"
+            let alert = makeConfirmationAlert(title: "Discard \(target) draft?",
+                detail: "Unsaved changes to \(channel.display_name) on \(hub) will be lost.",
+                confirm: "Discard Draft", destructive: true)
+            presentConfirmationSheet(alert, over: window) { if $0 { discard() } }
+        } else { discard() }
     }
 
     func clearChannelDrafts(_ channel: ChannelSetupItem, scope: String, hub: String) {
         let key = channelEditorKey(hub: hub, channel: channel.id)
-        if scope == "hub", mountedChannelsSettings?.hub == hub { mountedChannelsSettings?.deliveryModes.removeValue(forKey: channel.id) }
+        if scope == "hub" { settingsChannels.editors[key]?.deliveryMode = nil }
         if scope == "user" {
             feedback.expire(.init(.channelPair, key))
             feedback.expire(channelSaveFeedbackKey(key, scope: scope))
@@ -905,7 +955,7 @@ extension Companion {
         inboxToggle.reservedTitles = [resumeInboxTitle, pauseInboxTitle, resumingInboxTitle, pausingInboxTitle].map { ($0, nil) }
         inboxToggle.identifier = NSUserInterfaceItemIdentifier("toggle_inbox")
         inboxToggle.isEnabled = inboxEnabled
-        inboxToggle.toolTip = inboxPaused ? "Resume your shared inbox on \(inboxHub), preserving descriptions and channel bindings" : "Pause inbox alerts on \(inboxHub) across all devices and external channels"
+        inboxToggle.toolTip = inboxPaused ? "Resume your Hub inbox on \(inboxHub) across all devices and external channels" : "Pause your Hub inbox on \(inboxHub) across all devices and external channels; individual destinations stay paired"
         inboxToggle.pressed = { [weak self] in self?.updateInbox(paused: !inboxPaused, from: inbox) }
         if inbox.current && pausePending { inboxToggle.setPending(inboxPaused ? resumingInboxTitle : pausingInboxTitle) }
         inboxBar.addSubview(inboxToggle)
@@ -942,7 +992,7 @@ extension Companion {
         return inboxBar
     }
 
-    func buildChannelsTab(in scroll: NSScrollView, renderedHub: String, previous: ChannelsSettingsView?) {
+    func buildChannelsTab(in scroll: NSScrollView, renderedHub: String) {
         let inset = CitoMetrics.settingsInset
         let cardWidth = scroll.contentSize.width - 2 * inset
         let stratumWidth = cardWidth - 24
@@ -953,7 +1003,6 @@ extension Companion {
         let inventoryStale = inbox.readiness != .connected || !(inbox.error ?? "").isEmpty
         let visibleChannels = inbox.visibleChannels
         let channelsView = ChannelsSettingsView(hub: renderedHub, authority: channelHubMetadata(renderedHub), channels: resolvedChannels, companion: self)
-        let previousModes = previous?.hub == renderedHub && previous?.ownsAuthority(in: self) == true ? previous?.deliveryModes ?? [:] : [:]
         channelsView.frame.size.width = scroll.contentSize.width
         channelsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.channels.scrollId)
         let inboxHeight = CitoMetrics.inboxCardHeight
@@ -1208,10 +1257,8 @@ extension Companion {
                         cancel.isEnabled = !draftEditFenceActive
                         cancel.identifier=NSUserInterfaceItemIdentifier("cancel_edit_hub_service:\(ch.id)")
                         cancel.pressed = { [weak self, weak channelsView] in
-                            guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
-                            clearChannelDrafts(ch, scope: "hub", hub: renderedHub)
-                            settingsChannels.editors[channelKey]?.resetGateway()
-                            rebuildSettingsPanel()
+                            guard let channelsView else { return }
+                            self?.cancelChannelEditing(in: channelsView, channel: ch, scope: "hub")
                         }
                         hubStratum.addSubview(cancel); gatewayTrailing.insert(cancel, at: 0)
                     }
@@ -1227,12 +1274,16 @@ extension Companion {
                 }
             }
             if deliveryModeHeight > 0 {
-                let selected = previousModes[ch.id] ?? ChannelDeliveryMode(rawValue: ch.inbound_mode ?? "") ?? .primary
-                channelsView.deliveryModes[ch.id] = selected
+                let selected = channelUi.deliveryMode ?? ch.projectedDeliveryMode
                 let pills = ChannelDeliveryMode.allCases.map { mode in
                     let pill = MenuControl(mode.title, frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth(mode.title), height: 22))
                     pill.identifier = NSUserInterfaceItemIdentifier("channel_delivery_mode:\(ch.id):\(mode.rawValue)")
-                    pill.pressed = { [weak channelsView] in channelsView?.deliveryModes[chId] = mode }
+                    pill.pressed = { [weak self, weak channelsView] in
+                        guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
+                        settingsChannels.editors[channelKey, default: ChannelUiState()].deliveryMode = mode == ch.projectedDeliveryMode ? nil : mode
+                        feedback.expire(channelSaveFeedbackKey(channelKey, scope: "hub"))
+                        channelsView?.refreshSaveControl(channel: chId, scope: "hub")
+                    }
                     channelsView.bindAction(pill, channel: chId) { row, ui in
                         !ui.draftEditFenceActive && !ui.isPending("save_hub_service", hub: renderedHub, target: chId) &&
                             row.can_configure_hub == true && row.supports_outbound_only == true
@@ -1332,7 +1383,8 @@ extension Companion {
                     let toggle = MenuControl(ch.enabled ? pause : resume, frame: NSRect(x: 130, y: 6, width: 0, height: 24),
                                              radius: 6, paddingX: personalCollapsed ? 6 : 11)
                     toggle.label.font = toggleFont
-                    toggle.toolTip = toggleTitle; toggle.setAccessibilityLabel(toggleTitle)
+                    toggle.toolTip = "\(toggleTitle) for your personal destination only. Other channels and accounts are unchanged."
+                    toggle.setAccessibilityLabel(toggleTitle)
                     toggle.reservedTitles = [pause, resume, pausingTitle, resumingTitle].map { ($0, nil) }
                     toggle.identifier=NSUserInterfaceItemIdentifier("toggle_channel:\(ch.id)")
                     toggle.style = ch.enabled ? .neutral : .prominent
@@ -1346,6 +1398,7 @@ extension Companion {
                 if personalCollapsed { unpair.label.font = .systemFont(ofSize: 10.5) }
                 unpair.reservedTitles = [("Unpair", nil), ("Unpairing…", nil)]
                 unpair.style = .destructiveHover
+                unpair.toolTip = "Remove your personal destination without clearing the shared Hub service."
                 unpair.identifier=NSUserInterfaceItemIdentifier("unpair_channel:\(ch.id)")
                 unpair.pressed = { [weak channelsView] in channelsView?.confirmReset(.unpair, channel: chId) }
                 unpair.isHidden = !canUnpair
@@ -1429,10 +1482,8 @@ extension Companion {
                     cancel.isEnabled = !draftEditFenceActive
                     cancel.identifier=NSUserInterfaceItemIdentifier("cancel_edit_user_channel:\(ch.id)")
                     cancel.pressed = { [weak self, weak channelsView] in
-                        guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
-                        clearChannelDrafts(ch, scope: "user", hub: renderedHub)
-                        settingsChannels.editors[channelKey]?.resetPersonal()
-                        rebuildSettingsPanel()
+                        guard let channelsView else { return }
+                        self?.cancelChannelEditing(in: channelsView, channel: ch, scope: "user")
                     }
                     userStratum.addSubview(cancel); trailing.insert(cancel,at:0)
                 }

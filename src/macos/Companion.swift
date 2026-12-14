@@ -266,6 +266,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
     }
     var draftEditFenceActive: Bool { approvedRestart != nil }
+    var shortcutControlsBlocked: Bool {
+        draftEditFenceActive || shortcutChange != nil || isPending("setup_disconnect_all")
+    }
 
     func decideRestart(_ request: String, confirm: Bool) {
         guard updateState?.progress == .staged, updateState?.restart_request == request else { return }
@@ -273,7 +276,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         draftRestartRequest = nil
         if confirm { approvedRestart = request }
         emit(["op":"confirm_staged_restart", "request_id":request, "restart_request":request, "confirm":confirm])
-        mountedUpdates?.refresh()
+        rebuildSettingsPanel(tabs: [])
     }
 
     var draftRestartRequest: String?
@@ -309,7 +312,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     private func setShortcut(_ preference: GlobalHotKey.Preference, migration: Bool = false) {
-        guard shortcutChange == nil else { return }
+        guard !shortcutControlsBlocked else { return }
         recordingGlobalHotKey = false; recordingError = nil
         let previous = globalHotKeyPreference
         guard shortcutRegistration.apply(preference, force: true, bind: bindShortcut) else {
@@ -327,7 +330,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     func setGlobalHotKeyBinding(_ binding: GlobalHotKey.Binding?) { setShortcut(binding.map(GlobalHotKey.Preference.custom) ?? .disabled) }
 
     func recordGlobalHotKey(_ event: NSEvent, in window: NSWindow?) -> Bool {
-        guard recordingGlobalHotKey, let window, window === settingsPanel, activeSettingsTab == .apps,
+        guard recordingGlobalHotKey, !shortcutControlsBlocked, let window, window === settingsPanel, activeSettingsTab == .apps,
               (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
         if event.isARepeat { return true }
         if event.keyCode == 53 { recordingGlobalHotKey = false; recordingError = nil }
@@ -395,7 +398,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if menuBanner?.owner?.hub == hub || menuBanner?.owner?.scope.hub == hub { menuBanner = nil }
         if case .settings(.channels, _) = settingsBanner?.owner?.scope,
            settingsBanner?.owner?.hub == hub || settingsBanner?.owner?.scope.hub == hub { settingsBanner = nil }
-        if settingsChannels.subscribedHub == hub { settingsChannels.subscribedHub = "" }
+        if settingsChannels.subscribedHub == hub { settingsChannels.subscription = nil }
         for channel in settingsChannels.inventory.removeValue(forKey: hub) ?? [] {
             feedback.expire(channelSaveFeedbackKey(channelEditorKey(hub: hub, channel: channel.id), scope: "hub"))
         }
@@ -448,6 +451,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     private var menuBanner: Diagnostic?
     private var updateFailure: Diagnostic?
     var updateOperationError: String? { updateFailure?.message }
+    var updateInstallFailed: Bool { updateFailure?.owner?.op == "install_update" }
 
     func dismissSettingsBanner() {
         if activeSettingsTab == .hubs, visibleSettingsBanner == detachedHubSaveFailure { detachedHubSaveFailure = nil }
@@ -708,20 +712,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard sender === settingsPanel || sender === directoryPanel else { return true }
-        sender.makeFirstResponder(nil)
+        guard allowPanelKey("command-w", in: sender), sender.makeFirstResponder(nil) else { return false }
         if sender === settingsPanel { closeSettingsPanel() }
         else { closeDirectoryPanel() }
         return false
     }
 
-    func allowPanelKey(_ key: String, in window: NSWindow?) -> Bool {
-        guard let window, (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true else { return true }
-        switch key {
-        case "command-3" where window !== settingsPanel: return false
-        case "command-w", "command-comma", "command-k", "command-1", "command-2", "command-3":
-            return window.makeFirstResponder(nil)
-        default: return false
-        }
+    func allowPanelKey(_: String, in window: NSWindow?) -> Bool {
+        (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
     }
 
     func handleTextEditShortcut(_ key: String, in window: NSWindow?) -> Bool {
@@ -802,6 +800,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if self.menuPopover.isShown, let window = self.menuPopover.rows.window,
                (event.window ?? NSApp.keyWindow) === window {
                 let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+                if event.isRepeatedKeyDown, [36, 76].contains(event.keyCode),
+                   let editor = renameField?.currentEditor() as? NSTextView, editor === window.firstResponder,
+                   !editor.hasMarkedText() { return nil }
                 if event.keyCode == 48, (flags.isEmpty || flags == [.shift]), !(window.firstResponder is NSTextView) {
                     if flags == [.shift] { window.selectPreviousKeyView(nil) }
                     else { window.selectNextKeyView(nil) }
@@ -937,7 +938,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let target = effectiveChannelHub
         guard settingsVisible, activeSettingsTab == .channels, !target.isEmpty,
               settingsChannels.subscribedHub != target else { return }
-        settingsChannels.subscribedHub = target
         emit(["op": "open_settings", "hub": target], userInitiated: false)
     }
     func settingsHub(_ value: SettingsPayload, hub: String?) -> String {
@@ -1017,6 +1017,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 let draftKey = channelDraftKey(scope: field.scope, key: field.key)
                 if ui.drafts[draftKey] == sent.drafts[draftKey] { ui.drafts.removeValue(forKey: draftKey) }
             }
+            if reset.hub, ui.deliveryMode == sent.deliveryMode { ui.deliveryMode = nil }
             if unchanged {
                 if reset.hub { ui.resetGateway() }
                 if reset.user {
@@ -1120,7 +1121,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if request == hubForm.parseRequest, operation == "paste_hub_invite" || receipt.operation == nil,
                failed || frame == nil {
                 hubForm.parseRequest = ""
-                if hubForm.isInviteDraft || hubForm.join != nil { hubForm.error = .init(message ?? "Hub invite could not be parsed.") }
+                if hubForm.isInviteDraft || hubForm.clipboardSource != nil || hubForm.join != nil {
+                    hubForm.error = .init(message ?? "Hub invite could not be parsed.")
+                }
                 return true
             }
             if let save = hubForm.pendingSave, request == save.requestId,
@@ -1176,7 +1179,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 }
             }
             let correlated = Self.trackedOps.contains(operation) || directoryActionOps.contains(operation) ||
-                ["query_directory", "open_directory", "directory", "send_signal", "set_host_name", "record_directory_reference"].contains(operation)
+                ["open_settings", "query_directory", "open_directory", "directory", "send_signal", "set_host_name", "record_directory_reference"].contains(operation)
             if let message, (request == nil || !correlated && receipt.operation != nil),
                !["channel_test", "set_host_name", "record_directory_reference"].contains(operation) {
                 let surface: ActionSurface = operation == "paste_hub_invite" ? .settings : activeBannerSurface
@@ -1289,6 +1292,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
            let preference = projection?.global_shortcut ?? projection?.settings?.global_shortcut, envelope.authority_changed != true {
             applyShortcut(preference, explicit: matched?.op == "set_global_shortcut" && committed)
         }
+        let failedSubscription = settingsChannels.subscription.flatMap { subscription in
+            envelope.failed && envelope.request_id == subscription.request &&
+                (envelope.operation == nil || envelope.operation == "open_settings") ? subscription.hub : nil
+        }
+        if let hub = failedSubscription {
+            settingsChannels.subscription = nil
+            if let message = envelope.error { settingsChannels.errors[hub] = message }
+        }
         var revealHubError = false
         var revealPairingChannel: String?
         let portAdvisory = matched.flatMap { pending -> Diagnostic? in
@@ -1318,7 +1329,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if let request = envelope.request_id, receiptTimers[request] != nil, !awaitsReceipt(request) {
                 receiptTimers.removeValue(forKey: request)?.invalidate()
             }
-            refreshChannelSettingsIfNeeded()
+            if failedSubscription == nil { refreshChannelSettingsIfNeeded() }
             // Release after this frame's refresh check to avoid an immediate retry,
             // but before the run loop can deliver the next shortcut or frame.
             if let failed = settingsChannels.failedSubscription {
@@ -1326,7 +1337,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 if settingsChannels.subscribedHub == failed.hub,
                    settingsChannels.inventory[failed.hub]?.isEmpty != false,
                    settingsChannels.errors[failed.hub] == failed.error {
-                    settingsChannels.subscribedHub = ""
+                    settingsChannels.subscription = nil
                 }
             }
             if directoryVisible, directoryQueryOwner == nil {
@@ -1382,11 +1393,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 hubForm.error = .init(frame.error ?? "Hub invite could not be parsed.")
                 return
             }
-            let initial = hubForm.isInviteDraft
-            let replacingDraft = initial || (cfg.review != nil && hubForm.join != nil)
+            let source = hubForm.clipboardSource ?? (hubForm.isInviteDraft ? hubForm.effectiveURL : nil)
+            let replacingDraft = source != nil || (cfg.review != nil && hubForm.join != nil)
             if replacingDraft {
-                if initial {
-                    hubForm.mode = .join(.init(source: hubForm.effectiveURL, config: cfg))
+                if let source {
+                    hubForm.mode = .join(.init(source: source, config: cfg))
                     hubForm.trustSelection = .inheritOrDefault
                     hubForm.token = ""
                     if cfg.review != nil { settingsRoot?.joinReview = .implicit }
@@ -1465,12 +1476,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             for hub in settingsChanges { invalidateHubAuthority(hub) }
         }
         if frame.op == "settings", let value = nextSettings, frame.ok == false {
-            // The daemon can mirror this action failure in host_hub.error.
-            // Mark the projected copy so it does not claim a second target.
+            // Mark a mirrored diagnostic so it does not claim a second target.
             let owner = receiptOwner.flatMap { owner in
                 owner.op == "set_host_hub" && frame.error != nil && frame.error == value.host_hub.error ? owner : nil
             }
-            acceptSettings(value, hub: settingsHubHint, sourceOp: frame.source_op, projectedHostAction: owner)
+            acceptSettings(value, hub: settingsHubHint, savedRequest: frame.request_id, sourceOp: frame.source_op,
+                           receiptFailed: true, projectedHostAction: owner)
         }
         let hubErrorBefore = hubForm.error
         let settled = settleReceipt(envelope, pending: matched, frame: frame)
@@ -1664,7 +1675,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if operation == "listen_session" { outgoing.removeValue(forKey: "title") }
         let isParsePreview = operation == "paste_hub_invite" && (action["parse_only"] as? Bool == true)
         let tracked = Self.trackedOps
-        if tracked.contains(operation) || directoryActionOps.contains(operation) {
+        if tracked.contains(operation) || directoryActionOps.contains(operation) || operation == "open_settings" {
             outgoing["request_id"] = (action["request_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
         }
         guard let data = try? JSONSerialization.data(withJSONObject: outgoing, options: [.sortedKeys]), data.count <= 1_048_576 else {
@@ -1726,7 +1737,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     let submitted = values.compactMapValues { value in
                         (value as? String) ?? (value as? Bool).map(String.init)
                     }
-                    pending.channelSave = .init(scope: scope, values: submitted)
+                    let mode = (outgoing["inbound_mode"] as? String).flatMap(ChannelDeliveryMode.init(rawValue:))
+                    pending.channelSave = .init(scope: scope, values: submitted, deliveryMode: mode)
                 }
                 if Self.channelResetOps.contains(operation) {
                     let resetHub = outgoing["reset_hub"] as? Bool == true
@@ -1763,7 +1775,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 save.setPending("Saving…")
             } else if settingsPanel != nil, hubMatchesMountedChannels(outgoing) { rebuildSettingsPanel(tabs: [.channels]) }
         }
-        if (Self.hubOrderOps + ["set_host_hub", "hub_action", "setup_toggle_hub", "setup_remove_hub", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "listen_session"]).contains(operation) {
+        if (Self.hubOrderOps + ["set_host_hub", "hub_action", "setup_toggle_hub", "setup_remove_hub", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_disconnect_all", "listen_session"]).contains(operation) {
             rebuild(preservingEditor: true)
             if settingsPanel != nil, let tab = SettingsTab.affected(by: operation),
                tab != .channels || hubMatchesMountedChannels(outgoing) {
@@ -1775,8 +1787,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             rebuild(preservingEditor: true)
             mountedUpdates?.refresh()
         }
-        if operation == "open_settings", let hub = outgoing["hub"] as? String {
-            settingsChannels.subscribedHub = hub
+        if operation == "open_settings", let hub = outgoing["hub"] as? String, let request = outgoing["request_id"] as? String {
+            settingsChannels.subscription = (hub, request)
         }
         if let request = outgoing["request_id"] as? String,
            (tracked.contains(operation) && !isParsePreview) || directoryActionOps.contains(operation) || ["send_signal", "set_host_name", "paste_hub_invite"].contains(operation) {
@@ -1791,6 +1803,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
                 cancelSessionRename(); rebuild(); return true
             }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)), NSApp.currentEvent?.isRepeatedKeyDown == true { return true }
             if commandSelector == #selector(NSResponder.insertNewline(_:)), let key = renamingSessionKey,
                let listener = listeners.first(where: { $0.scoped_id == key && $0.hub == effectiveTargetHub && $0.can_rename == true }) {
                 let newTitle = textView.string
@@ -1809,6 +1822,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         // Let AppKit handle the rename sheet's keys, not the Directory behind it.
         if control === directoryRenameSheet?.input { return false }
         if control.window === settingsPanel {
+            guard settingsPanel?.firstResponder === textView, textView.delegate === control else { return false }
             if commandSelector == #selector(NSResponder.insertNewline(_:)) { handleSettingsKey("return"); return true }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
                 handleSettingsKey("escape")

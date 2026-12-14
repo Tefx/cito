@@ -1,6 +1,10 @@
 import AppKit
 import Carbon
 
+extension NSEvent {
+    var isRepeatedKeyDown: Bool { type == .keyDown && isARepeat }
+}
+
 // Ignore hardware flags such as Caps Lock and the keypad indicator; only
 // explicitly assigned shortcut modifiers participate in Return routing.
 func directoryReturnKey(_ event: NSEvent) -> String? {

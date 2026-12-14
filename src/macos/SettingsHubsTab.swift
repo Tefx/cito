@@ -183,8 +183,10 @@ extension Companion {
         }
     }
 
-    func reconcileHubSettings(_ value: SettingsPayload, savedRequest: String?, confirmHubSave: Bool, savedHub: String?) {
-        if let submission = hostPort.submission, savedRequest == submission.requestId {
+    func reconcileHubSettings(_ value: SettingsPayload, savedRequest: String?, confirmHubSave: Bool, savedHub: String?, receiptFailed: Bool) {
+        // A failed projection can update committed settings, but settleReceipt
+        // still owns its submission and inline diagnostic.
+        if !receiptFailed, let submission = hostPort.submission, savedRequest == submission.requestId {
             hostPort.submission = nil
             let draftPort = hostPort.draft.flatMap { Int($0.trimmedWhitespace) }
             let saved = value.host_hub.port == submission.port && value.host_hub.error == nil &&
@@ -298,12 +300,14 @@ extension Companion {
     func refreshMountedHubFormFeedback() {
         guard hubForm.isOpen, let root = settingsPanel?.contentView,
               let submit: MenuControl = findView(in: root, id: "submit_add_hub") else { return }
-        if hubForm.pendingSave != nil {
+        if hubForm.reviewingInvite {
+            submit.setPending("Reviewing…")
+        } else if hubForm.pendingSave != nil {
             submit.setPending(hubForm.isEditing ? "Saving…" : "Adding…")
         } else {
             let title = hubForm.isEditing ? (editingBuiltinHub ? "Save" : "Save Hub") : "Join Hub"
             submit.clearFeedback(title: title, accessibilityLabel: title)
-            submit.isEnabled = !draftEditFenceActive && !(reviewedJoinDefault != nil && hubForm.isInviteDraft)
+            submit.isEnabled = !draftEditFenceActive && hubForm.clipboardSource == nil
             submit.toolTip = title
         }
         if let add: MenuControl = findView(in: root, id: "open_add_hub") { add.isEnabled = !draftEditFenceActive && hubForm.pendingSave == nil }
@@ -313,6 +317,7 @@ extension Companion {
         if let form = submit.superview as? SettingsHubForm,
            let cancel: MenuControl = findView(in: form, id: "cancel_add_hub") {
             if updateHubFormMCPRow(form), let scroll = form.enclosingScrollView, let document = scroll.documentView {
+                positionSharingCard(in: document)
                 preserveHubViewport(in: scroll, fitting: document)
             }
             // Use the space beside the actions until the full layout can expand
@@ -340,10 +345,12 @@ extension Companion {
     var hostError: HubInlineError? {
         hostPort.error ?? (hostDiagnosticOwnedByBanner ? nil : sharingError.map { .init($0) })
     }
-    var hostExpanded: Bool { settings?.host_hub.enabled == true || hostOptionsVisible || hostError != nil }
+    var hostExpanded: Bool {
+        settings?.host_hub.enabled == true || settings?.host_hub.running == true || hostOptionsVisible || hostError != nil
+    }
 
     var hostOptionsVisible: Bool {
-        settingsRoot?.sharingOptionsExpanded == true || hostPort.pending
+        settingsRoot?.sharingOptionsExpanded == true || hostPort.pending || settingsFieldControls["host_hub_port"]?.currentEditor() != nil
     }
     func refreshMountedHostPortFeedback() {
         guard let root = settingsPanel?.contentView,
@@ -426,8 +433,8 @@ extension Companion {
 
     private func updateHostPortApply(_ apply: MenuControl, committedPort: Int) {
         if hostPort.pending { apply.setPending("Applying…"); return }
-        apply.clearFeedback(title: "Apply", accessibilityLabel: "Apply")
-        apply.toolTip = "Apply"
+        apply.clearFeedback(title: "Apply Port", accessibilityLabel: "Apply Port")
+        apply.toolTip = "Apply Port"
         apply.isEnabled = !draftEditFenceActive && Int((hostPort.draft ?? "\(committedPort)").trimmedWhitespace) != committedPort
         if !apply.isEnabled { apply.showFeedback("✓ Saved", key: .init(.hostPort)) }
     }
@@ -471,7 +478,7 @@ extension Companion {
     }
 
     func handlePasteHubInvite() {
-        guard !draftEditFenceActive, hubForm.parseRequest.isEmpty || !hubForm.isInviteDraft else { return }
+        guard !draftEditFenceActive, !hubForm.reviewingInvite else { return }
         let owner = bannerOwner(surface: .settings, op: "paste_hub_invite")
         if (settingsPanel?.firstResponder as? NSTextView)?.hasMarkedText() != true { syncAddHubFieldsFromControls() }
         guard (settingsPanel?.firstResponder as? NSTextView)?.hasMarkedText() != true, !hubForm.hasUnsavedDraft else {
@@ -490,10 +497,8 @@ extension Companion {
         }
         guard settingsPanel?.makeFirstResponder(nil) == true else { return }
         updateActionBanner(nil, owner: owner)
-        settingsRoot?.joinReview = .implicit
-        // Use the same correlated parse-only draft path as invites pasted into Hub URL.
-        hubForm = HubFormState(mode: .add)
-        hubForm.url = payload
+        settingsRoot?.joinReview = nil
+        hubForm = HubFormState(mode: .clipboard(source: payload))
         hubForm.parseRequest = UUID().uuidString
         emit(["op":"paste_hub_invite", "invite":payload, "parse_only":true, "request_id":hubForm.parseRequest])
         rebuildSettingsPanel(revealAddHub: true, syncFields: false, tabs: [.hubs])
@@ -506,7 +511,9 @@ extension Companion {
     }
 
     private func updateHubInviteButton(_ button: MenuControl) {
-        if hubForm.isInviteDraft && !hubForm.parseRequest.isEmpty { button.setPending("Reading Invite…"); return }
+        if hubForm.reviewingInvite {
+            button.setPending("Reviewing…"); return
+        }
         let title = "Join from Clipboard"
         button.clearFeedback(title: title, accessibilityLabel: title)
         button.setLeadingSymbol("doc.on.clipboard")
@@ -670,9 +677,9 @@ extension Companion {
         let nameSpace: CGFloat = hostNameSettings == nil ? 0 : nameHeight + 8
         let primary = hostHub.enabled || hostHub.running
         let addressSpace: CGFloat = primary ? (hasAddressChoice ? 58 : 30) : 0
-        let optionSpace: CGFloat = hostOptionsVisible ? 122 : 0
+        let optionSpace: CGFloat = hostOptionsVisible ? 164 : 0
         let hostHeight = 72 + addressSpace + optionSpace + (noticeHeight == 0 ? 0 : noticeHeight + 8)
-        let hostCard = roundedView(NSRect(x: inset, y: 356 - nameSpace - hostHeight, width: cardWidth, height: hostHeight), radius: 10,
+        let hostCard = roundedView(NSRect(x: inset, y: 0, width: cardWidth, height: hostHeight), radius: 10,
             color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
         hostCard.autoresizingMask = [.width]
         hostCard.identifier = NSUserInterfaceItemIdentifier("host_hub_card")
@@ -741,7 +748,7 @@ extension Companion {
         optionsPane.autoresizingMask = [.width]
         if hostOptionsVisible {
         hostCard.addSubview(optionsPane)
-        mountTrustPills(in: optionsPane, id: "host_hub_trust", title: "Prompt Guard", x: 96, y: 94,
+        mountTrustPills(in: optionsPane, id: "host_hub_trust", title: "Prompt Guard", x: 96, y: 136,
                         allowance: allowance, selected: HubTrust(projected: hostHub.trust)) { [weak self, weak hostCard] trust in
             guard let self, let hostCard else { return }
             let committed = HubTrust(projected: self.settings?.host_hub.trust)
@@ -787,8 +794,15 @@ extension Companion {
         let portLabel = textLabel("Port:",NSRect(x:0,y:12,width:ceil(measureTextWidth("Port:", font:.systemFont(ofSize:11))) + 4,height:15),size:11)
         let portField = makeEditableField("host_hub_port",frame:NSRect(x:0,y:12,width:58,height:24),placeholder:"Port",value:hostPort.draft ?? "\(hostHub.port)",accessibilityLabel:"Host Hub port")
         optionsPane.addSubview(portLabel); optionsPane.addSubview(portField)
-        let accessLabel = textLabel("Access", NSRect(x: 14, y: 72, width: 70, height: 14), size: 10, weight: .semibold)
+        let accessLabel = textLabel("Access", NSRect(x: 14, y: 100, width: 70, height: 14), size: 10, weight: .semibold)
         optionsPane.addSubview(accessLabel)
+        for (id, text, y) in [("host_prompt_guard_help", "How Cito treats messages before waking agents.", 120.0),
+                              ("host_access_help", "Who can connect to this Hub over the network.", 78.0)] {
+            let info = textLabel(text, NSRect(x: 14, y: y, width: fieldWidth, height: 14), size: 10, color: CitoPalette.secondaryText)
+            info.identifier = NSUserInterfaceItemIdentifier(id)
+            info.autoresizingMask = [.width]
+            optionsPane.addSubview(info)
+        }
         let authPills = [("none", "No Auth"), ("token", "Token")].map { mode, title in
             let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth(title), height: 22))
             pill.identifier = NSUserInterfaceItemIdentifier("host_hub_auth:\(mode)")
@@ -803,17 +817,18 @@ extension Companion {
             }
             return pill
         }
-        SegmentBar.mount(in: optionsPane, frame: NSRect(x: 96, y: 66, width: fieldWidth - 82 - allowance, height: 26),
+        SegmentBar.mount(in: optionsPane, frame: NSRect(x: 96, y: 94, width: fieldWidth - 82 - allowance, height: 26),
             id: "host_hub_auth_track", segments: authPills,
             selected: authPills[authMode == "token" ? 1 : 0])
-        let apply=MenuControl("Apply",frame:NSRect(x:394,y:12,width:0,height:24),radius:6)
+        let apply=MenuControl("Apply Port",frame:NSRect(x:394,y:12,width:0,height:24),radius:6)
         apply.identifier=NSUserInterfaceItemIdentifier("apply_host_hub_port")
-        apply.reservedTitles = [("Apply", nil), ("Applying…", nil), ("✓ Saved", nil)]
+        apply.reservedTitles = [("Apply Port", nil), ("Applying…", nil), ("✓ Saved", nil)]
         updateHostPortApply(apply, committedPort: hostHub.port)
         apply.pressed={ [weak self] in
-            guard let self, !hostPort.pending else { return }
+            guard let self, !draftEditFenceActive, !hostPort.pending else { return }
             let committedPort = settings?.host_hub.port ?? hostHub.port
-            let raw = settingsFieldControls["host_hub_port"]?.stringValue ?? hostPort.draft ?? "\(committedPort)"
+            let field = settingsFieldControls["host_hub_port"]
+            let raw = field?.currentEditor()?.string ?? field?.stringValue ?? hostPort.draft ?? "\(committedPort)"
             guard let port = self.validHostPort(raw), port != committedPort else { return }
             let requestId = UUID().uuidString
             self.hostPort.error = nil
@@ -839,14 +854,15 @@ extension Companion {
                                                projection: projection, delegate: hubsView))
         }
         hubsView.addSubview(hostCard)
-        let hubOffset = hostCard.frame.minY - 220
+        let hubOffset = 140 - nameSpace
 
         let connectedTitle=textLabel("CONNECTED HUBS",NSRect(x:inset,y:194+hubOffset,width:180,height:14),size:10,weight:.semibold,color:CitoPalette.secondaryText)
+        connectedTitle.identifier = NSUserInterfaceItemIdentifier("connected_hubs_heading")
         hubsView.addSubview(connectedTitle)
 
         let pasteBtn = MenuControl("Join from Clipboard", frame: NSRect(x: 250, y: 190 + hubOffset, width: MenuControl.intrinsicWidth("Join from Clipboard", leadingSymbol:"doc.on.clipboard"), height: 22), leadingSymbol: "doc.on.clipboard", radius: 6)
         pasteBtn.identifier = NSUserInterfaceItemIdentifier("paste_hub_invite")
-        pasteBtn.reservedTitles = [("Join from Clipboard", "doc.on.clipboard"), ("Reading Invite…", nil)]
+        pasteBtn.reservedTitles = [("Join from Clipboard", "doc.on.clipboard"), ("Reviewing…", nil)]
         updateHubInviteButton(pasteBtn)
         pasteBtn.pressed = { [weak self] in self?.handlePasteHubInvite() }
         hubsView.addSubview(pasteBtn)
@@ -867,7 +883,7 @@ extension Companion {
         layoutBar(in:hubsView,insetLeft:inset,insetRight:inset,y:190+hubOffset,height:22,flexible:connectedTitle,trailing:[pasteBtn,addBtn])
 
         if hubForm.isOpen {
-            let parsingClipboard = reviewedJoinDefault != nil && hubForm.isInviteDraft
+            let parsingClipboard = hubForm.clipboardSource != nil
             let error = hubForm.error
             let errorHeight = error.map { measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 10)) } ?? 0
             let errorSpace: CGFloat = error == nil ? 0 : errorHeight + 6
@@ -920,7 +936,7 @@ extension Companion {
                 return label
             }
             if parsingClipboard {
-                add(textLabel(error == nil ? "Reading Hub invite…" : "The Hub invite could not be read.",
+                add(textLabel(error == nil ? "Reviewing Hub invite…" : "The Hub invite could not be read.",
                               NSRect(x: 14, y: 140, width: fieldWidth, height: 18), size: 12, weight: .semibold))
             } else if editingBuiltinHub {
                 add(textLabel("This Mac (Local Hub)",NSRect(x:14,y:94,width:fieldWidth,height:18),size:12.5,weight:.semibold))
@@ -1054,10 +1070,12 @@ extension Companion {
             submitBtn.identifier = NSUserInterfaceItemIdentifier("submit_add_hub")
             submitBtn.style = .prominent
             submitBtn.isEnabled = !draftEditFenceActive && !parsingClipboard
-            submitBtn.reservedTitles = ["Save", "Save Hub", "Join Hub", "Saving…", "Adding…"].map { ($0, nil) }
-            if hubForm.pendingSave != nil { submitBtn.setPending(hubForm.isEditing ? "Saving…" : "Adding…") }
+            submitBtn.reservedTitles = ["Save", "Save Hub", "Join Hub", "Saving…", "Adding…", "Reviewing…"].map { ($0, nil) }
+            if hubForm.reviewingInvite { submitBtn.setPending("Reviewing…") }
+            else if hubForm.pendingSave != nil { submitBtn.setPending(hubForm.isEditing ? "Saving…" : "Adding…") }
             submitBtn.pressed = { [weak self] in
-                guard let self, hubForm.pendingSave == nil, !hubForm.isInviteDraft else { return }
+                guard let self, !draftEditFenceActive, hubForm.pendingSave == nil, !hubForm.reviewingInvite,
+                      hubForm.clipboardSource == nil, !hubForm.isInviteDraft else { return }
                 self.syncAddHubFieldsFromControls()
                 let url = self.hubForm.effectiveURL
                 let validationURL = self.hubForm.urlChanged ? url : url.trimmedWhitespace
@@ -1143,6 +1161,8 @@ extension Companion {
                         intent["parse_only"] = true
                         intent["request_id"] = self.hubForm.parseRequest
                         self.emit(intent)
+                        self.refreshMountedHubFormFeedback()
+                        self.refreshMountedHubInviteFeedback()
                         return
                     }
                     intent["revision"] = review.revision
@@ -1197,6 +1217,7 @@ extension Companion {
         } else {
             mountHubRows(resolvedSettingsHubs, in: hubsView, below: pasteBtn, allowance: allowance)
         }
+        positionSharingCard(in: hubsView)
         mountSettingsCards(hubsView, on: scroll)
     }
 
@@ -1235,12 +1256,22 @@ extension Companion {
             row.removeFromSuperview()
         }
         mountHubRows(hubs, in: document, below: headerAction, allowance: settingsScrollerAllowance(scroll))
+        positionSharingCard(in: document)
         preserveHubViewport(in: scroll, fitting: document)
         return true
     }
 
+    private func positionSharingCard(in document: NSView) {
+        guard let card: NSView = findView(in: document, id: "host_hub_card") else { return }
+        let inventoryBottom = document.subviews.filter { view in
+            let id = view.identifier?.rawValue ?? ""
+            return id == "paste_hub_invite" || id == "add_hub_form" || id.hasPrefix("settings_hub:")
+        }.map { $0.frame.minY }.min() ?? document.bounds.height
+        card.frame.origin.y = inventoryBottom - 12 - card.frame.height
+    }
+
     private func preserveHubViewport(in scroll: NSScrollView, fitting document: NSView) {
-        // Restore the viewport relative to the unchanged host card and fields.
+        // Preserve the top-relative viewport when the document grows.
         let origin = scroll.contentView.bounds.origin
         let delta = fitSettingsCards(document, minimumHeight: SettingsHubsView.minimumHeight)
         if delta != 0 {

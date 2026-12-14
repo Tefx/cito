@@ -979,7 +979,19 @@ fn deferred_sharing_controls_send_partial_updates_while_stop_is_pending() {
     assert!(collapsed.settings("copy_hub_invite").is_object());
     assert!(collapsed.settings("copy_host_hub_mcp_url").is_null());
     assert!(collapsed.settings("host_hub_port").is_null());
+    let y = |id: &str| collapsed.settings(id)["y"].as_f64().unwrap();
+    assert!(y("connected_hubs_heading") > y("settings_hub:personal"));
+    assert!(y("settings_hub:work") > y("host_hub_card"));
     control(&f, p, "host_hub_options");
+    let expanded = inspect(&f, p);
+    assert_eq!(
+        expanded.settings("host_access_help")["text"],
+        "Who can connect to this Hub over the network."
+    );
+    assert_eq!(
+        expanded.settings("host_prompt_guard_help")["text"],
+        "How Cito treats messages before waking agents."
+    );
     f.send(
         p,
         json!({"op":"test_settings_input","id":"host_hub_port","value":"4292"}),
@@ -1029,7 +1041,14 @@ fn deferred_sharing_controls_send_partial_updates_while_stop_is_pending() {
     }
     let settled = inspect(&f, p);
     assert_eq!(settled["pending_controls"], json!([]));
-    assert_eq!(settled.settings("apply_host_hub_port")["text"], "Apply");
+    assert_eq!(
+        settled.settings("apply_host_hub_port")["text"],
+        "Apply Port"
+    );
+    f.send(p, json!({"op":"test_end_editing"}));
+    assert!(inspect(&f, p).settings("host_hub_options_pane").is_null());
+    control(&f, p, "host_hub_options");
+    assert_eq!(inspect(&f, p).settings("host_hub_port")["text"], "4293");
 }
 
 #[test]
@@ -1091,7 +1110,7 @@ fn host_hub_failed_projection_and_trailing_error_have_one_error_surface() {
     );
     control(&f, p, "apply_host_hub_port");
     let action = latest(&f, p, "set_host_hub");
-    cfg["host_hub"]["error"] = json!("Cannot start sharing: Address already in use");
+    // The failed Settings projection need not duplicate the receipt's diagnostic.
     cfg["host_hub"]["running"] = json!(false);
     f.send(p, json!({"op":"settings","source_op":"set_host_hub","request_id":action["request_id"],"ok":false,"error":"Cannot start sharing: Address already in use","settings":cfg}));
     f.send(p, json!({"op":"error","source_op":"set_host_hub","request_id":action["request_id"],"error":"Cannot start sharing: Address already in use"}));
@@ -1292,13 +1311,13 @@ fn editing_host_port_retires_saved_feedback_in_place() {
     let edited = button(&inspect(&f, p));
     assert_eq!(edited["instance"], saved["instance"]);
     assert_eq!(edited["enabled"], true);
-    assert_eq!(edited["text"], "Apply");
-    assert_eq!(edited["accessibility_label"], "Apply");
+    assert_eq!(edited["text"], "Apply Port");
+    assert_eq!(edited["accessibility_label"], "Apply Port");
     assert_eq!(edited["green"], false);
     input("4292");
     let unchanged = button(&inspect(&f, p));
     assert_eq!(unchanged["enabled"], false);
-    assert_eq!(unchanged["text"], "Apply");
+    assert_eq!(unchanged["text"], "Apply Port");
 }
 
 #[test]
@@ -2469,6 +2488,9 @@ fn clipboard_review_owns_only_its_correlated_parse_errors() {
     assert!(reading.settings("add_hub_error").is_null());
     assert!(reading.settings("settings_hub_url").is_null());
     assert_eq!(reading.settings("submit_add_hub")["enabled"], false);
+    assert_eq!(reading.settings("paste_hub_invite")["text"], "Reviewing…");
+    control(&f, p, "paste_hub_invite");
+    assert_eq!(f.frames_for(p, "paste_hub_invite").count(), 1);
     send_ui_fixture(
         &f,
         p,
@@ -2478,6 +2500,19 @@ fn clipboard_review_owns_only_its_correlated_parse_errors() {
     assert_eq!(
         settled.settings("add_hub_error")["text"],
         "Invite could not be read"
+    );
+    f.send(
+        p,
+        json!({"op":"test_clipboard","text":"https://fixed.example.com"}),
+    );
+    control(&f, p, "paste_hub_invite");
+    wait(|| f.frames_for(p, "paste_hub_invite").count() == 2);
+    let retry = latest(&f, p, "paste_hub_invite");
+    assert_ne!(retry["request_id"], parse["request_id"]);
+    assert_eq!(retry["parse_only"], true);
+    assert_eq!(
+        serde_json::from_str::<Value>(retry["invite"].as_str().unwrap()).unwrap()["url"],
+        "https://fixed.example.com"
     );
     assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
 }
@@ -4086,6 +4121,16 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
         })
     });
     control(&f, p, "settings_tab:apps");
+    assert_eq!(
+        inspect(&f, p).settings("open_uninstall_confirm")["enabled"],
+        false
+    );
+    for action in f.frames(p).into_iter().filter(|a| {
+        matches!(a["op"].as_str(), Some("setup_apply" | "setup_remove_app"))
+            && a["request_id"] != checked["request_id"]
+    }) {
+        f.send(p, json!({"op":"settings","ok":true,"source_op":action["op"],"request_id":action["request_id"],"settings":settings()}));
+    }
     control(&f, p, "open_uninstall_confirm");
     let s = inspect(&f, p);
     assert_eq!(s.settings("confirmation_sheet")["on_screen"], false);
@@ -4517,6 +4562,48 @@ fn same_login_oidc_subject_change_refreshes_only_the_current_channel_subscriptio
         assert_eq!(subscriptions("work"), 2);
         assert_eq!(subscriptions("personal"), personal);
     }
+}
+
+#[test]
+fn host_field_escape_and_checkbox_return_leave_the_hub_draft_alone() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
+    open_settings(&f, p, &cfg, "hubs");
+    control(&f, p, "open_add_hub");
+    input(&f, p, "settings_hub_url", "https://draft.example.com");
+    control(&f, p, "host_hub_options");
+    for (id, draft, committed) in [
+        ("host_name", "Draft Host", "Studio"),
+        ("host_hub_port", "4700", "4291"),
+    ] {
+        settlement::input_field_editor(&f, p, id, draft);
+        f.send(p, json!({"op":"test_settings_key","key":"escape"}));
+        let reverted = inspect(&f, p);
+        assert_eq!(reverted.settings(id)["text"], committed);
+        assert_eq!(
+            reverted.settings("settings_hub_url")["text"],
+            "https://draft.example.com"
+        );
+    }
+    f.send(
+        p,
+        json!({"op":"test_control","id":"settings_launch_at_login","focus_only":true}),
+    );
+    assert_eq!(
+        inspect(&f, p).settings("settings_launch_at_login")["focused"],
+        true
+    );
+    f.send(p, json!({"op":"test_settings_key","key":"return"}));
+    inspect(&f, p);
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+    f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
+    f.send(p, json!({"op":"test_settings_key","key":"return"}));
+    assert_eq!(
+        latest(&f, p, "setup_save_hub")["url"],
+        "https://draft.example.com"
+    );
 }
 
 #[test]

@@ -1,5 +1,13 @@
 import AppKit
 
+extension ChannelUiState {
+    // Schema fields are keyed by scope|key. This editor choice has no schema field.
+    var deliveryMode: ChannelDeliveryMode? {
+        get { drafts["deliveryMode"].flatMap(ChannelDeliveryMode.init(rawValue:)) }
+        set { drafts["deliveryMode"] = newValue?.rawValue }
+    }
+}
+
 extension Companion {
     struct FleetRoute: Hashable {
         let scopedID: String, hostID: String
@@ -65,6 +73,7 @@ extension Companion {
         enum Mode: Equatable {
             case closed
             case add
+            case clipboard(source: String)
             case join(Join)
             case edit(HubFormProfile)
         }
@@ -77,6 +86,8 @@ extension Companion {
         var initialHub: HubFormProfile? { if case let .edit(hub) = mode { return hub }; return nil }
         var error: HubInlineError?
         var parseRequest = ""
+        var clipboardSource: String? { if case let .clipboard(source) = mode { return source }; return nil }
+        var reviewingInvite: Bool { !parseRequest.isEmpty && (clipboardSource != nil || isInviteDraft || join != nil) }
         var isInviteDraft: Bool {
             let draft = effectiveURL
             return draft.hasPrefix("cito setup ") || draft.hasPrefix("{")
@@ -179,7 +190,7 @@ extension Companion {
 
         var hasUnsavedDraft: Bool {
             switch mode {
-            case .closed:
+            case .closed, .clipboard:
                 return false
             case .join: return true
             case .add:
@@ -239,7 +250,8 @@ extension Companion {
     }
     struct SettingsChannelsState {
         var selectedHub = ""
-        var subscribedHub = ""
+        var subscription: (hub: String, request: String)?
+        var subscribedHub: String { subscription?.hub ?? "" }
         var failedSubscription: (hub: String, error: String)?
         var inventory: [String: [ChannelSetupItem]] = [:]
         var errors: [String: String] = [:]
@@ -290,6 +302,7 @@ extension Companion {
         struct ChannelSave {
             let scope: String
             let values: [String: String]
+            let deliveryMode: ChannelDeliveryMode?
         }
 
         let op: String, hub: String, target: String
@@ -512,6 +525,7 @@ extension Companion {
     }
 
     private func editHubField(_ key: WritableKeyPath<HubFormState, String>, _ text: String) {
+        let wasReviewing = hubForm.reviewingInvite
         hubForm.generation += 1
         let editingURL = key == \.url
         if editingURL { hubForm.urlEdited = true }
@@ -530,6 +544,10 @@ extension Companion {
             emit(action)
         }
         settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
+        if wasReviewing != hubForm.reviewingInvite {
+            refreshMountedHubFormFeedback()
+            refreshMountedHubInviteFeedback()
+        }
     }
 
 }

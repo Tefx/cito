@@ -737,6 +737,7 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     for key in ["issuer", "client_id", "redirect_port"] {
         assert_eq!(cleared.get(key), Some(&Value::Null));
     }
+    focus(&f, p, "settings_hub_url");
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
     assert_eq!(inspect(&f, p)["pending_hub_save"], "");
     control(&f, p, "open_add_hub");
@@ -822,6 +823,24 @@ fn v49_passive_editor_refresh_preserves_undo_and_ime_until_end_editing() {
     f.send(p, json!({"op":"settings","settings":cfg}));
     let composing = inspect(&f, p);
     assert_eq!(composing["field_editors"][0]["marked"], true);
+    f.send(p, json!({"op":"test_key_event","surface":"settings","character":"2","key_code":19,"modifiers":["command"]}));
+    let blocked = inspect(&f, p);
+    assert_eq!(blocked["settings_tab"], "hubs");
+    // The event loop may close an automatic undo group without touching the preedit.
+    for key in [
+        "id",
+        "instance",
+        "attached",
+        "marked",
+        "can_undo",
+        "selection_length",
+        "selection_location",
+    ] {
+        assert_eq!(
+            blocked["field_editors"][0][key], composing["field_editors"][0][key],
+            "{key}"
+        );
+    }
     assert_eq!(composing["settings_rebuild_deferred"], false);
     assert_eq!(
         composing.settings("settings_launch_at_login")["accessibility_value"],

@@ -109,6 +109,20 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
     wait(|| subscriptions() > count + 1);
     assert_eq!(subscriptions(), count + 2);
 
+    let request = latest(&f, p, "open_settings");
+    assert!(request["request_id"].is_string());
+    f.send(p, json!({"op":"error","source_op":"open_settings","request_id":"obsolete","error":"Do not release the active subscription"}));
+    f.send(p, retry_key.clone());
+    inspect(&f, p);
+    assert_eq!(subscriptions(), count + 2);
+    let receipt = json!({"op":"error","source_op":"open_settings","request_id":request["request_id"],"error":"Cannot open Settings"});
+    f.send_raw(p, format!("{receipt}\n{retry_key}\n").as_bytes());
+    wait(|| subscriptions() == count + 3);
+    assert_eq!(
+        inspect(&f, p).settings("channel_inventory_error")["text"],
+        "Cannot open Settings"
+    );
+
     f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
     assert!(inspect(&f, p)
         .settings("settings_channel:channel")
@@ -531,13 +545,14 @@ for line in sys.stdin:
         s.settings("settings_channel:channel").is_null() && s["pending_controls"] == json!([])
     });
     assert_eq!(removed["pending_controls"], json!([]));
-    let action = &cycle
+    let (action, _, rejected) = cycle
         .results
         .iter()
         .rev()
         .find(|(a, _, _)| a["op"] == "channel_unpair")
-        .unwrap()
-        .0;
+        .unwrap();
+    assert_eq!(rejected["error_code"], "CHANNEL_AUTHORITY_MISMATCH");
+    assert_eq!(rejected["committed"], false);
     assert!(cycle
         .frames
         .iter()
@@ -808,14 +823,22 @@ fn multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback() {
         control(&f, p, "copy_pair_command:channel");
         assert_eq!(inspect(&f, p)["clipboard"], "/start example-code");
     }
+    let disabled = inspect(&f, p).settings("test_channel:channel");
+    assert_eq!(disabled["enabled"], false);
     assert_eq!(
-        inspect(&f, p).settings("test_channel:channel")["enabled"],
-        false
+        disabled["tooltip"],
+        "Reload the channel settings before sending a test."
     );
     cfg["channel_inventory_error"] = Value::Null;
     f.send(p, json!({"op":"settings","settings":cfg}));
     control(&f, p, "test_channel:channel");
     let test = latest(&f, p, "channel_test");
+    let testing = inspect(&f, p).settings("test_channel:channel");
+    assert_eq!(testing["enabled"], false);
+    assert_eq!(
+        testing["tooltip"],
+        "A test is already in progress for this channel."
+    );
     f.send(p, json!({"op":"channel_test_result","hub":"personal","channel_id":"channel","request_id":test["request_id"],"ok":false,"detail":"Current test failed"}));
     cfg["channels"][0]["warning"] = json!(true);
     cfg["channels"][0]["detail"] = json!("Older health observation");
@@ -1301,6 +1324,7 @@ fn service_action_titles_follow_the_inventory_with_neutral_fallbacks() {
             save
         );
         control(&f, p, "cancel_edit_hub_service:channel");
+        control(&f, p, "confirmation_accept");
     }
 }
 
@@ -1436,6 +1460,9 @@ fn channel_hub_picker_reaches_every_hub_and_passes_vertical_wheel_events() {
     cfg["hubs"] = json!(hubs);
     f.send(p, json!({"op":"settings","settings":cfg}));
     control(&f, p, "edit_hub_service:channel");
+    // Revealing the editor may leave the viewport at its lower bound. Start
+    // at the top so the downward wheel event has room to move it.
+    f.send(p, json!({"op":"test_settings_scroll","offset":10000}));
     let start = inspect(&f, p);
     let picker = start.settings(track);
     assert_eq!(picker["accessibility_role"], "AXPopUpButton");
@@ -1446,16 +1473,16 @@ fn channel_hub_picker_reaches_every_hub_and_passes_vertical_wheel_events() {
     let origin = start.settings("settings_channels_tab")["content_y"]
         .as_f64()
         .unwrap();
+    assert!(origin > 0.0, "the fixture must have vertical scroll room");
     f.send(p, json!({"op":"test_picker_wheel","id":track,"dy":-6}));
-    let scrolled = inspect(&f, p);
-    assert!(
-        scrolled.settings("settings_channels_tab")["content_y"]
+    wait(|| {
+        inspect(&f, p).settings("settings_channels_tab")["content_y"]
             .as_f64()
             .unwrap()
             < origin
-    );
+    });
     assert_eq!(
-        scrolled.settings(track)["selected_id"],
+        inspect(&f, p).settings(track)["selected_id"],
         picker["selected_id"]
     );
     pick(&f, p, track, last);
@@ -1922,6 +1949,12 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
         mode
     );
     assert_eq!(f.frames_for(p, "save_hub_service").count(), 0);
+    control(&f, p, "settings_tab:apps");
+    control(&f, p, "settings_tab:channels");
+    assert_eq!(
+        inspect(&f, p).settings("channel_delivery_mode_track:channel")["selected_id"],
+        mode
+    );
     control(&f, p, save_service);
     let change = latest(&f, p, "save_hub_service");
     assert_eq!(change["hub"], "personal");
@@ -2305,10 +2338,25 @@ fn v39_personal_edit_unpair_repair_and_cancel_reset_transient_ui() {
         control(&f, p, "edit_user_channel:channel");
         f.send(p,json!({"op":"test_settings_input","id":"channel_field:channel:account","value":"discard"}));
         if cancel == "escape" {
+            f.send(
+                p,
+                json!({"op":"test_focus_field","id":"channel_field:channel:account"}),
+            );
             f.send(p, json!({"op":"test_settings_key","key":"escape"}));
         } else {
             control(&f, p, cancel);
         }
+        assert_eq!(
+            inspect(&f, p).settings("confirmation_accept")["text"],
+            "Discard Draft"
+        );
+        control(&f, p, "confirmation_cancel");
+        assert_eq!(
+            inspect(&f, p).settings("channel_field:channel:account")["text"],
+            "discard"
+        );
+        control(&f, p, "cancel_edit_user_channel:channel");
+        control(&f, p, "confirmation_accept");
         let s = inspect(&f, p);
         assert!(!s.settings("channel_summary:channel").is_null());
         control(&f, p, "edit_user_channel:channel");
@@ -2995,6 +3043,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
         f.send(p, json!({"op":"test_settings_input","id":format!("channel_field:channel:{field}"),"value":value}));
     }
     control(&f, p, "cancel_edit_hub_service:channel");
+    control(&f, p, "confirmation_accept");
     control(&f, p, "edit_hub_service:channel");
     control(&f, p, "save_hub_service:channel");
     inspect(&f, p);
@@ -3010,7 +3059,16 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     for (field, value) in [("secret", "escape-work"), ("account", "keep-work")] {
         f.send(p, json!({"op":"test_settings_input","id":format!("channel_field:channel:{field}"),"value":value}));
     }
+    f.send(
+        p,
+        json!({"op":"test_focus_field","id":"channel_field:channel:secret"}),
+    );
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
+    assert_eq!(
+        inspect(&f, p).settings("confirmation_accept")["text"],
+        "Discard Draft"
+    );
+    control(&f, p, "confirmation_accept");
     for hub in ["work", "personal"] {
         pick(&f, p, "channel_hub_picker", hub);
         control(&f, p, "edit_hub_service:channel");
@@ -3055,6 +3113,13 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     }
     control(&f, p, "clear_channel_service:channel");
     control(&f, p, "confirmation_accept");
+    inspect(&f, p);
+    let clear = latest("disconnect_human_channel");
+    assert_eq!(
+        clear["expected_authority"],
+        cfg["channels"][0]["channel_authority"]
+    );
+    assert_eq!(clear.get("expected_service_identity"), Some(&Value::Null));
     confirm_channel_action(&f, p, "disconnect_human_channel");
     cfg["channels"][0]["hub_ready"] = json!(false);
     cfg["channels"][0]["configured"] = json!(false);
