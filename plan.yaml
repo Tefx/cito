@@ -79477,7 +79477,7 @@ phases:
   - id: v107.surface-workspace
     name: 'Workspace Surface: Structured Directory Outcomes, Selection/Key Rules,
       Reader-First Inbox & Compact Diagnostics (S4 S5 M6..M10)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79566,6 +79566,16 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T20:29:08.484916Z'
+    done_at: '2026-12-14T21:21:14.984685+00:00'
+    evidence: 'Integrated as 53103650 onto ux/experience-rebuild (worktree removed,
+      CodeGraph synced). Implemented structured DirectoryCoverage UI consumption (removing
+      ": " string parsing), All + hub:work outage isolation, stale rows/counts & open
+      Rename commit handling, bounded incomplete-query retry, search-first two-line
+      rows & selection strip hidden while composing, Escape/Return/Shift-Return/IME
+      precedence, reader-first Inbox with distinct list-bulk vs single-message menus,
+      Back selection/focus/draft restoration, Preview->Markdown non-retargeting, and
+      480x420 24-line scrollable diagnostics. Verified swiftc -typecheck -warnings-as-errors
+      (oracle & shipping) 0 warnings and ui::directory 54/54 passing.'
   - id: v107.surface-settings-apps-hubs
     name: 'Settings Apps & Hubs Tabs: Remote MCP Intrinsic Fit, Connected Hubs First
       & Live Host Sharing Separation (S6 S7 M5 M11)'
