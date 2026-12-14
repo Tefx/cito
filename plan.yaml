@@ -77377,7 +77377,7 @@ phases:
   - id: v105.fix-rename-validation-notice-leak
     name: Fix Directory Rename Sheet Validation & Authority Notice Leak + Refresh
       Staged Binaries
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -77472,3 +77472,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T02:31:01.230971Z'
+    done_at: '2026-12-14T02:48:01.884634+00:00'
+    evidence: 'Commit d554d4fd6d95d402d34809158ab2d19dd34e06f6 fast-forwarded onto
+      ux/experience-rebuild; worktree and temporary branch removed; CodeGraph synced.
+      Closed V105-DIRECTORY-RENAME-VALIDATION-NOTICE-LEAK (DirectorySurface.swift:1993,
+      directory.rs:1570 — removed settleDirectoryAction from both invalid-title and
+      open-sheet authority-loss branches in presentDirectoryRenameSheet so sheet-local
+      validation and authority notices stay inside the Rename sheet without clearing
+      directoryActionOwner or replacing parent Directory diagnostics; regression test
+      reproduced stale banner pre-fix and verified Pin refusal survival + clean Directory
+      state across edit, Cancel, and valid commit). Verified: swiftc -typecheck -warnings-as-errors
+      (debug+release) exit 0; cargo fmt --all -- --check exit 0; strict workspace
+      Clippy exit 0; ui::directory 48/48; ui::oracle_e2e 56/56 (1 ignored); ui::settlement
+      41/41; cargo build --locked --release 0 warnings (release UI excludes HeadlessOracle.swift);
+      codesign --verify --deep --strict exit 0; site-clipboard.mjs 41/41; packaging/release.py
+      check 0.32.0; 34705c6c protected-file parity exit 0.'
